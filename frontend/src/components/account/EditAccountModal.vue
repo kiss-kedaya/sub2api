@@ -959,6 +959,7 @@
             :show-anthropic-a-p-i-key-settings="account?.platform === 'anthropic' && account?.type === 'apikey'"
             :show-web-search-emulation="account?.platform === 'anthropic' && account?.type === 'apikey' && formCaps.allowWebSearchEmulation && webSearchGlobalEnabled"
             :show-codex-c-l-i-only="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
+            :show-codex-request-compression="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-fingerprint-mode="account?.platform === 'openai' && account?.type === 'oauth'"
             :show-open-a-i-compact="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :has-extra-slots="(account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')) || (account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && codexTurnTickets.length > 0)"
@@ -982,6 +983,7 @@
             v-model:web-search-emulation-mode="webSearchEmulationMode"
             v-model:codex-c-l-i-only-enabled="codexCLIOnlyEnabled"
             v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
+            v-model:codex-request-compression-enabled="codexRequestCompressionEnabled"
             v-model:codex-fingerprint-mode="codexFingerprintMode"
             v-model:open-a-i-compact-mode="openAICompactMode"
             @toggle-openai-endpoint-capability="toggleOpenAIEndpointCapability"
@@ -2067,6 +2069,7 @@ const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const codexRequestCompressionEnabled = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
@@ -2580,6 +2583,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
+  codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
@@ -2631,6 +2635,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexCLIOnlyEnabled.value = extra?.codex_cli_only === true
       codexCLIOnlyAppServerEnabled.value =
         extra?.codex_cli_only_allow_app_server === true
+      codexRequestCompressionEnabled.value = extra?.codex_request_compression === true
     }
     if (newAccount.type === 'oauth') {
       const fpMode = extra?.codex_fingerprint_mode as string | undefined
@@ -3709,6 +3714,7 @@ const handleSubmit = async () => {
       const currentExtra = (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
+      const hadCodexRequestCompression = currentExtra.codex_request_compression === true
       if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
         newExtra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
         newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)
@@ -3821,6 +3827,14 @@ const handleSubmit = async () => {
           newExtra.codex_cli_only_allow_app_server = true
         } else {
           delete newExtra.codex_cli_only_allow_app_server
+        }
+        if (codexRequestCompressionEnabled.value) {
+          newExtra.codex_request_compression = true
+        } else if (hadCodexRequestCompression) {
+          // 关闭时显式写 false，确保后端清空已开启的旧值
+          newExtra.codex_request_compression = false
+        } else {
+          delete newExtra.codex_request_compression
         }
       }
 

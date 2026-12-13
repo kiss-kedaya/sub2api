@@ -1371,6 +1371,7 @@
                 :show-anthropic-a-p-i-key-settings="form.platform === 'anthropic' && accountCategory === 'apikey'"
                 :show-web-search-emulation="form.platform === 'anthropic' && accountCategory === 'apikey' && formCaps.allowWebSearchEmulation && webSearchGlobalEnabled"
                 :show-codex-c-l-i-only="form.platform === 'openai' && accountCategory === 'oauth-based'"
+                :show-codex-request-compression="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-codex-fingerprint-mode="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-open-a-i-compact="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :open-a-i-endpoint-capabilities="openAIEndpointCapabilities"
@@ -1390,6 +1391,7 @@
                 v-model:web-search-emulation-mode="webSearchEmulationMode"
                 v-model:codex-c-l-i-only-enabled="codexCLIOnlyEnabled"
                 v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
+                v-model:codex-request-compression-enabled="codexRequestCompressionEnabled"
                 v-model:codex-fingerprint-mode="codexFingerprintMode"
                 v-model:open-a-i-compact-mode="openAICompactMode"
                 @toggle-openai-endpoint-capability="toggleOpenAIEndpointCapability"
@@ -2498,6 +2500,7 @@ const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const codexRequestCompressionEnabled = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 const anthropicPassthroughEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
@@ -2925,6 +2928,7 @@ watch(
       openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      codexRequestCompressionEnabled.value = false
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -2956,6 +2960,7 @@ watch(
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      codexRequestCompressionEnabled.value = false
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
@@ -3245,6 +3250,7 @@ const resetForm = () => {
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
+  codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -3329,6 +3335,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.codex_cli_only_allow_app_server = true
   } else {
     delete extra.codex_cli_only_allow_app_server
+  }
+  if (accountCategory.value === 'oauth-based' && codexRequestCompressionEnabled.value) {
+    extra.codex_request_compression = true
+  } else {
+    delete extra.codex_request_compression
   }
   // 收敛是显式 opt-in：off 即默认值，不落键；device/session/full 必须显式写入，
   // 否则管理员的选择会被当成默认而丢失（#5610）。

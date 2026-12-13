@@ -462,6 +462,54 @@ describe('BulkEditAccountModal', () => {
     expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
   })
 
+  it('OpenAI OAuth / Setup Token 批量编辑应显式提交 codex_request_compression', async () => {
+    const wrapper = await mountModalExpanded({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth', 'setup-token']
+    })
+
+    await setChecked(wrapper.get('#bulk-edit-openai-codex-request-compression-enabled'), true)
+    await wrapper.get('#bulk-edit-openai-codex-request-compression-toggle').trigger('click')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        codex_request_compression: true
+      }
+    })
+  })
+
+  it('OpenAI OAuth 批量编辑关闭 codex_request_compression 时应显式提交 false', async () => {
+    const wrapper = await mountModalExpanded({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth']
+    })
+
+    await setChecked(wrapper.get('#bulk-edit-openai-codex-request-compression-enabled'), true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        codex_request_compression: false
+      }
+    })
+  })
+
+  it('OpenAI API Key 批量编辑不展示 codex_request_compression 开关', async () => {
+    const wrapper = await mountModalExpanded({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['apikey']
+    })
+
+    expect(wrapper.find('#bulk-edit-openai-codex-request-compression-enabled').exists()).toBe(
+      false
+    )
+  })
+
   it('OpenAI API Key 批量编辑应提交 API Key 专属 WS mode 字段', async () => {
     const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],

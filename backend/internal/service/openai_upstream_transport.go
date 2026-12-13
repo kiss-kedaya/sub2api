@@ -21,6 +21,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 func (s *OpenAIGatewayService) doOpenAIUpstreamOnce(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
 	request = applySelfOperatedAccountOutboundGuard(request, account)
 	logGrokUpstreamHTTPDump(request, proxyURL, account)
+	// Compress only what goes over the wire, after every step that reads or
+	// rewrites the body has run.
+	if err := applyCodexRequestCompression(request, account); err != nil {
+		return nil, err
+	}
 	response, err := s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 	captureOpsHeadersFromRequest(request, response)
 	releaseUpstreamRequestPayload(request, response)
