@@ -679,13 +679,16 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	subSpreadOnly := int64(40)
 	subHybrid := int64(41)
 	subClosed := int64(42)
+	subHybridDisabled := int64(43)
+	falseVal := false
 	ownerID := int64(1)
 	inviterID := int64(2)
 	subRepo := &advSubsiteRepo{
 		subsites: map[int64]*Subsite{
-			subSpreadOnly: {ID: subSpreadOnly, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeSpreadOnly},
-			subHybrid:     {ID: subHybrid, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
-			subClosed:     {ID: subClosed, OwnerUserID: ownerID, Status: SubsiteStatusClosed, RebateMode: SubsiteRebateModeSpreadOnly},
+			subSpreadOnly:     {ID: subSpreadOnly, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeSpreadOnly},
+			subHybrid:         {ID: subHybrid, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
+			subClosed:         {ID: subClosed, OwnerUserID: ownerID, Status: SubsiteStatusClosed, RebateMode: SubsiteRebateModeSpreadOnly},
+			subHybridDisabled: {ID: subHybridDisabled, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid, InviteRebateEnabled: &falseVal},
 		},
 		userSubsite: map[int64]*int64{
 			700: &subSpreadOnly,
@@ -693,6 +696,9 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 			702: &subClosed,
 			703: nil,
 			704: &subHybrid,
+			705: &subSpreadOnly,
+			706: &subHybridDisabled,
+			707: &subHybridDisabled,
 		},
 	}
 	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
@@ -704,7 +710,10 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 			701:       {UserID: 701, InviterID: &inviterID},
 			702:       {UserID: 702, InviterID: &inviterID},
 			703:       {UserID: 703, InviterID: &inviterID},
-			704:       {UserID: 704, InviterID: &ownerID}, // direct owner invitee on hybrid -> allowed (platform-funded rebate)
+			704:       {UserID: 704, InviterID: &ownerID},   // direct owner invitee on hybrid -> allowed (platform-funded rebate)
+			705:       {UserID: 705, InviterID: &ownerID},   // direct owner invitee on admin-locked spread_only -> suppressed
+			706:       {UserID: 706, InviterID: &inviterID}, // downstream inviter on owner-disabled hybrid -> suppressed
+			707:       {UserID: 707, InviterID: &ownerID},   // direct owner invitee on owner-disabled hybrid -> allowed (platform baseline)
 		},
 	}
 	settingSvc := NewSettingService(&advSettingRepo{
@@ -718,8 +727,11 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	affSvc.SetSubsiteService(subSvc)
 	ctx := context.Background()
 
-	// spread_only -> rebate suppressed (0)
+	// spread_only (admin-locked) -> rebate suppressed for both downstream and owner
 	rebate, err := affSvc.AccrueInviteRebateForOrder(ctx, 700, 100.0, nil)
+	require.NoError(t, err)
+	require.Zero(t, rebate)
+	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 705, 100.0, nil)
 	require.NoError(t, err)
 	require.Zero(t, rebate)
 	require.Empty(t, affRepo.accruedList, "spread_only subsite user MUST NOT accrue recharge affiliate rebate")
@@ -735,6 +747,16 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 10.0, rebate, 1e-9)
 	require.Len(t, affRepo.accruedList, 2, "hybrid subsite owner should accrue platform invite rebate on direct invitees")
+
+	// hybrid with invite_rebate_enabled=false -> downstream suppressed, owner still earns platform baseline
+	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 706, 100.0, nil)
+	require.NoError(t, err)
+	require.Zero(t, rebate)
+	require.Len(t, affRepo.accruedList, 2)
+	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 707, 100.0, nil)
+	require.NoError(t, err)
+	require.InDelta(t, 10.0, rebate, 1e-9)
+	require.Len(t, affRepo.accruedList, 3)
 
 	// closed subsite -> falls back to main affiliate rules (allowed)
 	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 702, 100.0, nil)

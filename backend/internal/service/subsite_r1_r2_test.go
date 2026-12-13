@@ -836,11 +836,21 @@ func TestSubsiteR1_EffectiveRebateRateDetailAndCodeCreationGate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "TEAM102", created.Code)
 
-	// Disabling subsite invite rebate drops effective rate to 0% and blocks non-admin custom code creation.
+	// Disabling subsite invite rebate drops downstream effective rate to 0% and blocks non-admin
+	// downstream custom code creation, while the subsite owner still keeps platform baseline (3%)
+	// and can still create custom invite codes on their own subsite.
 	subRepo.subsites[10].InviteRebateEnabled = r1r2PtrBool(false)
 	d101Off, err := affSvc.GetAffiliateDetail(ctx, 101)
 	require.NoError(t, err)
 	require.InDelta(t, 0.0, d101Off.EffectiveRebateRatePercent, 1e-9)
+
+	dOwnerSubOff, err := affSvc.GetAffiliateDetail(ownerSubCtx, 1)
+	require.NoError(t, err)
+	require.InDelta(t, 3.0, dOwnerSubOff.EffectiveRebateRatePercent, 1e-9)
+
+	ownerCreated, err := affSvc.CreateUserAffiliateCode(ownerSubCtx, 1, "OWNTEAM1", false)
+	require.NoError(t, err)
+	require.Equal(t, "OWNTEAM1", ownerCreated.Code)
 
 	_, err = affSvc.CreateUserAffiliateCode(ctx, 102, "BLOCKED1", false)
 	require.Error(t, err)
@@ -1002,18 +1012,62 @@ func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 3.0, displayedRate, 1e-9)
 
-	// When subsite unified rate (1%) < platform baseline (3%), owner earns configured 1% platform share with 0 excess.
+	// When subsite unified rate (1%) < platform baseline (3%), downstream inviter earns 1%,
+	// while the subsite owner STILL earns pure platform baseline (3%) with 0 excess.
 	subRepo.subsites[10].InviteRebateRatePercent = r1r2PtrF64(1)
 	ownerOrderID2 := int64(779)
 	amt, err = affSvc.AccrueInviteRebateForOrder(ctx, 103, 100, &ownerOrderID2)
 	require.NoError(t, err)
-	require.InDelta(t, 1.0, amt, 1e-9)
+	require.InDelta(t, 3.0, amt, 1e-9)
 	require.Len(t, affRepo.splitCalls, 4)
-	require.True(t, affRepo.splitCalls[3].PlatformAmount.Equal(decimal.NewFromInt(1)))
+	require.True(t, affRepo.splitCalls[3].PlatformAmount.Equal(decimal.NewFromInt(3)))
 	require.True(t, affRepo.splitCalls[3].OwnerExcessAmount.IsZero())
+	require.InDelta(t, 3.0, affRepo.splitCalls[3].EffectiveRatePercent, 1e-9)
 	displayedRate, err = affSvc.resolveEffectiveRebateRatePercentForUser(ownerCtx, affRepo.summaries[1])
 	require.NoError(t, err)
-	require.InDelta(t, 1.0, displayedRate, 1e-9)
+	require.InDelta(t, 3.0, displayedRate, 1e-9)
+
+	// Downstream inviter on the same subsite still follows the subsite's configured 1% rate.
+	downOrderID := int64(780)
+	amt, err = affSvc.AccrueInviteRebateForOrder(ctx, 102, 100, &downOrderID)
+	require.NoError(t, err)
+	require.InDelta(t, 1.0, amt, 1e-9)
+	require.Len(t, affRepo.splitCalls, 5)
+	require.True(t, affRepo.splitCalls[4].PlatformAmount.Equal(decimal.NewFromInt(1)))
+	require.True(t, affRepo.splitCalls[4].OwnerExcessAmount.IsZero())
+
+	// When a hybrid subsite owner turns off subsite invite_rebate_enabled (e.g. disabling downstream
+	// referrals), downstream inviters earn 0 while the subsite owner STILL earns platform baseline (3%).
+	subRepo.subsites[10].RebateMode = SubsiteRebateModeHybrid
+	subRepo.subsites[10].InviteRebateEnabled = r1r2PtrBool(false)
+	downOffOrderID := int64(781)
+	amt, err = affSvc.AccrueInviteRebateForOrder(ctx, 102, 100, &downOffOrderID)
+	require.NoError(t, err)
+	require.Zero(t, amt)
+	require.Len(t, affRepo.splitCalls, 5)
+
+	ownerOffOrderID := int64(782)
+	amt, err = affSvc.AccrueInviteRebateForOrder(ctx, 103, 100, &ownerOffOrderID)
+	require.NoError(t, err)
+	require.InDelta(t, 3.0, amt, 1e-9)
+	require.Len(t, affRepo.splitCalls, 6)
+	require.True(t, affRepo.splitCalls[5].PlatformAmount.Equal(decimal.NewFromInt(3)))
+	require.True(t, affRepo.splitCalls[5].OwnerExcessAmount.IsZero())
+	displayedRate, err = affSvc.resolveEffectiveRebateRatePercentForUser(ownerCtx, affRepo.summaries[1])
+	require.NoError(t, err)
+	require.InDelta(t, 3.0, displayedRate, 1e-9)
+
+	// When platform admin explicitly locks rebate_mode=spread_only with invite_rebate_enabled=false,
+	// both downstream inviters and owner accrual are suppressed.
+	subRepo.subsites[10].RebateMode = SubsiteRebateModeSpreadOnly
+	ownerSpreadOrderID := int64(783)
+	amt, err = affSvc.AccrueInviteRebateForOrder(ctx, 103, 100, &ownerSpreadOrderID)
+	require.NoError(t, err)
+	require.Zero(t, amt)
+	require.Len(t, affRepo.splitCalls, 6)
+	displayedRate, err = affSvc.resolveEffectiveRebateRatePercentForUser(ownerCtx, affRepo.summaries[1])
+	require.NoError(t, err)
+	require.Zero(t, displayedRate)
 }
 
 func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
