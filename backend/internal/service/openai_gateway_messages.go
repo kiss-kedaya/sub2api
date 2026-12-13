@@ -702,9 +702,28 @@ func (s *OpenAIGatewayService) handleAnthropicErrorResponse(
 // the upstream streaming response, finds the terminal event (response.completed
 // / response.incomplete / response.failed), converts the complete response to
 // Anthropic Messages JSON format, and writes it to the client.
-// This is used when the client requested stream=false but the upstream is always
-// streaming.
-func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
+type openAICompatBufferedReadSpec struct {
+	logLabel              string
+	holdOriginLabel       string
+	incompletePath        string
+	includeUpstreamInHold bool
+	failedFallbackErrType string
+	writeError            func(c *gin.Context, statusCode int, errType, message string)
+	onReadError           func(err error) error
+}
+
+func countOpenAIBufferedNativeSearchCalls(c *gin.Context, account *Account, finalResponse *apicompat.ResponsesResponse) int {
+	if !openAINativeSearchBillingApplies(account) || finalResponse == nil {
+		return 0
+	}
+	body, err := json.Marshal(finalResponse)
+	if err != nil {
+		return 0
+	}
+	return countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
+}
+
+func (s *OpenAIGatewayService) readValidatedOpenAICompatBufferedResponse(
 	resp *http.Response,
 	c *gin.Context,
 	account *Account,
@@ -712,16 +731,17 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	billingModel string,
 	upstreamModel string,
 	startTime time.Time,
-) (*OpenAIForwardResult, error) {
+	spec openAICompatBufferedReadSpec,
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, *OpenAIForwardResult, error, bool) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, bufferedOutputTokens, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, "openai messages buffered", requestID)
+	finalResponse, usage, acc, bufferedOutputTokens, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, spec.logLabel, requestID)
 	if err != nil {
 		if isBalanceHoldTopUpError(err) {
-			s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI messages buffered", err)
+			s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, spec.holdOriginLabel, err)
 			status, errType, message := balanceHoldAbortClientError(err)
 			if c != nil && c.Writer != nil && !c.Writer.Written() {
-				writeAnthropicError(c, status, errType, message)
+				spec.writeError(c, status, errType, message)
 			}
 			base := &OpenAIForwardResult{
 				RequestID:                     requestID,
@@ -736,17 +756,21 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				Stream:                        false,
 				Duration:                      time.Since(startTime),
 			}
-			applyCompatIncompleteUsage(c, &base.Usage, compatIncompleteUsage{
-				Path: "messages_buffered", Account: account, Model: originalModel, UpstreamModel: upstreamModel, RequestID: requestID,
+			incomplete := compatIncompleteUsage{
+				Path: spec.incompletePath, Account: account, Model: originalModel, RequestID: requestID,
 				Cause: err, OutputEstimate: bufferedOutputTokens,
 				ReplaceOutputUpTo: base.Usage.OutputTokens,
-			})
+			}
+			if spec.includeUpstreamInHold {
+				incomplete.UpstreamModel = upstreamModel
+			}
+			applyCompatIncompleteUsage(c, &base.Usage, incomplete)
 			base.IncompleteStream = true
-			return base, err
+			return nil, usage, nil, base, err, true
 		}
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) {
 			writeOpenAIStreamSilenceError(c, false)
-			return openAIStreamSilenceResult(resp, usage, originalModel, billingModel, upstreamModel, false, startTime), openAIStreamSilenceError(err)
+			return nil, usage, nil, openAIStreamSilenceResult(resp, usage, originalModel, billingModel, upstreamModel, false, startTime), openAIStreamSilenceError(err), true
 		}
 		var gone *compatClientGoneError
 		if errors.As(err, &gone) {
@@ -764,21 +788,17 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				Stream:                        false,
 				Duration:                      time.Since(startTime),
 			}
-			if result := compatBufferedGoneResultWithOutput(c, account, "messages_buffered", base, usage, bufferedOutputTokens, gone.cause); result != nil {
-				return result, nil
+			if result := compatBufferedGoneResultWithOutput(c, account, spec.incompletePath, base, usage, bufferedOutputTokens, gone.cause); result != nil {
+				return nil, usage, nil, result, nil, true
 			}
 			err = gone.asReadError()
 		}
-		var readErr *openAICompatBufferedReadError
-		if errors.As(err, &readErr) && readErr != nil {
-			return nil, readErr.cause
-		}
-		return nil, err
+		return nil, usage, nil, nil, spec.onReadError(err), true
 	}
 
 	if finalResponse == nil {
-		writeAnthropicError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
-		return nil, fmt.Errorf("upstream stream ended without terminal event")
+		spec.writeError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
+		return nil, usage, nil, nil, fmt.Errorf("upstream stream ended without terminal event"), true
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -789,7 +809,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 
 	if strings.TrimSpace(finalResponse.Status) == "failed" {
 		if refusalErr := s.writeGrokModerationRefusalProtocolError(resp, c, account, openAICompatBufferedTerminalPayload(c, finalResponse)); refusalErr != nil {
-			return nil, refusalErr
+			return nil, usage, nil, nil, refusalErr, true
 		}
 		payload := terminalRawPayload
 		if len(payload) == 0 {
@@ -808,8 +828,8 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			if clientMsg == "" {
 				clientMsg = "Request blocked by upstream cyber-security policy"
 			}
-			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
-			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
+			spec.writeError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			return nil, usage, nil, nil, fmt.Errorf("openai cyber_policy: %s", msg), true
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)
 		shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
@@ -817,11 +837,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
 		}
 		if shouldFailover {
-			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
+			return nil, usage, nil, nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header), true
 		}
 		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
-		// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
-		// 使按错误码配置的透传规则可命中。
 		if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(
 			c, account.Platform, payload, message,
 		); matched {
@@ -829,19 +847,57 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				errMsg = message
 			}
 			MarkResponseCommitted(c)
-			writeAnthropicError(c, status, errType, errMsg)
-			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
+			spec.writeError(c, status, errType, errMsg)
+			return nil, usage, nil, nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg), true
 		}
 		if isOpenAIStreamDeterministicClientError(payload, message) {
 			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 			setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
 			MarkResponseCommitted(c)
-			writeAnthropicError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
-			return nil, fmt.Errorf("upstream response failed: %s", clientMsg)
+			spec.writeError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			return nil, usage, nil, nil, fmt.Errorf("upstream response failed: %s", clientMsg), true
 		}
-		writeAnthropicError(c, http.StatusBadGateway, "api_error", message)
-		return nil, fmt.Errorf("upstream response failed: %s", message)
+		spec.writeError(c, http.StatusBadGateway, spec.failedFallbackErrType, message)
+		return nil, usage, nil, nil, fmt.Errorf("upstream response failed: %s", message), true
+	}
+
+	return finalResponse, usage, acc, nil, nil, false
+}
+
+// This is used when the client requested stream=false but the upstream is always
+// streaming.
+func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	startTime time.Time,
+) (*OpenAIForwardResult, error) {
+	requestID := resp.Header.Get("x-request-id")
+
+	finalResponse, usage, acc, earlyRes, earlyErr, stopped := s.readValidatedOpenAICompatBufferedResponse(
+		resp, c, account, originalModel, billingModel, upstreamModel, startTime,
+		openAICompatBufferedReadSpec{
+			logLabel:              "openai messages buffered",
+			holdOriginLabel:       "OpenAI messages buffered",
+			incompletePath:        "messages_buffered",
+			includeUpstreamInHold: true,
+			failedFallbackErrType: "api_error",
+			writeError:            writeAnthropicError,
+			onReadError: func(err error) error {
+				var readErr *openAICompatBufferedReadError
+				if errors.As(err, &readErr) && readErr != nil {
+					return readErr.cause
+				}
+				return err
+			},
+		},
+	)
+	if stopped {
+		return earlyRes, earlyErr
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(&usage, resp.Header)
 	if strings.TrimSpace(finalResponse.Status) == "completed" {
@@ -873,15 +929,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
-	}
-	// /v1/messages 走 Responses 上游时，内置检索次数同样要进计费结果。
-	// 按次计费与平台无关（issue #491）：此前只有 Grok 会写回，其余通道次数被丢弃。
-	if openAINativeSearchBillingApplies(account) && finalResponse != nil {
-		if body, err := json.Marshal(finalResponse); err == nil {
-			if n := countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)); n > 0 {
-				result.SearchCount = n
-			}
-		}
+		SearchCount:                   countOpenAIBufferedNativeSearchCalls(c, account, finalResponse),
 	}
 	return result, nil
 }
