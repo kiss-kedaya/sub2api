@@ -22,7 +22,26 @@ func ensureRedeemCodeHashLedgerTable(t *testing.T, db *sql.DB) {
 	if db == nil {
 		return
 	}
-	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS redeem_code_hashes (
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS redeem_codes (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		code          TEXT NULL UNIQUE,
+		code_hash     TEXT NULL UNIQUE,
+		code_prefix   TEXT NULL,
+		type          TEXT NOT NULL DEFAULT 'balance',
+		value         REAL NOT NULL DEFAULT 0,
+		status        TEXT NOT NULL DEFAULT 'unused',
+		used_by       INTEGER NULL,
+		used_at       TIMESTAMP NULL,
+		notes         TEXT NULL,
+		source_ref    TEXT NULL,
+		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		expires_at    TIMESTAMP NULL,
+		group_id      INTEGER NULL,
+		validity_days INTEGER NOT NULL DEFAULT 30,
+		subsite_id    INTEGER NULL
+	)`)
+	require.NoError(t, err, "create redeem_codes table for sqlite test store")
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS redeem_code_hashes (
 		redeem_code_id INTEGER PRIMARY KEY,
 		code_hash      TEXT NOT NULL UNIQUE,
 		code_prefix    TEXT NOT NULL,

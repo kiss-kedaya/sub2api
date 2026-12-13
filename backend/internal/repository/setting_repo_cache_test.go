@@ -38,7 +38,7 @@ func settingRows(id int64, key, value string) *sqlmock.Rows {
 
 func TestSettingRepositoryGetCachesValue(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("cached").
 		WillReturnRows(settingRows(1, "cached", "value"))
 
@@ -58,7 +58,7 @@ func TestSettingRepositoryGetCachesValue(t *testing.T) {
 
 func TestSettingRepositoryGetCachesMissingKey(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("missing").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}))
 
@@ -73,10 +73,10 @@ func TestSettingRepositoryGetSeesAcknowledgementWrittenByAnotherProcess(t *testi
 	for _, key := range []string{"admin_compliance_acknowledgement", "admin_compliance_acknowledgement:42"} {
 		t.Run(key, func(t *testing.T) {
 			repo, mock := newSettingRepositorySQLMock(t)
-			mock.ExpectQuery(`SELECT .* FROM "settings"`).
+			mock.ExpectQuery(`SELECT .* FROM settings`).
 				WithArgs(key).
 				WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}))
-			mock.ExpectQuery(`SELECT .* FROM "settings"`).
+			mock.ExpectQuery(`SELECT .* FROM settings`).
 				WithArgs(key).
 				WillReturnRows(settingRows(1, key, "confirmed in another process"))
 
@@ -99,7 +99,7 @@ func TestSettingRepositoryGetSeesAcknowledgementWrittenByAnotherProcess(t *testi
 
 func TestSettingRepositoryGetSingleflight(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("shared").
 		WillDelayFor(40 * time.Millisecond).
 		WillReturnRows(settingRows(2, "shared", "value"))
@@ -132,7 +132,7 @@ func TestSettingRepositoryGetSingleflight(t *testing.T) {
 
 func TestSettingRepositoryGetSingleflightDoesNotShareCallerCancellation(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("shared-after-cancel").
 		WillDelayFor(60 * time.Millisecond).
 		WillReturnRows(settingRows(3, "shared-after-cancel", "value"))
@@ -157,11 +157,11 @@ func TestSettingRepositoryGetSingleflightDoesNotShareCallerCancellation(t *testi
 func TestSettingRepositoryGetInvalidationStartsNewSingleflightGeneration(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
 	mock.MatchExpectationsInOrder(true)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("changed-during-load").
 		WillDelayFor(80 * time.Millisecond).
 		WillReturnRows(settingRows(4, "changed-during-load", "old"))
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("changed-during-load").
 		WillReturnRows(settingRows(4, "changed-during-load", "new"))
 
@@ -193,10 +193,10 @@ func (e *unexpectedSettingValue) Error() string { return "unexpected setting val
 
 func TestSettingRepositoryGetAllReturnsCopyAndCaches(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "a", "one", time.Unix(10, 0)).
-			AddRow(2, "b", "two", time.Unix(11, 0)))
+	mock.ExpectQuery(`SELECT key, value FROM settings`).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("a", "one").
+			AddRow("b", "two"))
 
 	first, err := repo.GetAll(context.Background())
 	require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestSettingRepositoryGetMultipleBatchesRLockAndBumpsCacheVersion(t *testing
 	v0 := repo.CacheVersion()
 
 	keys := []string{"site_name", "site_subtitle", "missing_key"}
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("site_name", "site_subtitle", "missing_key").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
 			AddRow(1, "site_name", "Main Site", time.Unix(10, 0)).
@@ -263,7 +263,7 @@ func TestSettingRepositoryGetMultipleBatchesRLockAndBumpsCacheVersion(t *testing
 	v1 := repo.CacheVersion()
 	require.Greater(t, v1, v0)
 
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("site_name").
 		WillReturnRows(settingRows(1, "site_name", "Renamed Site"))
 
@@ -279,12 +279,12 @@ func TestSettingRepositoryInvalidateAllClearsKeyAndAllCacheAndBumpsVersion(t *te
 	ctx := context.Background()
 
 	// Warm both keyCache and allCache.
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("site_name").
 		WillReturnRows(settingRows(1, "site_name", "Old Name"))
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "site_name", "Old Name", time.Unix(10, 0)))
+	mock.ExpectQuery(`SELECT key, value FROM settings`).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("site_name", "Old Name"))
 
 	val, err := repo.GetValue(ctx, "site_name")
 	require.NoError(t, err)
@@ -301,12 +301,12 @@ func TestSettingRepositoryInvalidateAllClearsKeyAndAllCacheAndBumpsVersion(t *te
 	require.Greater(t, repo.CacheVersion(), vBefore)
 
 	// Subsequent reads must hit the database rather than returning stale cached values.
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs("site_name").
 		WillReturnRows(settingRows(1, "site_name", "Remote Updated Name"))
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "site_name", "Remote Updated Name", time.Unix(20, 0)))
+	mock.ExpectQuery(`SELECT key, value FROM settings`).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("site_name", "Remote Updated Name"))
 
 	valAfter, err := repo.GetValue(ctx, "site_name")
 	require.NoError(t, err)
@@ -326,10 +326,10 @@ func TestSettingRepositoryGetAllExcludesAllNonConfigRuntimePrefixes(t *testing.T
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
 		expectedArgs = append(expectedArgs, escaped)
 	}
-	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
+	mock.ExpectQuery(`SELECT key, value FROM settings WHERE NOT \(`).
 		WithArgs(expectedArgs...).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "site_name", "Sub2API", time.Unix(10, 0)))
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("site_name", "Sub2API"))
 
 	got, err := repo.GetAll(context.Background())
 	require.NoError(t, err)
@@ -342,16 +342,16 @@ func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing
 	ctx := context.Background()
 
 	// Warm GetAll cache and one non-config runtime key in keyCache.
-	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "site_name", "Main Site", time.Unix(10, 0)))
+	mock.ExpectQuery(`SELECT key, value FROM settings WHERE NOT \(`).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("site_name", "Main Site"))
 	allBefore, err := repo.GetAll(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "Main Site", allBefore["site_name"])
 	vBefore := repo.CacheVersion()
 
 	deliveryKey := "notification_email_delivery:v2:abc123"
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs(deliveryKey).
 		WillReturnRows(settingRows(2, deliveryKey, "2026-12-01T00:00:00Z"))
 	gotBefore, err := repo.GetValue(ctx, deliveryKey)
@@ -359,9 +359,9 @@ func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing
 	require.Equal(t, "2026-12-01T00:00:00Z", gotBefore)
 
 	// Writing a runtime ledger key must NOT invalidate allCache or bump CacheVersion.
-	mock.ExpectQuery(`INSERT INTO "settings"`).
+	mock.ExpectExec(`(?s)INSERT INTO settings`).
 		WithArgs(deliveryKey, "2026-12-12T00:00:00Z", sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(2))
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.Set(ctx, deliveryKey, "2026-12-12T00:00:00Z"))
 	require.Equal(t, vBefore, repo.CacheVersion(), "non-config Set must not bump CacheVersion")
 
@@ -371,7 +371,7 @@ func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing
 	require.Equal(t, "Main Site", allCached["site_name"])
 
 	// Reading the updated runtime key must see the invalidated keyCache and hit DB.
-	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+	mock.ExpectQuery(`SELECT .* FROM settings`).
 		WithArgs(deliveryKey).
 		WillReturnRows(settingRows(2, deliveryKey, "2026-12-12T00:00:00Z"))
 	gotAfter, err := repo.GetValue(ctx, deliveryKey)
@@ -379,7 +379,7 @@ func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing
 	require.Equal(t, "2026-12-12T00:00:00Z", gotAfter)
 
 	// Deleting a runtime ledger key also keeps allCache and CacheVersion intact.
-	mock.ExpectExec(`DELETE FROM "settings"`).
+	mock.ExpectExec(`DELETE FROM settings`).
 		WithArgs(deliveryKey).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.Delete(ctx, deliveryKey))
@@ -390,15 +390,15 @@ func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing
 	require.Equal(t, vBefore, repo.CacheVersion())
 
 	// Writing a real config key MUST invalidate allCache and bump CacheVersion.
-	mock.ExpectQuery(`INSERT INTO "settings"`).
+	mock.ExpectExec(`(?s)INSERT INTO settings`).
 		WithArgs("site_name", "Updated Site", sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.Set(ctx, "site_name", "Updated Site"))
 	require.Greater(t, repo.CacheVersion(), vBefore)
 
-	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-			AddRow(1, "site_name", "Updated Site", time.Unix(20, 0)))
+	mock.ExpectQuery(`SELECT key, value FROM settings WHERE NOT \(`).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow("site_name", "Updated Site"))
 	allAfter, err := repo.GetAll(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "Updated Site", allAfter["site_name"])
@@ -421,9 +421,9 @@ func TestSettingRepositoryPruneExpiredByKeyPrefix(t *testing.T) {
 		cutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
 		// Warm allCache first.
-		mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
-				AddRow(1, "site_name", "Main Site", time.Unix(10, 0)))
+		mock.ExpectQuery(`SELECT key, value FROM settings WHERE NOT \(`).
+			WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+				AddRow("site_name", "Main Site"))
 		_, err := repo.GetAll(ctx)
 		require.NoError(t, err)
 		vBefore := repo.CacheVersion()
@@ -437,12 +437,12 @@ func TestSettingRepositoryPruneExpiredByKeyPrefix(t *testing.T) {
 			expiresAt: time.Now().Add(time.Minute).UnixNano(),
 		}, repo.keyCacheVersion())
 
-		mock.ExpectQuery(`SELECT "settings"\."id", "settings"\."key" FROM "settings" WHERE "settings"\."key" LIKE \$1 AND "settings"\."updated_at" < \$2 ORDER BY "settings"\."updated_at" ASC, "settings"\."id" ASC LIMIT 250`).
-			WithArgs(`notification\_email\_delivery:%`, cutoff).
+		mock.ExpectQuery(`SELECT id, key FROM settings WHERE key LIKE \$1 ESCAPE '\\' AND updated_at < \$2 ORDER BY updated_at ASC, id ASC LIMIT \$3`).
+			WithArgs(`notification\_email\_delivery:%`, cutoff, 250).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "key"}).
 				AddRow(10, k1).
 				AddRow(11, k2))
-		mock.ExpectExec(`DELETE FROM "settings" WHERE "settings"\."id" IN \(\$1, \$2\) AND "settings"\."updated_at" < \$3`).
+		mock.ExpectExec(`DELETE FROM settings WHERE id IN \(\$1,\$2\) AND updated_at < \$3`).
 			WithArgs(int64(10), int64(11), cutoff).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 

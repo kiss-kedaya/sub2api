@@ -12,9 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/account"
-	"github.com/Wei-Shaw/sub2api/ent/group"
-	"github.com/Wei-Shaw/sub2api/ent/proxy"
-	"github.com/Wei-Shaw/sub2api/ent/usagelog"
 )
 
 // AccountCreate is the builder for creating a Account entity.
@@ -447,26 +444,6 @@ func (_c *AccountCreate) SetNillableSubsiteID(v *int64) *AccountCreate {
 	return _c
 }
 
-// AddGroupIDs adds the "groups" edge to the Group entity by IDs.
-func (_c *AccountCreate) AddGroupIDs(ids ...int64) *AccountCreate {
-	_c.mutation.AddGroupIDs(ids...)
-	return _c
-}
-
-// AddGroups adds the "groups" edges to the Group entity.
-func (_c *AccountCreate) AddGroups(v ...*Group) *AccountCreate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddGroupIDs(ids...)
-}
-
-// SetProxy sets the "proxy" edge to the Proxy entity.
-func (_c *AccountCreate) SetProxy(v *Proxy) *AccountCreate {
-	return _c.SetProxyID(v.ID)
-}
-
 // SetParentID sets the "parent" edge to the Account entity by ID.
 func (_c *AccountCreate) SetParentID(id int64) *AccountCreate {
 	_c.mutation.SetParentID(id)
@@ -499,21 +476,6 @@ func (_c *AccountCreate) AddChildren(v ...*Account) *AccountCreate {
 		ids[i] = v[i].ID
 	}
 	return _c.AddChildIDs(ids...)
-}
-
-// AddUsageLogIDs adds the "usage_logs" edge to the UsageLog entity by IDs.
-func (_c *AccountCreate) AddUsageLogIDs(ids ...int64) *AccountCreate {
-	_c.mutation.AddUsageLogIDs(ids...)
-	return _c
-}
-
-// AddUsageLogs adds the "usage_logs" edges to the UsageLog entity.
-func (_c *AccountCreate) AddUsageLogs(v ...*UsageLog) *AccountCreate {
-	ids := make([]int64, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddUsageLogIDs(ids...)
 }
 
 // Mutation returns the AccountMutation object of the builder.
@@ -753,6 +715,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 		_spec.SetField(account.FieldExtra, field.TypeJSON, value)
 		_node.Extra = value
 	}
+	if value, ok := _c.mutation.ProxyID(); ok {
+		_spec.SetField(account.FieldProxyID, field.TypeInt64, value)
+		_node.ProxyID = &value
+	}
 	if value, ok := _c.mutation.ProxyFallbackOriginID(); ok {
 		_spec.SetField(account.FieldProxyFallbackOriginID, field.TypeInt64, value)
 		_node.ProxyFallbackOriginID = &value
@@ -837,43 +803,6 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 		_spec.SetField(account.FieldSubsiteID, field.TypeInt64, value)
 		_node.SubsiteID = &value
 	}
-	if nodes := _c.mutation.GroupsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2M,
-			Inverse: false,
-			Table:   account.GroupsTable,
-			Columns: account.GroupsPrimaryKey,
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(group.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		createE := &AccountGroupCreate{config: _c.config, mutation: newAccountGroupMutation(_c.config, OpCreate)}
-		createE.defaults()
-		_, specE := createE.createSpec()
-		edge.Target.Fields = specE.Fields
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.ProxyIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: false,
-			Table:   account.ProxyTable,
-			Columns: []string{account.ProxyColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(proxy.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_node.ProxyID = &nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
 	if nodes := _c.mutation.ParentIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -900,22 +829,6 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.UsageLogsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   account.UsageLogsTable,
-			Columns: []string{account.UsageLogsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(usagelog.FieldID, field.TypeInt64),
 			},
 		}
 		for _, k := range nodes {
@@ -1110,6 +1023,12 @@ func (u *AccountUpsert) SetProxyID(v int64) *AccountUpsert {
 // UpdateProxyID sets the "proxy_id" field to the value that was provided on create.
 func (u *AccountUpsert) UpdateProxyID() *AccountUpsert {
 	u.SetExcluded(account.FieldProxyID)
+	return u
+}
+
+// AddProxyID adds v to the "proxy_id" field.
+func (u *AccountUpsert) AddProxyID(v int64) *AccountUpsert {
+	u.Add(account.FieldProxyID, v)
 	return u
 }
 
@@ -1705,6 +1624,13 @@ func (u *AccountUpsertOne) UpdateExtra() *AccountUpsertOne {
 func (u *AccountUpsertOne) SetProxyID(v int64) *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.SetProxyID(v)
+	})
+}
+
+// AddProxyID adds v to the "proxy_id" field.
+func (u *AccountUpsertOne) AddProxyID(v int64) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.AddProxyID(v)
 	})
 }
 
@@ -2539,6 +2465,13 @@ func (u *AccountUpsertBulk) UpdateExtra() *AccountUpsertBulk {
 func (u *AccountUpsertBulk) SetProxyID(v int64) *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.SetProxyID(v)
+	})
+}
+
+// AddProxyID adds v to the "proxy_id" field.
+func (u *AccountUpsertBulk) AddProxyID(v int64) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.AddProxyID(v)
 	})
 }
 

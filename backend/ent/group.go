@@ -200,23 +200,9 @@ type Group struct {
 type GroupEdges struct {
 	// APIKeys holds the value of the api_keys edge.
 	APIKeys []*APIKey `json:"api_keys,omitempty"`
-	// RedeemCodes holds the value of the redeem_codes edge.
-	RedeemCodes []*RedeemCode `json:"redeem_codes,omitempty"`
-	// Subscriptions holds the value of the subscriptions edge.
-	Subscriptions []*UserSubscription `json:"subscriptions,omitempty"`
-	// UsageLogs holds the value of the usage_logs edge.
-	UsageLogs []*UsageLog `json:"usage_logs,omitempty"`
-	// Accounts holds the value of the accounts edge.
-	Accounts []*Account `json:"accounts,omitempty"`
-	// AllowedUsers holds the value of the allowed_users edge.
-	AllowedUsers []*User `json:"allowed_users,omitempty"`
-	// AccountGroups holds the value of the account_groups edge.
-	AccountGroups []*AccountGroup `json:"account_groups,omitempty"`
-	// UserAllowedGroups holds the value of the user_allowed_groups edge.
-	UserAllowedGroups []*UserAllowedGroup `json:"user_allowed_groups,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [8]bool
+	loadedTypes [1]bool
 }
 
 // APIKeysOrErr returns the APIKeys value or an error if the edge
@@ -226,69 +212,6 @@ func (e GroupEdges) APIKeysOrErr() ([]*APIKey, error) {
 		return e.APIKeys, nil
 	}
 	return nil, &NotLoadedError{edge: "api_keys"}
-}
-
-// RedeemCodesOrErr returns the RedeemCodes value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) RedeemCodesOrErr() ([]*RedeemCode, error) {
-	if e.loadedTypes[1] {
-		return e.RedeemCodes, nil
-	}
-	return nil, &NotLoadedError{edge: "redeem_codes"}
-}
-
-// SubscriptionsOrErr returns the Subscriptions value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) SubscriptionsOrErr() ([]*UserSubscription, error) {
-	if e.loadedTypes[2] {
-		return e.Subscriptions, nil
-	}
-	return nil, &NotLoadedError{edge: "subscriptions"}
-}
-
-// UsageLogsOrErr returns the UsageLogs value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) UsageLogsOrErr() ([]*UsageLog, error) {
-	if e.loadedTypes[3] {
-		return e.UsageLogs, nil
-	}
-	return nil, &NotLoadedError{edge: "usage_logs"}
-}
-
-// AccountsOrErr returns the Accounts value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) AccountsOrErr() ([]*Account, error) {
-	if e.loadedTypes[4] {
-		return e.Accounts, nil
-	}
-	return nil, &NotLoadedError{edge: "accounts"}
-}
-
-// AllowedUsersOrErr returns the AllowedUsers value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) AllowedUsersOrErr() ([]*User, error) {
-	if e.loadedTypes[5] {
-		return e.AllowedUsers, nil
-	}
-	return nil, &NotLoadedError{edge: "allowed_users"}
-}
-
-// AccountGroupsOrErr returns the AccountGroups value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) AccountGroupsOrErr() ([]*AccountGroup, error) {
-	if e.loadedTypes[6] {
-		return e.AccountGroups, nil
-	}
-	return nil, &NotLoadedError{edge: "account_groups"}
-}
-
-// UserAllowedGroupsOrErr returns the UserAllowedGroups value or an error if the edge
-// was not loaded in eager-loading.
-func (e GroupEdges) UserAllowedGroupsOrErr() ([]*UserAllowedGroup, error) {
-	if e.loadedTypes[7] {
-		return e.UserAllowedGroups, nil
-	}
-	return nil, &NotLoadedError{edge: "user_allowed_groups"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -900,41 +823,6 @@ func (_m *Group) Value(name string) (ent.Value, error) {
 // QueryAPIKeys queries the "api_keys" edge of the Group entity.
 func (_m *Group) QueryAPIKeys() *APIKeyQuery {
 	return NewGroupClient(_m.config).QueryAPIKeys(_m)
-}
-
-// QueryRedeemCodes queries the "redeem_codes" edge of the Group entity.
-func (_m *Group) QueryRedeemCodes() *RedeemCodeQuery {
-	return NewGroupClient(_m.config).QueryRedeemCodes(_m)
-}
-
-// QuerySubscriptions queries the "subscriptions" edge of the Group entity.
-func (_m *Group) QuerySubscriptions() *UserSubscriptionQuery {
-	return NewGroupClient(_m.config).QuerySubscriptions(_m)
-}
-
-// QueryUsageLogs queries the "usage_logs" edge of the Group entity.
-func (_m *Group) QueryUsageLogs() *UsageLogQuery {
-	return NewGroupClient(_m.config).QueryUsageLogs(_m)
-}
-
-// QueryAccounts queries the "accounts" edge of the Group entity.
-func (_m *Group) QueryAccounts() *AccountQuery {
-	return NewGroupClient(_m.config).QueryAccounts(_m)
-}
-
-// QueryAllowedUsers queries the "allowed_users" edge of the Group entity.
-func (_m *Group) QueryAllowedUsers() *UserQuery {
-	return NewGroupClient(_m.config).QueryAllowedUsers(_m)
-}
-
-// QueryAccountGroups queries the "account_groups" edge of the Group entity.
-func (_m *Group) QueryAccountGroups() *AccountGroupQuery {
-	return NewGroupClient(_m.config).QueryAccountGroups(_m)
-}
-
-// QueryUserAllowedGroups queries the "user_allowed_groups" edge of the Group entity.
-func (_m *Group) QueryUserAllowedGroups() *UserAllowedGroupQuery {
-	return NewGroupClient(_m.config).QueryUserAllowedGroups(_m)
 }
 
 // Update returns a builder for updating this Group.

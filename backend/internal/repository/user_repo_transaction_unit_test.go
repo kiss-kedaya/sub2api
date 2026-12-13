@@ -27,7 +27,7 @@ func TestGetByIDReusesCreditTransaction(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	mock.ExpectQuery(`SELECT .* FROM "users"`).WillReturnRows(sqlmock.NewRows([]string{"id", "email", "balance"}).AddRow(42, "fixture@example.invalid", 3.5))
-	mock.ExpectQuery(`SELECT .* FROM "user_allowed_groups"`).WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}).AddRow(42, 7))
+	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups`).WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}).AddRow(42, 7))
 	user, err := NewUserRepository(client, db).GetByID(dbent.NewTxContext(ctx, tx), 42)
 	require.NoError(t, err)
 	require.EqualValues(t, 42, user.ID)

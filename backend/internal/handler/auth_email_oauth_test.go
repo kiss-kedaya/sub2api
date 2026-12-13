@@ -12,7 +12,6 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -241,13 +240,7 @@ func TestCompleteEmailOAuthRegistrationUsesAffiliateCodeFromPendingSession(t *te
 		},
 	})
 	ctx := context.Background()
-	invitation, err := client.RedeemCode.Create().
-		SetCode("INVITE456").
-		SetType(service.RedeemTypeInvitation).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		Save(ctx)
-	require.NoError(t, err)
+	invitationID := mustInsertOAuthTestInvitation(t, ctx, client, "INVITE456")
 
 	session, err := client.PendingAuthSession.Create().
 		SetSessionToken("email-oauth-aff-session-token").
@@ -294,8 +287,7 @@ func TestCompleteEmailOAuthRegistrationUsesAffiliateCodeFromPendingSession(t *te
 	require.NoError(t, err)
 	require.Zero(t, tamperedCount)
 	require.Equal(t, []oauthEmailAffiliateBindCall{{userID: user.ID, inviterID: 2002, code: "AFF456"}}, affiliateRepo.bindCalls)
-	storedInvitation, err := client.RedeemCode.Query().Where(redeemcode.IDEQ(invitation.ID)).Only(ctx)
-	require.NoError(t, err)
+	storedInvitation := mustLoadOAuthTestInvitation(t, ctx, client, invitationID)
 	require.NotNil(t, storedInvitation.UsedBy)
 	require.Equal(t, user.ID, *storedInvitation.UsedBy)
 }

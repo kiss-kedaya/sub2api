@@ -17,10 +17,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	"github.com/Wei-Shaw/sub2api/ent/securitysecret"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -56,8 +56,61 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE user_notification_channels (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, channel_type TEXT NOT NULL, webhook_url_encrypted TEXT NOT NULL DEFAULT '', secret_encrypted TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT FALSE)`)
 	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS security_secrets (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		key TEXT NOT NULL UNIQUE,
+		value TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS settings (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		key TEXT NOT NULL UNIQUE,
+		value TEXT NOT NULL DEFAULT '',
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+func mustInsertTestSetting(t *testing.T, ctx context.Context, client *dbent.Client, key, value string) {
+	t.Helper()
+	_, err := client.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)`, key, value, time.Now().UTC())
+	require.NoError(t, err)
+}
+
+func mustInsertTestSecuritySecret(t *testing.T, ctx context.Context, client *dbent.Client, key, value string) {
+	t.Helper()
+	now := time.Now().UTC()
+	_, err := client.ExecContext(ctx, `INSERT INTO security_secrets (key, value, created_at, updated_at) VALUES ($1, $2, $3, $4)`, key, value, now, now)
+	require.NoError(t, err)
+}
+
+func testSecuritySecretExists(t *testing.T, ctx context.Context, client *dbent.Client, key string) bool {
+	t.Helper()
+	var count int
+	require.NoError(t, scanSingleRow(ctx, client, `SELECT COUNT(*) FROM security_secrets WHERE key = $1`, []any{key}, &count))
+	return count > 0
+}
+
+func testSecuritySecretCount(t *testing.T, ctx context.Context, client *dbent.Client, key string) int {
+	t.Helper()
+	var count int
+	if key == "" {
+		require.NoError(t, scanSingleRow(ctx, client, `SELECT COUNT(*) FROM security_secrets`, nil, &count))
+		return count
+	}
+	require.NoError(t, scanSingleRow(ctx, client, `SELECT COUNT(*) FROM security_secrets WHERE key = $1`, []any{key}, &count))
+	return count
+}
+
+func mustLoadTestSecuritySecretValue(t *testing.T, ctx context.Context, client *dbent.Client, key string) string {
+	t.Helper()
+	val, err := querySecuritySecretValue(ctx, client, key)
+	require.NoError(t, err)
+	return val
 }
 
 func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.Client, string, string) {
@@ -65,8 +118,7 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 		return func(t *testing.T, client *dbent.Client, _, encrypted string) {
 			raw, err := json.Marshal(content(encrypted))
 			require.NoError(t, err)
-			_, err = client.Setting.Create().SetKey(name).SetValue(string(raw)).Save(t.Context())
-			require.NoError(t, err)
+			mustInsertTestSetting(t, t.Context(), client, name, string(raw))
 		}
 	}
 	return map[string]func(*testing.T, *dbent.Client, string, string){
@@ -149,8 +201,7 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			require.NoError(t, err)
 			const prefix = "sub2api-wallet:v2:"
 			raw := prefix + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, plain, []byte(prefix))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
-			_, err = client.Setting.Create().SetKey("crypto.signer.vault").SetValue(raw).Save(t.Context())
-			require.NoError(t, err)
+			mustInsertTestSetting(t, t.Context(), client, "crypto.signer.vault", raw)
 		},
 	}
 }
@@ -170,9 +221,7 @@ func TestInstallationKeyFirstRegistrationAuthenticatesEveryDurableCiphertext(t *
 			withoutKey := &config.Config{Totp: config.TotpConfig{EncryptionKey: strings.Repeat("ab", 32)}}
 			err = ensureBootstrapSecrets(t.Context(), client, withoutKey)
 			require.ErrorContains(t, err, "requires the original TOTP_ENCRYPTION_KEY")
-			exists, queryErr := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-			require.NoError(t, queryErr)
-			require.False(t, exists)
+			require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 
 			// A syntactically valid but incorrect key must never be registered.
 			wrong := &config.Config{Totp: config.TotpConfig{EncryptionKey: strings.Repeat("ab", 32), EncryptionKeyConfigured: true}}
@@ -180,9 +229,7 @@ func TestInstallationKeyFirstRegistrationAuthenticatesEveryDurableCiphertext(t *
 			require.ErrorContains(t, err, "cannot decrypt existing")
 			require.NotContains(t, err.Error(), encrypted)
 			require.NotContains(t, err.Error(), wrong.Totp.EncryptionKey)
-			exists, queryErr = client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-			require.NoError(t, queryErr)
-			require.False(t, exists)
+			require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 
 			correct := &config.Config{Totp: config.TotpConfig{EncryptionKey: original, EncryptionKeyConfigured: true}}
 			require.NoError(t, ensureBootstrapSecrets(t.Context(), client, correct))
@@ -191,9 +238,7 @@ func TestInstallationKeyFirstRegistrationAuthenticatesEveryDurableCiphertext(t *
 			// An environment key is authoritative and is never written back: the
 			// transitional row stays absent so deleting it in the database is
 			// permanent.
-			exists, queryErr = client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-			require.NoError(t, queryErr)
-			require.False(t, exists, "environment key must not be persisted into security_secrets")
+			require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP), "environment key must not be persisted into security_secrets")
 			restarted := &config.Config{Totp: config.TotpConfig{EncryptionKey: original, EncryptionKeyConfigured: true}}
 			require.NoError(t, ensureBootstrapSecrets(t.Context(), client, restarted))
 			require.True(t, restarted.Totp.EncryptionKey == original, "restart must keep using the environment key")
@@ -217,9 +262,7 @@ func TestInstallationKeyChecksAllCiphertextsBeforePersisting(t *testing.T) {
 	fixtures["plugin"](t, client, key, "corrupted-fixture-ciphertext")
 	cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: key, EncryptionKeyConfigured: true}}
 	require.ErrorContains(t, ensureBootstrapSecrets(t.Context(), client, cfg), "cannot decrypt existing plugin")
-	exists, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-	require.NoError(t, err)
-	require.False(t, exists)
+	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 }
 
 func TestInstallationKeyRejectsMalformedV2PaymentConfigWithoutPanic(t *testing.T) {
@@ -233,9 +276,7 @@ func TestInstallationKeyRejectsMalformedV2PaymentConfigWithoutPanic(t *testing.T
 
 	cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: key, EncryptionKeyConfigured: true}}
 	require.ErrorContains(t, ensureBootstrapSecrets(t.Context(), client, cfg), "cannot decrypt existing payment provider configuration")
-	exists, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-	require.NoError(t, err)
-	require.False(t, exists)
+	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 }
 
 func TestInstallationKeyAcceptsLegacyPlaintextS3Compatibility(t *testing.T) {
@@ -243,8 +284,7 @@ func TestInstallationKeyAcceptsLegacyPlaintextS3Compatibility(t *testing.T) {
 		t.Run(fmt.Sprintf("configured_%v", configured), func(t *testing.T) {
 			client := newSecuritySecretTestClient(t)
 			for _, name := range []string{"backup_s3_config", "image_storage_config"} {
-				_, err := client.Setting.Create().SetKey(name).SetValue(`{"secret_access_key":"legacy-plaintext-credential"}`).Save(t.Context())
-				require.NoError(t, err)
+				mustInsertTestSetting(t, t.Context(), client, name, `{"secret_access_key":"legacy-plaintext-credential"}`)
 			}
 			cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: strings.Repeat("ab", 32), EncryptionKeyConfigured: configured}}
 			require.NoError(t, ensureBootstrapSecrets(t.Context(), client, cfg))
@@ -306,18 +346,15 @@ func TestEnsureBootstrapSecretsGenerateAndPersistJWTSecret(t *testing.T) {
 	require.NotEmpty(t, cfg.JWT.Secret)
 	require.GreaterOrEqual(t, len([]byte(cfg.JWT.Secret)), 32)
 
-	stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).Only(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, cfg.JWT.Secret, stored.Value)
+	require.Equal(t, cfg.JWT.Secret, mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT))
 }
 
 func TestEnsureBootstrapSecretsLoadExistingJWTSecret(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyJWT).SetValue("existing-jwt-secret-32bytes-long!!!!").Save(context.Background())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, context.Background(), client, securitySecretKeyJWT, "existing-jwt-secret-32bytes-long!!!!")
 
 	cfg := &config.Config{}
-	err = ensureBootstrapSecrets(context.Background(), client, cfg)
+	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.NoError(t, err)
 	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", cfg.JWT.Secret)
 }
@@ -334,9 +371,7 @@ func TestEnsureBootstrapSecretsReadOnlyTestModeNeverCreatesJWTSecret(t *testing.
 			err := ensureBootstrapSecrets(context.Background(), client, cfg)
 			require.NoError(t, err)
 			require.Equal(t, "crypto-test-jwt-secret-never-reused-0001", cfg.JWT.Secret)
-			count, countErr := client.SecuritySecret.Query().Count(context.Background())
-			require.NoError(t, countErr)
-			require.Zero(t, count)
+			require.Zero(t, testSecuritySecretCount(t, context.Background(), client, ""))
 
 			missing := &config.Config{}
 			require.ErrorContains(t, ensureBootstrapSecrets(context.Background(), client, missing), "separate JWT_SECRET")
@@ -370,8 +405,7 @@ func TestTOTPInstallationKeyPersistsAcrossRestartsAndInstances(t *testing.T) {
 func TestTOTPInstallationKeyEnvironmentIsAuthoritativeAndNeverPersisted(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
 	legacy := strings.Repeat("ef", 32)
-	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyTOTP).SetValue(legacy).Save(t.Context())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, t.Context(), client, securitySecretKeyTOTP, legacy)
 
 	// Without an environment key the transitional database row is used and
 	// reported as the database source.
@@ -387,9 +421,7 @@ func TestTOTPInstallationKeyEnvironmentIsAuthoritativeAndNeverPersisted(t *testi
 	require.NoError(t, ensureBootstrapSecrets(t.Context(), client, env))
 	require.Equal(t, replacement, env.Totp.EncryptionKey)
 	require.Equal(t, config.TotpEncryptionKeySourceEnv, env.Totp.EncryptionKeySource)
-	stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Only(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, legacy, stored.Value, "environment migration must not rewrite the transitional row")
+	require.Equal(t, legacy, mustLoadTestSecuritySecretValue(t, t.Context(), client, securitySecretKeyTOTP), "environment migration must not rewrite the transitional row")
 }
 
 func TestTOTPInstallationKeyEnvironmentOnlyBootstrapDoesNotWriteRow(t *testing.T) {
@@ -399,16 +431,13 @@ func TestTOTPInstallationKeyEnvironmentOnlyBootstrapDoesNotWriteRow(t *testing.T
 	require.NoError(t, ensureBootstrapSecrets(t.Context(), client, cfg))
 	require.Equal(t, key, cfg.Totp.EncryptionKey)
 	require.Equal(t, config.TotpEncryptionKeySourceEnv, cfg.Totp.EncryptionKeySource)
-	exists, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-	require.NoError(t, err)
-	require.False(t, exists, "an environment key must never create the transitional database row")
+	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP), "an environment key must never create the transitional database row")
 }
 
 func TestTOTPInstallationKeyLogsFallbackAndMismatchWarningsWithoutKeyMaterial(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
 	legacy := strings.Repeat("ef", 32)
-	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyTOTP).SetValue(legacy).Save(t.Context())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, t.Context(), client, securitySecretKeyTOTP, legacy)
 
 	var captured bytes.Buffer
 	previous := log.Writer()
@@ -444,9 +473,7 @@ func TestTOTPInstallationKeyMissingEverywhereFailsWithoutDataLoss(t *testing.T) 
 
 	// Fail closed without deleting or replacing anything: no generated row and
 	// the existing ciphertext is untouched.
-	exists, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-	require.NoError(t, err)
-	require.False(t, exists)
+	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 	reloaded, err := client.User.Get(t.Context(), user.ID)
 	require.NoError(t, err)
 	require.Equal(t, encrypted, *reloaded.TotpSecretEncrypted)
@@ -456,8 +483,7 @@ func TestTOTPInstallationKeyRejectsMalformedStoredKey(t *testing.T) {
 	for _, value := range []string{strings.Repeat("x", 64), strings.Repeat("a", 32), strings.Repeat("ab", 33)} {
 		t.Run(value, func(t *testing.T) {
 			client := newSecuritySecretTestClient(t)
-			_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyTOTP).SetValue(value).Save(t.Context())
-			require.NoError(t, err)
+			mustInsertTestSecuritySecret(t, t.Context(), client, securitySecretKeyTOTP, value)
 			require.ErrorContains(t, ensureBootstrapSecrets(t.Context(), client, &config.Config{}), "stored TOTP installation key")
 		})
 	}
@@ -465,12 +491,9 @@ func TestTOTPInstallationKeyRejectsMalformedStoredKey(t *testing.T) {
 
 func TestTOTPInstallationKeyNeverReplacesExistingWalletCiphertext(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	_, err := client.Setting.Create().SetKey("crypto.signer.vault").SetValue("opaque-existing-encrypted-vault").Save(t.Context())
-	require.NoError(t, err)
+	mustInsertTestSetting(t, t.Context(), client, "crypto.signer.vault", "opaque-existing-encrypted-vault")
 	require.ErrorContains(t, ensureBootstrapSecrets(t.Context(), client, &config.Config{}), "requires the original")
-	exists, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Exist(t.Context())
-	require.NoError(t, err)
-	require.False(t, exists)
+	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
 }
 
 func TestReadOnlyTOTPInstallationKeyLoadsWithoutWriting(t *testing.T) {
@@ -479,23 +502,19 @@ func TestReadOnlyTOTPInstallationKeyLoadsWithoutWriting(t *testing.T) {
 	cfg := &config.Config{JWT: config.JWTConfig{Secret: "isolated-review-jwt-secret-at-least-32-bytes"}}
 	require.ErrorContains(t, ensureBootstrapSecrets(t.Context(), client, cfg), "existing persistent installation key")
 	key := strings.Repeat("ba", 32)
-	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyTOTP).SetValue(key).Save(t.Context())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, t.Context(), client, securitySecretKeyTOTP, key)
 	require.NoError(t, ensureBootstrapSecrets(t.Context(), client, cfg))
 	require.Equal(t, key, cfg.Totp.EncryptionKey)
 	require.True(t, cfg.Totp.EncryptionKeyPersistent)
-	count, err := client.SecuritySecret.Query().Count(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, count, "read-only bootstrap must not create a JWT or TOTP secret")
+	require.Equal(t, 1, testSecuritySecretCount(t, t.Context(), client, ""), "read-only bootstrap must not create a JWT or TOTP secret")
 }
 
 func TestEnsureBootstrapSecretsRejectInvalidStoredSecret(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyJWT).SetValue("too-short").Save(context.Background())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, context.Background(), client, securitySecretKeyJWT, "too-short")
 
 	cfg := &config.Config{}
-	err = ensureBootstrapSecrets(context.Background(), client, cfg)
+	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "at least 32 bytes")
 }
@@ -509,9 +528,7 @@ func TestEnsureBootstrapSecretsPersistConfiguredJWTSecret(t *testing.T) {
 	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.NoError(t, err)
 
-	stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).Only(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "configured-jwt-secret-32bytes-long!!", stored.Value)
+	require.Equal(t, "configured-jwt-secret-32bytes-long!!", mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT))
 }
 
 func TestEnsureBootstrapSecretsConfiguredSecretTooShort(t *testing.T) {
@@ -525,29 +542,19 @@ func TestEnsureBootstrapSecretsConfiguredSecretTooShort(t *testing.T) {
 
 func TestEnsureBootstrapSecretsConfiguredSecretDuplicateIgnored(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	_, err := client.SecuritySecret.Create().
-		SetKey(securitySecretKeyJWT).
-		SetValue("existing-jwt-secret-32bytes-long!!!!").
-		Save(context.Background())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, context.Background(), client, securitySecretKeyJWT, "existing-jwt-secret-32bytes-long!!!!")
 
 	cfg := &config.Config{JWT: config.JWTConfig{Secret: "another-configured-jwt-secret-32!!!!"}}
-	err = ensureBootstrapSecrets(context.Background(), client, cfg)
+	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.NoError(t, err)
 
-	stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).Only(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", stored.Value)
+	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT))
 	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", cfg.JWT.Secret)
 }
 
 func TestGetOrCreateGeneratedSecuritySecretTrimmedExistingValue(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	_, err := client.SecuritySecret.Create().
-		SetKey("trimmed_key").
-		SetValue("  existing-trimmed-secret-32bytes-long!!  ").
-		Save(context.Background())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, context.Background(), client, "trimmed_key", "  existing-trimmed-secret-32bytes-long!!  ")
 
 	value, created, err := getOrCreateGeneratedSecuritySecret(context.Background(), client, "trimmed_key", 32)
 	require.NoError(t, err)
@@ -607,9 +614,7 @@ func TestGetOrCreateGeneratedSecuritySecretConcurrentCreation(t *testing.T) {
 	require.GreaterOrEqual(t, createdCount, 1)
 	require.LessOrEqual(t, createdCount, 1)
 
-	count, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(key)).Count(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, testSecuritySecretCount(t, context.Background(), client, key))
 }
 
 func TestGetOrCreateGeneratedSecuritySecretGenerateError(t *testing.T) {
@@ -642,9 +647,7 @@ func TestCreateSecuritySecretIfAbsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "valid-jwt-secret-value-32bytes-long", stored)
 
-	count, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ("abc")).Count(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, testSecuritySecretCount(t, context.Background(), client, "abc"))
 }
 
 func TestCreateSecuritySecretIfAbsentValidationError(t *testing.T) {
@@ -668,16 +671,11 @@ func TestCreateSecuritySecretIfAbsentExecError(t *testing.T) {
 
 func TestQuerySecuritySecretWithRetrySuccess(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
-	created, err := client.SecuritySecret.Create().
-		SetKey("retry_success_key").
-		SetValue("retry-success-jwt-secret-value-32!!").
-		Save(context.Background())
-	require.NoError(t, err)
+	mustInsertTestSecuritySecret(t, context.Background(), client, "retry_success_key", "retry-success-jwt-secret-value-32!!")
 
 	got, err := querySecuritySecretWithRetry(context.Background(), client, "retry_success_key")
 	require.NoError(t, err)
-	require.Equal(t, created.ID, got.ID)
-	require.Equal(t, "retry-success-jwt-secret-value-32!!", got.Value)
+	require.Equal(t, "retry-success-jwt-secret-value-32!!", got)
 }
 
 func TestQuerySecuritySecretWithRetryExhausted(t *testing.T) {

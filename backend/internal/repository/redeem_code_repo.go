@@ -2,21 +2,19 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/group"
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -26,6 +24,175 @@ type redeemCodeRepository struct {
 
 func NewRedeemCodeRepository(client *dbent.Client) service.RedeemCodeRepository {
 	return &redeemCodeRepository{client: client}
+}
+
+const (
+	redeemCodeSearchMaxUserIDs = 500
+	redeemCodeInsertBatchSize  = 500
+
+	redeemCodeColumns = `
+		id, code, code_hash, code_prefix, type, value, status, used_by, used_at,
+		notes, source_ref, created_at, expires_at, group_id, validity_days, subsite_id`
+)
+
+func scanRedeemCodeRow(rows *sql.Rows) (service.RedeemCode, error) {
+	var (
+		rc         service.RedeemCode
+		code       sql.NullString
+		codeHash   sql.NullString
+		codePrefix sql.NullString
+		usedBy     sql.NullInt64
+		usedAt     sql.NullTime
+		notes      sql.NullString
+		sourceRef  sql.NullString
+		expiresAt  sql.NullTime
+		groupID    sql.NullInt64
+		subsiteID  sql.NullInt64
+	)
+	if err := rows.Scan(
+		&rc.ID,
+		&code,
+		&codeHash,
+		&codePrefix,
+		&rc.Type,
+		&rc.Value,
+		&rc.Status,
+		&usedBy,
+		&usedAt,
+		&notes,
+		&sourceRef,
+		&rc.CreatedAt,
+		&expiresAt,
+		&groupID,
+		&rc.ValidityDays,
+		&subsiteID,
+	); err != nil {
+		return service.RedeemCode{}, err
+	}
+	if code.Valid {
+		rc.Code = code.String
+	}
+	if codeHash.Valid {
+		rc.CodeHash = codeHash.String
+	}
+	if codePrefix.Valid {
+		rc.CodePrefix = codePrefix.String
+	}
+	if usedBy.Valid {
+		v := usedBy.Int64
+		rc.UsedBy = &v
+	}
+	if usedAt.Valid {
+		t := usedAt.Time
+		rc.UsedAt = &t
+	}
+	if notes.Valid {
+		rc.Notes = notes.String
+	}
+	if sourceRef.Valid {
+		rc.SourceRef = sourceRef.String
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		rc.ExpiresAt = &t
+	}
+	if groupID.Valid {
+		v := groupID.Int64
+		rc.GroupID = &v
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		rc.SubsiteID = &v
+	}
+	return rc, nil
+}
+
+func queryRedeemCodeRows(ctx context.Context, q sqlQueryer, query string, args ...any) (out []service.RedeemCode, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	out = make([]service.RedeemCode, 0)
+	for rows.Next() {
+		rc, scanErr := scanRedeemCodeRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func querySingleRedeemCode(ctx context.Context, q sqlQueryer, query string, args ...any) (out *service.RedeemCode, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, sql.ErrNoRows
+	}
+	rc, err := scanRedeemCodeRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &rc, nil
+}
+
+func redeemCodeInsertArgs(c *service.RedeemCode, now time.Time) []any {
+	var expiresAt, usedBy, usedAt, groupID, subsiteID, sourceRef any
+	if c.ExpiresAt != nil {
+		expiresAt = *c.ExpiresAt
+	}
+	if c.UsedBy != nil {
+		usedBy = *c.UsedBy
+	}
+	if c.UsedAt != nil {
+		usedAt = *c.UsedAt
+	}
+	if c.GroupID != nil {
+		groupID = *c.GroupID
+	}
+	if c.SubsiteID != nil {
+		subsiteID = *c.SubsiteID
+	}
+	if c.SourceRef != "" {
+		sourceRef = c.SourceRef
+	}
+	return []any{
+		c.Type,
+		c.Value,
+		c.Status,
+		c.Notes,
+		sourceRef,
+		c.ValidityDays,
+		c.CodeHash,
+		c.CodePrefix,
+		expiresAt,
+		usedBy,
+		usedAt,
+		groupID,
+		subsiteID,
+		now,
+	}
 }
 
 // Create 写入一张卡密：库里只落 sha256 哈希与前缀，明文列写 NULL。
@@ -41,29 +208,17 @@ func (r *redeemCodeRepository) Create(ctx context.Context, code *service.RedeemC
 		return errors.New("redeem code hash is required")
 	}
 	client := clientFromContext(ctx, r.client)
-	create := client.RedeemCode.Create().
-		SetType(code.Type).
-		SetValue(code.Value).
-		SetStatus(code.Status).
-		SetNotes(code.Notes).
-		SetValidityDays(code.ValidityDays).
-		SetCodeHash(code.CodeHash).
-		SetCodePrefix(code.CodePrefix).
-		SetNillableExpiresAt(code.ExpiresAt).
-		SetNillableUsedBy(code.UsedBy).
-		SetNillableUsedAt(code.UsedAt).
-		SetNillableGroupID(code.GroupID).
-		SetNillableSubsiteID(code.SubsiteID)
-	// 合成流水行（链上充值扣回）带来源引用；真实卡密留空。
-	if code.SourceRef != "" {
-		create.SetSourceRef(code.SourceRef)
-	}
-	created, err := create.Save(ctx)
-	if err != nil {
+	now := time.Now().UTC()
+	const query = `
+		INSERT INTO redeem_codes (
+			type, value, status, notes, source_ref, validity_days,
+			code_hash, code_prefix, expires_at, used_by, used_at,
+			group_id, subsite_id, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		RETURNING id, created_at`
+	if err := scanSingleRow(ctx, client, query, redeemCodeInsertArgs(code, now), &code.ID, &code.CreatedAt); err != nil {
 		return err
 	}
-	code.ID = created.ID
-	code.CreatedAt = created.CreatedAt
 	return r.upsertRedeemCodeHash(ctx, code.ID, code.CodeHash, code.CodePrefix)
 }
 
@@ -73,64 +228,92 @@ func (r *redeemCodeRepository) CreateBatch(ctx context.Context, codes []service.
 		return nil
 	}
 
-	client := clientFromContext(ctx, r.client)
-	builders := make([]*dbent.RedeemCodeCreate, 0, len(codes))
 	for i := range codes {
-		c := &codes[i]
-		c.EnsureCodeHash()
-		if c.CodeHash == "" {
+		codes[i].EnsureCodeHash()
+		if codes[i].CodeHash == "" {
 			return fmt.Errorf("create redeem code batch: row %d has no code hash", i)
 		}
-		b := client.RedeemCode.Create().
-			SetType(c.Type).
-			SetValue(c.Value).
-			SetStatus(c.Status).
-			SetNotes(c.Notes).
-			SetValidityDays(c.ValidityDays).
-			SetCodeHash(c.CodeHash).
-			SetCodePrefix(c.CodePrefix).
-			SetNillableExpiresAt(c.ExpiresAt).
-			SetNillableUsedBy(c.UsedBy).
-			SetNillableUsedAt(c.UsedAt).
-			SetNillableGroupID(c.GroupID).
-			SetNillableSubsiteID(c.SubsiteID)
-		if c.SourceRef != "" {
-			b.SetSourceRef(c.SourceRef)
-		}
-		builders = append(builders, b)
 	}
 
-	created, err := client.RedeemCode.CreateBulk(builders...).Save(ctx)
-	if err != nil {
-		return err
+	client := clientFromContext(ctx, r.client)
+	now := time.Now().UTC()
+	ledger := make([]dbentRedeemCodeIdentity, 0, len(codes))
+
+	for start := 0; start < len(codes); start += redeemCodeInsertBatchSize {
+		end := start + redeemCodeInsertBatchSize
+		if end > len(codes) {
+			end = len(codes)
+		}
+		chunk := codes[start:end]
+		const colsPerRow = 14
+		var sb strings.Builder
+		_, _ = sb.WriteString(`INSERT INTO redeem_codes (
+			type, value, status, notes, source_ref, validity_days,
+			code_hash, code_prefix, expires_at, used_by, used_at,
+			group_id, subsite_id, created_at
+		) VALUES `)
+		args := make([]any, 0, len(chunk)*colsPerRow)
+		for i := range chunk {
+			if i > 0 {
+				_ = sb.WriteByte(',')
+			}
+			_ = sb.WriteByte('(')
+			_, _ = sb.WriteString(sqlPlaceholders(i*colsPerRow+1, colsPerRow))
+			_ = sb.WriteByte(')')
+			args = append(args, redeemCodeInsertArgs(&chunk[i], now)...)
+		}
+		_, _ = sb.WriteString(` RETURNING id, created_at`)
+
+		rows, err := client.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return err
+		}
+		idx := 0
+		for rows.Next() {
+			if idx >= len(chunk) {
+				_ = rows.Close()
+				return fmt.Errorf("create redeem code batch: returned more rows than inserted")
+			}
+			if scanErr := rows.Scan(&codes[start+idx].ID, &codes[start+idx].CreatedAt); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			ledger = append(ledger, dbentRedeemCodeIdentity{
+				ID:     codes[start+idx].ID,
+				Hash:   codes[start+idx].CodeHash,
+				Prefix: codes[start+idx].CodePrefix,
+			})
+			idx++
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if idx != len(chunk) {
+			return fmt.Errorf("create redeem code batch: inserted %d of %d rows", idx, len(chunk))
+		}
 	}
-	if len(created) != len(codes) {
-		return fmt.Errorf("create redeem code batch: inserted %d of %d rows", len(created), len(codes))
-	}
-	ledger := make([]dbentRedeemCodeIdentity, 0, len(created))
-	for i := range created {
-		codes[i].ID = created[i].ID
-		codes[i].CreatedAt = created[i].CreatedAt
-		ledger = append(ledger, dbentRedeemCodeIdentity{
-			ID:     created[i].ID,
-			Hash:   codes[i].CodeHash,
-			Prefix: codes[i].CodePrefix,
-		})
-	}
+
 	return r.upsertRedeemCodeHashesBatch(ctx, ledger)
 }
 
 func (r *redeemCodeRepository) GetByID(ctx context.Context, id int64) (*service.RedeemCode, error) {
-	m, err := r.client.RedeemCode.Query().
-		Where(redeemcode.IDEQ(id)).
-		Only(ctx)
+	rc, err := querySingleRedeemCode(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+redeemCodeColumns+` FROM redeem_codes WHERE id = $1`,
+		id,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrRedeemCodeNotFound
 		}
 		return nil, err
 	}
-	return redeemCodeEntityToService(m), nil
+	return rc, nil
 }
 
 // GetByCode 按明文卡密查询：先查 sha256 哈希，未命中再回退历史明文列。
@@ -144,25 +327,31 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 	if normalized == "" {
 		return nil, service.ErrRedeemCodeNotFound
 	}
-
-	m, err := r.client.RedeemCode.Query().
-		Where(redeemcode.CodeHashEQ(service.HashRedeemCode(normalized))).
-		Only(ctx)
-	if err != nil && !dbent.IsNotFound(err) {
+	client := clientFromContext(ctx, r.client)
+	rc, err := querySingleRedeemCode(
+		ctx,
+		client,
+		`SELECT `+redeemCodeColumns+` FROM redeem_codes WHERE code_hash = $1 LIMIT 1`,
+		service.HashRedeemCode(normalized),
+	)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if dbent.IsNotFound(err) {
-		m, err = r.client.RedeemCode.Query().
-			Where(redeemcode.CodeEQ(normalized)).
-			Only(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		rc, err = querySingleRedeemCode(
+			ctx,
+			client,
+			`SELECT `+redeemCodeColumns+` FROM redeem_codes WHERE code = $1 LIMIT 1`,
+			normalized,
+		)
 		if err != nil {
-			if dbent.IsNotFound(err) {
+			if errors.Is(err, sql.ErrNoRows) {
 				return nil, service.ErrRedeemCodeNotFound
 			}
 			return nil, err
 		}
 	}
-	return redeemCodeEntityToService(m), nil
+	return rc, nil
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
@@ -170,44 +359,41 @@ func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
 	// Atomically refuse deleting redeemed codes (by status or redemption metadata)
 	// so redemption history used by owner_net_funded, funding_breakdown, and audit
 	// trails can never be erased even if status was mutated or under concurrent use.
-	affected, err := client.RedeemCode.Delete().
-		Where(
-			redeemcode.IDEQ(id),
-			redeemcode.StatusNEQ(service.StatusUsed),
-			redeemcode.UsedByIsNil(),
-			redeemcode.UsedAtIsNil(),
-		).
-		Exec(ctx)
+	res, err := client.ExecContext(
+		ctx,
+		`DELETE FROM redeem_codes WHERE id = $1 AND status <> $2 AND used_by IS NULL AND used_at IS NULL`,
+		id, service.StatusUsed,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
 	if affected > 0 {
 		return nil
 	}
-	existsRedeemed, err := client.RedeemCode.Query().
-		Where(
-			redeemcode.IDEQ(id),
-			redeemcode.Or(
-				redeemcode.StatusEQ(service.StatusUsed),
-				redeemcode.UsedByNotNil(),
-				redeemcode.UsedAtNotNil(),
-			),
-		).
-		Exist(ctx)
-	if err != nil {
-		return err
-	}
-	if existsRedeemed {
+	var marker int
+	err = scanSingleRow(
+		ctx,
+		client,
+		`SELECT 1 FROM redeem_codes WHERE id = $1 AND (status = $2 OR used_by IS NOT NULL OR used_at IS NOT NULL) LIMIT 1`,
+		[]any{id, service.StatusUsed},
+		&marker,
+	)
+	if err == nil {
 		return service.ErrRedeemCodeDeleteUsed
 	}
-	return nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 func (r *redeemCodeRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	return r.ListWithFilters(ctx, params, "", "", "")
 }
-
-const redeemCodeSearchMaxUserIDs = 500
 
 func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, codeType, status, search string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	if r == nil || r.client == nil {
@@ -215,39 +401,35 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 	}
 	// crypto_revoke / invoice_fee / invoice_fee_refund 均为系统写入的合成余额流水行，
 	// 不是卡密：后台「卡密管理/导出」必须排除它们；用户/后台余额明细走 ListByUserPaginated 不受影响。
-	preds := []dbpredicate.RedeemCode{
-		redeemcode.TypeNotIn(
-			service.RedeemTypeCryptoRevoke,
-			service.RedeemTypeInvoiceFee,
-			service.RedeemTypeInvoiceFeeRefund,
-		),
+	whereParts := []string{`type NOT IN ($1, $2, $3)`}
+	baseArgs := []any{
+		service.RedeemTypeCryptoRevoke,
+		service.RedeemTypeInvoiceFee,
+		service.RedeemTypeInvoiceFeeRefund,
 	}
 
 	if codeType != "" {
-		preds = append(preds, redeemcode.TypeEQ(codeType))
+		baseArgs = append(baseArgs, codeType)
+		whereParts = append(whereParts, fmt.Sprintf(`type = $%d`, len(baseArgs)))
 	}
 	if status != "" {
-		now := time.Now()
+		now := time.Now().UTC()
 		switch status {
 		case service.StatusExpired:
-			preds = append(preds, redeemcode.Or(
-				redeemcode.StatusEQ(service.StatusExpired),
-				redeemcode.And(
-					redeemcode.StatusEQ(service.StatusUnused),
-					redeemcode.ExpiresAtNotNil(),
-					redeemcode.ExpiresAtLTE(now),
-				),
+			baseArgs = append(baseArgs, service.StatusExpired, service.StatusUnused, now)
+			whereParts = append(whereParts, fmt.Sprintf(
+				`(status = $%d OR (status = $%d AND expires_at IS NOT NULL AND expires_at <= $%d))`,
+				len(baseArgs)-2, len(baseArgs)-1, len(baseArgs),
 			))
 		case service.StatusUnused:
-			preds = append(preds,
-				redeemcode.StatusEQ(service.StatusUnused),
-				redeemcode.Or(
-					redeemcode.ExpiresAtIsNil(),
-					redeemcode.ExpiresAtGT(now),
-				),
-			)
+			baseArgs = append(baseArgs, service.StatusUnused, now)
+			whereParts = append(whereParts, fmt.Sprintf(
+				`(status = $%d AND (expires_at IS NULL OR expires_at > $%d))`,
+				len(baseArgs)-1, len(baseArgs),
+			))
 		default:
-			preds = append(preds, redeemcode.StatusEQ(status))
+			baseArgs = append(baseArgs, status)
+			whereParts = append(whereParts, fmt.Sprintf(`status = $%d`, len(baseArgs)))
 		}
 	}
 	if search = strings.TrimSpace(search); search != "" {
@@ -277,59 +459,60 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 			return nil, nil, err
 		}
 
-		orConds := make([]dbpredicate.RedeemCode, 0, 4)
+		orConds := make([]string, 0, 4)
 		if normalizedSearch := service.NormalizeRedeemCode(search); normalizedSearch != "" {
-			orConds = append(orConds,
-				redeemcode.CodeHashEQ(service.HashRedeemCode(normalizedSearch)),
-				redeemcode.CodeEQ(normalizedSearch),
-			)
+			baseArgs = append(baseArgs, service.HashRedeemCode(normalizedSearch))
+			orConds = append(orConds, fmt.Sprintf(`code_hash = $%d`, len(baseArgs)))
+			baseArgs = append(baseArgs, normalizedSearch)
+			orConds = append(orConds, fmt.Sprintf(`code = $%d`, len(baseArgs)))
 			if prefix := service.RedeemCodePrefixFromPlaintext(normalizedSearch); prefix != "" {
-				orConds = append(orConds, redeemcode.CodePrefixHasPrefix(prefix))
+				baseArgs = append(baseArgs, escapeLikePattern(prefix)+"%")
+				orConds = append(orConds, fmt.Sprintf(`code_prefix LIKE $%d ESCAPE '\'`, len(baseArgs)))
 			}
 		}
 		if len(matchedUserIDs) > 0 {
-			orConds = append(orConds, redeemcode.UsedByIn(matchedUserIDs...))
+			start := len(baseArgs) + 1
+			for _, uid := range matchedUserIDs {
+				baseArgs = append(baseArgs, uid)
+			}
+			orConds = append(orConds, fmt.Sprintf(`used_by IN (%s)`, sqlPlaceholders(start, len(matchedUserIDs))))
 		}
 		if len(orConds) > 0 {
-			preds = append(preds, redeemcode.Or(orConds...))
+			whereParts = append(whereParts, "("+strings.Join(orConds, " OR ")+")")
 		}
 	}
 
-	codesQuery := r.client.RedeemCode.Query().
-		Where(preds...).
-		WithUser().
-		WithGroup().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range redeemCodeListOrder(params) {
-		codesQuery = codesQuery.Order(order)
-	}
+	whereSQL := strings.Join(whereParts, " AND ")
 	countCap := boundedListCountLimit(params.Offset(), params.Limit())
+	countQuery, countArgs := redeemCodeBoundedCountSQL(whereSQL, baseArgs, countCap)
+	listArgs := append(append([]any(nil), baseArgs...), params.Limit(), params.Offset())
+	listQuery := fmt.Sprintf(
+		`SELECT %s FROM redeem_codes WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+		redeemCodeColumns, whereSQL, redeemCodeListOrderSQL(params), len(baseArgs)+1, len(baseArgs)+2,
+	)
 
+	client := clientFromContext(ctx, r.client)
 	var (
-		total int
-		codes []*dbent.RedeemCode
+		total int64
+		codes []service.RedeemCode
 		err   error
 	)
 	if !canParallelizeEntClient(ctx, r.client) {
-		total, err = r.boundedCount(ctx, preds, countCap)
-		if err != nil {
+		if err = scanSingleRow(ctx, client, countQuery, countArgs, &total); err != nil {
 			return nil, nil, err
 		}
-		codes, err = codesQuery.All(ctx)
+		codes, err = queryRedeemCodeRows(ctx, client, listQuery, listArgs...)
 		if err != nil {
 			return nil, nil, err
 		}
 	} else {
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
-			var countErr error
-			total, countErr = r.boundedCount(gctx, preds, countCap)
-			return countErr
+			return scanSingleRow(gctx, client, countQuery, countArgs, &total)
 		})
 		g.Go(func() error {
 			var listErr error
-			codes, listErr = codesQuery.All(gctx)
+			codes, listErr = queryRedeemCodeRows(gctx, client, listQuery, listArgs...)
 			return listErr
 		})
 		if err = g.Wait(); err != nil {
@@ -337,74 +520,115 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		}
 	}
 
-	outCodes := redeemCodeEntitiesToService(codes)
+	if err := r.attachRedeemCodeRelations(ctx, client, codes, true, true); err != nil {
+		return nil, nil, err
+	}
 
-	return outCodes, paginationResultFromTotal(int64(total), params), nil
+	return codes, paginationResultFromTotal(total, params), nil
 }
 
-func redeemCodeBoundedCountQuery(dialectName string, preds []dbpredicate.RedeemCode, countCap int) (string, []any) {
-	sub := entsql.Dialect(dialectName).
-		SelectExpr(entsql.Expr("1")).
-		From(entsql.Table(redeemcode.Table)).
-		Limit(countCap)
-	for _, p := range preds {
-		p(sub)
+func redeemCodeBoundedCountSQL(whereSQL string, baseArgs []any, countCap int) (string, []any) {
+	args := make([]any, 0, len(baseArgs)+1)
+	args = append(args, baseArgs...)
+	args = append(args, countCap)
+	var sub string
+	if strings.TrimSpace(whereSQL) == "" {
+		sub = fmt.Sprintf(`SELECT 1 FROM redeem_codes LIMIT $%d`, len(args))
+	} else {
+		sub = fmt.Sprintf(`SELECT 1 FROM redeem_codes WHERE %s LIMIT $%d`, whereSQL, len(args))
 	}
-	outer := entsql.Dialect(dialectName).
-		Select(entsql.Count("*")).
-		From(sub.As("_c"))
-	return outer.Query()
+	return `SELECT COUNT(*) FROM (` + sub + `) AS _c`, args
 }
 
-func (r *redeemCodeRepository) boundedCount(ctx context.Context, preds []dbpredicate.RedeemCode, countCap int) (int, error) {
-	dialectName := dialect.Postgres
-	if r.client != nil && r.client.Driver() != nil {
-		dialectName = r.client.Driver().Dialect()
-	}
-	query, args := redeemCodeBoundedCountQuery(dialectName, preds, countCap)
-	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		return 0, rows.Err()
-	}
-	var total int
-	if err := rows.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, rows.Err()
-}
-
-func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {
+func redeemCodeListOrderSQL(params pagination.PaginationParams) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
 
 	var field string
 	switch sortBy {
 	case "type":
-		field = redeemcode.FieldType
+		field = "type"
 	case "value":
-		field = redeemcode.FieldValue
+		field = "value"
 	case "status":
-		field = redeemcode.FieldStatus
+		field = "status"
 	case "used_at":
-		field = redeemcode.FieldUsedAt
+		field = "used_at"
 	case "created_at":
-		field = redeemcode.FieldCreatedAt
+		field = "created_at"
 	case "expires_at":
-		field = redeemcode.FieldExpiresAt
+		field = "expires_at"
 	case "code":
-		field = redeemcode.FieldCode
+		field = "code"
 	default:
-		field = redeemcode.FieldID
+		field = "id"
 	}
 
 	if sortOrder == pagination.SortOrderAsc {
-		return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(redeemcode.FieldID)}
+		if field == "id" {
+			return "id ASC"
+		}
+		return field + " ASC, id ASC"
 	}
-	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(redeemcode.FieldID)}
+	if field == "id" {
+		return "id DESC"
+	}
+	return field + " DESC, id DESC"
+}
+
+func (r *redeemCodeRepository) attachRedeemCodeRelations(ctx context.Context, client *dbent.Client, codes []service.RedeemCode, withUsers, withGroups bool) error {
+	if len(codes) == 0 {
+		return nil
+	}
+	if withUsers {
+		userIDs := make([]int64, 0, len(codes))
+		for i := range codes {
+			if codes[i].UsedBy != nil {
+				userIDs = append(userIDs, *codes[i].UsedBy)
+			}
+		}
+		userIDs = uniqueInt64s(userIDs)
+		if len(userIDs) > 0 {
+			users, err := client.User.Query().Where(user.IDIn(userIDs...)).All(ctx)
+			if err != nil {
+				return err
+			}
+			userByID := make(map[int64]*service.User, len(users))
+			for _, u := range users {
+				userByID[u.ID] = userEntityToService(u)
+			}
+			for i := range codes {
+				if codes[i].UsedBy != nil {
+					codes[i].User = userByID[*codes[i].UsedBy]
+				}
+			}
+		}
+	}
+	if withGroups {
+		groupIDs := make([]int64, 0, len(codes))
+		for i := range codes {
+			if codes[i].GroupID != nil {
+				groupIDs = append(groupIDs, *codes[i].GroupID)
+			}
+		}
+		groupIDs = uniqueInt64s(groupIDs)
+		if len(groupIDs) > 0 {
+			groups, err := client.Group.Query().Where(group.IDIn(groupIDs...)).All(ctx)
+			if err != nil {
+				return err
+			}
+			groupByID := make(map[int64]*service.Group, len(groups))
+			for _, g := range groups {
+				groupByID[g.ID] = groupEntityToService(g)
+			}
+			for i := range codes {
+				if codes[i].GroupID != nil {
+					codes[i].Group = groupByID[*codes[i].GroupID]
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Update 更新卡密的可变字段。
@@ -414,122 +638,90 @@ func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Sele
 // 出现明文，整个「只落哈希」的边界就破了。
 func (r *redeemCodeRepository) Update(ctx context.Context, code *service.RedeemCode) error {
 	client := clientFromContext(ctx, r.client)
+	var usedBy, usedAt, groupID, expiresAt any
+	if code.UsedBy != nil {
+		usedBy = *code.UsedBy
+	}
+	if code.UsedAt != nil {
+		usedAt = *code.UsedAt
+	}
+	if code.GroupID != nil {
+		groupID = *code.GroupID
+	}
+	if code.ExpiresAt != nil {
+		expiresAt = *code.ExpiresAt
+	}
+
 	if code.Status != service.StatusUsed {
 		// Atomically refuse transitioning an already-redeemed record (by status or
 		// redemption metadata) out of used state so ExpireRedeemCode cannot strip
 		// status='used' and expose redemption history to deletion.
-		up := client.RedeemCode.Update().
-			Where(
-				redeemcode.IDEQ(code.ID),
-				redeemcode.StatusNEQ(service.StatusUsed),
-				redeemcode.UsedByIsNil(),
-				redeemcode.UsedAtIsNil(),
-			).
-			SetType(code.Type).
-			SetValue(code.Value).
-			SetStatus(code.Status).
-			SetNotes(code.Notes).
-			SetValidityDays(code.ValidityDays)
-
-		if code.UsedBy != nil {
-			up.SetUsedBy(*code.UsedBy)
-		} else {
-			up.ClearUsedBy()
+		var createdAt time.Time
+		err := scanSingleRow(
+			ctx,
+			client,
+			`UPDATE redeem_codes
+			 SET type = $2, value = $3, status = $4, notes = $5, validity_days = $6,
+			     used_by = $7, used_at = $8, group_id = $9, expires_at = $10
+			 WHERE id = $1 AND status <> $11 AND used_by IS NULL AND used_at IS NULL
+			 RETURNING created_at`,
+			[]any{
+				code.ID, code.Type, code.Value, code.Status, code.Notes, code.ValidityDays,
+				usedBy, usedAt, groupID, expiresAt, service.StatusUsed,
+			},
+			&createdAt,
+		)
+		if err == nil {
+			code.CreatedAt = createdAt
+			return nil
 		}
-		if code.UsedAt != nil {
-			up.SetUsedAt(*code.UsedAt)
-		} else {
-			up.ClearUsedAt()
-		}
-		if code.GroupID != nil {
-			up.SetGroupID(*code.GroupID)
-		} else {
-			up.ClearGroupID()
-		}
-		if code.ExpiresAt != nil {
-			up.SetExpiresAt(*code.ExpiresAt)
-		} else {
-			up.ClearExpiresAt()
-		}
-
-		affected, err := up.Save(ctx)
-		if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if affected == 0 {
-			existsRedeemed, existErr := client.RedeemCode.Query().
-				Where(
-					redeemcode.IDEQ(code.ID),
-					redeemcode.Or(
-						redeemcode.StatusEQ(service.StatusUsed),
-						redeemcode.UsedByNotNil(),
-						redeemcode.UsedAtNotNil(),
-					),
-				).
-				Exist(ctx)
-			if existErr != nil {
-				return existErr
-			}
-			if existsRedeemed {
-				return service.ErrRedeemCodeUsed
-			}
+		var marker int
+		existErr := scanSingleRow(
+			ctx,
+			client,
+			`SELECT 1 FROM redeem_codes WHERE id = $1 AND (status = $2 OR used_by IS NOT NULL OR used_at IS NOT NULL) LIMIT 1`,
+			[]any{code.ID, service.StatusUsed},
+			&marker,
+		)
+		if existErr == nil {
+			return service.ErrRedeemCodeUsed
+		}
+		if errors.Is(existErr, sql.ErrNoRows) {
 			return service.ErrRedeemCodeNotFound
 		}
-		if refreshed, getErr := client.RedeemCode.Get(ctx, code.ID); getErr == nil && refreshed != nil {
-			code.CreatedAt = refreshed.CreatedAt
-		}
-		return nil
+		return existErr
 	}
 
-	up := client.RedeemCode.UpdateOneID(code.ID).
-		SetType(code.Type).
-		SetValue(code.Value).
-		SetStatus(code.Status).
-		SetNotes(code.Notes).
-		SetValidityDays(code.ValidityDays)
-
-	if code.UsedBy != nil {
-		up.SetUsedBy(*code.UsedBy)
-	} else {
-		up.ClearUsedBy()
-	}
-	if code.UsedAt != nil {
-		up.SetUsedAt(*code.UsedAt)
-	} else {
-		up.ClearUsedAt()
-	}
-	if code.GroupID != nil {
-		up.SetGroupID(*code.GroupID)
-	} else {
-		up.ClearGroupID()
-	}
-	if code.ExpiresAt != nil {
-		up.SetExpiresAt(*code.ExpiresAt)
-	} else {
-		up.ClearExpiresAt()
-	}
-
-	updated, err := up.Save(ctx)
+	var createdAt time.Time
+	err := scanSingleRow(
+		ctx,
+		client,
+		`UPDATE redeem_codes
+		 SET type = $2, value = $3, status = $4, notes = $5, validity_days = $6,
+		     used_by = $7, used_at = $8, group_id = $9, expires_at = $10
+		 WHERE id = $1
+		 RETURNING created_at`,
+		[]any{
+			code.ID, code.Type, code.Value, code.Status, code.Notes, code.ValidityDays,
+			usedBy, usedAt, groupID, expiresAt,
+		},
+		&createdAt,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrRedeemCodeNotFound
 		}
 		return err
 	}
-	code.CreatedAt = updated.CreatedAt
+	code.CreatedAt = createdAt
 	return nil
 }
 
 func (r *redeemCodeRepository) BatchUpdate(ctx context.Context, ids []int64, fields service.RedeemCodeBatchUpdateFields) (int64, error) {
-	uniqueIDs := make([]int64, 0, len(ids))
-	seen := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		uniqueIDs = append(uniqueIDs, id)
-	}
+	uniqueIDs := uniqueInt64s(ids)
 	if len(uniqueIDs) == 0 {
 		return 0, nil
 	}
@@ -556,64 +748,110 @@ func (r *redeemCodeRepository) BatchUpdate(ctx context.Context, ids []int64, fie
 }
 
 func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Client, ids []int64, fields service.RedeemCodeBatchUpdateFields) (int64, error) {
-	existing, err := client.RedeemCode.Query().
-		Where(redeemcode.IDIn(ids...)).
-		All(ctx)
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		idArgs[i] = id
+	}
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT id, status FROM redeem_codes WHERE id IN (`+sqlPlaceholders(1, len(ids))+`)`,
+		idArgs...,
+	)
 	if err != nil {
 		return 0, err
 	}
-	if len(existing) != len(ids) {
-		return 0, service.ErrRedeemCodeNotFound
-	}
-	if fields.TouchesUsedSensitiveFields() {
-		for _, code := range existing {
-			if code.Status == service.StatusUsed {
-				return 0, service.ErrRedeemCodeUsed
-			}
+	existingCount := 0
+	hasUsed := false
+	for rows.Next() {
+		var (
+			id     int64
+			status string
+		)
+		if scanErr := rows.Scan(&id, &status); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		existingCount++
+		if status == service.StatusUsed {
+			hasUsed = true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if existingCount != len(ids) {
+		return 0, service.ErrRedeemCodeNotFound
+	}
+	if fields.TouchesUsedSensitiveFields() && hasUsed {
+		return 0, service.ErrRedeemCodeUsed
+	}
 
-	up := client.RedeemCode.Update().Where(redeemcode.IDIn(ids...))
+	setClauses := make([]string, 0, 4)
+	args := make([]any, 0, 4+len(ids))
+	addSet := func(col string, val any) {
+		args = append(args, val)
+		setClauses = append(setClauses, fmt.Sprintf(`%s = $%d`, col, len(args)))
+	}
 	if fields.Status != nil {
-		up.SetStatus(*fields.Status)
+		addSet("status", *fields.Status)
 	}
 	if fields.Notes != nil {
-		up.SetNotes(*fields.Notes)
+		addSet("notes", *fields.Notes)
 	}
 	if fields.ExpiresAt.Set {
 		if fields.ExpiresAt.Value != nil {
-			up.SetExpiresAt(*fields.ExpiresAt.Value)
+			addSet("expires_at", *fields.ExpiresAt.Value)
 		} else {
-			up.ClearExpiresAt()
+			addSet("expires_at", nil)
 		}
 	}
 	if fields.GroupID.Set {
 		if fields.GroupID.Value != nil {
-			up.SetGroupID(*fields.GroupID.Value)
+			addSet("group_id", *fields.GroupID.Value)
 		} else {
-			up.ClearGroupID()
+			addSet("group_id", nil)
 		}
 	}
+	if len(setClauses) == 0 {
+		return int64(existingCount), nil
+	}
 
-	affected, err := up.Save(ctx)
+	inStart := len(args) + 1
+	args = append(args, idArgs...)
+	res, err := client.ExecContext(
+		ctx,
+		fmt.Sprintf(`UPDATE redeem_codes SET %s WHERE id IN (%s)`, strings.Join(setClauses, ", "), sqlPlaceholders(inStart, len(ids))),
+		args...,
+	)
 	if err != nil {
 		return 0, err
 	}
-	if affected != len(ids) {
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if affected != int64(len(ids)) {
 		return 0, service.ErrRedeemCodeNotFound
 	}
-	return int64(affected), nil
+	return affected, nil
 }
 
 func (r *redeemCodeRepository) Use(ctx context.Context, id, userID int64) error {
-	now := time.Now()
+	now := time.Now().UTC()
 	client := clientFromContext(ctx, r.client)
-	affected, err := client.RedeemCode.Update().
-		Where(redeemcode.IDEQ(id), redeemcode.StatusEQ(service.StatusUnused)).
-		SetStatus(service.StatusUsed).
-		SetUsedBy(userID).
-		SetUsedAt(now).
-		Save(ctx)
+	res, err := client.ExecContext(
+		ctx,
+		`UPDATE redeem_codes SET status = $1, used_by = $2, used_at = $3 WHERE id = $4 AND status = $5`,
+		service.StatusUsed, userID, now, id, service.StatusUnused,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -627,118 +865,81 @@ func (r *redeemCodeRepository) ListByUser(ctx context.Context, userID int64, lim
 	if limit <= 0 {
 		limit = 10
 	}
-
-	codes, err := r.client.RedeemCode.Query().
-		Where(redeemcode.UsedByEQ(userID)).
-		WithGroup().
-		Order(dbent.Desc(redeemcode.FieldUsedAt), dbent.Desc(redeemcode.FieldID)).
-		Limit(limit).
-		All(ctx)
+	client := clientFromContext(ctx, r.client)
+	codes, err := queryRedeemCodeRows(
+		ctx,
+		client,
+		`SELECT `+redeemCodeColumns+` FROM redeem_codes WHERE used_by = $1 ORDER BY used_at DESC, id DESC LIMIT $2`,
+		userID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	return redeemCodeEntitiesToService(codes), nil
+	if err := r.attachRedeemCodeRelations(ctx, client, codes, false, true); err != nil {
+		return nil, err
+	}
+	return codes, nil
 }
 
 // ListByUserPaginated returns paginated balance/concurrency history for a user.
 // Supports optional type filter (e.g. "balance", "payment_balance", "admin_balance", "concurrency", "admin_concurrency", "subscription").
 func (r *redeemCodeRepository) ListByUserPaginated(ctx context.Context, userID int64, params pagination.PaginationParams, codeType string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
-	q := r.client.RedeemCode.Query().
-		Where(redeemcode.UsedByEQ(userID))
+	whereParts := []string{`used_by = $1`}
+	args := []any{userID}
 
-	// Optional type filter
 	if codeType != "" {
 		if codeType == service.RedeemTypeBalance {
 			// The payment-specific type is still a balance recharge. Keep the
 			// existing balance filter inclusive while retaining exact filtering
 			// for callers that explicitly request payment_balance.
-			q = q.Where(redeemcode.Or(
-				redeemcode.TypeEQ(service.RedeemTypeBalance),
-				redeemcode.TypeEQ(service.RedeemTypePaymentBalance),
-			))
+			args = append(args, service.RedeemTypeBalance, service.RedeemTypePaymentBalance)
+			whereParts = append(whereParts, fmt.Sprintf(`(type = $%d OR type = $%d)`, len(args)-1, len(args)))
 		} else {
-			q = q.Where(redeemcode.TypeEQ(codeType))
+			args = append(args, codeType)
+			whereParts = append(whereParts, fmt.Sprintf(`type = $%d`, len(args)))
 		}
 	}
 
-	total, err := q.Count(ctx)
-	if err != nil {
+	whereSQL := strings.Join(whereParts, " AND ")
+	client := clientFromContext(ctx, r.client)
+
+	var total int64
+	if err := scanSingleRow(ctx, client, `SELECT COUNT(*) FROM redeem_codes WHERE `+whereSQL, args, &total); err != nil {
 		return nil, nil, err
 	}
 
-	codes, err := q.
-		WithGroup().
-		Offset(params.Offset()).
-		Limit(params.Limit()).
-		Order(dbent.Desc(redeemcode.FieldUsedAt), dbent.Desc(redeemcode.FieldID)).
-		All(ctx)
+	listArgs := append(append([]any(nil), args...), params.Limit(), params.Offset())
+	codes, err := queryRedeemCodeRows(
+		ctx,
+		client,
+		fmt.Sprintf(
+			`SELECT %s FROM redeem_codes WHERE %s ORDER BY used_at DESC, id DESC LIMIT $%d OFFSET $%d`,
+			redeemCodeColumns, whereSQL, len(args)+1, len(args)+2,
+		),
+		listArgs...,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := r.attachRedeemCodeRelations(ctx, client, codes, false, true); err != nil {
+		return nil, nil, err
+	}
 
-	return redeemCodeEntitiesToService(codes), paginationResultFromTotal(int64(total), params), nil
+	return codes, paginationResultFromTotal(total, params), nil
 }
 
 // SumPositiveBalanceByUser returns total recharged amount from positive balance, admin balance, and payment balance records.
 func (r *redeemCodeRepository) SumPositiveBalanceByUser(ctx context.Context, userID int64) (float64, error) {
-	var result []struct {
-		Sum float64 `json:"sum"`
-	}
-	err := r.client.RedeemCode.Query().
-		Where(
-			redeemcode.UsedByEQ(userID),
-			redeemcode.ValueGT(0),
-			redeemcode.TypeIn(service.RedeemTypeBalance, service.AdjustmentTypeAdminBalance, service.RedeemTypePaymentBalance),
-		).
-		Aggregate(dbent.As(dbent.Sum(redeemcode.FieldValue), "sum")).
-		Scan(ctx, &result)
+	var sum float64
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COALESCE(SUM(value), 0) FROM redeem_codes WHERE used_by = $1 AND value > 0 AND type IN ($2, $3, $4)`,
+		[]any{userID, service.RedeemTypeBalance, service.AdjustmentTypeAdminBalance, service.RedeemTypePaymentBalance},
+		&sum,
+	)
 	if err != nil {
 		return 0, err
 	}
-	if len(result) == 0 {
-		return 0, nil
-	}
-	return result[0].Sum, nil
-}
-
-func redeemCodeEntityToService(m *dbent.RedeemCode) *service.RedeemCode {
-	if m == nil {
-		return nil
-	}
-	out := &service.RedeemCode{
-		ID:           m.ID,
-		Code:         m.Code,
-		CodeHash:     m.CodeHash,
-		CodePrefix:   m.CodePrefix,
-		Type:         m.Type,
-		Value:        m.Value,
-		Status:       m.Status,
-		UsedBy:       m.UsedBy,
-		UsedAt:       m.UsedAt,
-		Notes:        derefString(m.Notes),
-		SourceRef:    m.SourceRef,
-		CreatedAt:    m.CreatedAt,
-		ExpiresAt:    m.ExpiresAt,
-		GroupID:      m.GroupID,
-		ValidityDays: m.ValidityDays,
-		SubsiteID:    m.SubsiteID,
-	}
-	if m.Edges.User != nil {
-		out.User = userEntityToService(m.Edges.User)
-	}
-	if m.Edges.Group != nil {
-		out.Group = groupEntityToService(m.Edges.Group)
-	}
-	return out
-}
-
-func redeemCodeEntitiesToService(models []*dbent.RedeemCode) []service.RedeemCode {
-	out := make([]service.RedeemCode, 0, len(models))
-	for i := range models {
-		if s := redeemCodeEntityToService(models[i]); s != nil {
-			out = append(out, *s)
-		}
-	}
-	return out
+	return sum, nil
 }

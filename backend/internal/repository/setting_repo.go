@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"golang.org/x/sync/singleflight"
 )
@@ -210,22 +208,34 @@ func (r *settingRepository) InvalidateAll() {
 }
 
 func (r *settingRepository) loadSetting(ctx context.Context, key string) (*service.Setting, bool, error) {
-	m, err := r.client.Setting.Query().Where(setting.KeyEQ(key)).Only(ctx)
+	var (
+		id        int64
+		storedKey string
+		rawValue  string
+		updatedAt time.Time
+	)
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT id, key, value, updated_at FROM settings WHERE key = $1`,
+		[]any{key},
+		&id, &storedKey, &rawValue, &updatedAt,
+	)
 	if err != nil {
-		if ent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	value, err := decodeSettingValue(m.Key, m.Value)
+	value, err := decodeSettingValue(storedKey, rawValue)
 	if err != nil {
 		return nil, false, err
 	}
 	return &service.Setting{
-		ID:        m.ID,
-		Key:       m.Key,
+		ID:        id,
+		Key:       storedKey,
 		Value:     value,
-		UpdatedAt: m.UpdatedAt,
+		UpdatedAt: updatedAt,
 	}, true, nil
 }
 
@@ -310,15 +320,13 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	err = r.client.Setting.
-		Create().
-		SetKey(key).
-		SetValue(encoded).
-		SetUpdatedAt(now).
-		OnConflictColumns(setting.FieldKey).
-		UpdateNewValues().
-		Exec(ctx)
+	now := time.Now().UTC()
+	_, err = clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+		key, encoded, now,
+	)
 	if err == nil {
 		r.invalidateKeyCache(key)
 	}
@@ -333,7 +341,8 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 	if err != nil {
 		return false, err
 	}
-	now := time.Now()
+	now := time.Now().UTC()
+	client := clientFromContext(ctx, r.client)
 	// 敏感键的库内可能是密文：明文 expected 无法直接做等值 WHERE。
 	// 改为「读原始值 + 解密比较 + 以原始值作为条件」保持同一条条件写语义。
 	if expected != nil && settingValueEncryptedAtRest(key) {
@@ -353,30 +362,50 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 			r.invalidateKeyCache(key)
 			return false, nil
 		}
-		count, updateErr := r.client.Setting.Update().
-			Where(setting.KeyEQ(key), setting.ValueEQ(raw)).
-			SetValue(encoded).SetUpdatedAt(now).Save(ctx)
+		res, updateErr := client.ExecContext(
+			ctx,
+			`UPDATE settings SET value = $3, updated_at = $4 WHERE key = $1 AND value = $2`,
+			key, raw, encoded, now,
+		)
 		if updateErr != nil {
 			return false, updateErr
+		}
+		count, affErr := res.RowsAffected()
+		if affErr != nil {
+			return false, affErr
 		}
 		r.invalidateKeyCache(key)
 		return count == 1, nil
 	}
 	if expected == nil {
-		_, err := r.client.Setting.Create().SetKey(key).SetValue(encoded).SetUpdatedAt(now).
-			OnConflictColumns(setting.FieldKey).DoNothing().ID(ctx)
-		if errors.Is(err, sql.ErrNoRows) {
+		res, err := client.ExecContext(
+			ctx,
+			`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`,
+			key, encoded, now,
+		)
+		if err != nil {
+			return false, err
+		}
+		count, affErr := res.RowsAffected()
+		if affErr != nil {
+			return false, affErr
+		}
+		if count == 0 {
 			r.invalidateKeyCache(key)
 			return false, nil
 		}
+	} else {
+		res, err := client.ExecContext(
+			ctx,
+			`UPDATE settings SET value = $3, updated_at = $4 WHERE key = $1 AND value = $2`,
+			key, *expected, encoded, now,
+		)
 		if err != nil {
 			return false, err
 		}
-	} else {
-		count, err := r.client.Setting.Update().Where(setting.KeyEQ(key), setting.ValueEQ(*expected)).
-			SetValue(encoded).SetUpdatedAt(now).Save(ctx)
-		if err != nil {
-			return false, err
+		count, affErr := res.RowsAffected()
+		if affErr != nil {
+			return false, affErr
 		}
 		if count != 1 {
 			r.invalidateKeyCache(key)
@@ -439,24 +468,45 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 		}
 		queryCtx, cancel := settingLoadContext(ctx)
 		defer cancel()
-		settings, err := r.client.Setting.Query().Where(setting.KeyIn(remaining...)).All(queryCtx)
+		args := make([]any, len(remaining))
+		for i, k := range remaining {
+			args[i] = k
+		}
+		rows, err := clientFromContext(queryCtx, r.client).QueryContext(
+			queryCtx,
+			`SELECT id, key, value, updated_at FROM settings WHERE key IN (`+sqlPlaceholders(1, len(remaining))+`)`,
+			args...,
+		)
 		if err != nil {
 			return nil, err
 		}
-		values := make(map[string]string, len(settings))
+		defer func() { _ = rows.Close() }()
+		values := make(map[string]string, len(remaining))
 		expiresAt := time.Now().Add(settingCacheTTL).UnixNano()
 		batchEntries := make(map[string]settingCacheEntry, len(remaining))
-		for _, m := range settings {
-			value, decErr := decodeSettingValue(m.Key, m.Value)
+		for rows.Next() {
+			var (
+				id        int64
+				key       string
+				rawValue  string
+				updatedAt time.Time
+			)
+			if scanErr := rows.Scan(&id, &key, &rawValue, &updatedAt); scanErr != nil {
+				return nil, scanErr
+			}
+			value, decErr := decodeSettingValue(key, rawValue)
 			if decErr != nil {
 				return nil, decErr
 			}
-			values[m.Key] = value
-			batchEntries[m.Key] = settingCacheEntry{
-				setting:   &service.Setting{ID: m.ID, Key: m.Key, Value: value, UpdatedAt: m.UpdatedAt},
+			values[key] = value
+			batchEntries[key] = settingCacheEntry{
+				setting:   &service.Setting{ID: id, Key: key, Value: value, UpdatedAt: updatedAt},
 				found:     true,
 				expiresAt: expiresAt,
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
 		for _, key := range remaining {
 			if _, ok := batchEntries[key]; !ok {
@@ -503,28 +553,47 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 		return nil
 	}
 
-	now := time.Now()
-	builders := make([]*ent.SettingCreate, 0, len(settings))
-	for key, value := range settings {
-		encoded, encErr := encodeSettingValue(key, value)
+	keys := make([]string, 0, len(settings))
+	for key := range settings {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	now := time.Now().UTC()
+	encodedValues := make([]string, len(keys))
+	for i, key := range keys {
+		encoded, encErr := encodeSettingValue(key, settings[key])
 		if encErr != nil {
 			return encErr
 		}
-		builders = append(builders, r.client.Setting.Create().SetKey(key).SetValue(encoded).SetUpdatedAt(now))
+		encodedValues[i] = encoded
 	}
-	err := r.client.Setting.
-		CreateBulk(builders...).
-		OnConflictColumns(setting.FieldKey).
-		UpdateNewValues().
-		Exec(ctx)
-	if err == nil {
-		keys := make([]string, 0, len(settings))
-		for key := range settings {
-			keys = append(keys, key)
+
+	client := clientFromContext(ctx, r.client)
+	const chunkSize = 500
+	for start := 0; start < len(keys); start += chunkSize {
+		end := start + chunkSize
+		if end > len(keys) {
+			end = len(keys)
 		}
-		r.InvalidateKeys(keys...)
+		var sb strings.Builder
+		_, _ = sb.WriteString(`INSERT INTO settings (key, value, updated_at) VALUES `)
+		args := make([]any, 0, (end-start)*3)
+		for i := start; i < end; i++ {
+			if i > start {
+				_ = sb.WriteByte(',')
+			}
+			base := (i-start)*3 + 1
+			_, _ = fmt.Fprintf(&sb, "($%d,$%d,$%d)", base, base+1, base+2)
+			args = append(args, keys[i], encodedValues[i], now)
+		}
+		_, _ = sb.WriteString(` ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`)
+		if _, err := client.ExecContext(ctx, sb.String(), args...); err != nil {
+			return err
+		}
 	}
-	return err
+	r.InvalidateKeys(keys...)
+	return nil
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
@@ -552,19 +621,26 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 		// settings 表里 98% 的行是邮件投递台账（每封邮件一条、每个收件人哈希一条），
 		// 不是配置，而且全部通过 GetValue 按键读取。GetAll 只应返回真正的配置，
 		// 否则每次缓存未命中都要多读约 1.7 万行、并克隆一个同等规模的 map。
-		settings, err := r.client.Setting.Query().
-			Where(setting.Not(setting.Or(recordKeyPrefixPredicates()...))).
-			All(queryCtx)
+		query, args := buildGetAllSettingsQuery()
+		rows, err := clientFromContext(queryCtx, r.client).QueryContext(queryCtx, query, args...)
 		if err != nil {
 			return nil, err
 		}
-		values := make(map[string]string, len(settings))
-		for _, s := range settings {
-			value, decErr := decodeSettingValue(s.Key, s.Value)
+		defer func() { _ = rows.Close() }()
+		values := make(map[string]string)
+		for rows.Next() {
+			var key, rawValue string
+			if scanErr := rows.Scan(&key, &rawValue); scanErr != nil {
+				return nil, scanErr
+			}
+			value, decErr := decodeSettingValue(key, rawValue)
 			if decErr != nil {
 				return nil, decErr
 			}
-			values[s.Key] = value
+			values[key] = value
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
 		r.storeAllCacheIfVersion(&settingAllCacheEntry{
 			values:    values,
@@ -589,18 +665,23 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 	return cloneSettingValues(values), nil
 }
 
-// recordKeyPrefixPredicates 把「按记录存储的运行态台账/outbox settings 键」前缀转成 ent 谓词。
+// buildGetAllSettingsQuery 构造排除运行态台账前缀的查询 SQL。
 // 前缀清单的唯一来源在 service.NonConfigSettingKeyPrefixes。
-func recordKeyPrefixPredicates() []predicate.Setting {
+func buildGetAllSettingsQuery() (string, []any) {
 	prefixes := service.NonConfigSettingKeyPrefixes()
-	preds := make([]predicate.Setting, 0, len(prefixes))
+	clauses := make([]string, 0, len(prefixes))
+	args := make([]any, 0, len(prefixes))
 	for _, prefix := range prefixes {
 		if strings.TrimSpace(prefix) == "" {
 			continue
 		}
-		preds = append(preds, setting.KeyHasPrefix(prefix))
+		args = append(args, escapeLikePattern(prefix)+"%")
+		clauses = append(clauses, fmt.Sprintf(`key LIKE $%d ESCAPE '\'`, len(args)))
 	}
-	return preds
+	if len(clauses) == 0 {
+		return `SELECT key, value FROM settings`, nil
+	}
+	return `SELECT key, value FROM settings WHERE NOT (` + strings.Join(clauses, " OR ") + `)`, args
 }
 
 func cloneSettingValues(values map[string]string) map[string]string {
@@ -612,7 +693,7 @@ func cloneSettingValues(values map[string]string) map[string]string {
 }
 
 func (r *settingRepository) Delete(ctx context.Context, key string) error {
-	_, err := r.client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, key)
 	if err == nil {
 		r.invalidateKeyCache(key)
 	}
@@ -635,32 +716,58 @@ func (r *settingRepository) PruneExpiredByKeyPrefix(ctx context.Context, prefix 
 	if limit > settingPruneMaxBatch {
 		limit = settingPruneMaxBatch
 	}
-	rows, err := r.client.Setting.Query().
-		Where(setting.KeyHasPrefix(prefix), setting.UpdatedAtLT(olderThan)).
-		Order(ent.Asc(setting.FieldUpdatedAt), ent.Asc(setting.FieldID)).
-		Limit(limit).
-		Select(setting.FieldID, setting.FieldKey).
-		All(ctx)
+	client := clientFromContext(ctx, r.client)
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT id, key FROM settings WHERE key LIKE $1 ESCAPE '\' AND updated_at < $2 ORDER BY updated_at ASC, id ASC LIMIT $3`,
+		escapeLikePattern(prefix)+"%", olderThan, limit,
+	)
 	if err != nil {
 		return 0, err
 	}
-	if len(rows) == 0 {
+	ids := make([]int64, 0, limit)
+	keys := make([]string, 0, limit)
+	for rows.Next() {
+		var (
+			id  int64
+			key string
+		)
+		if scanErr := rows.Scan(&id, &key); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		ids = append(ids, id)
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
 		return 0, nil
 	}
-	ids := make([]int64, 0, len(rows))
-	keys := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-		keys = append(keys, row.Key)
+	delArgs := make([]any, 0, len(ids)+1)
+	for _, id := range ids {
+		delArgs = append(delArgs, id)
 	}
-	deleted, err := r.client.Setting.Delete().
-		Where(setting.IDIn(ids...), setting.UpdatedAtLT(olderThan)).
-		Exec(ctx)
+	delArgs = append(delArgs, olderThan)
+	res, err := client.ExecContext(
+		ctx,
+		fmt.Sprintf(`DELETE FROM settings WHERE id IN (%s) AND updated_at < $%d`, sqlPlaceholders(1, len(ids)), len(ids)+1),
+		delArgs...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := res.RowsAffected()
 	if err != nil {
 		return 0, err
 	}
 	if deleted > 0 {
 		r.InvalidateKeys(keys...)
 	}
-	return int64(deleted), nil
+	return deleted, nil
 }

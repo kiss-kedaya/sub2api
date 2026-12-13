@@ -31,11 +31,11 @@ func TestCreateGroupFromSourceRollsBackWhenOutboxInsertFails(t *testing.T) {
 		SetType(service.AccountTypeOAuth).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AccountGroup.Create().
-		SetAccountID(account.ID).
-		SetGroupID(source.ID).
-		SetPriority(29).
-		Save(ctx)
+	err = insertAccountGroups(ctx, integrationDB, []service.AccountGroup{{
+		AccountID: account.ID,
+		GroupID:   source.ID,
+		Priority:  29,
+	}})
 	require.NoError(t, err)
 
 	functionName := fmt.Sprintf("fail_group_duplicate_outbox_%d", suffix)

@@ -10,7 +10,6 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -112,13 +111,31 @@ func (r *accountRepository) scopedAdminBindGroups(ctx context.Context, accountID
 	if err := lockLiveGroups(ctx, r.client, added); err != nil {
 		return err
 	}
+	client := clientFromContext(ctx, r.client)
 	if len(removed) > 0 {
-		if _, err := r.client.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID), dbaccountgroup.GroupIDIn(removed...)).Exec(ctx); err != nil {
+		delArgs := make([]any, 0, len(removed)+1)
+		delArgs = append(delArgs, accountID)
+		for _, id := range removed {
+			delArgs = append(delArgs, id)
+		}
+		if _, err := client.ExecContext(
+			ctx,
+			`DELETE FROM account_groups WHERE account_id = $1 AND group_id IN (`+sqlPlaceholders(2, len(removed))+`)`,
+			delArgs...,
+		); err != nil {
 			return err
 		}
 	}
-	for _, id := range added {
-		if _, err := r.client.AccountGroup.Create().SetAccountID(accountID).SetGroupID(id).SetPriority(slices.Index(groupIDs, id) + 1).Save(ctx); err != nil {
+	if len(added) > 0 {
+		toInsert := make([]service.AccountGroup, 0, len(added))
+		for _, id := range added {
+			toInsert = append(toInsert, service.AccountGroup{
+				AccountID: accountID,
+				GroupID:   id,
+				Priority:  slices.Index(groupIDs, id) + 1,
+			})
+		}
+		if err := insertAccountGroups(ctx, client, toInsert); err != nil {
 			return err
 		}
 	}
@@ -137,15 +154,15 @@ func scopedAdminAccountPredicates(policy adminaccess.Policy, permission string) 
 			terms = append(terms, dbaccount.PlatformIn(rule.Platforms...))
 		}
 		if rule.AllGroups && !rule.IncludeUngrouped {
-			terms = append(terms, dbaccount.HasAccountGroups())
+			terms = append(terms, accountHasAnyGroupPredicate())
 		}
 		if !rule.AllGroups {
 			groups := []dbpredicate.Account{}
 			if len(rule.GroupIDs) > 0 {
-				groups = append(groups, dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDIn(rule.GroupIDs...)))
+				groups = append(groups, accountHasGroupInPredicate(rule.GroupIDs...))
 			}
 			if rule.IncludeUngrouped {
-				groups = append(groups, dbaccount.Not(dbaccount.HasAccountGroups()))
+				groups = append(groups, dbaccount.Not(accountHasAnyGroupPredicate()))
 			}
 			if len(groups) == 0 {
 				continue

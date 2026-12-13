@@ -2,10 +2,10 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 )
 
@@ -89,12 +89,19 @@ func settingValueEncryptedAtRest(key string) bool {
 func (r *settingRepository) settingRawValue(ctx context.Context, key string) (string, bool, error) {
 	queryCtx, cancel := settingLoadContext(ctx)
 	defer cancel()
-	m, err := r.client.Setting.Query().Where(setting.KeyEQ(key)).Only(queryCtx)
+	var raw string
+	err := scanSingleRow(
+		queryCtx,
+		clientFromContext(queryCtx, r.client),
+		`SELECT value FROM settings WHERE key = $1`,
+		[]any{key},
+		&raw,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", false, nil
 		}
 		return "", false, err
 	}
-	return m.Value, true, nil
+	return raw, true, nil
 }

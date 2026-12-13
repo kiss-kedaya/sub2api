@@ -30,6 +30,54 @@ func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS account_groups (
+			account_id INTEGER NOT NULL,
+			group_id INTEGER NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 50,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (account_id, group_id)
+		);
+		CREATE TABLE IF NOT EXISTS proxies (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			protocol TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			username TEXT NULL,
+			password TEXT NULL,
+			password_cipher TEXT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			expires_at DATETIME NULL,
+			fallback_mode TEXT NOT NULL DEFAULT 'none',
+			backup_proxy_id INTEGER NULL,
+			expiry_warn_days INTEGER NOT NULL DEFAULT 7,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			deleted_at DATETIME NULL
+		);
+		CREATE TABLE IF NOT EXISTS user_subscriptions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			group_id INTEGER NOT NULL,
+			starts_at DATETIME NOT NULL,
+			expires_at DATETIME NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			daily_window_start DATETIME NULL,
+			weekly_window_start DATETIME NULL,
+			monthly_window_start DATETIME NULL,
+			daily_usage_usd REAL NOT NULL DEFAULT 0,
+			weekly_usage_usd REAL NOT NULL DEFAULT 0,
+			monthly_usage_usd REAL NOT NULL DEFAULT 0,
+			assigned_by INTEGER NULL,
+			assigned_at DATETIME NOT NULL,
+			notes TEXT NULL,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			deleted_at DATETIME NULL
+		);
+	`)
+	require.NoError(t, err)
 	return client
 }
 
@@ -339,11 +387,13 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 	require.NoError(t, accountRepo.Create(ctx, sub2Acc))
 
 	// Even if mis-bound in account_groups, queryAccountsByGroup (exercised via ListByGroup on SQLite) enforces subsite_id parity
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(mainAcc.ID).SetGroupID(mainGroup.ID).SetPriority(1).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub1Acc.ID).SetGroupID(mainGroup.ID).SetPriority(2).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub1Acc.ID).SetGroupID(sub1Group.ID).SetPriority(1).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(sub2Acc.ID).SetGroupID(sub1Group.ID).SetPriority(2).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(mainAcc.ID).SetGroupID(sub1Group.ID).SetPriority(3).Exec(ctx))
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: mainAcc.ID, GroupID: mainGroup.ID, Priority: 1},
+		{AccountID: sub1Acc.ID, GroupID: mainGroup.ID, Priority: 2},
+		{AccountID: sub1Acc.ID, GroupID: sub1Group.ID, Priority: 1},
+		{AccountID: sub2Acc.ID, GroupID: sub1Group.ID, Priority: 2},
+		{AccountID: mainAcc.ID, GroupID: sub1Group.ID, Priority: 3},
+	}))
 
 	mainSched, err := accountRepo.ListByGroup(ctx, mainGroup.ID)
 	require.NoError(t, err)
@@ -505,8 +555,10 @@ func TestAccountRepository_ListBySubsiteIDWithFilters_GroupSortAndUpstreamHost(t
 	require.NoError(t, accountRepo.Create(ctx, accOtherSub))
 
 	// Bind accAlpha to sub1Group (and simulate a mis-bound mainGroup link to verify defense-in-depth).
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(accAlpha.ID).SetGroupID(sub1Group.ID).SetPriority(1).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(accAlpha.ID).SetGroupID(mainGroup.ID).SetPriority(2).Exec(ctx))
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: accAlpha.ID, GroupID: sub1Group.ID, Priority: 1},
+		{AccountID: accAlpha.ID, GroupID: mainGroup.ID, Priority: 2},
+	}))
 
 	// 1. Owned group filter returns only accAlpha
 	boundList, boundPage, err := filteredRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
@@ -708,11 +760,13 @@ func TestGroupAndAccountRepositories_SoftDeletedGroupDoesNotLeakIntoSubsiteAccou
 	}
 	require.NoError(t, accountRepo.Create(ctx, acc1))
 	require.NoError(t, accountRepo.Create(ctx, acc2))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gDeleteForSubsite.ID).SetPriority(1).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gLive.ID).SetPriority(2).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gLegacyOrphan.ID).SetPriority(3).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gForeign.ID).SetPriority(4).Exec(ctx))
-	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc2.ID).SetGroupID(gLegacyOrphan.ID).SetPriority(1).Exec(ctx))
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: acc1.ID, GroupID: gDeleteForSubsite.ID, Priority: 1},
+		{AccountID: acc1.ID, GroupID: gLive.ID, Priority: 2},
+		{AccountID: acc1.ID, GroupID: gLegacyOrphan.ID, Priority: 3},
+		{AccountID: acc1.ID, GroupID: gForeign.ID, Priority: 4},
+		{AccountID: acc2.ID, GroupID: gLegacyOrphan.ID, Priority: 1},
+	}))
 
 	// 1. DeleteForSubsite rejects wrong subsite and cleans account_groups atomically for the owner.
 	require.ErrorIs(t, groupRepo.DeleteForSubsite(ctx, gDeleteForSubsite.ID, sub2), service.ErrGroupNotFound)

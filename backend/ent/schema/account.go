@@ -221,16 +221,6 @@ func (Account) Fields() []ent.Field {
 // Edges 定义账户实体的关联关系。
 func (Account) Edges() []ent.Edge {
 	return []ent.Edge{
-		// groups: 账户所属的分组（多对多关系）
-		// 通过 account_groups 中间表实现
-		// 一个账户可以属于多个分组，一个分组可以包含多个账户
-		edge.To("groups", Group.Type).
-			Through("account_groups", AccountGroup.Type),
-		// proxy: 账户使用的代理配置（可选的一对一关系）
-		// 使用已有的 proxy_id 外键字段
-		edge.To("proxy", Proxy.Type).
-			Field("proxy_id").
-			Unique(),
 		// children/parent: linked spark shadow relationship.
 		// parent_account_id is nullable, and the active one-shadow-per-parent rule
 		// is enforced by the partial unique index in migration 154a.
@@ -239,8 +229,6 @@ func (Account) Edges() []ent.Edge {
 			From("parent").
 			Field("parent_account_id").
 			Unique(),
-		// usage_logs: 该账户的使用日志
-		edge.To("usage_logs", UsageLog.Type),
 	}
 }
 

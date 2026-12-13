@@ -82,32 +82,12 @@ const (
 	FieldQuotaDimension = "quota_dimension"
 	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
 	FieldSubsiteID = "subsite_id"
-	// EdgeGroups holds the string denoting the groups edge name in mutations.
-	EdgeGroups = "groups"
-	// EdgeProxy holds the string denoting the proxy edge name in mutations.
-	EdgeProxy = "proxy"
 	// EdgeParent holds the string denoting the parent edge name in mutations.
 	EdgeParent = "parent"
 	// EdgeChildren holds the string denoting the children edge name in mutations.
 	EdgeChildren = "children"
-	// EdgeUsageLogs holds the string denoting the usage_logs edge name in mutations.
-	EdgeUsageLogs = "usage_logs"
-	// EdgeAccountGroups holds the string denoting the account_groups edge name in mutations.
-	EdgeAccountGroups = "account_groups"
 	// Table holds the table name of the account in the database.
 	Table = "accounts"
-	// GroupsTable is the table that holds the groups relation/edge. The primary key declared below.
-	GroupsTable = "account_groups"
-	// GroupsInverseTable is the table name for the Group entity.
-	// It exists in this package in order to avoid circular dependency with the "group" package.
-	GroupsInverseTable = "groups"
-	// ProxyTable is the table that holds the proxy relation/edge.
-	ProxyTable = "accounts"
-	// ProxyInverseTable is the table name for the Proxy entity.
-	// It exists in this package in order to avoid circular dependency with the "proxy" package.
-	ProxyInverseTable = "proxies"
-	// ProxyColumn is the table column denoting the proxy relation/edge.
-	ProxyColumn = "proxy_id"
 	// ParentTable is the table that holds the parent relation/edge.
 	ParentTable = "accounts"
 	// ParentColumn is the table column denoting the parent relation/edge.
@@ -116,20 +96,6 @@ const (
 	ChildrenTable = "accounts"
 	// ChildrenColumn is the table column denoting the children relation/edge.
 	ChildrenColumn = "parent_account_id"
-	// UsageLogsTable is the table that holds the usage_logs relation/edge.
-	UsageLogsTable = "usage_logs"
-	// UsageLogsInverseTable is the table name for the UsageLog entity.
-	// It exists in this package in order to avoid circular dependency with the "usagelog" package.
-	UsageLogsInverseTable = "usage_logs"
-	// UsageLogsColumn is the table column denoting the usage_logs relation/edge.
-	UsageLogsColumn = "account_id"
-	// AccountGroupsTable is the table that holds the account_groups relation/edge.
-	AccountGroupsTable = "account_groups"
-	// AccountGroupsInverseTable is the table name for the AccountGroup entity.
-	// It exists in this package in order to avoid circular dependency with the "accountgroup" package.
-	AccountGroupsInverseTable = "account_groups"
-	// AccountGroupsColumn is the table column denoting the account_groups relation/edge.
-	AccountGroupsColumn = "account_id"
 )
 
 // Columns holds all SQL columns for account fields.
@@ -169,12 +135,6 @@ var Columns = []string{
 	FieldQuotaDimension,
 	FieldSubsiteID,
 }
-
-var (
-	// GroupsPrimaryKey and GroupsColumn2 are the table columns denoting the
-	// primary key for the groups relation (M2M).
-	GroupsPrimaryKey = []string{"account_id", "group_id"}
-)
 
 // ValidColumn reports if the column name is valid (part of the table columns).
 func ValidColumn(column string) bool {
@@ -417,27 +377,6 @@ func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
 }
 
-// ByGroupsCount orders the results by groups count.
-func ByGroupsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newGroupsStep(), opts...)
-	}
-}
-
-// ByGroups orders the results by groups terms.
-func ByGroups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newGroupsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByProxyField orders the results by proxy field.
-func ByProxyField(field string, opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newProxyStep(), sql.OrderByField(field, opts...))
-	}
-}
-
 // ByParentField orders the results by parent field.
 func ByParentField(field string, opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -458,48 +397,6 @@ func ByChildren(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newChildrenStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
-
-// ByUsageLogsCount orders the results by usage_logs count.
-func ByUsageLogsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newUsageLogsStep(), opts...)
-	}
-}
-
-// ByUsageLogs orders the results by usage_logs terms.
-func ByUsageLogs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newUsageLogsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByAccountGroupsCount orders the results by account_groups count.
-func ByAccountGroupsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAccountGroupsStep(), opts...)
-	}
-}
-
-// ByAccountGroups orders the results by account_groups terms.
-func ByAccountGroups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAccountGroupsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-func newGroupsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(GroupsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.M2M, false, GroupsTable, GroupsPrimaryKey...),
-	)
-}
-func newProxyStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(ProxyInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.M2O, false, ProxyTable, ProxyColumn),
-	)
-}
 func newParentStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -512,19 +409,5 @@ func newChildrenStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(Table, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, ChildrenTable, ChildrenColumn),
-	)
-}
-func newUsageLogsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(UsageLogsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, UsageLogsTable, UsageLogsColumn),
-	)
-}
-func newAccountGroupsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AccountGroupsInverseTable, AccountGroupsColumn),
-		sqlgraph.Edge(sqlgraph.O2M, true, AccountGroupsTable, AccountGroupsColumn),
 	)
 }

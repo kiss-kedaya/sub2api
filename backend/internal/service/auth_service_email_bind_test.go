@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 	grant_reason TEXT NOT NULL DEFAULT 'first_bind',
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	UNIQUE(user_id, provider_type, grant_reason)
+);
+CREATE TABLE IF NOT EXISTS user_allowed_groups (
+	user_id INTEGER NOT NULL,
+	group_id INTEGER NOT NULL,
+	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (user_id, group_id)
 )`)
 	require.NoError(t, err)
 

@@ -12,7 +12,6 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
-	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -146,16 +145,10 @@ func TestEntSoftDelete_UserSubscription_DefaultFilterAndSkip(t *testing.T) {
 	require.NoError(t, repo.Delete(ctx, sub.ID), "soft delete user subscription")
 
 	_, err := repo.GetByID(ctx, sub.ID)
-	require.Error(t, err, "deleted rows should be hidden by default")
+	require.ErrorIs(t, err, service.ErrSubscriptionNotFound, "deleted rows should be hidden by default")
 
-	_, err = client.UserSubscription.Query().Where(usersubscription.IDEQ(sub.ID)).Only(ctx)
-	require.Error(t, err, "default ent query should not see soft-deleted rows")
-	require.True(t, dbent.IsNotFound(err), "expected ent not-found after default soft delete filter")
-
-	got, err := client.UserSubscription.Query().
-		Where(usersubscription.IDEQ(sub.ID)).
-		Only(mixins.SkipSoftDelete(ctx))
-	require.NoError(t, err, "SkipSoftDelete should include soft-deleted rows")
+	got, err := repo.GetByIDIncludeDeleted(ctx, sub.ID)
+	require.NoError(t, err, "GetByIDIncludeDeleted should include soft-deleted rows")
 	require.NotNil(t, got.DeletedAt, "deleted_at should be set after soft delete")
 }
 

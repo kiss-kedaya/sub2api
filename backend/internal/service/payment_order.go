@@ -150,7 +150,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	return resp, nil
 }
 
-func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
+func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*SubscriptionPlan, error) {
 	switch req.OrderType {
 	case payment.OrderTypeBalance:
 		if cfg.BalanceDisabled {
@@ -171,7 +171,7 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 	return nil, nil
 }
 
-func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRequest) (*dbent.SubscriptionPlan, error) {
+func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRequest) (*SubscriptionPlan, error) {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		return nil, infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
 	}
@@ -192,7 +192,7 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
-func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
 	var lastErr error
 	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
 		order, orderID, outTradeNo, err := s.createOrderInSingleTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
@@ -218,7 +218,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	return nil, lastErr
 }
 
-func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, int64, string, error) {
+func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, int64, string, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("begin transaction: %w", err)
@@ -741,7 +741,7 @@ func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx co
 	return "https://" + tenant.Domain + paymentResultReturnPath, true, nil
 }
 
-func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *dbent.SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {
+func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {
 	prov, err := provider.CreateProvider(sel.ProviderKey, sel.InstanceID, sel.Config)
 	if err != nil {
 		slog.Error("[PaymentService] CreateProvider failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
@@ -928,7 +928,7 @@ func selectedInstanceSupportedTypes(sel *payment.InstanceSelection) string {
 	return sel.SupportedTypes
 }
 
-func (s *PaymentService) buildPaymentSubject(plan *dbent.SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+func (s *PaymentService) buildPaymentSubject(plan *SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
 	return s.buildPaymentSubjectForOrder(context.Background(), nil, plan, limitAmount, cfg, sel)
 }
 
@@ -949,7 +949,7 @@ func (s *PaymentService) resolveActiveSubsiteTenantForPayment(ctx context.Contex
 	return nil
 }
 
-func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order *dbent.PaymentOrder, plan *dbent.SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order *dbent.PaymentOrder, plan *SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
 	subsiteTenant := s.resolveActiveSubsiteTenantForPayment(ctx, order)
 	if subsiteTenant != nil {
 		brand := subsiteTenant.DisplayName()

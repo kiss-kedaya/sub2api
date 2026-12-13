@@ -39,12 +39,23 @@ func (s *RedeemCodeRepoSuite) TestHistoryPaginationIsolationAndOrdering() {
 		if i == 0 {
 			usedAt = now.Add(time.Hour)
 		}
-		code, err := s.client.RedeemCode.Create().SetCode(fmt.Sprintf("HISTORY-%d", i)).SetType(types[i%len(types)]).SetStatus(service.StatusUsed).SetUsedBy(user.ID).SetUsedAt(usedAt).Save(s.ctx)
-		s.Require().NoError(err)
+		code := s.seedLegacyRedeemCode(service.RedeemCode{
+			Code:   fmt.Sprintf("HISTORY-%d", i),
+			Type:   types[i%len(types)],
+			Status: service.StatusUsed,
+			UsedBy: &user.ID,
+			UsedAt: &usedAt,
+		})
 		ids = append(ids, code.ID)
 	}
-	_, err := s.client.RedeemCode.Create().SetCode("OTHER-HISTORY").SetType(service.RedeemTypeSubscription).SetStatus(service.StatusUsed).SetUsedBy(other.ID).SetUsedAt(now.Add(2 * time.Hour)).Save(s.ctx)
-	s.Require().NoError(err)
+	otherUsedAt := now.Add(2 * time.Hour)
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:   "OTHER-HISTORY",
+		Type:   service.RedeemTypeSubscription,
+		Status: service.StatusUsed,
+		UsedBy: &other.ID,
+		UsedAt: &otherUsedAt,
+	})
 	expected := []int64{ids[0]}
 	for i := len(ids) - 1; i > 0; i-- {
 		expected = append(expected, ids[i])

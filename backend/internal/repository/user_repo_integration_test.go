@@ -117,25 +117,25 @@ func (s *UserRepoSuite) mustCreateGroup(name string) *service.Group {
 	return groupEntityToService(g)
 }
 
-func (s *UserRepoSuite) mustCreateSubscription(userID, groupID int64, mutate func(*dbent.UserSubscriptionCreate)) *dbent.UserSubscription {
+func (s *UserRepoSuite) mustCreateSubscription(userID, groupID int64, mutate func(*service.UserSubscription)) *service.UserSubscription {
 	s.T().Helper()
 
 	now := time.Now()
-	create := s.client.UserSubscription.Create().
-		SetUserID(userID).
-		SetGroupID(groupID).
-		SetStartsAt(now.Add(-1 * time.Hour)).
-		SetExpiresAt(now.Add(24 * time.Hour)).
-		SetStatus(service.SubscriptionStatusActive).
-		SetAssignedAt(now).
-		SetNotes("")
-
-	if mutate != nil {
-		mutate(create)
+	sub := &service.UserSubscription{
+		UserID:     userID,
+		GroupID:    groupID,
+		StartsAt:   now.Add(-1 * time.Hour),
+		ExpiresAt:  now.Add(24 * time.Hour),
+		Status:     service.SubscriptionStatusActive,
+		AssignedAt: now,
+		Notes:      "",
 	}
 
-	sub, err := create.Save(s.ctx)
-	s.Require().NoError(err, "create subscription")
+	if mutate != nil {
+		mutate(sub)
+	}
+
+	s.Require().NoError(NewUserSubscriptionRepository(s.client).Create(s.ctx, sub), "create subscription")
 	return sub
 }
 
@@ -382,13 +382,13 @@ func (s *UserRepoSuite) TestListWithFilters_LoadsActiveSubscriptions() {
 	groupActive := s.mustCreateGroup("g-sub-active")
 	groupExpired := s.mustCreateGroup("g-sub-expired")
 
-	_ = s.mustCreateSubscription(user.ID, groupActive.ID, func(c *dbent.UserSubscriptionCreate) {
-		c.SetStatus(service.SubscriptionStatusActive)
-		c.SetExpiresAt(time.Now().Add(1 * time.Hour))
+	_ = s.mustCreateSubscription(user.ID, groupActive.ID, func(c *service.UserSubscription) {
+		c.Status = service.SubscriptionStatusActive
+		c.ExpiresAt = time.Now().Add(1 * time.Hour)
 	})
-	_ = s.mustCreateSubscription(user.ID, groupExpired.ID, func(c *dbent.UserSubscriptionCreate) {
-		c.SetStatus(service.SubscriptionStatusExpired)
-		c.SetExpiresAt(time.Now().Add(-1 * time.Hour))
+	_ = s.mustCreateSubscription(user.ID, groupExpired.ID, func(c *service.UserSubscription) {
+		c.Status = service.SubscriptionStatusExpired
+		c.ExpiresAt = time.Now().Add(-1 * time.Hour)
 	})
 
 	users, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.UserListFilters{Search: "sub@"})

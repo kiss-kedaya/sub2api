@@ -57,11 +57,9 @@ func mustCreateUser(t *testing.T, client *dbent.Client, u *service.User) *servic
 	u.UpdatedAt = created.UpdatedAt
 
 	if len(u.AllowedGroups) > 0 {
+		q := clientFromContext(ctx, client)
 		for _, groupID := range u.AllowedGroups {
-			_, err := client.UserAllowedGroup.Create().
-				SetUserID(u.ID).
-				SetGroupID(groupID).
-				Save(ctx)
+			_, err := q.ExecContext(ctx, "INSERT INTO user_allowed_groups (user_id, group_id) VALUES ($1, $2)", u.ID, groupID)
 			require.NoError(t, err, "create user_allowed_groups row")
 		}
 	}
@@ -147,31 +145,33 @@ func mustCreateProxy(t *testing.T, client *dbent.Client, p *service.Proxy) *serv
 		p.Status = service.StatusActive
 	}
 
-	create := client.Proxy.Create().
-		SetName(p.Name).
-		SetProtocol(p.Protocol).
-		SetHost(p.Host).
-		SetPort(p.Port).
-		SetStatus(p.Status)
+	now := time.Now().UTC()
+	createdAt := p.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := p.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	var username, password any
 	if p.Username != "" {
-		create.SetUsername(p.Username)
+		username = p.Username
 	}
 	if p.Password != "" {
-		create.SetPassword(p.Password)
-	}
-	if !p.CreatedAt.IsZero() {
-		create.SetCreatedAt(p.CreatedAt)
-	}
-	if !p.UpdatedAt.IsZero() {
-		create.SetUpdatedAt(p.UpdatedAt)
+		password = p.Password
 	}
 
-	created, err := create.Save(ctx)
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, client),
+		`INSERT INTO proxies (name, protocol, host, port, username, password, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		 RETURNING id, created_at, updated_at`,
+		[]any{p.Name, p.Protocol, p.Host, p.Port, username, password, p.Status, createdAt, updatedAt},
+		&p.ID, &p.CreatedAt, &p.UpdatedAt,
+	)
 	require.NoError(t, err, "create proxy")
-
-	p.ID = created.ID
-	p.CreatedAt = created.CreatedAt
-	p.UpdatedAt = created.UpdatedAt
 	return p
 }
 
@@ -350,31 +350,31 @@ func mustCreateRedeemCode(t *testing.T, client *dbent.Client, c *service.RedeemC
 		c.Code = "rc-" + time.Now().Format("150405.000000")
 	}
 
-	create := client.RedeemCode.Create().
-		SetCode(c.Code).
-		SetType(c.Type).
-		SetValue(c.Value).
-		SetStatus(c.Status).
-		SetNotes(c.Notes).
-		SetValidityDays(c.ValidityDays)
+	createdAt := c.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	var usedBy, usedAt, groupID any
 	if c.UsedBy != nil {
-		create.SetUsedBy(*c.UsedBy)
+		usedBy = *c.UsedBy
 	}
 	if c.UsedAt != nil {
-		create.SetUsedAt(*c.UsedAt)
+		usedAt = *c.UsedAt
 	}
 	if c.GroupID != nil {
-		create.SetGroupID(*c.GroupID)
-	}
-	if !c.CreatedAt.IsZero() {
-		create.SetCreatedAt(c.CreatedAt)
+		groupID = *c.GroupID
 	}
 
-	created, err := create.Save(ctx)
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, client),
+		`INSERT INTO redeem_codes (code, type, value, status, used_by, used_at, notes, group_id, validity_days, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		 RETURNING id, created_at`,
+		[]any{c.Code, c.Type, c.Value, c.Status, usedBy, usedAt, c.Notes, groupID, c.ValidityDays, createdAt},
+		&c.ID, &c.CreatedAt,
+	)
 	require.NoError(t, err, "create redeem code")
-
-	c.ID = created.ID
-	c.CreatedAt = created.CreatedAt
 	return c
 }
 
@@ -402,34 +402,28 @@ func mustCreateSubscription(t *testing.T, client *dbent.Client, s *service.UserS
 		s.UpdatedAt = now
 	}
 
-	create := client.UserSubscription.Create().
-		SetUserID(s.UserID).
-		SetGroupID(s.GroupID).
-		SetStartsAt(s.StartsAt).
-		SetExpiresAt(s.ExpiresAt).
-		SetStatus(s.Status).
-		SetAssignedAt(s.AssignedAt).
-		SetNotes(s.Notes).
-		SetDailyUsageUsd(s.DailyUsageUSD).
-		SetWeeklyUsageUsd(s.WeeklyUsageUSD).
-		SetMonthlyUsageUsd(s.MonthlyUsageUSD)
-
+	var assignedBy any
 	if s.AssignedBy != nil {
-		create.SetAssignedBy(*s.AssignedBy)
-	}
-	if !s.CreatedAt.IsZero() {
-		create.SetCreatedAt(s.CreatedAt)
-	}
-	if !s.UpdatedAt.IsZero() {
-		create.SetUpdatedAt(s.UpdatedAt)
+		assignedBy = *s.AssignedBy
 	}
 
-	created, err := create.Save(ctx)
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, client),
+		`INSERT INTO user_subscriptions (
+			user_id, group_id, starts_at, expires_at, status,
+			daily_usage_usd, weekly_usage_usd, monthly_usage_usd,
+			assigned_by, assigned_at, notes, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id, created_at, updated_at`,
+		[]any{
+			s.UserID, s.GroupID, s.StartsAt, s.ExpiresAt, s.Status,
+			s.DailyUsageUSD, s.WeeklyUsageUSD, s.MonthlyUsageUSD,
+			assignedBy, s.AssignedAt, s.Notes, s.CreatedAt, s.UpdatedAt,
+		},
+		&s.ID, &s.CreatedAt, &s.UpdatedAt,
+	)
 	require.NoError(t, err, "create user subscription")
-
-	s.ID = created.ID
-	s.CreatedAt = created.CreatedAt
-	s.UpdatedAt = created.UpdatedAt
 	return s
 }
 
@@ -437,10 +431,10 @@ func mustBindAccountToGroup(t *testing.T, client *dbent.Client, accountID, group
 	t.Helper()
 	ctx := context.Background()
 
-	_, err := client.AccountGroup.Create().
-		SetAccountID(accountID).
-		SetGroupID(groupID).
-		SetPriority(priority).
-		Save(ctx)
+	err := insertAccountGroups(ctx, clientFromContext(ctx, client), []service.AccountGroup{{
+		AccountID: accountID,
+		GroupID:   groupID,
+		Priority:  priority,
+	}})
 	require.NoError(t, err, "create account_group")
 }

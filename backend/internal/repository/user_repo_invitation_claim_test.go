@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -37,22 +36,28 @@ func TestCreateWithEmailAliasGuardJoinsOuterTransaction(t *testing.T) {
 			_, _ = client.User.Delete().Where(user.EmailIn(committedUserEmails...)).Exec(ctx)
 		}
 		if len(seededCodeIDs) > 0 {
-			_, _ = client.RedeemCode.Delete().Where(redeemcode.IDIn(seededCodeIDs...)).Exec(ctx)
+			args := make([]any, len(seededCodeIDs))
+			for i, id := range seededCodeIDs {
+				args[i] = id
+			}
+			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM redeem_codes WHERE id IN ("+sqlPlaceholders(1, len(args))+")", args...)
 		}
 	})
 
 	seedCode := func(code string) int64 {
-		_, err := client.RedeemCode.Create().
-			SetCode(code).
-			SetType(service.RedeemTypeInvitation).
-			SetStatus(service.StatusUnused).
-			SetValue(0).
-			Save(ctx)
+		var id int64
+		err := scanSingleRow(
+			ctx,
+			integrationDB,
+			`INSERT INTO redeem_codes (code, type, status, value, notes, validity_days, created_at)
+			 VALUES ($1, $2, $3, 0, '', 30, NOW())
+			 RETURNING id`,
+			[]any{code, service.RedeemTypeInvitation, service.StatusUnused},
+			&id,
+		)
 		require.NoError(t, err, "seed redeem code")
-		c, err := client.RedeemCode.Query().Where(redeemcode.CodeEQ(code)).Only(ctx)
-		require.NoError(t, err)
-		seededCodeIDs = append(seededCodeIDs, c.ID)
-		return c.ID
+		seededCodeIDs = append(seededCodeIDs, id)
+		return id
 	}
 
 	t.Run("rollback removes user and releases claim", func(t *testing.T) {
@@ -78,7 +83,7 @@ func TestCreateWithEmailAliasGuardJoinsOuterTransaction(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, exists, "回滚后不得残留孤儿用户")
 
-		after, err := client.RedeemCode.Get(ctx, codeID)
+		after, err := redeemRepo.GetByID(ctx, codeID)
 		require.NoError(t, err)
 		require.Equal(t, service.StatusUnused, after.Status, "回滚后邀请码应保持 unused")
 	})
@@ -106,7 +111,7 @@ func TestCreateWithEmailAliasGuardJoinsOuterTransaction(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, exists, "提交后用户应存在")
 
-		after, err := client.RedeemCode.Get(ctx, codeID)
+		after, err := redeemRepo.GetByID(ctx, codeID)
 		require.NoError(t, err)
 		require.Equal(t, service.StatusUsed, after.Status, "提交后邀请码应为 used")
 	})

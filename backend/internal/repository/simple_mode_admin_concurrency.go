@@ -2,11 +2,12 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/setting"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -22,12 +23,19 @@ func ensureSimpleModeAdminConcurrency(ctx context.Context, client *dbent.Client)
 		return fmt.Errorf("nil ent client")
 	}
 
-	upgraded, err := client.Setting.Query().Where(setting.KeyEQ(simpleModeAdminConcurrencyUpgradeKey)).Exist(ctx)
-	if err != nil {
-		return fmt.Errorf("check admin concurrency upgrade marker: %w", err)
-	}
-	if upgraded {
+	var marker int
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, client),
+		`SELECT 1 FROM settings WHERE key = $1 LIMIT 1`,
+		[]any{simpleModeAdminConcurrencyUpgradeKey},
+		&marker,
+	)
+	if err == nil {
 		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check admin concurrency upgrade marker: %w", err)
 	}
 
 	if _, err := client.User.Update().
@@ -40,14 +48,13 @@ func ensureSimpleModeAdminConcurrency(ctx context.Context, client *dbent.Client)
 		return fmt.Errorf("upgrade simple mode admin concurrency: %w", err)
 	}
 
-	now := time.Now()
-	if err := client.Setting.Create().
-		SetKey(simpleModeAdminConcurrencyUpgradeKey).
-		SetValue(now.Format(time.RFC3339)).
-		SetUpdatedAt(now).
-		OnConflictColumns(setting.FieldKey).
-		UpdateNewValues().
-		Exec(ctx); err != nil {
+	now := time.Now().UTC()
+	if _, err := clientFromContext(ctx, client).ExecContext(
+		ctx,
+		`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+		simpleModeAdminConcurrencyUpgradeKey, now.Format(time.RFC3339), now,
+	); err != nil {
 		return fmt.Errorf("persist admin concurrency upgrade marker: %w", err)
 	}
 

@@ -17,7 +17,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -1730,13 +1729,7 @@ func TestCreateOIDCOAuthAccountRollsBackCreatedUserWhenBindingFails(t *testing.T
 		Save(ctx)
 	require.NoError(t, err)
 
-	invitation, err := client.RedeemCode.Create().
-		SetCode("INVITE123").
-		SetType(service.RedeemTypeInvitation).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		Save(ctx)
-	require.NoError(t, err)
+	invitationID := mustInsertOAuthTestInvitation(t, ctx, client, "INVITE123")
 
 	session, err := client.PendingAuthSession.Create().
 		SetSessionToken("create-account-conflict-session-token").
@@ -1770,8 +1763,7 @@ func TestCreateOIDCOAuthAccountRollsBackCreatedUserWhenBindingFails(t *testing.T
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
-	storedInvitation, err := client.RedeemCode.Get(ctx, invitation.ID)
-	require.NoError(t, err)
+	storedInvitation := mustLoadOAuthTestInvitation(t, ctx, client, invitationID)
 	require.Equal(t, service.StatusUnused, storedInvitation.Status)
 	require.Nil(t, storedInvitation.UsedBy)
 	require.Nil(t, storedInvitation.UsedAt)
@@ -2583,6 +2575,26 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
+	_, err = db.Exec(`
+CREATE TABLE IF NOT EXISTS redeem_codes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	code TEXT NULL UNIQUE,
+	code_hash TEXT NULL UNIQUE,
+	code_prefix TEXT NULL,
+	type TEXT NOT NULL DEFAULT 'balance',
+	value REAL NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'unused',
+	used_by INTEGER NULL,
+	used_at TIMESTAMP NULL,
+	notes TEXT NULL,
+	source_ref TEXT NULL,
+	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	expires_at TIMESTAMP NULL,
+	group_id INTEGER NULL,
+	validity_days INTEGER NOT NULL DEFAULT 30,
+	subsite_id INTEGER NULL
+)`)
+	require.NoError(t, err)
 
 	// 这些流程用例覆盖的是阶段 A 的旧行为（pending 会话封存 subject、identity
 	// 双写明文），阶段 B 把它们保留在过渡开关后面；默认只写 hash 的行为由
@@ -2933,60 +2945,142 @@ func (r *oauthPendingFlowRedeemCodeRepo) GetByID(context.Context, int64) (*servi
 	panic("unexpected GetByID call")
 }
 
+func mustInsertOAuthTestInvitation(t *testing.T, ctx context.Context, client *dbent.Client, code string) int64 {
+	t.Helper()
+	now := time.Now().UTC()
+	rows, err := client.QueryContext(
+		ctx,
+		`INSERT INTO redeem_codes (code, type, status, value, validity_days, created_at) VALUES ($1, $2, $3, 0, 30, $4) RETURNING id`,
+		code, service.RedeemTypeInvitation, service.StatusUnused, now,
+	)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	require.True(t, rows.Next())
+	var id int64
+	require.NoError(t, rows.Scan(&id))
+	require.NoError(t, rows.Err())
+	return id
+}
+
+func mustLoadOAuthTestInvitation(t *testing.T, ctx context.Context, client *dbent.Client, id int64) *service.RedeemCode {
+	t.Helper()
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT id, code, type, value, status, used_by, used_at, notes, created_at, group_id, validity_days FROM redeem_codes WHERE id = $1`,
+		id,
+	)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	require.True(t, rows.Next())
+	var (
+		out      service.RedeemCode
+		code     sql.NullString
+		usedBy   sql.NullInt64
+		usedAt   sql.NullTime
+		notes    sql.NullString
+		groupID  sql.NullInt64
+		validity sql.NullInt64
+	)
+	require.NoError(t, rows.Scan(&out.ID, &code, &out.Type, &out.Value, &out.Status, &usedBy, &usedAt, &notes, &out.CreatedAt, &groupID, &validity))
+	require.NoError(t, rows.Err())
+	if code.Valid {
+		out.Code = code.String
+	}
+	if usedBy.Valid {
+		v := usedBy.Int64
+		out.UsedBy = &v
+	}
+	if usedAt.Valid {
+		v := usedAt.Time
+		out.UsedAt = &v
+	}
+	if notes.Valid {
+		out.Notes = notes.String
+	}
+	if groupID.Valid {
+		v := groupID.Int64
+		out.GroupID = &v
+	}
+	if validity.Valid {
+		out.ValidityDays = int(validity.Int64)
+	}
+	return &out
+}
+
 func (r *oauthPendingFlowRedeemCodeRepo) GetByCode(ctx context.Context, code string) (*service.RedeemCode, error) {
-	entity, err := r.client.RedeemCode.Query().Where(redeemcode.CodeEQ(code)).Only(ctx)
+	rows, err := r.client.QueryContext(
+		ctx,
+		`SELECT id, code, type, value, status, used_by, used_at, notes, created_at, group_id, validity_days FROM redeem_codes WHERE code = $1 LIMIT 1`,
+		code,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
-			return nil, service.ErrRedeemCodeNotFound
-		}
 		return nil, err
 	}
-	notes := ""
-	if entity.Notes != nil {
-		notes = *entity.Notes
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrRedeemCodeNotFound
 	}
-	return &service.RedeemCode{
-		ID:           entity.ID,
-		Code:         entity.Code,
-		Type:         entity.Type,
-		Value:        entity.Value,
-		Status:       entity.Status,
-		UsedBy:       entity.UsedBy,
-		UsedAt:       entity.UsedAt,
-		Notes:        notes,
-		CreatedAt:    entity.CreatedAt,
-		GroupID:      entity.GroupID,
-		ValidityDays: entity.ValidityDays,
-	}, nil
+	var (
+		out      service.RedeemCode
+		codeCol  sql.NullString
+		usedBy   sql.NullInt64
+		usedAt   sql.NullTime
+		notes    sql.NullString
+		groupID  sql.NullInt64
+		validity sql.NullInt64
+	)
+	if err := rows.Scan(&out.ID, &codeCol, &out.Type, &out.Value, &out.Status, &usedBy, &usedAt, &notes, &out.CreatedAt, &groupID, &validity); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if codeCol.Valid {
+		out.Code = codeCol.String
+	}
+	if usedBy.Valid {
+		v := usedBy.Int64
+		out.UsedBy = &v
+	}
+	if usedAt.Valid {
+		v := usedAt.Time
+		out.UsedAt = &v
+	}
+	if notes.Valid {
+		out.Notes = notes.String
+	}
+	if groupID.Valid {
+		v := groupID.Int64
+		out.GroupID = &v
+	}
+	if validity.Valid {
+		out.ValidityDays = int(validity.Int64)
+	}
+	return &out, nil
 }
 
 func (r *oauthPendingFlowRedeemCodeRepo) Update(ctx context.Context, code *service.RedeemCode) error {
 	if code == nil {
 		return nil
 	}
-	update := r.client.RedeemCode.UpdateOneID(code.ID).
-		SetCode(code.Code).
-		SetType(code.Type).
-		SetValue(code.Value).
-		SetStatus(code.Status).
-		SetNotes(code.Notes).
-		SetValidityDays(code.ValidityDays)
+	var usedBy, usedAt, groupID any
 	if code.UsedBy != nil {
-		update = update.SetUsedBy(*code.UsedBy)
-	} else {
-		update = update.ClearUsedBy()
+		usedBy = *code.UsedBy
 	}
 	if code.UsedAt != nil {
-		update = update.SetUsedAt(*code.UsedAt)
-	} else {
-		update = update.ClearUsedAt()
+		usedAt = *code.UsedAt
 	}
 	if code.GroupID != nil {
-		update = update.SetGroupID(*code.GroupID)
-	} else {
-		update = update.ClearGroupID()
+		groupID = *code.GroupID
 	}
-	_, err := update.Save(ctx)
+	_, err := r.client.ExecContext(
+		ctx,
+		`UPDATE redeem_codes SET code = $2, type = $3, value = $4, status = $5, notes = $6, validity_days = $7, used_by = $8, used_at = $9, group_id = $10 WHERE id = $1`,
+		code.ID, code.Code, code.Type, code.Value, code.Status, code.Notes, code.ValidityDays, usedBy, usedAt, groupID,
+	)
 	return err
 }
 
@@ -2999,12 +3093,15 @@ func (r *oauthPendingFlowRedeemCodeRepo) Delete(context.Context, int64) error {
 }
 
 func (r *oauthPendingFlowRedeemCodeRepo) Use(ctx context.Context, id, userID int64) error {
-	affected, err := r.client.RedeemCode.Update().
-		Where(redeemcode.IDEQ(id), redeemcode.StatusEQ(service.StatusUnused)).
-		SetStatus(service.StatusUsed).
-		SetUsedBy(userID).
-		SetUsedAt(time.Now().UTC()).
-		Save(ctx)
+	res, err := r.client.ExecContext(
+		ctx,
+		`UPDATE redeem_codes SET status = $1, used_by = $2, used_at = $3 WHERE id = $4 AND status = $5`,
+		service.StatusUsed, userID, time.Now().UTC(), id, service.StatusUnused,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}

@@ -8,7 +8,6 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -45,9 +44,9 @@ func (r *accountRepository) ListCodexQuotaOverdraftCandidates(
 		codexOverdraftRateLimitPredicate(),
 	)
 	if groupID != nil && *groupID > 0 {
-		q = q.Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(*groupID)))
+		q = q.Where(accountHasGroupInPredicate(*groupID))
 	} else if includeUngrouped {
-		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
+		q = q.Where(dbaccount.Not(accountHasAnyGroupPredicate()))
 	}
 	accounts, err := q.Order(dbent.Asc(dbaccount.FieldPriority)).Limit(256).All(ctx)
 	if err != nil {
