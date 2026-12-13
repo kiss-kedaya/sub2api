@@ -600,14 +600,7 @@ type usageBillingCoreOutcome struct {
 	syncBalanceForSubsiteSpread bool
 }
 
-func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (applied bool, billingErr error) {
-	defer func() {
-		var account *Account
-		if p != nil {
-			account = p.Account
-		}
-		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
-	}()
+func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
 	outcome, err := applyUsageBillingCore(ctx, nil, requestID, usageLog, p, deps, repo)
 	return outcome.applied, err
 }
@@ -1810,7 +1803,6 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		return nil
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
-		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		if !nonBillableUpstreamError {
 			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
@@ -2124,13 +2116,6 @@ func applyUsageBillingWithTransientRetryDetailed(
 		ok, err := applyUsageBilling(ctx, requestID, usageLog, p, deps, repo)
 		return usageBillingCoreOutcome{applied: ok}, 1, err
 	}
-	defer func() {
-		var account *Account
-		if p != nil {
-			account = p.Account
-		}
-		observeSmallUsage(ctx, usageLog, account, billingErr, outcome.applied)
-	}()
 
 	hasRawCost := p != nil && p.Cost != nil
 	var rawActualCost float64

@@ -93,7 +93,6 @@ const qualityDemoEvents = [
   error_message: entry.errorMessage,
   created_at: new Date(Date.now() - entry.minutesAgo * 60_000).toISOString(),
 }))
-import { createSmallRetentionDemo } from './small-retention'
 import { createSubsiteMock } from './subsite-mock'
 import { createTeamsMock } from './teams-mock'
 import { createFixtures, makeKey, settings } from './fixtures'
@@ -185,7 +184,6 @@ function buckets<T extends UsageLog>(rows: T[], key: (row: T) => string) {
 
 export function createMockApi(now = new Date()) {
   const data = createFixtures(now)
-  const smallRetention = createSmallRetentionDemo(now)
   const subsiteMock = createSubsiteMock(now, data.user, data.groups)
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
@@ -1562,9 +1560,6 @@ export function createMockApi(now = new Date()) {
         'Idempotency-Key'?: string
       } = {},
     ): unknown {
-      if (path === '/api/v1/admin/request-captures/config' || path.startsWith('/api/v1/admin/request-captures/small') || path === '/api/v1/__preview/small-retention') {
-        return copy(smallRetention(method, path, query, body))
-      }
       if (path === '/api/v1/admin/accounts/schedulable-timers/batch-summary' && method === 'POST') {
         const rawIds = Array.isArray(body.account_ids) ? body.account_ids : []
         if (rawIds.length > 200) throw new PreviewError(400, '批量查询账号数量超限')
