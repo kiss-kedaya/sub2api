@@ -1,0 +1,390 @@
+package service
+
+import (
+	"context"
+	stdsql "database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"strconv"
+	"strings"
+
+	"entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+type refundPrepareSnapshot struct {
+	Order                    *dbent.PaymentOrder
+	PriorRefunded            float64
+	Settled                  settledRefundSummary
+	HasSettled               bool
+	ActiveMarker             refundRollbackMarker
+	HasActiveMarker          bool
+	ActiveRequestAuditID     int64
+	RequireRequestAuditMatch bool
+}
+
+// loadRefundPrepareSnapshot reads the order row, settled refund history, active
+// refund request audit, and rollback marker inside ONE consistent REPEATABLE READ
+// read-only transaction so request A's order row can never be paired with a
+// replacement request B's audit ID.
+func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, expectedRequestAuditID int64) (*refundPrepareSnapshot, error) {
+	tx, err := s.entClient.BeginTx(ctx, &stdsql.TxOptions{
+		Isolation: stdsql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to start refund snapshot").WithCause(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	snapCtx := dbent.NewTxContext(ctx, tx)
+	snapClient := tx.Client()
+
+	o, err := snapClient.PaymentOrder.Get(snapCtx, oid)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+		}
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to load order for refund").WithCause(err)
+	}
+	if expectedRequestAuditID > 0 && o.Status != OrderStatusRefundRequested {
+		return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed or is no longer pending")
+	}
+	ok := []string{OrderStatusCompleted, OrderStatusPartiallyRefunded, OrderStatusRefundRequested, OrderStatusRefundFailed}
+	if !psSliceContains(ok, o.Status) && !isRefundableSubsiteDriftFailedOrder(o) {
+		return nil, infraerrors.BadRequest("INVALID_STATUS", "order status does not allow refund")
+	}
+
+	snap := &refundPrepareSnapshot{Order: o}
+	switch o.Status {
+	case OrderStatusPartiallyRefunded, OrderStatusRefunded:
+		snap.PriorRefunded = math.Max(0, o.RefundAmount)
+		if o.OrderType == payment.OrderTypeSubscription {
+			settled, settledErr := s.settledRefundSummaryWithClient(snapCtx, snapClient, oid)
+			if settledErr != nil {
+				return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+			}
+			snap.Settled = settled
+			snap.HasSettled = true
+		}
+	case OrderStatusRefundRequested:
+		settled, settledErr := s.settledRefundSummaryWithClient(snapCtx, snapClient, oid)
+		if settledErr != nil {
+			return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+		}
+		snap.Settled = settled
+		snap.HasSettled = true
+		snap.PriorRefunded = settled.SettledAmount
+		activeReq, reqErr := latestActiveRefundRequestAuditWithClient(snapCtx, snapClient, oid)
+		if reqErr != nil {
+			return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect active refund request").WithCause(reqErr)
+		}
+		if expectedRequestAuditID > 0 && (activeReq == nil || activeReq.AuditID != expectedRequestAuditID) {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed; refresh the order and review the latest request before approving")
+		}
+		if activeReq != nil {
+			if activeReq.PriorRefundedAmount > snap.PriorRefunded {
+				snap.PriorRefunded = activeReq.PriorRefundedAmount
+			}
+			snap.ActiveRequestAuditID = activeReq.AuditID
+		}
+		snap.RequireRequestAuditMatch = true
+	case OrderStatusRefundFailed:
+		settled, settledErr := s.settledRefundSummaryWithClient(snapCtx, snapClient, oid)
+		if settledErr != nil {
+			return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+		}
+		snap.Settled = settled
+		snap.HasSettled = true
+		snap.PriorRefunded = settled.SettledAmount
+		activeMarker, hasActiveMarker, markerErr := s.activeRefundRollbackMarkerWithClient(snapCtx, snapClient, oid)
+		if markerErr != nil {
+			return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund rollback state").WithCause(markerErr)
+		}
+		snap.ActiveMarker = activeMarker
+		snap.HasActiveMarker = hasActiveMarker
+		if hasActiveMarker && activeMarker.PriorRefundedAmount > snap.PriorRefunded {
+			snap.PriorRefunded = activeMarker.PriorRefundedAmount
+		}
+	}
+	return snap, nil
+}
+
+func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float64, reason string, force, deduct bool, expectedRequestAuditID ...int64) (*RefundPlan, *RefundResult, error) {
+	var expectedAuditID int64
+	if len(expectedRequestAuditID) > 0 {
+		expectedAuditID = expectedRequestAuditID[0]
+	}
+	if expectedAuditID < 0 {
+		return nil, nil, infraerrors.BadRequest("INVALID_REQUEST", "expected_request_audit_id must be non-negative")
+	}
+	snap, err := s.loadRefundPrepareSnapshot(ctx, oid, expectedAuditID)
+	if err != nil {
+		return nil, nil, err
+	}
+	o := snap.Order
+	// Check provider instance allows admin refund
+	inst, instErr := s.getRefundOrderProviderInstance(ctx, o)
+	if instErr != nil {
+		slog.Warn("refund: provider instance lookup failed", "orderID", oid, "error", instErr)
+		return nil, nil, infraerrors.InternalServer("PROVIDER_LOOKUP_FAILED", "failed to look up payment provider for this order")
+	}
+	if inst == nil {
+		// Legacy order without provider_instance_id — block refund
+		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+	}
+	if !inst.RefundEnabled {
+		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this provider")
+	}
+	if s.invoiceChecker != nil {
+		hasInv, invErr := s.invoiceChecker.HasActiveInvoiceForOrder(ctx, o.ID)
+		if invErr != nil {
+			return nil, nil, infraerrors.InternalServer("INVOICE_STATE_LOOKUP_FAILED", "failed to check invoice status for order").WithCause(invErr)
+		}
+		if hasInv {
+			return nil, nil, ErrInvoiceOrderHasActive
+		}
+	}
+	priorRefunded := snap.PriorRefunded
+	activeMarker := snap.ActiveMarker
+	hasActiveMarker := snap.HasActiveMarker
+	activeRequestAuditID := snap.ActiveRequestAuditID
+	requireRequestAuditMatch := snap.RequireRequestAuditMatch
+	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.SubDaysDeducted > 0) && !deduct {
+		return nil, nil, infraerrors.Conflict("REFUND_RETRY_DEDUCTION_REQUIRED", "previous attempt still holds a retained deduction; retry with deduction enabled to settle or release it")
+	}
+	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
+	if math.IsNaN(amt) || math.IsInf(amt, 0) {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "invalid refund amount")
+	}
+	if amt <= 0 {
+		amt = remainingRefundable
+	}
+	orderCurrency := PaymentOrderCurrency(o)
+	if amt <= 0 || amt-remainingRefundable > paymentAmountToleranceForCurrency(orderCurrency) {
+		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
+	}
+	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
+	if hasActiveMarker && activeMarker.RefundAmount > 0 &&
+		(math.Abs(activeMarker.RefundAmount-amt) > 1e-8 || (activeMarker.GatewayAmount > 0 && math.Abs(activeMarker.GatewayAmount-ga) > 1e-8)) {
+		return nil, nil, infraerrors.Conflict("REFUND_RETRY_AMOUNT_MISMATCH", "previous attempt deducted for a different refund amount; retry with the same amount")
+	}
+	rr := strings.TrimSpace(reason)
+	if rr == "" && o.RefundRequestReason != nil {
+		rr = *o.RefundRequestReason
+	}
+	if rr == "" {
+		rr = fmt.Sprintf("refund order:%d", o.ID)
+	}
+	p := &RefundPlan{
+		OrderID:                  oid,
+		Order:                    o,
+		RefundAmount:             amt,
+		PriorRefundedAmount:      priorRefunded,
+		ActiveRequestAuditID:     activeRequestAuditID,
+		ExpectedRequestAuditID:   expectedAuditID,
+		RequireRequestAuditMatch: requireRequestAuditMatch,
+		GatewayAmount:            ga,
+		Reason:                   rr,
+		Force:                    force,
+		DeductBalance:            deduct,
+		DeductionType:            payment.DeductionTypeNone,
+	}
+	if isSubsiteDriftUndeliveredOrder(o) {
+		// Subscription was never granted on drift-blocked orders; across full, partial,
+		// and retry refunds, refund the paid amount directly through the payment gateway
+		// without deducting balance or revoking subscriptions.
+		p.DeductBalance = false
+		p.DeductionType = payment.DeductionTypeNone
+	} else if deduct {
+		er, dedErr := s.prepDeductWithSnapshot(ctx, o, p, force, snap)
+		if dedErr != nil {
+			return nil, nil, infraerrors.InternalServer("REFUND_DEDUCTION_CALC_FAILED", "failed to calculate refund deduction").WithCause(dedErr)
+		}
+		if er != nil {
+			return nil, er, nil
+		}
+	}
+	return p, nil, nil
+}
+
+func (s *PaymentService) prepDeduct(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan, force bool) (*RefundResult, error) {
+	return s.prepDeductWithSnapshot(ctx, o, p, force, nil)
+}
+
+func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan, force bool, snap *refundPrepareSnapshot) (*RefundResult, error) {
+	var activeMarker refundRollbackMarker
+	var hasActiveMarker bool
+	if snap != nil {
+		activeMarker = snap.ActiveMarker
+		hasActiveMarker = snap.HasActiveMarker
+	} else if o != nil && o.Status == OrderStatusRefundFailed {
+		var err error
+		activeMarker, hasActiveMarker, err = s.activeRefundRollbackMarker(ctx, o.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if o.OrderType == payment.OrderTypeSubscription {
+		p.DeductionType = payment.DeductionTypeSubscription
+		if o.SubscriptionGroupID != nil && o.SubscriptionDays != nil && *o.SubscriptionDays > 0 {
+			var (
+				daysToDeduct int
+				err          error
+			)
+			if snap != nil && snap.HasSettled {
+				daysToDeduct = calculateSubscriptionDaysToDeductFromSummary(o, p, snap.Settled)
+			} else {
+				daysToDeduct, err = s.calculateSubscriptionDaysToDeduct(ctx, o, p)
+				if err != nil {
+					return nil, err
+				}
+			}
+			p.SubDaysToDeduct = daysToDeduct
+			if daysToDeduct > 0 {
+				if hasActiveMarker && activeMarker.SubDaysDeducted > 0 {
+					if activeMarker.SubscriptionID > 0 {
+						p.SubscriptionID = activeMarker.SubscriptionID
+					}
+					return nil, nil
+				}
+				sub, err := s.subscriptionSvc.GetActiveSubscription(ctx, o.UserID, *o.SubscriptionGroupID)
+				if err == nil && sub != nil {
+					p.SubscriptionID = sub.ID
+				} else if !force {
+					return &RefundResult{Success: false, Warning: "cannot find active subscription for deduction, use force", RequireForce: true}, nil
+				}
+			}
+		}
+		return nil, nil
+	}
+	p.DeductionType = payment.DeductionTypeBalance
+	if hasActiveMarker && activeMarker.BalanceDeducted > 0 {
+		// Previous attempt already deducted balance and failed to roll it back; retain the
+		// actually deducted amount so forced partial-balance retries match cleanly against
+		// the original installment refund/gateway amounts in ExecuteRefund.
+		p.BalanceToDeduct = activeMarker.BalanceDeducted
+		return nil, nil
+	}
+	u, err := s.userRepo.GetByID(ctx, o.UserID)
+	if err != nil {
+		if !force {
+			return &RefundResult{Success: false, Warning: "cannot fetch user balance, use force", RequireForce: true}, nil
+		}
+		return nil, nil
+	}
+	if u.Balance < p.RefundAmount && !force {
+		return &RefundResult{Success: false, Warning: "user balance is insufficient for deduction, use force", RequireForce: true}, nil
+	}
+	p.BalanceToDeduct = math.Max(0, math.Min(p.RefundAmount, u.Balance))
+	return nil, nil
+}
+
+type settledRefundSummary struct {
+	SettledAmount           float64
+	SettledSubDaysDeducted  int
+	HasLegacyUnknownSubDays bool
+}
+
+func (s *PaymentService) settledRefundSummary(ctx context.Context, orderID int64) (settledRefundSummary, error) {
+	if s == nil {
+		return settledRefundSummary{}, nil
+	}
+	return s.settledRefundSummaryWithClient(ctx, s.entClient, orderID)
+}
+
+func (s *PaymentService) settledRefundSummaryWithClient(ctx context.Context, client *dbent.Client, orderID int64) (settledRefundSummary, error) {
+	if client == nil || orderID <= 0 {
+		return settledRefundSummary{}, nil
+	}
+	entries, err := client.PaymentAuditLog.Query().
+		Where(
+			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
+			paymentauditlog.Or(
+				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
+				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
+			),
+		).
+		Order(paymentauditlog.ByID(sql.OrderAsc())).
+		All(ctx)
+	if err != nil {
+		return settledRefundSummary{}, err
+	}
+	var out settledRefundSummary
+	sumAmount := 0.0
+	for _, entry := range entries {
+		var detail struct {
+			RefundAmount           float64 `json:"refundAmount"`
+			CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+			SubDaysDeducted        *int    `json:"subDaysDeducted"`
+		}
+		if err := json.Unmarshal([]byte(entry.Detail), &detail); err != nil {
+			continue
+		}
+		if detail.RefundAmount > 0 {
+			sumAmount += detail.RefundAmount
+		}
+		if detail.CumulativeRefundAmount > sumAmount {
+			sumAmount = detail.CumulativeRefundAmount
+		}
+		if detail.SubDaysDeducted != nil {
+			if *detail.SubDaysDeducted > 0 {
+				out.SettledSubDaysDeducted += *detail.SubDaysDeducted
+			}
+		} else {
+			out.HasLegacyUnknownSubDays = true
+		}
+	}
+	out.SettledAmount = sumAmount
+	return out, nil
+}
+
+// calculateSubscriptionDaysToDeduct bounds cumulative subscription-day deductions
+// across partial refunds so repeated installments can never remove more than the
+// order's original subscription grant, while preserving full-grant deduction on a
+// single full refund.
+func (s *PaymentService) calculateSubscriptionDaysToDeduct(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan) (int, error) {
+	if o == nil || o.SubscriptionDays == nil || *o.SubscriptionDays <= 0 || o.Amount <= 0 {
+		return 0, nil
+	}
+	settled, err := s.settledRefundSummary(ctx, o.ID)
+	if err != nil {
+		return 0, err
+	}
+	return calculateSubscriptionDaysToDeductFromSummary(o, p, settled), nil
+}
+
+func calculateSubscriptionDaysToDeductFromSummary(o *dbent.PaymentOrder, p *RefundPlan, settled settledRefundSummary) int {
+	if o == nil || o.SubscriptionDays == nil || *o.SubscriptionDays <= 0 || o.Amount <= 0 {
+		return 0
+	}
+	totalGrant := *o.SubscriptionDays
+	deductedSoFar := settled.SettledSubDaysDeducted
+	if refundPlanPriorRefunded(p) > 0 && settled.HasLegacyUnknownSubDays && deductedSoFar < totalGrant {
+		deductedSoFar = totalGrant
+	}
+	cumulative := refundPlanCumulativeRefunded(p)
+	targetCumulative := totalGrant
+	if cumulative < o.Amount-paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+		ratio := cumulative / o.Amount
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		targetCumulative = int(math.Round(float64(totalGrant) * ratio))
+		if targetCumulative > totalGrant {
+			targetCumulative = totalGrant
+		}
+	}
+	delta := targetCumulative - deductedSoFar
+	if delta < 0 {
+		delta = 0
+	}
+	return delta
+}
