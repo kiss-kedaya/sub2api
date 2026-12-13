@@ -986,3 +986,12 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		require.NoError(t, mock3.ExpectationsWereMet())
 	})
 }
+
+func TestCreditBoundSharedOrderNilCreditorReturnsError(t *testing.T) {
+	s := &Service{}
+	err := s.creditBoundSharedOrder(t.Context(), sharedOrderSettlementRow{
+		id:             99,
+		expectedCredit: "50.000",
+	}, scanner.Transfer{}, 1, 3)
+	require.ErrorContains(t, err, "creditor unavailable")
+}

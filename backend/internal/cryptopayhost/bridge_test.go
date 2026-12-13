@@ -40,6 +40,7 @@ func TestSettingStoreReadOnlyAndErrorTranslation(t *testing.T) {
 		t.Setenv("CRYPTO_ADMIN_TEST_MODE", "true")
 		t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "false")
 		store := NewSettingStore(nil)
+		require.False(t, store.UsesPrimarySettingsTable())
 		require.ErrorIs(t, store.SetCryptoSetting(t.Context(), cryptopay.SettingKeyCryptoConfig, "{}"), cryptopay.ErrReadOnly)
 		_, err := store.CompareAndSwapCryptoSetting(t.Context(), cryptopay.SettingKeyCryptoConfig, nil, "{}")
 		require.ErrorIs(t, err, cryptopay.ErrReadOnly)
@@ -239,4 +240,19 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 	revoked, err := creditor.RevokeProvisionalDeposit(ctx, req.Chain, req.TxHash, req.LogIndex, "reorg")
 	require.NoError(t, err)
 	require.False(t, revoked)
+}
+
+func TestBuildRuntimeWithNilOptionalDependenciesAvoidsTypedNilLeaks(t *testing.T) {
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+
+	rt := BuildRuntime(RuntimeDeps{})
+	require.NotNil(t, rt.Service)
+	require.NotNil(t, rt.Addresses)
+	t.Cleanup(rt.Service.Close)
+
+	// NotifyEvent must stay a safe no-op when Settings and Email are nil
+	// (no typed-nil EmailSender or non-nil empty SettingStore wrapper).
+	rt.Service.NotifyEvent(t.Context(), cryptopay.EventSignerSetup, map[string]any{"vault_version": 3})
 }

@@ -150,6 +150,10 @@ func run() error {
 		return nil
 	}
 
+	if err := checkSidecarWorkerSafety(); err != nil {
+		return err
+	}
+
 	dsn := strings.TrimSpace(os.Getenv("CRYPTOPAY_DSN"))
 	if dsn == "" {
 		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
@@ -218,4 +222,14 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// checkSidecarWorkerSafety fails closed until a remote BalanceOrderHost is
+// wired into the standalone sidecar: live scanning without a creditor must
+// never start against a production database.
+func checkSidecarWorkerSafety() error {
+	if cryptopay.ReadOnly() || cryptopay.BackgroundJobsDisabled() || !cryptopay.InstanceEnabled() {
+		return nil
+	}
+	return errors.New("cryptopay-sidecar has no BalanceOrderHost wired yet; set CRYPTO_INSTANCE_ENABLED=false, SUB2API_DISABLE_BACKGROUND_JOBS=true, or CRYPTO_ADMIN_TEST_MODE=true")
 }

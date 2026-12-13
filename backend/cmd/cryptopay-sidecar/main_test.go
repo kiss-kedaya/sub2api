@@ -31,3 +31,24 @@ func TestSidecarHealthEndpoints(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 	}
 }
+
+func TestCheckSidecarWorkerSafetyFailsClosedByDefault(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "false")
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "true")
+	require.ErrorContains(t, checkSidecarWorkerSafety(), "BalanceOrderHost")
+
+	t.Run("read-only test mode allowed", func(t *testing.T) {
+		t.Setenv("CRYPTO_ADMIN_TEST_MODE", "true")
+		t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "false")
+		require.NoError(t, checkSidecarWorkerSafety())
+	})
+	t.Run("background jobs disabled allowed", func(t *testing.T) {
+		t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
+		require.NoError(t, checkSidecarWorkerSafety())
+	})
+	t.Run("instance disabled allowed", func(t *testing.T) {
+		t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+		require.NoError(t, checkSidecarWorkerSafety())
+	})
+}

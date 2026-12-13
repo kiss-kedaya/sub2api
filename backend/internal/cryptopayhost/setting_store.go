@@ -88,5 +88,5 @@ func (s *SettingStore) NotifyCryptoSettingChanged(ctx context.Context, key strin
 }
 
 func (s *SettingStore) UsesPrimarySettingsTable() bool {
-	return s != nil
+	return s != nil && s.settings != nil
 }

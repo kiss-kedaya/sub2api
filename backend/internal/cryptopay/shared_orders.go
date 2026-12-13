@@ -1797,6 +1797,9 @@ func (s *Service) claimSharedManualConfirm(
 func (s *Service) creditBoundSharedOrder(
 	ctx context.Context, order sharedOrderSettlementRow, transfer scanner.Transfer, depositTxID int64, requiredConf int,
 ) error {
+	if s == nil || s.creditor == nil {
+		return fmt.Errorf("credit shared order %d: deposit creditor unavailable", order.id)
+	}
 	expectedDec, err := decimal.NewFromString(strings.TrimSpace(order.expectedCredit))
 	if err != nil || expectedDec.Sign() <= 0 {
 		return fmt.Errorf("invalid frozen expected_credit on shared order %d", order.id)
