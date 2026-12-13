@@ -291,17 +291,26 @@ func TestUserPlatformQuotaRepository_ResetExpiredWindow(t *testing.T) {
 
 	repo := NewUserPlatformQuotaRepository(client)
 
-	// 先通过 ent 直接建一条记录
-	_, err := client.UserPlatformQuota.Create().
-		SetUserID(userID).
-		SetPlatform("gemini").
-		SetDailyUsageUsd(10.0).
-		SetWeeklyUsageUsd(20.0).
-		SetMonthlyUsageUsd(50.0).
-		SetDailyWindowStart(time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)).
-		SetWeeklyWindowStart(time.Date(2026, 5, 18, 0, 0, 0, 0, time.UTC)).
-		SetMonthlyWindowStart(time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)).
-		Save(txCtx)
+	// 先直接插入一条记录
+	now := time.Now().UTC()
+	_, err := client.ExecContext(txCtx, `
+		INSERT INTO user_platform_quotas (
+			user_id, platform, daily_usage_usd, weekly_usage_usd, monthly_usage_usd,
+			daily_window_start, weekly_window_start, monthly_window_start,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`,
+		userID,
+		"gemini",
+		10.0,
+		20.0,
+		50.0,
+		time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 5, 18, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+		now,
+		now,
+	)
 	require.NoError(t, err)
 
 	newStart := time.Date(2026, 5, 22, 0, 0, 0, 0, time.UTC)

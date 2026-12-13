@@ -15,38 +15,17 @@ type Account func(*sql.Selector)
 // AccountGroup is the predicate function for accountgroup builders.
 type AccountGroup func(*sql.Selector)
 
-// Announcement is the predicate function for announcement builders.
-type Announcement func(*sql.Selector)
-
-// AnnouncementRead is the predicate function for announcementread builders.
-type AnnouncementRead func(*sql.Selector)
-
 // AuthIdentity is the predicate function for authidentity builders.
 type AuthIdentity func(*sql.Selector)
 
 // AuthIdentityChannel is the predicate function for authidentitychannel builders.
 type AuthIdentityChannel func(*sql.Selector)
 
-// BatchImageEvent is the predicate function for batchimageevent builders.
-type BatchImageEvent func(*sql.Selector)
-
-// BatchImageItem is the predicate function for batchimageitem builders.
-type BatchImageItem func(*sql.Selector)
-
-// BatchImageJob is the predicate function for batchimagejob builders.
-type BatchImageJob func(*sql.Selector)
-
-// CompositeModelRoute is the predicate function for compositemodelroute builders.
-type CompositeModelRoute func(*sql.Selector)
-
 // ErrorPassthroughRule is the predicate function for errorpassthroughrule builders.
 type ErrorPassthroughRule func(*sql.Selector)
 
 // Group is the predicate function for group builders.
 type Group func(*sql.Selector)
-
-// IdempotencyRecord is the predicate function for idempotencyrecord builders.
-type IdempotencyRecord func(*sql.Selector)
 
 // IdentityAdoptionDecision is the predicate function for identityadoptiondecision builders.
 type IdentityAdoptionDecision func(*sql.Selector)
@@ -63,12 +42,6 @@ type PaymentProviderInstance func(*sql.Selector)
 // PendingAuthSession is the predicate function for pendingauthsession builders.
 type PendingAuthSession func(*sql.Selector)
 
-// PromoCode is the predicate function for promocode builders.
-type PromoCode func(*sql.Selector)
-
-// PromoCodeUsage is the predicate function for promocodeusage builders.
-type PromoCodeUsage func(*sql.Selector)
-
 // Proxy is the predicate function for proxy builders.
 type Proxy func(*sql.Selector)
 
@@ -84,12 +57,6 @@ type Setting func(*sql.Selector)
 // SubscriptionPlan is the predicate function for subscriptionplan builders.
 type SubscriptionPlan func(*sql.Selector)
 
-// TLSFingerprintProfile is the predicate function for tlsfingerprintprofile builders.
-type TLSFingerprintProfile func(*sql.Selector)
-
-// UsageCleanupTask is the predicate function for usagecleanuptask builders.
-type UsageCleanupTask func(*sql.Selector)
-
 // UsageLog is the predicate function for usagelog builders.
 type UsageLog func(*sql.Selector)
 
@@ -98,15 +65,6 @@ type User func(*sql.Selector)
 
 // UserAllowedGroup is the predicate function for userallowedgroup builders.
 type UserAllowedGroup func(*sql.Selector)
-
-// UserAttributeDefinition is the predicate function for userattributedefinition builders.
-type UserAttributeDefinition func(*sql.Selector)
-
-// UserAttributeValue is the predicate function for userattributevalue builders.
-type UserAttributeValue func(*sql.Selector)
-
-// UserPlatformQuota is the predicate function for userplatformquota builders.
-type UserPlatformQuota func(*sql.Selector)
 
 // UserSubscription is the predicate function for usersubscription builders.
 type UserSubscription func(*sql.Selector)

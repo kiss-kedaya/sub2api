@@ -2,13 +2,13 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/userplatformquota"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/lib/pq"
 )
@@ -131,40 +131,62 @@ func (r *userPlatformQuotaRepository) BulkInsertInitial(ctx context.Context, rec
 	return err
 }
 
-// GetByUserPlatform 通过 ent 查询单条配额（排除软删除）。未找到返回 (nil, nil)。
+const userPlatformQuotaSelectColumns = `
+	user_id, platform,
+	daily_limit_usd, weekly_limit_usd, monthly_limit_usd,
+	daily_usage_usd, weekly_usage_usd, monthly_usage_usd,
+	daily_window_start, weekly_window_start, monthly_window_start`
+
+// GetByUserPlatform 通过原生 SQL 查询单条配额（排除软删除）。未找到返回 (nil, nil)。
 func (r *userPlatformQuotaRepository) GetByUserPlatform(ctx context.Context, userID int64, platform string) (*UserPlatformQuotaRecord, error) {
-	client := clientFromContext(ctx, r.client)
-	entity, err := client.UserPlatformQuota.Query().
-		Where(
-			userplatformquota.UserIDEQ(userID),
-			userplatformquota.PlatformEQ(platform),
-			userplatformquota.DeletedAtIsNil(),
-		).
-		Only(ctx)
-	if dbent.IsNotFound(err) {
-		return nil, nil
-	}
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+userPlatformQuotaSelectColumns+` FROM user_platform_quotas WHERE user_id = $1 AND platform = $2 AND deleted_at IS NULL`,
+		userID, platform,
+	)
 	if err != nil {
 		return nil, err
 	}
-	return entQuotaToRecord(entity), nil
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	rec, err := scanUserPlatformQuotaRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 // ListByUser 查询用户的所有平台配额记录（排除软删除）。
 func (r *userPlatformQuotaRepository) ListByUser(ctx context.Context, userID int64) ([]UserPlatformQuotaRecord, error) {
-	client := clientFromContext(ctx, r.client)
-	rows, err := client.UserPlatformQuota.Query().
-		Where(
-			userplatformquota.UserIDEQ(userID),
-			userplatformquota.DeletedAtIsNil(),
-		).
-		All(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+userPlatformQuotaSelectColumns+` FROM user_platform_quotas WHERE user_id = $1 AND deleted_at IS NULL`,
+		userID,
+	)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]UserPlatformQuotaRecord, 0, len(rows))
-	for _, e := range rows {
-		out = append(out, *entQuotaToRecord(e))
+	defer func() { _ = rows.Close() }()
+
+	out := make([]UserPlatformQuotaRecord, 0)
+	for rows.Next() {
+		rec, err := scanUserPlatformQuotaRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -185,18 +207,34 @@ func (r *userPlatformQuotaRepository) ListByUsers(ctx context.Context, userIDs [
 		if end > len(userIDs) {
 			end = len(userIDs)
 		}
-		rows, err := client.UserPlatformQuota.Query().
-			Where(
-				userplatformquota.UserIDIn(userIDs[start:end]...),
-				userplatformquota.DeletedAtIsNil(),
-			).
-			All(ctx)
+		chunk := userIDs[start:end]
+		args := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		query := fmt.Sprintf(
+			`SELECT %s FROM user_platform_quotas WHERE user_id IN (%s) AND deleted_at IS NULL`,
+			userPlatformQuotaSelectColumns,
+			sqlPlaceholders(1, len(chunk)),
+		)
+		rows, err := client.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range rows {
-			rec := entQuotaToRecord(e)
-			out[rec.UserID] = append(out[rec.UserID], *rec)
+		for rows.Next() {
+			rec, scanErr := scanUserPlatformQuotaRow(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			out[rec.UserID] = append(out[rec.UserID], rec)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
@@ -213,15 +251,22 @@ func (r *userPlatformQuotaRepository) ListByUsers(ctx context.Context, userIDs [
 // 上层正常路径（注册时 BulkInsertInitial）保证 limit 在记录创建时就被写入。
 func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Context, userID int64, platform string, cost float64, now time.Time) error {
 	return r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
-		existing, err := txClient.UserPlatformQuota.Query().
-			Where(
-				userplatformquota.UserIDEQ(userID),
-				userplatformquota.PlatformEQ(platform),
-				userplatformquota.DeletedAtIsNil(),
-			).
-			ForUpdate().
-			Only(txCtx)
-		if dbent.IsNotFound(err) {
+		var (
+			rowID                             int64
+			dailyUsage, weeklyUsage, monUsage float64
+			dailyStart, weeklyStart, monStart sql.NullTime
+		)
+		const selectSQL = `
+			SELECT id, daily_usage_usd, weekly_usage_usd, monthly_usage_usd,
+			       daily_window_start, weekly_window_start, monthly_window_start
+			FROM user_platform_quotas
+			WHERE user_id = $1 AND platform = $2 AND deleted_at IS NULL
+			FOR UPDATE`
+		err := scanSingleRow(txCtx, txClient, selectSQL, []any{userID, platform},
+			&rowID, &dailyUsage, &weeklyUsage, &monUsage,
+			&dailyStart, &weeklyStart, &monStart,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
 			// fail-open 建行：limit_* 保留 NULL（无限额）。
 			// 用 ON CONFLICT DO UPDATE 累加，而非裸 INSERT：并发下另一请求可能在本事务
 			// SELECT FOR UPDATE 之后、INSERT 之前刚建行，裸 INSERT 会撞 partial unique index
@@ -246,19 +291,40 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 			return err
 		}
 
-		newDaily := maybeReset(existing.DailyUsageUsd, existing.DailyWindowStart, timezone.StartOfDay(now), cost)
-		newWeekly := maybeReset(existing.WeeklyUsageUsd, existing.WeeklyWindowStart, timezone.StartOfWeek(now), cost)
-		// 30 天滚动月度窗口：过期时重置为 cost 并以 now 为新起始，否则累加保留原起始
-		newMonthly, newMonthlyStart := monthlyMaybeReset(existing.MonthlyUsageUsd, existing.MonthlyWindowStart, cost, now)
+		var dailyStartPtr, weeklyStartPtr, monStartPtr *time.Time
+		if dailyStart.Valid {
+			v := dailyStart.Time
+			dailyStartPtr = &v
+		}
+		if weeklyStart.Valid {
+			v := weeklyStart.Time
+			weeklyStartPtr = &v
+		}
+		if monStart.Valid {
+			v := monStart.Time
+			monStartPtr = &v
+		}
 
-		_, e := existing.Update().
-			SetDailyUsageUsd(newDaily).
-			SetWeeklyUsageUsd(newWeekly).
-			SetMonthlyUsageUsd(newMonthly).
-			SetDailyWindowStart(timezone.StartOfDay(now)).
-			SetWeeklyWindowStart(timezone.StartOfWeek(now)).
-			SetMonthlyWindowStart(newMonthlyStart). // 30 天滚动：仅过期时更新起始
-			Save(txCtx)
+		newDaily := maybeReset(dailyUsage, dailyStartPtr, timezone.StartOfDay(now), cost)
+		newWeekly := maybeReset(weeklyUsage, weeklyStartPtr, timezone.StartOfWeek(now), cost)
+		// 30 天滚动月度窗口：过期时重置为 cost 并以 now 为新起始，否则累加保留原起始
+		newMonthly, newMonthlyStart := monthlyMaybeReset(monUsage, monStartPtr, cost, now)
+
+		const updateSQL = `
+			UPDATE user_platform_quotas
+			SET daily_usage_usd = $1,
+			    weekly_usage_usd = $2,
+			    monthly_usage_usd = $3,
+			    daily_window_start = $4,
+			    weekly_window_start = $5,
+			    monthly_window_start = $6,
+			    updated_at = $7
+			WHERE id = $8`
+		_, e := txClient.ExecContext(txCtx, updateSQL,
+			newDaily, newWeekly, newMonthly,
+			timezone.StartOfDay(now), timezone.StartOfWeek(now), newMonthlyStart,
+			time.Now(), rowID,
+		)
 		return e
 	})
 }
@@ -277,24 +343,26 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 //
 // 未命中活跃记录时返回 ErrUserPlatformQuotaNotFound。
 func (r *userPlatformQuotaRepository) ResetExpiredWindow(ctx context.Context, userID int64, platform string, window string, newStart time.Time) error {
-	client := clientFromContext(ctx, r.client)
-	upd := client.UserPlatformQuota.Update().
-		Where(
-			userplatformquota.UserIDEQ(userID),
-			userplatformquota.PlatformEQ(platform),
-			userplatformquota.DeletedAtIsNil(),
-		)
+	var setClause string
 	switch window {
 	case "daily":
-		upd = upd.SetDailyUsageUsd(0).SetDailyWindowStart(newStart)
+		setClause = "daily_usage_usd = 0, daily_window_start = $1, updated_at = $2"
 	case "weekly":
-		upd = upd.SetWeeklyUsageUsd(0).SetWeeklyWindowStart(newStart)
+		setClause = "weekly_usage_usd = 0, weekly_window_start = $1, updated_at = $2"
 	case "monthly":
-		upd = upd.SetMonthlyUsageUsd(0).SetMonthlyWindowStart(newStart)
+		setClause = "monthly_usage_usd = 0, monthly_window_start = $1, updated_at = $2"
 	default:
 		return fmt.Errorf("unknown window %q", window)
 	}
-	n, err := upd.Save(ctx)
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE user_platform_quotas SET `+setClause+` WHERE user_id = $3 AND platform = $4 AND deleted_at IS NULL`,
+		newStart, time.Now(), userID, platform,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -327,22 +395,52 @@ func (r *userPlatformQuotaRepository) withTx(ctx context.Context, fn func(txCtx 
 	return nil
 }
 
-// entQuotaToRecord 将 ent entity 映射为 repository record。
-// 注意 ent 生成字段名为 DailyLimitUsd（非 DailyLimitUSD）。
-func entQuotaToRecord(e *dbent.UserPlatformQuota) *UserPlatformQuotaRecord {
-	return &UserPlatformQuotaRecord{
-		UserID:             e.UserID,
-		Platform:           e.Platform,
-		DailyLimitUSD:      e.DailyLimitUsd,
-		WeeklyLimitUSD:     e.WeeklyLimitUsd,
-		MonthlyLimitUSD:    e.MonthlyLimitUsd,
-		DailyUsageUSD:      e.DailyUsageUsd,
-		WeeklyUsageUSD:     e.WeeklyUsageUsd,
-		MonthlyUsageUSD:    e.MonthlyUsageUsd,
-		DailyWindowStart:   e.DailyWindowStart,
-		WeeklyWindowStart:  e.WeeklyWindowStart,
-		MonthlyWindowStart: e.MonthlyWindowStart,
+func scanUserPlatformQuotaRow(rows *sql.Rows) (UserPlatformQuotaRecord, error) {
+	var (
+		rec                               UserPlatformQuotaRecord
+		dailyLimit, weeklyLimit, monLimit sql.NullFloat64
+		dailyStart, weeklyStart, monStart sql.NullTime
+	)
+	if err := rows.Scan(
+		&rec.UserID,
+		&rec.Platform,
+		&dailyLimit,
+		&weeklyLimit,
+		&monLimit,
+		&rec.DailyUsageUSD,
+		&rec.WeeklyUsageUSD,
+		&rec.MonthlyUsageUSD,
+		&dailyStart,
+		&weeklyStart,
+		&monStart,
+	); err != nil {
+		return UserPlatformQuotaRecord{}, err
 	}
+	if dailyLimit.Valid {
+		v := dailyLimit.Float64
+		rec.DailyLimitUSD = &v
+	}
+	if weeklyLimit.Valid {
+		v := weeklyLimit.Float64
+		rec.WeeklyLimitUSD = &v
+	}
+	if monLimit.Valid {
+		v := monLimit.Float64
+		rec.MonthlyLimitUSD = &v
+	}
+	if dailyStart.Valid {
+		v := dailyStart.Time
+		rec.DailyWindowStart = &v
+	}
+	if weeklyStart.Valid {
+		v := weeklyStart.Time
+		rec.WeeklyWindowStart = &v
+	}
+	if monStart.Valid {
+		v := monStart.Time
+		rec.MonthlyWindowStart = &v
+	}
+	return rec, nil
 }
 
 // maybeReset 判断是否需要重置窗口用量：

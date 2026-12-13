@@ -64,6 +64,30 @@ func TestPromoCodeRepo_ParallelCountAndRows(t *testing.T) {
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
+	_, err = db.Exec(`
+		CREATE TABLE promo_codes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			code TEXT NOT NULL UNIQUE,
+			bonus_amount REAL NOT NULL DEFAULT 0,
+			max_uses INTEGER NOT NULL DEFAULT 0,
+			used_count INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'active',
+			expires_at DATETIME NULL,
+			notes TEXT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		);
+		CREATE TABLE promo_code_usages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			promo_code_id INTEGER NOT NULL,
+			user_id INTEGER NOT NULL,
+			bonus_amount REAL NOT NULL,
+			used_at DATETIME NOT NULL,
+			UNIQUE(promo_code_id, user_id)
+		);
+	`)
+	require.NoError(t, err)
+
 	ctx := context.Background()
 	u, err := client.User.Create().
 		SetEmail("promo-wave5@example.com").
@@ -71,24 +95,24 @@ func TestPromoCodeRepo_ParallelCountAndRows(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	pc, err := client.PromoCode.Create().
-		SetCode("WAVE5PROMO").
-		SetBonusAmount(10).
-		SetMaxUses(100).
-		SetUsedCount(1).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err)
-
-	_, err = client.PromoCodeUsage.Create().
-		SetPromoCodeID(pc.ID).
-		SetUserID(u.ID).
-		SetBonusAmount(10).
-		SetUsedAt(time.Now()).
-		Save(ctx)
-	require.NoError(t, err)
-
 	repo := NewPromoCodeRepository(client)
+	pc := &service.PromoCode{
+		Code:        "WAVE5PROMO",
+		BonusAmount: 10,
+		MaxUses:     100,
+		UsedCount:   1,
+		Status:      service.StatusActive,
+	}
+	require.NoError(t, repo.Create(ctx, pc))
+
+	usage := &service.PromoCodeUsage{
+		PromoCodeID: pc.ID,
+		UserID:      u.ID,
+		BonusAmount: 10,
+		UsedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, repo.CreateUsage(ctx, usage))
+
 	codes, codePage, err := repo.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.StatusActive, "WAVE5")
 	require.NoError(t, err)
 	require.Equal(t, int64(1), codePage.Total)
@@ -98,4 +122,6 @@ func TestPromoCodeRepo_ParallelCountAndRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), usagePage.Total)
 	require.Len(t, usages, 1)
+	require.NotNil(t, usages[0].User)
+	require.Equal(t, u.Email, usages[0].User.Email)
 }
