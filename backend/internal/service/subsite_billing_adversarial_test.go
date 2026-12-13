@@ -704,7 +704,7 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 			701:       {UserID: 701, InviterID: &inviterID},
 			702:       {UserID: 702, InviterID: &inviterID},
 			703:       {UserID: 703, InviterID: &inviterID},
-			704:       {UserID: 704, InviterID: &ownerID}, // direct owner invitee on hybrid -> self-rebate MUST be blocked
+			704:       {UserID: 704, InviterID: &ownerID}, // direct owner invitee on hybrid -> allowed (platform-funded rebate)
 		},
 	}
 	settingSvc := NewSettingService(&advSettingRepo{
@@ -730,11 +730,11 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	require.InDelta(t, 10.0, rebate, 1e-9)
 	require.Len(t, affRepo.accruedList, 1)
 
-	// hybrid with subsite owner as inviter -> blocked to prevent self-rebate double-dip
+	// hybrid with subsite owner as inviter -> allowed to earn platform-funded recharge rebate alongside spread
 	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 704, 100.0, nil)
 	require.NoError(t, err)
-	require.Zero(t, rebate)
-	require.Len(t, affRepo.accruedList, 1, "subsite owner MUST NOT accrue platform invite rebate on own direct invitees")
+	require.InDelta(t, 10.0, rebate, 1e-9)
+	require.Len(t, affRepo.accruedList, 2, "hybrid subsite owner should accrue platform invite rebate on direct invitees")
 
 	// closed subsite -> falls back to main affiliate rules (allowed)
 	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 702, 100.0, nil)
