@@ -75,11 +75,11 @@ func TestZeroOutputDiag_FastScanInvariantsAndEscapes(t *testing.T) {
 	t.Run("chat_completions_cross_chunk_split_tail_and_refusal", func(t *testing.T) {
 		var buf bytes.Buffer
 		for i := 0; i < 600; i++ {
-			buf.WriteString(`data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"tok"},"finish_reason":null}]}` + "\n\n")
+			_, _ = buf.WriteString(`data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"tok"},"finish_reason":null}]}` + "\n\n")
 		}
 		// Add whitespace-padded final chunk split across TCP reads.
-		buf.WriteString(`data: {   "id": "chatcmpl-1",   "choices": [ { "index": 0, "delta": { "refusal": "nope" }, "finish_reason" : "content_filter" } ], "usage": {"prompt_tokens":10,"completion_tokens":600} }` + "\n\n")
-		buf.WriteString("data: [DONE]\n\n")
+		_, _ = buf.WriteString(`data: {   "id": "chatcmpl-1",   "choices": [ { "index": 0, "delta": { "refusal": "nope" }, "finish_reason" : "content_filter" } ], "usage": {"prompt_tokens":10,"completion_tokens":600} }` + "\n\n")
+		_, _ = buf.WriteString("data: [DONE]\n\n")
 		raw := buf.Bytes()
 
 		cap := NewCapture()
@@ -161,32 +161,32 @@ func (r *fixedChunkReader) Read(p []byte) (int, error) {
 
 func buildBenchAnthropicSSE(events int) []byte {
 	var buf bytes.Buffer
-	buf.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":100}}}\n\n")
+	_, _ = buf.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":100}}}\n\n")
 	for i := 0; i < events; i++ {
-		buf.WriteString("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"token_" + strconv.Itoa(i) + " \"}}\n\n")
+		_, _ = buf.WriteString("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"token_" + strconv.Itoa(i) + " \"}}\n\n")
 	}
-	buf.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n")
-	buf.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	_, _ = buf.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n")
+	_, _ = buf.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	return buf.Bytes()
 }
 
 func buildBenchChatSSE(events int) []byte {
 	var buf bytes.Buffer
 	for i := 0; i < events; i++ {
-		buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"token_" + strconv.Itoa(i) + " \"},\"finish_reason\":null}]}\n\n")
+		_, _ = buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"token_" + strconv.Itoa(i) + " \"},\"finish_reason\":null}]}\n\n")
 	}
-	buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":1000}}\n\n")
-	buf.WriteString("data: [DONE]\n\n")
+	_, _ = buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":1000}}\n\n")
+	_, _ = buf.WriteString("data: [DONE]\n\n")
 	return buf.Bytes()
 }
 
 func buildBenchResponsesSSE(events int) []byte {
 	var buf bytes.Buffer
-	buf.WriteString("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n")
+	_, _ = buf.WriteString("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n")
 	for i := 0; i < events; i++ {
-		buf.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":" + strconv.Itoa(i+1) + ",\"delta\":\"token_" + strconv.Itoa(i) + " \"}\n\n")
+		_, _ = buf.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":" + strconv.Itoa(i+1) + ",\"delta\":\"token_" + strconv.Itoa(i) + " \"}\n\n")
 	}
-	buf.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1000}}}\n\n")
+	_, _ = buf.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1000}}}\n\n")
 	return buf.Bytes()
 }
 

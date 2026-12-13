@@ -45,25 +45,25 @@ func TestNormalizeCacheControlTTLOrder_FastParityAndEscapes(t *testing.T) {
 func build250KBClaudeCode1hBody() []byte {
 	var b strings.Builder
 	b.Grow(260 * 1024)
-	b.WriteString(`{"model":"claude-opus-4-6","tools":[{"name":"bash","description":"run shell","cache_control":{"type":"ephemeral","ttl":"1h"}}],"system":[{"type":"text","text":"`)
-	b.WriteString(strings.Repeat("system instruction block ", 400))
-	b.WriteString(`","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[`)
+	_, _ = b.WriteString(`{"model":"claude-opus-4-6","tools":[{"name":"bash","description":"run shell","cache_control":{"type":"ephemeral","ttl":"1h"}}],"system":[{"type":"text","text":"`)
+	_, _ = b.WriteString(strings.Repeat("system instruction block ", 400))
+	_, _ = b.WriteString(`","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[`)
 	chunk := strings.Repeat("message content payload for benchmark ", 80)
 	for i := 0; i < 80; i++ {
 		if i > 0 {
-			b.WriteByte(',')
+			_ = b.WriteByte(',')
 		}
 		role := "user"
 		if i%2 == 1 {
 			role = "assistant"
 		}
 		if i == 79 {
-			fmt.Fprintf(&b, `{"role":%q,"content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral","ttl":"5m"}}]}`, role, chunk)
+			_, _ = fmt.Fprintf(&b, `{"role":%q,"content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral","ttl":"5m"}}]}`, role, chunk)
 		} else {
-			fmt.Fprintf(&b, `{"role":%q,"content":[{"type":"text","text":%q}]}`, role, chunk)
+			_, _ = fmt.Fprintf(&b, `{"role":%q,"content":[{"type":"text","text":%q}]}`, role, chunk)
 		}
 	}
-	b.WriteString(`]}`)
+	_, _ = b.WriteString(`]}`)
 	return []byte(b.String())
 }
 

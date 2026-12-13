@@ -90,17 +90,17 @@ func TestOpenAIPassthroughNormalization_UnicodeEscapeGuardAndOrphanProbe(t *test
 
 func buildCodexBenchBody(numToolTurns int, outputBytes int) []byte {
 	var buf bytes.Buffer
-	buf.WriteString(`{"model":"gpt-5.4","instructions":"You are a coding assistant.","store":false,"stream":true,"reasoning":{"effort":"medium"},"input":[`)
+	_, _ = buf.WriteString(`{"model":"gpt-5.4","instructions":"You are a coding assistant.","store":false,"stream":true,"reasoning":{"effort":"medium"},"input":[`)
 	payload := strings.Repeat("x", outputBytes)
 	for i := 0; i < numToolTurns; i++ {
 		if i > 0 {
-			buf.WriteByte(',')
+			_ = buf.WriteByte(',')
 		}
 		cid := "call_" + strconv.Itoa(i)
-		buf.WriteString(`{"type":"function_call","call_id":"` + cid + `","name":"read_file","arguments":"{\"path\":\"a.go\"}"},`)
-		buf.WriteString(`{"type":"function_call_output","call_id":"` + cid + `","output":"` + payload + `"}`)
+		_, _ = buf.WriteString(`{"type":"function_call","call_id":"` + cid + `","name":"read_file","arguments":"{\"path\":\"a.go\"}"},`)
+		_, _ = buf.WriteString(`{"type":"function_call_output","call_id":"` + cid + `","output":"` + payload + `"}`)
 	}
-	buf.WriteString(`]}`)
+	_, _ = buf.WriteString(`]}`)
 	return buf.Bytes()
 }
 
