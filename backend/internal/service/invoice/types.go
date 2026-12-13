@@ -115,6 +115,9 @@ type InvoiceRequest struct {
 	InvoiceNo           string                     `json:"invoice_no"`
 	UserID              int64                      `json:"user_id"`
 	UserEmail           string                     `json:"user_email"`
+	SubsiteID           int64                      `json:"subsite_id,omitempty"`
+	SubsiteName         string                     `json:"subsite_name,omitempty"`
+	SubsiteDomain       string                     `json:"subsite_domain,omitempty"`
 	IdempotencyKey      string                     `json:"idempotency_key,omitempty"`
 	Status              string                     `json:"status"`
 	UpstreamInvoiceID   string                     `json:"upstream_invoice_id,omitempty"`
@@ -183,7 +186,7 @@ type InvoiceEligibleOrder struct {
 	PayAmount       decimal.Decimal
 	RefundAmount    decimal.Decimal
 	Currency        string
-	HasSubsite      bool
+	SubsiteID       int64
 	ActiveInvoiceID int64
 }
 
@@ -199,7 +202,7 @@ type InvoiceEligibleRedeemCode struct {
 	Value           decimal.Decimal
 	Status          string
 	SourceRef       string
-	HasSubsite      bool
+	SubsiteID       int64
 	ActiveInvoiceID int64
 }
 
@@ -226,7 +229,7 @@ func IsInvoiceEligiblePaymentChannel(paymentType, providerKey string) bool {
 	return true
 }
 
-// UserInvoiceOptionsResponse is returned to main-site users before creating an invoice.
+// UserInvoiceOptionsResponse is returned to users before creating an invoice.
 type UserInvoiceOptionsResponse struct {
 	Enabled          bool                `json:"enabled"`
 	UpstreamRates    map[string]float64  `json:"upstream_rates"`
@@ -302,11 +305,14 @@ type SubmitInvoiceRequestInput struct {
 
 // InvoiceListParams controls pagination and filtering for user/admin invoice lists.
 type InvoiceListParams struct {
-	Page     int
-	PageSize int
-	Status   string
-	Search   string
-	UserID   int64
+	Page               int
+	PageSize           int
+	Status             string
+	Search             string
+	UserID             int64
+	Source             string
+	SubsiteID          int64
+	IncludeSubsiteMeta bool
 }
 
 // InvoiceListResult holds paginated invoice requests.
@@ -319,6 +325,7 @@ type InvoiceListResult struct {
 type CreateInvoiceRequestAtomicInput struct {
 	InvoiceNo           string
 	UserID              int64
+	RequestSubsiteID    int64
 	IdempotencyKey      string
 	PaymentOrderIDs     []int64
 	RedeemCodeIDs       []int64
@@ -375,7 +382,7 @@ type InvoiceUpstreamStatusResponse struct {
 // InvoiceRepository defines atomic persistence for invoice requests, order locks, and webhooks.
 type InvoiceRepository interface {
 	WithConfigLock(ctx context.Context, fn func(context.Context) error) error
-	GetUserBalanceSnapshot(ctx context.Context, userID int64) (balance, unsettled decimal.Decimal, isSubsite bool, err error)
+	GetUserBalanceSnapshot(ctx context.Context, userID int64) (balance, unsettled decimal.Decimal, userSubsiteID int64, err error)
 	GetOrdersForInvoicePreview(ctx context.Context, userID int64, orderIDs []int64) ([]InvoiceEligibleOrder, error)
 	GetRedeemCodesForInvoicePreview(ctx context.Context, userID int64, redeemCodeIDs []int64) ([]InvoiceEligibleRedeemCode, error)
 	GetByUserAndIdempotencyKey(ctx context.Context, userID int64, key string) (*InvoiceRequest, error)
@@ -416,6 +423,12 @@ type InvoiceConfigTxProvider interface {
 // an active upstream invoice sample outside a transaction.
 type InvoiceActiveSampleReader interface {
 	GetActiveUpstreamInvoiceSample(ctx context.Context) (*InvoiceRequest, error)
+}
+
+// InvoiceSubsiteMetaEnricher is an optional extension of InvoiceRepository that attaches
+// admin-only subsite attribution (subsite_id, subsite_name, subsite_domain) to invoice requests.
+type InvoiceSubsiteMetaEnricher interface {
+	EnrichSubsiteAttribution(ctx context.Context, items []*InvoiceRequest) error
 }
 
 // SettingCacheInvalidator is an optional extension of SettingRepository that invalidates

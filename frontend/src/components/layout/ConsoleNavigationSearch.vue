@@ -109,8 +109,7 @@ const destinations = computed((): Destination[] => {
       : isFeatureFlagEnabled(FeatureFlags.affiliate)
   const availableChannelsEnabledForUser =
     !isTenantIsolated && isFeatureFlagEnabled(FeatureFlags.availableChannels)
-  const invoiceEnabledForUser =
-    !isTenantIsolated && isFeatureFlagEnabled(FeatureFlags.invoice)
+  const invoiceEnabledForUser = isFeatureFlagEnabled(FeatureFlags.invoice)
   const subsiteFeatureEnabled = isFeatureFlagEnabled(FeatureFlags.subsite)
   const ownsSubsiteResolved = subsiteFeatureEnabled && isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
   const showSubsiteApply =
@@ -214,7 +213,7 @@ const destinations = computed((): Destination[] => {
       { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['payment', 'dashboard', '支付概览', '支付看板'] },
       { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['orders', '订单管理'] },
       { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['plans', '订阅套餐', '支付套餐'] },
-      ...(isFeatureFlagEnabled(FeatureFlags.invoice) ? [
+      ...(!isTenantIsolated && isFeatureFlagEnabled(FeatureFlags.invoice) ? [
         { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-lucide-file-text', group: 'admin' as const, keywords: ['invoice', 'invoices', '发票', '发票管理', '开票审核'] },
       ] : []),
     ] : []),

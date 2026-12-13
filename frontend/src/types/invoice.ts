@@ -55,6 +55,9 @@ export interface InvoiceRequest {
   invoice_no: string
   user_id: number
   user_email: string
+  subsite_id?: number
+  subsite_name?: string
+  subsite_domain?: string
   status: InvoiceStatus
   upstream_invoice_id?: string
   upstream_status?: string

@@ -116,8 +116,8 @@ func (f *fakeAuthInvalidator) InvalidateAuthCacheByUserID(_ context.Context, use
 
 type invoiceTestSubsiteKey struct{}
 
-func withInvoiceTestSubsite(ctx context.Context) context.Context {
-	return context.WithValue(ctx, invoiceTestSubsiteKey{}, true)
+func withInvoiceTestSubsite(ctx context.Context, subsiteID int64) context.Context {
+	return context.WithValue(ctx, invoiceTestSubsiteKey{}, subsiteID)
 }
 
 func newTestInvoiceService(
@@ -129,8 +129,8 @@ func newTestInvoiceService(
 ) *InvoiceService {
 	svc := NewInvoiceService(repo, settingRepo, encryptionKey)
 	svc.SetRuntimeHooks(RuntimeHooks{
-		IsSubsiteRequest: func(ctx context.Context) bool {
-			v, _ := ctx.Value(invoiceTestSubsiteKey{}).(bool)
+		SubsiteTenantIDFromContext: func(ctx context.Context) int64 {
+			v, _ := ctx.Value(invoiceTestSubsiteKey{}).(int64)
 			return v
 		},
 		OnSettingsChanged: onSettingsChanged,
@@ -143,12 +143,19 @@ func newTestInvoiceService(
 	return svc
 }
 
+type memSubsiteMeta struct {
+	Name   string
+	Domain string
+}
+
 type memInvoiceRepo struct {
 	mu                sync.Mutex
 	nextID            int64
 	userBalance       decimal.Decimal
 	userUnsettled     decimal.Decimal
-	userIsSubsite     bool
+	userSubsiteID     int64
+	userSubsiteByID   map[int64]int64
+	subsites          map[int64]memSubsiteMeta
 	orders            map[int64]InvoiceEligibleOrder
 	redeemCodes       map[int64]InvoiceEligibleRedeemCode
 	requests          map[int64]*InvoiceRequest
@@ -161,6 +168,8 @@ func newMemInvoiceRepo() *memInvoiceRepo {
 	return &memInvoiceRepo{
 		nextID:            1,
 		userBalance:       decimal.NewFromInt(100),
+		userSubsiteByID:   map[int64]int64{},
+		subsites:          map[int64]memSubsiteMeta{},
 		orders:            map[int64]InvoiceEligibleOrder{},
 		redeemCodes:       map[int64]InvoiceEligibleRedeemCode{},
 		requests:          map[int64]*InvoiceRequest{},
@@ -170,14 +179,21 @@ func newMemInvoiceRepo() *memInvoiceRepo {
 	}
 }
 
+func (m *memInvoiceRepo) resolvedUserSubsiteIDLocked(userID int64) int64 {
+	if sid, ok := m.userSubsiteByID[userID]; ok {
+		return normalizeSubsiteID(sid)
+	}
+	return normalizeSubsiteID(m.userSubsiteID)
+}
+
 func (m *memInvoiceRepo) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
 	return fn(ctx)
 }
 
-func (m *memInvoiceRepo) GetUserBalanceSnapshot(_ context.Context, _ int64) (decimal.Decimal, decimal.Decimal, bool, error) {
+func (m *memInvoiceRepo) GetUserBalanceSnapshot(_ context.Context, userID int64) (decimal.Decimal, decimal.Decimal, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.userBalance, m.userUnsettled, m.userIsSubsite, nil
+	return m.userBalance, m.userUnsettled, m.resolvedUserSubsiteIDLocked(userID), nil
 }
 
 func (m *memInvoiceRepo) GetByUserAndIdempotencyKey(_ context.Context, userID int64, key string) (*InvoiceRequest, error) {
@@ -221,7 +237,8 @@ func (m *memInvoiceRepo) GetRedeemCodesForInvoicePreview(_ context.Context, user
 func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input CreateInvoiceRequestAtomicInput) (*InvoiceRequest, float64, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.userIsSubsite {
+	userSubsiteID := m.resolvedUserSubsiteIDLocked(input.UserID)
+	if input.RequestSubsiteID > 0 && userSubsiteID != input.RequestSubsiteID {
 		return nil, 0, false, ErrInvoiceDisabled
 	}
 	if input.IdempotencyKey != "" {
@@ -243,6 +260,9 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 		o, ok := m.orders[id]
 		if !ok {
 			return nil, 0, false, ErrUserNotFound
+		}
+		if normalizeSubsiteID(o.SubsiteID) != userSubsiteID {
+			return nil, 0, false, ErrInvoiceDisabled
 		}
 		orders = append(orders, o)
 	}
@@ -273,7 +293,7 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 			return nil, 0, false, ErrUserNotFound
 		}
 		rc.ActiveInvoiceID = m.activeRedeemCodes[id]
-		payCNY, vErr := ValidateRedeemCodeForInvoice(input.UserID, rc, rate, true)
+		payCNY, vErr := ValidateRedeemCodeForInvoice(input.UserID, userSubsiteID, rc, rate, true)
 		if vErr != nil {
 			return nil, 0, false, vErr
 		}
@@ -539,12 +559,77 @@ func (m *memInvoiceRepo) GetByUserAndID(_ context.Context, userID, id int64) (*I
 	return &cp, nil
 }
 
-func (m *memInvoiceRepo) List(_ context.Context, _ InvoiceListParams) (*InvoiceListResult, error) {
-	return &InvoiceListResult{}, nil
+func (m *memInvoiceRepo) EnrichSubsiteAttribution(_ context.Context, items []*InvoiceRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		sid := m.resolvedUserSubsiteIDLocked(it.UserID)
+		if sid > 0 {
+			meta := m.subsites[sid]
+			it.SubsiteID = sid
+			it.SubsiteName = meta.Name
+			it.SubsiteDomain = meta.Domain
+		} else {
+			it.SubsiteID = 0
+			it.SubsiteName = ""
+			it.SubsiteDomain = ""
+		}
+	}
+	return nil
 }
 
-func (m *memInvoiceRepo) GetActiveOrderInvoiceMap(_ context.Context, _ int64, _ []int64) (map[int64]OrderInvoiceSummary, error) {
-	return map[int64]OrderInvoiceSummary{}, nil
+func (m *memInvoiceRepo) List(_ context.Context, params InvoiceListParams) (*InvoiceListResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := strings.ToLower(strings.TrimSpace(params.Source))
+	items := make([]InvoiceRequest, 0, len(m.requests))
+	for _, r := range m.requests {
+		if params.UserID > 0 && r.UserID != params.UserID {
+			continue
+		}
+		sid := m.resolvedUserSubsiteIDLocked(r.UserID)
+		if src == "main" && sid > 0 {
+			continue
+		}
+		if src == "subsite" && sid <= 0 {
+			continue
+		}
+		if params.SubsiteID > 0 && sid != params.SubsiteID {
+			continue
+		}
+		cp := *r
+		if params.IncludeSubsiteMeta && sid > 0 {
+			meta := m.subsites[sid]
+			cp.SubsiteID = sid
+			cp.SubsiteName = meta.Name
+			cp.SubsiteDomain = meta.Domain
+		}
+		items = append(items, cp)
+	}
+	return &InvoiceListResult{Items: items, Total: int64(len(items))}, nil
+}
+
+func (m *memInvoiceRepo) GetActiveOrderInvoiceMap(_ context.Context, userID int64, orderIDs []int64) (map[int64]OrderInvoiceSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]OrderInvoiceSummary)
+	for _, oid := range orderIDs {
+		if rid := m.activeOrders[oid]; rid > 0 {
+			if req := m.requests[rid]; req != nil && req.UserID == userID {
+				out[oid] = OrderInvoiceSummary{
+					InvoiceRequestID: req.ID,
+					InvoiceNo:        req.InvoiceNo,
+					Status:           req.Status,
+					RedFlushStatus:   req.RedFlushStatus,
+					Downloadable:     req.Downloadable,
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (m *memInvoiceRepo) GetActiveRedeemInvoiceMap(_ context.Context, _ int64, redeemCodeIDs []int64) (map[int64]OrderInvoiceSummary, error) {
@@ -850,8 +935,8 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Subsite tenant context MUST be rejected with neutral white-label error (no "subsite"/"main site" leak).
-	subsiteCtx := withInvoiceTestSubsite(ctx)
+	// Cross-tenant (main-site user on an active subsite host) MUST be rejected with neutral white-label error.
+	subsiteCtx := withInvoiceTestSubsite(ctx, 42)
 	_, err = svc.GetUserOptions(subsiteCtx, 7)
 	require.ErrorIs(t, err, ErrInvoiceDisabled)
 	require.NotContains(t, strings.ToLower(err.Error()), "subsite")
@@ -1709,7 +1794,7 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	repo.redeemCodes[104] = InvoiceEligibleRedeemCode{ID: 104, UserID: 7, HasUsedBy: true, CodeDisplay: "NEGA****", Type: domain.AdjustmentTypeAdminBalance, Value: decimal.NewFromInt(-10), Status: StatusUsed}
 	repo.redeemCodes[105] = InvoiceEligibleRedeemCode{ID: 105, UserID: 7, HasUsedBy: true, CodeDisplay: "CONC****", Type: domain.RedeemTypeConcurrency, Value: decimal.NewFromInt(5), Status: StatusUsed}
 	repo.redeemCodes[106] = InvoiceEligibleRedeemCode{ID: 106, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBS****", Type: domain.RedeemTypeSubscription, Value: decimal.NewFromInt(30), Status: StatusUsed}
-	repo.redeemCodes[107] = InvoiceEligibleRedeemCode{ID: 107, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBB****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(30), Status: StatusUsed, HasSubsite: true}
+	repo.redeemCodes[107] = InvoiceEligibleRedeemCode{ID: 107, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBB****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(30), Status: StatusUsed, SubsiteID: 99}
 	repo.redeemCodes[108] = InvoiceEligibleRedeemCode{ID: 108, UserID: 7, HasUsedBy: true, CodeDisplay: "TINY****", Type: RedeemTypeBalance, Value: decimal.RequireFromString("0.001"), Status: StatusUsed}
 
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
@@ -1864,8 +1949,8 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	_, has107 := enriched[107]
 	require.False(t, has107)
 
-	// Subsite tenant context returns nil enrichment.
-	subCtx := withInvoiceTestSubsite(ctx)
+	// Cross-tenant subsite host (main-site user 7 on subsite 99 host) returns nil enrichment.
+	subCtx := withInvoiceTestSubsite(ctx, 99)
 	subEnriched, err := svc.EnrichRedeemHistoryForUser(subCtx, 7, sampleCodes)
 	require.NoError(t, err)
 	require.Nil(t, subEnriched)
@@ -2005,4 +2090,212 @@ func TestInvoiceService_RedeemRateReadErrorAndMaxCapAndZeroFeeRelease(t *testing
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0.01, rePrev.InvoiceAmountCNY)
+}
+
+func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/options":
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3,"6%":10},"tax_rates":{"default_normal":["EXEMPT","6%"],"default_special":["6%"]},"processing_days":"1-2 个工作日"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			var body upstreaminvoice.CreateInvoiceRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(upstreaminvoice.InvoiceSnapshot{
+				ID:             "up_sub_1",
+				Request:        body,
+				Charge:         "6.00",
+				Status:         upstreaminvoice.StatusQueued,
+				RedFlushStatus: upstreaminvoice.RedFlushStatusNone,
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync"):
+			_, _ = w.Write([]byte(`{"id":"up_sub_1","request":{"order_id":"inv"},"charge":"6.00","status":"COMPLETED","downloadable":true,"refunded":false,"red_flush_status":"NONE"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	settingRepo := newMemInvoiceSettingRepo()
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(200)
+	repo.userSubsiteByID[7] = 0   // main-site user
+	repo.userSubsiteByID[42] = 10 // subsite 10 user
+	repo.userSubsiteByID[99] = 20 // subsite 20 user
+	repo.subsites[10] = memSubsiteMeta{Name: "星辰云", Domain: "star.example.com"}
+	repo.subsites[20] = memSubsiteMeta{Name: "海蓝AI", Domain: "ocean.example.com"}
+
+	repo.orders[1] = InvoiceEligibleOrder{ID: 1, UserID: 7, OutTradeNo: "ord_main", OrderType: payment.OrderTypeBalance, PaymentType: "alipay", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100), Currency: "CNY", SubsiteID: 0}
+	repo.orders[2] = InvoiceEligibleOrder{ID: 2, UserID: 42, OutTradeNo: "ord_sub10", OrderType: payment.OrderTypeBalance, PaymentType: "wxpay", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(150), PayAmount: decimal.NewFromInt(150), Currency: "CNY", SubsiteID: 10}
+	repo.orders[3] = InvoiceEligibleOrder{ID: 3, UserID: 42, OutTradeNo: "ord_cross_main", OrderType: payment.OrderTypeBalance, PaymentType: "alipay", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(80), PayAmount: decimal.NewFromInt(80), Currency: "CNY", SubsiteID: 0}
+	repo.orders[4] = InvoiceEligibleOrder{ID: 4, UserID: 42, OutTradeNo: "ord_cross_sub20", OrderType: payment.OrderTypeBalance, PaymentType: "alipay", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(80), PayAmount: decimal.NewFromInt(80), Currency: "CNY", SubsiteID: 20}
+
+	repo.redeemCodes[201] = InvoiceEligibleRedeemCode{ID: 201, UserID: 42, HasUsedBy: true, CodeDisplay: "SUB1****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(50), Status: StatusUsed, SubsiteID: 10}
+	repo.redeemCodes[202] = InvoiceEligibleRedeemCode{ID: 202, UserID: 42, HasUsedBy: true, CodeDisplay: "BONU****", Type: domain.RedeemTypeSubsiteBonus, Value: decimal.NewFromInt(50), Status: StatusUsed, SubsiteID: 10}
+	repo.redeemCodes[203] = InvoiceEligibleRedeemCode{ID: 203, UserID: 42, HasUsedBy: true, CodeDisplay: "OTHR****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(50), Status: StatusUsed, SubsiteID: 20}
+
+	invalidator := &fakeAuthInvalidator{}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := newTestInvoiceService(repo, settingRepo, nil, invalidator, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
+
+	mainCtx := context.Background()
+	sub10Ctx := withInvoiceTestSubsite(mainCtx, 10)
+	sub20Ctx := withInvoiceTestSubsite(mainCtx, 20)
+
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-subsite-inv-key"
+	_, err := svc.UpdateConfig(mainCtx, UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &apiKey,
+	})
+	require.NoError(t, err)
+
+	// 1. Subsite 10 user on subsite 10 host: options, preview, submit (order + subsite balance redeem code) all succeed.
+	opts, err := svc.GetUserOptions(sub10Ctx, 42)
+	require.NoError(t, err)
+	require.True(t, opts.Enabled)
+
+	prev, err := svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{
+		PaymentOrderIDs: []int64{2},
+		RedeemCodeIDs:   []int64{201},
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, prev.OrderCount)
+	require.Equal(t, 200.0, prev.InvoiceAmountCNY)
+	require.Equal(t, 8.0, prev.FeeAmountCNY)
+
+	// 2. Cross-tenant host rejections (user 42 on subsite 20 host, main user 7 on subsite 10 host).
+	_, err = svc.GetUserOptions(sub20Ctx, 42)
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+	_, err = svc.PreviewInvoice(sub20Ctx, 42, InvoicePreviewRequest{PaymentOrderIDs: []int64{2}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+	_, _, err = svc.SubmitInvoiceRequest(sub20Ctx, 42, SubmitInvoiceRequestInput{PaymentOrderIDs: []int64{2}, BuyerName: "测试", Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+	_, err = svc.ListMyInvoices(sub20Ctx, 42, InvoiceListParams{Page: 1, PageSize: 20})
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+	_, err = svc.GetUserOptions(sub10Ctx, 7)
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+
+	// 3. Cross-tenant item rejections & subsite_bonus rejection on subsite 10 host.
+	for _, badOrderID := range []int64{3, 4} {
+		_, err = svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{PaymentOrderIDs: []int64{badOrderID}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+		require.ErrorIs(t, err, ErrInvoiceDisabled)
+		_, _, err = svc.SubmitInvoiceRequest(sub10Ctx, 42, SubmitInvoiceRequestInput{PaymentOrderIDs: []int64{badOrderID}, BuyerName: "测试", Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+		require.ErrorIs(t, err, ErrInvoiceDisabled)
+	}
+	_, err = svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{RedeemCodeIDs: []int64{202}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrRedeemTypeUnsupported)
+	_, err = svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{RedeemCodeIDs: []int64{203}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+
+	// 4. Submit main-site invoice AND subsite-10 invoice, verifying zero-trace white-label on end-user responses.
+	_, _, err = svc.SubmitInvoiceRequest(mainCtx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{1},
+		IdempotencyKey:  "main-idem-1",
+		BuyerName:       "主站企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+
+	subReq, replay, err := svc.SubmitInvoiceRequest(sub10Ctx, 42, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		RedeemCodeIDs:   []int64{201},
+		IdempotencyKey:  "sub10-idem-1",
+		BuyerName:       "分站企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Zero(t, subReq.SubsiteID)
+	require.Empty(t, subReq.SubsiteName)
+	require.Empty(t, subReq.SubsiteDomain)
+	rawSubJSON, err := json.Marshal(subReq)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawSubJSON), "subsite_")
+
+	// End-user ListMyInvoices & GetMyInvoice strip subsite attribution completely.
+	myList, err := svc.ListMyInvoices(sub10Ctx, 42, InvoiceListParams{Page: 1, PageSize: 20, Source: "subsite"})
+	require.NoError(t, err)
+	require.Len(t, myList.Items, 1)
+	require.Zero(t, myList.Items[0].SubsiteID)
+	require.Empty(t, myList.Items[0].SubsiteName)
+	require.Empty(t, myList.Items[0].SubsiteDomain)
+
+	myGot, err := svc.GetMyInvoice(sub10Ctx, 42, subReq.ID)
+	require.NoError(t, err)
+	require.Zero(t, myGot.SubsiteID)
+
+	// GetActiveOrderInvoiceMap returns badge on matching subsite host, nil on mismatched subsite host.
+	orderMapOK, err := svc.GetActiveOrderInvoiceMap(sub10Ctx, 42, []int64{2})
+	require.NoError(t, err)
+	require.Contains(t, orderMapOK, int64(2))
+	orderMapCross, err := svc.GetActiveOrderInvoiceMap(sub20Ctx, 42, []int64{2})
+	require.NoError(t, err)
+	require.Empty(t, orderMapCross)
+
+	// EnrichRedeemHistoryForUser enriches matching subsite balance code only, excluding subsite_bonus & cross-tenant codes.
+	sid10 := int64(10)
+	sid20 := int64(20)
+	enriched, err := svc.EnrichRedeemHistoryForUser(sub10Ctx, 42, []RedeemCodeSnapshot{
+		{ID: 201, SubsiteID: &sid10, Type: RedeemTypeBalance, Value: 50, Status: StatusUsed},
+		{ID: 202, SubsiteID: &sid10, Type: domain.RedeemTypeSubsiteBonus, Value: 50, Status: StatusUsed},
+		{ID: 203, SubsiteID: &sid20, Type: RedeemTypeBalance, Value: 50, Status: StatusUsed},
+		{ID: 204, SubsiteID: nil, Type: RedeemTypeBalance, Value: 50, Status: StatusUsed},
+		{ID: 205, SubsiteID: &sid10, Type: RedeemTypeBalance, Value: 40, Status: StatusUsed},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, enriched[201].Invoice)
+	require.False(t, enriched[201].InvoiceEligible)
+	require.True(t, enriched[205].InvoiceEligible)
+	require.NotContains(t, enriched, int64(202))
+	require.NotContains(t, enriched, int64(203))
+	require.NotContains(t, enriched, int64(204))
+
+	// 5. Super-admin unified visibility, source filtering, detail, and approval on subsite invoice.
+	allAdmin, err := svc.ListAdminInvoices(mainCtx, InvoiceListParams{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), allAdmin.Total)
+
+	subOnlyAdmin, err := svc.ListAdminInvoices(mainCtx, InvoiceListParams{Page: 1, PageSize: 20, Source: "subsite"})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), subOnlyAdmin.Total)
+	require.Equal(t, int64(10), subOnlyAdmin.Items[0].SubsiteID)
+	require.Equal(t, "星辰云", subOnlyAdmin.Items[0].SubsiteName)
+	require.Equal(t, "star.example.com", subOnlyAdmin.Items[0].SubsiteDomain)
+
+	mainOnlyAdmin, err := svc.ListAdminInvoices(mainCtx, InvoiceListParams{Page: 1, PageSize: 20, Source: "main"})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), mainOnlyAdmin.Total)
+	require.Zero(t, mainOnlyAdmin.Items[0].SubsiteID)
+
+	detailAdmin, err := svc.GetAdminInvoice(mainCtx, subReq.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(10), detailAdmin.SubsiteID)
+	require.Equal(t, "星辰云", detailAdmin.SubsiteName)
+	require.Equal(t, "star.example.com", detailAdmin.SubsiteDomain)
+
+	approved, err := svc.ApproveInvoiceRequest(mainCtx, 1, subReq.ID)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusQueued, approved.Status)
+	require.Equal(t, int64(10), approved.SubsiteID)
+	require.Equal(t, "星辰云", approved.SubsiteName)
+	require.Equal(t, "star.example.com", approved.SubsiteDomain)
+
+	// Subsite user sync still strips subsite attribution.
+	syncedUser, err := svc.SyncMyInvoice(sub10Ctx, 42, subReq.ID)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusCompleted, syncedUser.Status)
+	require.Zero(t, syncedUser.SubsiteID)
+	require.Empty(t, syncedUser.SubsiteName)
+	require.Empty(t, syncedUser.SubsiteDomain)
 }

@@ -10,12 +10,18 @@
             class="w-full sm:w-44"
             @change="handlePageChange(1)"
           />
+          <Select
+            v-model="sourceFilter"
+            :options="sourceFilterOptions"
+            class="w-full sm:w-36"
+            @change="handlePageChange(1)"
+          />
           <UInput
             v-model="searchQuery"
             icon="i-lucide-search"
             class="w-full sm:w-72"
             :ui="{ base: 'h-10 rounded-xl' }"
-            :placeholder="t('invoice.admin.searchPlaceholder')"
+            :placeholder="t('admin.settings.invoice.searchPlaceholderWithSource')"
             @keyup.enter="handlePageChange(1)"
           />
           <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="handlePageChange(1)">
@@ -48,7 +54,7 @@
       <div class="card overflow-hidden">
         <DataTable :columns="columns" :data="items" :loading="tableLoading" :sticky-actions-column="false">
           <template #cell-invoice_no="{ row }">
-            <div class="flex min-w-0 max-w-[200px] flex-col items-start gap-1 overflow-hidden">
+            <div class="flex min-w-0 max-w-[160px] flex-col items-start gap-1 overflow-hidden">
               <OpsCopyableId
                 :value="row.invoice_no"
                 :copied-message="t('invoice.messages.copySuccess')"
@@ -68,13 +74,32 @@
             </div>
           </template>
           <template #cell-user_email="{ row }">
-            <div class="min-w-0 max-w-[160px]">
-              <div class="truncate text-sm font-medium text-highlighted" :title="row.user_email">{{ row.user_email || `#${row.user_id}` }}</div>
+            <div class="flex min-w-0 max-w-[138px] flex-col items-start gap-0.5">
+              <div class="w-full truncate text-sm font-medium text-highlighted" :title="row.user_email">{{ row.user_email || `#${row.user_id}` }}</div>
               <div class="font-mono text-xs text-muted">UID #{{ row.user_id }}</div>
+              <UBadge
+                v-if="isSubsiteInvoice(row)"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                class="max-w-full truncate rounded-full bg-indigo-500/12 text-indigo-700 ring-1 ring-inset ring-indigo-500/20 dark:bg-indigo-400/15 dark:text-indigo-300 dark:ring-indigo-400/25"
+                :title="formatInvoiceSourceDetail(row)"
+              >
+                {{ formatInvoiceSourceLabel(row) }}
+              </UBadge>
+              <UBadge
+                v-else
+                color="neutral"
+                variant="subtle"
+                size="xs"
+                class="rounded-full"
+              >
+                {{ t('admin.settings.invoice.sourceMain') }}
+              </UBadge>
             </div>
           </template>
           <template #cell-buyer_name="{ row }">
-            <div class="min-w-0 max-w-[175px] space-y-0.5">
+            <div class="min-w-0 max-w-[142px] space-y-0.5">
               <div class="truncate text-sm font-medium text-highlighted" :title="row.buyer_name">{{ row.buyer_name }}</div>
               <div class="truncate text-xs text-muted" :title="row.buyer_tax_id || undefined">
                 {{ t(`invoice.categories.${row.category}`) }} · {{ row.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : row.tax_rate }}
@@ -195,6 +220,12 @@
             <span class="text-muted">{{ t('invoice.detail.invoiceNo') }}</span>
             <span class="font-mono font-medium text-highlighted">{{ approveTarget.invoice_no }}</span>
           </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="shrink-0 text-muted">{{ t('admin.settings.invoice.sourceSite') }}</span>
+            <span class="min-w-0 truncate text-right font-medium text-highlighted" :title="formatInvoiceSourceDetail(approveTarget)">
+              {{ formatInvoiceSourceDetail(approveTarget) }}
+            </span>
+          </div>
           <div class="flex justify-between gap-2">
             <span class="text-muted">{{ t('invoice.fields.buyerName') }}</span>
             <span class="font-medium text-highlighted">{{ approveTarget.buyer_name }}</span>
@@ -291,6 +322,26 @@
           <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('payment.admin.colUser') }}</span>
             <div class="mt-0.5 wrap-anywhere font-medium text-highlighted">{{ detailTarget.user_email }} (#{{ detailTarget.user_id }})</div>
+          </div>
+          <div class="min-w-0">
+            <span class="text-xs text-muted">{{ t('admin.settings.invoice.sourceSite') }}</span>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
+              <UBadge
+                v-if="isSubsiteInvoice(detailTarget)"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                class="rounded-full bg-indigo-500/12 text-indigo-700 ring-1 ring-inset ring-indigo-500/20 dark:bg-indigo-400/15 dark:text-indigo-300 dark:ring-indigo-400/25"
+              >
+                {{ formatInvoiceSourceLabel(detailTarget) }}
+              </UBadge>
+              <UBadge v-else color="neutral" variant="subtle" size="xs" class="rounded-full">
+                {{ t('admin.settings.invoice.sourceMain') }}
+              </UBadge>
+              <span v-if="isSubsiteInvoice(detailTarget) && detailTarget.subsite_domain" class="font-mono text-xs text-muted">
+                {{ detailTarget.subsite_domain }}
+              </span>
+            </div>
           </div>
           <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.fields.buyerName') }}</span>
@@ -445,6 +496,7 @@ const downloadingKey = ref<string | null>(null)
 
 const items = ref<InvoiceRequest[]>(cachedInvoices?.items ?? [])
 const statusFilter = ref('')
+const sourceFilter = ref<'' | 'main' | 'subsite'>('')
 const searchQuery = ref('')
 const pagination = reactive({
   page: 1,
@@ -471,6 +523,36 @@ const statusFilterOptions = computed(() => [
   { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
   { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
 ])
+
+const sourceFilterOptions = computed(() => [
+  { value: '', label: t('admin.settings.invoice.sourceFilterAll'), icon: 'i-lucide-globe' },
+  { value: 'main', label: t('admin.settings.invoice.sourceFilterMain'), icon: 'i-lucide-home', iconClass: 'text-sky-500' },
+  { value: 'subsite', label: t('admin.settings.invoice.sourceFilterSubsite'), icon: 'i-lucide-network', iconClass: 'text-indigo-500' },
+])
+
+function isSubsiteInvoice(row: InvoiceRequest): boolean {
+  return Boolean(row.subsite_id && row.subsite_id > 0)
+}
+
+function formatInvoiceSourceLabel(row: InvoiceRequest): string {
+  if (!isSubsiteInvoice(row)) {
+    return t('admin.settings.invoice.sourceMain')
+  }
+  const name = (row.subsite_name || row.subsite_domain || `#${row.subsite_id}`).trim()
+  return t('admin.settings.invoice.sourceSubsiteWithName', { name })
+}
+
+function formatInvoiceSourceDetail(row: InvoiceRequest): string {
+  if (!isSubsiteInvoice(row)) {
+    return t('admin.settings.invoice.sourceMain')
+  }
+  const base = formatInvoiceSourceLabel(row)
+  const domain = (row.subsite_domain || '').trim()
+  if (domain && row.subsite_name && domain !== row.subsite_name.trim()) {
+    return `${base} (${domain})`
+  }
+  return base
+}
 
 const columns = computed((): Column[] => [
   { key: 'invoice_no', label: t('invoice.table.invoiceNo') },
@@ -523,6 +605,7 @@ let detailRequestSeq = 0
 const isDefaultInvoicesQuery = () => (
   pagination.page === 1 &&
   !statusFilter.value &&
+  !sourceFilter.value &&
   !searchQuery.value.trim()
 )
 
@@ -549,6 +632,7 @@ async function fetchList(silent = false) {
       page: pagination.page,
       page_size: pagination.page_size,
       status: statusFilter.value || undefined,
+      source: sourceFilter.value || undefined,
       search: searchQuery.value.trim() || undefined,
     })
     if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return

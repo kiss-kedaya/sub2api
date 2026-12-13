@@ -444,7 +444,7 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		return
 	}
 	items := sanitizePaymentOrdersForResponse(orders)
-	if h.invoiceService != nil && len(items) > 0 && !h.isSubsitePaymentScope(c) && h.invoiceService.IsEnabled(c.Request.Context()) {
+	if h.invoiceService != nil && len(items) > 0 && h.invoiceService.IsEnabled(c.Request.Context()) {
 		orderIDs := make([]int64, 0, len(items))
 		for _, it := range items {
 			orderIDs = append(orderIDs, it.ID)

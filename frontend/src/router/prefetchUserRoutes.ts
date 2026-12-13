@@ -67,13 +67,10 @@ function getStores() {
 async function prefetchBillingData(): Promise<void> {
   const stores = getStores()
   if (!stores) return
-  const { appStore, authStore } = stores
+  const { authStore } = stores
   const paymentEnabled = isFeatureFlagEnabled(FeatureFlags.payment)
   const cryptoEnabled = isFeatureFlagEnabled(FeatureFlags.crypto)
-  const isSubsite = Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0)
   const invoiceEnabled =
-    !isSubsite &&
-    !authStore.isSubsiteUser &&
     !authStore.isSimpleMode &&
     isFeatureFlagEnabled(FeatureFlags.invoice)
 

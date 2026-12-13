@@ -87,7 +87,7 @@ func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 func (h *RedeemHandler) buildSanitizedRedeemHistoryDTOs(c *gin.Context, userID int64, codes []service.RedeemCode) []dto.RedeemCode {
 	var enrichMap map[int64]service.RedeemInvoiceEnrichment
 	ctx := c.Request.Context()
-	if h != nil && h.invoiceService != nil && len(codes) > 0 && !isSubsiteRedeemScope(c) {
+	if h != nil && h.invoiceService != nil && len(codes) > 0 {
 		if h.invoiceService.IsEnabled(ctx) {
 			if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, codes); err == nil && len(m) > 0 {
 				enrichMap = m

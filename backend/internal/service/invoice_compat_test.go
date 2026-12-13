@@ -87,33 +87,44 @@ func (r *invoiceCompatSettingRepo) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-func TestSettingServiceGetPublicSettingsInvoiceDefaultOffAndSubsiteIsolated(t *testing.T) {
+func TestSettingServiceGetPublicSettingsInvoiceInheritsOnSubsitesAndRespectsGuards(t *testing.T) {
 	settingRepo := newInvoiceCompatSettingRepo()
 	settingSvc := NewSettingService(settingRepo, nil)
 	ctx := context.Background()
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 42, Domain: "sub.example.com", Status: SubsiteStatusActive})
 
-	// Default OFF on main site.
+	// Default OFF on both main site and active subsite.
 	pubDefault, err := settingSvc.GetPublicSettings(ctx)
 	require.NoError(t, err)
 	require.False(t, pubDefault.InvoiceEnabled)
 
-	// Enabled on main site -> true on main site, ALWAYS false on active subsite.
+	pubSubDefault, err := settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.True(t, pubSubDefault.TenantIsolated)
+	require.False(t, pubSubDefault.InvoiceEnabled)
+
+	// Enabled on platform -> true on both main site and active subsite.
 	require.NoError(t, settingRepo.Set(ctx, SettingKeyInvoiceEnabled, "true"))
 	pubMain, err := settingSvc.GetPublicSettings(ctx)
 	require.NoError(t, err)
 	require.True(t, pubMain.InvoiceEnabled)
 
-	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 42, Domain: "sub.example.com", Status: SubsiteStatusActive})
 	pubSub, err := settingSvc.GetPublicSettings(subCtx)
 	require.NoError(t, err)
 	require.True(t, pubSub.TenantIsolated)
-	require.False(t, pubSub.InvoiceEnabled, "invoice_enabled must always be forced false on subsites")
+	require.True(t, pubSub.InvoiceEnabled, "active subsites must inherit platform invoice_enabled")
+	require.Nil(t, pubSub.SubsiteID)
+	require.Empty(t, pubSub.SubsiteDomain)
 
-	// DelegatePayments=true nodes must also hide invoice entrypoints since /api/v1/payment/* is guarded.
+	// DelegatePayments=true nodes must still hide invoice entrypoints on both main and subsite hosts.
 	delegatedSvc := NewSettingService(settingRepo, &config.Config{Server: config.ServerConfig{DelegatePayments: true}})
 	pubDelegated, err := delegatedSvc.GetPublicSettings(ctx)
 	require.NoError(t, err)
 	require.False(t, pubDelegated.InvoiceEnabled)
+
+	pubDelegatedSub, err := delegatedSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.False(t, pubDelegatedSub.InvoiceEnabled)
 }
 
 func TestInvoiceServiceCompatBridge_SettingsCallbackAndSubsiteGuard(t *testing.T) {

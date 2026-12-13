@@ -388,8 +388,8 @@ const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
-const flagInvoice = () => !isTenantIsolated.value && isFeatureFlagEnabled(FeatureFlags.invoice)
-const flagAdminInvoice = () => flagAdminPayment() && flagInvoice()
+const flagInvoice = () => isFeatureFlagEnabled(FeatureFlags.invoice)
+const flagAdminInvoice = () => !isTenantIsolated.value && flagAdminPayment() && flagInvoice()
 const flagBatchImageAccess = () => flagAITools() && canUseBatchImage.value
 const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
 const flagSubsiteOwner = () =>

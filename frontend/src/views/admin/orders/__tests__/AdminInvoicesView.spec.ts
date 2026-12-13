@@ -1,0 +1,228 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import AdminInvoicesView from '../AdminInvoicesView.vue'
+import { invalidateViewCache } from '@/utils/viewCache'
+
+const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+  apiMock: {
+    list: vi.fn(),
+    getDetail: vi.fn(),
+    approve: vi.fn(),
+    reject: vi.fn(),
+    sync: vi.fn(),
+    cancel: vi.fn(),
+    download: vi.fn(),
+    getUpstreamStatus: vi.fn(),
+  },
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      te: () => false,
+      locale: { value: 'zh' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params && typeof params === 'object' && 'name' in params ? `${key}:${String(params.name)}` : key,
+  }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({
+    showSuccess: showSuccessMock,
+    showError: showErrorMock,
+  }),
+}))
+
+vi.mock('@/api/admin/invoices', () => ({
+  adminInvoicesAPI: apiMock,
+  default: apiMock,
+}))
+
+const sampleInvoices = [
+  {
+    id: 7103,
+    invoice_no: 'INV202612140003SUB',
+    user_id: 2042,
+    user_email: 'partner-member@example.test',
+    subsite_id: 12,
+    subsite_name: '星辰代理云',
+    subsite_domain: 'star-demo.example.test',
+    status: 'PENDING_REVIEW' as const,
+    red_flush_status: 'NONE',
+    downloadable: false,
+    upstream_refunded: false,
+    order_count: 1,
+    invoice_amount_cny: 360,
+    credited_amount_total: 360,
+    upstream_fee_rate: 3,
+    surcharge_fee_rate: 1,
+    user_fee_rate: 4,
+    cny_to_balance_rate: 1,
+    fee_amount_cny: 14.4,
+    fee_balance_amount: 14.4,
+    upstream_charge_cny: 0,
+    fee_deducted: true,
+    fee_refunded: false,
+    buyer_name: '星辰数字科技有限公司',
+    buyer_tax_id: '91330100MA00000012',
+    category: 'normal' as const,
+    seller: 'default' as const,
+    tax_rate: 'EXEMPT',
+    item_name: '技术服务费',
+    created_at: '2026-12-14T01:00:00Z',
+    updated_at: '2026-12-14T01:00:00Z',
+  },
+  {
+    id: 7102,
+    invoice_no: 'INV202612040002DEMO',
+    user_id: 7,
+    user_email: 'main@example.test',
+    status: 'PENDING_REVIEW' as const,
+    red_flush_status: 'NONE',
+    downloadable: false,
+    upstream_refunded: false,
+    order_count: 1,
+    invoice_amount_cny: 128,
+    credited_amount_total: 128,
+    upstream_fee_rate: 3,
+    surcharge_fee_rate: 1,
+    user_fee_rate: 4,
+    cny_to_balance_rate: 1,
+    fee_amount_cny: 5.12,
+    fee_balance_amount: 5.12,
+    upstream_charge_cny: 0,
+    fee_deducted: true,
+    fee_refunded: false,
+    buyer_name: '示例智能科技有限公司',
+    category: 'normal' as const,
+    seller: 'default' as const,
+    tax_rate: 'EXEMPT',
+    item_name: '技术服务费',
+    created_at: '2026-12-14T00:00:00Z',
+    updated_at: '2026-12-14T00:00:00Z',
+  },
+]
+
+function mountView() {
+  return mount(AdminInvoicesView, {
+    global: {
+      stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        Pagination: { template: '<div />' },
+        OpsCopyableId: { props: ['value'], template: '<span>{{ value }}</span>' },
+        InvoiceStatusBadge: { props: ['status'], template: '<span>{{ status }}</span>' },
+        UInput: {
+          props: ['modelValue', 'placeholder'],
+          emits: ['update:modelValue'],
+          template: '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
+        UTextarea: {
+          props: ['modelValue'],
+          emits: ['update:modelValue'],
+          template: '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
+        UFormField: { template: '<div><slot /></div>' },
+        UButton: {
+          props: ['disabled', 'loading'],
+          emits: ['click'],
+          template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+        },
+        UBadge: { template: '<span class="u-badge"><slot /></span>' },
+        Select: {
+          props: ['modelValue', 'options'],
+          emits: ['update:modelValue', 'change'],
+          template: `<select class="select-stub" :value="modelValue" @change="$emit('update:modelValue', $event.target.value); $emit('change', $event.target.value)">
+            <option v-for="opt in options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>`,
+        },
+        DataTable: {
+          props: ['columns', 'data'],
+          template: `<div>
+            <div v-for="row in data" :key="row.id" class="invoice-row" :data-id="row.id">
+              <slot name="cell-invoice_no" :row="row" />
+              <slot name="cell-user_email" :row="row" />
+              <slot name="cell-buyer_name" :row="row" />
+              <slot name="cell-actions" :row="row" />
+            </div>
+          </div>`,
+        },
+        BaseDialog: {
+          props: ['show', 'title'],
+          template: '<div v-if="show" class="dialog-stub" :data-title="title"><slot /><slot name="footer" /></div>',
+        },
+      },
+    },
+  })
+}
+
+describe('AdminInvoicesView subsite source attribution & filtering', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    invalidateViewCache('admin:invoices')
+    apiMock.list.mockResolvedValue({
+      data: { items: sampleInvoices, total: sampleInvoices.length, page: 1, page_size: 20 },
+    })
+    apiMock.getUpstreamStatus.mockResolvedValue({ data: { connected: true, balance: '1280.50' } })
+    apiMock.getDetail.mockResolvedValue({ data: sampleInvoices[0] })
+    apiMock.approve.mockResolvedValue({ data: { ...sampleInvoices[0], status: 'QUEUED' } })
+  })
+
+  it('renders both subsite and main-site source badges and passes source filter to API', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.invoice-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('admin.settings.invoice.sourceSubsiteWithName:星辰代理云')
+    expect(rows[1].text()).toContain('admin.settings.invoice.sourceMain')
+
+    const selects = wrapper.findAll('select.select-stub')
+    expect(selects).toHaveLength(2)
+    await selects[1].setValue('subsite')
+    await flushPromises()
+
+    expect(apiMock.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, source: 'subsite' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('shows subsite source site and domain in Approve and Detail dialogs and approves cleanly', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Open Approve dialog for subsite invoice (row 0)
+    const firstRow = wrapper.findAll('.invoice-row')[0]
+    const approveBtn = firstRow.findAll('button').find((b) => b.text().includes('invoice.admin.approve'))
+    expect(approveBtn).toBeDefined()
+    await approveBtn!.trigger('click')
+    await flushPromises()
+
+    const approveDialog = wrapper.find('.dialog-stub[data-title="invoice.admin.approveConfirmTitle"]')
+    expect(approveDialog.exists()).toBe(true)
+    expect(approveDialog.text()).toContain('admin.settings.invoice.sourceSite')
+    expect(approveDialog.text()).toContain('星辰代理云')
+    expect(approveDialog.text()).toContain('star-demo.example.test')
+
+    const confirmBtn = approveDialog.findAll('button').find((b) => b.text().includes('invoice.admin.approveSubmitBtn'))
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+    expect(apiMock.approve).toHaveBeenCalledWith(7103)
+
+    // Open Detail dialog for subsite invoice
+    const detailBtn = firstRow.findAll('button').find((b) => b.text().includes('invoice.actions.details'))
+    await detailBtn!.trigger('click')
+    await flushPromises()
+    const detailDialog = wrapper.find('.dialog-stub[data-title="invoice.detail.title"]')
+    expect(detailDialog.exists()).toBe(true)
+    expect(detailDialog.text()).toContain('admin.settings.invoice.sourceSite')
+    expect(detailDialog.text()).toContain('star-demo.example.test')
+    wrapper.unmount()
+  })
+})

@@ -7,7 +7,15 @@ import type { BasePaginationResponse } from '@/types'
 import type { InvoiceRequest, InvoiceUpstreamStatusResponse } from '@/types/invoice'
 
 export const adminInvoicesAPI = {
-  list(params?: { page?: number; page_size?: number; status?: string; search?: string; user_id?: number }) {
+  list(params?: {
+    page?: number
+    page_size?: number
+    status?: string
+    source?: 'all' | 'main' | 'subsite'
+    subsite_id?: number
+    search?: string
+    user_id?: number
+  }) {
     return apiClient.get<BasePaginationResponse<InvoiceRequest>>('/admin/payment/invoices', { params })
   },
 

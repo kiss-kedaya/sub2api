@@ -267,7 +267,7 @@ describe('BillingView', () => {
     })
   })
 
-  it('fetches live invoices when invoice_enabled is true and hides invoice section on subsites', async () => {
+  it('fetches live invoices on both main site and subsites when invoice_enabled is true and hides when false', async () => {
     appState.cachedPublicSettings = {
       payment_enabled: true,
       crypto_enabled: false,
@@ -295,12 +295,25 @@ describe('BillingView', () => {
     expect(wrapper.text()).toContain('¥128.50')
     wrapper.unmount()
 
-    // Subsite must hide invoice section completely
+    // Subsite with invoice_enabled=true must ALSO show invoice section cleanly
     appState.subsiteId = 55
     apiGetMock.mockClear()
     const { wrapper: subWrapper } = await mountBilling()
-    expect(subWrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
+    expect(subWrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(true)
+    expect(apiGetMock).toHaveBeenCalledWith('/payment/invoices', { params: { page: 1, page_size: 10 } })
+    subWrapper.unmount()
+
+    // Subsite with invoice_enabled=false must hide invoice section
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: false,
+    }
+    apiGetMock.mockClear()
+    const { wrapper: subDisabledWrapper } = await mountBilling()
+    expect(subDisabledWrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
     expect(apiGetMock).not.toHaveBeenCalled()
+    subDisabledWrapper.unmount()
   })
 
   it('merges completed orders and redeem records into the ledger chronologically', async () => {

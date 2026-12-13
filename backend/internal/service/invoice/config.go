@@ -753,12 +753,19 @@ func IsPaymentOrCryptoShadowRedeemCode(code, codePrefix, sourceRef string) bool 
 	return false
 }
 
+func normalizeSubsiteID(id int64) int64 {
+	if id > 0 {
+		return id
+	}
+	return 0
+}
+
 // ValidateRedeemCodeForInvoice validates a single redeem_codes row for invoicing and returns its CNY face value.
-func ValidateRedeemCodeForInvoice(userID int64, rc InvoiceEligibleRedeemCode, rate RedeemInvoiceBalanceRate, checkOwnership bool) (decimal.Decimal, error) {
+func ValidateRedeemCodeForInvoice(userID, userSubsiteID int64, rc InvoiceEligibleRedeemCode, rate RedeemInvoiceBalanceRate, checkOwnership bool) (decimal.Decimal, error) {
 	if checkOwnership && (!rc.HasUsedBy || rc.UserID != userID) {
 		return decimal.Zero, infraerrors.Forbidden("ORDER_FORBIDDEN", "selected record does not belong to current user")
 	}
-	if rc.HasSubsite {
+	if normalizeSubsiteID(rc.SubsiteID) != normalizeSubsiteID(userSubsiteID) {
 		return decimal.Zero, ErrInvoiceDisabled
 	}
 	if rc.ActiveInvoiceID > 0 {

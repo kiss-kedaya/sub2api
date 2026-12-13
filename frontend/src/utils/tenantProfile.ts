@@ -139,9 +139,6 @@ export function resolveEffectiveUsageUserRankingEnabled(ctx: EffectiveBrandConte
 }
 
 export function resolveEffectiveInvoiceEnabled(ctx: EffectiveBrandContext): boolean {
-  if (ctx.isHostIsolated || isTenantIsolatedUser(ctx.user)) {
-    return false
-  }
   return ctx.publicSettings?.invoice_enabled === true
 }
 
