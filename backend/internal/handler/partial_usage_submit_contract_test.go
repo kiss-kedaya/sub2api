@@ -12,10 +12,13 @@ import (
 
 func TestSemanticStreamFailoverSubmitsPartialUsageBeforeReturning(t *testing.T) {
 	tests := []struct {
-		name       string
-		file       string
-		submitCall string
-		handleCall string
+		name        string
+		file        string
+		bridgeFile  string
+		bridgeFunc  string
+		submitCall  string
+		handleCall  string
+		wiredHandle string
 	}{
 		{
 			name:       "openai responses",
@@ -30,16 +33,22 @@ func TestSemanticStreamFailoverSubmitsPartialUsageBeforeReturning(t *testing.T) 
 			handleCall: "handleAnthropicFailoverExhausted",
 		},
 		{
-			name:       "gateway chat completions",
-			file:       "gateway_handler_chat_completions.go",
-			submitCall: "submitForwardUsage",
-			handleCall: "handleCCFailoverExhausted",
+			name:        "gateway chat completions",
+			file:        "gateway_handler_common.go",
+			bridgeFile:  "gateway_handler_chat_completions.go",
+			bridgeFunc:  "handleGatewayOpenAIBridge",
+			submitCall:  "submitForwardUsage",
+			handleCall:  "handleFailover",
+			wiredHandle: "handleCCFailoverExhausted",
 		},
 		{
-			name:       "gateway responses",
-			file:       "gateway_handler_responses.go",
-			submitCall: "submitForwardUsage",
-			handleCall: "handleResponsesFailoverExhausted",
+			name:        "gateway responses",
+			file:        "gateway_handler_common.go",
+			bridgeFile:  "gateway_handler_responses.go",
+			bridgeFunc:  "handleGatewayOpenAIBridge",
+			submitCall:  "submitForwardUsage",
+			handleCall:  "handleFailover",
+			wiredHandle: "handleResponsesFailoverExhausted",
 		},
 	}
 
@@ -66,8 +75,64 @@ func TestSemanticStreamFailoverSubmitsPartialUsageBeforeReturning(t *testing.T) 
 
 			require.True(t, found,
 				"semantic-output failover must submit its partial usage immediately before the terminal handler")
+
+			if tt.bridgeFile != "" {
+				bridgeFset := token.NewFileSet()
+				bridgeAST, err := parser.ParseFile(bridgeFset, filepath.Join(".", tt.bridgeFile), nil, 0)
+				require.NoError(t, err)
+				require.True(t, fileWiresBridgeFailoverHandler(bridgeAST, tt.bridgeFunc, tt.handleCall, tt.wiredHandle),
+					"%s must delegate to %s with %s wired to %s", tt.bridgeFile, tt.bridgeFunc, tt.handleCall, tt.wiredHandle)
+			}
 		})
 	}
+}
+
+func fileWiresBridgeFailoverHandler(file *ast.File, bridgeFunc, fieldName, targetHandler string) bool {
+	found := false
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return !found
+		}
+		var callee string
+		switch fn := call.Fun.(type) {
+		case *ast.Ident:
+			callee = fn.Name
+		case *ast.SelectorExpr:
+			callee = fn.Sel.Name
+		}
+		if callee != bridgeFunc {
+			return !found
+		}
+		for _, arg := range call.Args {
+			lit, ok := arg.(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+			for _, elt := range lit.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok || key.Name != fieldName {
+					continue
+				}
+				switch v := kv.Value.(type) {
+				case *ast.Ident:
+					if v.Name == targetHandler {
+						found = true
+					}
+				case *ast.SelectorExpr:
+					if v.Sel.Name == targetHandler {
+						found = true
+					}
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // statementSubmitsUsage matches either a direct submit call or the retained-usage
