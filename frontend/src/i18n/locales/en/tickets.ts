@@ -23,7 +23,7 @@ export default {
     statsUnavailable: 'Statistics are temporarily unavailable. Refresh later.',
     rechargeStatsHint: 'Credit amount of paid balance orders, including pending credit. Excludes redeem codes and admin adjustments.',
     dailyLimit: 'One new ticket per day (UTC+8)', dailyUsed: 'Today\'s ticket submitted. You can reply to existing tickets.',
-    vendorStatusHint: 'Seeing timeouts or 5xx? Check official vendor status first to rule out upstream outages.',
+    vendorStatusHint: 'Seeing timeouts or 5xx? Check official vendor status first to rule out vendor outages.',
     vendorStatusIncidentHint: 'Active official incident detected on {vendors}. Check vendor status before submitting.',
     vendorStatusAction: 'View vendor status',
     nextCreate: 'Next ticket available after {time}', active: 'Active', disabled: 'Disabled',

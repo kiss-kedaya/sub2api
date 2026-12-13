@@ -3,18 +3,28 @@
     <div class="signal-channel-page signal-channel-v3 space-y-5 pb-12">
       <UserPageHeader flush :title="t('channelMonitorV3.title')">
         <template #description>
-          <span class="inline-flex flex-wrap items-center gap-2">
+          <span class="channel-status-header-meta inline-flex min-w-0 flex-nowrap items-center gap-1.5 text-xs sm:gap-2 sm:text-sm">
             <span class="size-2 shrink-0 rounded-full" :class="refreshing ? 'bg-(--ui-text-dimmed)' : 'bg-emerald-500'" />
-            <span>{{ snapshot ? t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) }) : t('common.loading') }}</span>
+            <span
+              v-if="snapshot"
+              class="truncate tabular-nums"
+              :title="t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) })"
+            >
+              <span class="sm:hidden">{{ formatCompactTime(snapshot.coverage.data_through) }}</span>
+              <span class="hidden sm:inline">{{ t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) }) }}</span>
+            </span>
+            <span v-else class="truncate">{{ t('common.loading') }}</span>
             <ChannelMonitorRefreshCountdown :interval-seconds="refreshIntervalSeconds" :reset-seq="refreshCountdownSeq" />
-            <UBadge v-if="snapshot && !snapshot.coverage.coverage_complete" color="warning" variant="subtle">{{ t('channelMonitorV3.partialCoverage') }}</UBadge>
+            <UBadge v-if="snapshot && !snapshot.coverage.coverage_complete" color="warning" variant="subtle" class="hidden sm:inline-flex">{{ t('channelMonitorV3.partialCoverage') }}</UBadge>
           </span>
         </template>
         <template #actions>
           <UButton
             color="neutral"
             variant="outline"
+            size="sm"
             icon="i-lucide-activity"
+            class="shrink-0 whitespace-nowrap sm:h-8"
             data-testid="channel-status-vendor-btn"
             :title="t('vendorStatus.buttonTitle')"
             @click="vendorDrawerOpen = true"
@@ -41,6 +51,9 @@
           <UButton
             color="neutral"
             variant="outline"
+            size="sm"
+            square
+            class="shrink-0 justify-center sm:h-8 sm:w-8"
             icon="i-lucide-refresh-cw"
             :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
             :disabled="loading || refreshing"
@@ -283,6 +296,12 @@ function formatTime(value?: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '-'
   return new Intl.DateTimeFormat(locale.value || undefined, { dateStyle: 'short', timeStyle: 'short' }).format(date)
+}
+function formatCompactTime(value?: string) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+  return new Intl.DateTimeFormat(locale.value || undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
 }
 function setRange(value: MonitorRange) { filter.value = { ...filter.value, range: value } }
 

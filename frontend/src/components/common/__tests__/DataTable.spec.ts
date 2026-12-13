@@ -605,4 +605,44 @@ describe('DataTable', () => {
     expect(headers[0].get('button.data-table-sort').classes()).toContain('whitespace-nowrap')
     wrapper.unmount()
   })
+
+  it('renders custom #mobile-card slot on narrow viewports and forwards selection state', async () => {
+    stubMobileMatchMedia()
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [
+          { key: 'name', label: 'Name', sortable: true },
+          { key: 'status', label: 'Status' }
+        ],
+        data: [
+          { id: 11, name: 'Key Alpha', status: 'active' },
+          { id: 12, name: 'Key Beta', status: 'inactive' }
+        ],
+        rowKey: 'id',
+        selectable: true,
+        selectedKeys: [11]
+      },
+      slots: {
+        'mobile-card': `<template #mobile-card="{ row, selected, setSelected }">
+          <div data-test="custom-mobile-card" :data-selected="String(selected)">
+            <span>{{ row.name }}</span>
+            <button data-test="toggle-custom" @click="setSelected(!selected)">toggle</button>
+          </div>
+        </template>`
+      }
+    })
+
+    await wrapper.vm.$nextTick()
+
+    const cards = wrapper.findAll('[data-test="custom-mobile-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].attributes('data-selected')).toBe('true')
+    expect(cards[1].attributes('data-selected')).toBe('false')
+    // Default generic row fields are replaced by the custom mobile-card slot.
+    expect(wrapper.find('[data-field="name"]').exists()).toBe(false)
+
+    await cards[1].get('[data-test="toggle-custom"]').trigger('click')
+    expect(wrapper.emitted('update:selectedKeys')?.at(-1)?.[0]).toEqual([11, 12])
+    wrapper.unmount()
+  })
 })

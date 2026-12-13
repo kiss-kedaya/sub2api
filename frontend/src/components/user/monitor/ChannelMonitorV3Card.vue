@@ -29,20 +29,10 @@
         </div>
       </div>
       <div
-        v-if="healthStatusBadge || (showWatchBell && row.group_id != null && row.group_id > 0)"
-        class="ml-auto flex shrink-0 items-center gap-1.5"
+        v-if="showWatchBell && row.group_id != null && row.group_id > 0"
+        class="ml-auto flex shrink-0 items-center"
       >
-        <span
-          v-if="healthStatusBadge"
-          data-testid="channel-status-health-pill"
-          :data-health="latestHealthOverall"
-          class="inline-flex items-center rounded-md px-2.5 py-0.5 text-[11px] leading-5 font-semibold whitespace-nowrap"
-          :class="healthStatusBadge.toneClass"
-        >
-          {{ healthStatusBadge.label }}
-        </span>
         <GroupWatchBellButton
-          v-if="showWatchBell && row.group_id != null && row.group_id > 0"
           class="shrink-0"
           :platform="row.platform"
           :subscribed="subscribed"
@@ -189,29 +179,6 @@ const latestBucket = computed(() => [...props.row.buckets]
   .sort((a, b) => Date.parse(a.bucket_start) - Date.parse(b.bucket_start))
   .at(-1))
 const latestMetrics = computed(() => latestBucket.value?.metrics ?? props.row.metrics)
-const latestHealthOverall = computed(() => latestBucket.value?.health?.overall ?? props.row.health?.overall)
-
-const healthStatusBadge = computed(() => {
-  switch (latestHealthOverall.value) {
-    case 'healthy':
-      return {
-        label: t('channelMonitorV3.statusNormal'),
-        toneClass: 'bg-emerald-500/12 text-emerald-700 ring-1 ring-emerald-500/25 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-400/25',
-      }
-    case 'warning':
-      return {
-        label: t('channelMonitorV3.warning'),
-        toneClass: 'bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25',
-      }
-    case 'critical':
-      return {
-        label: t('channelMonitorV3.critical'),
-        toneClass: 'bg-rose-500/12 text-rose-700 ring-1 ring-rose-500/25 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-400/25',
-      }
-    default:
-      return null
-  }
-})
 
 const cacheRate = computed(() => formatMonitorPercent(latestMetrics.value.cache_rate))
 const cacheRateClass = computed(() => cacheTextClass(latestMetrics.value.cache_rate))

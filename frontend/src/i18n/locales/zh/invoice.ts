@@ -141,7 +141,7 @@ export default {
   },
   errors: {
     INVOICE_DISABLED: '发票功能暂未开启',
-    INVOICE_NOT_CONFIGURED: '开票上游服务尚未配置，请联系管理员',
+    INVOICE_NOT_CONFIGURED: '开票服务暂未开放，请联系客服',
     ORDER_ALREADY_INVOICED: '所选订单中存在已申请开票的订单，请刷新后重试',
     ORDER_HAS_ACTIVE_INVOICE: '该订单已关联有效开票申请，请先取消或拒绝发票后再退款',
     INVOICE_IDEMPOTENCY_CONFLICT: '请求幂等键冲突，请关闭弹窗重新提交',

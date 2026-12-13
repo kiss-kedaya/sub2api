@@ -418,12 +418,19 @@ describe('public API documentation', () => {
       expect(Object.keys(JSON.parse(example))).not.toEqual(expect.arrayContaining(['key', 'balance', 'ip_whitelist', 'last_used_ip']))
     })
 
-    it('no longer says the balance is held back, and still names what is', () => {
+    it('omits internal cost and upstream jargon from user-facing self-service overview copy', () => {
       const overview = (locale: string) => JSON.stringify(pageOf(locale, 'key-self-service').sections[0].paragraphs)
+      const fullPage = (locale: string) => JSON.stringify(pageOf(locale, 'key-self-service'))
       expect(overview('en')).not.toContain('wallet or subscription balance')
       expect(overview('zh')).not.toContain('钱包或订阅余额')
-      for (const text of ['key plaintext', 'IP lists', 'email or username', 'upstream accounts', 'upstream cost']) expect(overview('en')).toContain(text)
-      for (const text of ['密钥明文', 'IP 名单', '邮箱与用户名', '上游账号', '上游成本']) expect(overview('zh')).toContain(text)
+      for (const internalTerm of ['upstream accounts', 'upstream cost', 'account cost']) {
+        expect(fullPage('en')).not.toContain(internalTerm)
+      }
+      for (const internalTerm of ['上游账号', '上游成本', '账号成本']) {
+        expect(fullPage('zh')).not.toContain(internalTerm)
+      }
+      for (const text of ['key plaintext', 'IP lists']) expect(overview('en')).toContain(text)
+      for (const text of ['密钥明文', 'IP 名单']) expect(overview('zh')).toContain(text)
       expect(overview('en')).toContain('Four read-only endpoints')
       expect(overview('zh')).toContain('四个只读接口')
     })

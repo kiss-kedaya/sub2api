@@ -2,7 +2,6 @@
   <BaseDialog
     :show="show"
     :title="t('keys.usageDialog.title')"
-    :description="t('keys.usageDialog.subtitle')"
     width="wide"
     @close="emit('close')"
   >
