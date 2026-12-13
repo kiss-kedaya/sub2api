@@ -433,7 +433,7 @@ func TestUpdateProviderInstancePersistsEnabledAndSupportedTypes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	saved, err := client.PaymentProviderInstance.Get(ctx, instance.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, instance.ID)
 	require.NoError(t, err)
 	require.True(t, saved.Enabled)
 	require.Equal(t, "alipay,wxpay", saved.SupportedTypes)
@@ -582,7 +582,7 @@ func TestUpdateProviderInstanceRejectsProtectedConfigChangesWhilePendingOrders(t
 			require.Error(t, err)
 			require.Equal(t, "PENDING_ORDERS", infraerrors.Reason(err))
 
-			saved, err := client.PaymentProviderInstance.Get(ctx, instance.ID)
+			saved, err := GetPaymentProviderInstanceByID(ctx, client, instance.ID)
 			require.NoError(t, err)
 			cfg, err := svc.decryptConfig(saved.Config)
 			require.NoError(t, err)
@@ -652,7 +652,7 @@ func TestUpdateProviderInstanceAllowsSafeConfigChangesWhilePendingOrders(t *test
 			require.NoError(t, err)
 			require.NotNil(t, updated)
 
-			saved, err := client.PaymentProviderInstance.Get(ctx, instance.ID)
+			saved, err := GetPaymentProviderInstanceByID(ctx, client, instance.ID)
 			require.NoError(t, err)
 			cfg, err := svc.decryptConfig(saved.Config)
 			require.NoError(t, err)
@@ -686,7 +686,7 @@ func TestUpdateProviderInstanceClearsAirwallexAccountID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, updated)
 
-	saved, err := client.PaymentProviderInstance.Get(ctx, instance.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, instance.ID)
 	require.NoError(t, err)
 	cfg, err := svc.decryptConfig(saved.Config)
 	require.NoError(t, err)
@@ -694,7 +694,7 @@ func TestUpdateProviderInstanceClearsAirwallexAccountID(t *testing.T) {
 	require.Equal(t, "client-id-test", cfg["clientId"])
 }
 
-func createPendingProviderConfigOrder(t *testing.T, ctx context.Context, client *dbent.Client, instance *dbent.PaymentProviderInstance) {
+func createPendingProviderConfigOrder(t *testing.T, ctx context.Context, client *dbent.Client, instance *PaymentProviderInstance) {
 	t.Helper()
 
 	user, err := client.User.Create().
@@ -705,25 +705,25 @@ func createPendingProviderConfigOrder(t *testing.T, ctx context.Context, client 
 	require.NoError(t, err)
 
 	instanceID := strconv.FormatInt(instance.ID, 10)
-	_, err = client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("PENDING-PROVIDER-CONFIG-" + instanceID).
-		SetOutTradeNo("sub2_pending_provider_config_" + instanceID).
-		SetPaymentType(providerPendingOrderPaymentType(instance.ProviderKey)).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(instanceID).
-		SetProviderKey(instance.ProviderKey).
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             88,
+		PayAmount:          88,
+		FeeRate:            0,
+		RechargeCode:       "PENDING-PROVIDER-CONFIG-" + instanceID,
+		OutTradeNo:         "sub2_pending_provider_config_" + instanceID,
+		PaymentType:        providerPendingOrderPaymentType(instance.ProviderKey),
+		PaymentTradeNo:     "",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusPending,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(instanceID),
+		ProviderKey:        testPtr(instance.ProviderKey),
+	})
 	require.NoError(t, err)
 }
 

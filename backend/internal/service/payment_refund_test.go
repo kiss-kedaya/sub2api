@@ -18,7 +18,6 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -35,35 +34,35 @@ func TestValidateRefundRequestRejectsLegacyGuessedProviderInstance(t *testing.T)
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-refund-instance").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetAllowUserRefund(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:     payment.TypeAlipay,
+		Name:            "alipay-refund-instance",
+		Config:          "{}",
+		SupportedTypes:  "alipay",
+		Enabled:         true,
+		AllowUserRefund: true,
+		RefundEnabled:   true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-LEGACY-ORDER").
-		SetOutTradeNo("sub2_refund_legacy_order").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-legacy-refund").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "REFUND-LEGACY-ORDER",
+		OutTradeNo:     "sub2_refund_legacy_order",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "trade-legacy-refund",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -86,35 +85,35 @@ func TestPrepareRefundRejectsLegacyGuessedProviderInstance(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-refund-admin-instance").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetAllowUserRefund(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:     payment.TypeAlipay,
+		Name:            "alipay-refund-admin-instance",
+		Config:          "{}",
+		SupportedTypes:  "alipay",
+		Enabled:         true,
+		AllowUserRefund: true,
+		RefundEnabled:   true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(188).
-		SetPayAmount(188).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-LEGACY-ADMIN-ORDER").
-		SetOutTradeNo("sub2_refund_legacy_admin_order").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-legacy-admin-refund").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         188,
+		PayAmount:      188,
+		FeeRate:        0,
+		RechargeCode:   "REFUND-LEGACY-ADMIN-ORDER",
+		OutTradeNo:     "sub2_refund_legacy_admin_order",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "trade-legacy-admin-refund",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -144,7 +143,7 @@ func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 			plan := &RefundPlan{RefundAmount: 100}
 			svc := &PaymentService{userRepo: &mockUserRepo{getByIDUser: &User{Balance: tc.balance}}}
 
-			result, err := svc.prepDeduct(context.Background(), &dbent.PaymentOrder{
+			result, err := svc.prepDeduct(context.Background(), &PaymentOrder{
 				UserID:    1,
 				OrderType: payment.OrderTypeBalance,
 			}, plan, tc.force)
@@ -174,24 +173,24 @@ func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 		SetUsername("refund-execute-clamp").
 		Save(ctx)
 	require.NoError(t, err)
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-EXECUTE-CLAMP").
-		SetOutTradeNo("refund_execute_clamp").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         100,
+		PayAmount:      100,
+		FeeRate:        0,
+		RechargeCode:   "REFUND-EXECUTE-CLAMP",
+		OutTradeNo:     "refund_execute_clamp",
+		PaymentType:    payment.TypeStripe,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	repo := &mockUserRepo{deductAvailableBalanceFn: func(_ context.Context, id int64, amount float64) (float64, error) {
@@ -209,10 +208,10 @@ func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 	require.True(t, result.Success)
 	require.Equal(t, 25.0, plan.BalanceToDeduct)
 	require.Equal(t, 25.0, result.BalanceDeducted)
-	audit, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Only(ctx)
+	audits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	audit := audits[0]
 	require.Contains(t, audit.Detail, `"balanceDeducted":25`)
 }
 
@@ -227,46 +226,46 @@ func TestGwRefundRejectsAlipayMerchantIdentitySnapshotMismatch(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-refund-mismatch-instance").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey: payment.TypeAlipay,
+		Name:        "alipay-refund-mismatch-instance",
+		Config: encryptWebhookProviderConfig(t, map[string]string{
 			"appId":      "runtime-alipay-app",
 			"privateKey": "runtime-private-key",
-		})).
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+		}),
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	instID := strconv.FormatInt(inst.ID, 10)
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-SNAPSHOT-MISMATCH-ORDER").
-		SetOutTradeNo("sub2_refund_snapshot_mismatch_order").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-refund-snapshot-mismatch").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(instID).
-		SetProviderKey(payment.TypeAlipay).
-		SetProviderSnapshot(map[string]any{
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             88,
+		PayAmount:          88,
+		FeeRate:            0,
+		RechargeCode:       "REFUND-SNAPSHOT-MISMATCH-ORDER",
+		OutTradeNo:         "sub2_refund_snapshot_mismatch_order",
+		PaymentType:        payment.TypeAlipay,
+		PaymentTradeNo:     "trade-refund-snapshot-mismatch",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(instID),
+		ProviderKey:        testPtr(payment.TypeAlipay),
+		ProviderSnapshot: map[string]any{
 			"schema_version":       2,
 			"provider_instance_id": instID,
 			"provider_key":         payment.TypeAlipay,
 			"merchant_app_id":      "expected-alipay-app",
-		}).
-		Save(ctx)
+		},
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -291,7 +290,7 @@ func TestCalculateGatewayRefundAmountUsesCurrencyPrecision(t *testing.T) {
 }
 
 func TestFormatGatewayRefundAmountUsesOrderCurrency(t *testing.T) {
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		ProviderSnapshot: map[string]any{
 			"currency": "KWD",
 		},
@@ -318,24 +317,24 @@ func TestFinishRefundPendingMarksOrderPendingAndRetainsDeduction(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-PENDING-ORDER").
-		SetOutTradeNo("sub2_refund_pending_order").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_refund_pending").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusRefunding).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         100,
+		PayAmount:      100,
+		FeeRate:        0,
+		RechargeCode:   "REFUND-PENDING-ORDER",
+		OutTradeNo:     "sub2_refund_pending_order",
+		PaymentType:    payment.TypeStripe,
+		PaymentTradeNo: "pi_refund_pending",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusRefunding,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	var rolledBack float64
@@ -368,7 +367,7 @@ func TestFinishRefundPendingMarksOrderPendingAndRetainsDeduction(t *testing.T) {
 	require.Zero(t, rolledBack)
 	require.Equal(t, 40.0, plan.BalanceToDeduct)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundPending, reloaded.Status)
 	require.Equal(t, 40.0, reloaded.RefundAmount)
@@ -376,20 +375,16 @@ func TestFinishRefundPendingMarksOrderPendingAndRetainsDeduction(t *testing.T) {
 	require.Equal(t, "gateway accepted but not final", *reloaded.RefundReason)
 	require.Nil(t, reloaded.RefundAt)
 
-	pendingAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
-		Count(ctx)
+	pendingAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_PENDING")
 	require.NoError(t, err)
 	require.Equal(t, 1, pendingAudits)
-	pendingAudit, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
-		Only(ctx)
+	pendingAuditList, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_PENDING")
 	require.NoError(t, err)
+	require.Len(t, pendingAuditList, 1)
+	pendingAudit := pendingAuditList[0]
 	require.Contains(t, pendingAudit.Detail, `"deductionState":"retained"`)
 	require.Contains(t, pendingAudit.Detail, `"balanceDeducted":40`)
-	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Count(ctx)
+	successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
 	require.Zero(t, successAudits)
 }
@@ -407,24 +402,24 @@ func TestFinishRefundSuccessStatusesFinalize(t *testing.T) {
 				Save(ctx)
 			require.NoError(t, err)
 
-			order, err := client.PaymentOrder.Create().
-				SetUserID(user.ID).
-				SetUserEmail(user.Email).
-				SetUserName(user.Username).
-				SetAmount(100).
-				SetPayAmount(100).
-				SetFeeRate(0).
-				SetRechargeCode("REFUND-SUCCESS-" + status).
-				SetOutTradeNo("sub2_refund_success_" + status).
-				SetPaymentType(payment.TypeStripe).
-				SetPaymentTradeNo("pi_refund_success_" + status).
-				SetOrderType(payment.OrderTypeBalance).
-				SetStatus(OrderStatusRefunding).
-				SetExpiresAt(time.Now().Add(time.Hour)).
-				SetPaidAt(time.Now()).
-				SetClientIP("127.0.0.1").
-				SetSrcHost("api.example.com").
-				Save(ctx)
+			order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+				UserID:         user.ID,
+				UserEmail:      user.Email,
+				UserName:       user.Username,
+				Amount:         100,
+				PayAmount:      100,
+				FeeRate:        0,
+				RechargeCode:   "REFUND-SUCCESS-" + status,
+				OutTradeNo:     "sub2_refund_success_" + status,
+				PaymentType:    payment.TypeStripe,
+				PaymentTradeNo: "pi_refund_success_" + status,
+				OrderType:      payment.OrderTypeBalance,
+				Status:         OrderStatusRefunding,
+				ExpiresAt:      time.Now().Add(time.Hour),
+				PaidAt:         testPtr(time.Now()),
+				ClientIP:       "127.0.0.1",
+				SrcHost:        "api.example.com",
+			})
 			require.NoError(t, err)
 
 			svc := &PaymentService{entClient: client}
@@ -444,19 +439,15 @@ func TestFinishRefundSuccessStatusesFinalize(t *testing.T) {
 			require.True(t, result.Success)
 			require.Equal(t, 100.0, result.BalanceDeducted)
 
-			reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+			reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, err)
 			require.Equal(t, OrderStatusRefunded, reloaded.Status)
 			require.NotNil(t, reloaded.RefundAt)
 
-			successAudits, err := client.PaymentAuditLog.Query().
-				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-				Count(ctx)
+			successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 			require.NoError(t, err)
 			require.Equal(t, 1, successAudits)
-			pendingAudits, err := client.PaymentAuditLog.Query().
-				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
-				Count(ctx)
+			pendingAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_PENDING")
 			require.NoError(t, err)
 			require.Zero(t, pendingAudits)
 		})
@@ -503,20 +494,20 @@ func TestQueryAndFinalizeRefundFinalizesProviderStatuses(t *testing.T) {
 			switch tc.status {
 			case payment.ProviderStatusSuccess:
 				require.Equal(t, tc.wantDeduct, result.BalanceDeducted)
-				audit, err := client.PaymentAuditLog.Query().
-					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-					Only(ctx)
+				audits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_SUCCESS")
 				require.NoError(t, err)
+				require.Len(t, audits, 1)
+				audit := audits[0]
 				require.Contains(t, audit.Detail, fmt.Sprintf(`"balanceDeducted":%v`, tc.wantDeduct))
 			case payment.ProviderStatusFailed:
-				audit, err := client.PaymentAuditLog.Query().
-					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_FAILED")).
-					Only(ctx)
+				audits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_FAILED")
 				require.NoError(t, err)
+				require.Len(t, audits, 1)
+				audit := audits[0]
 				require.Contains(t, audit.Detail, `"balanceReleased":0`)
 			}
 
-			reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+			reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantStatus, reloaded.Status)
 		})
@@ -548,9 +539,7 @@ func TestFinalizePendingRefundSuccessRejectsStaleCallerBeforeSecondDeduction(t *
 	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 	require.Equal(t, 1, deductions)
 
-	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Count(ctx)
+	successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
 	require.Equal(t, 1, successAudits)
 }
@@ -581,12 +570,10 @@ func TestFinalizePendingRefundSuccessRollsBackPostDeductionFailure(t *testing.T)
 	user, err := client.User.Get(ctx, order.UserID)
 	require.NoError(t, err)
 	require.Equal(t, 100.0, user.Balance)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundPending, reloaded.Status)
-	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Count(ctx)
+	successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
 	require.Zero(t, successAudits)
 }
@@ -605,7 +592,7 @@ func TestQueryAndFinalizeRefundUnsupportedProviderReturnsClearError(t *testing.T
 	require.Equal(t, "REFUND_QUERY_UNSUPPORTED", infraerrors.Reason(err))
 }
 
-func createPendingRefundOrderForTest(t *testing.T, ctx context.Context, client *dbent.Client, suffix string) *dbent.PaymentOrder {
+func createPendingRefundOrderForTest(t *testing.T, ctx context.Context, client *dbent.Client, suffix string) *PaymentOrder {
 	t.Helper()
 
 	user, err := client.User.Create().
@@ -615,45 +602,45 @@ func createPendingRefundOrderForTest(t *testing.T, ctx context.Context, client *
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName(suffix + "-provider").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           suffix + "-provider",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-" + suffix).
-		SetOutTradeNo("sub2_" + suffix).
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_" + suffix).
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusRefundPending).
-		SetRefundAmount(100).
-		SetRefundReason("pending refund").
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "REFUND-" + suffix,
+		OutTradeNo:         "sub2_" + suffix,
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_" + suffix,
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusRefundPending,
+		RefundAmount:       100,
+		RefundReason:       testPtr("pending refund"),
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order.ID, 10)).
-		SetAction("REFUND_PENDING").
-		SetOperator("admin").
-		SetDetail(`{"refundID":"rf_test","deductionRollbackOK":true,"balanceRolledBack":100}`).
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order.ID, 10),
+		Action:   "REFUND_PENDING",
+		Operator: "admin",
+		Detail:   `{"refundID":"rf_test","deductionRollbackOK":true,"balanceRolledBack":100}`,
+	})
 	require.NoError(t, err)
 	return order
 }
@@ -744,24 +731,24 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(u.ID).
-		SetUserEmail(u.Email).
-		SetUserName(u.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("PARTIAL-AFF-100").
-		SetOutTradeNo("sub2_partial_aff_100").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade_partial_aff_100").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusRefunding).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         u.ID,
+		UserEmail:      u.Email,
+		UserName:       u.Username,
+		Amount:         100,
+		PayAmount:      100,
+		FeeRate:        0,
+		RechargeCode:   "PARTIAL-AFF-100",
+		OutTradeNo:     "sub2_partial_aff_100",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "trade_partial_aff_100",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusRefunding,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	affRepo := &cumulativeAffiliateReversalStub{
@@ -783,7 +770,7 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 		Reason:              "partial 1",
 	})
 	require.NoError(t, err)
-	reloaded1, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded1, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPartiallyRefunded, reloaded1.Status)
 	require.InDelta(t, 50.0, reloaded1.RefundAmount, 1e-9)
@@ -800,7 +787,7 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 		Reason:       "partial 2",
 	})
 	require.NoError(t, err)
-	reloaded2, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded2, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefunded, reloaded2.Status)
 	require.InDelta(t, 100.0, reloaded2.RefundAmount, 1e-9)
@@ -811,15 +798,19 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 	require.Equal(t, []int64{99, 99}, billingCacheStub.invalidatedUsers)
 
 	// Verify BOTH REFUND_SUCCESS and BOTH AFFILIATE_REBATE_REVERSED audit logs persisted cleanly under migration 131 unique index.
-	refundSuccessAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
-		All(ctx)
+	refundSuccessAudits, err := queryPaymentAuditLogRows(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\' ORDER BY id ASC`,
+		strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("REFUND_SUCCESS")+"%",
+	)
 	require.NoError(t, err)
 	require.Len(t, refundSuccessAudits, 2)
 
-	audits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("AFFILIATE_REBATE_REVERSED")).
-		All(ctx)
+	audits, err := queryPaymentAuditLogRows(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\' ORDER BY id ASC`,
+		strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("AFFILIATE_REBATE_REVERSED")+"%",
+	)
 	require.NoError(t, err)
 	require.Len(t, audits, 2)
 	require.Equal(t, "AFFILIATE_REBATE_REVERSED", audits[0].Action)
@@ -835,9 +826,7 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 		RefundAmount:        50,
 		PriorRefundedAmount: 50,
 	})
-	skippedAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSAL_SKIPPED")).
-		All(ctx)
+	skippedAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "AFFILIATE_REBATE_REVERSAL_SKIPPED")
 	require.NoError(t, err)
 	require.Len(t, skippedAudits, 1)
 	require.Contains(t, skippedAudits[0].Detail, `"reason":"already_reversed"`)
@@ -856,7 +845,7 @@ func TestPaymentRefund_4x25PartialRefundsReverse100PercentAffiliateRebate(t *tes
 	for i := 0; i < 4; i++ {
 		svc.reverseAffiliateRebateForRefund(ctx, &RefundPlan{
 			OrderID:             7001,
-			Order:               &dbent.PaymentOrder{ID: 7001, Amount: 200},
+			Order:               &PaymentOrder{ID: 7001, Amount: 200},
 			RefundAmount:        50,
 			PriorRefundedAmount: float64(i * 50),
 		})
@@ -902,35 +891,35 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-partial-e2e").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-partial-e2e",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(u.ID).
-		SetUserEmail(u.Email).
-		SetUserName(u.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("E2E-PARTIAL-100").
-		SetOutTradeNo("sub2_e2e_partial_100").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_e2e_partial_100").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             u.ID,
+		UserEmail:          u.Email,
+		UserName:           u.Username,
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "E2E-PARTIAL-100",
+		OutTradeNo:         "sub2_e2e_partial_100",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_e2e_partial_100",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	affRepo := &cumulativeAffiliateReversalStub{
@@ -969,7 +958,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	res1, err := svc.ExecuteRefund(ctx, plan1)
 	require.NoError(t, err)
 	require.True(t, res1.Success)
-	o1, err := client.PaymentOrder.Get(ctx, order.ID)
+	o1, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPartiallyRefunded, o1.Status)
 	require.InDelta(t, 50.0, o1.RefundAmount, 1e-9)
@@ -995,7 +984,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	resFail, err := svc.ExecuteRefund(ctx, plan2)
 	require.NoError(t, err)
 	require.False(t, resFail.Success)
-	oAfterFail, err := client.PaymentOrder.Get(ctx, order.ID)
+	oAfterFail, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPartiallyRefunded, oAfterFail.Status)
 	require.InDelta(t, 50.0, oAfterFail.RefundAmount, 1e-9)
@@ -1007,7 +996,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	res2, err := svc.ExecuteRefund(ctx, plan2Retry)
 	require.NoError(t, err)
 	require.True(t, res2.Success)
-	o2, err := client.PaymentOrder.Get(ctx, order.ID)
+	o2, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefunded, o2.Status)
 	require.InDelta(t, 100.0, o2.RefundAmount, 1e-9)
@@ -1020,26 +1009,26 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	require.Equal(t, prov.requests[1].IdempotencyKey, prov.requests[2].IdempotencyKey, "retry of failed 2nd installment must reuse its persisted idempotency key")
 
 	// 7. Pending 2nd partial refund preserves PriorRefundedAmount through QueryAndFinalizeRefund under unique audit index.
-	orderPending, err := client.PaymentOrder.Create().
-		SetUserID(u.ID).
-		SetUserEmail(u.Email).
-		SetUserName(u.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("E2E-PARTIAL-PENDING").
-		SetOutTradeNo("sub2_e2e_partial_pending").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_e2e_partial_pending").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPartiallyRefunded).
-		SetRefundAmount(40).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	orderPending, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             u.ID,
+		UserEmail:          u.Email,
+		UserName:           u.Username,
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "E2E-PARTIAL-PENDING",
+		OutTradeNo:         "sub2_e2e_partial_pending",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_e2e_partial_pending",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusPartiallyRefunded,
+		RefundAmount:       40,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 	// Seed first refund's canonical audit rows so the 2nd pending refund MUST handle unique-index collision cleanly.
 	svc.writeAuditLog(ctx, orderPending.ID, "REFUND_PENDING", "admin", map[string]any{"refundID": "re_p1"})
@@ -1077,7 +1066,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	finalRes, err := svcPending.QueryAndFinalizeRefund(ctx, orderPending.ID)
 	require.NoError(t, err)
 	require.True(t, finalRes.Success)
-	reloadedPending, err := client.PaymentOrder.Get(ctx, orderPending.ID)
+	reloadedPending, err := GetPaymentOrderByID(ctx, client, orderPending.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefunded, reloadedPending.Status)
 	require.InDelta(t, 100.0, reloadedPending.RefundAmount, 1e-9)
@@ -1085,26 +1074,26 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	require.InDelta(t, 2.0, affRepoPending.alreadyReversed, 1e-9)
 
 	// 8. Pending 2nd partial refund that FAILS at gateway restores PARTIALLY_REFUNDED and PriorRefundedAmount.
-	orderPendingFail, err := client.PaymentOrder.Create().
-		SetUserID(u.ID).
-		SetUserEmail(u.Email).
-		SetUserName(u.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("E2E-PARTIAL-PENDING-FAIL").
-		SetOutTradeNo("sub2_e2e_partial_pending_fail").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_e2e_partial_pending_fail").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPartiallyRefunded).
-		SetRefundAmount(40).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	orderPendingFail, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             u.ID,
+		UserEmail:          u.Email,
+		UserName:           u.Username,
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "E2E-PARTIAL-PENDING-FAIL",
+		OutTradeNo:         "sub2_e2e_partial_pending_fail",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_e2e_partial_pending_fail",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusPartiallyRefunded,
+		RefundAmount:       40,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 	_, err = svcPending.markRefundPending(ctx, &RefundPlan{
 		OrderID:             orderPendingFail.ID,
@@ -1123,7 +1112,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	failRes, err := svcPending.QueryAndFinalizeRefund(ctx, orderPendingFail.ID)
 	require.NoError(t, err)
 	require.False(t, failRes.Success)
-	reloadedFail, err := client.PaymentOrder.Get(ctx, orderPendingFail.ID)
+	reloadedFail, err := GetPaymentOrderByID(ctx, client, orderPendingFail.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPartiallyRefunded, reloadedFail.Status)
 	require.InDelta(t, 40.0, reloadedFail.RefundAmount, 1e-9)
@@ -1145,13 +1134,11 @@ func TestPaymentRefund_ReverseAffiliateRebateSurvivesCanceledParentContext(t *te
 	}
 	svc.reverseAffiliateRebateForRefund(ctx, &RefundPlan{
 		OrderID:      8801,
-		Order:        &dbent.PaymentOrder{ID: 8801, Amount: 100},
+		Order:        &PaymentOrder{ID: 8801, Amount: 100},
 		RefundAmount: 100,
 	})
 	require.InDelta(t, 2.0, affRepo.alreadyReversed, 1e-9)
-	audits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ("8801"), paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSED")).
-		All(context.Background())
+	audits, err := testListPaymentAuditLogsByAction(context.Background(), client, 8801, "AFFILIATE_REBATE_REVERSED")
 	require.NoError(t, err)
 	require.Len(t, audits, 1)
 }
@@ -1227,14 +1214,14 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-cr-reg").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-cr-reg",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	t.Run("subscription partial refunds cap total deducted days to original grant", func(t *testing.T) {
@@ -1246,27 +1233,27 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.NoError(t, err)
 		grpID := int64(9001)
 		subDays := 30
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("SUB-PARTIAL-1").
-			SetOutTradeNo("sub2_sub_partial_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_sub_partial_1").
-			SetOrderType(payment.OrderTypeSubscription).
-			SetSubscriptionGroupID(grpID).
-			SetSubscriptionDays(subDays).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:              u.ID,
+			UserEmail:           u.Email,
+			UserName:            u.Username,
+			Amount:              100,
+			PayAmount:           100,
+			FeeRate:             0,
+			RechargeCode:        "SUB-PARTIAL-1",
+			OutTradeNo:          "sub2_sub_partial_1",
+			PaymentType:         payment.TypeStripe,
+			PaymentTradeNo:      "pi_sub_partial_1",
+			OrderType:           payment.OrderTypeSubscription,
+			SubscriptionGroupID: testPtr(grpID),
+			SubscriptionDays:    testPtr(subDays),
+			Status:              OrderStatusCompleted,
+			ExpiresAt:           time.Now().Add(time.Hour),
+			PaidAt:              testPtr(time.Now()),
+			ClientIP:            "127.0.0.1",
+			SrcHost:             "api.example.com",
+			ProviderInstanceID:  testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		subRepo := &stubRefundSubscriptionRepo{
@@ -1320,25 +1307,25 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 			SetBalance(100).
 			Save(ctx)
 		require.NoError(t, err)
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("RB-MARKER-1").
-			SetOutTradeNo("sub2_rb_marker_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_rb_marker_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             u.ID,
+			UserEmail:          u.Email,
+			UserName:           u.Username,
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "RB-MARKER-1",
+			OutTradeNo:         "sub2_rb_marker_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_rb_marker_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		userRepo := &failOnceUpdateBalanceUserRepo{
@@ -1382,7 +1369,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = svc.ExecuteRefund(ctx, p2)
 		require.Error(t, err)
-		oFailed, err := client.PaymentOrder.Get(ctx, order.ID)
+		oFailed, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundFailed, oFailed.Status)
 
@@ -1397,7 +1384,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, res2.Success)
 		require.Equal(t, prov.requests[1].IdempotencyKey, prov.requests[2].IdempotencyKey)
-		o60, err := client.PaymentOrder.Get(ctx, order.ID)
+		o60, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, o60.Status)
 		require.InDelta(t, 60.0, o60.RefundAmount, 1e-9)
@@ -1434,26 +1421,26 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 			SetBalance(100).
 			Save(ctx)
 		require.NoError(t, err)
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("FIRST-PEND-FAIL").
-			SetOutTradeNo("sub2_first_pend_fail").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_first_pend_fail").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusRefundFailed).
-			SetRefundAmount(50). // legacy stale attempted amount with zero REFUND_SUCCESS
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             u.ID,
+			UserEmail:          u.Email,
+			UserName:           u.Username,
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "FIRST-PEND-FAIL",
+			OutTradeNo:         "sub2_first_pend_fail",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_first_pend_fail",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusRefundFailed,
+			RefundAmount:       50, // legacy stale attempted amount with zero REFUND_SUCCESS
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		svc := &PaymentService{
@@ -1489,7 +1476,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, res)
 		require.False(t, called, "must not query provider or finalize when pending audit lookup fails")
-		stillPending, err := isolatedClient.PaymentOrder.Get(ctx, order.ID)
+		stillPending, err := GetPaymentOrderByID(ctx, isolatedClient, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundPending, stillPending.Status)
 	})
@@ -1502,25 +1489,25 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 			SetBalance(10). // only 10 available for a 20 forced refund
 			Save(ctx)
 		require.NoError(t, err)
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("FORCED-RB-1").
-			SetOutTradeNo("sub2_forced_rb_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_forced_rb_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             u.ID,
+			UserEmail:          u.Email,
+			UserName:           u.Username,
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "FORCED-RB-1",
+			OutTradeNo:         "sub2_forced_rb_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_forced_rb_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		userRepo := &failOnceUpdateBalanceUserRepo{
@@ -1582,25 +1569,25 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 			SetBalance(100).
 			Save(ctx)
 		require.NoError(t, err)
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("UNRES-ATTEMPT-1").
-			SetOutTradeNo("sub2_unres_attempt_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_unres_attempt_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             u.ID,
+			UserEmail:          u.Email,
+			UserName:           u.Username,
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "UNRES-ATTEMPT-1",
+			OutTradeNo:         "sub2_unres_attempt_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_unres_attempt_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		prov := &multiPartialRefundProvider{
@@ -1659,25 +1646,25 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 			SetBalance(100).
 			Save(ctx)
 		require.NoError(t, err)
-		order, err := client.PaymentOrder.Create().
-			SetUserID(u.ID).
-			SetUserEmail(u.Email).
-			SetUserName(u.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("STALE-PEND-CLAIM").
-			SetOutTradeNo("sub2_stale_pend_claim").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_stale_pend_claim").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             u.ID,
+			UserEmail:          u.Email,
+			UserName:           u.Username,
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "STALE-PEND-CLAIM",
+			OutTradeNo:         "sub2_stale_pend_claim",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_stale_pend_claim",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		svc := &PaymentService{
@@ -1698,7 +1685,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.NoError(t, err)
 
 		// Capture installment A's pending detail and order snapshot, then replace it with pending installment B (also 30!).
-		orderA, err := client.PaymentOrder.Get(ctx, order.ID)
+		orderA, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		detailA, err := svc.latestRefundPendingDetail(ctx, order.ID)
 		require.NoError(t, err)
@@ -1730,7 +1717,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 
-		stillB, err := client.PaymentOrder.Get(ctx, order.ID)
+		stillB, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundPending, stillB.Status)
 	})
@@ -1763,14 +1750,14 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-req-reject").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-req-reject",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	prov := &multiPartialRefundProvider{
@@ -1789,26 +1776,26 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	}
 
 	t.Run("RejectRefundRequest validation and COMPLETED restoration", func(t *testing.T) {
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetSubsiteID(7).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("REQ-REJ-1").
-			SetOutTradeNo("sub2_req_rej_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_req_rej_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("sub7.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          testPtr(int64(7)),
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "REQ-REJ-1",
+			OutTradeNo:         "sub2_req_rej_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_req_rej_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		// Non-REFUND_REQUESTED cannot be rejected.
@@ -1834,33 +1821,33 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.Equal(t, OrderStatusCompleted, rejRes.RestoredStatus)
 		require.InDelta(t, 0.0, rejRes.RestoredRefundAmount, 1e-9)
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusCompleted, reloaded.Status)
 		require.InDelta(t, 0.0, reloaded.RefundAmount, 1e-9)
 	})
 
 	t.Run("PARTIALLY_REFUNDED -> REFUND_REQUESTED -> Reject & Approve accumulate settled correctly", func(t *testing.T) {
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetSubsiteID(7).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("REQ-PART-1").
-			SetOutTradeNo("sub2_req_part_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_req_part_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("sub7.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          testPtr(int64(7)),
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "REQ-PART-1",
+			OutTradeNo:         "sub2_req_part_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_req_part_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		// 1. Subsite requests 40 -> Admin approves 40 -> PARTIALLY_REFUNDED(40).
@@ -1874,7 +1861,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.True(t, res1.Success)
 
-		mid, err := client.PaymentOrder.Get(ctx, order.ID)
+		mid, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, mid.Status)
 		require.InDelta(t, 40.0, mid.RefundAmount, 1e-9)
@@ -1892,7 +1879,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.Equal(t, OrderStatusPartiallyRefunded, rej2.RestoredStatus)
 		require.InDelta(t, 40.0, rej2.RestoredRefundAmount, 1e-9)
 
-		afterRej2, err := client.PaymentOrder.Get(ctx, order.ID)
+		afterRej2, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, afterRej2.Status)
 		require.InDelta(t, 40.0, afterRej2.RefundAmount, 1e-9)
@@ -1908,40 +1895,42 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.True(t, res2.Success)
 
-		done, err := client.PaymentOrder.Get(ctx, order.ID)
+		done, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefunded, done.Status)
 		require.InDelta(t, 100.0, done.RefundAmount, 1e-9)
 
 		// Repeatable REFUND_REJECTED* entries recorded without unique index collision.
-		rejCount, err := client.PaymentAuditLog.Query().
-			Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REJECTED")).
-			Count(ctx)
+		rejCount, err := paymentQueryCount(
+			ctx, client,
+			`SELECT COUNT(*) FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\'`,
+			strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("REFUND_REJECTED")+"%",
+		)
 		require.NoError(t, err)
 		require.Equal(t, 1, rejCount)
 	})
 
 	t.Run("Finding 1: stale rejected key A cannot replay active request B", func(t *testing.T) {
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetSubsiteID(7).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("REQ-STALE-KEY-1").
-			SetOutTradeNo("sub2_req_stale_key_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_req_stale_key_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("sub7.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          testPtr(int64(7)),
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "REQ-STALE-KEY-1",
+			OutTradeNo:         "sub2_req_stale_key_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_req_stale_key_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		// Submit A -> Reject A -> Submit B
@@ -1970,27 +1959,27 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	})
 
 	t.Run("Finding 2: preserve legacy PARTIALLY_REFUNDED baseline across reject and approve without REFUND_SUCCESS audit", func(t *testing.T) {
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetSubsiteID(7).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("REQ-LEGACY-PART-1").
-			SetOutTradeNo("sub2_req_legacy_part_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_req_legacy_part_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusPartiallyRefunded).
-			SetRefundAmount(40).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("sub7.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          testPtr(int64(7)),
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "REQ-LEGACY-PART-1",
+			OutTradeNo:         "sub2_req_legacy_part_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_req_legacy_part_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusPartiallyRefunded,
+			RefundAmount:       40,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		// Submit request for $30 (order row refund_amount becomes 30, audit records priorRefundedAmount=40).
@@ -2000,7 +1989,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.InDelta(t, 30.0, req1.Order.RefundAmount, 1e-9)
 
 		// BuildOrderRefundMetaFromAuditLogs reflects baseline 40 while pending.
-		metaMap, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{req1.Order})
+		metaMap, err := svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{req1.Order})
 		require.NoError(t, err)
 		require.InDelta(t, 40.0, metaMap[order.ID].SettledRefundAmount, 1e-9)
 
@@ -2010,7 +1999,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.Equal(t, OrderStatusPartiallyRefunded, rej.RestoredStatus)
 		require.InDelta(t, 40.0, rej.RestoredRefundAmount, 1e-9)
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, reloaded.Status)
 		require.InDelta(t, 40.0, reloaded.RefundAmount, 1e-9)
@@ -2028,7 +2017,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.True(t, execRes.Success)
 
-		afterApprove, err := client.PaymentOrder.Get(ctx, order.ID)
+		afterApprove, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, afterApprove.Status)
 		require.InDelta(t, 70.0, afterApprove.RefundAmount, 1e-9)
@@ -2036,26 +2025,26 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 
 	t.Run("Finding 3: stale RefundPlan for rejected request A cannot claim replacement request B of same amount", func(t *testing.T) {
 		require.NoError(t, client.User.UpdateOneID(user.ID).SetBalance(100).Exec(ctx))
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetSubsiteID(7).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("REQ-STALE-PLAN-1").
-			SetOutTradeNo("sub2_req_stale_plan_1").
-			SetPaymentType(payment.TypeStripe).
-			SetPaymentTradeNo("pi_req_stale_plan_1").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusCompleted).
-			SetExpiresAt(time.Now().Add(time.Hour)).
-			SetPaidAt(time.Now()).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("sub7.example.com").
-			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-			Save(ctx)
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          testPtr(int64(7)),
+			Amount:             100,
+			PayAmount:          100,
+			FeeRate:            0,
+			RechargeCode:       "REQ-STALE-PLAN-1",
+			OutTradeNo:         "sub2_req_stale_plan_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_req_stale_plan_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			PaidAt:             testPtr(time.Now()),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
 		require.NoError(t, err)
 
 		// Submit A ($30) and prepare plan A.
@@ -2087,7 +2076,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.InDelta(t, balBefore.Balance, balAfterStale.Balance, 1e-9, "stale plan must not deduct balance")
 
-		stillB, err := client.PaymentOrder.Get(ctx, order.ID)
+		stillB, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundRequested, stillB.Status)
 
@@ -2118,36 +2107,36 @@ func TestPaymentRefund_RequestRefundAtomicWithAudit(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-cust-req").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetAllowUserRefund(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:     payment.TypeStripe,
+		Name:            "stripe-cust-req",
+		Config:          "{}",
+		SupportedTypes:  "stripe",
+		Enabled:         true,
+		AllowUserRefund: true,
+		RefundEnabled:   true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("CUST-ATOMIC-1").
-		SetOutTradeNo("sub2_cust_atomic_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_cust_atomic_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             50,
+		PayAmount:          50,
+		FeeRate:            0,
+		RechargeCode:       "CUST-ATOMIC-1",
+		OutTradeNo:         "sub2_cust_atomic_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_cust_atomic_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -2171,7 +2160,7 @@ func TestPaymentRefund_RequestRefundAtomicWithAudit(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "simulated audit insert failure")
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status, "order status must roll back when audit insert fails")
 	require.InDelta(t, 0.0, reloaded.RefundAmount, 1e-9)
@@ -2229,6 +2218,26 @@ func (d *txAuditSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) 
 	return &txAuditSpyTx{Tx: tx, mu: &d.mu, rec: rec}, nil
 }
 
+func (d *txAuditSpyDriver) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
+	q, ok := d.Driver.(interface {
+		QueryContext(context.Context, string, ...any) (*stdsql.Rows, error)
+	})
+	if !ok {
+		return nil, errors.New("underlying driver does not implement QueryContext")
+	}
+	return q.QueryContext(ctx, query, args...)
+}
+
+func (d *txAuditSpyDriver) ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error) {
+	e, ok := d.Driver.(interface {
+		ExecContext(context.Context, string, ...any) (stdsql.Result, error)
+	})
+	if !ok {
+		return nil, errors.New("underlying driver does not implement ExecContext")
+	}
+	return e.ExecContext(ctx, query, args...)
+}
+
 type txAuditSpyTx struct {
 	dialect.Tx
 	mu  *sync.Mutex
@@ -2240,6 +2249,29 @@ func (t *txAuditSpyTx) Query(ctx context.Context, query string, args, v any) err
 	t.rec.queries = append(t.rec.queries, query)
 	t.mu.Unlock()
 	return t.Tx.Query(ctx, query, args, v)
+}
+
+func (t *txAuditSpyTx) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
+	t.mu.Lock()
+	t.rec.queries = append(t.rec.queries, query)
+	t.mu.Unlock()
+	q, ok := t.Tx.(interface {
+		QueryContext(context.Context, string, ...any) (*stdsql.Rows, error)
+	})
+	if !ok {
+		return nil, errors.New("underlying tx does not implement QueryContext")
+	}
+	return q.QueryContext(ctx, query, args...)
+}
+
+func (t *txAuditSpyTx) ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error) {
+	e, ok := t.Tx.(interface {
+		ExecContext(context.Context, string, ...any) (stdsql.Result, error)
+	})
+	if !ok {
+		return nil, errors.New("underlying tx does not implement ExecContext")
+	}
+	return e.ExecContext(ctx, query, args...)
 }
 
 func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.T) {
@@ -2255,6 +2287,7 @@ func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.
 	spyDrv := &txAuditSpyDriver{Driver: entsql.OpenDB(dialect.SQLite, sqlDB)}
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(spyDrv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsurePaymentSQLiteTables(ctx, sqlDB))
 	_, err = sqlDB.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
@@ -2267,36 +2300,36 @@ func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-snap-prep").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-snap-prep",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("SNAP-PREP-1").
-		SetOutTradeNo("sub2_snap_prep_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_snap_prep_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "SNAP-PREP-1",
+		OutTradeNo:         "sub2_snap_prep_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_snap_prep_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -2328,10 +2361,10 @@ func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.
 	var sawOrderQuery int
 	var sawAuditQueries int
 	for _, q := range spyDrv.txs[0].queries {
-		if strings.Contains(q, "`payment_orders`") || strings.Contains(q, `"payment_orders"`) {
+		if strings.Contains(q, "payment_orders") {
 			sawOrderQuery++
 		}
-		if strings.Contains(q, "`payment_audit_logs`") || strings.Contains(q, `"payment_audit_logs"`) {
+		if strings.Contains(q, "payment_audit_logs") {
 			sawAuditQueries++
 		}
 	}
@@ -2350,11 +2383,22 @@ func (d *postgresLockSpyDriver) Exec(context.Context, string, any, any) error {
 	return errStopAfterLockProbe
 }
 
+func (d *postgresLockSpyDriver) ExecContext(context.Context, string, ...any) (stdsql.Result, error) {
+	return nil, errStopAfterLockProbe
+}
+
 func (d *postgresLockSpyDriver) Query(_ context.Context, query string, _, _ any) error {
 	d.mu.Lock()
 	d.queries = append(d.queries, query)
 	d.mu.Unlock()
 	return errStopAfterLockProbe
+}
+
+func (d *postgresLockSpyDriver) QueryContext(_ context.Context, query string, _ ...any) (*stdsql.Rows, error) {
+	d.mu.Lock()
+	d.queries = append(d.queries, query)
+	d.mu.Unlock()
+	return nil, errStopAfterLockProbe
 }
 
 func (d *postgresLockSpyDriver) Tx(context.Context) (dialect.Tx, error) {
@@ -2373,11 +2417,22 @@ func (t *postgresLockSpyTx) Exec(context.Context, string, any, any) error {
 	return errStopAfterLockProbe
 }
 
+func (t *postgresLockSpyTx) ExecContext(context.Context, string, ...any) (stdsql.Result, error) {
+	return nil, errStopAfterLockProbe
+}
+
 func (t *postgresLockSpyTx) Query(_ context.Context, query string, _, _ any) error {
 	t.drv.mu.Lock()
 	t.drv.queries = append(t.drv.queries, query)
 	t.drv.mu.Unlock()
 	return errStopAfterLockProbe
+}
+
+func (t *postgresLockSpyTx) QueryContext(_ context.Context, query string, _ ...any) (*stdsql.Rows, error) {
+	t.drv.mu.Lock()
+	t.drv.queries = append(t.drv.queries, query)
+	t.drv.mu.Unlock()
+	return nil, errStopAfterLockProbe
 }
 
 func (t *postgresLockSpyTx) Commit() error   { return nil }
@@ -2392,7 +2447,7 @@ func TestPaymentRefund_RejectAndSubsiteRequestLockOrderForUpdateOnPostgres(t *te
 		_, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, 42, 20, "reason", "key-lock-1")
 		require.ErrorIs(t, err, errStopAfterLockProbe)
 		require.Len(t, drv.queries, 1)
-		require.Contains(t, drv.queries[0], `"payment_orders"`)
+		require.Contains(t, drv.queries[0], "payment_orders")
 		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
 	})
 
@@ -2402,7 +2457,7 @@ func TestPaymentRefund_RejectAndSubsiteRequestLockOrderForUpdateOnPostgres(t *te
 		_, err := svc.RejectRefundRequest(ctx, 42, "reject reason", 1)
 		require.ErrorIs(t, err, errStopAfterLockProbe)
 		require.Len(t, drv.queries, 1)
-		require.Contains(t, drv.queries[0], `"payment_orders"`)
+		require.Contains(t, drv.queries[0], "payment_orders")
 		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
 	})
 }
@@ -2422,36 +2477,36 @@ func TestPaymentRefund_RejectRefundRequestBindsToActiveRequestAudit(t *testing.T
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-rej-bind").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-rej-bind",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REJ-BIND-1").
-		SetOutTradeNo("sub2_rej_bind_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_rej_bind_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "REJ-BIND-1",
+		OutTradeNo:         "sub2_rej_bind_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_rej_bind_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -2480,14 +2535,16 @@ func TestPaymentRefund_RejectRefundRequestBindsToActiveRequestAudit(t *testing.T
 	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 
 	// Transaction must have rolled back completely: order stays REFUND_REQUESTED and no REFUND_REJECTED exists.
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundRequested, reloaded.Status)
 	require.InDelta(t, 30.0, reloaded.RefundAmount, 1e-9)
 
-	rejCount, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REJECTED")).
-		Count(ctx)
+	rejCount, err := paymentQueryCount(
+		ctx, client,
+		`SELECT COUNT(*) FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\'`,
+		strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("REFUND_REJECTED")+"%",
+	)
 	require.NoError(t, err)
 	require.Zero(t, rejCount)
 }
@@ -2507,36 +2564,36 @@ func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testi
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-rej-ambig").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-rej-ambig",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REJ-AMBIG-1").
-		SetOutTradeNo("sub2_rej_ambig_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_rej_ambig_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "REJ-AMBIG-1",
+		OutTradeNo:         "sub2_rej_ambig_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_rej_ambig_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	prov := &multiPartialRefundProvider{
@@ -2573,7 +2630,7 @@ func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testi
 	require.NoError(t, err)
 	require.False(t, res1.Success)
 
-	afterAmbig, err := client.PaymentOrder.Get(ctx, order.ID)
+	afterAmbig, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundRequested, afterAmbig.Status)
 
@@ -2582,12 +2639,14 @@ func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testi
 	require.Error(t, err)
 	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
 
-	stillPending, err := client.PaymentOrder.Get(ctx, order.ID)
+	stillPending, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundRequested, stillPending.Status)
-	rejCount, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REJECTED")).
-		Count(ctx)
+	rejCount, err := paymentQueryCount(
+		ctx, client,
+		`SELECT COUNT(*) FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\'`,
+		strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("REFUND_REJECTED")+"%",
+	)
 	require.NoError(t, err)
 	require.Zero(t, rejCount)
 
@@ -2637,36 +2696,36 @@ func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttem
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-sub-req-ambig").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-sub-req-ambig",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("SUB-REQ-AMBIG-1").
-		SetOutTradeNo("sub2_sub_req_ambig_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_sub_req_ambig_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "SUB-REQ-AMBIG-1",
+		OutTradeNo:         "sub2_sub_req_ambig_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_sub_req_ambig_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	prov := &multiPartialRefundProvider{
@@ -2697,7 +2756,7 @@ func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttem
 	require.NoError(t, err)
 	require.False(t, res1.Success)
 
-	afterAmbig, err := client.PaymentOrder.Get(ctx, order.ID)
+	afterAmbig, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, afterAmbig.Status)
 
@@ -2706,12 +2765,14 @@ func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttem
 	require.Error(t, err)
 	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
 
-	stillCompleted, err := client.PaymentOrder.Get(ctx, order.ID)
+	stillCompleted, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, stillCompleted.Status)
-	reqCount, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REQUESTED")).
-		Count(ctx)
+	reqCount, err := paymentQueryCount(
+		ctx, client,
+		`SELECT COUNT(*) FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\'`,
+		strconv.FormatInt(order.ID, 10), escapePaymentLikePattern("REFUND_REQUESTED")+"%",
+	)
 	require.NoError(t, err)
 	require.Zero(t, reqCount)
 
@@ -2733,33 +2794,33 @@ func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttem
 	require.Greater(t, outOK.RequestAuditID, int64(0))
 
 	// 5. Unconsumed REFUND_ROLLBACK_FAILED marker on a COMPLETED order also blocks new requests.
-	order2, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(80).
-		SetPayAmount(80).
-		SetFeeRate(0).
-		SetRechargeCode("SUB-REQ-RB-1").
-		SetOutTradeNo("sub2_sub_req_rb_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_sub_req_rb_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order2, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             80,
+		PayAmount:          80,
+		FeeRate:            0,
+		RechargeCode:       "SUB-REQ-RB-1",
+		OutTradeNo:         "sub2_sub_req_rb_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_sub_req_rb_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order2.ID, 10)).
-		SetAction("REFUND_ROLLBACK_FAILED_1").
-		SetDetail(`{"attemptID":"rf-rb-1","refundAmount":20,"gatewayAmount":20,"balanceDeducted":20}`).
-		SetOperator("admin").
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order2.ID, 10),
+		Action:   "REFUND_ROLLBACK_FAILED_1",
+		Detail:   `{"attemptID":"rf-rb-1","refundAmount":20,"gatewayAmount":20,"balanceDeducted":20}`,
+		Operator: "admin",
+	})
 	require.NoError(t, err)
 
 	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order2.ID, 20, "blocked by rollback marker", "key-rb-1")
@@ -2782,36 +2843,36 @@ func TestPaymentRefund_ExpectedRequestAuditIDBinding(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-exp-audit").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-exp-audit",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("EXP-AUDIT-1").
-		SetOutTradeNo("sub2_exp_audit_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_exp_audit_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          testPtr(int64(7)),
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "EXP-AUDIT-1",
+		OutTradeNo:         "sub2_exp_audit_1",
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_exp_audit_1",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		PaidAt:             testPtr(time.Now()),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	prov := &multiPartialRefundProvider{
@@ -2835,7 +2896,7 @@ func TestPaymentRefund_ExpectedRequestAuditIDBinding(t *testing.T) {
 	require.Greater(t, outA.RequestAuditID, int64(0))
 	auditA := outA.RequestAuditID
 
-	metaMapA, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{outA.Order})
+	metaMapA, err := svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{outA.Order})
 	require.NoError(t, err)
 	require.Equal(t, auditA, metaMapA[order.ID].ActiveRequestAuditID)
 
@@ -2843,9 +2904,9 @@ func TestPaymentRefund_ExpectedRequestAuditIDBinding(t *testing.T) {
 	_, err = svc.RejectRefundRequest(ctx, order.ID, "reject A cleanly", 1, auditA)
 	require.NoError(t, err)
 
-	afterRejA, err := client.PaymentOrder.Get(ctx, order.ID)
+	afterRejA, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
-	metaMapAfterRej, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{afterRejA})
+	metaMapAfterRej, err := svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{afterRejA})
 	require.NoError(t, err)
 	require.Zero(t, metaMapAfterRej[order.ID].ActiveRequestAuditID, "non-pending order must not expose active_refund_request_audit_id")
 

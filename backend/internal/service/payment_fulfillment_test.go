@@ -11,7 +11,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -451,7 +450,7 @@ func TestValidatePaymentRedeemCode(t *testing.T) {
 	t.Parallel()
 	userID := int64(42)
 	otherUserID := int64(43)
-	order := &dbent.PaymentOrder{ID: 7, UserID: userID, RechargeCode: "PAY-7-12345", Amount: 80}
+	order := &PaymentOrder{ID: 7, UserID: userID, RechargeCode: "PAY-7-12345", Amount: 80}
 
 	tests := []struct {
 		name    string
@@ -543,7 +542,7 @@ func TestExpectedNotificationProviderKeyForOrderUsesSnapshotProviderKey(t *testi
 		supportedTypes: []payment.PaymentType{payment.TypeAlipay},
 	})
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeAlipay,
 		ProviderSnapshot: map[string]any{
 			"schema_version": 1,
@@ -560,7 +559,7 @@ func TestExpectedNotificationProviderKeyForOrderUsesSnapshotProviderKey(t *testi
 func TestValidateProviderNotificationMetadataRejectsWxpaySnapshotMismatch(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeWxpay,
 		ProviderSnapshot: map[string]any{
 			"schema_version":  1,
@@ -582,7 +581,7 @@ func TestValidateProviderNotificationMetadataRejectsWxpaySnapshotMismatch(t *tes
 func TestValidateProviderNotificationMetadataAllowsLegacyOrdersWithoutSnapshotFields(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeWxpay,
 		ProviderSnapshot: map[string]any{
 			"schema_version":       1,
@@ -627,7 +626,7 @@ func TestIsValidProviderAmount(t *testing.T) {
 func TestValidateProviderNotificationMetadataRejectsAlipaySnapshotMismatch(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeAlipay,
 		ProviderSnapshot: map[string]any{
 			"schema_version":  2,
@@ -644,7 +643,7 @@ func TestValidateProviderNotificationMetadataRejectsAlipaySnapshotMismatch(t *te
 func TestValidateProviderNotificationMetadataRejectsEasyPaySnapshotMismatch(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeAlipay,
 		ProviderSnapshot: map[string]any{
 			"schema_version": 2,
@@ -661,7 +660,7 @@ func TestValidateProviderNotificationMetadataRejectsEasyPaySnapshotMismatch(t *t
 func TestValidateProviderNotificationMetadataRejectsAirwallexSnapshotMismatch(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeAirwallex,
 		ProviderSnapshot: map[string]any{
 			"schema_version": 2,
@@ -688,7 +687,7 @@ func TestValidateProviderNotificationMetadataRejectsAirwallexSnapshotMismatch(t 
 func TestValidateProviderNotificationMetadataRejectsStripeCurrencyMismatch(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeStripe,
 		ProviderSnapshot: map[string]any{
 			"schema_version": 2,
@@ -720,7 +719,7 @@ func TestRetryFulfillmentRejectsFreshRechargingLease(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 
-	reloaded, getErr := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, getErr := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, getErr)
 	require.Equal(t, OrderStatusRecharging, reloaded.Status)
 }
@@ -736,12 +735,12 @@ func TestAlreadyProcessedRecoversStaleRechargingLease(t *testing.T) {
 		OrderStatusRecharging,
 		time.Now().Add(-paymentFulfillmentLeaseDuration-time.Minute),
 	)
-	_, err := client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order.ID, 10)).
-		SetAction("SUBSCRIPTION_ASSIGNED").
-		SetDetail(`{"groupID":7,"validityDays":30}`).
-		SetOperator("system").
-		Save(ctx)
+	_, err := CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order.ID, 10),
+		Action:   "SUBSCRIPTION_ASSIGNED",
+		Detail:   `{"groupID":7,"validityDays":30}`,
+		Operator: "system",
+	})
 	require.NoError(t, err)
 
 	groupRepo := &subscriptionGroupRepoStub{
@@ -754,7 +753,7 @@ func TestAlreadyProcessedRecoversStaleRechargingLease(t *testing.T) {
 	}
 
 	require.NoError(t, svc.alreadyProcessed(ctx, order))
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -770,10 +769,10 @@ func TestFulfillmentLeaseVersionRejectsStaleWorker(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, firstLease)
 
-	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetUpdatedAt(staleAt).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE payment_orders SET updated_at = $1 WHERE id = $2`, staleAt.UTC(), order.ID)
 	require.NoError(t, err)
 	time.Sleep(time.Millisecond)
-	staleOrder, err := client.PaymentOrder.Get(ctx, order.ID)
+	staleOrder, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	secondLease, err := svc.acquirePaymentFulfillmentLease(ctx, staleOrder)
 	require.NoError(t, err)
@@ -785,7 +784,7 @@ func TestFulfillmentLeaseVersionRejectsStaleWorker(t *testing.T) {
 	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 	svc.markFailed(ctx, order.ID, firstLease, errors.New("stale worker failure"))
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRecharging, reloaded.Status)
 	require.NoError(t, svc.markCompleted(ctx, order, secondLease, "SUBSCRIPTION_SUCCESS"))
@@ -847,12 +846,14 @@ func TestExecuteBalanceFulfillmentBypassesUserRedeemRateLimit(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPaid, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	redeemRepo := &paymentFulfillmentRedeemRepo{}
@@ -881,7 +882,7 @@ func TestExecuteBalanceFulfillmentBypassesUserRedeemRateLimit(t *testing.T) {
 	require.Equal(t, StatusUsed, usedCode.Status)
 	require.NotNil(t, usedCode.UsedBy)
 	require.Equal(t, order.UserID, *usedCode.UsedBy)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -891,8 +892,14 @@ func TestPaymentFulfillmentRedeemCodeCannotBeClaimedDuringCreateWindow(t *testin
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPaid, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays().Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID}}
@@ -944,13 +951,14 @@ func TestExecuteBalanceFulfillmentRecoversAfterRedeemWithoutCreditingAgain(t *te
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 	staleAt := time.Now().Add(-paymentFulfillmentLeaseDuration - time.Minute)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusRecharging, staleAt)
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		SetUpdatedAt(staleAt).
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL, updated_at = $2
+		WHERE id = $3`,
+		payment.OrderTypeBalance, staleAt.UTC(), order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	usedBy := order.UserID
@@ -971,7 +979,7 @@ func TestExecuteBalanceFulfillmentRecoversAfterRedeemWithoutCreditingAgain(t *te
 
 	require.NoError(t, svc.ExecuteBalanceFulfillment(ctx, order.ID))
 	require.Empty(t, redeemRepo.useCalls, "an already-used order code must not be redeemed again")
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -980,12 +988,14 @@ func TestDuplicatePaymentNotificationDoesNotReprocessCompletedBalanceOrder(t *te
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusCompleted, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	redeemRepo := &redeemCodeRepoStub{codesByCode: map[string]*RedeemCode{
@@ -1010,7 +1020,7 @@ func TestDuplicatePaymentNotificationDoesNotReprocessCompletedBalanceOrder(t *te
 	require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeAlipay))
 	require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeAlipay))
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Empty(t, redeemRepo.useCalls, "a duplicate notification must not redeem the balance code again")
@@ -1020,12 +1030,14 @@ func TestPaymentNotificationRejectsAmountMismatchBeforeFulfillment(t *testing.T)
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	svc := &PaymentService{entClient: client}
@@ -1037,7 +1049,7 @@ func TestPaymentNotificationRejectsAmountMismatchBeforeFulfillment(t *testing.T)
 	}, payment.TypeAlipay)
 	require.ErrorContains(t, err, "amount mismatch")
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPending, reloaded.Status)
 }
@@ -1047,12 +1059,14 @@ func TestExecuteBalanceFulfillmentRejectsCodeUsedByAnotherUser(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPaid, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	otherUserID := order.UserID + 1
@@ -1074,7 +1088,7 @@ func TestExecuteBalanceFulfillmentRejectsCodeUsedByAnotherUser(t *testing.T) {
 	err = svc.ExecuteBalanceFulfillment(ctx, order.ID)
 	require.ErrorContains(t, err, "payment redeem code user mismatch")
 	require.Empty(t, redeemRepo.useCalls)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusFailed, reloaded.Status)
 	require.Nil(t, reloaded.CompletedAt)
@@ -1110,32 +1124,23 @@ func TestExecuteSubscriptionFulfillmentRecoversCommittedAssignmentWithoutExtendi
 	require.NoError(t, svc.ExecuteSubscriptionFulfillment(ctx, order.ID))
 	assertPaymentSubscriptionExpiry(t, subRepo, order, expiresAt)
 
-	assignmentAuditCount, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("SUBSCRIPTION_ASSIGNED"),
-		).
-		Count(ctx)
+	assignmentAuditCount, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "SUBSCRIPTION_ASSIGNED")
 	require.NoError(t, err)
 	require.Equal(t, 1, assignmentAuditCount)
 
 	// Simulate another stale recovery attempt after completion. The durable audit
 	// must make replay a no-op for the subscription entitlement.
-	_, err = client.PaymentOrder.UpdateOneID(order.ID).
-		SetStatus(OrderStatusRecharging).
-		SetUpdatedAt(staleAt).
-		ClearCompletedAt().
-		Save(ctx)
+	_, err = client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET status = $1, updated_at = $2, completed_at = NULL
+		WHERE id = $3`,
+		OrderStatusRecharging, staleAt.UTC(), order.ID,
+	)
 	require.NoError(t, err)
 	require.NoError(t, svc.ExecuteSubscriptionFulfillment(ctx, order.ID))
 	assertPaymentSubscriptionExpiry(t, subRepo, order, expiresAt)
 
-	assignmentAuditCount, err = client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("SUBSCRIPTION_ASSIGNED"),
-		).
-		Count(ctx)
+	assignmentAuditCount, err = testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "SUBSCRIPTION_ASSIGNED")
 	require.NoError(t, err)
 	require.Equal(t, 1, assignmentAuditCount)
 }
@@ -1153,7 +1158,7 @@ func createPaymentFulfillmentSubscriptionOrder(
 	client *dbent.Client,
 	status string,
 	updatedAt time.Time,
-) *dbent.PaymentOrder {
+) *PaymentOrder {
 	t.Helper()
 	user, err := client.User.Create().
 		SetEmail("fulfillment-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@example.com").
@@ -1162,33 +1167,33 @@ func createPaymentFulfillmentSubscriptionOrder(
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(80).
-		SetPayAmount(80).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-SUB-" + strconv.FormatInt(time.Now().UnixNano(), 10)).
-		SetOutTradeNo("sub2_fulfillment_" + strconv.FormatInt(time.Now().UnixNano(), 10)).
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-fulfillment").
-		SetOrderType(payment.OrderTypeSubscription).
-		SetPlanID(100).
-		SetSubscriptionGroupID(7).
-		SetSubscriptionDays(30).
-		SetStatus(status).
-		SetPaidAt(time.Now().Add(-time.Hour)).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetUpdatedAt(updatedAt).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		Amount:              80,
+		PayAmount:           80,
+		FeeRate:             0,
+		RechargeCode:        "PAY-SUB-" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		OutTradeNo:          "sub2_fulfillment_" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "trade-fulfillment",
+		OrderType:           payment.OrderTypeSubscription,
+		PlanID:              testPtr(int64(100)),
+		SubscriptionGroupID: testPtr(int64(7)),
+		SubscriptionDays:    testPtr(30),
+		Status:              status,
+		PaidAt:              testPtr(time.Now().Add(-time.Hour)),
+		ExpiresAt:           time.Now().Add(time.Hour),
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "api.example.com",
+		UpdatedAt:           updatedAt,
+	})
 	require.NoError(t, err)
 	return order
 }
 
-func assertPaymentSubscriptionExpiry(t *testing.T, repo *subscriptionUserSubRepoStub, order *dbent.PaymentOrder, expected time.Time) {
+func assertPaymentSubscriptionExpiry(t *testing.T, repo *subscriptionUserSubRepoStub, order *PaymentOrder, expected time.Time) {
 	t.Helper()
 	sub, err := repo.GetByUserIDAndGroupID(context.Background(), order.UserID, *order.SubscriptionGroupID)
 	require.NoError(t, err)
@@ -1207,26 +1212,26 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(9.99).
-		SetPayAmount(71.36).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-SUB-AFFILIATE").
-		SetOutTradeNo("sub2_subscription_affiliate").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-sub-affiliate").
-		SetOrderType(payment.OrderTypeSubscription).
-		SetPlanID(99).
-		SetSubscriptionGroupID(7).
-		SetSubscriptionDays(30).
-		SetStatus(OrderStatusPaid).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		Amount:              9.99,
+		PayAmount:           71.36,
+		FeeRate:             0,
+		RechargeCode:        "PAY-SUB-AFFILIATE",
+		OutTradeNo:          "sub2_subscription_affiliate",
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "trade-sub-affiliate",
+		OrderType:           payment.OrderTypeSubscription,
+		PlanID:              testPtr(int64(99)),
+		SubscriptionGroupID: testPtr(int64(7)),
+		SubscriptionDays:    testPtr(30),
+		Status:              OrderStatusPaid,
+		ExpiresAt:           time.Now().Add(time.Hour),
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "api.example.com",
+	})
 	require.NoError(t, err)
 
 	inviterID := int64(9001)
@@ -1262,7 +1267,7 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 	err = svc.ExecuteSubscriptionFulfillment(ctx, order.ID)
 	require.NoError(t, err)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Len(t, affiliateRepo.accrueCalls, 1)
@@ -1273,10 +1278,10 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 	require.Equal(t, order.ID, *affiliateRepo.accrueCalls[0].sourceOrderID)
 	require.Equal(t, 1, subRepo.createCalls)
 
-	applied, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("AFFILIATE_REBATE_APPLIED")).
-		Only(ctx)
+	appliedLogs, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "AFFILIATE_REBATE_APPLIED")
 	require.NoError(t, err)
+	require.Len(t, appliedLogs, 1)
+	applied := appliedLogs[0]
 	require.Contains(t, applied.Detail, `"baseAmount":9.99`)
 	require.Contains(t, applied.Detail, `"rebateAmount":1.4985`)
 }
@@ -1293,40 +1298,40 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(80).
-		SetPayAmount(80).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-SUB-AFFILIATE-IDEMPOTENT").
-		SetOutTradeNo("sub2_subscription_affiliate_idempotent").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-sub-affiliate-idempotent").
-		SetOrderType(payment.OrderTypeSubscription).
-		SetPlanID(100).
-		SetSubscriptionGroupID(7).
-		SetSubscriptionDays(30).
-		SetStatus(OrderStatusPaid).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		Amount:              80,
+		PayAmount:           80,
+		FeeRate:             0,
+		RechargeCode:        "PAY-SUB-AFFILIATE-IDEMPOTENT",
+		OutTradeNo:          "sub2_subscription_affiliate_idempotent",
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "trade-sub-affiliate-idempotent",
+		OrderType:           payment.OrderTypeSubscription,
+		PlanID:              testPtr(int64(100)),
+		SubscriptionGroupID: testPtr(int64(7)),
+		SubscriptionDays:    testPtr(30),
+		Status:              OrderStatusPaid,
+		ExpiresAt:           time.Now().Add(time.Hour),
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "api.example.com",
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order.ID, 10)).
-		SetAction("SUBSCRIPTION_SUCCESS").
-		SetDetail(`{"groupID":7,"validityDays":30}`).
-		SetOperator("system").
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order.ID, 10),
+		Action:   "SUBSCRIPTION_SUCCESS",
+		Detail:   `{"groupID":7,"validityDays":30}`,
+		Operator: "system",
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order.ID, 10)).
-		SetAction("AFFILIATE_REBATE_APPLIED").
-		SetDetail(`{"baseAmount":80,"rebateAmount":16}`).
-		SetOperator("system").
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order.ID, 10),
+		Action:   "AFFILIATE_REBATE_APPLIED",
+		Detail:   `{"baseAmount":80,"rebateAmount":16}`,
+		Operator: "system",
+	})
 	require.NoError(t, err)
 
 	inviterID := int64(9001)
@@ -1361,7 +1366,7 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 	err = svc.ExecuteSubscriptionFulfillment(ctx, order.ID)
 	require.NoError(t, err)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Empty(t, affiliateRepo.accrueCalls)
@@ -1380,14 +1385,14 @@ func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 	expiredAt := time.Now().Add(-2 * time.Hour)
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusExpired, expiredAt)
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		ClearPaidAt().
-		SetUpdatedAt(expiredAt).
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL, paid_at = NULL, updated_at = $2
+		WHERE id = $3`,
+		payment.OrderTypeBalance, expiredAt.UTC(), order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	credited := 0.0
@@ -1412,7 +1417,7 @@ func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
 
 	require.InDelta(t, order.Amount, credited, 1e-8, "a verified payment must be credited however late it arrives")
 	require.Equal(t, 1, creditCalls)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Equal(t, "easypay-late-trade", reloaded.PaymentTradeNo)

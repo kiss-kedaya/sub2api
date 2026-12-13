@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	paymentprovider "github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	"github.com/stretchr/testify/require"
@@ -58,29 +56,35 @@ func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
 				_, _ = fmt.Fprint(w, strings.ReplaceAll(tc.queryBody, "ORDER", order.OutTradeNo))
 			}))
 			t.Cleanup(server.Close)
-			inst, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeEasyPay).
-				SetName("original-instance").
-				SetConfig(encryptWebhookProviderConfig(t, map[string]string{
+			inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey: payment.TypeEasyPay,
+				Name:        "original-instance",
+				Config: encryptWebhookProviderConfig(t, map[string]string{
 					"pid": "fixture-merchant", "pkey": "fixture-only-secret", "apiBase": server.URL,
 					"notifyUrl": "https://shop.invalid/webhook", "returnUrl": "https://shop.invalid/payment/result",
-				})).
-				SetSupportedTypes("alipay").
-				SetEnabled(true).
-				Save(ctx)
+				}),
+				SupportedTypes: "alipay",
+				Enabled:        true,
+			})
 			require.NoError(t, err)
 			instanceID := strconv.FormatInt(inst.ID, 10)
-			order, err = client.PaymentOrder.UpdateOneID(order.ID).
-				SetOrderType(payment.OrderTypeBalance).
-				ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays().
-				SetPaymentType(payment.TypeAlipay).
-				SetPaymentTradeNo("").
-				SetProviderInstanceID(instanceID).
-				SetProviderKey(payment.TypeEasyPay).
-				SetProviderSnapshot(map[string]any{
-					"schema_version": 2, "provider_instance_id": instanceID,
-					"provider_key": payment.TypeEasyPay, "merchant_id": "fixture-merchant",
-				}).Save(ctx)
+			snapshotJSON := fmt.Sprintf(`{"schema_version":2,"provider_instance_id":%q,"provider_key":%q,"merchant_id":"fixture-merchant"}`, instanceID, payment.TypeEasyPay)
+			_, err = client.ExecContext(ctx, `
+				UPDATE payment_orders
+				SET order_type = $1,
+				    plan_id = NULL,
+				    subscription_group_id = NULL,
+				    subscription_days = NULL,
+				    payment_type = $2,
+				    payment_trade_no = '',
+				    provider_instance_id = $3,
+				    provider_key = $4,
+				    provider_snapshot = $5
+				WHERE id = $6`,
+				payment.OrderTypeBalance, payment.TypeAlipay, instanceID, payment.TypeEasyPay, snapshotJSON, order.ID,
+			)
+			require.NoError(t, err)
+			order, err = GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, err)
 			credited := 0.0
 			userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID}}
@@ -138,7 +142,7 @@ func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
 			}
 			err = svc.HandlePaymentNotification(ctx, notification, payment.TypeEasyPay)
 			require.Equal(t, tc.wantQueries, queries)
-			reloaded, getErr := client.PaymentOrder.Get(ctx, order.ID)
+			reloaded, getErr := GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, getErr)
 			if tc.paid {
 				require.NoError(t, err)
@@ -149,7 +153,7 @@ func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
 				require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeEasyPay))
 				require.Equal(t, 1, queries)
 				require.Len(t, redeemRepo.useCalls, 1)
-				_, err = client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunded).Save(ctx)
+				_, err = client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunded, order.ID)
 				require.NoError(t, err)
 				require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeEasyPay))
 				require.Equal(t, 1, queries, "refund replay must not call upstream or re-credit")
@@ -159,7 +163,7 @@ func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
 				require.Equal(t, OrderStatusPending, reloaded.Status)
 				require.Zero(t, credited)
 				require.Empty(t, redeemRepo.useCalls)
-				count, auditErr := client.PaymentAuditLog.Query().Where(paymentauditlog.ActionEQ("PAYMENT_UPSTREAM_VERIFY_FAILED")).Count(ctx)
+				count, auditErr := paymentQueryCount(ctx, client, `SELECT COUNT(*) FROM payment_audit_logs WHERE action = $1`, "PAYMENT_UPSTREAM_VERIFY_FAILED")
 				require.NoError(t, auditErr)
 				require.Equal(t, 1, count)
 			}
@@ -169,7 +173,7 @@ func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
 
 func TestEasyPayNotificationWithoutPinnedProviderFailsClosed(t *testing.T) {
 	svc := &PaymentService{}
-	err := svc.verifyEasyPaySettlement(context.Background(), &dbent.PaymentOrder{
+	err := svc.verifyEasyPaySettlement(context.Background(), &PaymentOrder{
 		OutTradeNo: "fixture-order", PayAmount: 80,
 	}, "fixture-trade", 80)
 	require.ErrorContains(t, err, "not pinned")

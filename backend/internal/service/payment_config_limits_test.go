@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -45,8 +44,8 @@ func TestUnionFloat(t *testing.T) {
 	}
 }
 
-func makeInstance(id int64, providerKey, supportedTypes, limits string) *dbent.PaymentProviderInstance {
-	return &dbent.PaymentProviderInstance{
+func makeInstance(id int64, providerKey, supportedTypes, limits string) *PaymentProviderInstance {
+	return &PaymentProviderInstance{
 		ID:             id,
 		ProviderKey:    providerKey,
 		SupportedTypes: supportedTypes,
@@ -62,7 +61,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		t.Parallel()
 		inst := makeInstance(1, "easypay", "alipay,wxpay",
 			`{"alipay":{"singleMin":2,"singleMax":14},"wxpay":{"singleMin":1,"singleMax":12}}`)
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst})
 		if ml.SingleMin != 2 || ml.SingleMax != 14 {
 			t.Fatalf("alipay limits = min:%v max:%v, want min:2 max:14", ml.SingleMin, ml.SingleMax)
 		}
@@ -74,7 +73,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 			`{"alipay":{"singleMin":5,"singleMax":100}}`)
 		inst2 := makeInstance(2, "easypay", "alipay,wxpay",
 			`{"alipay":{"singleMin":2,"singleMax":200}}`)
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst1, inst2})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst1, inst2})
 		if ml.SingleMin != 2 {
 			t.Fatalf("SingleMin = %v, want 2 (lowest floor)", ml.SingleMin)
 		}
@@ -88,7 +87,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		inst1 := makeInstance(1, "easypay", "wxpay",
 			`{"wxpay":{"singleMin":3,"singleMax":10}}`)
 		inst2 := makeInstance(2, "easypay", "wxpay", "") // no limits = unlimited
-		ml := pcAggregateMethodLimits("wxpay", []*dbent.PaymentProviderInstance{inst1, inst2})
+		ml := pcAggregateMethodLimits("wxpay", []*PaymentProviderInstance{inst1, inst2})
 		if ml.SingleMin != 0 || ml.SingleMax != 0 {
 			t.Fatalf("limits = min:%v max:%v, want min:0 max:0 (unlimited)", ml.SingleMin, ml.SingleMax)
 		}
@@ -100,7 +99,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 			`{"alipay":{"singleMin":5,"singleMax":100}}`)
 		inst2 := makeInstance(2, "easypay", "alipay",
 			`{"alipay":{"singleMin":3,"singleMax":0}}`) // singleMax=0 = unlimited
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst1, inst2})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst1, inst2})
 		if ml.SingleMin != 3 {
 			t.Fatalf("SingleMin = %v, want 3 (lowest floor)", ml.SingleMin)
 		}
@@ -120,7 +119,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 	t.Run("invalid JSON treated as unlimited", func(t *testing.T) {
 		t.Parallel()
 		inst := makeInstance(1, "easypay", "alipay", `{invalid json}`)
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst})
 		if ml.SingleMin != 0 || ml.SingleMax != 0 {
 			t.Fatalf("invalid JSON should be treated as unlimited, got %+v", ml)
 		}
@@ -130,7 +129,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		t.Parallel()
 		inst := makeInstance(1, "easypay", "alipay,wxpay",
 			`{"wxpay":{"singleMin":1,"singleMax":10}}`) // only wxpay, no alipay
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst})
 		if ml.SingleMin != 0 || ml.SingleMax != 0 {
 			t.Fatalf("missing type should be treated as unlimited, got %+v", ml)
 		}
@@ -142,7 +141,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 			`{"alipay":{"singleMin":1,"singleMax":100,"dailyLimit":500}}`)
 		inst2 := makeInstance(2, "easypay", "alipay",
 			`{"alipay":{"singleMin":2,"singleMax":200,"dailyLimit":1000}}`)
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst1, inst2})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst1, inst2})
 		if ml.DailyLimit != 1000 {
 			t.Fatalf("DailyLimit = %v, want 1000 (highest cap)", ml.DailyLimit)
 		}
@@ -155,7 +154,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		inst := makeInstance(1, "easypay", "alipay", `{"alipay":{"singleMin":1,"singleMax":100}}`)
 		inst.RechargeFeeRate = &fee
 		inst.BalanceRechargeMultiplier = &mult
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst})
 		require.NotNil(t, ml.RechargeFeeRate)
 		require.Equal(t, 2.0, *ml.RechargeFeeRate)
 		require.NotNil(t, ml.BalanceRechargeMultiplier)
@@ -168,7 +167,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		inst1 := makeInstance(1, "easypay", "alipay", `{"alipay":{"singleMin":1,"singleMax":100}}`)
 		inst1.RechargeFeeRate = &fee
 		inst2 := makeInstance(2, "easypay", "alipay", `{"alipay":{"singleMin":1,"singleMax":100}}`)
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst1, inst2})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst1, inst2})
 		require.Nil(t, ml.RechargeFeeRate)
 		require.Nil(t, ml.BalanceRechargeMultiplier)
 	})
@@ -178,7 +177,7 @@ func TestPcAggregateMethodLimits(t *testing.T) {
 		fee := 2.0
 		inst := makeInstance(1, "easypay", "alipay", "")
 		inst.RechargeFeeRate = &fee
-		ml := pcAggregateMethodLimits("alipay", []*dbent.PaymentProviderInstance{inst})
+		ml := pcAggregateMethodLimits("alipay", []*PaymentProviderInstance{inst})
 		require.NotNil(t, ml.RechargeFeeRate)
 		require.Equal(t, 2.0, *ml.RechargeFeeRate)
 	})
@@ -192,7 +191,7 @@ func TestPcGroupByPaymentType(t *testing.T) {
 		stripe := makeInstance(1, payment.TypeStripe, "card,alipay,link,wxpay", "")
 		easypay := makeInstance(2, payment.TypeEasyPay, "alipay,wxpay", "")
 
-		groups := pcGroupByPaymentType([]*dbent.PaymentProviderInstance{stripe, easypay})
+		groups := pcGroupByPaymentType([]*PaymentProviderInstance{stripe, easypay})
 
 		// Stripe instance should only be in "stripe" group
 		if len(groups[payment.TypeStripe]) != 1 || groups[payment.TypeStripe][0].ID != 1 {
@@ -213,7 +212,7 @@ func TestPcGroupByPaymentType(t *testing.T) {
 		ep1 := makeInstance(1, payment.TypeEasyPay, "alipay,wxpay", "")
 		ep2 := makeInstance(2, payment.TypeEasyPay, "alipay,wxpay", "")
 
-		groups := pcGroupByPaymentType([]*dbent.PaymentProviderInstance{ep1, ep2})
+		groups := pcGroupByPaymentType([]*PaymentProviderInstance{ep1, ep2})
 
 		if len(groups[payment.TypeAlipay]) != 2 {
 			t.Fatalf("alipay group should have 2 instances, got %d", len(groups[payment.TypeAlipay]))
@@ -227,7 +226,7 @@ func TestPcGroupByPaymentType(t *testing.T) {
 		t.Parallel()
 		stripe := makeInstance(1, payment.TypeStripe, "", "")
 
-		groups := pcGroupByPaymentType([]*dbent.PaymentProviderInstance{stripe})
+		groups := pcGroupByPaymentType([]*PaymentProviderInstance{stripe})
 
 		if len(groups[payment.TypeStripe]) != 1 {
 			t.Fatalf("stripe with empty types should still be in stripe group, got %v", groups)
@@ -241,18 +240,18 @@ func TestPcAggregateMethodCurrency(t *testing.T) {
 	svc := &PaymentConfigService{}
 	stripe := makeInstance(1, payment.TypeStripe, payment.TypeStripe, "")
 	stripe.Config = `{"currency":"hkd"}`
-	currency, ok := svc.pcAggregateMethodCurrency([]*dbent.PaymentProviderInstance{stripe})
+	currency, ok := svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{stripe})
 	require.True(t, ok)
 	require.Equal(t, "HKD", currency)
 
 	airwallex := makeInstance(2, payment.TypeAirwallex, payment.TypeAirwallex, "")
 	airwallex.Config = `{"currency":"usd"}`
-	currency, ok = svc.pcAggregateMethodCurrency([]*dbent.PaymentProviderInstance{stripe, airwallex})
+	currency, ok = svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{stripe, airwallex})
 	require.False(t, ok)
 	require.Empty(t, currency)
 
 	easypay := makeInstance(3, payment.TypeEasyPay, payment.TypeAlipay, "")
-	currency, ok = svc.pcAggregateMethodCurrency([]*dbent.PaymentProviderInstance{easypay})
+	currency, ok = svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{easypay})
 	require.True(t, ok)
 	require.Equal(t, payment.DefaultPaymentCurrency, currency)
 }
@@ -261,22 +260,22 @@ func TestGetAvailableMethodLimitsOmitsMixedCurrencyMethod(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("Stripe HKD").
-		SetConfig(`{"currency":"HKD"}`).
-		SetSupportedTypes("card,link").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "Stripe HKD",
+		Config:         `{"currency":"HKD"}`,
+		SupportedTypes: "card,link",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("Stripe USD").
-		SetConfig(`{"currency":"USD"}`).
-		SetSupportedTypes("card,link").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "Stripe USD",
+		Config:         `{"currency":"USD"}`,
+		SupportedTypes: "card,link",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentConfigService{entClient: client}
@@ -294,13 +293,13 @@ func TestGetAvailableMethodLimitsIncludesEasyPayCustomMethodDisplayName(t *testi
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("EasyPay Custom").
-		SetConfig(`{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`).
-		SetSupportedTypes("alipay,wxpay,ldc").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay Custom",
+		Config:         `{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`,
+		SupportedTypes: "alipay,wxpay,ldc",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentConfigService{entClient: client}
@@ -447,36 +446,36 @@ func TestGetAvailableMethodLimitsUsesConfiguredVisibleMethodSource(t *testing.T)
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 
-			_, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeAlipay).
-				SetName("Official Alipay").
-				SetConfig("{}").
-				SetSupportedTypes("alipay").
-				SetLimits(`{"alipay":{"singleMin":10,"singleMax":100}}`).
-				SetEnabled(true).
-				Save(ctx)
+			_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeAlipay,
+				Name:           "Official Alipay",
+				Config:         "{}",
+				SupportedTypes: "alipay",
+				Limits:         `{"alipay":{"singleMin":10,"singleMax":100}}`,
+				Enabled:        true,
+			})
 			if err != nil {
 				t.Fatalf("create official alipay instance: %v", err)
 			}
-			_, err = client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeEasyPay).
-				SetName("EasyPay Alipay").
-				SetConfig("{}").
-				SetSupportedTypes("alipay").
-				SetLimits(`{"alipay":{"singleMin":20,"singleMax":200}}`).
-				SetEnabled(true).
-				Save(ctx)
+			_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeEasyPay,
+				Name:           "EasyPay Alipay",
+				Config:         "{}",
+				SupportedTypes: "alipay",
+				Limits:         `{"alipay":{"singleMin":20,"singleMax":200}}`,
+				Enabled:        true,
+			})
 			if err != nil {
 				t.Fatalf("create easypay alipay instance: %v", err)
 			}
-			_, err = client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeWxpay).
-				SetName("Official WeChat").
-				SetConfig("{}").
-				SetSupportedTypes("wxpay").
-				SetLimits(`{"wxpay":{"singleMin":30,"singleMax":300}}`).
-				SetEnabled(true).
-				Save(ctx)
+			_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeWxpay,
+				Name:           "Official WeChat",
+				Config:         "{}",
+				SupportedTypes: "wxpay",
+				Limits:         `{"wxpay":{"singleMin":30,"singleMax":300}}`,
+				Enabled:        true,
+			})
 			if err != nil {
 				t.Fatalf("create official wxpay instance: %v", err)
 			}
@@ -521,34 +520,34 @@ func TestGetAvailableMethodLimitsPreservesLegacyCrossProviderBehaviorWhenVisible
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("Official Alipay").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetLimits(`{"alipay":{"singleMin":10,"singleMax":100}}`).
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "Official Alipay",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Limits:         `{"alipay":{"singleMin":10,"singleMax":100}}`,
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("EasyPay Mixed").
-		SetConfig("{}").
-		SetSupportedTypes("alipay,wxpay").
-		SetLimits(`{"alipay":{"singleMin":20,"singleMax":200},"wxpay":{"singleMin":40,"singleMax":400}}`).
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay Mixed",
+		Config:         "{}",
+		SupportedTypes: "alipay,wxpay",
+		Limits:         `{"alipay":{"singleMin":20,"singleMax":200},"wxpay":{"singleMin":40,"singleMax":400}}`,
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("Official WeChat").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetLimits(`{"wxpay":{"singleMin":30,"singleMax":300}}`).
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "Official WeChat",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Limits:         `{"wxpay":{"singleMin":30,"singleMax":300}}`,
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentConfigService{

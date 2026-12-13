@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
@@ -1266,8 +1265,8 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 	})
 
 	t.Run("P0_5_equal_amount_partial_refunds_produce_unique_refIDs", func(t *testing.T) {
-		p1 := &RefundPlan{OrderID: 777, Order: &dbent.PaymentOrder{ID: 777, Amount: 100}, RefundAmount: 50, PriorRefundedAmount: 0}
-		p2 := &RefundPlan{OrderID: 777, Order: &dbent.PaymentOrder{ID: 777, Amount: 100}, RefundAmount: 50, PriorRefundedAmount: 50}
+		p1 := &RefundPlan{OrderID: 777, Order: &PaymentOrder{ID: 777, Amount: 100}, RefundAmount: 50, PriorRefundedAmount: 0}
+		p2 := &RefundPlan{OrderID: 777, Order: &PaymentOrder{ID: 777, Amount: 100}, RefundAmount: 50, PriorRefundedAmount: 50}
 		id1 := buildSubsiteRefundReversalRefID(p1)
 		id2 := buildSubsiteRefundReversalRefID(p2)
 		require.NotEqual(t, id1, id2, "two equal-amount partial refunds MUST NOT collide on refID")

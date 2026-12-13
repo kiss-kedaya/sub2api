@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -614,7 +613,7 @@ type PublicOrderVerifyResult struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 }
 
-func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
+func buildPublicOrderResult(order *service.PaymentOrder) PublicOrderResult {
 	return PublicOrderResult{
 		ID:                order.ID,
 		OutTradeNo:        order.OutTradeNo,
@@ -636,7 +635,7 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 	}
 }
 
-func buildPublicOrderVerifyResult(order *dbent.PaymentOrder) PublicOrderVerifyResult {
+func buildPublicOrderVerifyResult(order *service.PaymentOrder) PublicOrderVerifyResult {
 	return PublicOrderVerifyResult{
 		OutTradeNo:  order.OutTradeNo,
 		Status:      order.Status,
@@ -746,7 +745,7 @@ type PaymentOrderResult struct {
 	Invoice             *service.OrderInvoiceSummary `json:"invoice,omitempty"`
 }
 
-func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {
+func sanitizePaymentOrdersForResponse(orders []*service.PaymentOrder) []PaymentOrderResult {
 	out := make([]PaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
 		if item := sanitizePaymentOrderForResponse(order); item != nil {
@@ -756,7 +755,7 @@ func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrd
 	return out
 }
 
-func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderResult {
+func sanitizePaymentOrderForResponse(order *service.PaymentOrder) *PaymentOrderResult {
 	if order == nil {
 		return nil
 	}

@@ -14,11 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -39,7 +36,7 @@ var createPaymentProviderFromInstance = provider.CreateProvider
 // getOrderProviderInstance looks up the provider instance that processed this order.
 // For legacy orders without provider_instance_id, it resolves only when the
 // historical instance is uniquely identifiable from the stored order fields.
-func (s *PaymentService) getOrderProviderInstance(ctx context.Context, o *dbent.PaymentOrder) (*dbent.PaymentProviderInstance, error) {
+func (s *PaymentService) getOrderProviderInstance(ctx context.Context, o *PaymentOrder) (*PaymentProviderInstance, error) {
 	if s == nil || s.entClient == nil || o == nil {
 		return nil, nil
 	}
@@ -57,13 +54,13 @@ func (s *PaymentService) getOrderProviderInstance(ctx context.Context, o *dbent.
 	if err != nil {
 		return nil, nil
 	}
-	return s.entClient.PaymentProviderInstance.Get(ctx, instID)
+	return GetPaymentProviderInstanceByID(ctx, s.entClient, instID)
 }
 
 // getRefundOrderProviderInstance resolves the provider instance for refund paths.
 // Refunds must be pinned to an explicit historical binding, so legacy
 // "best-effort" provider guessing is intentionally not allowed here.
-func (s *PaymentService) getRefundOrderProviderInstance(ctx context.Context, o *dbent.PaymentOrder) (*dbent.PaymentProviderInstance, error) {
+func (s *PaymentService) getRefundOrderProviderInstance(ctx context.Context, o *PaymentOrder) (*PaymentProviderInstance, error) {
 	if s == nil || s.entClient == nil || o == nil {
 		return nil, nil
 	}
@@ -81,9 +78,9 @@ func (s *PaymentService) getRefundOrderProviderInstance(ctx context.Context, o *
 	if err != nil {
 		return nil, fmt.Errorf("order %d refund provider instance id is invalid: %s", o.ID, instIDStr)
 	}
-	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, instID)
+	inst, err := GetPaymentProviderInstanceByID(ctx, s.entClient, instID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, fmt.Errorf("order %d refund provider instance %s is missing", o.ID, instIDStr)
 		}
 		return nil, err
@@ -91,13 +88,15 @@ func (s *PaymentService) getRefundOrderProviderInstance(ctx context.Context, o *
 	return inst, nil
 }
 
-func (s *PaymentService) resolveUniqueLegacyOrderProviderInstance(ctx context.Context, o *dbent.PaymentOrder) (*dbent.PaymentProviderInstance, error) {
+func (s *PaymentService) resolveUniqueLegacyOrderProviderInstance(ctx context.Context, o *PaymentOrder) (*PaymentProviderInstance, error) {
 	paymentType := payment.GetBasePaymentType(strings.TrimSpace(o.PaymentType))
 	providerKey := strings.TrimSpace(psStringValue(o.ProviderKey))
 	if providerKey != "" {
-		instances, err := s.entClient.PaymentProviderInstance.Query().
-			Where(paymentproviderinstance.ProviderKeyEQ(providerKey)).
-			All(ctx)
+		instances, err := queryPaymentProviderInstanceRows(
+			ctx, s.entClient,
+			`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE provider_key = $1`,
+			providerKey,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -112,8 +111,10 @@ func (s *PaymentService) resolveUniqueLegacyOrderProviderInstance(ctx context.Co
 		return nil, nil
 	}
 
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances`,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -125,14 +126,14 @@ func (s *PaymentService) resolveUniqueLegacyOrderProviderInstance(ctx context.Co
 	return nil, nil
 }
 
-func psFilterLegacyOrderProviderInstances(orderPaymentType string, instances []*dbent.PaymentProviderInstance) []*dbent.PaymentProviderInstance {
+func psFilterLegacyOrderProviderInstances(orderPaymentType string, instances []*PaymentProviderInstance) []*PaymentProviderInstance {
 	if len(instances) == 0 {
 		return nil
 	}
 	if strings.TrimSpace(orderPaymentType) == "" {
 		return instances
 	}
-	var matched []*dbent.PaymentProviderInstance
+	var matched []*PaymentProviderInstance
 	for _, inst := range instances {
 		if psLegacyOrderMatchesInstance(orderPaymentType, inst) {
 			matched = append(matched, inst)
@@ -141,7 +142,7 @@ func psFilterLegacyOrderProviderInstances(orderPaymentType string, instances []*
 	return matched
 }
 
-func psLegacyOrderMatchesInstance(orderPaymentType string, inst *dbent.PaymentProviderInstance) bool {
+func psLegacyOrderMatchesInstance(orderPaymentType string, inst *PaymentProviderInstance) bool {
 	if inst == nil {
 		return false
 	}
@@ -165,7 +166,7 @@ func psLegacyOrderMatchesInstance(orderPaymentType string, inst *dbent.PaymentPr
 }
 
 // getRefundProvider creates a provider using the order's original instance config.
-func (s *PaymentService) getRefundProvider(ctx context.Context, o *dbent.PaymentOrder) (payment.Provider, error) {
+func (s *PaymentService) getRefundProvider(ctx context.Context, o *PaymentOrder) (payment.Provider, error) {
 	inst, err := s.getRefundOrderProviderInstance(ctx, o)
 	if err != nil {
 		return nil, err
@@ -176,15 +177,12 @@ func (s *PaymentService) getRefundProvider(ctx context.Context, o *dbent.Payment
 	return s.createProviderFromInstance(ctx, inst)
 }
 
-func getPaymentOrderForUpdate(ctx context.Context, tx *dbent.Tx, orderID int64) (*dbent.PaymentOrder, error) {
-	o, err := tx.PaymentOrder.Query().
-		Where(paymentorder.IDEQ(orderID)).
-		ForUpdate().
-		Only(ctx)
-	if err != nil && strings.Contains(err.Error(), "not supported in SQLite") {
-		return tx.PaymentOrder.Get(ctx, orderID)
+func getPaymentOrderForUpdate(ctx context.Context, tx *dbent.Tx, orderID int64) (*PaymentOrder, error) {
+	query := `SELECT ` + paymentOrderColumns + ` FROM payment_orders WHERE id = $1`
+	if clientDialect(tx.Client()) == dialect.Postgres {
+		query += ` FOR UPDATE`
 	}
-	return o, err
+	return querySinglePaymentOrder(ctx, tx, query, orderID)
 }
 
 func hasActiveInvoiceForOrderInTx(ctx context.Context, tx *dbent.Tx, orderID int64) (bool, error) {
@@ -233,9 +231,11 @@ func resolveUniquePaymentAuditAction(ctx context.Context, client *dbent.Client, 
 		return baseAction, nil
 	}
 	orderID := strconv.FormatInt(oid, 10)
-	exists, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(orderID), paymentauditlog.ActionEQ(baseAction)).
-		Exist(ctx)
+	exists, err := paymentQueryExists(
+		ctx, client,
+		`SELECT 1 FROM payment_audit_logs WHERE order_id = $1 AND action = $2 LIMIT 1`,
+		orderID, baseAction,
+	)
 	if err != nil {
 		return baseAction, err
 	}
@@ -312,7 +312,7 @@ func (s *PaymentService) liveBalanceBillingCache() *BillingCacheService {
 // preserveSubsiteDriftFailedReason ensures refund-failure status transitions never
 // overwrite the SUBSITE_MIGRATION_SUBSCRIPTION_BLOCKED marker on undelivered drift orders,
 // so subsequent retry/partial refunds continue treating them as undelivered (no deduction).
-func preserveSubsiteDriftFailedReason(o *dbent.PaymentOrder, errMsg string) string {
+func preserveSubsiteDriftFailedReason(o *PaymentOrder, errMsg string) string {
 	if !isSubsiteDriftUndeliveredOrder(o) {
 		return errMsg
 	}
@@ -346,7 +346,7 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
 	}
 	nr := strings.TrimSpace(reason)
-	now := time.Now()
+	now := time.Now().UTC()
 	by := fmt.Sprintf("%d", uid)
 
 	tx, err := s.entClient.Tx(ctx)
@@ -361,19 +361,15 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	c, err := tx.PaymentOrder.Update().
-		Where(
-			paymentorder.IDEQ(oid),
-			paymentorder.UserIDEQ(uid),
-			paymentorder.StatusEQ(OrderStatusCompleted),
-			paymentorder.OrderTypeEQ(payment.OrderTypeBalance),
-		).
-		SetStatus(OrderStatusRefundRequested).
-		SetRefundRequestedAt(now).
-		SetRefundRequestReason(nr).
-		SetRefundRequestedBy(by).
-		SetRefundAmount(o.Amount).
-		Save(txCtx)
+	c, err := paymentExecRowsAffected(
+		txCtx, tx,
+		`UPDATE payment_orders
+		 SET status = $1, refund_requested_at = $2, refund_request_reason = $3,
+		     refund_requested_by = $4, refund_amount = $5, updated_at = $6
+		 WHERE id = $7 AND user_id = $8 AND status = $9 AND order_type = $10`,
+		OrderStatusRefundRequested, now, nr, by, o.Amount, now,
+		oid, uid, OrderStatusCompleted, payment.OrderTypeBalance,
+	)
 	if err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
@@ -406,13 +402,13 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if err != nil {
 		return fmt.Errorf("marshal refund request audit: %w", err)
 	}
-	if _, err := tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(oid, 10)).
-		SetAction(action).
-		SetDetail(string(auditPayload)).
-		SetOperator(fmt.Sprintf("user:%d", uid)).
-		SetCreatedAt(now).
-		Save(txCtx); err != nil {
+	if _, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:   strconv.FormatInt(oid, 10),
+		Action:    action,
+		Detail:    string(auditPayload),
+		Operator:  fmt.Sprintf("user:%d", uid),
+		CreatedAt: now,
+	}); err != nil {
 		return fmt.Errorf("write refund request audit: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -422,8 +418,8 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	return nil
 }
 
-func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int64) (*dbent.PaymentOrder, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
+func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int64) (*PaymentOrder, error) {
+	o, err := GetPaymentOrderByID(ctx, s.entClient, oid)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -474,22 +470,17 @@ func latestActiveRefundRequestAuditWithClient(ctx context.Context, client *dbent
 	if client == nil || orderID <= 0 {
 		return nil, nil
 	}
-	entry, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_REQUESTED"),
-				paymentauditlog.ActionHasPrefix("REFUND_REQUESTED_"),
-				paymentauditlog.ActionEQ("REFUND_REJECTED"),
-				paymentauditlog.ActionHasPrefix("REFUND_REJECTED_"),
-				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
-				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
-			),
-		).
-		Order(paymentauditlog.ByID(sql.OrderDesc())).
-		First(ctx)
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_REQUESTED", "REFUND_REJECTED", "REFUND_SUCCESS")
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(orderID, 10))
+	args = append(args, actionArgs...)
+	entry, err := querySinglePaymentAuditLog(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY id DESC LIMIT 1`,
+		args...,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -529,7 +520,7 @@ func latestActiveRefundRequestAuditWithClient(ctx context.Context, client *dbent
 
 // SubsiteRefundRequestOutcome is the result of PaymentService.SubmitSubsiteRefundRequest.
 type SubsiteRefundRequestOutcome struct {
-	Order            *dbent.PaymentOrder
+	Order            *PaymentOrder
 	IdempotentReplay bool
 	RequestAuditID   int64
 }
@@ -574,7 +565,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 
 	o, err := getPaymentOrderForUpdate(txCtx, tx, orderID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, ErrSubsiteOrderNotFound
 		}
 		return nil, fmt.Errorf("load order for refund request: %w", err)
@@ -590,16 +581,15 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	}
 
 	// Idempotency replay check across prior REFUND_REQUESTED* audit entries.
-	existingRequests, err := tx.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_REQUESTED"),
-				paymentauditlog.ActionHasPrefix("REFUND_REQUESTED_"),
-			),
-		).
-		Order(paymentauditlog.ByID(sql.OrderDesc())).
-		All(txCtx)
+	reqActionWhere, reqActionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_REQUESTED")
+	reqQueryArgs := make([]any, 0, 1+len(reqActionArgs))
+	reqQueryArgs = append(reqQueryArgs, strconv.FormatInt(orderID, 10))
+	reqQueryArgs = append(reqQueryArgs, reqActionArgs...)
+	existingRequests, err := queryPaymentAuditLogRows(
+		txCtx, tx,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+reqActionWhere+` ORDER BY id DESC`,
+		reqQueryArgs...,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query refund request idempotency: %w", err)
 	}
@@ -691,19 +681,15 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	}
 
 	now := time.Now().UTC()
-	affected, err := tx.PaymentOrder.Update().
-		Where(
-			paymentorder.IDEQ(orderID),
-			paymentorder.SubsiteIDEQ(subsiteID),
-			paymentorder.StatusEQ(o.Status),
-			paymentorder.RefundAmountEQ(o.RefundAmount),
-		).
-		SetStatus(OrderStatusRefundRequested).
-		SetRefundAmount(requestedAmount).
-		SetRefundRequestedAt(now).
-		SetRefundRequestReason(cleanReason).
-		SetRefundRequestedBy("subsite_owner").
-		Save(txCtx)
+	affected, err := paymentExecRowsAffected(
+		txCtx, tx,
+		`UPDATE payment_orders
+		 SET status = $1, refund_amount = $2, refund_requested_at = $3,
+		     refund_request_reason = $4, refund_requested_by = $5, updated_at = $6
+		 WHERE id = $7 AND subsite_id = $8 AND status = $9 AND refund_amount = $10`,
+		OrderStatusRefundRequested, requestedAmount, now, cleanReason, "subsite_owner", now,
+		orderID, subsiteID, o.Status, o.RefundAmount,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("update payment order refund request: %w", err)
 	}
@@ -727,18 +713,18 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund request audit: %w", err)
 	}
-	createdAudit, err := tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(orderID, 10)).
-		SetAction(action).
-		SetDetail(string(auditPayload)).
-		SetOperator(fmt.Sprintf("subsite_owner:%d", ownerUserID)).
-		SetCreatedAt(now).
-		Save(txCtx)
+	createdAudit, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:   strconv.FormatInt(orderID, 10),
+		Action:    action,
+		Detail:    string(auditPayload),
+		Operator:  fmt.Sprintf("subsite_owner:%d", ownerUserID),
+		CreatedAt: now,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("write refund request audit: %w", err)
 	}
 
-	updatedOrder, err := tx.PaymentOrder.Get(txCtx, orderID)
+	updatedOrder, err := GetPaymentOrderByID(txCtx, tx, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("reload payment order: %w", err)
 	}
@@ -797,7 +783,7 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 
 	o, err := getPaymentOrderForUpdate(txCtx, tx, oid)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
 		return nil, fmt.Errorf("load order for reject: %w", err)
@@ -860,22 +846,22 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		restoredStatus = OrderStatusFailed
 	}
 
-	rejectUpdate := tx.PaymentOrder.Update().
-		Where(
-			paymentorder.IDEQ(oid),
-			paymentorder.StatusEQ(OrderStatusRefundRequested),
-			paymentorder.RefundAmountEQ(o.RefundAmount),
-		)
+	now := time.Now().UTC()
+	rejectArgs := []any{restoredStatus, priorRefunded, now, oid, OrderStatusRefundRequested, o.RefundAmount}
+	rejectWhere := `id = $4 AND status = $5 AND refund_amount = $6`
 	if o.RefundRequestedBy != nil {
-		rejectUpdate = rejectUpdate.Where(paymentorder.RefundRequestedByEQ(*o.RefundRequestedBy))
+		rejectArgs = append(rejectArgs, *o.RefundRequestedBy)
+		rejectWhere += fmt.Sprintf(` AND refund_requested_by = $%d`, len(rejectArgs))
 	}
 	if o.RefundRequestReason != nil {
-		rejectUpdate = rejectUpdate.Where(paymentorder.RefundRequestReasonEQ(*o.RefundRequestReason))
+		rejectArgs = append(rejectArgs, *o.RefundRequestReason)
+		rejectWhere += fmt.Sprintf(` AND refund_request_reason = $%d`, len(rejectArgs))
 	}
-	affected, err := rejectUpdate.
-		SetStatus(restoredStatus).
-		SetRefundAmount(priorRefunded).
-		Save(txCtx)
+	affected, err := paymentExecRowsAffected(
+		txCtx, tx,
+		`UPDATE payment_orders SET status = $1, refund_amount = $2, updated_at = $3 WHERE `+rejectWhere,
+		rejectArgs...,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("restore order on reject: %w", err)
 	}
@@ -902,7 +888,6 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, infraerrors.Conflict("CONFLICT", "refund request changed")
 	}
 
-	now := time.Now().UTC()
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REJECTED", fmt.Sprintf("reject:%d:%d", adminID, now.UnixNano()))
 	if err != nil {
 		return nil, fmt.Errorf("resolve reject audit action: %w", err)
@@ -921,13 +906,13 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	if err != nil {
 		return nil, fmt.Errorf("marshal reject audit: %w", err)
 	}
-	if _, err := tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(oid, 10)).
-		SetAction(action).
-		SetDetail(string(auditPayload)).
-		SetOperator("admin").
-		SetCreatedAt(now).
-		Save(txCtx); err != nil {
+	if _, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:   strconv.FormatInt(oid, 10),
+		Action:    action,
+		Detail:    string(auditPayload),
+		Operator:  "admin",
+		CreatedAt: now,
+	}); err != nil {
 		return nil, fmt.Errorf("write reject audit: %w", err)
 	}
 
@@ -955,11 +940,11 @@ type PaymentOrderRefundMeta struct {
 }
 
 // BuildOrderRefundMetaFromAuditLogs computes PaymentOrderRefundMeta for a single order.
-func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.PaymentAuditLog) PaymentOrderRefundMeta {
+func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAuditLog) PaymentOrderRefundMeta {
 	if order == nil {
 		return PaymentOrderRefundMeta{}
 	}
-	ordered := make([]*dbent.PaymentAuditLog, 0, len(logs))
+	ordered := make([]*PaymentAuditLog, 0, len(logs))
 	for _, entry := range logs {
 		if entry != nil {
 			ordered = append(ordered, entry)
@@ -1062,7 +1047,7 @@ func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.
 }
 
 // GetOrdersRefundMeta batch-hydrates PaymentOrderRefundMeta for a slice of orders.
-func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*dbent.PaymentOrder) (map[int64]PaymentOrderRefundMeta, error) {
+func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*PaymentOrder) (map[int64]PaymentOrderRefundMeta, error) {
 	out := make(map[int64]PaymentOrderRefundMeta, len(orders))
 	if s == nil || s.entClient == nil || len(orders) == 0 {
 		return out, nil
@@ -1076,24 +1061,21 @@ func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*dben
 	if len(orderIDStrs) == 0 {
 		return out, nil
 	}
-	entries, err := s.entClient.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDIn(orderIDStrs...),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_REQUESTED"),
-				paymentauditlog.ActionHasPrefix("REFUND_REQUESTED_"),
-				paymentauditlog.ActionEQ("REFUND_REJECTED"),
-				paymentauditlog.ActionHasPrefix("REFUND_REJECTED_"),
-				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
-				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
-			),
-		).
-		Order(paymentauditlog.ByID(sql.OrderDesc())).
-		All(ctx)
+	args := make([]any, 0, len(orderIDStrs)+6)
+	for _, idStr := range orderIDStrs {
+		args = append(args, idStr)
+	}
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(len(args)+1, "REFUND_REQUESTED", "REFUND_REJECTED", "REFUND_SUCCESS")
+	args = append(args, actionArgs...)
+	entries, err := queryPaymentAuditLogRows(
+		ctx, s.entClient,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id IN (`+paymentSQLPlaceholders(1, len(orderIDStrs))+`) AND `+actionWhere+` ORDER BY id DESC`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
-	grouped := make(map[int64][]*dbent.PaymentAuditLog, len(orders))
+	grouped := make(map[int64][]*PaymentAuditLog, len(orders))
 	for _, entry := range entries {
 		oid, parseErr := strconv.ParseInt(strings.TrimSpace(entry.OrderID), 10, 64)
 		if parseErr != nil || oid <= 0 {

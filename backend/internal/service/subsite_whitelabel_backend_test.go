@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -753,12 +752,12 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	}
 
 	// 1. Subsite balance order subject uses subsite SiteName (never "Sub2API", never main affixes).
-	subOrder := &dbent.PaymentOrder{ID: 1, SubsiteID: &subID}
+	subOrder := &PaymentOrder{ID: 1, SubsiteID: &subID}
 	got := paySvc.buildPaymentSubjectForOrder(ctx, subOrder, nil, 100, mainCfg, nil)
 	require.Equal(t, "Prism Cloud 100.00 CNY", got)
 
 	// 2. Subsite with blank SiteName uses subsite domain.
-	blankOrder := &dbent.PaymentOrder{ID: 2, SubsiteID: &subBlankID}
+	blankOrder := &PaymentOrder{ID: 2, SubsiteID: &subBlankID}
 	got = paySvc.buildPaymentSubjectForOrder(ctx, blankOrder, nil, 50, mainCfg, nil)
 	require.Equal(t, "pay62.example.test 50.00 CNY", got)
 
@@ -767,7 +766,7 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	require.Equal(t, "Prism Cloud Subscription Pro", got)
 
 	// 4. Main-site order preserves existing main affixes & default behavior.
-	mainOrder := &dbent.PaymentOrder{ID: 3}
+	mainOrder := &PaymentOrder{ID: 3}
 	got = paySvc.buildPaymentSubjectForOrder(ctx, mainOrder, nil, 100, mainCfg, nil)
 	require.Equal(t, "MainBrand 100.00 Official", got)
 

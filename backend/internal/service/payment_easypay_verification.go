@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/shopspring/decimal"
@@ -15,7 +14,7 @@ import (
 // requests and notifications share the same signing scheme. Query the order's
 // original provider using our persisted order number before any paid/fulfillment
 // mutation. Never query by a transaction identifier supplied in the callback.
-func (s *PaymentService) verifyEasyPaySettlement(ctx context.Context, order *dbent.PaymentOrder, callbackTradeNo string, callbackAmount float64) error {
+func (s *PaymentService) verifyEasyPaySettlement(ctx context.Context, order *PaymentOrder, callbackTradeNo string, callbackAmount float64) error {
 	if strings.TrimSpace(callbackTradeNo) == "" {
 		return fmt.Errorf("easypay verification: missing callback trade_no")
 	}

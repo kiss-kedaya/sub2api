@@ -147,6 +147,7 @@ func TestPaymentServiceDashboardAndListOrders_NarrowSelectAndParallel(t *testing
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsurePaymentSQLiteTables(context.Background(), db))
 
 	ctx := context.Background()
 	now := time.Now()
@@ -166,69 +167,69 @@ func TestPaymentServiceDashboardAndListOrders_NarrowSelectAndParallel(t *testing
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.PaymentOrder.Create().
-		SetID(1000000001).
-		SetUserID(alice.ID).
-		SetUserEmail(alice.Email).
-		SetUserName(alice.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE4-RC-1").
-		SetOutTradeNo("sub2_wave4_1").
-		SetPaymentType("alipay").
-		SetPaymentTradeNo("").
-		SetOrderType("balance").
-		SetStatus(OrderStatusCompleted).
-		SetPaidAt(now).
-		SetExpiresAt(expires).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetQrCodeImg("data:image/png;base64,HUGE_PAYLOAD_SHOULD_NOT_BE_LOADED").
-		SetProviderSnapshot(map[string]any{"currency": "CNY"}).
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:               1000000001,
+		UserID:           alice.ID,
+		UserEmail:        alice.Email,
+		UserName:         alice.Username,
+		Amount:           100,
+		PayAmount:        100,
+		FeeRate:          0,
+		RechargeCode:     "WAVE4-RC-1",
+		OutTradeNo:       "sub2_wave4_1",
+		PaymentType:      "alipay",
+		PaymentTradeNo:   "",
+		OrderType:        "balance",
+		Status:           OrderStatusCompleted,
+		PaidAt:           testPtr(now),
+		ExpiresAt:        expires,
+		ClientIP:         "127.0.0.1",
+		SrcHost:          "api.example.com",
+		QrCodeImg:        testPtr("data:image/png;base64,HUGE_PAYLOAD_SHOULD_NOT_BE_LOADED"),
+		ProviderSnapshot: map[string]any{"currency": "CNY"},
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentOrder.Create().
-		SetID(1000000002).
-		SetUserID(bob.ID).
-		SetUserEmail(bob.Email).
-		SetUserName(bob.Username).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE4-RC-2").
-		SetOutTradeNo("sub2_wave4_2").
-		SetPaymentType("stripe").
-		SetPaymentTradeNo("").
-		SetOrderType("balance").
-		SetStatus(OrderStatusCompleted).
-		SetPaidAt(yesterday).
-		SetExpiresAt(expires).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderSnapshot(map[string]any{"currency": "USD"}).
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:               1000000002,
+		UserID:           bob.ID,
+		UserEmail:        bob.Email,
+		UserName:         bob.Username,
+		Amount:           50,
+		PayAmount:        50,
+		FeeRate:          0,
+		RechargeCode:     "WAVE4-RC-2",
+		OutTradeNo:       "sub2_wave4_2",
+		PaymentType:      "stripe",
+		PaymentTradeNo:   "",
+		OrderType:        "balance",
+		Status:           OrderStatusCompleted,
+		PaidAt:           testPtr(yesterday),
+		ExpiresAt:        expires,
+		ClientIP:         "127.0.0.1",
+		SrcHost:          "api.example.com",
+		ProviderSnapshot: map[string]any{"currency": "USD"},
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentOrder.Create().
-		SetID(1000000003).
-		SetUserID(alice.ID).
-		SetUserEmail(alice.Email).
-		SetUserName(alice.Username).
-		SetAmount(25).
-		SetPayAmount(25).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE4-RC-3").
-		SetOutTradeNo("sub2_wave4_3").
-		SetPaymentType("alipay").
-		SetPaymentTradeNo("").
-		SetOrderType("balance").
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(expires).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:             1000000003,
+		UserID:         alice.ID,
+		UserEmail:      alice.Email,
+		UserName:       alice.Username,
+		Amount:         25,
+		PayAmount:      25,
+		FeeRate:        0,
+		RechargeCode:   "WAVE4-RC-3",
+		OutTradeNo:     "sub2_wave4_3",
+		PaymentType:    "alipay",
+		PaymentTradeNo: "",
+		OrderType:      "balance",
+		Status:         OrderStatusPending,
+		ExpiresAt:      expires,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{entClient: client}

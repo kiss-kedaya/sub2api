@@ -87,15 +87,13 @@ type User struct {
 type UserEdges struct {
 	// APIKeys holds the value of the api_keys edge.
 	APIKeys []*APIKey `json:"api_keys,omitempty"`
-	// PaymentOrders holds the value of the payment_orders edge.
-	PaymentOrders []*PaymentOrder `json:"payment_orders,omitempty"`
 	// AuthIdentities holds the value of the auth_identities edge.
 	AuthIdentities []*AuthIdentity `json:"auth_identities,omitempty"`
 	// PendingAuthSessions holds the value of the pending_auth_sessions edge.
 	PendingAuthSessions []*PendingAuthSession `json:"pending_auth_sessions,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [4]bool
+	loadedTypes [3]bool
 }
 
 // APIKeysOrErr returns the APIKeys value or an error if the edge
@@ -107,19 +105,10 @@ func (e UserEdges) APIKeysOrErr() ([]*APIKey, error) {
 	return nil, &NotLoadedError{edge: "api_keys"}
 }
 
-// PaymentOrdersOrErr returns the PaymentOrders value or an error if the edge
-// was not loaded in eager-loading.
-func (e UserEdges) PaymentOrdersOrErr() ([]*PaymentOrder, error) {
-	if e.loadedTypes[1] {
-		return e.PaymentOrders, nil
-	}
-	return nil, &NotLoadedError{edge: "payment_orders"}
-}
-
 // AuthIdentitiesOrErr returns the AuthIdentities value or an error if the edge
 // was not loaded in eager-loading.
 func (e UserEdges) AuthIdentitiesOrErr() ([]*AuthIdentity, error) {
-	if e.loadedTypes[2] {
+	if e.loadedTypes[1] {
 		return e.AuthIdentities, nil
 	}
 	return nil, &NotLoadedError{edge: "auth_identities"}
@@ -128,7 +117,7 @@ func (e UserEdges) AuthIdentitiesOrErr() ([]*AuthIdentity, error) {
 // PendingAuthSessionsOrErr returns the PendingAuthSessions value or an error if the edge
 // was not loaded in eager-loading.
 func (e UserEdges) PendingAuthSessionsOrErr() ([]*PendingAuthSession, error) {
-	if e.loadedTypes[3] {
+	if e.loadedTypes[2] {
 		return e.PendingAuthSessions, nil
 	}
 	return nil, &NotLoadedError{edge: "pending_auth_sessions"}
@@ -374,11 +363,6 @@ func (_m *User) Value(name string) (ent.Value, error) {
 // QueryAPIKeys queries the "api_keys" edge of the User entity.
 func (_m *User) QueryAPIKeys() *APIKeyQuery {
 	return NewUserClient(_m.config).QueryAPIKeys(_m)
-}
-
-// QueryPaymentOrders queries the "payment_orders" edge of the User entity.
-func (_m *User) QueryPaymentOrders() *PaymentOrderQuery {
-	return NewUserClient(_m.config).QueryPaymentOrders(_m)
 }
 
 // QueryAuthIdentities queries the "auth_identities" edge of the User entity.

@@ -2,16 +2,16 @@ package payment
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 )
 
 // Strategy represents a load balancing strategy for provider instance selection.
@@ -70,9 +70,25 @@ func wxpayJSAPIAppIDFromContext(ctx context.Context) string {
 	return strings.TrimSpace(appID)
 }
 
+type providerInstanceRow struct {
+	ID                        int64
+	ProviderKey               string
+	Name                      string
+	Config                    string
+	SupportedTypes            string
+	Enabled                   bool
+	PaymentMode               string
+	SortOrder                 int
+	Limits                    string
+	RefundEnabled             bool
+	AllowUserRefund           bool
+	RechargeFeeRate           *float64
+	BalanceRechargeMultiplier *float64
+}
+
 // instanceCandidate pairs an instance with its pre-fetched daily usage.
 type instanceCandidate struct {
-	inst      *dbent.PaymentProviderInstance
+	inst      *providerInstanceRow
 	dailyUsed float64 // includes PENDING orders
 }
 
@@ -122,20 +138,64 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 	ctx context.Context,
 	providerKey string,
 	paymentType PaymentType,
-) ([]*dbent.PaymentProviderInstance, error) {
-	query := lb.db.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.Enabled(true))
+) ([]*providerInstanceRow, error) {
+	query := `SELECT id, provider_key, name, config, supported_types, enabled, payment_mode,
+		sort_order, limits, refund_enabled, allow_user_refund,
+		recharge_fee_rate, balance_recharge_multiplier
+		FROM payment_provider_instances
+		WHERE enabled = TRUE`
+	args := make([]any, 0, 1)
 	if providerKey != "" {
-		query = query.Where(paymentproviderinstance.ProviderKey(providerKey))
+		query += ` AND provider_key = $1`
+		args = append(args, providerKey)
 	}
-	instances, err := query.
-		Order(dbent.Asc(paymentproviderinstance.FieldSortOrder)).
-		All(ctx)
+	query += ` ORDER BY sort_order ASC`
+
+	rows, err := lb.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query provider instances: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 
-	var matched []*dbent.PaymentProviderInstance
+	var instances []*providerInstanceRow
+	for rows.Next() {
+		var (
+			inst            providerInstanceRow
+			rechargeFeeRate sql.NullFloat64
+			balanceMult     sql.NullFloat64
+		)
+		if scanErr := rows.Scan(
+			&inst.ID,
+			&inst.ProviderKey,
+			&inst.Name,
+			&inst.Config,
+			&inst.SupportedTypes,
+			&inst.Enabled,
+			&inst.PaymentMode,
+			&inst.SortOrder,
+			&inst.Limits,
+			&inst.RefundEnabled,
+			&inst.AllowUserRefund,
+			&rechargeFeeRate,
+			&balanceMult,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan provider instances: %w", scanErr)
+		}
+		if rechargeFeeRate.Valid {
+			v := rechargeFeeRate.Float64
+			inst.RechargeFeeRate = &v
+		}
+		if balanceMult.Valid {
+			v := balanceMult.Float64
+			inst.BalanceRechargeMultiplier = &v
+		}
+		instances = append(instances, &inst)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query provider instances: %w", err)
+	}
+
+	var matched []*providerInstanceRow
 	expectedWxpayJSAPIAppID := wxpayJSAPIAppIDFromContext(ctx)
 	for _, inst := range instances {
 		// Stripe: match by provider_key because supported_types lists sub-types (card,link,alipay,wxpay),
@@ -168,48 +228,63 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 // Usage includes PENDING orders to avoid over-committing capacity.
 func (lb *DefaultLoadBalancer) attachDailyUsage(
 	ctx context.Context,
-	instances []*dbent.PaymentProviderInstance,
+	instances []*providerInstanceRow,
 ) []instanceCandidate {
-	todayStart := startOfDay(time.Now())
+	if len(instances) == 0 {
+		return nil
+	}
+	todayStart := startOfDay(time.Now()).UTC()
 
-	// Collect instance IDs.
-	ids := make([]string, len(instances))
+	// Collect instance IDs and build parameterized placeholders.
+	args := make([]any, 0, len(instances)+5)
+	idPlaceholders := make([]string, len(instances))
 	for i, inst := range instances {
-		ids[i] = fmt.Sprintf("%d", inst.ID)
+		args = append(args, strconv.FormatInt(inst.ID, 10))
+		idPlaceholders[i] = fmt.Sprintf("$%d", len(args))
 	}
+	statusStart := len(args) + 1
+	args = append(args, OrderStatusPending, OrderStatusPaid, OrderStatusCompleted, OrderStatusRecharging, todayStart)
 
-	// Batch query: sum pay_amount grouped by provider_instance_id.
-	type row struct {
-		InstanceID string  `json:"provider_instance_id"`
-		Sum        float64 `json:"sum"`
-	}
-	var rows []row
-	err := lb.db.PaymentOrder.Query().
-		Where(
-			paymentorder.ProviderInstanceIDIn(ids...),
-			paymentorder.StatusIn(
-				OrderStatusPending, OrderStatusPaid,
-				OrderStatusCompleted, OrderStatusRecharging,
-			),
-			paymentorder.CreatedAtGTE(todayStart),
-		).
-		GroupBy(paymentorder.FieldProviderInstanceID).
-		Aggregate(dbent.Sum(paymentorder.FieldPayAmount)).
-		Scan(ctx, &rows)
+	query := fmt.Sprintf(
+		`SELECT provider_instance_id, COALESCE(SUM(pay_amount), 0)
+		 FROM payment_orders
+		 WHERE provider_instance_id IN (%s)
+		   AND status IN ($%d, $%d, $%d, $%d)
+		   AND created_at >= $%d
+		 GROUP BY provider_instance_id`,
+		strings.Join(idPlaceholders, ","),
+		statusStart, statusStart+1, statusStart+2, statusStart+3, statusStart+4,
+	)
+
+	usageMap := make(map[string]float64, len(instances))
+	rows, err := lb.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		slog.Warn("batch daily usage query failed, treating all as zero", "error", err)
-	}
-
-	usageMap := make(map[string]float64, len(rows))
-	for _, r := range rows {
-		usageMap[r.InstanceID] = r.Sum
+	} else {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				instID sql.NullString
+				sum    float64
+			)
+			if scanErr := rows.Scan(&instID, &sum); scanErr != nil {
+				slog.Warn("batch daily usage scan failed, treating remaining as zero", "error", scanErr)
+				break
+			}
+			if instID.Valid {
+				usageMap[instID.String] = sum
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			slog.Warn("batch daily usage iteration failed", "error", rowsErr)
+		}
 	}
 
 	candidates := make([]instanceCandidate, len(instances))
 	for i, inst := range instances {
 		candidates[i] = instanceCandidate{
 			inst:      inst,
-			dailyUsed: usageMap[fmt.Sprintf("%d", inst.ID)],
+			dailyUsed: usageMap[strconv.FormatInt(inst.ID, 10)],
 		}
 	}
 	return candidates
@@ -246,7 +321,7 @@ func filterByLimits(candidates []instanceCandidate, paymentType PaymentType, ord
 }
 
 // getInstanceChannelLimits returns the channel limits for a specific payment type.
-func getInstanceChannelLimits(inst *dbent.PaymentProviderInstance, paymentType PaymentType) ChannelLimits {
+func getInstanceChannelLimits(inst *providerInstanceRow, paymentType PaymentType) ChannelLimits {
 	if inst.Limits == "" {
 		return ChannelLimits{}
 	}
@@ -292,7 +367,7 @@ func pickLeastAmount(candidates []instanceCandidate) instanceCandidate {
 	return best
 }
 
-func (lb *DefaultLoadBalancer) buildSelection(selected *dbent.PaymentProviderInstance) (*InstanceSelection, error) {
+func (lb *DefaultLoadBalancer) buildSelection(selected *providerInstanceRow) (*InstanceSelection, error) {
 	config, err := lb.decryptConfig(selected.Config)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt instance %d config: %w", selected.ID, err)
@@ -351,26 +426,35 @@ func (lb *DefaultLoadBalancer) decryptConfig(stored string) (map[string]string, 
 
 // GetInstanceDailyAmount returns the total completed order amount for an instance today.
 func (lb *DefaultLoadBalancer) GetInstanceDailyAmount(ctx context.Context, instanceID string) (float64, error) {
-	todayStart := startOfDay(time.Now())
+	todayStart := startOfDay(time.Now()).UTC()
 
-	var result []struct {
-		Sum float64 `json:"sum"`
-	}
-	err := lb.db.PaymentOrder.Query().
-		Where(
-			paymentorder.ProviderInstanceID(instanceID),
-			paymentorder.StatusIn(OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging),
-			paymentorder.PaidAtGTE(todayStart),
-		).
-		Aggregate(dbent.Sum(paymentorder.FieldPayAmount)).
-		Scan(ctx, &result)
+	rows, err := lb.db.QueryContext(
+		ctx,
+		`SELECT COALESCE(SUM(pay_amount), 0)
+		 FROM payment_orders
+		 WHERE provider_instance_id = $1
+		   AND status IN ($2, $3, $4)
+		   AND paid_at >= $5`,
+		instanceID, OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging, todayStart,
+	)
 	if err != nil {
 		return 0, fmt.Errorf("query daily amount: %w", err)
 	}
-	if len(result) > 0 {
-		return result[0].Sum, nil
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return 0, fmt.Errorf("query daily amount: %w", err)
+		}
+		return 0, nil
 	}
-	return 0, nil
+	var sum float64
+	if err := rows.Scan(&sum); err != nil {
+		return 0, fmt.Errorf("query daily amount: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("query daily amount: %w", err)
+	}
+	return sum, nil
 }
 
 func startOfDay(t time.Time) time.Time {
@@ -424,9 +508,23 @@ func resolveWxpayJSAPIAppID(config map[string]string) string {
 
 // GetInstanceConfig decrypts and returns the configuration for a provider instance by ID.
 func (lb *DefaultLoadBalancer) GetInstanceConfig(ctx context.Context, instanceID int64) (map[string]string, error) {
-	inst, err := lb.db.PaymentProviderInstance.Get(ctx, instanceID)
+	rows, err := lb.db.QueryContext(ctx, `SELECT config FROM payment_provider_instances WHERE id = $1`, instanceID)
 	if err != nil {
 		return nil, fmt.Errorf("get instance %d: %w", instanceID, err)
 	}
-	return lb.decryptConfig(inst.Config)
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("get instance %d: %w", instanceID, err)
+		}
+		return nil, fmt.Errorf("get instance %d: %w", instanceID, sql.ErrNoRows)
+	}
+	var configStr string
+	if err := rows.Scan(&configStr); err != nil {
+		return nil, fmt.Errorf("get instance %d: %w", instanceID, err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("get instance %d: %w", instanceID, err)
+	}
+	return lb.decryptConfig(configStr)
 }

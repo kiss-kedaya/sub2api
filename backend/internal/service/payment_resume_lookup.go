@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token string) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token string) (*PaymentOrder, error) {
 	claims, err := s.paymentResume().ParseToken(strings.TrimSpace(token))
 	if err != nil {
 		return nil, err
 	}
 
-	order, err := s.entClient.PaymentOrder.Get(ctx, claims.OrderID)
+	order, err := GetPaymentOrderByID(ctx, s.entClient, claims.OrderID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
 		return nil, fmt.Errorf("get order by resume token: %w", err)
@@ -48,7 +47,7 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 	if order.Status == OrderStatusPending || order.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, order)
 		if result == checkPaidResultAlreadyPaid {
-			order, err = s.entClient.PaymentOrder.Get(ctx, order.ID)
+			order, err = GetPaymentOrderByID(ctx, s.entClient, order.ID)
 			if err != nil {
 				return nil, fmt.Errorf("reload order by resume token: %w", err)
 			}

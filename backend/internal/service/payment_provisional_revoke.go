@@ -272,12 +272,12 @@ func (s *PaymentService) RevokeProvisionalDepositCredit(ctx context.Context, in 
 	if err != nil {
 		return nil, fmt.Errorf("provisional revocation: encode audit detail: %w", err)
 	}
-	if _, err := tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(orderID.Int64, 10)).
-		SetAction(auditDepositProvisionalRevoked).
-		SetOperator("system").
-		SetDetail(string(detail)).
-		Save(txCtx); err != nil {
+	if _, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(orderID.Int64, 10),
+		Action:   auditDepositProvisionalRevoked,
+		Operator: "system",
+		Detail:   string(detail),
+	}); err != nil {
 		return nil, fmt.Errorf("provisional revocation: write audit log: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -403,7 +403,7 @@ func (s *PaymentService) reverseSubsiteCommissionForProvisionalRevoke(
 			})
 			return
 		}
-		order, err := s.entClient.PaymentOrder.Get(revCtx, orderID)
+		order, err := GetPaymentOrderByID(revCtx, s.entClient, orderID)
 		if err != nil || order == nil {
 			if err == nil {
 				err = errors.New("payment order not found")

@@ -6,14 +6,12 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -486,12 +484,7 @@ func TestLedgerService_RunPostCommitSettlement_TimeoutProvidesLiveHookContext(t 
 	require.NoError(t, globalHookCtxErr, "service-level OnPostCommitStepError hook must receive a live context after stepCtx timeout")
 	require.True(t, globalHasDeadline, "service-level OnPostCommitStepError hook context must remain bounded")
 
-	audits, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ("99123"),
-			paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSAL_FAILED"),
-		).
-		All(ctx)
+	audits, err := testListPaymentAuditLogsByAction(ctx, client, 99123, "AFFILIATE_REBATE_REVERSAL_FAILED")
 	require.NoError(t, err)
 	require.Len(t, audits, 1, "durable audit log must persist even when stepCtx timed out")
 }
@@ -540,25 +533,25 @@ func TestPaymentRefund_LedgerServicePostCommitFailureHookCapturesReversalErrors(
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	user := newTransactionalBalanceUser(t, client, 100)
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("LEDGER-POST-COMMIT-1").
-		SetOutTradeNo("ledger_post_commit_1").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_ledger_post_commit_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusRefunding).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetSubsiteID(77).
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         100,
+		PayAmount:      100,
+		FeeRate:        0,
+		RechargeCode:   "LEDGER-POST-COMMIT-1",
+		OutTradeNo:     "ledger_post_commit_1",
+		PaymentType:    payment.TypeStripe,
+		PaymentTradeNo: "pi_ledger_post_commit_1",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusRefunding,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         testPtr(time.Now()),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+		SubsiteID:      testPtr(int64(77)),
+	})
 	require.NoError(t, err)
 
 	errRebateDown := errors.New("affiliate ledger timeout")
@@ -610,23 +603,13 @@ func TestPaymentRefund_LedgerServicePostCommitFailureHookCapturesReversalErrors(
 	require.Len(t, failedStepErrs, 1)
 	require.ErrorIs(t, failedStepErrs[0], errRebateDown)
 
-	failAudits, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSAL_FAILED"),
-		).
-		All(ctx)
+	failAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "AFFILIATE_REBATE_REVERSAL_FAILED")
 	require.NoError(t, err)
 	require.Len(t, failAudits, 1)
 
 	// 2. Subsite commission reversal still ran despite affiliate failure and invalidated auth cache.
 	require.Equal(t, int32(1), subsiteRepo.called.Load())
-	revAudits, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("SUBSITE_COMMISSION_REVERSED"),
-		).
-		All(ctx)
+	revAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "SUBSITE_COMMISSION_REVERSED")
 	require.NoError(t, err)
 	require.Len(t, revAudits, 1)
 

@@ -18,7 +18,6 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -118,7 +117,7 @@ func (r *m3OrdersSubsiteRepo) GetSubsitePaymentOrderByID(ctx context.Context, su
 	if subsiteID <= 0 || ownerUserID <= 0 || orderID <= 0 || r.entClient == nil {
 		return nil, ErrSubsiteOrderNotFound
 	}
-	o, err := r.entClient.PaymentOrder.Get(ctx, orderID)
+	o, err := GetPaymentOrderByID(ctx, r.entClient, orderID)
 	if err != nil {
 		return nil, ErrSubsiteOrderNotFound
 	}
@@ -129,9 +128,7 @@ func (r *m3OrdersSubsiteRepo) GetSubsitePaymentOrderByID(ctx context.Context, su
 	if o.SubsiteID == nil || *o.SubsiteID != subsiteID || u.SubsiteID == nil || *u.SubsiteID != subsiteID || u.Role == RoleAdmin || o.UserID == ownerUserID {
 		return nil, ErrSubsiteOrderNotFound
 	}
-	logs, _ := r.entClient.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10))).
-		All(ctx)
+	logs, _ := testListPaymentAuditLogs(ctx, r.entClient, orderID)
 	meta := BuildOrderRefundMetaFromAuditLogs(o, logs)
 	bal := u.Balance
 	r.mu.Lock()
@@ -499,7 +496,7 @@ type m3OrderRefundHarness struct {
 	subsite         *Subsite
 	owner           *dbent.User
 	customer        *dbent.User
-	inst            *dbent.PaymentProviderInstance
+	inst            *PaymentProviderInstance
 	consoleSvc      *SubsiteConsoleService
 	paymentSvc      *PaymentService
 }
@@ -519,6 +516,7 @@ func newM3OrderRefundHarness(t *testing.T, initialCustomerBalance float64, subsi
 	require.NoError(t, err)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsurePaymentSQLiteTables(ctx, sqlDB))
 	_, err = client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
@@ -543,14 +541,14 @@ func newM3OrderRefundHarness(t *testing.T, initialCustomerBalance float64, subsi
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-m3-test").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-m3-test",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	subRepo := newM3OrdersSubsiteRepo(client)
@@ -604,32 +602,31 @@ func newM3OrderRefundHarness(t *testing.T, initialCustomerBalance float64, subsi
 	}
 }
 
-func (h *m3OrderRefundHarness) createBalanceOrder(t *testing.T, user *dbent.User, subsiteID *int64, outTradeNo string, amount float64) *dbent.PaymentOrder {
+func (h *m3OrderRefundHarness) createBalanceOrder(t *testing.T, user *dbent.User, subsiteID *int64, outTradeNo string, amount float64) *PaymentOrder {
 	t.Helper()
-	b := h.client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(amount).
-		SetPayAmount(amount).
-		SetFeeRate(0).
-		SetRechargeCode("RC-" + outTradeNo).
-		SetOutTradeNo(outTradeNo).
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_secret_" + outTradeNo).
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetCompletedAt(time.Now()).
-		SetClientIP("10.0.0.55").
-		SetSrcHost("sub10.example.com").
-		SetProviderInstanceID(strconv.FormatInt(h.inst.ID, 10)).
-		SetProviderKey(payment.TypeStripe)
-	if subsiteID != nil {
-		b = b.SetSubsiteID(*subsiteID)
-	}
-	order, err := b.Save(context.Background())
+	now := time.Now()
+	order, err := CreatePaymentOrder(context.Background(), h.client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             amount,
+		PayAmount:          amount,
+		FeeRate:            0,
+		RechargeCode:       "RC-" + outTradeNo,
+		OutTradeNo:         outTradeNo,
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_secret_" + outTradeNo,
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          now.Add(time.Hour),
+		PaidAt:             testPtr(now),
+		CompletedAt:        testPtr(now),
+		ClientIP:           "10.0.0.55",
+		SrcHost:            "sub10.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(h.inst.ID, 10)),
+		ProviderKey:        testPtr(payment.TypeStripe),
+		SubsiteID:          subsiteID,
+	})
 	require.NoError(t, err)
 	return order
 }
@@ -749,21 +746,21 @@ func TestSubsiteM3_ChannelC_RefundRequestTenantIsolationAndValidation(t *testing
 
 	// 4. Order detail & audit log redaction strips provider/trade/admin/error secrets
 	baseTime := time.Now().UTC()
-	_, err = h.client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(ownedOrder.ID, 10)).
-		SetAction("ORDER_PAID").
-		SetOperator(payment.TypeAlipay).
-		SetDetail(`{"tradeNo":"2026secretTradeNo","paidAmount":50,"expectedProvider":"alipay","rechargeCode":"RC-SECRET"}`).
-		SetCreatedAt(baseTime.Add(-time.Minute)).
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, h.client, &PaymentAuditLog{
+		OrderID:   strconv.FormatInt(ownedOrder.ID, 10),
+		Action:    "ORDER_PAID",
+		Operator:  payment.TypeAlipay,
+		Detail:    `{"tradeNo":"2026secretTradeNo","paidAmount":50,"expectedProvider":"alipay","rechargeCode":"RC-SECRET"}`,
+		CreatedAt: baseTime.Add(-time.Minute),
+	})
 	require.NoError(t, err)
-	_, err = h.client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(ownedOrder.ID, 10)).
-		SetAction("REFUND_REJECTED").
-		SetOperator("admin").
-		SetDetail(`{"adminId":888,"reason":"nope","error":"raw gateway err","refundAmount":25}`).
-		SetCreatedAt(baseTime).
-		Save(ctx)
+	_, err = CreatePaymentAuditLog(ctx, h.client, &PaymentAuditLog{
+		OrderID:   strconv.FormatInt(ownedOrder.ID, 10),
+		Action:    "REFUND_REJECTED",
+		Operator:  "admin",
+		Detail:    `{"adminId":888,"reason":"nope","error":"raw gateway err","refundAmount":25}`,
+		CreatedAt: baseTime,
+	})
 	require.NoError(t, err)
 
 	detail, err := h.consoleSvc.GetOwnerPaymentOrderDetail(ctx, h.subsite, ownedOrder.ID)
@@ -778,10 +775,11 @@ func TestSubsiteM3_ChannelC_RefundRequestTenantIsolationAndValidation(t *testing
 	}
 
 	// 5. Raw provider/SQL failed_reason is redacted to a standardized safe message for subsite owners (CWE-200).
-	_, err = h.client.PaymentOrder.UpdateOneID(ownedOrder.ID).
-		SetStatus(OrderStatusRefundFailed).
-		SetFailedReason("pq: relation payment_orders error; stripe merchant acct_secret_12345 failed on 10.254.0.1:5432").
-		Save(ctx)
+	_, err = h.client.ExecContext(ctx, `UPDATE payment_orders SET status = $1, failed_reason = $2 WHERE id = $3`,
+		OrderStatusRefundFailed,
+		"pq: relation payment_orders error; stripe merchant acct_secret_12345 failed on 10.254.0.1:5432",
+		ownedOrder.ID,
+	)
 	require.NoError(t, err)
 	failedDetail, err := h.consoleSvc.GetOwnerPaymentOrderDetail(ctx, h.subsite, ownedOrder.ID)
 	require.NoError(t, err)
@@ -1266,7 +1264,7 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 
 func TestSubsiteM3_SanitizePaymentAuditOperatorAndDetails(t *testing.T) {
 	now := time.Now().UTC()
-	logs := []*dbent.PaymentAuditLog{
+	logs := []*PaymentAuditLog{
 		{ID: 1, Action: "ORDER_CREATED", Operator: "user:42", Detail: `{"paymentAmount":50,"creditedAmount":50,"paymentType":"alipay","orderType":"balance"}`, CreatedAt: now},
 		{ID: 2, Action: "ORDER_PAID", Operator: "easypay", Detail: `{"tradeNo":"secret-trade","paidAmount":50}`, CreatedAt: now},
 		{ID: 3, Action: "REFUND_REJECTED", Operator: "admin", Detail: `{"adminId":99,"reason":"nope","error":"raw provider err","refundAmount":25}`, CreatedAt: now},

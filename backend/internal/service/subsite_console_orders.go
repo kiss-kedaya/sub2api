@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
@@ -30,7 +29,7 @@ type SubsiteUnsettledBalanceRepository interface {
 // subsite order detail inspection and refund request submission.
 // Subsite code NEVER calls PrepareRefund, ExecuteRefund, or QueryAndFinalizeRefund directly.
 type SubsitePaymentRefundService interface {
-	GetOrderAuditLogs(ctx context.Context, oid int64) ([]*dbent.PaymentAuditLog, error)
+	GetOrderAuditLogs(ctx context.Context, oid int64) ([]*PaymentAuditLog, error)
 	SubmitSubsiteRefundRequest(ctx context.Context, subsiteID, ownerUserID, orderID int64, amount float64, reason, idempotencyKey string) (*SubsiteRefundRequestOutcome, error)
 }
 
@@ -298,7 +297,7 @@ func (s *SubsiteConsoleService) SubmitOwnerOrderRefundRequest(
 	}, nil
 }
 
-func sanitizeSubsitePaymentAuditLogs(logs []*dbent.PaymentAuditLog) []SubsiteOrderAuditLogItem {
+func sanitizeSubsitePaymentAuditLogs(logs []*PaymentAuditLog) []SubsiteOrderAuditLogItem {
 	out := make([]SubsiteOrderAuditLogItem, 0, len(logs))
 	for _, entry := range logs {
 		if entry == nil {

@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/shopspring/decimal"
@@ -61,7 +60,7 @@ func TestSubsiteSecurity_N2_MultiPartialRefundReverses100Percent(t *testing.T) {
 		// Refund #1: $50 of $100 (prior refunded = 0) -> ratio = 50/100 = 0.5 -> reverses $5
 		paySvc.reverseSubsiteCommissionForRefund(ctx, &RefundPlan{
 			OrderID: 1001,
-			Order: &dbent.PaymentOrder{
+			Order: &PaymentOrder{
 				ID:        1001,
 				UserID:    501,
 				SubsiteID: &subID,
@@ -78,7 +77,7 @@ func TestSubsiteSecurity_N2_MultiPartialRefundReverses100Percent(t *testing.T) {
 		// Refund #2: $50 of $100 (prior refunded = 50) -> ratio = 50/(100-50) = 1.0 -> reverses remaining $5
 		paySvc.reverseSubsiteCommissionForRefund(ctx, &RefundPlan{
 			OrderID: 1001,
-			Order: &dbent.PaymentOrder{
+			Order: &PaymentOrder{
 				ID:        1001,
 				UserID:    501,
 				SubsiteID: &subID,
@@ -102,7 +101,7 @@ func TestSubsiteSecurity_N2_MultiPartialRefundReverses100Percent(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			paySvc.reverseSubsiteCommissionForRefund(ctx, &RefundPlan{
 				OrderID: 1002,
-				Order: &dbent.PaymentOrder{
+				Order: &PaymentOrder{
 					ID:        1002,
 					UserID:    502,
 					SubsiteID: &subID,

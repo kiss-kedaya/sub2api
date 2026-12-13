@@ -19,7 +19,7 @@ func newPaymentConfigEncryptionTestService(client *dbent.Client, key []byte) *Pa
 	return &PaymentConfigService{entClient: client, encryptionKey: key}
 }
 
-func createEncryptionTestProviderInstance(t *testing.T, svc *PaymentConfigService) *dbent.PaymentProviderInstance {
+func createEncryptionTestProviderInstance(t *testing.T, svc *PaymentConfigService) *PaymentProviderInstance {
 	t.Helper()
 	inst, err := svc.CreateProviderInstance(context.Background(), CreateProviderInstanceRequest{
 		ProviderKey:    payment.TypeStripe,
@@ -45,7 +45,7 @@ func TestCreateProviderInstanceStoresEncryptedConfig(t *testing.T) {
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 
 	created := createEncryptionTestProviderInstance(t, svc)
-	saved, err := client.PaymentProviderInstance.Get(ctx, created.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, created.ID)
 	require.NoError(t, err)
 
 	require.True(t, strings.HasPrefix(saved.Config, payment.ProviderConfigCipherPrefix),
@@ -68,7 +68,7 @@ func TestProviderConfigDecryptFailsClosedOnWrongKey(t *testing.T) {
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 	created := createEncryptionTestProviderInstance(t, svc)
 
-	saved, err := client.PaymentProviderInstance.Get(ctx, created.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, created.ID)
 	require.NoError(t, err)
 
 	wrongKeySvc := newPaymentConfigEncryptionTestService(client, []byte("ffffffffffffffffffffffffffffffff"))
@@ -95,7 +95,7 @@ func TestProviderConfigMissingKeyFailsClosedOnWrite(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "PAYMENT_ENCRYPTION_KEY_UNAVAILABLE", infraerrors.FromError(err).Reason)
 
-	count, countErr := client.PaymentProviderInstance.Query().Count(ctx)
+	count, countErr := paymentQueryCount(ctx, client, `SELECT COUNT(*) FROM payment_provider_instances`)
 	require.NoError(t, countErr)
 	require.Zero(t, count, "a failed encryption must not leave a plaintext row behind")
 }
@@ -116,13 +116,13 @@ func TestDecryptConfigReadsLegacyAndPlaintextRows(t *testing.T) {
 		{name: "legacy ciphertext", stored: legacyCiphertext},
 		{name: "pre-encryption plaintext", stored: `{"secretKey":"sk_live_plaintext"}`},
 	} {
-		inst, seedErr := client.PaymentProviderInstance.Create().
-			SetProviderKey(payment.TypeStripe).
-			SetName(tc.name).
-			SetConfig(tc.stored).
-			SetSupportedTypes(payment.TypeStripe).
-			SetEnabled(false).
-			Save(ctx)
+		inst, seedErr := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+			ProviderKey:    payment.TypeStripe,
+			Name:           tc.name,
+			Config:         tc.stored,
+			SupportedTypes: payment.TypeStripe,
+			Enabled:        false,
+		})
 		require.NoError(t, seedErr)
 
 		cfg, decryptErr := svc.decryptConfig(inst.Config)
@@ -137,13 +137,13 @@ func TestUpdateProviderInstanceReEncryptsPlaintextConfig(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("legacy-plaintext-update").
-		SetConfig(`{"secretKey":"sk_live_legacy","webhookSecret":"whsec_legacy"}`).
-		SetSupportedTypes(payment.TypeStripe).
-		SetEnabled(false).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "legacy-plaintext-update",
+		Config:         `{"secretKey":"sk_live_legacy","webhookSecret":"whsec_legacy"}`,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
 	require.NoError(t, err)
 
 	_, err = svc.UpdateProviderInstance(ctx, inst.ID, UpdateProviderInstanceRequest{
@@ -151,7 +151,7 @@ func TestUpdateProviderInstanceReEncryptsPlaintextConfig(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	saved, err := client.PaymentProviderInstance.Get(ctx, inst.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.True(t, payment.IsEncryptedProviderConfig(saved.Config))
 	require.NotContains(t, saved.Config, "sk_live_legacy")
@@ -169,19 +169,19 @@ func TestMigrateLegacyProviderConfigsEncryptsPlaintextRows(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("legacy-migrate").
-		SetConfig(`{"secretKey":"sk_live_migrate"}`).
-		SetSupportedTypes(payment.TypeStripe).
-		SetEnabled(false).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "legacy-migrate",
+		Config:         `{"secretKey":"sk_live_migrate"}`,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
 	require.NoError(t, err)
 	require.False(t, payment.IsEncryptedProviderConfig(inst.Config))
 
 	svc.MigrateLegacyProviderConfigs(ctx)
 
-	migrated, err := client.PaymentProviderInstance.Get(ctx, inst.ID)
+	migrated, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(migrated.Config, payment.ProviderConfigCipherPrefix))
 	require.NotContains(t, migrated.Config, "sk_live_migrate")
@@ -192,7 +192,7 @@ func TestMigrateLegacyProviderConfigsEncryptsPlaintextRows(t *testing.T) {
 
 	// Idempotent: a second run must not rewrite already-encrypted rows.
 	svc.MigrateLegacyProviderConfigs(ctx)
-	again, err := client.PaymentProviderInstance.Get(ctx, inst.ID)
+	again, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.Equal(t, migrated.Config, again.Config)
 }
@@ -203,13 +203,13 @@ func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("admin-list-legacy").
-		SetConfig(`{"secretKey":"sk_live_admin_list","publishableKey":"pk_live_public"}`).
-		SetSupportedTypes(payment.TypeStripe).
-		SetEnabled(false).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "admin-list-legacy",
+		Config:         `{"secretKey":"sk_live_admin_list","publishableKey":"pk_live_public"}`,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
 	require.NoError(t, err)
 
 	responses, err := svc.ListProviderInstancesWithConfig(ctx)
@@ -219,7 +219,7 @@ func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
 	require.Equal(t, "pk_live_public", responses[0].Config["publishableKey"])
 	require.NotContains(t, responses[0].Config, "secretKey")
 
-	saved, err := client.PaymentProviderInstance.Get(ctx, inst.ID)
+	saved, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.True(t, payment.IsEncryptedProviderConfig(saved.Config),
 		"admin read must lazily encrypt a legacy plaintext row")
@@ -232,18 +232,18 @@ func TestMigrateLegacyProviderConfigsWithoutKeyIsNoop(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, nil)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("legacy-no-key").
-		SetConfig(`{"secretKey":"sk_live_still_plaintext"}`).
-		SetSupportedTypes(payment.TypeStripe).
-		SetEnabled(false).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "legacy-no-key",
+		Config:         `{"secretKey":"sk_live_still_plaintext"}`,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
 	require.NoError(t, err)
 
 	svc.MigrateLegacyProviderConfigs(ctx)
 
-	unchanged, err := client.PaymentProviderInstance.Get(ctx, inst.ID)
+	unchanged, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.Equal(t, inst.Config, unchanged.Config)
 }

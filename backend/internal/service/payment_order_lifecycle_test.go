@@ -178,23 +178,23 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CHECKPAID-UPSTREAM-TRADE-NO").
-		SetOutTradeNo("sub2_checkpaid_trade_no_missing").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CHECKPAID-UPSTREAM-TRADE-NO",
+		OutTradeNo:     "sub2_checkpaid_trade_no_missing",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -257,7 +257,7 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 	require.Equal(t, OrderStatusCompleted, got.Status)
 	require.Equal(t, "upstream-trade-123", got.PaymentTradeNo)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Equal(t, "upstream-trade-123", reloaded.PaymentTradeNo)
@@ -279,23 +279,23 @@ func TestVerifyOrderByOutTradeNoRetriesZeroAmountPaidQueryOnce(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CHECKPAID-UPSTREAM-RETRY").
-		SetOutTradeNo("sub2_checkpaid_retry_zero_amount").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CHECKPAID-UPSTREAM-RETRY",
+		OutTradeNo:     "sub2_checkpaid_retry_zero_amount",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -377,23 +377,23 @@ func TestVerifyOrderByOutTradeNoRejectsPaidQueryWithZeroAmount(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CHECKPAID-ZERO-AMOUNT").
-		SetOutTradeNo("sub2_checkpaid_zero_amount").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CHECKPAID-ZERO-AMOUNT",
+		OutTradeNo:     "sub2_checkpaid_zero_amount",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -449,7 +449,7 @@ func TestVerifyOrderByOutTradeNoRejectsPaidQueryWithZeroAmount(t *testing.T) {
 	require.Equal(t, OrderStatusPending, got.Status)
 	require.Empty(t, got.PaymentTradeNo)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPending, reloaded.Status)
 	require.Empty(t, reloaded.PaymentTradeNo)
@@ -469,23 +469,23 @@ func TestVerifyOrderByOutTradeNoDoesNotCancelUnpaidUpstreamOrder(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CHECKPAID-PENDING").
-		SetOutTradeNo("sub2_checkpaid_pending").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CHECKPAID-PENDING",
+		OutTradeNo:     "sub2_checkpaid_pending",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	registry := payment.NewRegistry()
@@ -510,7 +510,7 @@ func TestVerifyOrderByOutTradeNoDoesNotCancelUnpaidUpstreamOrder(t *testing.T) {
 	require.Equal(t, order.OutTradeNo, provider.lastQueryTradeNo)
 	require.Zero(t, provider.cancelCalls)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPending, reloaded.Status)
 }
@@ -526,23 +526,23 @@ func TestCancelOrderStillClosesUnpaidUpstreamOrder(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CANCEL-PENDING").
-		SetOutTradeNo("sub2_cancel_pending").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CANCEL-PENDING",
+		OutTradeNo:     "sub2_cancel_pending",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	registry := payment.NewRegistry()
@@ -567,7 +567,7 @@ func TestCancelOrderStillClosesUnpaidUpstreamOrder(t *testing.T) {
 	require.Equal(t, order.OutTradeNo, provider.lastCancelTradeNo)
 	require.Equal(t, 1, provider.cancelCalls)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCancelled, reloaded.Status)
 }
@@ -583,23 +583,23 @@ func TestReconcilePendingPaymentOrdersBackfillsPaidOrder(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("WXPAY-RECONCILE").
-		SetOutTradeNo("sub2_wxpay_reconcile").
-		SetPaymentType(payment.TypeWxpay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         50,
+		PayAmount:      50,
+		FeeRate:        0,
+		RechargeCode:   "WXPAY-RECONCILE",
+		OutTradeNo:     "sub2_wxpay_reconcile",
+		PaymentType:    payment.TypeWxpay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -666,7 +666,7 @@ func TestReconcilePendingPaymentOrdersBackfillsPaidOrder(t *testing.T) {
 	require.Equal(t, order.OutTradeNo, provider.lastQueryTradeNo)
 	require.Zero(t, provider.cancelCalls)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Equal(t, "wxpay-upstream-trade-123", reloaded.PaymentTradeNo)
@@ -685,23 +685,23 @@ func TestReconcilePendingPaymentOrdersQueriesAlipayOrder(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("ALIPAY-RECONCILE").
-		SetOutTradeNo("sub2_alipay_reconcile").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         50,
+		PayAmount:      50,
+		FeeRate:        0,
+		RechargeCode:   "ALIPAY-RECONCILE",
+		OutTradeNo:     "sub2_alipay_reconcile",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	registry := payment.NewRegistry()
@@ -738,23 +738,23 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 		Save(ctx)
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("CHECKPAID-EXISTING-TRADE-NO").
-		SetOutTradeNo("sub2_checkpaid_use_out_trade_no").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("upstream-trade-existing").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         88,
+		PayAmount:      88,
+		FeeRate:        0,
+		RechargeCode:   "CHECKPAID-EXISTING-TRADE-NO",
+		OutTradeNo:     "sub2_checkpaid_use_out_trade_no",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "upstream-trade-existing",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -820,17 +820,17 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 func TestPaymentOrderAllowsRegistryFallbackOnlyForLegacyOrdersWithoutPinnedProviderState(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, paymentOrderAllowsRegistryFallback(&dbent.PaymentOrder{
+	require.True(t, paymentOrderAllowsRegistryFallback(&PaymentOrder{
 		PaymentType: payment.TypeAlipay,
 	}))
 
 	instanceID := "12"
-	require.False(t, paymentOrderAllowsRegistryFallback(&dbent.PaymentOrder{
+	require.False(t, paymentOrderAllowsRegistryFallback(&PaymentOrder{
 		PaymentType:        payment.TypeAlipay,
 		ProviderInstanceID: &instanceID,
 	}))
 
-	require.False(t, paymentOrderAllowsRegistryFallback(&dbent.PaymentOrder{
+	require.False(t, paymentOrderAllowsRegistryFallback(&PaymentOrder{
 		PaymentType: payment.TypeAlipay,
 		ProviderSnapshot: map[string]any{
 			"schema_version":       2,
@@ -842,7 +842,7 @@ func TestPaymentOrderAllowsRegistryFallbackOnlyForLegacyOrdersWithoutPinnedProvi
 func TestPaymentOrderQueryReferenceUsesOutTradeNoForOfficialProviders(t *testing.T) {
 	t.Parallel()
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType:    payment.TypeWxpay,
 		OutTradeNo:     "sub2_out_trade_no",
 		PaymentTradeNo: "wx-transaction-id",
@@ -867,6 +867,7 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsurePaymentSQLiteTables(context.Background(), db))
 	return client
 }
 
@@ -884,24 +885,24 @@ func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.
 		Save(ctx)
 	require.NoError(t, err)
 
-	createOrder := func(outTradeNo string, expiresAt time.Time) *dbent.PaymentOrder {
-		order, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetAmount(100).
-			SetPayAmount(100).
-			SetFeeRate(0).
-			SetRechargeCode("RC-" + outTradeNo).
-			SetOutTradeNo(outTradeNo).
-			SetPaymentType(payment.TypeAlipay).
-			SetPaymentTradeNo("").
-			SetOrderType(payment.OrderTypeBalance).
-			SetStatus(OrderStatusPending).
-			SetExpiresAt(expiresAt).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			Save(ctx)
+	createOrder := func(outTradeNo string, expiresAt time.Time) *PaymentOrder {
+		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:         user.ID,
+			UserEmail:      user.Email,
+			UserName:       user.Username,
+			Amount:         100,
+			PayAmount:      100,
+			FeeRate:        0,
+			RechargeCode:   "RC-" + outTradeNo,
+			OutTradeNo:     outTradeNo,
+			PaymentType:    payment.TypeAlipay,
+			PaymentTradeNo: "",
+			OrderType:      payment.OrderTypeBalance,
+			Status:         OrderStatusPending,
+			ExpiresAt:      expiresAt,
+			ClientIP:       "127.0.0.1",
+			SrcHost:        "api.example.com",
+		})
 		require.NoError(t, err)
 		return order
 	}
@@ -918,11 +919,11 @@ func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.
 	require.Equal(t, 1, expired)
 	require.Zero(t, provider.cancelCalls, "an order whose upstream status is unknown must not be closed upstream")
 
-	reloaded, err := client.PaymentOrder.Get(ctx, justTimedOut.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, justTimedOut.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPending, reloaded.Status, "a failed upstream query must not expire the order")
 
-	reloaded, err = client.PaymentOrder.Get(ctx, longTimedOut.ID)
+	reloaded, err = GetPaymentOrderByID(ctx, client, longTimedOut.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusExpired, reloaded.Status, "after the retry window the order expires anyway")
 }

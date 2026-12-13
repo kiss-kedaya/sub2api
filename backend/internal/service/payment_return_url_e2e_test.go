@@ -41,14 +41,14 @@ func TestPaymentServiceCreateOrder_EndToEndReturnURLAndAlipayForceQRCode(t *test
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("EasyPay E2E").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetSortOrder(1).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay E2E",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		SortOrder:      1,
+	})
 	require.NoError(t, err)
 
 	userRepo := &mockUserRepo{
@@ -121,7 +121,7 @@ func TestPaymentServiceCreateOrder_EndToEndReturnURLAndAlipayForceQRCode(t *test
 	})
 
 	t.Run("forged Referer without authoritative origin rejects return_url before creating order", func(t *testing.T) {
-		beforeCount, countErr := client.PaymentOrder.Query().Count(ctx)
+		beforeCount, countErr := testCountAllPaymentOrders(ctx, client)
 		require.NoError(t, countErr)
 
 		noOriginSel := &payment.InstanceSelection{
@@ -177,7 +177,7 @@ func TestPaymentServiceCreateOrder_EndToEndReturnURLAndAlipayForceQRCode(t *test
 		require.Error(t, downgradeErr)
 		require.Contains(t, downgradeErr.Error(), "current site origin")
 
-		afterCount, countErr := client.PaymentOrder.Query().Count(ctx)
+		afterCount, countErr := testCountAllPaymentOrders(ctx, client)
 		require.NoError(t, countErr)
 		require.Equal(t, beforeCount, afterCount, "rejected return_url must not persist any PaymentOrder rows")
 	})

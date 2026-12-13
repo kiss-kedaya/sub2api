@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -67,7 +65,7 @@ func enabledVisibleMethodsForProvider(providerKey, supportedTypes string) []stri
 	return methods
 }
 
-func providerSupportsVisibleMethod(inst *dbent.PaymentProviderInstance, method string) bool {
+func providerSupportsVisibleMethod(inst *PaymentProviderInstance, method string) bool {
 	if inst == nil || !inst.Enabled {
 		return false
 	}
@@ -80,8 +78,8 @@ func providerSupportsVisibleMethod(inst *dbent.PaymentProviderInstance, method s
 	return false
 }
 
-func filterEnabledVisibleMethodInstances(instances []*dbent.PaymentProviderInstance, method string) []*dbent.PaymentProviderInstance {
-	filtered := make([]*dbent.PaymentProviderInstance, 0, len(instances))
+func filterEnabledVisibleMethodInstances(instances []*PaymentProviderInstance, method string) []*PaymentProviderInstance {
+	filtered := make([]*PaymentProviderInstance, 0, len(instances))
 	for _, inst := range instances {
 		if providerSupportsVisibleMethod(inst, method) {
 			filtered = append(filtered, inst)
@@ -90,8 +88,8 @@ func filterEnabledVisibleMethodInstances(instances []*dbent.PaymentProviderInsta
 	return filtered
 }
 
-func filterVisibleMethodInstancesByProviderKey(instances []*dbent.PaymentProviderInstance, method string, providerKey string) []*dbent.PaymentProviderInstance {
-	filtered := make([]*dbent.PaymentProviderInstance, 0, len(instances))
+func filterVisibleMethodInstancesByProviderKey(instances []*PaymentProviderInstance, method string, providerKey string) []*PaymentProviderInstance {
+	filtered := make([]*PaymentProviderInstance, 0, len(instances))
 	for _, inst := range instances {
 		if !providerSupportsVisibleMethod(inst, method) {
 			continue
@@ -104,7 +102,7 @@ func filterVisibleMethodInstancesByProviderKey(instances []*dbent.PaymentProvide
 	return filtered
 }
 
-func distinctVisibleMethodProviderKeys(instances []*dbent.PaymentProviderInstance) []string {
+func distinctVisibleMethodProviderKeys(instances []*PaymentProviderInstance) []string {
 	seen := make(map[string]struct{}, len(instances))
 	keys := make([]string, 0, len(instances))
 	for _, inst := range instances {
@@ -125,7 +123,7 @@ func distinctVisibleMethodProviderKeys(instances []*dbent.PaymentProviderInstanc
 	return keys
 }
 
-func selectVisibleMethodInstanceByProviderKey(instances []*dbent.PaymentProviderInstance, providerKey string) *dbent.PaymentProviderInstance {
+func selectVisibleMethodInstanceByProviderKey(instances []*PaymentProviderInstance, providerKey string) *PaymentProviderInstance {
 	providerKey = strings.TrimSpace(providerKey)
 	if providerKey == "" {
 		return nil
@@ -187,7 +185,7 @@ func (s *PaymentConfigService) resolveVisibleMethodSourceProviderKey(ctx context
 func (s *PaymentConfigService) resolveVisibleMethodProviderKey(
 	ctx context.Context,
 	method string,
-	matching []*dbent.PaymentProviderInstance,
+	matching []*PaymentProviderInstance,
 ) (string, error) {
 	switch providerKeys := distinctVisibleMethodProviderKeys(matching); len(providerKeys) {
 	case 0:
@@ -216,7 +214,7 @@ func (s *PaymentConfigService) resolveVisibleMethodProviderKey(
 func (s *PaymentConfigService) resolveEnabledVisibleMethodInstance(
 	ctx context.Context,
 	method string,
-) (*dbent.PaymentProviderInstance, error) {
+) (*PaymentProviderInstance, error) {
 	if s == nil || s.entClient == nil {
 		return nil, nil
 	}
@@ -226,10 +224,10 @@ func (s *PaymentConfigService) resolveEnabledVisibleMethodInstance(
 		return nil, nil
 	}
 
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.EnabledEQ(true)).
-		Order(paymentproviderinstance.BySortOrder()).
-		All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE ORDER BY sort_order ASC`,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query enabled payment providers: %w", err)
 	}
@@ -243,7 +241,7 @@ func (s *PaymentConfigService) resolveEnabledVisibleMethodInstance(
 		if len(matching) == 0 {
 			return nil, nil
 		}
-		return &dbent.PaymentProviderInstance{ProviderKey: ""}, nil
+		return &PaymentProviderInstance{ProviderKey: ""}, nil
 	}
 	return selectVisibleMethodInstanceByProviderKey(matching, providerKey), nil
 }
@@ -258,6 +256,6 @@ func (s *PaymentConfigService) UsesOfficialAlipayVisibleMethod(ctx context.Conte
 	return isOfficialAlipayProviderInstance(instance), nil
 }
 
-func isOfficialAlipayProviderInstance(instance *dbent.PaymentProviderInstance) bool {
+func isOfficialAlipayProviderInstance(instance *PaymentProviderInstance) bool {
 	return instance != nil && strings.EqualFold(strings.TrimSpace(instance.ProviderKey), payment.TypeAlipay)
 }

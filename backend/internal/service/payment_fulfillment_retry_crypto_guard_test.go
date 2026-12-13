@@ -34,10 +34,12 @@ func TestRetryFulfillmentRejectsCryptoOrdersForEveryRetryableOrTerminalState(t *
 			require.Equal(t, "CRYPTO_RETRY_REQUIRES_LEDGER", infraerrors.Reason(err))
 			require.Equal(t, http.StatusForbidden, infraerrors.Code(err))
 
-			unchanged, loadErr := client.PaymentOrder.Get(ctx, order.ID)
+			unchanged, loadErr := GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, loadErr)
 			require.Equal(t, status, unchanged.Status, "generic retry must not claim or mutate the order")
-			require.Zero(t, client.PaymentAuditLog.Query().CountX(ctx), "rejected retry must not write a retry audit event")
+			auditCount, auditErr := paymentQueryCount(ctx, client, `SELECT COUNT(*) FROM payment_audit_logs`)
+			require.NoError(t, auditErr)
+			require.Zero(t, auditCount, "rejected retry must not write a retry audit event")
 			rows, rcErr := client.QueryContext(ctx, `SELECT COUNT(*) FROM redeem_codes`)
 			require.NoError(t, rcErr)
 			require.True(t, rows.Next())
@@ -93,7 +95,7 @@ func TestCryptoRetryGuardRecognizesLegacyAndCurrentOrderMarkers(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			order := &dbent.PaymentOrder{
+			order := &PaymentOrder{
 				PaymentType:      test.paymentType,
 				OrderType:        payment.OrderTypeBalance,
 				ProviderKey:      &test.providerKey,
@@ -124,7 +126,7 @@ func TestRetryFulfillmentKeepsNonCryptoOrderBehavior(t *testing.T) {
 	err := service.RetryFulfillment(ctx, completedOrder.ID)
 	require.Equal(t, "INVALID_STATUS", infraerrors.Reason(err), "ordinary completed payments retain the existing completion guard")
 	require.NotEqual(t, "CRYPTO_RETRY_REQUIRES_LEDGER", infraerrors.Reason(err))
-	reloaded, loadErr := client.PaymentOrder.Get(ctx, completedOrder.ID)
+	reloaded, loadErr := GetPaymentOrderByID(ctx, client, completedOrder.ID)
 	require.NoError(t, loadErr)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 
@@ -146,7 +148,7 @@ func TestRetryFulfillmentKeepsNonCryptoOrderBehavior(t *testing.T) {
 
 	require.NoError(t, service.RetryFulfillment(ctx, failedOrder.ID))
 	require.Equal(t, failedOrder.Amount, credited, "ordinary FAILED checkout retries still follow the existing fulfillment path")
-	completed, loadErr := client.PaymentOrder.Get(ctx, failedOrder.ID)
+	completed, loadErr := GetPaymentOrderByID(ctx, client, failedOrder.ID)
 	require.NoError(t, loadErr)
 	require.Equal(t, OrderStatusCompleted, completed.Status)
 	require.Equal(t, 1, redeemRepo.createCalls)
@@ -172,7 +174,7 @@ func TestCryptoOrderStillUsesInternalBalanceFulfillmentForLedgerRecovery(t *test
 	require.NoError(t, service.ExecuteBalanceFulfillment(ctx, order.ID))
 	require.Equal(t, order.Amount, credited)
 	require.Equal(t, 1, redeemRepo.createCalls)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -181,7 +183,7 @@ var cryptoRetryGuardSequence atomic.Uint64
 
 func createCryptoRetryGuardOrder(
 	t *testing.T, ctx context.Context, client *dbent.Client, status, paymentType, providerKey string, snapshot map[string]any,
-) *dbent.PaymentOrder {
+) *PaymentOrder {
 	t.Helper()
 	sequence := strconv.FormatUint(cryptoRetryGuardSequence.Add(1), 10)
 	user, err := client.User.Create().
@@ -191,30 +193,29 @@ func createCryptoRetryGuardOrder(
 		Save(ctx)
 	require.NoError(t, err)
 
-	orderBuilder := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(10).
-		SetPayAmount(10).
-		SetFeeRate(0).
-		SetRechargeCode("retry-guard-" + sequence).
-		SetOutTradeNo("retry-guard-" + sequence).
-		SetPaymentType(paymentType).
-		SetPaymentTradeNo("test-trade").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(status).
-		SetPaidAt(time.Now().Add(-time.Minute)).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("crypto-test").
-		SetSrcHost("crypto-test")
+	reqOrder := &PaymentOrder{
+		UserID:           user.ID,
+		UserEmail:        user.Email,
+		UserName:         user.Username,
+		Amount:           10,
+		PayAmount:        10,
+		FeeRate:          0,
+		RechargeCode:     "retry-guard-" + sequence,
+		OutTradeNo:       "retry-guard-" + sequence,
+		PaymentType:      paymentType,
+		PaymentTradeNo:   "test-trade",
+		OrderType:        payment.OrderTypeBalance,
+		Status:           status,
+		PaidAt:           testPtr(time.Now().Add(-time.Minute)),
+		ExpiresAt:        time.Now().Add(time.Hour),
+		ClientIP:         "crypto-test",
+		SrcHost:          "crypto-test",
+		ProviderSnapshot: snapshot,
+	}
 	if providerKey != "" {
-		orderBuilder.SetProviderKey(providerKey)
+		reqOrder.ProviderKey = testPtr(providerKey)
 	}
-	if snapshot != nil {
-		orderBuilder.SetProviderSnapshot(snapshot)
-	}
-	order, err := orderBuilder.Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, reqOrder)
 	require.NoError(t, err)
 	return order
 }

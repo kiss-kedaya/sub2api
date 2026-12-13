@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -25,7 +24,7 @@ func NewEntBalanceOrderHost(entClient *dbent.Client, payments *service.PaymentSe
 	return &EntBalanceOrderHost{entClient: entClient, payments: payments}
 }
 
-func toBalanceOrder(o *dbent.PaymentOrder) *cryptopay.BalanceOrder {
+func toBalanceOrder(o *service.PaymentOrder) *cryptopay.BalanceOrder {
 	if o == nil {
 		return nil
 	}
@@ -50,9 +49,9 @@ func (h *EntBalanceOrderHost) FindBalanceOrderByOutTradeNo(ctx context.Context, 
 	if h == nil || h.entClient == nil {
 		return nil, false, fmt.Errorf("ent client unavailable")
 	}
-	order, err := h.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
+	order, err := service.GetPaymentOrderByOutTradeNo(ctx, h.entClient, outTradeNo)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if service.IsPaymentSQLNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -80,30 +79,32 @@ func (h *EntBalanceOrderHost) CreateBalanceOrder(ctx context.Context, req crypto
 	if h == nil || h.entClient == nil {
 		return nil, fmt.Errorf("ent client unavailable")
 	}
-	order, err := h.entClient.PaymentOrder.Create().
-		SetID(req.ID).
-		SetUserID(req.UserID).
-		SetNillableSubsiteID(req.SubsiteID).
-		SetUserEmail(req.UserEmail).
-		SetUserName(req.UserName).
-		SetAmount(req.Amount).
-		SetPayAmount(req.PayAmount).
-		SetFeeRate(req.FeeRate).
-		SetRechargeCode(req.RechargeCode).
-		SetOutTradeNo(req.OutTradeNo).
-		SetPaymentType(req.PaymentType).
-		SetPaymentTradeNo(req.PaymentTradeNo).
-		SetOrderType(req.OrderType).
-		SetProviderKey(req.ProviderKey).
-		SetStatus(req.Status).
-		SetPaidAt(req.PaidAt).
-		SetExpiresAt(req.ExpiresAt).
-		SetClientIP(req.ClientIP).
-		SetSrcHost(req.SrcHost).
-		SetProviderSnapshot(req.ProviderSnapshot).
-		Save(ctx)
+	providerKey := req.ProviderKey
+	paidAt := req.PaidAt
+	order, err := service.CreatePaymentOrder(ctx, h.entClient, &service.PaymentOrder{
+		ID:               req.ID,
+		UserID:           req.UserID,
+		SubsiteID:        req.SubsiteID,
+		UserEmail:        req.UserEmail,
+		UserName:         req.UserName,
+		Amount:           req.Amount,
+		PayAmount:        req.PayAmount,
+		FeeRate:          req.FeeRate,
+		RechargeCode:     req.RechargeCode,
+		OutTradeNo:       req.OutTradeNo,
+		PaymentType:      req.PaymentType,
+		PaymentTradeNo:   req.PaymentTradeNo,
+		OrderType:        req.OrderType,
+		ProviderKey:      &providerKey,
+		Status:           req.Status,
+		PaidAt:           &paidAt,
+		ExpiresAt:        req.ExpiresAt,
+		ClientIP:         req.ClientIP,
+		SrcHost:          req.SrcHost,
+		ProviderSnapshot: req.ProviderSnapshot,
+	})
 	if err != nil {
-		if dbent.IsConstraintError(err) {
+		if service.IsPaymentSQLConstraintError(err) {
 			return nil, fmt.Errorf("%w: %w", cryptopay.ErrBalanceOrderConstraint, err)
 		}
 		return nil, err
@@ -115,7 +116,7 @@ func (h *EntBalanceOrderHost) GetBalanceOrder(ctx context.Context, orderID int64
 	if h == nil || h.entClient == nil {
 		return nil, fmt.Errorf("ent client unavailable")
 	}
-	order, err := h.entClient.PaymentOrder.Get(ctx, orderID)
+	order, err := service.GetPaymentOrderByID(ctx, h.entClient, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func (h *EntBalanceOrderHost) BalanceOrderIDExists(ctx context.Context, orderID 
 	if h == nil || h.entClient == nil {
 		return false, fmt.Errorf("ent client unavailable")
 	}
-	return h.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(orderID)).Exist(ctx)
+	return service.PaymentOrderIDExists(ctx, h.entClient, orderID)
 }
 
 func (h *EntBalanceOrderHost) GenerateBalanceOrderID() (int64, error) {

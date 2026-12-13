@@ -9,9 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"entgo.io/ent/dialect"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/stretchr/testify/require"
 )
 
@@ -269,11 +266,9 @@ func TestPaymentOrderBoundedCountLimitAndQuery(t *testing.T) {
 	require.Equal(t, 10051, paymentOrderBoundedCountLimit(10000, 50))
 	require.Equal(t, 10001, paymentOrderBoundedCountLimit(-1, -1))
 
-	query, args := paymentOrderBoundedCountQuery(dialect.Postgres, []dbpredicate.PaymentOrder{
-		paymentorder.UserIDEQ(42),
-		paymentorder.StatusEQ("COMPLETED"),
-	}, 10001)
-	require.Contains(t, query, `SELECT COUNT(*) FROM (SELECT 1 FROM "payment_orders"`)
-	require.Contains(t, query, `LIMIT 10001`)
-	require.Equal(t, []any{int64(42), "COMPLETED"}, args)
+	whereSQL, baseArgs := buildPaymentOrderListWhere(42, OrderListParams{Status: "COMPLETED"}, false)
+	query, args := paymentOrderBoundedCountQuery(whereSQL, baseArgs, 10001)
+	require.Contains(t, query, `SELECT COUNT(*) FROM (SELECT 1 FROM payment_orders WHERE `)
+	require.Contains(t, query, `LIMIT $3`)
+	require.Equal(t, []any{int64(42), "COMPLETED", 10001}, args)
 }

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -16,8 +14,10 @@ import (
 // instances and returns limits for each, plus the global widest range.
 // Stripe sub-types (card, link) are aggregated under "stripe".
 func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*MethodLimitsResponse, error) {
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.EnabledEQ(true)).All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE`,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query provider instances: %w", err)
 	}
@@ -40,12 +40,12 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 	return resp, nil
 }
 
-func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.Context, typeInstances map[string][]*dbent.PaymentProviderInstance, instances []*dbent.PaymentProviderInstance) map[string][]*dbent.PaymentProviderInstance {
+func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.Context, typeInstances map[string][]*PaymentProviderInstance, instances []*PaymentProviderInstance) map[string][]*PaymentProviderInstance {
 	if len(typeInstances) == 0 {
 		return typeInstances
 	}
 
-	filtered := make(map[string][]*dbent.PaymentProviderInstance, len(typeInstances))
+	filtered := make(map[string][]*PaymentProviderInstance, len(typeInstances))
 	for paymentType, groupedInstances := range typeInstances {
 		filtered[paymentType] = groupedInstances
 	}
@@ -77,8 +77,10 @@ func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.
 
 // GetMethodLimits returns per-payment-type limits from enabled provider instances.
 func (s *PaymentConfigService) GetMethodLimits(ctx context.Context, types []string) ([]MethodLimits, error) {
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.EnabledEQ(true)).All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE`,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query provider instances: %w", err)
 	}
@@ -87,7 +89,7 @@ func (s *PaymentConfigService) GetMethodLimits(ctx context.Context, types []stri
 		if strings.EqualFold(strings.TrimSpace(pt), payment.TypeCrypto) {
 			continue // standalone deposits cannot settle a checkout order
 		}
-		var matching []*dbent.PaymentProviderInstance
+		var matching []*PaymentProviderInstance
 		for _, inst := range instances {
 			if payment.InstanceSupportsType(inst.SupportedTypes, pt) {
 				matching = append(matching, inst)
@@ -111,8 +113,10 @@ func (s *PaymentConfigService) ValidateMethodCurrencyConsistency(ctx context.Con
 		return payment.DefaultPaymentCurrency, nil
 	}
 
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.EnabledEQ(true)).All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE`,
+	)
 	if err != nil {
 		return "", fmt.Errorf("query provider instances: %w", err)
 	}
@@ -134,7 +138,7 @@ func (s *PaymentConfigService) ValidateMethodCurrencyConsistency(ctx context.Con
 	return currency, nil
 }
 
-func (s *PaymentConfigService) pcAggregateMethodCurrency(instances []*dbent.PaymentProviderInstance) (string, bool) {
+func (s *PaymentConfigService) pcAggregateMethodCurrency(instances []*PaymentProviderInstance) (string, bool) {
 	currency := ""
 	for _, inst := range instances {
 		next := s.pcInstancePaymentCurrency(inst)
@@ -155,7 +159,7 @@ func (s *PaymentConfigService) pcAggregateMethodCurrency(instances []*dbent.Paym
 	return currency, true
 }
 
-func (s *PaymentConfigService) pcInstancePaymentCurrency(inst *dbent.PaymentProviderInstance) string {
+func (s *PaymentConfigService) pcInstancePaymentCurrency(inst *PaymentProviderInstance) string {
 	if inst == nil {
 		return payment.DefaultPaymentCurrency
 	}
@@ -174,7 +178,7 @@ type easyPayCustomMethodDisplayConfig struct {
 	DisplayName string `json:"displayName"`
 }
 
-func (s *PaymentConfigService) pcAggregateMethodDisplayName(pt string, instances []*dbent.PaymentProviderInstance) string {
+func (s *PaymentConfigService) pcAggregateMethodDisplayName(pt string, instances []*PaymentProviderInstance) string {
 	pt = strings.TrimSpace(pt)
 	if pt == "" {
 		return ""
@@ -188,7 +192,7 @@ func (s *PaymentConfigService) pcAggregateMethodDisplayName(pt string, instances
 	return ""
 }
 
-func (s *PaymentConfigService) pcInstanceEasyPayCustomMethodDisplayName(inst *dbent.PaymentProviderInstance, pt string) string {
+func (s *PaymentConfigService) pcInstanceEasyPayCustomMethodDisplayName(inst *PaymentProviderInstance, pt string) string {
 	if inst == nil || inst.ProviderKey != payment.TypeEasyPay {
 		return ""
 	}
@@ -220,10 +224,10 @@ func (s *PaymentConfigService) pcInstanceEasyPayCustomMethodDisplayName(inst *db
 // For Stripe providers, ALL sub-types (card, link, alipay, wxpay) map to "stripe"
 // because the user sees a single "Stripe" button, not individual sub-methods.
 // Uses a seen set to avoid counting one instance twice.
-func pcGroupByPaymentType(instances []*dbent.PaymentProviderInstance) map[string][]*dbent.PaymentProviderInstance {
-	typeInstances := make(map[string][]*dbent.PaymentProviderInstance)
+func pcGroupByPaymentType(instances []*PaymentProviderInstance) map[string][]*PaymentProviderInstance {
+	typeInstances := make(map[string][]*PaymentProviderInstance)
 	seen := make(map[string]map[int64]bool)
-	add := func(key string, inst *dbent.PaymentProviderInstance) {
+	add := func(key string, inst *PaymentProviderInstance) {
 		if strings.EqualFold(strings.TrimSpace(key), payment.TypeCrypto) {
 			return
 		}
@@ -254,7 +258,7 @@ func pcGroupByPaymentType(instances []*dbent.PaymentProviderInstance) map[string
 // pcInstanceTypeLimits extracts per-type limits from a provider instance.
 // Returns (limits, true) if configured; (zero, false) if unlimited.
 // For Stripe instances, limits are stored under "stripe" key regardless of sub-types.
-func pcInstanceTypeLimits(inst *dbent.PaymentProviderInstance, pt string) (payment.ChannelLimits, bool) {
+func pcInstanceTypeLimits(inst *PaymentProviderInstance, pt string) (payment.ChannelLimits, bool) {
 	if inst.Limits == "" {
 		return payment.ChannelLimits{}, false
 	}
@@ -299,7 +303,7 @@ func unionFloat(agg float64, limited bool, val float64, wantMin bool) (float64, 
 //   - SingleMin: lowest floor across instances; 0 if any is unlimited
 //   - SingleMax: highest ceiling across instances; 0 if any is unlimited
 //   - DailyLimit: highest cap across instances; 0 if any is unlimited
-func pcAggregateMethodLimits(pt string, instances []*dbent.PaymentProviderInstance) MethodLimits {
+func pcAggregateMethodLimits(pt string, instances []*PaymentProviderInstance) MethodLimits {
 	fee, mult := pcAggregateRechargeOverrides(instances)
 	attach := func(ml MethodLimits) MethodLimits {
 		ml.RechargeFeeRate = fee
@@ -332,7 +336,7 @@ func pcAggregateMethodLimits(pt string, instances []*dbent.PaymentProviderInstan
 	return attach(ml)
 }
 
-func pcAggregateRechargeOverrides(instances []*dbent.PaymentProviderInstance) (fee, mult *float64) {
+func pcAggregateRechargeOverrides(instances []*PaymentProviderInstance) (fee, mult *float64) {
 	if len(instances) == 0 {
 		return nil, nil
 	}

@@ -12,17 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 )
 
 func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) (*RefundResult, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
+	o, err := GetPaymentOrderByID(ctx, s.entClient, oid)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -122,12 +119,13 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	claim := tx.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefundPending))
+	claimArgs := []any{OrderStatusRefunding, time.Now().UTC(), p.OrderID, OrderStatusRefundPending}
+	claimSQL := `UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`
 	if p.RequirePendingAuditMatch && p.Order != nil {
-		claim = claim.Where(paymentorder.RefundAmountEQ(p.Order.RefundAmount))
+		claimArgs = append(claimArgs, p.Order.RefundAmount)
+		claimSQL += ` AND refund_amount = $5`
 	}
-	claimed, err := claim.SetStatus(OrderStatusRefunding).Save(txCtx)
+	claimed, err := paymentExecRowsAffected(txCtx, tx, claimSQL, claimArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("claim pending refund: %w", err)
 	}
@@ -164,7 +162,7 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 	return result, nil
 }
 
-func (s *PaymentService) refundFinalizePlan(o *dbent.PaymentOrder) *RefundPlan {
+func (s *PaymentService) refundFinalizePlan(o *PaymentOrder) *RefundPlan {
 	refundAmount := o.RefundAmount
 	reason := strings.TrimSpace(psStringValue(o.RefundReason))
 	if reason == "" {
@@ -221,7 +219,7 @@ func (s *PaymentService) applyRefundFinalDeduction(ctx context.Context, p *Refun
 	return balRes, nil
 }
 
-func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.PaymentOrder, pendingDetail refundPendingAuditDetail, gErr error) (_ *RefundResult, err error) {
+func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrder, pendingDetail refundPendingAuditDetail, gErr error) (_ *RefundResult, err error) {
 	plan := s.refundFinalizePlan(o)
 	releaseRetained := pendingDetail.applyRetainedDeduction(plan)
 
@@ -236,14 +234,11 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	claimed, err := tx.PaymentOrder.Update().
-		Where(
-			paymentorder.IDEQ(o.ID),
-			paymentorder.StatusEQ(OrderStatusRefundPending),
-			paymentorder.RefundAmountEQ(o.RefundAmount),
-		).
-		SetStatus(OrderStatusRefunding).
-		Save(txCtx)
+	claimed, err := paymentExecRowsAffected(
+		txCtx, tx,
+		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4 AND refund_amount = $5`,
+		OrderStatusRefunding, time.Now().UTC(), o.ID, OrderStatusRefundPending, o.RefundAmount,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("claim failed pending refund: %w", err)
 	}
@@ -283,20 +278,20 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 		}
 	}
 
-	now := time.Now()
-	orderUpdate := tx.PaymentOrder.UpdateOneID(o.ID).
-		SetFailedAt(now).
-		SetFailedReason(preserveSubsiteDriftFailedReason(o, psErrMsg(gErr)))
+	now := time.Now().UTC()
+	nextStatus := OrderStatusRefundFailed
+	nextRefundAmount := 0.0
 	if pendingDetail.PriorRefundedAmount > 0 {
-		orderUpdate = orderUpdate.
-			SetStatus(OrderStatusPartiallyRefunded).
-			SetRefundAmount(pendingDetail.PriorRefundedAmount)
-	} else {
-		orderUpdate = orderUpdate.
-			SetStatus(OrderStatusRefundFailed).
-			SetRefundAmount(0)
+		nextStatus = OrderStatusPartiallyRefunded
+		nextRefundAmount = pendingDetail.PriorRefundedAmount
 	}
-	if _, err = orderUpdate.Save(txCtx); err != nil {
+	if _, err = tx.ExecContext(
+		txCtx,
+		`UPDATE payment_orders
+		 SET status = $1, refund_amount = $2, failed_at = $3, failed_reason = $4, updated_at = $5
+		 WHERE id = $6`,
+		nextStatus, nextRefundAmount, now, preserveSubsiteDriftFailedReason(o, psErrMsg(gErr)), now, o.ID,
+	); err != nil {
 		return nil, fmt.Errorf("mark refund failed: %w", err)
 	}
 	balanceReleased := 0.0
@@ -329,12 +324,12 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 	if err != nil {
 		return nil, fmt.Errorf("resolve refund failure audit action: %w", err)
 	}
-	if _, err = tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(o.ID, 10)).
-		SetAction(failedAction).
-		SetDetail(string(detailJSON)).
-		SetOperator("admin").
-		Save(txCtx); err != nil {
+	if _, err = CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(o.ID, 10),
+		Action:   failedAction,
+		Detail:   string(detailJSON),
+		Operator: "admin",
+	}); err != nil {
 		return nil, fmt.Errorf("write refund failure audit: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -403,18 +398,17 @@ func latestPendingRefundAuditID(ctx context.Context, client *dbent.Client, oid i
 	if client == nil || oid <= 0 {
 		return 0, nil
 	}
-	logEntry, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_PENDING"),
-				paymentauditlog.ActionHasPrefix("REFUND_PENDING_"),
-			),
-		).
-		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
-		First(ctx)
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_PENDING")
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(oid, 10))
+	args = append(args, actionArgs...)
+	logEntry, err := querySinglePaymentAuditLog(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY created_at DESC, id DESC LIMIT 1`,
+		args...,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
@@ -426,18 +420,17 @@ func latestPendingRefundAuditID(ctx context.Context, client *dbent.Client, oid i
 }
 
 func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int64) (refundPendingAuditDetail, error) {
-	logEntry, err := s.entClient.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_PENDING"),
-				paymentauditlog.ActionHasPrefix("REFUND_PENDING_"),
-			),
-		).
-		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
-		First(ctx)
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_PENDING")
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(oid, 10))
+	args = append(args, actionArgs...)
+	logEntry, err := querySinglePaymentAuditLog(
+		ctx, s.entClient,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY created_at DESC, id DESC LIMIT 1`,
+		args...,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return refundPendingAuditDetail{}, nil
 		}
 		return refundPendingAuditDetail{}, fmt.Errorf("read pending refund audit: %w", err)

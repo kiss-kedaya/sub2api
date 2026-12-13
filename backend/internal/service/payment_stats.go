@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stdsql "database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -13,8 +14,6 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -45,31 +44,66 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 
 	paidStatuses := []string{OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging}
 
-	fetchPaidOrders := func(qctx context.Context) ([]*dbent.PaymentOrder, error) {
-		return s.entClient.PaymentOrder.Query().
-			Where(
-				paymentorder.StatusIn(paidStatuses...),
-				paymentorder.PaidAtGTE(since),
-			).
-			Select(
-				paymentorder.FieldID,
-				paymentorder.FieldPayAmount,
-				paymentorder.FieldPaidAt,
-				paymentorder.FieldPaymentType,
-				paymentorder.FieldUserID,
-				paymentorder.FieldUserEmail,
-				paymentorder.FieldProviderSnapshot,
-			).
-			All(qctx)
+	fetchPaidOrders := func(qctx context.Context) (out []*PaymentOrder, err error) {
+		rows, err := s.entClient.QueryContext(
+			qctx,
+			`SELECT id, pay_amount, paid_at, payment_type, user_id, user_email, provider_snapshot
+			 FROM payment_orders
+			 WHERE status IN ($1, $2, $3) AND paid_at >= $4`,
+			paidStatuses[0], paidStatuses[1], paidStatuses[2], since.UTC(),
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if closeErr := rows.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+		out = make([]*PaymentOrder, 0)
+		for rows.Next() {
+			var (
+				o           PaymentOrder
+				paidAt      stdsql.NullTime
+				snapshotRaw []byte
+			)
+			if scanErr := rows.Scan(
+				&o.ID,
+				&o.PayAmount,
+				&paidAt,
+				&o.PaymentType,
+				&o.UserID,
+				&o.UserEmail,
+				&snapshotRaw,
+			); scanErr != nil {
+				return nil, scanErr
+			}
+			if paidAt.Valid {
+				v := paidAt.Time
+				o.PaidAt = &v
+			}
+			if len(snapshotRaw) > 0 && string(snapshotRaw) != "null" {
+				if unmarshalErr := json.Unmarshal(snapshotRaw, &o.ProviderSnapshot); unmarshalErr != nil {
+					return nil, unmarshalErr
+				}
+			}
+			out = append(out, &o)
+		}
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	fetchPendingCount := func(qctx context.Context) (int, error) {
-		return s.entClient.PaymentOrder.Query().
-			Where(paymentorder.StatusEQ(OrderStatusPending)).
-			Count(qctx)
+		return paymentQueryCount(
+			qctx, s.entClient,
+			`SELECT COUNT(*) FROM payment_orders WHERE status = $1`,
+			OrderStatusPending,
+		)
 	}
 
 	var (
-		orders        []*dbent.PaymentOrder
+		orders        []*PaymentOrder
 		pendingOrders int
 		err           error
 	)
@@ -108,7 +142,7 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 	return st, nil
 }
 
-func computeBasicStats(st *DashboardStats, orders []*dbent.PaymentOrder, todayStart time.Time) {
+func computeBasicStats(st *DashboardStats, orders []*PaymentOrder, todayStart time.Time) {
 	st.TotalAmount = make(CurrencyAmounts)
 	st.TodayAmount = make(CurrencyAmounts)
 	st.AvgAmount = make(CurrencyAmounts)
@@ -132,7 +166,7 @@ func computeBasicStats(st *DashboardStats, orders []*dbent.PaymentOrder, todaySt
 	roundCurrencyAmounts(st.TodayAmount)
 }
 
-func buildDailySeries(orders []*dbent.PaymentOrder, since time.Time, days int) []DailyStats {
+func buildDailySeries(orders []*PaymentOrder, since time.Time, days int) []DailyStats {
 	dailyMap := make(map[string]*DailyStats)
 	for _, o := range orders {
 		if o.PaidAt == nil {
@@ -160,7 +194,7 @@ func buildDailySeries(orders []*dbent.PaymentOrder, since time.Time, days int) [
 	return series
 }
 
-func buildMethodDistribution(orders []*dbent.PaymentOrder) []PaymentMethodStat {
+func buildMethodDistribution(orders []*PaymentOrder) []PaymentMethodStat {
 	methodMap := make(map[string]*PaymentMethodStat)
 	for _, o := range orders {
 		ms, ok := methodMap[o.PaymentType]
@@ -182,7 +216,7 @@ func buildMethodDistribution(orders []*dbent.PaymentOrder) []PaymentMethodStat {
 	return methods
 }
 
-func buildTopUsers(orders []*dbent.PaymentOrder) TopUsersByCurrency {
+func buildTopUsers(orders []*PaymentOrder) TopUsersByCurrency {
 	userMap := make(map[string]map[int64]*TopUserStat)
 	for _, o := range orders {
 		currency := PaymentOrderCurrency(o)
@@ -237,12 +271,21 @@ func (s *PaymentService) writeAuditLog(ctx context.Context, oid int64, action, o
 		return
 	}
 	dj, _ := json.Marshal(detail)
-	_, err := s.entClient.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(oid, 10)).SetAction(action).SetDetail(string(dj)).SetOperator(op).Save(ctx)
+	_, err := CreatePaymentAuditLog(ctx, s.entClient, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(oid, 10),
+		Action:   action,
+		Detail:   string(dj),
+		Operator: op,
+	})
 	if err != nil {
 		slog.Error("audit log failed", "orderID", oid, "action", action, "error", err)
 	}
 }
 
-func (s *PaymentService) GetOrderAuditLogs(ctx context.Context, oid int64) ([]*dbent.PaymentAuditLog, error) {
-	return s.entClient.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10))).Order(paymentauditlog.ByCreatedAt()).All(ctx)
+func (s *PaymentService) GetOrderAuditLogs(ctx context.Context, oid int64) ([]*PaymentAuditLog, error) {
+	return queryPaymentAuditLogRows(
+		ctx, s.entClient,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 ORDER BY created_at ASC`,
+		strconv.FormatInt(oid, 10),
+	)
 }

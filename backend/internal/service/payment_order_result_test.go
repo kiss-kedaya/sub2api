@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -57,13 +56,13 @@ func TestIsOfficialAlipayProviderInstance(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		instance *dbent.PaymentProviderInstance
+		instance *PaymentProviderInstance
 		want     bool
 	}{
 		{name: "nil instance", instance: nil, want: false},
-		{name: "official alipay", instance: &dbent.PaymentProviderInstance{ProviderKey: payment.TypeAlipay}, want: true},
-		{name: "normalized official alipay", instance: &dbent.PaymentProviderInstance{ProviderKey: " ALIPAY "}, want: true},
-		{name: "easypay alipay route", instance: &dbent.PaymentProviderInstance{ProviderKey: payment.TypeEasyPay}, want: false},
+		{name: "official alipay", instance: &PaymentProviderInstance{ProviderKey: payment.TypeAlipay}, want: true},
+		{name: "normalized official alipay", instance: &PaymentProviderInstance{ProviderKey: " ALIPAY "}, want: true},
+		{name: "easypay alipay route", instance: &PaymentProviderInstance{ProviderKey: payment.TypeEasyPay}, want: false},
 	}
 
 	for _, tt := range tests {
@@ -81,7 +80,7 @@ func TestBuildCreateOrderResponseDefaultsToOrderCreated(t *testing.T) {
 
 	expiresAt := time.Date(2026, 4, 16, 12, 0, 0, 0, time.UTC)
 	resp := buildCreateOrderResponse(
-		&dbent.PaymentOrder{
+		&PaymentOrder{
 			ID:         42,
 			Amount:     12.34,
 			FeeRate:    0.03,
@@ -127,7 +126,7 @@ func TestBuildCreateOrderResponseCopiesJSAPIPayload(t *testing.T) {
 		PaySign:   "signed-payload",
 	}
 	resp := buildCreateOrderResponse(
-		&dbent.PaymentOrder{
+		&PaymentOrder{
 			ID:         88,
 			Amount:     66.88,
 			FeeRate:    0.01,

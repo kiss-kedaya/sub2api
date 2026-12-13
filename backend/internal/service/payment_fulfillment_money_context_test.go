@@ -26,12 +26,14 @@ func TestPaymentFulfillmentSurvivesCanceledRequestContext(t *testing.T) {
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL
+		WHERE id = $2`,
+		payment.OrderTypeBalance, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	redeemRepo := &paymentFulfillmentRedeemRepo{}
@@ -60,7 +62,7 @@ func TestPaymentFulfillmentSurvivesCanceledRequestContext(t *testing.T) {
 	// The money movement actually happened even though the request context was dead.
 	require.InDelta(t, order.Amount, credited, 1e-8)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.NotNil(t, reloaded.CompletedAt)

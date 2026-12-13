@@ -16,7 +16,6 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -50,6 +49,53 @@ func TestPostgresCreateOrderPendingLimitIsSerializedPerUser(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, client.Schema.Create(ctx))
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS payment_orders (
+			id BIGSERIAL PRIMARY KEY,
+			user_id BIGINT NOT NULL REFERENCES users(id),
+			user_email VARCHAR NOT NULL,
+			user_name VARCHAR NOT NULL,
+			user_notes TEXT NULL,
+			amount DOUBLE PRECISION NOT NULL,
+			pay_amount DOUBLE PRECISION NOT NULL,
+			fee_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+			recharge_code VARCHAR NOT NULL,
+			out_trade_no VARCHAR NOT NULL DEFAULT '',
+			payment_type VARCHAR NOT NULL,
+			payment_trade_no VARCHAR NOT NULL DEFAULT '',
+			pay_url TEXT NULL,
+			qr_code TEXT NULL,
+			qr_code_img TEXT NULL,
+			order_type VARCHAR NOT NULL DEFAULT 'balance',
+			plan_id BIGINT NULL,
+			subscription_group_id BIGINT NULL,
+			subscription_days INTEGER NULL,
+			provider_instance_id VARCHAR NULL,
+			provider_key VARCHAR NULL,
+			provider_snapshot JSONB NULL,
+			status VARCHAR NOT NULL DEFAULT 'PENDING',
+			refund_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+			refund_reason TEXT NULL,
+			refund_at TIMESTAMPTZ NULL,
+			force_refund BOOLEAN NOT NULL DEFAULT FALSE,
+			refund_requested_at TIMESTAMPTZ NULL,
+			refund_request_reason TEXT NULL,
+			refund_requested_by VARCHAR NULL,
+			expires_at TIMESTAMPTZ NOT NULL,
+			paid_at TIMESTAMPTZ NULL,
+			completed_at TIMESTAMPTZ NULL,
+			failed_at TIMESTAMPTZ NULL,
+			failed_reason TEXT NULL,
+			client_ip VARCHAR NOT NULL DEFAULT '',
+			src_host VARCHAR NOT NULL DEFAULT '',
+			src_url TEXT NULL,
+			subsite_id BIGINT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS paymentorder_out_trade_no ON payment_orders (out_trade_no) WHERE out_trade_no <> '';
+	`)
+	require.NoError(t, err)
 
 	suffix := time.Now().UnixNano()
 	user, err := client.User.Create().
@@ -60,7 +106,7 @@ func TestPostgresCreateOrderPendingLimitIsSerializedPerUser(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
-		_, _ = client.PaymentOrder.Delete().Where(paymentorder.UserIDEQ(user.ID)).Exec(cleanupCtx)
+		_, _ = client.ExecContext(cleanupCtx, `DELETE FROM payment_orders WHERE user_id = $1`, user.ID)
 		_ = client.User.DeleteOneID(user.ID).Exec(cleanupCtx)
 	})
 
@@ -105,9 +151,11 @@ func TestPostgresCreateOrderPendingLimitIsSerializedPerUser(t *testing.T) {
 	require.Equal(t, maxPending, accepted, "the per-user advisory lock must serialize the count-then-insert window")
 	require.Equal(t, attempts-maxPending, rejected)
 
-	pending, err := client.PaymentOrder.Query().
-		Where(paymentorder.UserIDEQ(user.ID), paymentorder.StatusEQ(payment.OrderStatusPending)).
-		Count(ctx)
+	pending, err := paymentQueryCount(
+		ctx, client,
+		`SELECT COUNT(*) FROM payment_orders WHERE user_id = $1 AND status = $2`,
+		user.ID, payment.OrderStatusPending,
+	)
 	require.NoError(t, err)
 	require.Equal(t, maxPending, pending)
 }

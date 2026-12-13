@@ -332,12 +332,12 @@ func TestRefundBalanceRollbackRecorded_UsesTransactionContextClient(t *testing.T
 		action  = "REFUND_BALANCE_ROLLBACK_txtest"
 		detail  = `{"source":"refund_gateway_failure"}`
 	)
-	_, err = tx.PaymentAuditLog.Create().
-		SetOrderID(orderID).
-		SetAction(action).
-		SetDetail(detail).
-		SetOperator("system").
-		Save(txCtx)
+	_, err = CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:  orderID,
+		Action:   action,
+		Detail:   detail,
+		Operator: "system",
+	})
 	require.NoError(t, err)
 
 	// Inside txCtx, clientFromContext must query tx.Client() and see the uncommitted row.

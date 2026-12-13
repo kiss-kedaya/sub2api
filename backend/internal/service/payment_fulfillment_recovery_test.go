@@ -5,12 +5,10 @@ package service
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
 )
@@ -23,17 +21,18 @@ func (r *paymentRecoveryFailingRedeemRepo) GetByCode(context.Context, string) (*
 	return nil, errors.New("payment redeem code lookup unavailable")
 }
 
-func createPaymentFulfillmentRecoveryBalanceOrder(t *testing.T, ctx context.Context, client *dbent.Client, status string, updatedAt time.Time) *dbent.PaymentOrder {
+func createPaymentFulfillmentRecoveryBalanceOrder(t *testing.T, ctx context.Context, client *dbent.Client, status string, updatedAt time.Time) *PaymentOrder {
 	t.Helper()
 
 	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, status, updatedAt)
-	updated, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetOrderType(payment.OrderTypeBalance).
-		ClearPlanID().
-		ClearSubscriptionGroupID().
-		ClearSubscriptionDays().
-		SetUpdatedAt(updatedAt).
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL, updated_at = $2
+		WHERE id = $3`,
+		payment.OrderTypeBalance, updatedAt.UTC(), order.ID,
+	)
+	require.NoError(t, err)
+	updated, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	return updated
 }
@@ -74,18 +73,13 @@ func TestRecoverStuckFulfillmentsCompletesRechargingOrder(t *testing.T) {
 	require.Zero(t, stats.Failed)
 	require.InDelta(t, order.Amount, *credited, 1e-8)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.NotNil(t, reloaded.CompletedAt)
 	require.Equal(t, 1, redeemRepo.createCalls, "the deterministic paycheck code is issued exactly once")
 
-	recoveredAudits, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ(paymentFulfillmentRecoveredAuditAction),
-		).
-		All(ctx)
+	recoveredAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, paymentFulfillmentRecoveredAuditAction)
 	require.NoError(t, err)
 	require.Len(t, recoveredAudits, 1)
 	require.Contains(t, recoveredAudits[0].Detail, `"originalStatus":"RECHARGING"`)
@@ -101,12 +95,7 @@ func TestRecoverStuckFulfillmentsCompletesRechargingOrder(t *testing.T) {
 	require.InDelta(t, order.Amount, *credited, 1e-8)
 	require.Equal(t, 1, redeemRepo.createCalls)
 
-	recoveredAuditCount, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ(paymentFulfillmentRecoveredAuditAction),
-		).
-		Count(ctx)
+	recoveredAuditCount, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, paymentFulfillmentRecoveredAuditAction)
 	require.NoError(t, err)
 	require.Equal(t, 1, recoveredAuditCount)
 }
@@ -135,7 +124,7 @@ func TestRecoverStuckFulfillmentsSkipsFreshFulfillmentLease(t *testing.T) {
 	require.Zero(t, *credited)
 	require.Zero(t, redeemRepo.createCalls)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRecharging, reloaded.Status)
 
@@ -171,15 +160,13 @@ func TestRecoverStuckFulfillmentsRetriesFailureWithUpperBound(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, attempt, persisted)
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusFailed, reloaded.Status)
 		require.Nil(t, reloaded.CompletedAt)
 
 		// Simulate the next background tick after the threshold elapsed again.
-		_, err = client.PaymentOrder.UpdateOneID(order.ID).
-			SetUpdatedAt(time.Now().Add(-10 * time.Minute)).
-			Save(ctx)
+		_, err = client.ExecContext(ctx, `UPDATE payment_orders SET updated_at = $1 WHERE id = $2`, time.Now().Add(-10*time.Minute).UTC(), order.ID)
 		require.NoError(t, err)
 	}
 
@@ -220,10 +207,10 @@ func TestRecoverStuckFulfillmentsIgnoresCompletedAndUnpaidOrders(t *testing.T) {
 	require.Zero(t, *credited)
 	require.Zero(t, redeemRepo.createCalls)
 
-	completedReloaded, err := client.PaymentOrder.Get(ctx, completed.ID)
+	completedReloaded, err := GetPaymentOrderByID(ctx, client, completed.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, completedReloaded.Status)
-	pendingReloaded, err := client.PaymentOrder.Get(ctx, pending.ID)
+	pendingReloaded, err := GetPaymentOrderByID(ctx, client, pending.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPending, pendingReloaded.Status)
 }
@@ -238,10 +225,9 @@ func TestRecoverStuckFulfillmentsSkipsCryptoDepositOrder(t *testing.T) {
 
 	staleAt := time.Now().Add(-10 * time.Minute)
 	order := createPaymentFulfillmentRecoveryBalanceOrder(t, ctx, client, OrderStatusPaid, staleAt)
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).
-		SetPaymentType(payment.TypeCrypto).
-		SetUpdatedAt(staleAt).
-		Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET payment_type = $1, updated_at = $2 WHERE id = $3`, payment.TypeCrypto, staleAt.UTC(), order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	redeemRepo := &paymentFulfillmentRedeemRepo{}
@@ -255,7 +241,7 @@ func TestRecoverStuckFulfillmentsSkipsCryptoDepositOrder(t *testing.T) {
 	require.Zero(t, *credited)
 	require.Zero(t, redeemRepo.createCalls)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPaid, reloaded.Status)
 }
@@ -277,7 +263,7 @@ func TestPaymentOrderExpiryServiceSweepRecoversStuckFulfillment(t *testing.T) {
 	expiryService := NewPaymentOrderExpiryService(svc, time.Minute)
 	expiryService.runOnce()
 
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.NotNil(t, reloaded.CompletedAt)

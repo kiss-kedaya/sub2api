@@ -6,9 +6,6 @@ import (
 	"log/slog"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
 
@@ -31,7 +28,7 @@ func (s *PaymentService) GetWebhookProvider(ctx context.Context, providerKey, ou
 // cannot be bound to a merchant before decryption.
 func (s *PaymentService) GetWebhookProviders(ctx context.Context, providerKey, outTradeNo string) ([]payment.Provider, error) {
 	if outTradeNo != "" {
-		order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(outTradeNo)).Only(ctx)
+		order, err := GetPaymentOrderByOutTradeNo(ctx, s.entClient, outTradeNo)
 		if err == nil {
 			if psHasPinnedProviderInstance(order) {
 				prov, err := s.getPinnedOrderProvider(ctx, order)
@@ -64,7 +61,7 @@ func (s *PaymentService) GetWebhookProviders(ctx context.Context, providerKey, o
 			}
 			return []payment.Provider{prov}, nil
 		}
-		if !dbent.IsNotFound(err) {
+		if !IsPaymentSQLNotFound(err) {
 			return nil, fmt.Errorf("lookup webhook order: %w", err)
 		}
 		// The notification may be from another environment. We still need to
@@ -89,7 +86,7 @@ func (s *PaymentService) GetWebhookProviders(ctx context.Context, providerKey, o
 	return []payment.Provider{prov}, nil
 }
 
-func (s *PaymentService) getPinnedOrderProvider(ctx context.Context, o *dbent.PaymentOrder) (payment.Provider, error) {
+func (s *PaymentService) getPinnedOrderProvider(ctx context.Context, o *PaymentOrder) (payment.Provider, error) {
 	inst, err := s.getOrderProviderInstance(ctx, o)
 	if err != nil {
 		return nil, fmt.Errorf("load order provider instance: %w", err)
@@ -106,12 +103,11 @@ func (s *PaymentService) webhookRegistryFallbackAllowed(ctx context.Context, pro
 		return false
 	}
 
-	count, err := s.entClient.PaymentProviderInstance.Query().
-		Where(
-			paymentproviderinstance.ProviderKeyEQ(providerKey),
-			paymentproviderinstance.EnabledEQ(true),
-		).
-		Count(ctx)
+	count, err := paymentQueryCount(
+		ctx, s.entClient,
+		`SELECT COUNT(*) FROM payment_provider_instances WHERE provider_key = $1 AND enabled = TRUE`,
+		providerKey,
+	)
 	if err != nil {
 		slog.Warn("payment webhook fallback instance count failed", "provider", providerKey, "error", err)
 		return false
@@ -119,19 +115,17 @@ func (s *PaymentService) webhookRegistryFallbackAllowed(ctx context.Context, pro
 	return count <= 1
 }
 
-func psHasPinnedProviderInstance(order *dbent.PaymentOrder) bool {
+func psHasPinnedProviderInstance(order *PaymentOrder) bool {
 	return order != nil && (psOrderProviderSnapshot(order) != nil || (order.ProviderInstanceID != nil && strings.TrimSpace(*order.ProviderInstanceID) != ""))
 }
 
 func (s *PaymentService) getEnabledWebhookProvidersByKey(ctx context.Context, providerKey string) ([]payment.Provider, error) {
 	providerKey = strings.TrimSpace(providerKey)
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(
-			paymentproviderinstance.ProviderKeyEQ(providerKey),
-			paymentproviderinstance.EnabledEQ(true),
-		).
-		Order(dbent.Asc(paymentproviderinstance.FieldSortOrder)).
-		All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE provider_key = $1 AND enabled = TRUE ORDER BY sort_order ASC`,
+		providerKey,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query webhook provider instances: %w", err)
 	}
