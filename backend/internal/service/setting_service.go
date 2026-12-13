@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -675,7 +676,7 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (*SystemSettings, e
 	if err != nil {
 		return nil, fmt.Errorf("get all settings: %w", err)
 	}
-	relays := ParseSMTPRelaysForAdmin(settings[SettingKeySMTPRelays])
+	relays := email.ParseSMTPRelaysForAdmin(settings[SettingKeySMTPRelays])
 
 	return s.parseSettingsWithRelays(settings, relays), nil
 }

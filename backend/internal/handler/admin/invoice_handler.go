@@ -13,19 +13,19 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/invoice"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	subinvoice "github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
 // SetInvoiceService attaches InvoiceService to admin.PaymentHandler without breaking constructor signatures.
-func (h *PaymentHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+func (h *PaymentHandler) SetInvoiceService(invoiceService *subinvoice.InvoiceService) {
 	if h != nil {
 		h.invoiceService = invoiceService
 	}
 }
 
-func (h *PaymentHandler) requireInvoiceService(c *gin.Context) (*service.InvoiceService, bool) {
+func (h *PaymentHandler) requireInvoiceService(c *gin.Context) (*subinvoice.InvoiceService, bool) {
 	if h == nil || h.invoiceService == nil {
 		response.Error(c, http.StatusServiceUnavailable, "Invoice service is unavailable")
 		return nil, false
@@ -63,7 +63,7 @@ func (h *PaymentHandler) ListInvoices(c *gin.Context) {
 		response.BadRequest(c, "Invalid source filter; expected all, main, or subsite")
 		return
 	}
-	res, err := svc.ListAdminInvoices(c.Request.Context(), service.InvoiceListParams{
+	res, err := svc.ListAdminInvoices(c.Request.Context(), subinvoice.InvoiceListParams{
 		Page:      page,
 		PageSize:  pageSize,
 		Status:    c.Query("status"),

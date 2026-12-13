@@ -12,40 +12,43 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/stretchr/testify/require"
 )
 
-type ticketCompatUsersStub struct {
+type ticketIntegrationUsersStub struct {
 	UserRepository
 	user *User
 	err  error
 }
 
-func (s *ticketCompatUsersStub) GetByID(context.Context, int64) (*User, error) { return s.user, s.err }
-
-type ticketCompatRepoStub struct {
-	TicketRepository
-	conversation *TicketDetail
+func (s *ticketIntegrationUsersStub) GetByID(context.Context, int64) (*User, error) {
+	return s.user, s.err
 }
 
-func (r *ticketCompatRepoStub) EmailConversation(context.Context, int64, int64) (*TicketDetail, error) {
+type ticketIntegrationRepoStub struct {
+	ticket.TicketRepository
+	conversation *ticket.TicketDetail
+}
+
+func (r *ticketIntegrationRepoStub) EmailConversation(context.Context, int64, int64) (*ticket.TicketDetail, error) {
 	return r.conversation, nil
 }
 
-func (r *ticketCompatRepoStub) Create(context.Context, TicketActor, CreateTicketInput, string) (int64, error) {
+func (r *ticketIntegrationRepoStub) Create(context.Context, ticket.TicketActor, ticket.CreateTicketInput, string) (int64, error) {
 	return 10, nil
 }
 
-func (r *ticketCompatRepoStub) Detail(context.Context, TicketActor, int64, int64) (*TicketDetail, error) {
-	return &TicketDetail{Ticket: &Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"}}, nil
+func (r *ticketIntegrationRepoStub) Detail(context.Context, ticket.TicketActor, int64, int64) (*ticket.TicketDetail, error) {
+	return &ticket.TicketDetail{Ticket: &ticket.Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"}}, nil
 }
 
-type ticketCompatSettingRepoStub struct {
+type ticketIntegrationSettingRepoStub struct {
 	SettingRepository
 	values map[string]string
 }
 
-func (r *ticketCompatSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+func (r *ticketIntegrationSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
 	if v, ok := r.values[key]; ok {
 		return v, nil
 	}
@@ -61,17 +64,17 @@ func TestTicketReplyEmailDeliversFullEscapedConversation(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, SettingKeySiteName, "可达鸭"))
 	notifications := NewNotificationEmailService(settings, NewEmailService(settings, nil))
 	notifications.RememberRecipientLocale(ctx, 7, "owner@example.com", "zh-CN")
-	ticket := &Ticket{ID: 10, UserID: 7, Subject: "API 请求排查 <script>bad()</script>", Contact: "attacker@example.com", UserEmail: "stale@example.com"}
-	detail := &TicketDetail{Ticket: ticket}
+	tk := &ticket.Ticket{ID: 10, UserID: 7, Subject: "API 请求排查 <script>bad()</script>", Contact: "attacker@example.com", UserEmail: "stale@example.com"}
+	detail := &ticket.TicketDetail{Ticket: tk}
 	for index := int64(1); index <= 60; index++ {
 		role := "user"
 		if index%2 == 0 {
 			role = "admin"
 		}
-		detail.Messages = append(detail.Messages, TicketMessage{ID: index, TicketID: 10, AuthorRole: role, AuthorName: "演示成员", Kind: "reply", Content: fmt.Sprintf("完整对话第 %d 条\n第二行 <img src=x onerror=alert(1)> {{site_name}}", index), CreatedAt: time.Date(2026, 9, 25, 8, int(index), 0, 0, time.UTC)})
+		detail.Messages = append(detail.Messages, ticket.TicketMessage{ID: index, TicketID: 10, AuthorRole: role, AuthorName: "演示成员", Kind: "reply", Content: fmt.Sprintf("完整对话第 %d 条\n第二行 <img src=x onerror=alert(1)> {{site_name}}", index), CreatedAt: time.Date(2026, 9, 25, 8, int(index), 0, 0, time.UTC)})
 	}
-	repo := &ticketCompatRepoStub{conversation: detail}
-	svc := ProvideTicketService(repo, &ticketCompatUsersStub{user: &User{ID: 7, Email: "owner@example.com", Username: "小鸭"}}, nil, notifications)
+	repo := &ticketIntegrationRepoStub{conversation: detail}
+	svc := ProvideTicketService(repo, &ticketIntegrationUsersStub{user: &User{ID: 7, Email: "owner@example.com", Username: "小鸭"}}, nil, notifications)
 	require.NoError(t, svc.SendTicketEmail(ctx, 10, 60))
 	require.Equal(t, int64(1), smtp.messageCount())
 	message, err := mail.ReadMessage(strings.NewReader(smtp.lastMessage()))
@@ -102,8 +105,8 @@ func TestTicketReplyEmailDeliversFullEscapedConversation(t *testing.T) {
 func TestTicketReplyEmailDoesNotNotifyDeletedOrWrongOwner(t *testing.T) {
 	now := time.Now()
 	for _, owner := range []*User{nil, {ID: 8, Email: "other@example.com"}, {ID: 7, Email: "owner@example.com", DeletedAt: &now}, {ID: 7, Email: "invalid\r\nBcc: injected@example.com"}} {
-		repo := &ticketCompatRepoStub{conversation: &TicketDetail{Ticket: &Ticket{ID: 10, UserID: 7}}}
-		svc := ProvideTicketService(repo, &ticketCompatUsersStub{user: owner}, nil, NewNotificationEmailService(newNotificationEmailMemorySettingRepo(), nil))
+		repo := &ticketIntegrationRepoStub{conversation: &ticket.TicketDetail{Ticket: &ticket.Ticket{ID: 10, UserID: 7}}}
+		svc := ProvideTicketService(repo, &ticketIntegrationUsersStub{user: owner}, nil, NewNotificationEmailService(newNotificationEmailMemorySettingRepo(), nil))
 		require.Error(t, svc.SendTicketEmail(context.Background(), 10, 60))
 	}
 }
@@ -118,14 +121,14 @@ func TestTicketAdminNotifyEmailRoutesUserMessagesToSupportInbox(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, SettingKeyTicketAdminEmail, "support@example.com"))
 	notifications := NewNotificationEmailService(settings, NewEmailService(settings, nil))
 	owner := &User{ID: 7, Email: "owner@example.com", Username: "小鸭"}
-	detail := &TicketDetail{
-		Ticket: &Ticket{ID: 10, UserID: 7, Subject: "无法调用 API"},
-		Messages: []TicketMessage{
+	detail := &ticket.TicketDetail{
+		Ticket: &ticket.Ticket{ID: 10, UserID: 7, Subject: "无法调用 API"},
+		Messages: []ticket.TicketMessage{
 			{ID: 1, TicketID: 10, AuthorRole: "user", AuthorName: "小鸭", Kind: "reply", Content: "请求一直返回 500", CreatedAt: time.Now()},
 		},
 	}
-	repo := &ticketCompatRepoStub{conversation: detail}
-	svc := ProvideTicketService(repo, &ticketCompatUsersStub{user: owner}, nil, notifications)
+	repo := &ticketIntegrationRepoStub{conversation: detail}
+	svc := ProvideTicketService(repo, &ticketIntegrationUsersStub{user: owner}, nil, notifications)
 
 	require.NoError(t, svc.SendTicketEmail(ctx, 10, 1))
 	require.Equal(t, int64(1), smtp.messageCount())
@@ -163,14 +166,14 @@ func TestTicketEmailTemplatePreviewAndCustomValues(t *testing.T) {
 }
 
 func TestProvideTicketServiceInheritsNotificationSettingRepoForMinBalance(t *testing.T) {
-	settings := &ticketCompatSettingRepoStub{values: map[string]string{SettingKeyTicketMinBalance: "50"}}
+	settings := &ticketIntegrationSettingRepoStub{values: map[string]string{SettingKeyTicketMinBalance: "50"}}
 	wired := ProvideTicketService(
-		&ticketCompatRepoStub{},
-		&ticketCompatUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 30}},
+		&ticketIntegrationRepoStub{},
+		&ticketIntegrationUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 30}},
 		nil,
 		NewNotificationEmailService(settings, nil),
 	)
-	_, err := wired.Create(context.Background(), TicketActor{UserID: 7}, CreateTicketInput{
+	_, err := wired.Create(context.Background(), ticket.TicketActor{UserID: 7}, ticket.CreateTicketInput{
 		Subject:  "Need billing help",
 		Content:  "Please check my invoice",
 		Category: "billing",

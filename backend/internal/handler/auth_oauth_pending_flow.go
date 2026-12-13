@@ -2132,7 +2132,7 @@ func clearOAuthLogoutCookies(c *gin.Context, secureCookie bool) {
 		linuxDoOAuthBindUserCookieName,
 	} {
 		if hasCookie(name) {
-			clearCookie(c, name, secureCookie)
+			clearOAuthScopedCookie(c, linuxDoOAuthCookiePath, name, secureCookie)
 		}
 	}
 
@@ -2145,7 +2145,7 @@ func clearOAuthLogoutCookies(c *gin.Context, secureCookie bool) {
 		oidcOAuthBindUserCookieName,
 	} {
 		if hasCookie(name) {
-			oidcClearCookie(c, name, secureCookie)
+			clearOAuthScopedCookie(c, oidcOAuthCookiePath, name, secureCookie)
 		}
 	}
 
@@ -2157,7 +2157,7 @@ func clearOAuthLogoutCookies(c *gin.Context, secureCookie bool) {
 		wechatOAuthBindUserCookieName,
 	} {
 		if hasCookie(name) {
-			wechatClearCookie(c, name, secureCookie)
+			clearOAuthScopedCookie(c, wechatOAuthCookiePath, name, secureCookie)
 		}
 	}
 
@@ -2168,7 +2168,7 @@ func clearOAuthLogoutCookies(c *gin.Context, secureCookie bool) {
 		wechatPaymentOAuthScope,
 	} {
 		if hasCookie(name) {
-			wechatPaymentClearCookie(c, name, secureCookie)
+			clearOAuthScopedCookie(c, wechatPaymentOAuthCookiePath, name, secureCookie)
 		}
 	}
 }

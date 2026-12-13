@@ -15,12 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -58,27 +55,6 @@ type linuxDoTokenResponse struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
-type linuxDoTokenExchangeError struct {
-	StatusCode          int
-	ProviderError       string
-	ProviderDescription string
-	Body                string
-}
-
-func (e *linuxDoTokenExchangeError) Error() string {
-	if e == nil {
-		return ""
-	}
-	parts := []string{fmt.Sprintf("token exchange status=%d", e.StatusCode)}
-	if strings.TrimSpace(e.ProviderError) != "" {
-		parts = append(parts, "error="+strings.TrimSpace(e.ProviderError))
-	}
-	if strings.TrimSpace(e.ProviderDescription) != "" {
-		parts = append(parts, "error_description="+strings.TrimSpace(e.ProviderDescription))
-	}
-	return strings.Join(parts, " ")
-}
-
 // LinuxDoOAuthStart 启动 LinuxDo Connect OAuth 登录流程。
 // GET /api/v1/auth/oauth/linuxdo/start?redirect=/dashboard
 func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
@@ -91,56 +67,22 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 		return
 	}
 
-	state, err := oauth.GenerateState()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_STATE_GEN_FAILED", "failed to generate oauth state").WithCause(err))
-		return
-	}
-
-	redirectTo := sanitizeFrontendRedirectPath(c.Query("redirect"))
-	if redirectTo == "" {
-		redirectTo = linuxDoOAuthDefaultRedirectTo
-	}
-
-	browserSessionKey, err := generateOAuthPendingBrowserSession()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "linuxdo", secureCookie)
+	prepared, ok := h.prepareOAuthStart(c, oauthStartSpec{
+		Provider:           "linuxdo",
+		CookiePath:         linuxDoOAuthCookiePath,
+		CookieMaxAgeSec:    linuxDoOAuthCookieMaxAgeSec,
+		StateCookieName:    linuxDoOAuthStateCookieName,
+		RedirectCookieName: linuxDoOAuthRedirectCookie,
+		IntentCookieName:   linuxDoOAuthIntentCookieName,
+		BindUserCookieName: linuxDoOAuthBindUserCookieName,
+		VerifierCookieName: linuxDoOAuthVerifierCookie,
+		DefaultRedirectTo:  linuxDoOAuthDefaultRedirectTo,
+		UsePendingBrowser:  true,
+		CaptureAffiliate:   true,
+		UsePKCE:            cfg.UsePKCE,
+	})
 	if !ok {
 		return
-	}
-	setCookie(c, linuxDoOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("linuxdo", state, subsiteTenant, h.oauthBindCookieSecret())), linuxDoOAuthCookieMaxAgeSec, secureCookie)
-	setCookie(c, linuxDoOAuthRedirectCookie, encodeCookieValue(redirectTo), linuxDoOAuthCookieMaxAgeSec, secureCookie)
-	intent := normalizeOAuthIntent(c.Query("intent"))
-	setCookie(c, linuxDoOAuthIntentCookieName, encodeCookieValue(intent), linuxDoOAuthCookieMaxAgeSec, secureCookie)
-	captureOAuthPromoCode(c, secureCookie)
-	captureOAuthAffiliateCode(c, secureCookie)
-	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-	if intent == oauthIntentBindCurrentUser {
-		bindCookieValue, err := h.buildOAuthBindUserCookieFromContext(c)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		setCookie(c, linuxDoOAuthBindUserCookieName, encodeCookieValue(bindCookieValue), linuxDoOAuthCookieMaxAgeSec, secureCookie)
-	} else {
-		clearCookie(c, linuxDoOAuthBindUserCookieName, secureCookie)
-	}
-
-	codeChallenge := ""
-	if cfg.UsePKCE {
-		verifier, err := oauth.GenerateCodeVerifier()
-		if err != nil {
-			response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_PKCE_GEN_FAILED", "failed to generate pkce verifier").WithCause(err))
-			return
-		}
-		codeChallenge = oauth.GenerateCodeChallenge(verifier)
-		setCookie(c, linuxDoOAuthVerifierCookie, encodeCookieValue(verifier), linuxDoOAuthCookieMaxAgeSec, secureCookie)
 	}
 
 	redirectURI := strings.TrimSpace(cfg.RedirectURL)
@@ -149,7 +91,7 @@ func (h *AuthHandler) LinuxDoOAuthStart(c *gin.Context) {
 		return
 	}
 
-	authURL, err := buildLinuxDoAuthorizeURL(cfg, state, codeChallenge, redirectURI)
+	authURL, err := buildLinuxDoAuthorizeURL(cfg, prepared.State, prepared.CodeChallenge, redirectURI)
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BUILD_URL_FAILED", "failed to build oauth authorization url").WithCause(err))
 		return
@@ -172,59 +114,30 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		frontendCallback = linuxDoOAuthDefaultFrontendCB
 	}
 
-	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
-		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))
+	cb, cleanup, ok := h.prepareOAuthCallback(c, oauthCallbackSpec{
+		Provider:           "linuxdo",
+		FrontendCallback:   frontendCallback,
+		CookiePath:         linuxDoOAuthCookiePath,
+		StateCookieName:    linuxDoOAuthStateCookieName,
+		RedirectCookieName: linuxDoOAuthRedirectCookie,
+		IntentCookieName:   linuxDoOAuthIntentCookieName,
+		VerifierCookieName: linuxDoOAuthVerifierCookie,
+		ClearCookieNames: []string{
+			linuxDoOAuthStateCookieName,
+			linuxDoOAuthVerifierCookie,
+			linuxDoOAuthRedirectCookie,
+			linuxDoOAuthIntentCookieName,
+			linuxDoOAuthBindUserCookieName,
+		},
+		ClearAffiliateCookie:  true,
+		DefaultRedirectTo:     linuxDoOAuthDefaultRedirectTo,
+		RequireBrowserSession: true,
+		RequirePKCE:           cfg.UsePKCE,
+	})
+	if !ok {
 		return
 	}
-
-	code := strings.TrimSpace(c.Query("code"))
-	state := strings.TrimSpace(c.Query("state"))
-	if code == "" || state == "" {
-		redirectOAuthError(c, frontendCallback, "missing_params", "missing code/state", "")
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	defer func() {
-		clearCookie(c, linuxDoOAuthStateCookieName, secureCookie)
-		clearCookie(c, linuxDoOAuthVerifierCookie, secureCookie)
-		clearCookie(c, linuxDoOAuthRedirectCookie, secureCookie)
-		clearCookie(c, linuxDoOAuthIntentCookieName, secureCookie)
-		clearCookie(c, linuxDoOAuthBindUserCookieName, secureCookie)
-		clearOAuthPromoCodeCookie(c, secureCookie)
-		clearOAuthAffiliateCodeCookie(c, secureCookie)
-		clearOAuthSubsiteOriginCookie(c, secureCookie)
-	}()
-
-	expectedStateRaw, err := readCookieDecoded(c, linuxDoOAuthStateCookieName)
-	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "linuxdo", expectedStateRaw, state, frontendCallback, "invalid_state", "invalid oauth state") {
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
-		}
-		return
-	}
-
-	redirectTo, _ := readCookieDecoded(c, linuxDoOAuthRedirectCookie)
-	redirectTo = sanitizeFrontendRedirectPath(redirectTo)
-	if redirectTo == "" {
-		redirectTo = linuxDoOAuthDefaultRedirectTo
-	}
-	browserSessionKey, _ := readOAuthPendingBrowserCookie(c)
-	if strings.TrimSpace(browserSessionKey) == "" {
-		redirectOAuthError(c, frontendCallback, "missing_browser_session", "missing oauth browser session", "")
-		return
-	}
-	intent, _ := readCookieDecoded(c, linuxDoOAuthIntentCookieName)
-	intent = normalizeOAuthIntent(intent)
-
-	codeVerifier := ""
-	if cfg.UsePKCE {
-		codeVerifier, _ = readCookieDecoded(c, linuxDoOAuthVerifierCookie)
-		if codeVerifier == "" {
-			redirectOAuthError(c, frontendCallback, "missing_verifier", "missing pkce verifier", "")
-			return
-		}
-	}
+	defer cleanup()
 
 	redirectURI := strings.TrimSpace(cfg.RedirectURL)
 	if redirectURI == "" {
@@ -232,24 +145,9 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	tokenResp, err := linuxDoExchangeCode(c.Request.Context(), cfg, code, redirectURI, codeVerifier)
+	tokenResp, err := linuxDoExchangeCode(c.Request.Context(), cfg, cb.Code, redirectURI, cb.CodeVerifier)
 	if err != nil {
-		description := ""
-		var exchangeErr *linuxDoTokenExchangeError
-		if errors.As(err, &exchangeErr) && exchangeErr != nil {
-			log.Printf(
-				"[LinuxDo OAuth] token exchange failed: status=%d provider_error=%q provider_description=%q body=%s",
-				exchangeErr.StatusCode,
-				exchangeErr.ProviderError,
-				exchangeErr.ProviderDescription,
-				truncateLogValue(exchangeErr.Body, 2048),
-			)
-			description = exchangeErr.Error()
-		} else {
-			log.Printf("[LinuxDo OAuth] token exchange failed: %v", err)
-			description = err.Error()
-		}
-		redirectOAuthError(c, frontendCallback, "token_exchange_failed", "failed to exchange oauth code", singleLine(description))
+		logAndRedirectOAuthTokenExchangeError(c, "[LinuxDo OAuth]", frontendCallback, err)
 		return
 	}
 
@@ -284,32 +182,16 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	}
 	// 审计：只登记被尝试账号的邮箱指纹（LinuxDo 用合成邮箱，不落明文）。
 	markAuthAuditEmail(c, email)
-	if intent == oauthIntentBindCurrentUser {
-		bindMeta, err := h.readOAuthBindUserMetaFromCookie(c, linuxDoOAuthBindUserCookieName)
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth bind target", "")
-			return
-		}
-		targetUserID := bindMeta.UserID
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent:                 oauthIntentBindCurrentUser,
-			Identity:               identityKey,
-			TargetUserID:           &targetUserID,
-			BindTokenIssuedAt:      bindMeta.TokenIssuedAt,
-			BindTokenVersion:       bindMeta.TokenVersion,
-			HasBindTokenVersion:    bindMeta.HasTokenVersion,
-			ResolvedEmail:          email,
-			RedirectTo:             redirectTo,
-			BrowserSessionKey:      browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse: map[string]any{
-				"redirect": redirectTo,
-			},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth bind", "")
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
+	if cb.Intent == oauthIntentBindCurrentUser {
+		h.handleOAuthBindCurrentUserCallback(c, oauthBindCallbackSpec{
+			BindUserCookieName: linuxDoOAuthBindUserCookieName,
+			FrontendCallback:   frontendCallback,
+			Identity:           identityKey,
+			ResolvedEmail:      email,
+			RedirectTo:         cb.RedirectTo,
+			BrowserSessionKey:  cb.BrowserSessionKey,
+			UpstreamClaims:     upstreamClaims,
+		})
 		return
 	}
 
@@ -319,36 +201,18 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 		return
 	}
 	if existingIdentityUser != nil {
-		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
-			ID:        existingIdentityUser.ID,
-			Email:     existingIdentityUser.Email,
-			Role:      existingIdentityUser.Role,
-			Status:    existingIdentityUser.Status,
-			SubsiteID: existingIdentityUser.SubsiteID,
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent:                 oauthIntentLogin,
-			Identity:               identityKey,
-			TargetUserID:           &existingIdentityUser.ID,
-			ResolvedEmail:          existingIdentityUser.Email,
-			RedirectTo:             redirectTo,
-			BrowserSessionKey:      browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse: map[string]any{
-				"redirect": redirectTo,
-			},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
+		h.handleExistingOAuthIdentityPendingLogin(c, oauthCtx, oauthExistingIdentityLoginSpec{
+			FrontendCallback:  frontendCallback,
+			Identity:          identityKey,
+			ExistingUser:      existingIdentityUser,
+			RedirectTo:        cb.RedirectTo,
+			BrowserSessionKey: cb.BrowserSessionKey,
+			UpstreamClaims:    upstreamClaims,
+		})
 		return
 	}
 
-	compatEmailUser, err := h.findLinuxDoCompatEmailUser(c.Request.Context(), compatEmail)
+	compatEmailUser, err := h.findThirdPartyCompatEmailUser(c.Request.Context(), compatEmail)
 	if err != nil {
 		redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 		return
@@ -403,9 +267,9 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			}
 			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
 			markAuthAuditSuccess(c, user.ID, user.Email)
-			clearOAuthPendingSessionCookie(c, secureCookie)
-			clearOAuthPendingBrowserCookie(c, secureCookie)
-			h.redirectEmailOAuthSession(c, "linuxdo", frontendCallback, redirectTo, tokenPair, user)
+			clearOAuthPendingSessionCookie(c, cb.SecureCookie)
+			clearOAuthPendingBrowserCookie(c, cb.SecureCookie)
+			h.redirectEmailOAuthSession(c, "linuxdo", frontendCallback, cb.RedirectTo, tokenPair, user)
 			return
 		}
 		if errors.Is(err, service.ErrLoginTOTPRequired) {
@@ -422,7 +286,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 				DisplayName:      displayName,
 				AvatarURL:        avatarURL,
 				UpstreamMetadata: upstreamClaims,
-			}, frontendCallback, redirectTo)
+			}, frontendCallback, cb.RedirectTo)
 			return
 		}
 		if !errors.Is(err, service.ErrOAuthInvitationRequired) {
@@ -430,19 +294,19 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			return
 		}
 	}
-	if err := h.createLinuxDoOAuthChoicePendingSession(
-		c,
-		identityKey,
-		email,
-		email,
-		redirectTo,
-		browserSessionKey,
-		upstreamClaims,
-		compatEmail,
-		compatEmailUser,
-		emailVerificationRequired,
-		forceEmailOnSignup,
-	); err != nil {
+	if err := h.createThirdPartyOAuthChoicePendingSession(c, thirdPartyOAuthChoiceSpec{
+		Identity:                        identityKey,
+		SuggestedEmail:                  email,
+		ResolvedEmail:                   email,
+		RedirectTo:                      cb.RedirectTo,
+		BrowserSessionKey:               cb.BrowserSessionKey,
+		UpstreamClaims:                  upstreamClaims,
+		CompatEmail:                     compatEmail,
+		CompatEmailUser:                 compatEmailUser,
+		EmailVerificationRequired:       emailVerificationRequired,
+		ForceEmailOnSignup:              forceEmailOnSignup,
+		RequireCreateAccountOnEmailRule: true,
+	}); err != nil {
 		redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
 		return
 	}
@@ -450,250 +314,13 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 	redirectToFrontendCallback(c, frontendCallback)
 }
 
-func (h *AuthHandler) findLinuxDoCompatEmailUser(ctx context.Context, email string) (*dbent.User, error) {
-	client := h.entClient()
-	if client == nil {
-		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
-	}
-
-	email = strings.TrimSpace(strings.ToLower(email))
-	if email == "" ||
-		strings.HasSuffix(email, service.LinuxDoConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.OIDCConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.WeChatConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.DingTalkConnectSyntheticEmailDomain) {
-		return nil, nil
-	}
-
-	userEntity, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
-		Order(dbent.Asc(dbuser.FieldID)).
-		All(ctx)
-	if err != nil {
-		return nil, infraerrors.InternalServer("COMPAT_EMAIL_LOOKUP_FAILED", "failed to look up compat email user").WithCause(err)
-	}
-	switch len(userEntity) {
-	case 0:
-		return nil, nil
-	case 1:
-		return userEntity[0], nil
-	default:
-		return nil, infraerrors.Conflict("USER_EMAIL_CONFLICT", "normalized email matched multiple users")
-	}
-}
-
-func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
-	c *gin.Context,
-	identity service.PendingAuthIdentityKey,
-	suggestedEmail string,
-	resolvedEmail string,
-	redirectTo string,
-	browserSessionKey string,
-	upstreamClaims map[string]any,
-	compatEmail string,
-	compatEmailUser *dbent.User,
-	emailVerificationRequired bool,
-	forceEmailOnSignup bool,
-) error {
-	suggestionEmail := strings.TrimSpace(suggestedEmail)
-	canonicalEmail := strings.TrimSpace(resolvedEmail)
-	if suggestionEmail == "" {
-		suggestionEmail = canonicalEmail
-	}
-
-	completionResponse := map[string]any{
-		"step":                      oauthPendingChoiceStep,
-		"adoption_required":         true,
-		"redirect":                  strings.TrimSpace(redirectTo),
-		"email":                     suggestionEmail,
-		"resolved_email":            canonicalEmail,
-		"existing_account_email":    "",
-		"existing_account_bindable": false,
-		"create_account_allowed":    true,
-		"force_email_on_signup":     forceEmailOnSignup,
-		"choice_reason":             "third_party_signup",
-	}
-	if strings.TrimSpace(compatEmail) != "" {
-		completionResponse["compat_email"] = strings.TrimSpace(compatEmail)
-	}
-	resolvedChoiceEmail := suggestionEmail
-	if compatEmailUser != nil {
-		completionResponse["email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_bindable"] = true
-		completionResponse["choice_reason"] = "compat_email_match"
-		resolvedChoiceEmail = strings.TrimSpace(compatEmailUser.Email)
-	}
-	if forceEmailOnSignup && compatEmailUser == nil {
-		completionResponse["choice_reason"] = "force_email_on_signup"
-	}
-	if (emailVerificationRequired || forceEmailOnSignup) && compatEmailUser == nil {
-		completionResponse["step"] = "create_account_required"
-		completionResponse["email_binding_required"] = true
-		completionResponse["force_email_on_signup"] = true
-		if emailVerificationRequired {
-			completionResponse["choice_reason"] = "email_verification_required"
-		}
-		delete(completionResponse, "email")
-		delete(completionResponse, "resolved_email")
-		resolvedChoiceEmail = ""
-	}
-
-	var targetUserID *int64
-	if compatEmailUser != nil && compatEmailUser.ID > 0 {
-		targetUserID = &compatEmailUser.ID
-	}
-
-	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-		Intent:                 oauthIntentLogin,
-		Identity:               identity,
-		TargetUserID:           targetUserID,
-		ResolvedEmail:          resolvedChoiceEmail,
-		RedirectTo:             redirectTo,
-		BrowserSessionKey:      browserSessionKey,
-		UpstreamIdentityClaims: upstreamClaims,
-		CompletionResponse:     completionResponse,
-	})
-}
-
-type completeLinuxDoOAuthRequest struct {
-	InvitationCode   string `json:"invitation_code" binding:"required"`
-	AffCode          string `json:"aff_code,omitempty"`
-	AdoptDisplayName *bool  `json:"adopt_display_name,omitempty"`
-	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
-}
-
 // CompleteLinuxDoOAuthRegistration completes a pending OAuth registration by validating
 // the invitation code and creating the user account.
 // POST /api/v1/auth/oauth/linuxdo/complete-registration
 func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
-	var req completeLinuxDoOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	sessionToken, err := readOAuthPendingSessionCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := readOAuthPendingBrowserCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	clearPendingCookies := func() {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-	}
-	if h.tryResumeCommittedSubsiteHandoff(c, session, "linuxdo", clearPendingCookies) {
-		return
-	}
-	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if updatedSession, handled, err := h.legacyCompleteRegistrationSessionStatus(c, session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, buildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	} else {
-		session = updatedSession
-	}
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := pendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	client := h.entClient()
-	if client == nil {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := ensurePendingOAuthRegistrationIdentityAvailable(c.Request.Context(), client, session); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, oauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
+	h.completePendingOAuthRegistration(c, completePendingOAuthRegistrationSpec{
+		Provider: "linuxdo",
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		regCtx,
-		email,
-		username,
-		req.InvitationCode,
-		firstNonEmpty(strings.TrimSpace(req.AffCode), pendingOAuthAffiliateCode(session)),
-		pendingOAuthPromoCode(session),
-		"linuxdo",
-	)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
-		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
-		}
-		response.ErrorFrom(c, err)
-		return
-	}
-	if h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session) {
-		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "linuxdo"); err != nil {
-			respondPendingOAuthBindingApplyError(c, err)
-			return
-		}
-		if h.finishSubsiteHandoffAndConsume(c, session, user, "linuxdo", tokenPair, clearPendingCookies) {
-			markAuthAuditSuccess(c, user.ID, user.Email)
-			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-		}
-		return
-	}
-	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	markAuthAuditSuccess(c, user.ID, user.Email)
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearPendingCookies()
-
-	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "linuxdo", tokenPair)
 }
 
 func (h *AuthHandler) getLinuxDoOAuthConfig(ctx context.Context) (config.LinuxDoConnectConfig, error) {
@@ -760,7 +387,7 @@ func linuxDoExchangeCode(
 	body := strings.TrimSpace(string(rawBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		providerErr, providerDesc := parseOAuthProviderError(body)
-		return nil, &linuxDoTokenExchangeError{
+		return nil, &oauthTokenExchangeError{
 			StatusCode:          resp.StatusCode,
 			ProviderError:       providerErr,
 			ProviderDescription: providerDesc,
@@ -770,7 +397,7 @@ func linuxDoExchangeCode(
 
 	tokenResp, ok := parseLinuxDoTokenResponse(body)
 	if !ok || strings.TrimSpace(tokenResp.AccessToken) == "" {
-		return nil, &linuxDoTokenExchangeError{
+		return nil, &oauthTokenExchangeError{
 			StatusCode: resp.StatusCode,
 			Body:       body,
 		}
@@ -1132,52 +759,12 @@ func readCookieDecoded(c *gin.Context, name string) (string, error) {
 	return decodeCookieValue(ck.Value)
 }
 
-func setCookie(c *gin.Context, name string, value string, maxAgeSec int, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    value,
-		Path:     linuxDoOAuthCookiePath,
-		MaxAge:   maxAgeSec,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
-func clearCookie(c *gin.Context, name string, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    "",
-		Path:     linuxDoOAuthCookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
 func clearOAuthBindAccessTokenCookie(c *gin.Context, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     oauthBindAccessTokenCookieName,
-		Value:    "",
-		Path:     oauthBindAccessTokenCookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	clearOAuthScopedCookie(c, oauthBindAccessTokenCookiePath, oauthBindAccessTokenCookieName, secure)
 }
 
 func setOAuthBindAccessTokenCookie(c *gin.Context, token string, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     oauthBindAccessTokenCookieName,
-		Value:    url.QueryEscape(strings.TrimSpace(token)),
-		Path:     oauthBindAccessTokenCookiePath,
-		MaxAge:   linuxDoOAuthCookieMaxAgeSec,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setOAuthScopedCookie(c, oauthBindAccessTokenCookiePath, oauthBindAccessTokenCookieName, url.QueryEscape(strings.TrimSpace(token)), linuxDoOAuthCookieMaxAgeSec, secure)
 }
 
 func truncateFragmentValue(value string) string {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +73,7 @@ func (s *settingRepoStub) Delete(ctx context.Context, key string) error {
 }
 
 type emailCacheStub struct {
-	data *VerificationCodeData
+	data *subemail.VerificationCodeData
 	err  error
 }
 
@@ -173,14 +174,14 @@ func (s *refreshTokenCacheStub) IsTokenInFamily(context.Context, string, string)
 	return false, nil
 }
 
-func (s *emailCacheStub) GetVerificationCode(ctx context.Context, email string) (*VerificationCodeData, error) {
+func (s *emailCacheStub) GetVerificationCode(ctx context.Context, email string) (*subemail.VerificationCodeData, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.data, nil
 }
 
-func (s *emailCacheStub) SetVerificationCode(ctx context.Context, email string, data *VerificationCodeData, ttl time.Duration) error {
+func (s *emailCacheStub) SetVerificationCode(ctx context.Context, email string, data *subemail.VerificationCodeData, ttl time.Duration) error {
 	return nil
 }
 
@@ -188,11 +189,11 @@ func (s *emailCacheStub) DeleteVerificationCode(ctx context.Context, email strin
 	return nil
 }
 
-func (s *emailCacheStub) GetNotifyVerifyCode(ctx context.Context, email string) (*VerificationCodeData, error) {
+func (s *emailCacheStub) GetNotifyVerifyCode(ctx context.Context, email string) (*subemail.VerificationCodeData, error) {
 	return nil, nil
 }
 
-func (s *emailCacheStub) SetNotifyVerifyCode(ctx context.Context, email string, data *VerificationCodeData, ttl time.Duration) error {
+func (s *emailCacheStub) SetNotifyVerifyCode(ctx context.Context, email string, data *subemail.VerificationCodeData, ttl time.Duration) error {
 	return nil
 }
 
@@ -200,11 +201,11 @@ func (s *emailCacheStub) DeleteNotifyVerifyCode(ctx context.Context, email strin
 	return nil
 }
 
-func (s *emailCacheStub) GetPasswordResetToken(ctx context.Context, email string) (*PasswordResetTokenData, error) {
+func (s *emailCacheStub) GetPasswordResetToken(ctx context.Context, email string) (*subemail.PasswordResetTokenData, error) {
 	return nil, nil
 }
 
-func (s *emailCacheStub) SetPasswordResetToken(ctx context.Context, email string, data *PasswordResetTokenData, ttl time.Duration) error {
+func (s *emailCacheStub) SetPasswordResetToken(ctx context.Context, email string, data *subemail.PasswordResetTokenData, ttl time.Duration) error {
 	return nil
 }
 
@@ -228,7 +229,7 @@ func (s *emailCacheStub) IncrNotifyCodeUserRate(ctx context.Context, userID int6
 	return 0, nil
 }
 
-func newAuthService(repo *userRepoStub, settings map[string]string, emailCache EmailCache, quotaRepo UserPlatformQuotaRepository) *AuthService {
+func newAuthService(repo *userRepoStub, settings map[string]string, emailCache subemail.EmailCache, quotaRepo UserPlatformQuotaRepository) *AuthService {
 	cfg := &config.Config{
 		JWT: config.JWTConfig{
 			Secret:     "test-secret",
@@ -245,7 +246,7 @@ func newAuthService(repo *userRepoStub, settings map[string]string, emailCache E
 		settingService = NewSettingService(&settingRepoStub{values: settings}, cfg)
 	}
 
-	var emailService *EmailService
+	var emailService *subemail.EmailService
 	if emailCache != nil {
 		emailService = NewEmailService(&settingRepoStub{values: settings}, emailCache)
 	}
@@ -357,7 +358,7 @@ func TestAuthService_Register_EmailVerifyRequired(t *testing.T) {
 func TestAuthService_Register_EmailVerifyInvalid(t *testing.T) {
 	repo := &userRepoStub{}
 	cache := &emailCacheStub{
-		data: &VerificationCodeData{Code: "expected", Attempts: 0},
+		data: &subemail.VerificationCodeData{Code: "expected", Attempts: 0},
 	}
 	service := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled: "true",
@@ -365,7 +366,7 @@ func TestAuthService_Register_EmailVerifyInvalid(t *testing.T) {
 	}, cache, nil)
 
 	_, _, err := service.RegisterWithVerification(context.Background(), "user@test.com", "password", "wrong", "", "", "")
-	require.ErrorIs(t, err, ErrInvalidVerifyCode)
+	require.ErrorIs(t, err, subemail.ErrInvalidVerifyCode)
 	require.ErrorContains(t, err, "verify code")
 }
 
@@ -425,7 +426,7 @@ func TestAuthService_Register_ReservedEmail(t *testing.T) {
 
 func TestAuthService_Register_EmailSuffixNotAllowed(t *testing.T) {
 	repo := &userRepoStub{domainCounts: map[string]int{"other.com": 1}}
-	cache := &emailCacheStub{data: &VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
+	cache := &emailCacheStub{data: &subemail.VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
 	service := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
 		SettingKeyEmailVerifyEnabled:                  "true",
@@ -442,7 +443,7 @@ func TestAuthService_Register_EmailSuffixNotAllowed(t *testing.T) {
 
 func TestAuthService_Register_NonWhitelistDomainAllowsFirstAccount(t *testing.T) {
 	repo := &userRepoStub{nextID: 9, domainCounts: map[string]int{"custom.example": 0}}
-	cache := &emailCacheStub{data: &VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
+	cache := &emailCacheStub{data: &subemail.VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
 		SettingKeyEmailVerifyEnabled:                  "true",
@@ -457,7 +458,7 @@ func TestAuthService_Register_NonWhitelistDomainAllowsFirstAccount(t *testing.T)
 
 func TestAuthService_Register_NonWhitelistDomainRejectsSecondAccount(t *testing.T) {
 	repo := &userRepoStub{domainCounts: map[string]int{"custom.example": 1}}
-	cache := &emailCacheStub{data: &VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
+	cache := &emailCacheStub{data: &subemail.VerificationCodeData{Code: "123456", ExpiresAt: time.Now().Add(time.Minute)}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
 		SettingKeyEmailVerifyEnabled:                  "true",

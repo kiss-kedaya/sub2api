@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	subbackup "github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -89,12 +90,12 @@ func newImageStorageFixtureWithKey(t *testing.T, fallback config.ImageStorageCon
 	return NewImageStorageSettingService(repo, encryptor, backup, factory, fallback), repo, &built
 }
 
-func seedBackupS3(t *testing.T, repo *stubSettingRepo, cfg BackupS3Config) {
+func seedBackupS3(t *testing.T, repo *stubSettingRepo, cfg subbackup.BackupS3Config) {
 	t.Helper()
 	cfg.SecretAccessKey = "enc:" + cfg.SecretAccessKey
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	require.NoError(t, repo.Set(context.Background(), settingKeyBackupS3Config, string(data)))
+	require.NoError(t, repo.Set(context.Background(), subbackup.SettingKeyBackupS3Config, string(data)))
 }
 
 // The admin switch must take effect without a restart: that is the entire point
@@ -102,7 +103,7 @@ func seedBackupS3(t *testing.T, repo *stubSettingRepo, cfg BackupS3Config) {
 func TestImageStorageSettingsToggleTakesEffectWithoutRestart(t *testing.T) {
 	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
 	ctx := context.Background()
-	seedBackupS3(t, repo, BackupS3Config{
+	seedBackupS3(t, repo, subbackup.BackupS3Config{
 		Endpoint: "https://acct.r2.cloudflarestorage.com", Region: "auto",
 		Bucket: "backup-bucket", AccessKeyID: "ak", SecretAccessKey: "sk",
 		Prefix: "backups/",
@@ -130,7 +131,7 @@ func TestImageStorageSettingsToggleTakesEffectWithoutRestart(t *testing.T) {
 func TestImageStorageSettingsReuseBackupCredentials(t *testing.T) {
 	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
 	ctx := context.Background()
-	seedBackupS3(t, repo, BackupS3Config{
+	seedBackupS3(t, repo, subbackup.BackupS3Config{
 		Endpoint: "https://acct.r2.cloudflarestorage.com", Region: "wnam",
 		Bucket: "backup-bucket", AccessKeyID: "backup-ak", SecretAccessKey: "backup-sk",
 		Prefix: "backups/", ForcePathStyle: true,
@@ -207,14 +208,14 @@ func TestImageStorageSettingsRejectSecretWithEphemeralKey(t *testing.T) {
 		Endpoint:    "https://acct.r2.cloudflarestorage.com",
 		AccessKeyID: "ak", SecretAccessKey: "super-secret",
 	})
-	require.ErrorIs(t, err, ErrSecretEncryptionKeyNotConfigured)
+	require.ErrorIs(t, err, subbackup.ErrSecretEncryptionKeyNotConfigured)
 
 	raw, _ := repo.GetValue(ctx, settingKeyImageStorageConfig)
 	require.Empty(t, raw, "nothing must be persisted when the secret is rejected")
 	require.Empty(t, *built)
 
 	// Reusing backup credentials does not persist a secret, so it stays allowed.
-	seedBackupS3(t, repo, BackupS3Config{
+	seedBackupS3(t, repo, subbackup.BackupS3Config{
 		Endpoint: "https://acct.r2.cloudflarestorage.com", Region: "auto",
 		Bucket: "backup-bucket", AccessKeyID: "ak", SecretAccessKey: "sk", Prefix: "backups/",
 	})

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
@@ -134,11 +136,11 @@ type fakeAliyunVerifier struct {
 	err error
 }
 
-func (f *fakeAliyunVerifier) VerifyCaptcha(_ context.Context, _ AliyunCaptchaCredentials, _ string) (*AliyunCaptchaVerifyResult, error) {
+func (f *fakeAliyunVerifier) VerifyCaptcha(_ context.Context, _ captcha.AliyunCaptchaCredentials, _ string) (*captcha.AliyunCaptchaVerifyResult, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &AliyunCaptchaVerifyResult{VerifyResult: false, VerifyCode: "F001"}, nil
+	return &captcha.AliyunCaptchaVerifyResult{VerifyResult: false, VerifyCode: "F001"}, nil
 }
 
 func newTestSubsiteSecurityService() (*SubsiteSecurityService, *stubSubsiteSecurityRepo, *secAuditCaptureRepo, *SubsiteService) {
@@ -238,7 +240,7 @@ func TestSubsiteSecurityService_CaptchaOriginChangeWipesSecrets(t *testing.T) {
 	_, err = secSvc.UpdateCaptchaConfig(ctx, 1, 100, SubsiteCaptchaUpdateInput{
 		CaptchaProvider:       SubsiteCaptchaProviderTencent,
 		TencentAppID:          "2001001",
-		TencentRegion:         TencentCaptchaRegionCN,
+		TencentRegion:         captcha.TencentCaptchaRegionCN,
 		TencentAppSecretKey:   "tc-app-secret-1",
 		TencentCloudSecretID:  "tc-cloud-id-1",
 		TencentCloudSecretKey: "tc-cloud-key-1",
@@ -251,7 +253,7 @@ func TestSubsiteSecurityService_CaptchaOriginChangeWipesSecrets(t *testing.T) {
 	_, err = secSvc.UpdateCaptchaConfig(ctx, 1, 100, SubsiteCaptchaUpdateInput{
 		CaptchaProvider: SubsiteCaptchaProviderTencent,
 		TencentAppID:    "2001001",
-		TencentRegion:   TencentCaptchaRegionINTL,
+		TencentRegion:   captcha.TencentCaptchaRegionINTL,
 	}, "203.0.113.5")
 	require.ErrorIs(t, err, ErrSubsiteCaptchaConfigInvalid)
 
@@ -260,7 +262,7 @@ func TestSubsiteSecurityService_CaptchaOriginChangeWipesSecrets(t *testing.T) {
 		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:         "scene-1",
 		AliyunPrefix:          "prefix-1",
-		AliyunRegion:          AliyunCaptchaRegionCN,
+		AliyunRegion:          captcha.AliyunCaptchaRegionCN,
 		AliyunAccessKeyID:     "aliyun-ak-1",
 		AliyunAccessKeySecret: "aliyun-sk-1",
 	}, "203.0.113.5")
@@ -273,7 +275,7 @@ func TestSubsiteSecurityService_CaptchaOriginChangeWipesSecrets(t *testing.T) {
 		CaptchaProvider: SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:   "scene-1",
 		AliyunPrefix:    "prefix-2",
-		AliyunRegion:    AliyunCaptchaRegionCN,
+		AliyunRegion:    captcha.AliyunCaptchaRegionCN,
 	}, "203.0.113.5")
 	require.ErrorIs(t, err, ErrSubsiteCaptchaConfigInvalid)
 
@@ -282,7 +284,7 @@ func TestSubsiteSecurityService_CaptchaOriginChangeWipesSecrets(t *testing.T) {
 		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:         "scene-2",
 		AliyunPrefix:          "prefix-1",
-		AliyunRegion:          AliyunCaptchaRegionCN,
+		AliyunRegion:          captcha.AliyunCaptchaRegionCN,
 		AliyunAccessKeySecret: "aliyun-sk-new",
 	}, "203.0.113.5")
 	require.ErrorIs(t, err, ErrSubsiteCaptchaConfigInvalid)
@@ -493,9 +495,7 @@ func TestSubsiteSecurityService_AdminResetAndDisableLocksOwnerAndInvalidatesCach
 
 func TestSubsiteSecurityService_TestSMTPConfigEmptyPayloadUsesSavedConfig(t *testing.T) {
 	ctx := context.Background()
-	SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(false) })
-	subSrv, subPort := startFakeSMTPServer(t, false, false)
+	subSrv := startNotificationEmailTestSMTPServer(t)
 
 	secRepo := newStubSubsiteSecurityRepo()
 	emailSvc := NewEmailService(nil, nil)
@@ -508,7 +508,7 @@ func TestSubsiteSecurityService_TestSMTPConfigEmptyPayloadUsesSavedConfig(t *tes
 	_, err = secSvc.UpdateSMTPConfig(ctx, 1, 100, SubsiteSMTPUpdateInput{
 		SMTPMode:      SubsiteSMTPModeCustom,
 		SMTPHost:      "127.0.0.1",
-		SMTPPort:      subPort,
+		SMTPPort:      subSrv.port(),
 		SMTPUsername:  "saved-user",
 		SMTPFromEmail: "noreply@sub1.example.test",
 		SMTPFromName:  "Sub One",
@@ -523,11 +523,10 @@ func TestSubsiteSecurityService_TestSMTPConfigEmptyPayloadUsesSavedConfig(t *tes
 	require.GreaterOrEqual(t, subSrv.conns.Load(), int64(1))
 
 	// Empty payload with ToEmail sends test email via saved SMTP config.
-	prevConns := subSrv.conns.Load()
+	prevMsgs := subSrv.messageCount()
 	err = secSvc.TestSMTPConfig(ctx, 1, SubsiteSMTPTestInput{ToEmail: "qa@sub1.example.test"})
 	require.NoError(t, err)
-	require.Greater(t, subSrv.conns.Load(), prevConns)
-	require.True(t, subSrv.sawCommand("DATA"))
+	require.Greater(t, subSrv.messageCount(), prevMsgs)
 
 	// AdminDisabledSMTP still blocks empty-payload test.
 	_, err = secSvc.AdminResetOrDisableSecurity(ctx, 1, 999, SubsiteSecurityScopeSMTP, SubsiteSecurityAdminActionDisable, "abuse", "203.0.113.5")
@@ -675,12 +674,12 @@ type lockAssertingTurnstileVerifier struct {
 	called bool
 }
 
-func (v *lockAssertingTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
+func (v *lockAssertingTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	if v.repo.inLock {
 		return nil, errors.New("turnstile verifier called inside FOR UPDATE transaction")
 	}
 	v.called = true
-	return &TurnstileVerifyResponse{Success: false, ErrorCodes: []string{"invalid-input-response"}}, nil
+	return &captcha.TurnstileVerifyResponse{Success: false, ErrorCodes: []string{"invalid-input-response"}}, nil
 }
 
 type lockAssertingAliyunVerifier struct {
@@ -688,12 +687,12 @@ type lockAssertingAliyunVerifier struct {
 	called bool
 }
 
-func (v *lockAssertingAliyunVerifier) VerifyCaptcha(_ context.Context, _ AliyunCaptchaCredentials, _ string) (*AliyunCaptchaVerifyResult, error) {
+func (v *lockAssertingAliyunVerifier) VerifyCaptcha(_ context.Context, _ captcha.AliyunCaptchaCredentials, _ string) (*captcha.AliyunCaptchaVerifyResult, error) {
 	if v.repo.inLock {
 		return nil, errors.New("aliyun verifier called inside FOR UPDATE transaction")
 	}
 	v.called = true
-	return &AliyunCaptchaVerifyResult{VerifyResult: false, VerifyCode: "F001"}, nil
+	return &captcha.AliyunCaptchaVerifyResult{VerifyResult: false, VerifyCode: "F001"}, nil
 }
 
 func TestSubsiteSecurityService_UpdateCaptchaValidatesOutsideAtomicLock(t *testing.T) {
@@ -717,7 +716,7 @@ func TestSubsiteSecurityService_UpdateCaptchaValidatesOutsideAtomicLock(t *testi
 		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:         "scene-1",
 		AliyunPrefix:          "prefix-1",
-		AliyunRegion:          AliyunCaptchaRegionCN,
+		AliyunRegion:          captcha.AliyunCaptchaRegionCN,
 		AliyunAccessKeyID:     "ak-1",
 		AliyunAccessKeySecret: "sk-1",
 	}, "203.0.113.5")
@@ -783,12 +782,12 @@ func TestSubsiteSecurityService_ConcurrentInvalidatePreventsStaleCacheBackfill(t
 type smtpFallbackStubRepo struct {
 	*stubSubsiteSecurityRepo
 	smtpMode      string
-	smtpCfg       *SMTPConfig
+	smtpCfg       *email.SMTPConfig
 	adminDisabled bool
 	smtpErr       error
 }
 
-func (r *smtpFallbackStubRepo) GetSMTPSettingsBySubsiteID(_ context.Context, _ int64) (string, *SMTPConfig, bool, error) {
+func (r *smtpFallbackStubRepo) GetSMTPSettingsBySubsiteID(_ context.Context, _ int64) (string, *email.SMTPConfig, bool, error) {
 	return r.smtpMode, r.smtpCfg, r.adminDisabled, r.smtpErr
 }
 

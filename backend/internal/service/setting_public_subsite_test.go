@@ -4,9 +4,13 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	subinvoice "github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,11 +21,11 @@ func TestSettingService_GetPublicSettings_SubsiteCaptchaDefaultOffAndCustomOverl
 		SettingKeyTurnstileSiteKey:      "platform-turnstile-site",
 		SettingKeyTencentCaptchaEnabled: "true",
 		SettingKeyTencentCaptchaAppID:   "999999999",
-		SettingKeyTencentCaptchaRegion:  TencentCaptchaRegionINTL,
+		SettingKeyTencentCaptchaRegion:  captcha.TencentCaptchaRegionINTL,
 		SettingKeyAliyunCaptchaEnabled:  "true",
 		SettingKeyAliyunCaptchaSceneID:  "platform-scene",
 		SettingKeyAliyunCaptchaPrefix:   "platform-prefix",
-		SettingKeyAliyunCaptchaRegion:   AliyunCaptchaRegionSGP,
+		SettingKeyAliyunCaptchaRegion:   captcha.AliyunCaptchaRegionSGP,
 		SettingKeySiteName:              "Main Platform",
 	}
 
@@ -80,7 +84,7 @@ func TestSettingService_GetPublicSettings_SubsiteCaptchaDefaultOffAndCustomOverl
 		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:         "sub10-scene",
 		AliyunPrefix:          "sub10-prefix",
-		AliyunRegion:          AliyunCaptchaRegionSGP,
+		AliyunRegion:          captcha.AliyunCaptchaRegionSGP,
 		AliyunAccessKeyID:     "sub10-ak",
 		AliyunAccessKeySecret: "sub10-sk",
 	}, "198.51.100.1")
@@ -94,7 +98,7 @@ func TestSettingService_GetPublicSettings_SubsiteCaptchaDefaultOffAndCustomOverl
 	require.True(t, subPub.AliyunCaptchaEnabled)
 	require.Equal(t, "sub10-scene", subPub.AliyunCaptchaSceneID)
 	require.Equal(t, "sub10-prefix", subPub.AliyunCaptchaPrefix)
-	require.Equal(t, AliyunCaptchaRegionSGP, subPub.AliyunCaptchaRegion)
+	require.Equal(t, captcha.AliyunCaptchaRegionSGP, subPub.AliyunCaptchaRegion)
 
 	// 4. Super-admin disables captcha -> public settings immediately reflect off.
 	_, err = secSvc.AdminResetOrDisableSecurity(ctx, 10, 1, SubsiteSecurityScopeCaptcha, SubsiteSecurityAdminActionDisable, "abuse", "198.51.100.1")
@@ -247,7 +251,7 @@ func TestSettingService_PublicSettingsCacheToken_SubsiteSecurityInvalidation(t *
 		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
 		AliyunSceneID:         "sub10-scene",
 		AliyunPrefix:          "sub10-prefix",
-		AliyunRegion:          AliyunCaptchaRegionSGP,
+		AliyunRegion:          captcha.AliyunCaptchaRegionSGP,
 		AliyunAccessKeyID:     "sub10-ak",
 		AliyunAccessKeySecret: "sub10-sk",
 	}, "198.51.100.1")
@@ -285,4 +289,63 @@ func TestParseLoginAgreementDocumentsAndRevision_CachesAndInvalidates(t *testing
 	docs2, rev2 := parseLoginAgreementDocumentsAndRevision(raw2, "2026-12-07")
 	require.Equal(t, "Terms V2", docs2[0].Title)
 	require.NotEqual(t, revDateChanged, rev2)
+}
+
+func TestSettingServiceGetPublicSettingsInvoiceInheritsOnSubsitesAndRespectsGuards(t *testing.T) {
+	settingRepo := newNotificationEmailMemorySettingRepo()
+	settingSvc := NewSettingService(settingRepo, nil)
+	ctx := context.Background()
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 42, Domain: "sub.example.com", Status: SubsiteStatusActive})
+
+	pubDefault, err := settingSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, pubDefault.InvoiceEnabled)
+
+	pubSubDefault, err := settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.True(t, pubSubDefault.TenantIsolated)
+	require.False(t, pubSubDefault.InvoiceEnabled)
+
+	require.NoError(t, settingRepo.Set(ctx, subinvoice.SettingKeyInvoiceEnabled, "true"))
+	pubMain, err := settingSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, pubMain.InvoiceEnabled)
+
+	pubSub, err := settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.True(t, pubSub.TenantIsolated)
+	require.True(t, pubSub.InvoiceEnabled, "active subsites must inherit platform invoice_enabled")
+	require.Nil(t, pubSub.SubsiteID)
+	require.Empty(t, pubSub.SubsiteDomain)
+
+	delegatedSvc := NewSettingService(settingRepo, &config.Config{Server: config.ServerConfig{DelegatePayments: true}})
+	pubDelegated, err := delegatedSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, pubDelegated.InvoiceEnabled)
+
+	pubDelegatedSub, err := delegatedSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.False(t, pubDelegatedSub.InvoiceEnabled)
+}
+
+func TestInvoiceServiceWiring_SettingsCallbackAndSubsiteGuard(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := newNotificationEmailMemorySettingRepo()
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	var onUpdateCalls, listenerCalls atomic.Int64
+	settingSvc.SetOnUpdateCallback(func() { onUpdateCalls.Add(1) })
+	settingSvc.SubscribeSettingsChange(func() { listenerCalls.Add(1) })
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(nil, settingRepo, settingSvc, nil, nil, encKey)
+
+	item := "云算力技术服务费"
+	_, err := svc.UpdateConfig(ctx, subinvoice.UpdateInvoiceConfigRequest{DefaultItem: &item})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), onUpdateCalls.Load())
+	require.Equal(t, int64(1), listenerCalls.Load())
+
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 99, Status: SubsiteStatusActive})
+	_, err = svc.GetUserOptions(subCtx, 7)
+	require.ErrorIs(t, err, subinvoice.ErrInvoiceDisabled)
 }

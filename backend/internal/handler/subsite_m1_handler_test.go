@@ -19,6 +19,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -101,7 +103,7 @@ type m1StubSubsiteRepo struct {
 	groupCfgs   map[int64]service.SubsiteGroupConfig
 	usageUsers  []service.SubsiteUsageUserOption
 	usageKeys   []service.SubsiteUsageAPIKeyOption
-	tickets     map[int64]*service.Ticket
+	tickets     map[int64]*ticket.Ticket
 	apiKeyOwner map[int64]int64
 }
 
@@ -230,19 +232,19 @@ func (r *m1StubSubsiteRepo) BatchUpdateSubsiteTicketStatus(_ context.Context, su
 }
 
 type m1StubAnnouncementRepo struct {
-	service.AnnouncementRepository
+	announcement.AnnouncementRepository
 	mu    sync.Mutex
-	items map[int64]*service.Announcement
+	items map[int64]*announcement.Announcement
 }
 
-func (r *m1StubAnnouncementRepo) GetByID(_ context.Context, id int64) (*service.Announcement, error) {
+func (r *m1StubAnnouncementRepo) GetByID(_ context.Context, id int64) (*announcement.Announcement, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if a, ok := r.items[id]; ok {
 		cp := *a
 		return &cp, nil
 	}
-	return nil, service.ErrAnnouncementNotFound
+	return nil, announcement.ErrAnnouncementNotFound
 }
 
 func (r *m1StubAnnouncementRepo) BatchUpdateStatusForSubsite(_ context.Context, subsiteID, _ int64, ids []int64, status string) ([]int64, error) {
@@ -320,7 +322,7 @@ func newM1TestHarness(t *testing.T) (*SubsiteAdminHandler, *m1StubSubsiteRepo, *
 		usageKeys: []service.SubsiteUsageAPIKeyOption{
 			{ID: 201, UserID: 101, Name: "alice-key", KeyPrefix: "sk-1234", Status: service.StatusAPIKeyActive},
 		},
-		tickets: map[int64]*service.Ticket{
+		tickets: map[int64]*ticket.Ticket{
 			10: {ID: 10, SubsiteID: &subID, UserID: 101, Subject: "help", Status: "open"},
 		},
 		apiKeyOwner: map[int64]int64{201: 101},
@@ -333,9 +335,9 @@ func newM1TestHarness(t *testing.T) (*SubsiteAdminHandler, *m1StubSubsiteRepo, *
 	}}
 
 	annRepo := &m1StubAnnouncementRepo{
-		items: map[int64]*service.Announcement{
-			1: {ID: 1, SubsiteID: &subID, Title: "Owned", Status: service.AnnouncementStatusDraft},
-			2: {ID: 2, SubsiteID: nil, Title: "Main Site", Status: service.AnnouncementStatusActive},
+		items: map[int64]*announcement.Announcement{
+			1: {ID: 1, SubsiteID: &subID, Title: "Owned", Status: announcement.AnnouncementStatusDraft},
+			2: {ID: 2, SubsiteID: nil, Title: "Main Site", Status: announcement.AnnouncementStatusActive},
 		},
 	}
 	annSvc := service.NewAnnouncementService(annRepo, nil, userRepo, nil)
@@ -752,7 +754,7 @@ func TestSubsiteR3_DuplicateAndBatchHandlers(t *testing.T) {
 	require.Contains(t, wUsers.Body.String(), `"failed_count":1`)
 
 	// Batch Tickets (mixed owned 10 + foreign 99)
-	subRepo.tickets[99] = &service.Ticket{ID: 99, SubsiteID: &otherSubID, UserID: 999, Status: "open"}
+	subRepo.tickets[99] = &ticket.Ticket{ID: 99, SubsiteID: &otherSubID, UserID: 999, Status: "open"}
 	wTickets := runSubsiteHandlerReq(h.BatchTickets, sub, http.MethodPost, "/api/v1/subsite-admin/tickets/batch", map[string]any{
 		"ids":    []int64{10, 99},
 		"action": "resolve",

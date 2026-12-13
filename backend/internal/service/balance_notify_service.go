@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 )
 
 const (
@@ -79,7 +81,7 @@ type PushNotifier interface {
 
 // BalanceNotifyService handles balance and quota threshold notifications.
 type BalanceNotifyService struct {
-	emailService             *EmailService
+	emailService             *email.EmailService
 	settingRepo              SettingRepository
 	accountRepo              AccountQuotaReader
 	notificationEmailService *NotificationEmailService
@@ -100,7 +102,7 @@ type BalanceNotifyService struct {
 }
 
 // NewBalanceNotifyService creates a new BalanceNotifyService.
-func NewBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountQuotaReader) *BalanceNotifyService {
+func NewBalanceNotifyService(emailService *email.EmailService, settingRepo SettingRepository, accountRepo AccountQuotaReader) *BalanceNotifyService {
 	return &BalanceNotifyService{
 		emailService: emailService,
 		settingRepo:  settingRepo,
@@ -604,7 +606,7 @@ func (s *BalanceNotifyService) resolveSubsiteTenantForUser(ctx context.Context, 
 	if s.notificationEmailService != nil && s.notificationEmailService.subsiteService != nil {
 		subSvc = s.notificationEmailService.subsiteService
 	} else if s.emailService != nil {
-		subSvc = s.emailService.resolveSubsiteService()
+		subSvc = resolveSubsiteServiceFromEmail(s.emailService)
 	}
 	if subSvc != nil {
 		if tenant, ok := subSvc.GetActiveTenantByID(ctx, subID); ok && tenant != nil && tenant.IsActive() {
@@ -920,7 +922,7 @@ func (s *BalanceNotifyService) collectRoutableBalanceNotifyRecipients(user *User
 	}
 	routable := make([]string, 0, len(all))
 	for _, addr := range all {
-		if isUnroutableSyntheticEmailDomain(addr) {
+		if email.IsUnroutableSyntheticEmailDomain(addr) {
 			continue
 		}
 		routable = append(routable, addr)
@@ -960,7 +962,7 @@ func (s *BalanceNotifyService) sendBalanceLowEmails(recipients []string, userID 
 				"threshold":       fmt.Sprintf("%.2f", threshold),
 				"recharge_url":    rechargeURL,
 			},
-		}, templatedEmailFallback{
+		}, email.TemplatedEmailFallback{
 			LogMsg: "template balance low notification failed; falling back to built-in body",
 			Build: func() (string, string) {
 				return fallbackSubject, fallbackBody
@@ -1004,7 +1006,7 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(adminEmails []string, accoun
 		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.notificationEmailService, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAccountQuotaAlert,
 			RecipientEmail: to,
-			RecipientName:  emailRecipientName(to),
+			RecipientName:  email.EmailRecipientName(to),
 			SourceType:     "account_quota",
 			SourceID:       fmt.Sprintf("%d-%s", accountID, dim.name),
 			ReminderKey:    time.Now().UTC().Format("2006-01-02"),
@@ -1018,7 +1020,7 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(adminEmails []string, accoun
 				"quota_remaining": fmt.Sprintf("%.2f", remaining),
 				"quota_threshold": thresholdDisplay,
 			},
-		}, templatedEmailFallback{
+		}, email.TemplatedEmailFallback{
 			LogMsg:  "template account quota alert failed; falling back to built-in body",
 			LogArgs: []any{"account_id", accountID, "dimension", dim.name},
 			Build: func() (string, string) {

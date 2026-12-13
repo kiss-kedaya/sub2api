@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,19 +27,19 @@ type TestSMTPRequest struct {
 	SMTPUseTLS          *bool  `json:"smtp_use_tls"`
 }
 
-func resolveSMTPUseTLS(requested *bool, savedConfig *service.SMTPConfig) bool {
+func resolveSMTPUseTLS(requested *bool, savedConfig *email.SMTPConfig) bool {
 	if requested != nil {
 		return *requested
 	}
 	return savedConfig != nil && savedConfig.UseTLS
 }
 
-func (h *SettingHandler) loadSavedSMTPConfigForTest(c *gin.Context, relayID string) *service.SMTPConfig {
+func (h *SettingHandler) loadSavedSMTPConfigForTest(c *gin.Context, relayID string) *email.SMTPConfig {
 	if h == nil || h.emailService == nil {
 		return nil
 	}
 	id := strings.TrimSpace(relayID)
-	if id != "" && !strings.EqualFold(id, service.SMTPPrimaryRelayID) {
+	if id != "" && !strings.EqualFold(id, email.SMTPPrimaryRelayID) {
 		if cfg, err := h.emailService.GetSavedSMTPRelayByID(c.Request.Context(), id); err == nil && cfg != nil {
 			return cfg
 		}
@@ -66,24 +67,24 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 	req.SMTPUsername = strings.TrimSpace(req.SMTPUsername)
 	req.SMTPFrom = strings.TrimSpace(req.SMTPFrom)
 
-	if !service.IsValidEmailRelayProvider(req.Provider) {
+	if !email.IsValidEmailRelayProvider(req.Provider) {
 		response.BadRequest(c, "Invalid email relay provider")
 		return
 	}
 
 	savedConfig := h.loadSavedSMTPConfigForTest(c, req.RelayID)
-	provider := service.NormalizeEmailRelayProvider(req.Provider)
+	provider := email.NormalizeEmailRelayProvider(req.Provider)
 	if req.Provider == "" && savedConfig != nil {
-		provider = service.NormalizeEmailRelayProvider(savedConfig.Provider)
+		provider = email.NormalizeEmailRelayProvider(savedConfig.Provider)
 	}
 
-	if provider == service.EmailRelayProviderCloudflare {
+	if provider == email.EmailRelayProviderCloudflare {
 		accountID := req.CloudflareAccountID
-		if accountID == "" && savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderCloudflare {
+		if accountID == "" && savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderCloudflare {
 			accountID = strings.TrimSpace(savedConfig.AccountID)
 		}
 		sameOrigin := savedConfig != nil &&
-			service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderCloudflare &&
+			email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderCloudflare &&
 			accountID != "" && strings.EqualFold(accountID, strings.TrimSpace(savedConfig.AccountID))
 		password := strings.TrimSpace(req.SMTPPassword)
 		if password == "" && savedConfig != nil && savedConfig.Password != "" {
@@ -93,7 +94,7 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 			}
 			password = savedConfig.Password
 		}
-		if !service.IsValidCloudflareAccountID(accountID) {
+		if !email.IsValidCloudflareAccountID(accountID) {
 			response.BadRequest(c, "Valid Cloudflare account ID is required")
 			return
 		}
@@ -105,7 +106,7 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 		if from == "" && savedConfig != nil {
 			from = savedConfig.From
 		}
-		if err := service.ValidateSMTPNoCRLF(accountID, "", from, "", "", ""); err != nil {
+		if err := email.ValidateSMTPNoCRLF(accountID, "", from, "", "", ""); err != nil {
 			response.BadRequest(c, "Invalid Cloudflare email configuration")
 			return
 		}
@@ -113,34 +114,34 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 			response.InternalError(c, "email service is not configured")
 			return
 		}
-		config := &service.SMTPConfig{
-			Provider:  service.EmailRelayProviderCloudflare,
+		config := &email.SMTPConfig{
+			Provider:  email.EmailRelayProviderCloudflare,
 			AccountID: accountID,
 			Password:  password,
 			From:      from,
 		}
 		if err := h.emailService.TestSMTPConnectionWithConfigContext(c.Request.Context(), config); err != nil {
 			slog.Warn("admin_cloudflare_email_test_failed", "relay_id", req.RelayID, "error", err)
-			response.BadRequest(c, service.CloudflareEmailPublicTestMessage(err))
+			response.BadRequest(c, email.CloudflareEmailPublicTestMessage(err))
 			return
 		}
 		response.Success(c, gin.H{"message": "Cloudflare Email Service connection successful"})
 		return
 	}
 
-	if req.SMTPHost == "" && savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP {
+	if req.SMTPHost == "" && savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP {
 		req.SMTPHost = savedConfig.Host
 	}
 	if req.SMTPPort <= 0 {
-		if savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP && savedConfig.Port > 0 {
+		if savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP && savedConfig.Port > 0 {
 			req.SMTPPort = savedConfig.Port
 		} else {
 			req.SMTPPort = 587
 		}
 	}
 	sameSMTPOrigin := savedConfig != nil &&
-		service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP &&
-		service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port)
+		email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP &&
+		email.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port)
 	if req.SMTPUsername == "" && sameSMTPOrigin {
 		req.SMTPUsername = savedConfig.Username
 	}
@@ -156,7 +157,7 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 		response.BadRequest(c, "SMTP host is required")
 		return
 	}
-	if err := service.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, "", "", "", ""); err != nil {
+	if err := email.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, "", "", "", ""); err != nil {
 		response.BadRequest(c, "Invalid SMTP configuration")
 		return
 	}
@@ -169,8 +170,8 @@ func (h *SettingHandler) TestSMTPConnection(c *gin.Context) {
 		return
 	}
 
-	config := &service.SMTPConfig{
-		Provider: service.EmailRelayProviderSMTP,
+	config := &email.SMTPConfig{
+		Provider: email.EmailRelayProviderSMTP,
 		Host:     req.SMTPHost,
 		Port:     req.SMTPPort,
 		Username: req.SMTPUsername,
@@ -237,25 +238,25 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 	req.SMTPFrom = strings.TrimSpace(req.SMTPFrom)
 	req.SMTPFromName = strings.TrimSpace(req.SMTPFromName)
 
-	if !service.IsValidEmailRelayProvider(req.Provider) {
+	if !email.IsValidEmailRelayProvider(req.Provider) {
 		response.BadRequest(c, "Invalid email relay provider")
 		return
 	}
 
 	savedConfig := h.loadSavedSMTPConfigForTest(c, req.RelayID)
-	provider := service.NormalizeEmailRelayProvider(req.Provider)
+	provider := email.NormalizeEmailRelayProvider(req.Provider)
 	if req.Provider == "" && savedConfig != nil {
-		provider = service.NormalizeEmailRelayProvider(savedConfig.Provider)
+		provider = email.NormalizeEmailRelayProvider(savedConfig.Provider)
 	}
 
-	var config *service.SMTPConfig
-	if provider == service.EmailRelayProviderCloudflare {
+	var config *email.SMTPConfig
+	if provider == email.EmailRelayProviderCloudflare {
 		accountID := req.CloudflareAccountID
-		if accountID == "" && savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderCloudflare {
+		if accountID == "" && savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderCloudflare {
 			accountID = strings.TrimSpace(savedConfig.AccountID)
 		}
 		sameOrigin := savedConfig != nil &&
-			service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderCloudflare &&
+			email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderCloudflare &&
 			accountID != "" && strings.EqualFold(accountID, strings.TrimSpace(savedConfig.AccountID))
 		password := strings.TrimSpace(req.SMTPPassword)
 		if password == "" && savedConfig != nil && savedConfig.Password != "" {
@@ -281,7 +282,7 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 				}
 			}
 		}
-		if !service.IsValidCloudflareAccountID(accountID) {
+		if !email.IsValidCloudflareAccountID(accountID) {
 			response.BadRequest(c, "Valid Cloudflare account ID is required")
 			return
 		}
@@ -293,31 +294,31 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 			response.BadRequest(c, "From email address is required")
 			return
 		}
-		if err := service.ValidateSMTPNoCRLF(accountID, "", req.SMTPFrom, req.SMTPFromName, req.Email, ""); err != nil {
+		if err := email.ValidateSMTPNoCRLF(accountID, "", req.SMTPFrom, req.SMTPFromName, req.Email, ""); err != nil {
 			response.BadRequest(c, "Invalid Cloudflare email configuration")
 			return
 		}
-		config = &service.SMTPConfig{
-			Provider:  service.EmailRelayProviderCloudflare,
+		config = &email.SMTPConfig{
+			Provider:  email.EmailRelayProviderCloudflare,
 			AccountID: accountID,
 			Password:  password,
 			From:      req.SMTPFrom,
 			FromName:  req.SMTPFromName,
 		}
 	} else {
-		if req.SMTPHost == "" && savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP {
+		if req.SMTPHost == "" && savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP {
 			req.SMTPHost = savedConfig.Host
 		}
 		if req.SMTPPort <= 0 {
-			if savedConfig != nil && service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP && savedConfig.Port > 0 {
+			if savedConfig != nil && email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP && savedConfig.Port > 0 {
 				req.SMTPPort = savedConfig.Port
 			} else {
 				req.SMTPPort = 587
 			}
 		}
 		sameOrigin := savedConfig != nil &&
-			service.NormalizeEmailRelayProvider(savedConfig.Provider) == service.EmailRelayProviderSMTP &&
-			service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port)
+			email.NormalizeEmailRelayProvider(savedConfig.Provider) == email.EmailRelayProviderSMTP &&
+			email.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, savedConfig.Host, savedConfig.Port)
 		if req.SMTPUsername == "" && sameOrigin {
 			req.SMTPUsername = savedConfig.Username
 		}
@@ -339,7 +340,7 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 			response.BadRequest(c, "SMTP host is required")
 			return
 		}
-		if err := service.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, req.SMTPFrom, req.SMTPFromName, req.Email, ""); err != nil {
+		if err := email.ValidateSMTPNoCRLF(req.SMTPHost, req.SMTPUsername, req.SMTPFrom, req.SMTPFromName, req.Email, ""); err != nil {
 			response.BadRequest(c, "Invalid SMTP configuration")
 			return
 		}
@@ -352,8 +353,8 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 			return
 		}
 
-		config = &service.SMTPConfig{
-			Provider: service.EmailRelayProviderSMTP,
+		config = &email.SMTPConfig{
+			Provider: email.EmailRelayProviderSMTP,
 			Host:     req.SMTPHost,
 			Port:     req.SMTPPort,
 			Username: req.SMTPUsername,
@@ -404,9 +405,9 @@ func (h *SettingHandler) SendTestEmail(c *gin.Context) {
 	}
 
 	if err := h.emailService.SendEmailWithConfigContext(c.Request.Context(), config, req.Email, subject, body); err != nil {
-		if config.Provider == service.EmailRelayProviderCloudflare {
+		if config.Provider == email.EmailRelayProviderCloudflare {
 			slog.Warn("admin_cloudflare_send_test_email_failed", "relay_id", req.RelayID, "error", err)
-			response.BadRequest(c, service.CloudflareEmailPublicTestMessage(err))
+			response.BadRequest(c, email.CloudflareEmailPublicTestMessage(err))
 			return
 		}
 		slog.Warn("admin_smtp_send_test_email_failed",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,7 +112,7 @@ func newOAuthEmailFlowAuthService(
 	redeemRepo RedeemCodeRepository,
 	refreshTokenCache RefreshTokenCache,
 	settings map[string]string,
-	emailCache EmailCache,
+	emailCache subemail.EmailCache,
 	quotaRepo UserPlatformQuotaRepository, // 新增
 ) *AuthService {
 	cfg := &config.Config{
@@ -160,7 +161,7 @@ func TestRegisterOAuthEmailAccountRollsBackCreatedUserWhenTokenPairGenerationFai
 		},
 	}
 	emailCache := &emailCacheStub{
-		data: &VerificationCodeData{
+		data: &subemail.VerificationCodeData{
 			Code:      "246810",
 			Attempts:  0,
 			CreatedAt: time.Now().UTC(),
@@ -211,7 +212,7 @@ func TestRegisterOAuthEmailAccount_NonWhitelistDomainLimit(t *testing.T) {
 			SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 			SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 		},
-		&emailCacheStub{data: &VerificationCodeData{
+		&emailCacheStub{data: &subemail.VerificationCodeData{
 			Code:      "246810",
 			CreatedAt: time.Now().UTC(),
 			ExpiresAt: time.Now().UTC().Add(15 * time.Minute),
@@ -308,7 +309,7 @@ func TestSendPendingOAuthVerifyCode_NilServiceReturnsUnavailable(t *testing.T) {
 func TestRegisterOAuthEmailAccountSetsNormalizedSignupSourceOnCreatedUser(t *testing.T) {
 	userRepo := &userRepoStub{nextID: 42}
 	emailCache := &emailCacheStub{
-		data: &VerificationCodeData{
+		data: &subemail.VerificationCodeData{
 			Code:      "246810",
 			Attempts:  0,
 			CreatedAt: time.Now().UTC(),
@@ -368,7 +369,7 @@ func TestRegisterOAuthEmailAccountKeepsGitHubAndGoogleSignupSource(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			userRepo := &userRepoStub{nextID: 43}
 			emailCache := &emailCacheStub{
-				data: &VerificationCodeData{
+				data: &subemail.VerificationCodeData{
 					Code:      "246810",
 					Attempts:  0,
 					CreatedAt: time.Now().UTC(),
@@ -408,7 +409,7 @@ func TestRegisterOAuthEmailAccountKeepsGitHubAndGoogleSignupSource(t *testing.T)
 func TestRegisterOAuthEmailAccountFallsBackUnknownSignupSourceToEmail(t *testing.T) {
 	userRepo := &userRepoStub{nextID: 43}
 	emailCache := &emailCacheStub{
-		data: &VerificationCodeData{
+		data: &subemail.VerificationCodeData{
 			Code:      "246810",
 			Attempts:  0,
 			CreatedAt: time.Now().UTC(),

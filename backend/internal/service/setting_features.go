@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 )
 
 // GetConfiguredCustomEndpoints returns the admin-configured custom endpoints.
@@ -896,33 +897,15 @@ func (s *SettingService) GetTurnstileSecretKey(ctx context.Context) string {
 	return value
 }
 
-// TencentCaptchaConfig contains the credentials required by Tencent Cloud's
-// ticket verification API. It must never be returned by a public handler.
-type TencentCaptchaConfig struct {
-	Enabled        bool
-	AppID          string
-	AppSecretKey   string
-	CloudSecretID  string
-	CloudSecretKey string
-	Region         string
-}
+// TencentCaptchaConfig aliases captcha.TencentCaptchaConfig so SettingService
+// directly satisfies captcha.TencentCaptchaSettings without adapter boilerplate.
+type TencentCaptchaConfig = captcha.TencentCaptchaConfig
 
-// AliyunCaptchaConfig contains the credentials required by Aliyun Captcha 2.0's
-// server-side verification API. It must never be returned by a public handler.
-type AliyunCaptchaConfig struct {
-	Enabled         bool
-	AccessKeyID     string
-	AccessKeySecret string
-	SceneID         string
-	Region          string
-}
+// AliyunCaptchaConfig aliases captcha.AliyunCaptchaConfig.
+type AliyunCaptchaConfig = captcha.AliyunCaptchaConfig
 
-type CaptchaProviderConfig struct {
-	TurnstileEnabled   bool
-	TurnstileSecretKey string
-	Tencent            TencentCaptchaConfig
-	Aliyun             AliyunCaptchaConfig
-}
+// CaptchaProviderConfig aliases captcha.CaptchaProviderConfig.
+type CaptchaProviderConfig = captcha.CaptchaProviderConfig
 
 func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaProviderConfig, error) {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
@@ -958,14 +941,14 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 			AppSecretKey:   values[SettingKeyTencentCaptchaAppSecretKey],
 			CloudSecretID:  values[SettingKeyTencentCaptchaCloudSecretID],
 			CloudSecretKey: values[SettingKeyTencentCaptchaCloudSecretKey],
-			Region:         normalizeTencentCaptchaRegion(values[SettingKeyTencentCaptchaRegion]),
+			Region:         captcha.NormalizeTencentCaptchaRegion(values[SettingKeyTencentCaptchaRegion]),
 		},
 		Aliyun: AliyunCaptchaConfig{
 			Enabled:         values[SettingKeyAliyunCaptchaEnabled] == "true",
 			AccessKeyID:     values[SettingKeyAliyunCaptchaAccessKeyID],
 			AccessKeySecret: values[SettingKeyAliyunCaptchaAccessKeySecret],
 			SceneID:         values[SettingKeyAliyunCaptchaSceneID],
-			Region:          normalizeAliyunCaptchaRegion(values[SettingKeyAliyunCaptchaRegion]),
+			Region:          captcha.NormalizeAliyunCaptchaRegion(values[SettingKeyAliyunCaptchaRegion]),
 		},
 	}, nil
 }

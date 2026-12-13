@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -45,7 +46,7 @@ return 0
 type OpsAlertEvaluatorService struct {
 	opsService   *OpsService
 	opsRepo      OpsRepository
-	emailService *EmailService
+	emailService *email.EmailService
 	proxyRepo    ProxyRepository
 
 	redisClient *redis.Client
@@ -176,7 +177,7 @@ type opsAlertRuleState struct {
 func NewOpsAlertEvaluatorService(
 	opsService *OpsService,
 	opsRepo OpsRepository,
-	emailService *EmailService,
+	emailService *email.EmailService,
 	redisClient *redis.Client,
 	cfg *config.Config,
 	proxyRepo ProxyRepository,
@@ -1485,15 +1486,15 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		if !s.emailLimiter.Allow(time.Now().UTC()) {
 			continue
 		}
-		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, nil, NotificationEmailSendInput{
 			Event:          NotificationEmailEventOpsAlert,
 			RecipientEmail: addr,
-			RecipientName:  emailRecipientName(addr),
+			RecipientName:  email.EmailRecipientName(addr),
 			SourceType:     "ops_alert",
 			SourceID:       fmt.Sprintf("%d", event.ID),
 			CooldownScope:  cooldownScope,
 			Variables:      opsAlertEmailVariables(rule, event),
-		}, templatedEmailFallback{
+		}, email.TemplatedEmailFallback{
 			LogMsg: "template ops alert email failed; falling back to built-in body",
 			Build: func() (string, string) {
 				return subject, body

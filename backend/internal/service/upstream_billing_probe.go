@@ -22,6 +22,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
@@ -467,7 +468,7 @@ func (s *UpstreamBillingProbeService) getCooldownCache() BalanceNotifyCooldownCa
 }
 
 // SetEmailService wires the outbound email transport for upstream balance alerts.
-func (s *UpstreamBillingProbeService) SetEmailService(emailService *EmailService) {
+func (s *UpstreamBillingProbeService) SetEmailService(emailService *email.EmailService) {
 	if s == nil {
 		return
 	}
@@ -523,7 +524,7 @@ func ProvideUpstreamBillingProbeService(
 	lockCache LeaderLockCache,
 	db *sql.DB,
 	accountOps *AccountOpsService,
-	emailService *EmailService,
+	emailService *email.EmailService,
 	subsiteService *SubsiteService,
 	userRepo UserRepository,
 ) *UpstreamBillingProbeService {

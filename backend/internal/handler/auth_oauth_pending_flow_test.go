@@ -24,6 +24,7 @@ import (
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	_ "modernc.org/sqlite"
 )
 
@@ -1038,7 +1039,7 @@ func TestCreateOIDCOAuthAccountCreatesUserBindsIdentityAndConsumesSession(t *tes
 func TestCreateOIDCOAuthAccountAppliesPromoCodeFromPendingSession(t *testing.T) {
 	promoRepo := newOAuthPendingFlowPromoRepoStub("WELCOME2024", 25)
 	emailCache := &oauthPendingFlowEmailCacheStub{
-		verificationCodes: map[string]*service.VerificationCodeData{
+		verificationCodes: map[string]*subemail.VerificationCodeData{
 			"promo@example.com": {
 				Code:      "246810",
 				CreatedAt: time.Now().UTC(),
@@ -1092,7 +1093,7 @@ func TestCreateOIDCOAuthAccountAppliesPromoCodeFromPendingSession(t *testing.T) 
 func TestCreateOIDCOAuthAccountWithoutPromoCodeDoesNotApplyPromo(t *testing.T) {
 	promoRepo := newOAuthPendingFlowPromoRepoStub("WELCOME2024", 25)
 	emailCache := &oauthPendingFlowEmailCacheStub{
-		verificationCodes: map[string]*service.VerificationCodeData{
+		verificationCodes: map[string]*subemail.VerificationCodeData{
 			"no-promo@example.com": {
 				Code:      "246810",
 				CreatedAt: time.Now().UTC(),
@@ -1143,7 +1144,7 @@ func TestCreateOIDCOAuthAccountWithoutPromoCodeDoesNotApplyPromo(t *testing.T) {
 func TestCreateOIDCOAuthAccountDoesNotApplyPromoWhenDisabled(t *testing.T) {
 	promoRepo := newOAuthPendingFlowPromoRepoStub("WELCOME2024", 25)
 	emailCache := &oauthPendingFlowEmailCacheStub{
-		verificationCodes: map[string]*service.VerificationCodeData{
+		verificationCodes: map[string]*subemail.VerificationCodeData{
 			"promo-disabled@example.com": {
 				Code:      "246810",
 				CreatedAt: time.Now().UTC(),
@@ -1357,7 +1358,7 @@ func TestCreateOIDCOAuthAccountRejectsSecondEmailOutsideRegistrationSuffixWhitel
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		emailVerifyEnabled: true,
 		emailCache: &oauthPendingFlowEmailCacheStub{
-			verificationCodes: map[string]*service.VerificationCodeData{
+			verificationCodes: map[string]*subemail.VerificationCodeData{
 				"foo@gmail.com": {
 					Code:      "135790",
 					CreatedAt: time.Now().UTC(),
@@ -1420,7 +1421,7 @@ func TestCreateOIDCOAuthAccountRejectsEmailOutsideWhitelistWhenQuotaDisabled(t *
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		emailVerifyEnabled: true,
 		emailCache: &oauthPendingFlowEmailCacheStub{
-			verificationCodes: map[string]*service.VerificationCodeData{
+			verificationCodes: map[string]*subemail.VerificationCodeData{
 				"foo@gmail.com": {
 					Code:      "135790",
 					CreatedAt: time.Now().UTC(),
@@ -1529,7 +1530,7 @@ func TestCreateOIDCOAuthAccountBlocksBackendModeBeforeCreatingUser(t *testing.T)
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		emailVerifyEnabled: true,
 		emailCache: &oauthPendingFlowEmailCacheStub{
-			verificationCodes: map[string]*service.VerificationCodeData{
+			verificationCodes: map[string]*subemail.VerificationCodeData{
 				"fresh@example.com": {
 					Code:      "246810",
 					CreatedAt: time.Now().UTC(),
@@ -1671,7 +1672,7 @@ func TestCreateOIDCOAuthAccountRollsBackPostBindFailureBeforeIdentityCanCommit(t
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		emailVerifyEnabled: true,
 		emailCache: &oauthPendingFlowEmailCacheStub{
-			verificationCodes: map[string]*service.VerificationCodeData{
+			verificationCodes: map[string]*subemail.VerificationCodeData{
 				"fresh@example.com": {
 					Code:      "246810",
 					CreatedAt: time.Now().UTC(),
@@ -2333,7 +2334,7 @@ func newOAuthPendingFlowTestHandlerWithEmailVerification(
 	t.Helper()
 
 	cache := &oauthPendingFlowEmailCacheStub{
-		verificationCodes: map[string]*service.VerificationCodeData{
+		verificationCodes: map[string]*subemail.VerificationCodeData{
 			email: {
 				Code:      code,
 				Attempts:  0,
@@ -2349,7 +2350,7 @@ func newOAuthPendingFlowTestHandlerWithOptions(
 	t *testing.T,
 	invitationEnabled bool,
 	emailVerifyEnabled bool,
-	emailCache service.EmailCache,
+	emailCache subemail.EmailCache,
 ) (*AuthHandler, *dbent.Client) {
 	return newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		invitationEnabled:  invitationEnabled,
@@ -2361,7 +2362,7 @@ func newOAuthPendingFlowTestHandlerWithOptions(
 type oauthPendingFlowTestHandlerOptions struct {
 	invitationEnabled  bool
 	emailVerifyEnabled bool
-	emailCache         service.EmailCache
+	emailCache         subemail.EmailCache
 	settingValues      map[string]string
 	promoRepo          service.PromoCodeRepository
 	defaultSubAssigner service.DefaultSubscriptionAssigner
@@ -2495,7 +2496,7 @@ CREATE TABLE IF NOT EXISTS redeem_codes (
 	if options.promoRepo != nil {
 		promoService = service.NewPromoService(options.promoRepo, userRepo, nil, client, nil)
 	}
-	var emailService *service.EmailService
+	var emailService *subemail.EmailService
 	if options.emailCache != nil {
 		emailService = service.NewEmailService(&oauthPendingFlowSettingRepoStub{
 			values: map[string]string{
@@ -2681,19 +2682,19 @@ func (s *oauthPendingFlowSettingRepoStub) Delete(context.Context, string) error 
 type oauthPendingFlowRefreshTokenCacheStub struct{}
 
 type oauthPendingFlowEmailCacheStub struct {
-	verificationCodes map[string]*service.VerificationCodeData
+	verificationCodes map[string]*subemail.VerificationCodeData
 }
 
-func (s *oauthPendingFlowEmailCacheStub) GetVerificationCode(_ context.Context, email string) (*service.VerificationCodeData, error) {
+func (s *oauthPendingFlowEmailCacheStub) GetVerificationCode(_ context.Context, email string) (*subemail.VerificationCodeData, error) {
 	if s == nil || s.verificationCodes == nil {
 		return nil, nil
 	}
 	return s.verificationCodes[email], nil
 }
 
-func (s *oauthPendingFlowEmailCacheStub) SetVerificationCode(_ context.Context, email string, data *service.VerificationCodeData, _ time.Duration) error {
+func (s *oauthPendingFlowEmailCacheStub) SetVerificationCode(_ context.Context, email string, data *subemail.VerificationCodeData, _ time.Duration) error {
 	if s.verificationCodes == nil {
-		s.verificationCodes = map[string]*service.VerificationCodeData{}
+		s.verificationCodes = map[string]*subemail.VerificationCodeData{}
 	}
 	s.verificationCodes[email] = data
 	return nil
@@ -2704,11 +2705,11 @@ func (s *oauthPendingFlowEmailCacheStub) DeleteVerificationCode(_ context.Contex
 	return nil
 }
 
-func (s *oauthPendingFlowEmailCacheStub) GetNotifyVerifyCode(context.Context, string) (*service.VerificationCodeData, error) {
+func (s *oauthPendingFlowEmailCacheStub) GetNotifyVerifyCode(context.Context, string) (*subemail.VerificationCodeData, error) {
 	return nil, nil
 }
 
-func (s *oauthPendingFlowEmailCacheStub) SetNotifyVerifyCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+func (s *oauthPendingFlowEmailCacheStub) SetNotifyVerifyCode(context.Context, string, *subemail.VerificationCodeData, time.Duration) error {
 	return nil
 }
 
@@ -2716,11 +2717,11 @@ func (s *oauthPendingFlowEmailCacheStub) DeleteNotifyVerifyCode(context.Context,
 	return nil
 }
 
-func (s *oauthPendingFlowEmailCacheStub) GetPasswordResetToken(context.Context, string) (*service.PasswordResetTokenData, error) {
+func (s *oauthPendingFlowEmailCacheStub) GetPasswordResetToken(context.Context, string) (*subemail.PasswordResetTokenData, error) {
 	return nil, nil
 }
 
-func (s *oauthPendingFlowEmailCacheStub) SetPasswordResetToken(context.Context, string, *service.PasswordResetTokenData, time.Duration) error {
+func (s *oauthPendingFlowEmailCacheStub) SetPasswordResetToken(context.Context, string, *subemail.PasswordResetTokenData, time.Duration) error {
 	return nil
 }
 

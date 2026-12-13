@@ -1,6 +1,9 @@
 package service
 
-import "strings"
+import (
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"strings"
+)
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
@@ -42,7 +45,7 @@ type SystemSettings struct {
 	SMTPFromName           string
 	SMTPUseTLS             bool
 	SMTPDispatchStrategy   string
-	SMTPRelays             []SMTPRelayConfig
+	SMTPRelays             []email.SMTPRelayConfig
 
 	TurnstileEnabled                       bool
 	TurnstileSiteKey                       string

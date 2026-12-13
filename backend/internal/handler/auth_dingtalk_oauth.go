@@ -5,16 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -82,32 +79,6 @@ func (h *AuthHandler) getDingTalkOAuthConfig(ctx context.Context) (config.DingTa
 	return h.cfg.DingTalk, nil
 }
 
-// ─── Cookie helpers（使用 dingtalk path）─────────────────────────────────
-
-func setDingTalkCookie(c *gin.Context, name string, value string, maxAgeSec int, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    value,
-		Path:     dingTalkOAuthCookiePath,
-		MaxAge:   maxAgeSec,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
-func clearDingTalkCookie(c *gin.Context, name string, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    "",
-		Path:     dingTalkOAuthCookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
 // ─── DingTalkOAuthStart ────────────────────────────────────────────────────
 
 // DingTalkOAuthStart 启动 DingTalk Connect OAuth 登录流程。
@@ -131,174 +102,29 @@ func (h *AuthHandler) DingTalkOAuthStart(c *gin.Context) {
 		return
 	}
 
-	state, err := oauth.GenerateState()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_STATE_GEN_FAILED", "failed to generate oauth state").WithCause(err))
-		return
-	}
-
-	redirectTo := sanitizeFrontendRedirectPath(c.Query("redirect"))
-	if redirectTo == "" {
-		redirectTo = dingTalkOAuthDefaultRedirectTo
-	}
-
-	browserSessionKey, err := generateOAuthPendingBrowserSession()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "dingtalk", secureCookie)
+	prepared, ok := h.prepareOAuthStart(c, oauthStartSpec{
+		Provider:           "dingtalk",
+		CookiePath:         dingTalkOAuthCookiePath,
+		CookieMaxAgeSec:    dingTalkOAuthCookieMaxAgeSec,
+		StateCookieName:    dingTalkOAuthStateCookieName,
+		RedirectCookieName: dingTalkOAuthRedirectCookie,
+		IntentCookieName:   dingTalkOAuthIntentCookieName,
+		BindUserCookieName: dingTalkOAuthBindUserCookieName,
+		DefaultRedirectTo:  dingTalkOAuthDefaultRedirectTo,
+		UsePendingBrowser:  true,
+		CaptureAffiliate:   true,
+	})
 	if !ok {
 		return
 	}
-	setDingTalkCookie(c, dingTalkOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("dingtalk", state, subsiteTenant, h.oauthBindCookieSecret())), dingTalkOAuthCookieMaxAgeSec, secureCookie)
-	setDingTalkCookie(c, dingTalkOAuthRedirectCookie, encodeCookieValue(redirectTo), dingTalkOAuthCookieMaxAgeSec, secureCookie)
 
-	intent := normalizeOAuthIntent(c.Query("intent"))
-	setDingTalkCookie(c, dingTalkOAuthIntentCookieName, encodeCookieValue(intent), dingTalkOAuthCookieMaxAgeSec, secureCookie)
-	captureOAuthPromoCode(c, secureCookie)
-	captureOAuthAffiliateCode(c, secureCookie)
-
-	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-
-	if intent == oauthIntentBindCurrentUser {
-		bindCookieValue, err := h.buildOAuthBindUserCookieFromContext(c)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		setDingTalkCookie(c, dingTalkOAuthBindUserCookieName, encodeCookieValue(bindCookieValue), dingTalkOAuthCookieMaxAgeSec, secureCookie)
-	} else {
-		clearDingTalkCookie(c, dingTalkOAuthBindUserCookieName, secureCookie)
-	}
-
-	authURL, err := buildDingTalkAuthorizeURL(cfg, state)
+	authURL, err := buildDingTalkAuthorizeURL(cfg, prepared.State)
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BUILD_URL_FAILED", "failed to build dingtalk authorization url").WithCause(err))
 		return
 	}
 
 	respondOAuthStart(c, authURL)
-}
-
-// ─── buildDingTalkAuthorizeURL ─────────────────────────────────────────────
-
-// ─── findDingTalkCompatEmailUser ───────────────────────────────────────────
-
-// findDingTalkCompatEmailUser 通过真实邮箱查找可与 DingTalk 账号兼容绑定的现有用户。
-func (h *AuthHandler) findDingTalkCompatEmailUser(ctx context.Context, email string) (*dbent.User, error) {
-	if !dingTalkLevelThreeEnabled {
-		return nil, nil
-	}
-
-	client := h.entClient()
-	if client == nil {
-		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
-	}
-
-	email = strings.TrimSpace(strings.ToLower(email))
-	if email == "" ||
-		strings.HasSuffix(email, service.DingTalkConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.LinuxDoConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.OIDCConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.WeChatConnectSyntheticEmailDomain) {
-		return nil, nil
-	}
-
-	userEntities, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
-		Order(dbent.Asc(dbuser.FieldID)).
-		All(ctx)
-	if err != nil {
-		return nil, infraerrors.InternalServer("COMPAT_EMAIL_LOOKUP_FAILED", "failed to look up compat email user").WithCause(err)
-	}
-	switch len(userEntities) {
-	case 0:
-		return nil, nil
-	case 1:
-		return userEntities[0], nil
-	default:
-		return nil, infraerrors.Conflict("USER_EMAIL_CONFLICT", "normalized email matched multiple users")
-	}
-}
-
-// ─── createDingTalkOAuthChoicePendingSession ───────────────────────────────
-
-// createDingTalkOAuthChoicePendingSession 创建 DingTalk OAuth 三方注册/绑定的 choice pending session。
-// signupBlocked=true 时关闭"创建新账户"出口；若同时没有 compat email 匹配的已有账户，
-// 直接把 step 切到 bind_login_required，避免前端展示一个没有实际可点选项的 choice 界面。
-func (h *AuthHandler) createDingTalkOAuthChoicePendingSession(
-	c *gin.Context,
-	identity service.PendingAuthIdentityKey,
-	suggestedEmail string,
-	resolvedEmail string,
-	redirectTo string,
-	browserSessionKey string,
-	upstreamClaims map[string]any,
-	compatEmail string,
-	compatEmailUser *dbent.User,
-	forceEmailOnSignup bool,
-	signupBlocked bool,
-) error {
-	suggestionEmail := strings.TrimSpace(suggestedEmail)
-	canonicalEmail := strings.TrimSpace(resolvedEmail)
-	if suggestionEmail == "" {
-		suggestionEmail = canonicalEmail
-	}
-
-	completionResponse := map[string]any{
-		"step":                      oauthPendingChoiceStep,
-		"adoption_required":         true,
-		"redirect":                  strings.TrimSpace(redirectTo),
-		"email":                     suggestionEmail,
-		"resolved_email":            canonicalEmail,
-		"existing_account_email":    "",
-		"existing_account_bindable": false,
-		"create_account_allowed":    !signupBlocked,
-		"force_email_on_signup":     forceEmailOnSignup,
-		"choice_reason":             "third_party_signup",
-	}
-	if strings.TrimSpace(compatEmail) != "" {
-		completionResponse["compat_email"] = strings.TrimSpace(compatEmail)
-	}
-	resolvedChoiceEmail := suggestionEmail
-	if compatEmailUser != nil {
-		completionResponse["email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_bindable"] = true
-		completionResponse["choice_reason"] = "compat_email_match"
-		resolvedChoiceEmail = strings.TrimSpace(compatEmailUser.Email)
-	}
-	if forceEmailOnSignup && compatEmailUser == nil {
-		completionResponse["choice_reason"] = "force_email_on_signup"
-	}
-	// 注册被拦：无论是否匹配到 compat email user，都跳过 choice，直接进 bind_login。
-	// "开放注册" 关闭 且 "钉钉企业模式豁免" 也关闭时，唯一合法出口是绑定已有账户，
-	// 不应该让用户看到"创建新账户"按钮；compat user 命中只是让 bind_login 的邮箱字段预填得更准。
-	if signupBlocked {
-		completionResponse["step"] = "bind_login_required"
-		completionResponse["existing_account_bindable"] = true
-		completionResponse["choice_reason"] = "signup_blocked_redirect_to_bind"
-	}
-
-	var targetUserID *int64
-	if compatEmailUser != nil && compatEmailUser.ID > 0 {
-		targetUserID = &compatEmailUser.ID
-	}
-
-	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-		Intent:                 oauthIntentLogin,
-		Identity:               identity,
-		TargetUserID:           targetUserID,
-		ResolvedEmail:          resolvedChoiceEmail,
-		RedirectTo:             redirectTo,
-		BrowserSessionKey:      browserSessionKey,
-		UpstreamIdentityClaims: upstreamClaims,
-		CompletionResponse:     completionResponse,
-	})
 }
 
 // ─── DingTalkOAuthCallback ─────────────────────────────────────────────────
@@ -317,48 +143,35 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		frontendCallback = dingTalkOAuthDefaultFrontendCB
 	}
 
-	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
-		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))
+	cb, cleanup, ok := h.prepareOAuthCallback(c, oauthCallbackSpec{
+		Provider:           "dingtalk",
+		FrontendCallback:   frontendCallback,
+		CookiePath:         dingTalkOAuthCookiePath,
+		StateCookieName:    dingTalkOAuthStateCookieName,
+		RedirectCookieName: dingTalkOAuthRedirectCookie,
+		IntentCookieName:   dingTalkOAuthIntentCookieName,
+		ClearCookieNames: []string{
+			dingTalkOAuthStateCookieName,
+			dingTalkOAuthRedirectCookie,
+			dingTalkOAuthIntentCookieName,
+		},
+		ClearAffiliateCookie:  true,
+		PreserveRawRedirect:   true,
+		RequireBrowserSession: true,
+		MissingBrowserMsg:     "missing browser session cookie",
+		InvalidStateCode:      "csrf",
+		InvalidStateMsg:       "state mismatch",
+	})
+	if !ok {
 		return
 	}
+	defer cleanup()
 
-	code := strings.TrimSpace(c.Query("code"))
-	state := strings.TrimSpace(c.Query("state"))
-	if code == "" || state == "" {
-		redirectOAuthError(c, frontendCallback, "missing_params", "missing code/state", "")
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	defer func() {
-		clearDingTalkCookie(c, dingTalkOAuthStateCookieName, secureCookie)
-		clearDingTalkCookie(c, dingTalkOAuthRedirectCookie, secureCookie)
-		clearDingTalkCookie(c, dingTalkOAuthIntentCookieName, secureCookie)
-		clearOAuthPromoCodeCookie(c, secureCookie)
-		clearOAuthAffiliateCodeCookie(c, secureCookie)
-		clearOAuthSubsiteOriginCookie(c, secureCookie)
-	}()
-
-	expectedStateRaw, err := readCookieDecoded(c, dingTalkOAuthStateCookieName)
-	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "dingtalk", expectedStateRaw, state, frontendCallback, "csrf", "state mismatch") {
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "csrf", "state mismatch", "")
-		}
-		return
-	}
-	redirectTo, _ := readCookieDecoded(c, dingTalkOAuthRedirectCookie)
-	intent, _ := readCookieDecoded(c, dingTalkOAuthIntentCookieName)
-	intent = normalizeOAuthIntent(intent)
-	browserSessionKey, _ := readOAuthPendingBrowserCookie(c)
-	if strings.TrimSpace(browserSessionKey) == "" {
-		redirectOAuthError(c, frontendCallback, "missing_browser_session", "missing browser session cookie", "")
-		return
-	}
 	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(c.Request.Context())
 
 	// ─── 4 步链（Step 1 + Step 2 必须；Step 3/4 按需 + 跨组织降级）───
 	client := h.dingTalkClient(cfg)
-	userToken, err := client.ExchangeCodeForUserToken(c.Request.Context(), code)
+	userToken, err := client.ExchangeCodeForUserToken(c.Request.Context(), cb.Code)
 	if err != nil {
 		dingTalkUpstreamRedirect(c, frontendCallback, "exchange_code", err)
 		return
@@ -431,64 +244,48 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 	upstreamClaims := buildDingTalkUpstreamClaims(staff, unionID, corpID)
 
 	// ─── S1 主动绑定分支（PR-3 才走到这里）───
-	if intent == oauthIntentBindCurrentUser {
-		bindMeta, err := h.readOAuthBindUserMetaFromCookie(c, dingTalkOAuthBindUserCookieName)
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid bind user cookie", "")
-			return
-		}
-		targetUserID := bindMeta.UserID
+	if cb.Intent == oauthIntentBindCurrentUser {
 		// policy=none 跨组织用户绑定时 staff.Email=""，用合成邮箱占位（用于 audit log，不用于注册）
 		bindResolvedEmail := staff.Email
 		if bindResolvedEmail == "" {
 			bindResolvedEmail = buildDingTalkSyntheticEmail(unionID)
 		}
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent: oauthIntentBindCurrentUser, Identity: identityKey,
-			TargetUserID:        &targetUserID,
-			BindTokenIssuedAt:   bindMeta.TokenIssuedAt,
-			BindTokenVersion:    bindMeta.TokenVersion,
-			HasBindTokenVersion: bindMeta.HasTokenVersion,
-			ResolvedEmail:       bindResolvedEmail,
-			RedirectTo:          redirectTo, BrowserSessionKey: browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse:     map[string]any{"redirect": redirectTo},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-		clearDingTalkCookie(c, dingTalkOAuthBindUserCookieName, secureCookie)
-		redirectToFrontendCallback(c, frontendCallback)
+		h.handleOAuthBindCurrentUserCallback(c, oauthBindCallbackSpec{
+			BindUserCookieName: dingTalkOAuthBindUserCookieName,
+			FrontendCallback:   frontendCallback,
+			Identity:           identityKey,
+			ResolvedEmail:      bindResolvedEmail,
+			RedirectTo:         cb.RedirectTo,
+			BrowserSessionKey:  cb.BrowserSessionKey,
+			UpstreamClaims:     upstreamClaims,
+			InvalidBindMsg:     "invalid bind user cookie",
+			UseErrDetail:       true,
+			AfterCreated: func() {
+				clearOAuthScopedCookie(c, dingTalkOAuthCookiePath, dingTalkOAuthBindUserCookieName, cb.SecureCookie)
+			},
+		})
 		return
 	}
 
 	// ─── Level 1：auth_identities hit ───
 	if existing, _ := h.findOAuthIdentityUser(c.Request.Context(), identityKey); existing != nil {
-		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
-			ID:        existing.ID,
-			Email:     existing.Email,
-			Role:      existing.Role,
-			Status:    existing.Status,
-			SubsiteID: existing.SubsiteID,
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-		// 身份同步：已登录用户，直接同步（user_id 已知）。
-		// 异步执行避免上游钉钉接口（GetStaffInfoByUserId / 部门递归）阻塞登录跳转。
-		runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
-			h.syncDingTalkIdentity(ctx, cfg, client, existing.ID, staff, false)
+		h.handleExistingOAuthIdentityPendingLogin(c, oauthCtx, oauthExistingIdentityLoginSpec{
+			FrontendCallback:  frontendCallback,
+			Identity:          identityKey,
+			ExistingUser:      existing,
+			RedirectTo:        cb.RedirectTo,
+			BrowserSessionKey: cb.BrowserSessionKey,
+			UpstreamClaims:    upstreamClaims,
+			UseErrDetail:      true,
+			BeforeCreateSession: func(u *dbent.User) error {
+				// 身份同步：已登录用户，直接同步（user_id 已知）。
+				// 异步执行避免上游钉钉接口（GetStaffInfoByUserId / 部门递归）阻塞登录跳转。
+				runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
+					h.syncDingTalkIdentity(ctx, cfg, client, u.ID, staff, false)
+				})
+				return nil
+			},
 		})
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent: oauthIntentLogin, Identity: identityKey, TargetUserID: &existing.ID,
-			ResolvedEmail: existing.Email, RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse:     map[string]any{"redirect": redirectTo},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
 		return
 	}
 
@@ -500,9 +297,9 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 			// 注册被拦 + 无邮箱可输：唯一出路是绑定已有账户
 			if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 				Intent: oauthIntentLogin, Identity: identityKey, TargetUserID: nil,
-				ResolvedEmail: "", RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
+				ResolvedEmail: "", RedirectTo: cb.RedirectTo, BrowserSessionKey: cb.BrowserSessionKey,
 				UpstreamIdentityClaims: upstreamClaims,
-				CompletionResponse:     dingTalkBindLoginCompletionResponse(redirectTo),
+				CompletionResponse:     dingTalkBindLoginCompletionResponse(cb.RedirectTo),
 			}); err != nil {
 				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 				return
@@ -513,9 +310,9 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		syntheticEmail := buildDingTalkSyntheticEmail(unionID)
 		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 			Intent: oauthIntentLogin, Identity: identityKey, TargetUserID: nil,
-			ResolvedEmail: syntheticEmail, RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
+			ResolvedEmail: syntheticEmail, RedirectTo: cb.RedirectTo, BrowserSessionKey: cb.BrowserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse:     map[string]any{"redirect": redirectTo, "synthetic_email": syntheticEmail},
+			CompletionResponse:     map[string]any{"redirect": cb.RedirectTo, "synthetic_email": syntheticEmail},
 		}); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
@@ -529,15 +326,15 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 		completionResponse := map[string]any{
 			"step":                      "email_completion",
 			"requires_email_completion": true,
-			"redirect":                  redirectTo,
+			"redirect":                  cb.RedirectTo,
 		}
 		if signupBlocked {
 			// 注册被全局关闭且未豁免：跳过补邮箱页，直接进 bind_login 让用户输入已有账户
-			completionResponse = dingTalkBindLoginCompletionResponse(redirectTo)
+			completionResponse = dingTalkBindLoginCompletionResponse(cb.RedirectTo)
 		}
 		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
 			Intent: oauthIntentLogin, Identity: identityKey, TargetUserID: nil,
-			ResolvedEmail: "", RedirectTo: redirectTo, BrowserSessionKey: browserSessionKey,
+			ResolvedEmail: "", RedirectTo: cb.RedirectTo, BrowserSessionKey: cb.BrowserSessionKey,
 			UpstreamIdentityClaims: upstreamClaims,
 			CompletionResponse:     completionResponse,
 		}); err != nil {
@@ -551,14 +348,20 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 	// ─── L3/L4 有邮箱：统一 choice pending session ───
 	var compatEmailUser *dbent.User
 	if dingTalkLevelThreeEnabled && staff.Email != "" {
-		compatEmailUser, _ = h.findDingTalkCompatEmailUser(c.Request.Context(), staff.Email)
+		compatEmailUser, _ = h.findThirdPartyCompatEmailUser(c.Request.Context(), staff.Email)
 	}
-	if err := h.createDingTalkOAuthChoicePendingSession(
-		c, identityKey, staff.Email, staff.Email,
-		redirectTo, browserSessionKey, upstreamClaims,
-		staff.Email, compatEmailUser, forceEmailOnSignup,
-		signupBlocked,
-	); err != nil {
+	if err := h.createThirdPartyOAuthChoicePendingSession(c, thirdPartyOAuthChoiceSpec{
+		Identity:           identityKey,
+		SuggestedEmail:     staff.Email,
+		ResolvedEmail:      staff.Email,
+		RedirectTo:         cb.RedirectTo,
+		BrowserSessionKey:  cb.BrowserSessionKey,
+		UpstreamClaims:     upstreamClaims,
+		CompatEmail:        staff.Email,
+		CompatEmailUser:    compatEmailUser,
+		ForceEmailOnSignup: forceEmailOnSignup,
+		SignupBlocked:      signupBlocked,
+	}); err != nil {
 		redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 		return
 	}
@@ -723,163 +526,25 @@ func buildDingTalkAuthorizeURL(cfg config.DingTalkConnectConfig, state string) (
 
 // ─── Complete Registration ─────────────────────────────────────────────────
 
-type completeDingTalkOAuthRequest struct {
-	InvitationCode   string `json:"invitation_code" binding:"required"`
-	AffCode          string `json:"aff_code,omitempty"`
-	AdoptDisplayName *bool  `json:"adopt_display_name,omitempty"`
-	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
-}
-
 // CompleteDingTalkOAuthRegistration completes a pending OAuth registration by validating
 // the invitation code and creating the user account.
 // POST /api/v1/auth/oauth/dingtalk/complete-registration
 func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
-	var req completeDingTalkOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	sessionToken, err := readOAuthPendingSessionCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := readOAuthPendingBrowserCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	clearPendingCookies := func() {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-	}
-	if h.tryResumeCommittedSubsiteHandoff(c, session, "dingtalk", clearPendingCookies) {
-		return
-	}
-	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if updatedSession, handled, err := h.legacyCompleteRegistrationSessionStatus(c, session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, buildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	} else {
-		session = updatedSession
-	}
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := pendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	// E: username 空时退到 email local part（跨组织用户没拿到 staff.Name 也能注册）
-	if username == "" {
-		if at := strings.Index(email, "@"); at > 0 {
-			username = email[:at]
-		} else {
-			username = email
-		}
-	}
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	client := h.entClient()
-	if client == nil {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := ensurePendingOAuthRegistrationIdentityAvailable(c.Request.Context(), client, session); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, oauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
+	h.completePendingOAuthRegistration(c, completePendingOAuthRegistrationSpec{
+		Provider:                  "dingtalk",
+		FallbackUsernameFromEmail: true,
+		AfterAdopted: func(c *gin.Context, regCtx context.Context, session *service.PendingAuthSession, user *service.User) {
+			// 新用户注册完成后执行身份同步（user_id 现在已知）。
+			// 异步执行避免阻塞 token 响应。
+			if completionCfg, cfgErr := h.getDingTalkOAuthConfig(regCtx); cfgErr == nil {
+				dtClient := h.dingTalkClient(completionCfg)
+				claims := session.UpstreamIdentityClaims
+				runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
+					h.syncDingTalkIdentityFromClaims(ctx, completionCfg, dtClient, user.ID, claims, true)
+				})
+			}
+		},
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		regCtx,
-		email,
-		username,
-		req.InvitationCode,
-		firstNonEmpty(strings.TrimSpace(req.AffCode), pendingOAuthAffiliateCode(session)),
-		pendingOAuthPromoCode(session),
-		"dingtalk",
-	)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
-		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
-		}
-		response.ErrorFrom(c, err)
-		return
-	}
-	crossOriginHandoff := h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session)
-	if crossOriginHandoff {
-		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "dingtalk"); err != nil {
-			respondPendingOAuthBindingApplyError(c, err)
-			return
-		}
-	} else if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	// 新用户注册完成后执行身份同步（user_id 现在已知）。
-	// 异步执行避免阻塞 token 响应。
-	if completionCfg, cfgErr := h.getDingTalkOAuthConfig(regCtx); cfgErr == nil {
-		dtClient := h.dingTalkClient(completionCfg)
-		claims := session.UpstreamIdentityClaims
-		runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
-			h.syncDingTalkIdentityFromClaims(ctx, completionCfg, dtClient, user.ID, claims, true)
-		})
-	}
-	if crossOriginHandoff {
-		if h.finishSubsiteHandoffAndConsume(c, session, user, "dingtalk", tokenPair, clearPendingCookies) {
-			markAuthAuditSuccess(c, user.ID, user.Email)
-			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-		}
-		return
-	}
-	markAuthAuditSuccess(c, user.ID, user.Email)
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearPendingCookies()
-
-	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "dingtalk", tokenPair)
 }
 
 // CreateDingTalkOAuthAccount creates a new user account from a pending DingTalk OAuth session.

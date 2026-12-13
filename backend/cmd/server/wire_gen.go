@@ -21,6 +21,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/redis/go-redis/v9"
 	"log"
 	"net/http"
@@ -485,7 +487,7 @@ func provideCleanup(
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
 	pricing *service.PricingService,
-	emailQueue *service.EmailQueueService,
+	emailQueue *email.EmailQueueService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
 	balancePreauthorizationRecoveryWorker *service.BalancePreauthorizationRecoveryWorker,
@@ -499,7 +501,7 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
-	backupSvc *service.BackupService,
+	backupSvc *backup.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	cryptoService *cryptopay.Service,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,

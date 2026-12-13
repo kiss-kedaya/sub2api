@@ -11,6 +11,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 )
 
 // BindEmailIdentity verifies and binds a local email/password identity to the
@@ -147,7 +148,7 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 			siteName = name
 		}
 	}
-	return s.emailService.SendVerifyCode(sendCtx, normalizedEmail, siteName, firstEmailLocale(locale))
+	return s.emailService.SendVerifyCode(sendCtx, normalizedEmail, siteName, subemail.FirstEmailLocale(locale))
 }
 
 // ensureEmailIdentityAvailableForUser 在发码 / 提交换绑前做快速查重。

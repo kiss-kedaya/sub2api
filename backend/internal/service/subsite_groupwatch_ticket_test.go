@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/stretchr/testify/require"
 )
 
@@ -452,7 +453,7 @@ func TestSubsiteConsoleTicketAttachmentValidation_RejectsSVGAndPolyglotAndOversi
 	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	// 1) Valid PNG succeeds
-	att, err := consoleSvc.UploadOwnerTicketAttachment(ctx, subA, UploadTicketAttachmentInput{
+	att, err := consoleSvc.UploadOwnerTicketAttachment(ctx, subA, ticket.UploadTicketAttachmentInput{
 		FileName: "../../evil<script>.png",
 		Data:     makeTestPNGBytes(t, 12, 8),
 	})
@@ -465,37 +466,37 @@ func TestSubsiteConsoleTicketAttachmentValidation_RejectsSVGAndPolyglotAndOversi
 	require.NotContains(t, att.FileName, "<")
 
 	// 2) SVG payload rejected
-	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, UploadTicketAttachmentInput{
+	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, ticket.UploadTicketAttachmentInput{
 		FileName: "xss.svg",
 		Data:     []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`),
 	})
-	require.ErrorIs(t, err, ErrTicketAttachmentUnsupported)
+	require.ErrorIs(t, err, ticket.ErrTicketAttachmentUnsupported)
 
 	// 3) Truncated GIF89a + HTML polyglot rejected by full image.Decode
-	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, UploadTicketAttachmentInput{
+	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, ticket.UploadTicketAttachmentInput{
 		FileName: "polyglot.gif",
 		Data:     []byte("GIF89a<html><script>alert(1)</script></html>"),
 	})
 	require.Error(t, err)
-	require.True(t, errors.Is(err, ErrTicketAttachmentUnsupported) || errors.Is(err, ErrTicketAttachmentInvalid))
+	require.True(t, errors.Is(err, ticket.ErrTicketAttachmentUnsupported) || errors.Is(err, ticket.ErrTicketAttachmentInvalid))
 
 	// 4) Plain text rejected
-	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, UploadTicketAttachmentInput{
+	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, ticket.UploadTicketAttachmentInput{
 		FileName: "note.txt",
 		Data:     []byte("not an image"),
 	})
-	require.ErrorIs(t, err, ErrTicketAttachmentUnsupported)
+	require.ErrorIs(t, err, ticket.ErrTicketAttachmentUnsupported)
 
 	// 5) Oversized (>5MB) rejected
-	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, UploadTicketAttachmentInput{
+	_, err = consoleSvc.UploadOwnerTicketAttachment(ctx, subA, ticket.UploadTicketAttachmentInput{
 		FileName: "huge.png",
-		Data:     make([]byte, TicketMaxAttachmentBytes+1),
+		Data:     make([]byte, ticket.TicketMaxAttachmentBytes+1),
 	})
-	require.ErrorIs(t, err, ErrTicketAttachmentTooLarge)
+	require.ErrorIs(t, err, ticket.ErrTicketAttachmentTooLarge)
 
 	// 6) Duplicate / >4 attachment IDs rejected on create & reply
 	_, err = consoleSvc.ReplyOwnerTicketWithAttachments(ctx, subA, 1, "", []int64{att.ID, att.ID})
-	require.ErrorIs(t, err, ErrTicketAttachmentInvalid)
+	require.ErrorIs(t, err, ticket.ErrTicketAttachmentInvalid)
 	_, err = consoleSvc.CreateOwnerTicketWithAttachments(ctx, subA, "sub", "", "normal", []int64{1, 2, 3, 4, 5})
 	require.Error(t, err)
 }
@@ -505,9 +506,9 @@ type memSubsiteTicketAttachmentRepo struct {
 	nextID int64
 }
 
-func (r *memSubsiteTicketAttachmentRepo) UploadSubsiteTicketAttachment(_ context.Context, _, _ int64, record TicketAttachmentRecord) (*TicketAttachment, error) {
+func (r *memSubsiteTicketAttachmentRepo) UploadSubsiteTicketAttachment(_ context.Context, _, _ int64, record ticket.TicketAttachmentRecord) (*ticket.TicketAttachment, error) {
 	r.nextID++
-	return &TicketAttachment{
+	return &ticket.TicketAttachment{
 		ID:          r.nextID,
 		FileName:    record.FileName,
 		ContentType: record.ContentType,
@@ -518,8 +519,8 @@ func (r *memSubsiteTicketAttachmentRepo) UploadSubsiteTicketAttachment(_ context
 	}, nil
 }
 
-func (r *memSubsiteTicketAttachmentRepo) GetSubsiteTicketAttachment(_ context.Context, _, _, _, _ int64) (*TicketAttachmentContent, error) {
-	return nil, ErrTicketAttachmentNotFound
+func (r *memSubsiteTicketAttachmentRepo) GetSubsiteTicketAttachment(_ context.Context, _, _, _, _ int64) (*ticket.TicketAttachmentContent, error) {
+	return nil, ticket.ErrTicketAttachmentNotFound
 }
 
 func (r *memSubsiteTicketAttachmentRepo) DeletePendingSubsiteTicketAttachment(_ context.Context, _, _, _ int64) error {

@@ -10,12 +10,14 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -312,16 +314,16 @@ func TestNotificationEmailFallbackClassification(t *testing.T) {
 }
 
 func TestEmailQueueTasksPreserveLocaleHints(t *testing.T) {
-	queue := &EmailQueueService{taskChan: make(chan EmailTask, 2)}
+	queue := email.NewEmailQueueServiceForTest(2)
 	require.NoError(t, queue.EnqueueVerifyCode("user@example.com", "Sub2API", "zh-CN"))
 	require.NoError(t, queue.EnqueuePasswordReset("user@example.com", "Sub2API", "https://example.com/reset", "en-US"))
 
-	verifyTask := <-queue.taskChan
-	require.Equal(t, TaskTypeVerifyCode, verifyTask.TaskType)
+	verifyTask := <-queue.TaskChan()
+	require.Equal(t, email.TaskTypeVerifyCode, verifyTask.TaskType)
 	require.Equal(t, "zh-CN", verifyTask.Locale)
 
-	resetTask := <-queue.taskChan
-	require.Equal(t, TaskTypePasswordReset, resetTask.TaskType)
+	resetTask := <-queue.TaskChan()
+	require.Equal(t, email.TaskTypePasswordReset, resetTask.TaskType)
 	require.Equal(t, "en-US", resetTask.Locale)
 }
 
@@ -553,7 +555,7 @@ func TestNotificationEmailSubsiteApplicationApproved_TemplatesAndIdempotency(t *
 
 	// 5. Idempotent delivery ledger deduplicates duplicate sends for the same application ID
 	svc.RememberRecipientLocale(ctx, 88, "owner@example.com", "zh-CN")
-	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  42,
 		UserID:         88,
 		RecipientEmail: "owner@example.com",
@@ -569,7 +571,7 @@ func TestNotificationEmailSubsiteApplicationApproved_TemplatesAndIdempotency(t *
 	require.Contains(t, body, "https://main.example.com/subsite-admin")
 
 	// Second send with same application ID is skipped by delivery ledger
-	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  42,
 		UserID:         88,
 		RecipientEmail: "owner@example.com",
@@ -600,7 +602,7 @@ func TestNotificationEmailSubsiteApplicationApproved_FallbackLocaleAndLedgerDedu
 	svc.RememberRecipientLocale(ctx, 99, "en-owner@example.com", "en-US")
 
 	// 1. Empty input.Locale preserves remembered English locale in fallback and records delivery key
-	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok1 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  501,
 		UserID:         99,
 		RecipientEmail: "en-owner@example.com",
@@ -615,7 +617,7 @@ func TestNotificationEmailSubsiteApplicationApproved_FallbackLocaleAndLedgerDedu
 	require.NotContains(t, body, "开通申请已通过")
 
 	// 2. Retrying the same application ID while template stays invalid is deduplicated by the ledger
-	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok2 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  501,
 		UserID:         99,
 		RecipientEmail: "en-owner@example.com",
@@ -634,7 +636,7 @@ func TestNotificationEmailSubsiteApplicationApproved_FallbackLocaleAndLedgerDedu
 		"",
 	)
 	require.NoError(t, repo.Set(ctx, legacyKey, "sent"))
-	ok3 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok3 := emailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  502,
 		UserID:         99,
 		RecipientEmail: "en-owner@example.com",
@@ -648,7 +650,7 @@ func TestNotificationEmailSubsiteApplicationApproved_FallbackLocaleAndLedgerDedu
 	failWriteRepo := &failReceiptSettingRepo{SettingRepository: repo, failPrefix: notificationEmailDeliveryKeyPrefix}
 	failEmailSvc := NewEmailService(failWriteRepo, nil)
 	_ = NewNotificationEmailService(failWriteRepo, failEmailSvc)
-	ok4 := failEmailSvc.SendSubsiteApplicationApprovedNotice(ctx, SubsiteApplicationApprovedEmailInput{
+	ok4 := failEmailSvc.SendSubsiteApplicationApprovedNotice(ctx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  503,
 		UserID:         99,
 		RecipientEmail: "en-owner@example.com",
@@ -905,6 +907,7 @@ func TestNotificationEmailService_SubsiteBlankNameAndExternalRechargeURL(t *test
 type notificationEmailTestSMTPServer struct {
 	listener      net.Listener
 	wg            sync.WaitGroup
+	conns         atomic.Int64
 	messages      atomic.Int64
 	messageMu     sync.Mutex
 	messageBodies []string
@@ -913,9 +916,9 @@ type notificationEmailTestSMTPServer struct {
 func startNotificationEmailTestSMTPServer(t *testing.T) *notificationEmailTestSMTPServer {
 	t.Helper()
 	// 生产默认拒绝回环目标；这里放行是为了让测试能连本机的假 SMTP，结束后恢复原值避免污染同包后续用例。
-	prev := smtpAllowPrivateTargets.Load()
-	SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(prev) })
+	prev := email.SMTPAllowPrivateTargetsFlag.Load()
+	email.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(prev) })
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
@@ -924,6 +927,12 @@ func startNotificationEmailTestSMTPServer(t *testing.T) *notificationEmailTestSM
 	go server.serve()
 	t.Cleanup(server.close)
 	return server
+}
+
+func (s *notificationEmailTestSMTPServer) port() int {
+	_, portStr, _ := net.SplitHostPort(s.listener.Addr().String())
+	p, _ := strconv.Atoi(portStr)
+	return p
 }
 
 func (s *notificationEmailTestSMTPServer) settings() map[string]string {
@@ -1007,6 +1016,7 @@ func (s *notificationEmailTestSMTPServer) serve() {
 }
 
 func (s *notificationEmailTestSMTPServer) handleConn(conn net.Conn) {
+	s.conns.Add(1)
 	defer func() { _ = conn.Close() }()
 	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
 	writeLine := func(line string) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	subtotp "github.com/Wei-Shaw/sub2api/internal/service/totp"
 )
 
@@ -367,15 +368,15 @@ func wrapTotpCache(cache TotpCache) subtotp.Cache {
 }
 
 type totpEmailAdapter struct {
-	svc *EmailService
+	svc *email.EmailService
 }
 
-func (a *totpEmailAdapter) VerifyCode(ctx context.Context, email, code string) error {
-	return a.svc.VerifyCode(ctx, email, code)
+func (a *totpEmailAdapter) VerifyCode(ctx context.Context, emailAddr, code string) error {
+	return a.svc.VerifyCode(ctx, emailAddr, code)
 }
 
 func (a *totpEmailAdapter) HasSMTPConfigCheck() bool {
-	return a != nil && a.svc != nil && a.svc.settingRepo != nil
+	return a != nil && a.svc != nil && a.svc.SettingRepo() != nil
 }
 
 func (a *totpEmailAdapter) CheckSMTPConfig(ctx context.Context) error {
@@ -446,8 +447,8 @@ type TotpService struct {
 	encryptor         SecretEncryptor
 	cache             TotpCache
 	settingService    *SettingService
-	emailService      *EmailService
-	emailQueueService *EmailQueueService
+	emailService      *email.EmailService
+	emailQueueService *email.EmailQueueService
 	cryptoSecurity    *CryptoSecurityService
 	// passkeys 用于判定「用户是否绑定了 Passkey 因子」。装配缺失时为 nil：
 	// 视为该部署没有 Passkey 因子（旧部署行为），登录/step-up 只要求 TOTP。
@@ -464,8 +465,8 @@ func NewTotpService(
 	encryptor SecretEncryptor,
 	cache TotpCache,
 	settingService *SettingService,
-	emailService *EmailService,
-	emailQueueService *EmailQueueService,
+	emailService *email.EmailService,
+	emailQueueService *email.EmailQueueService,
 ) *TotpService {
 	return &TotpService{
 		userRepo:          userRepo,
@@ -553,13 +554,10 @@ func (s *TotpService) resolveSubsiteService() *SubsiteService {
 	if s.subsiteService != nil {
 		return s.subsiteService
 	}
-	if s.emailQueueService != nil && s.emailQueueService.subsiteService != nil {
-		return s.emailQueueService.subsiteService
+	if sub := resolveSubsiteServiceFromEmailQueue(s.emailQueueService); sub != nil {
+		return sub
 	}
-	if s.emailService != nil {
-		return s.emailService.resolveSubsiteService()
-	}
-	return nil
+	return resolveSubsiteServiceFromEmail(s.emailService)
 }
 
 func (s *TotpService) resolveTotpIssuer(ctx context.Context, user *User) string {

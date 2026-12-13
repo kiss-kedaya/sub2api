@@ -12,6 +12,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -499,8 +501,8 @@ type advTurnstileVerifier struct {
 	success  bool
 }
 
-func (v *advTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
-	return &TurnstileVerifyResponse{Success: v.success, Hostname: v.hostname}, nil
+func (v *advTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*captcha.TurnstileVerifyResponse, error) {
+	return &captcha.TurnstileVerifyResponse{Success: v.success, Hostname: v.hostname}, nil
 }
 
 // 1. Pricing Floor/Ceiling, Main-Site Bypass Prevention, Lifecycle Pricing & Zero-PG Snapshot
@@ -958,7 +960,7 @@ func TestAdversarialBilling_AttributionHijackingAndTurnstileHostname(t *testing.
 	require.NoError(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"))
 	for _, subHostOnMain := range []string{"sub-a.example.test", "SUB-A.EXAMPLE.TEST."} {
 		verifier.hostname = subHostOnMain
-		require.ErrorIs(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"), ErrTurnstileVerificationFailed,
+		require.ErrorIs(t, turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1"), captcha.ErrTurnstileVerificationFailed,
 			"main-site Turnstile check MUST reject token solved on active subsite %q", subHostOnMain)
 	}
 
@@ -980,7 +982,7 @@ func TestAdversarialBilling_AttributionHijackingAndTurnstileHostname(t *testing.
 	} {
 		verifier.hostname = badHost
 		err := turnstileSvc.VerifyTokenWithSecret(ctx, "secret-key", "valid-tok", "198.51.100.1")
-		require.ErrorIs(t, err, ErrTurnstileVerificationFailed,
+		require.ErrorIs(t, err, captcha.ErrTurnstileVerificationFailed,
 			"hostile/inactive Turnstile hostname %q MUST be rejected", badHost)
 	}
 }
@@ -1311,8 +1313,8 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 		})
 
 		// show_main_announcements = false hides main announcements even when ShowOnSubsites=true
-		mainBroadcast := Announcement{ID: 1, SubsiteID: nil, ShowOnSubsites: true}
-		subOwn := Announcement{ID: 2, SubsiteID: &subID, ShowOnSubsites: false}
+		mainBroadcast := announcement.Announcement{ID: 1, SubsiteID: nil, ShowOnSubsites: true}
+		subOwn := announcement.Announcement{ID: 2, SubsiteID: &subID, ShowOnSubsites: false}
 		subUser := &User{ID: 935, SubsiteID: &subID}
 
 		tenantHide := &SubsiteTenant{ID: subID, Status: SubsiteStatusActive, Domain: "manual.example.test", DomainStatus: SubsiteDomainStatusActive, ShowMainAnnouncements: &hideMain}
@@ -1320,10 +1322,10 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 		require.True(t, announcementVisibleForUserSubsite(WithSubsiteTenant(ctx, tenantHide), subUser, subOwn))
 
 		annSvc := NewAnnouncementService(nil, nil, nil, nil)
-		annSvc.SetSubsiteService(subSvc)
+		annSvc.SetSubsiteVisibilityChecker(subSvc)
 		// Subsite user visiting main site (no tenant in ctx) STILL honors subsite's show_main_announcements=false
-		require.False(t, annSvc.announcementVisibleForUser(ctx, subUser, mainBroadcast))
-		require.True(t, annSvc.announcementVisibleForUser(ctx, subUser, subOwn))
+		require.False(t, annSvc.IsVisibleForUser(ctx, toAnnouncementUserAccount(subUser), mainBroadcast))
+		require.True(t, annSvc.IsVisibleForUser(ctx, toAnnouncementUserAccount(subUser), subOwn))
 
 		// Active subsite auto-activates domain on TXT verification even if legacy auto_approve_domains = false
 		dom, method, err := subSvc.VerifyDomainDNS(ctx, subID, 931)
@@ -1386,7 +1388,7 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 		require.NoError(t, ts.VerifyTokenWithSecret(subACtx, "secret", "tok", "198.51.100.1"))
 		for _, crossHost := range []string{"sub-b.example.test", "main.example.test", "api.example.test"} {
 			verifier.hostname = crossHost
-			require.ErrorIs(t, ts.VerifyTokenWithSecret(subACtx, "secret", "tok", "198.51.100.1"), ErrTurnstileVerificationFailed,
+			require.ErrorIs(t, ts.VerifyTokenWithSecret(subACtx, "secret", "tok", "198.51.100.1"), captcha.ErrTurnstileVerificationFailed,
 				"subsite A context MUST reject cross-tenant/main Turnstile token from %q", crossHost)
 		}
 
@@ -1395,7 +1397,7 @@ func TestAdversarialBilling_P0_P1_P2_HardeningRegressions(t *testing.T) {
 		require.NoError(t, ts.VerifyTokenWithSecret(ctx, "secret", "tok", "198.51.100.1"))
 		for _, ignored := range []string{"localhost", "foo.wildcard.test"} {
 			verifier.hostname = ignored
-			require.ErrorIs(t, ts.VerifyTokenWithSecret(ctx, "secret", "tok", "198.51.100.1"), ErrTurnstileVerificationFailed)
+			require.ErrorIs(t, ts.VerifyTokenWithSecret(ctx, "secret", "tok", "198.51.100.1"), captcha.ErrTurnstileVerificationFailed)
 		}
 	})
 

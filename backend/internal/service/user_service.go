@@ -10,6 +10,7 @@ import (
 	"fmt"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"image"
 	"image/color"
@@ -1570,7 +1571,7 @@ func (s *UserService) Delete(ctx context.Context, userID int64) error {
 }
 
 // SendNotifyEmailCode sends a verification code to the extra notification email.
-func (s *UserService) SendNotifyEmailCode(ctx context.Context, userID int64, email string, emailService *EmailService, cache EmailCache, locale ...string) error {
+func (s *UserService) SendNotifyEmailCode(ctx context.Context, userID int64, email string, emailService *subemail.EmailService, cache subemail.EmailCache, locale ...string) error {
 	if err := checkNotifyCodeRateLimit(ctx, cache, userID, email); err != nil {
 		return err
 	}
@@ -1582,7 +1583,7 @@ func (s *UserService) SendNotifyEmailCode(ctx context.Context, userID int64, ema
 
 	// Send email first — if SMTP fails, don't write cache or increment counters,
 	// so the user is not locked out by cooldown/rate-limit for a code they never received.
-	if err := s.sendNotifyVerifyEmail(ctx, emailService, userID, email, code, firstEmailLocale(locale)); err != nil {
+	if err := s.sendNotifyVerifyEmail(ctx, emailService, userID, email, code, subemail.FirstEmailLocale(locale)); err != nil {
 		return err
 	}
 
@@ -1599,11 +1600,11 @@ func (s *UserService) SendNotifyEmailCode(ctx context.Context, userID int64, ema
 }
 
 // checkNotifyCodeRateLimit checks both email cooldown and user-level rate limit.
-func checkNotifyCodeRateLimit(ctx context.Context, cache EmailCache, userID int64, email string) error {
+func checkNotifyCodeRateLimit(ctx context.Context, cache subemail.EmailCache, userID int64, email string) error {
 	existing, err := cache.GetNotifyVerifyCode(ctx, email)
 	if err == nil && existing != nil {
-		if time.Since(existing.CreatedAt) < verifyCodeCooldown {
-			return ErrVerifyCodeTooFrequent
+		if time.Since(existing.CreatedAt) < subemail.VerifyCodeCooldown {
+			return subemail.ErrVerifyCodeTooFrequent
 		}
 	}
 	count, err := cache.GetNotifyCodeUserRate(ctx, userID)
@@ -1614,37 +1615,33 @@ func checkNotifyCodeRateLimit(ctx context.Context, cache EmailCache, userID int6
 }
 
 // saveNotifyVerifyCode saves the verification code to cache.
-func saveNotifyVerifyCode(ctx context.Context, cache EmailCache, email, code string) error {
-	data := &VerificationCodeData{
+func saveNotifyVerifyCode(ctx context.Context, cache subemail.EmailCache, email, code string) error {
+	data := &subemail.VerificationCodeData{
 		Code:      code,
 		Attempts:  0,
 		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(verifyCodeTTL),
+		ExpiresAt: time.Now().Add(subemail.VerifyCodeTTL),
 	}
-	if err := cache.SetNotifyVerifyCode(ctx, email, data, verifyCodeTTL); err != nil {
+	if err := cache.SetNotifyVerifyCode(ctx, email, data, subemail.VerifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
 	}
 	return nil
 }
 
 // sendNotifyVerifyEmail builds and sends the verification email.
-func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *EmailService, userID int64, email, code, locale string) error {
-	siteName := emailService.resolveSiteNameForUser(ctx, userID, s.settingRepo)
-	var notifSvc *NotificationEmailService
-	if emailService != nil {
-		notifSvc = emailService.notificationEmailService
-	}
-	_, err := sendTemplatedOrFallbackEmail(ctx, emailService, notifSvc, NotificationEmailSendInput{
+func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *subemail.EmailService, userID int64, email, code, locale string) error {
+	siteName := emailService.ResolveSiteNameForUser(ctx, userID, s.settingRepo)
+	_, err := sendTemplatedOrFallbackEmail(ctx, emailService, nil, NotificationEmailSendInput{
 		Event:          NotificationEmailEventNotificationEmailVerifyCode,
 		Locale:         locale,
 		RecipientEmail: email,
-		RecipientName:  emailRecipientName(email),
+		RecipientName:  subemail.EmailRecipientName(email),
 		UserID:         userID,
 		Variables: map[string]string{
 			"verification_code":  code,
-			"expires_in_minutes": strconv.Itoa(int(verifyCodeTTL / time.Minute)),
+			"expires_in_minutes": strconv.Itoa(int(subemail.VerifyCodeTTL / time.Minute)),
 		},
-	}, templatedEmailFallback{
+	}, subemail.TemplatedEmailFallback{
 		LogMsg: "template notification email verification failed; falling back to built-in body",
 		Build: func() (string, string) {
 			return fmt.Sprintf("[%s] 通知邮箱验证码 / Notification Email Verification", sanitizeEmailHeader(siteName)), buildNotifyVerifyEmailBody(code, siteName)
@@ -1654,7 +1651,7 @@ func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *E
 }
 
 // VerifyAndAddNotifyEmail verifies the code and adds the email to user's extra emails.
-func (s *UserService) VerifyAndAddNotifyEmail(ctx context.Context, userID int64, email, code string, cache EmailCache) error {
+func (s *UserService) VerifyAndAddNotifyEmail(ctx context.Context, userID int64, email, code string, cache subemail.EmailCache) error {
 	if err := verifyNotifyCode(ctx, cache, email, code); err != nil {
 		return err
 	}
@@ -1663,27 +1660,27 @@ func (s *UserService) VerifyAndAddNotifyEmail(ctx context.Context, userID int64,
 }
 
 // verifyNotifyCode validates the verification code against the cached data.
-func verifyNotifyCode(ctx context.Context, cache EmailCache, email, code string) error {
+func verifyNotifyCode(ctx context.Context, cache subemail.EmailCache, email, code string) error {
 	data, err := cache.GetNotifyVerifyCode(ctx, email)
 	if err != nil || data == nil {
-		return ErrInvalidVerifyCode
+		return subemail.ErrInvalidVerifyCode
 	}
-	if data.Attempts >= maxVerifyCodeAttempts {
-		return ErrVerifyCodeMaxAttempts
+	if data.Attempts >= subemail.MaxVerifyCodeAttempts {
+		return subemail.ErrVerifyCodeMaxAttempts
 	}
 	if subtle.ConstantTimeCompare([]byte(data.Code), []byte(code)) != 1 {
 		data.Attempts++
 		remaining := time.Until(data.ExpiresAt)
 		if remaining <= 0 {
-			return ErrInvalidVerifyCode
+			return subemail.ErrInvalidVerifyCode
 		}
 		if err := cache.SetNotifyVerifyCode(ctx, email, data, remaining); err != nil {
 			slog.Error("failed to update notify verify code attempts", "email", logredact.MaskEmail(email), "error", err)
 		}
-		if data.Attempts >= maxVerifyCodeAttempts {
-			return ErrVerifyCodeMaxAttempts
+		if data.Attempts >= subemail.MaxVerifyCodeAttempts {
+			return subemail.ErrVerifyCodeMaxAttempts
 		}
-		return ErrInvalidVerifyCode
+		return subemail.ErrInvalidVerifyCode
 	}
 	return nil
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,7 +33,7 @@ func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.Sys
 	)
 }
 
-func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *service.InvoiceConfig, req UpdateSettingsRequest) {
+func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *invoice.InvoiceConfig, req UpdateSettingsRequest) {
 	if before == nil || after == nil {
 		return
 	}
@@ -859,14 +861,14 @@ func equalDefaultSubscriptions(a, b []service.DefaultSubscriptionSetting) bool {
 	return true
 }
 
-func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
+func equalSMTPRelays(a, b []email.SMTPRelayConfig) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID ||
 			a[i].Name != b[i].Name ||
-			service.NormalizeEmailRelayProvider(a[i].Provider) != service.NormalizeEmailRelayProvider(b[i].Provider) ||
+			email.NormalizeEmailRelayProvider(a[i].Provider) != email.NormalizeEmailRelayProvider(b[i].Provider) ||
 			a[i].AccountID != b[i].AccountID ||
 			a[i].Enabled != b[i].Enabled ||
 			a[i].Priority != b[i].Priority ||

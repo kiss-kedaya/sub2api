@@ -9,21 +9,21 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/invoice"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	subinvoice "github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
 // SetInvoiceService attaches the invoice service to PaymentHandler without changing its constructor signature.
-func (h *PaymentHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+func (h *PaymentHandler) SetInvoiceService(invoiceService *subinvoice.InvoiceService) {
 	if h != nil {
 		h.invoiceService = invoiceService
 	}
 }
 
-func (h *PaymentHandler) requireInvoiceService(c *gin.Context) (*service.InvoiceService, bool) {
+func (h *PaymentHandler) requireInvoiceService(c *gin.Context) (*subinvoice.InvoiceService, bool) {
 	if h == nil || h.invoiceService == nil {
-		response.ErrorFrom(c, service.ErrInvoiceDisabled)
+		response.ErrorFrom(c, subinvoice.ErrInvoiceDisabled)
 		return nil, false
 	}
 	return h.invoiceService, true
@@ -61,7 +61,7 @@ func (h *PaymentHandler) PreviewInvoice(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req service.InvoicePreviewRequest
+	var req subinvoice.InvoicePreviewRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -85,7 +85,7 @@ func (h *PaymentHandler) SubmitInvoice(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req service.SubmitInvoiceRequestInput
+	var req subinvoice.SubmitInvoiceRequestInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -117,7 +117,7 @@ func (h *PaymentHandler) ListMyInvoices(c *gin.Context) {
 	}
 	page, pageSize := response.ParsePagination(c)
 	pageSize = min(pageSize, 100)
-	res, err := svc.ListMyInvoices(c.Request.Context(), subject.UserID, service.InvoiceListParams{
+	res, err := svc.ListMyInvoices(c.Request.Context(), subject.UserID, subinvoice.InvoiceListParams{
 		Page:     page,
 		PageSize: pageSize,
 		Status:   c.Query("status"),

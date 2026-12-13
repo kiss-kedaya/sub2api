@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,11 +19,11 @@ type turnstileSecretSpy struct {
 	hostname   string
 }
 
-func (s *turnstileSecretSpy) VerifyToken(_ context.Context, secretKey, token, _ string) (*TurnstileVerifyResponse, error) {
+func (s *turnstileSecretSpy) VerifyToken(_ context.Context, secretKey, token, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	s.called++
 	s.lastSecret = secretKey
 	s.lastToken = token
-	return &TurnstileVerifyResponse{
+	return &captcha.TurnstileVerifyResponse{
 		Success:  true,
 		Hostname: s.hostname,
 	}, nil
@@ -59,7 +60,7 @@ func TestAuthService_SubsiteCaptcha_DefaultOffIgnoresTurnstileRequired(t *testin
 
 	// Main site requires Turnstile
 	err := authSvc.VerifyCaptcha(ctx, CaptchaProof{}, "203.0.113.10")
-	require.ErrorIs(t, err, ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, err, captcha.ErrTurnstileVerificationFailed)
 
 	// Active subsite defaults to disabled and ignores cfg.Turnstile.Required=true!
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
@@ -112,11 +113,11 @@ func TestAuthService_SubsiteCustomTurnstile_UsesSubsiteSecretAndEnforcesTenantDo
 
 	// Cross-domain Turnstile token (e.g., solved on main.example.test or sub6.example.test) rejected.
 	subTurnstileSpy.hostname = "main.example.test"
-	require.ErrorIs(t, authSvc.VerifyCaptcha(subCtx, CaptchaProof{TurnstileToken: "tok-cross"}, "203.0.113.10"), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, authSvc.VerifyCaptcha(subCtx, CaptchaProof{TurnstileToken: "tok-cross"}, "203.0.113.10"), captcha.ErrTurnstileVerificationFailed)
 
 	// Missing hostname in Turnstile response fails closed on active subsite.
 	subTurnstileSpy.hostname = ""
-	require.ErrorIs(t, authSvc.VerifyCaptcha(subCtx, CaptchaProof{TurnstileToken: "tok-empty-host"}, "203.0.113.10"), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, authSvc.VerifyCaptcha(subCtx, CaptchaProof{TurnstileToken: "tok-empty-host"}, "203.0.113.10"), captcha.ErrTurnstileVerificationFailed)
 }
 
 func TestAuthService_SubsiteCustomTencentAndFailClosedOnReaderError(t *testing.T) {
@@ -127,14 +128,14 @@ func TestAuthService_SubsiteCustomTencentAndFailClosedOnReaderError(t *testing.T
 	settingSvc := NewSettingService(&settingRepoStub{values: map[string]string{}}, cfg)
 	settingSvc.SetSubsiteSecurityReader(secSvc)
 
-	tcVerifier := &tencentCaptchaVerifierStub{response: &TencentCaptchaVerifyResponse{CaptchaCode: 1}}
+	tcVerifier := &tencentCaptchaVerifierStub{response: &captcha.TencentCaptchaVerifyResponse{CaptchaCode: 1}}
 	authSvc := NewAuthService(nil, &userRepoStub{}, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
 	authSvc.SetTencentCaptchaService(NewTencentCaptchaService(settingSvc, tcVerifier))
 
 	_, err := secSvc.UpdateCaptchaConfig(ctx, 8, 80, SubsiteCaptchaUpdateInput{
 		CaptchaProvider:       SubsiteCaptchaProviderTencent,
 		TencentAppID:          "8880001",
-		TencentRegion:         TencentCaptchaRegionINTL,
+		TencentRegion:         captcha.TencentCaptchaRegionINTL,
 		TencentAppSecretKey:   "sub8-app-sec",
 		TencentCloudSecretID:  "sub8-cid",
 		TencentCloudSecretKey: "sub8-ckey",

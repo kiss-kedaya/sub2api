@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -430,7 +431,7 @@ func TestUserHandlerGetProfileDoesNotInferEditedProfileSourcesWithoutMatchingIde
 }
 
 type userHandlerEmailCacheStub struct {
-	data *service.VerificationCodeData
+	data *email.VerificationCodeData
 }
 
 type userHandlerRefreshTokenCacheStub struct {
@@ -478,11 +479,11 @@ func (s *userHandlerRefreshTokenCacheStub) IsTokenInFamily(context.Context, stri
 	return false, nil
 }
 
-func (s *userHandlerEmailCacheStub) GetVerificationCode(context.Context, string) (*service.VerificationCodeData, error) {
+func (s *userHandlerEmailCacheStub) GetVerificationCode(context.Context, string) (*email.VerificationCodeData, error) {
 	return s.data, nil
 }
 
-func (s *userHandlerEmailCacheStub) SetVerificationCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+func (s *userHandlerEmailCacheStub) SetVerificationCode(context.Context, string, *email.VerificationCodeData, time.Duration) error {
 	return nil
 }
 
@@ -490,11 +491,11 @@ func (s *userHandlerEmailCacheStub) DeleteVerificationCode(context.Context, stri
 	return nil
 }
 
-func (s *userHandlerEmailCacheStub) GetNotifyVerifyCode(context.Context, string) (*service.VerificationCodeData, error) {
+func (s *userHandlerEmailCacheStub) GetNotifyVerifyCode(context.Context, string) (*email.VerificationCodeData, error) {
 	return nil, nil
 }
 
-func (s *userHandlerEmailCacheStub) SetNotifyVerifyCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+func (s *userHandlerEmailCacheStub) SetNotifyVerifyCode(context.Context, string, *email.VerificationCodeData, time.Duration) error {
 	return nil
 }
 
@@ -502,11 +503,11 @@ func (s *userHandlerEmailCacheStub) DeleteNotifyVerifyCode(context.Context, stri
 	return nil
 }
 
-func (s *userHandlerEmailCacheStub) GetPasswordResetToken(context.Context, string) (*service.PasswordResetTokenData, error) {
+func (s *userHandlerEmailCacheStub) GetPasswordResetToken(context.Context, string) (*email.PasswordResetTokenData, error) {
 	return nil, nil
 }
 
-func (s *userHandlerEmailCacheStub) SetPasswordResetToken(context.Context, string, *service.PasswordResetTokenData, time.Duration) error {
+func (s *userHandlerEmailCacheStub) SetPasswordResetToken(context.Context, string, *email.PasswordResetTokenData, time.Duration) error {
 	return nil
 }
 
@@ -543,7 +544,7 @@ func TestUserHandlerBindEmailIdentityReturnsProfileResponse(t *testing.T) {
 		},
 	}
 	emailCache := &userHandlerEmailCacheStub{
-		data: &service.VerificationCodeData{
+		data: &email.VerificationCodeData{
 			Code:      "123456",
 			CreatedAt: time.Now().UTC(),
 			ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
@@ -857,7 +858,7 @@ func TestUserHandlerBindEmailIdentityRejectsWrongCurrentPasswordForBoundEmail(t 
 
 	repo := &userHandlerRepoStub{user: user}
 	emailCache := &userHandlerEmailCacheStub{
-		data: &service.VerificationCodeData{
+		data: &email.VerificationCodeData{
 			Code:      "123456",
 			CreatedAt: time.Now().UTC(),
 			ExpiresAt: time.Now().UTC().Add(10 * time.Minute),

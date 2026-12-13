@@ -10,13 +10,14 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
 // RedeemHandler handles redeem code-related requests
 type RedeemHandler struct {
 	redeemService  *service.RedeemService
-	invoiceService *service.InvoiceService
+	invoiceService *invoice.InvoiceService
 }
 
 // NewRedeemHandler creates a new RedeemHandler
@@ -27,7 +28,7 @@ func NewRedeemHandler(redeemService *service.RedeemService) *RedeemHandler {
 }
 
 // SetInvoiceService attaches the optional InvoiceService used to enrich main-site redeem history.
-func (h *RedeemHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+func (h *RedeemHandler) SetInvoiceService(invoiceService *invoice.InvoiceService) {
 	if h != nil {
 		h.invoiceService = invoiceService
 	}
@@ -85,11 +86,24 @@ func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 }
 
 func (h *RedeemHandler) buildSanitizedRedeemHistoryDTOs(c *gin.Context, userID int64, codes []service.RedeemCode) []dto.RedeemCode {
-	var enrichMap map[int64]service.RedeemInvoiceEnrichment
+	var enrichMap map[int64]invoice.RedeemInvoiceEnrichment
 	ctx := c.Request.Context()
 	if h != nil && h.invoiceService != nil && len(codes) > 0 {
 		if h.invoiceService.IsEnabled(ctx) {
-			if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, codes); err == nil && len(m) > 0 {
+			snaps := make([]invoice.RedeemCodeSnapshot, len(codes))
+			for i := range codes {
+				snaps[i] = invoice.RedeemCodeSnapshot{
+					ID:         codes[i].ID,
+					SubsiteID:  codes[i].SubsiteID,
+					Status:     codes[i].Status,
+					Type:       codes[i].Type,
+					Code:       codes[i].Code,
+					CodePrefix: codes[i].CodePrefix,
+					SourceRef:  codes[i].SourceRef,
+					Value:      codes[i].Value,
+				}
+			}
+			if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, snaps); err == nil && len(m) > 0 {
 				enrichMap = m
 			}
 		}

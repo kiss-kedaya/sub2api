@@ -1,16 +1,14 @@
 package openai
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 )
 
 // OpenAI OAuth Constants (from CRS project - Codex CLI client)
@@ -50,131 +48,29 @@ type OAuthSession struct {
 }
 
 // SessionStore manages OAuth sessions in memory
-type SessionStore struct {
-	mu       sync.RWMutex
-	sessions map[string]*OAuthSession
-	stopOnce sync.Once
-	stopCh   chan struct{}
-}
+type SessionStore = oauth.MemorySessionStore[*OAuthSession]
 
 // NewSessionStore creates a new session store
 func NewSessionStore() *SessionStore {
-	store := &SessionStore{
-		sessions: make(map[string]*OAuthSession),
-		stopCh:   make(chan struct{}),
-	}
-	// Start cleanup goroutine
-	go store.cleanup()
-	return store
-}
-
-// Set stores a session
-func (s *SessionStore) Set(sessionID string, session *OAuthSession) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sessions[sessionID] = session
-}
-
-// Get retrieves a session
-func (s *SessionStore) Get(sessionID string) (*OAuthSession, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	session, ok := s.sessions[sessionID]
-	if !ok {
-		return nil, false
-	}
-	// Check if expired
-	if time.Since(session.CreatedAt) > SessionTTL {
-		return nil, false
-	}
-	return session, true
-}
-
-// Delete removes a session
-func (s *SessionStore) Delete(sessionID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.sessions, sessionID)
-}
-
-// Stop stops the cleanup goroutine
-func (s *SessionStore) Stop() {
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-}
-
-// cleanup removes expired sessions periodically
-func (s *SessionStore) cleanup() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.stopCh:
-			return
-		case <-ticker.C:
-			s.mu.Lock()
-			for id, session := range s.sessions {
-				if time.Since(session.CreatedAt) > SessionTTL {
-					delete(s.sessions, id)
-				}
-			}
-			s.mu.Unlock()
-		}
-	}
+	return oauth.NewMemorySessionStore(SessionTTL, func(s *OAuthSession) time.Time { return s.CreatedAt })
 }
 
 // GenerateRandomBytes generates cryptographically secure random bytes
-func GenerateRandomBytes(n int) ([]byte, error) {
-	b := make([]byte, n)
-	_, err := rand.Read(b)
-	if err != nil {
-		return nil, err
-	}
-	return b, nil
-}
+func GenerateRandomBytes(n int) ([]byte, error) { return oauth.GenerateRandomBytes(n) }
 
-// GenerateState generates a random state string for OAuth
-func GenerateState() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
+// GenerateState generates a random state string for OAuth (hex encoded)
+func GenerateState() (string, error) { return oauth.GenerateHexToken(32) }
 
 // GenerateSessionID generates a unique session ID
-func GenerateSessionID() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
+func GenerateSessionID() (string, error) { return oauth.GenerateSessionID() }
 
 // GenerateCodeVerifier generates a PKCE code verifier (64 bytes -> hex for OpenAI)
 // OpenAI uses hex encoding instead of base64url
-func GenerateCodeVerifier() (string, error) {
-	bytes, err := GenerateRandomBytes(64)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
+func GenerateCodeVerifier() (string, error) { return oauth.GenerateHexToken(64) }
 
 // GenerateCodeChallenge generates a PKCE code challenge using S256 method
 // Uses base64url encoding as per RFC 7636
-func GenerateCodeChallenge(verifier string) string {
-	hash := sha256.Sum256([]byte(verifier))
-	return base64URLEncode(hash[:])
-}
-
-// base64URLEncode encodes bytes to base64url without padding
-func base64URLEncode(data []byte) string {
-	encoded := base64.URLEncoding.EncodeToString(data)
-	// Remove padding
-	return strings.TrimRight(encoded, "=")
-}
+func GenerateCodeChallenge(verifier string) string { return oauth.GenerateCodeChallenge(verifier) }
 
 // BuildAuthorizationURL builds the OpenAI OAuth authorization URL
 func BuildAuthorizationURL(state, codeChallenge, redirectURI string) string {

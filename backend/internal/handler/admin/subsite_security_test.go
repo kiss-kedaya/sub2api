@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -82,11 +83,11 @@ func TestAdminSubsiteHandler_EdgeSecretConfiguredAndContractFields(t *testing.T)
 // B-2: Admin AnnouncementHandler exposes & persists show_on_subsites.
 type announcementShowOnSubsitesRepo struct {
 	announcementRepoCapture
-	created *service.Announcement
-	updated *service.Announcement
+	created *announcement.Announcement
+	updated *announcement.Announcement
 }
 
-func (r *announcementShowOnSubsitesRepo) Create(_ context.Context, a *service.Announcement) error {
+func (r *announcementShowOnSubsitesRepo) Create(_ context.Context, a *announcement.Announcement) error {
 	a.ID = 77
 	a.CreatedAt = time.Now().UTC()
 	a.UpdatedAt = a.CreatedAt
@@ -95,15 +96,15 @@ func (r *announcementShowOnSubsitesRepo) Create(_ context.Context, a *service.An
 	return nil
 }
 
-func (r *announcementShowOnSubsitesRepo) GetByID(_ context.Context, id int64) (*service.Announcement, error) {
+func (r *announcementShowOnSubsitesRepo) GetByID(_ context.Context, id int64) (*announcement.Announcement, error) {
 	if r.created != nil && r.created.ID == id {
 		cp := *r.created
 		return &cp, nil
 	}
-	return &service.Announcement{ID: id, Title: "t", Content: "c", Status: service.AnnouncementStatusActive, ShowOnSubsites: true}, nil
+	return &announcement.Announcement{ID: id, Title: "t", Content: "c", Status: announcement.AnnouncementStatusActive, ShowOnSubsites: true}, nil
 }
 
-func (r *announcementShowOnSubsitesRepo) Update(_ context.Context, a *service.Announcement) error {
+func (r *announcementShowOnSubsitesRepo) Update(_ context.Context, a *announcement.Announcement) error {
 	cp := *a
 	r.updated = &cp
 	return nil

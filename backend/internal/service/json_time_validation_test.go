@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,18 +17,18 @@ func TestAnnouncementServiceRejectsOutOfRangeDates(t *testing.T) {
 			t.Run(date.String()+field, func(t *testing.T) {
 				repo := &announcementRepoStub{}
 				svc := NewAnnouncementService(repo, nil, nil, nil)
-				input := &CreateAnnouncementInput{Title: "test", Content: "test"}
+				input := &announcement.CreateAnnouncementInput{Title: "test", Content: "test"}
 				if field == "start" {
 					input.StartsAt = &date
 				} else {
 					input.EndsAt = &date
 				}
 				_, err := svc.Create(context.Background(), input)
-				require.ErrorIs(t, err, ErrAnnouncementInvalidSchedule)
+				require.ErrorIs(t, err, announcement.ErrAnnouncementInvalidSchedule)
 				require.Nil(t, repo.item, "invalid dates must never reach persistence")
 
-				repo.item = &Announcement{ID: 1, Title: "test", Content: "test"}
-				update := &UpdateAnnouncementInput{}
+				repo.item = &announcement.Announcement{ID: 1, Title: "test", Content: "test"}
+				update := &announcement.UpdateAnnouncementInput{}
 				ptr := &date
 				if field == "start" {
 					update.StartsAt = &ptr
@@ -35,7 +36,7 @@ func TestAnnouncementServiceRejectsOutOfRangeDates(t *testing.T) {
 					update.EndsAt = &ptr
 				}
 				_, err = svc.Update(context.Background(), 1, update)
-				require.ErrorIs(t, err, ErrAnnouncementInvalidSchedule)
+				require.ErrorIs(t, err, announcement.ErrAnnouncementInvalidSchedule)
 				require.Nil(t, repo.item.StartsAt)
 				require.Nil(t, repo.item.EndsAt)
 			})
@@ -48,12 +49,12 @@ func TestAnnouncementServiceAcceptsJSONDateBoundariesAndClear(t *testing.T) {
 	end := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	repo := &announcementRepoStub{}
 	svc := NewAnnouncementService(repo, nil, nil, nil)
-	a, err := svc.Create(context.Background(), &CreateAnnouncementInput{Title: "test", Content: "test", StartsAt: &start, EndsAt: &end})
+	a, err := svc.Create(context.Background(), &announcement.CreateAnnouncementInput{Title: "test", Content: "test", StartsAt: &start, EndsAt: &end})
 	require.NoError(t, err)
 	_, err = json.Marshal(a)
 	require.NoError(t, err)
 	var clear *time.Time
-	a, err = svc.Update(context.Background(), 1, &UpdateAnnouncementInput{StartsAt: &clear, EndsAt: &clear})
+	a, err = svc.Update(context.Background(), 1, &announcement.UpdateAnnouncementInput{StartsAt: &clear, EndsAt: &clear})
 	require.NoError(t, err)
 	require.Nil(t, a.StartsAt)
 	require.Nil(t, a.EndsAt)

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
@@ -96,25 +97,8 @@ type TierInfo struct {
 
 // UnmarshalJSON supports both legacy string tiers and object tiers.
 func (t *TierInfo) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 || string(data) == "null" {
-		return nil
-	}
-	if data[0] == '"' {
-		var id string
-		if err := json.Unmarshal(data, &id); err != nil {
-			return err
-		}
-		t.ID = id
-		return nil
-	}
 	type alias TierInfo
-	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	*t = TierInfo(decoded)
-	return nil
+	return oauth.UnmarshalStringOrObject(data, func(id string) { t.ID = id }, (*alias)(t))
 }
 
 // IneligibleTier 不符合条件的层级信息
@@ -143,25 +127,8 @@ type PaidTierInfo struct {
 
 // UnmarshalJSON 兼容 paidTier 既可能是字符串也可能是对象的情况。
 func (p *PaidTierInfo) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 || string(data) == "null" {
-		return nil
-	}
-	if data[0] == '"' {
-		var id string
-		if err := json.Unmarshal(data, &id); err != nil {
-			return err
-		}
-		p.ID = id
-		return nil
-	}
 	type alias PaidTierInfo
-	var raw alias
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*p = PaidTierInfo(raw)
-	return nil
+	return oauth.UnmarshalStringOrObject(data, func(id string) { p.ID = id }, (*alias)(p))
 }
 
 // AvailableCredit 表示一条 AI Credits 余额记录。

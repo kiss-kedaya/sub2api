@@ -21,6 +21,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -269,25 +270,25 @@ func TestValidateSubsiteWithdrawalIdempotencyKey_NoRewrite(t *testing.T) {
 
 type testPayoutEmailCache struct {
 	mu    sync.Mutex
-	codes map[string]*VerificationCodeData
+	codes map[string]*email.VerificationCodeData
 }
 
 func newTestPayoutEmailCache() *testPayoutEmailCache {
-	return &testPayoutEmailCache{codes: make(map[string]*VerificationCodeData)}
+	return &testPayoutEmailCache{codes: make(map[string]*email.VerificationCodeData)}
 }
 
-func (c *testPayoutEmailCache) GetVerificationCode(_ context.Context, key string) (*VerificationCodeData, error) {
+func (c *testPayoutEmailCache) GetVerificationCode(_ context.Context, key string) (*email.VerificationCodeData, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d, ok := c.codes[strings.ToLower(key)]
 	if !ok {
-		return nil, ErrInvalidVerifyCode
+		return nil, email.ErrInvalidVerifyCode
 	}
 	cp := *d
 	return &cp, nil
 }
 
-func (c *testPayoutEmailCache) SetVerificationCode(_ context.Context, key string, data *VerificationCodeData, _ time.Duration) error {
+func (c *testPayoutEmailCache) SetVerificationCode(_ context.Context, key string, data *email.VerificationCodeData, _ time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cp := *data
@@ -302,17 +303,17 @@ func (c *testPayoutEmailCache) DeleteVerificationCode(_ context.Context, key str
 	return nil
 }
 
-func (c *testPayoutEmailCache) GetNotifyVerifyCode(context.Context, string) (*VerificationCodeData, error) {
-	return nil, ErrInvalidVerifyCode
+func (c *testPayoutEmailCache) GetNotifyVerifyCode(context.Context, string) (*email.VerificationCodeData, error) {
+	return nil, email.ErrInvalidVerifyCode
 }
-func (c *testPayoutEmailCache) SetNotifyVerifyCode(context.Context, string, *VerificationCodeData, time.Duration) error {
+func (c *testPayoutEmailCache) SetNotifyVerifyCode(context.Context, string, *email.VerificationCodeData, time.Duration) error {
 	return nil
 }
 func (c *testPayoutEmailCache) DeleteNotifyVerifyCode(context.Context, string) error { return nil }
-func (c *testPayoutEmailCache) GetPasswordResetToken(context.Context, string) (*PasswordResetTokenData, error) {
-	return nil, ErrInvalidResetToken
+func (c *testPayoutEmailCache) GetPasswordResetToken(context.Context, string) (*email.PasswordResetTokenData, error) {
+	return nil, email.ErrInvalidResetToken
 }
-func (c *testPayoutEmailCache) SetPasswordResetToken(context.Context, string, *PasswordResetTokenData, time.Duration) error {
+func (c *testPayoutEmailCache) SetPasswordResetToken(context.Context, string, *email.PasswordResetTokenData, time.Duration) error {
 	return nil
 }
 func (c *testPayoutEmailCache) DeletePasswordResetToken(context.Context, string) error { return nil }
@@ -547,43 +548,43 @@ func TestEmailService_SubsitePayoutCodePurposeIsolationAndAttempts(t *testing.T)
 	emailSvc := NewEmailService(nil, cache)
 
 	// Seed a regular registration/login code for the same email; it MUST NOT satisfy payout verify.
-	require.NoError(t, cache.SetVerificationCode(ctx, "owner@example.com", &VerificationCodeData{
+	require.NoError(t, cache.SetVerificationCode(ctx, "owner@example.com", &email.VerificationCodeData{
 		Code:      "111111",
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(15 * time.Minute),
 	}, 15*time.Minute))
-	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "111111"), ErrInvalidVerifyCode)
+	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "111111"), email.ErrInvalidVerifyCode)
 
 	// Seed payout code for user 42
-	key42 := subsitePayoutVerifyCodeCacheKey(42, "owner@example.com")
+	key42 := email.SubsitePayoutVerifyCodeCacheKey(42, "owner@example.com")
 	require.Equal(t, "subsite_payout:42:owner@example.com", key42)
-	require.NoError(t, cache.SetVerificationCode(ctx, key42, &VerificationCodeData{
+	require.NoError(t, cache.SetVerificationCode(ctx, key42, &email.VerificationCodeData{
 		Code:      "654321",
 		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(subsitePayoutVerifyCodeTTL),
-	}, subsitePayoutVerifyCodeTTL))
+		ExpiresAt: time.Now().Add(email.SubsitePayoutVerifyCodeTTL),
+	}, email.SubsitePayoutVerifyCodeTTL))
 
 	// Cross-user isolation: user 43 cannot consume user 42's code
-	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 43, "owner@example.com", "654321"), ErrInvalidVerifyCode)
+	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 43, "owner@example.com", "654321"), email.ErrInvalidVerifyCode)
 
 	// Regular login VerifyCode cannot consume payout code
-	require.ErrorIs(t, emailSvc.VerifyCode(ctx, "owner@example.com", "654321"), ErrInvalidVerifyCode)
+	require.ErrorIs(t, emailSvc.VerifyCode(ctx, "owner@example.com", "654321"), email.ErrInvalidVerifyCode)
 
 	// Valid consume succeeds once and deletes key (single-use)
 	require.NoError(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "OWNER@example.com", "654321"))
-	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "654321"), ErrInvalidVerifyCode)
+	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "654321"), email.ErrInvalidVerifyCode)
 
 	// 5 failed attempts hit ErrVerifyCodeMaxAttempts
-	require.NoError(t, cache.SetVerificationCode(ctx, key42, &VerificationCodeData{
+	require.NoError(t, cache.SetVerificationCode(ctx, key42, &email.VerificationCodeData{
 		Code:      "999999",
 		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(subsitePayoutVerifyCodeTTL),
-	}, subsitePayoutVerifyCodeTTL))
+		ExpiresAt: time.Now().Add(email.SubsitePayoutVerifyCodeTTL),
+	}, email.SubsitePayoutVerifyCodeTTL))
 	for i := 0; i < 4; i++ {
-		require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "000000"), ErrInvalidVerifyCode)
+		require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "000000"), email.ErrInvalidVerifyCode)
 	}
-	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "000000"), ErrVerifyCodeMaxAttempts)
-	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "999999"), ErrVerifyCodeMaxAttempts)
+	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "000000"), email.ErrVerifyCodeMaxAttempts)
+	require.ErrorIs(t, emailSvc.VerifySubsitePayoutCode(ctx, 42, "owner@example.com", "999999"), email.ErrVerifyCodeMaxAttempts)
 }
 
 type subsiteWithdrawalTestTotpCache struct {
@@ -647,8 +648,8 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 	subsite := &Subsite{ID: 1, OwnerUserID: 7, Status: SubsiteStatusActive}
 
 	// Seed single-use email verify code
-	codeKey := subsitePayoutVerifyCodeCacheKey(7, "owner@example.test")
-	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &VerificationCodeData{
+	codeKey := email.SubsitePayoutVerifyCodeCacheKey(7, "owner@example.test")
+	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &email.VerificationCodeData{
 		Code:      "246810",
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(10 * time.Minute),
@@ -712,7 +713,7 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 
 	totpUserRepo.user.TotpEnabled = true
 	// Once TOTP is enrolled, email verification MUST be blocked (CWE-287).
-	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &VerificationCodeData{
+	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &email.VerificationCodeData{
 		Code:      "998877",
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(10 * time.Minute),
@@ -886,8 +887,8 @@ func TestSubsiteConsole_UploadAlipayQR_VerificationGateRunsBeforeFullImageDecode
 	require.ErrorIs(t, err, ErrSubsitePayoutVerificationRequired)
 
 	// 3. Seed single-use email verify code; 16-bit PNG rejected at DecodeConfig BEFORE burning code.
-	codeKey := subsitePayoutVerifyCodeCacheKey(7, "owner@example.test")
-	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &VerificationCodeData{
+	codeKey := email.SubsitePayoutVerifyCodeCacheKey(7, "owner@example.test")
+	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &email.VerificationCodeData{
 		Code:      "334455",
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(10 * time.Minute),
@@ -908,7 +909,7 @@ func TestSubsiteConsole_UploadAlipayQR_VerificationGateRunsBeforeFullImageDecode
 		VerifyMethod: SubsitePayoutVerifyMethodEmailCode,
 		VerifyCode:   "000000",
 	}, "main.example.test", "https://main.example.test")
-	require.ErrorIs(t, err, ErrInvalidVerifyCode)
+	require.ErrorIs(t, err, email.ErrInvalidVerifyCode)
 
 	// 5. Valid code still works (was not burned by step 3's 16-bit rejection).
 	view, err := consoleSvc.UploadOwnerPayoutAlipayQR(ctx, activeSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{

@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -22,8 +23,8 @@ type m1RouteTestSubsiteRepo struct {
 	*routeTestSubsiteRepo
 }
 
-func (r *m1RouteTestSubsiteRepo) UpdateSubsiteTicketStatus(_ context.Context, subsiteID, _ int64, ticketID int64, status string) (*service.Ticket, error) {
-	return &service.Ticket{ID: ticketID, SubsiteID: &subsiteID, Status: status}, nil
+func (r *m1RouteTestSubsiteRepo) UpdateSubsiteTicketStatus(_ context.Context, subsiteID, _ int64, ticketID int64, status string) (*ticket.Ticket, error) {
+	return &ticket.Ticket{ID: ticketID, SubsiteID: &subsiteID, Status: status}, nil
 }
 
 func TestSubsiteAdminM1Routes_RegistrationAndStepUpEnforcement(t *testing.T) {

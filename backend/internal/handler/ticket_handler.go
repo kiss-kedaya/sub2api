@@ -11,29 +11,30 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 )
 
-type TicketHandler struct{ tickets *service.TicketService }
+type TicketHandler struct{ tickets *ticket.TicketService }
 
-func NewTicketHandler(tickets *service.TicketService) *TicketHandler {
+func NewTicketHandler(tickets *ticket.TicketService) *TicketHandler {
 	return &TicketHandler{tickets: tickets}
 }
 
-func ticketActor(c *gin.Context, admin bool) (service.TicketActor, bool) {
+func ticketActor(c *gin.Context, admin bool) (ticket.TicketActor, bool) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "authentication required")
-		return service.TicketActor{}, false
+		return ticket.TicketActor{}, false
 	}
 	if admin {
 		role, ok := middleware.GetUserRoleFromContext(c)
 		if !ok || role != service.RoleAdmin {
 			response.Forbidden(c, "admin access required")
-			return service.TicketActor{}, false
+			return ticket.TicketActor{}, false
 		}
 	}
-	return service.TicketActor{UserID: subject.UserID, Admin: admin}, true
+	return ticket.TicketActor{UserID: subject.UserID, Admin: admin}, true
 }
 
 func ticketID(c *gin.Context) (int64, bool) {
@@ -61,7 +62,7 @@ func ticketBody(c *gin.Context, body any) bool {
 	return true
 }
 
-func ticketDetailResponse(c *gin.Context, detail *service.TicketDetail, err error, admin bool) {
+func ticketDetailResponse(c *gin.Context, detail *ticket.TicketDetail, err error, admin bool) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
@@ -120,7 +121,7 @@ func (h *TicketHandler) list(c *gin.Context, admin bool) {
 		}
 	}
 	size = response.ClampPageSize(c, size)
-	filter := service.TicketFilter{PaginationParams: pagination.PaginationParams{Page: page, PageSize: size},
+	filter := ticket.TicketFilter{PaginationParams: pagination.PaginationParams{Page: page, PageSize: size},
 		Search: c.Query("search"), Status: c.Query("status"), Priority: c.Query("priority"), Category: c.Query("category"), AssignedTo: c.Query("assigned_to")}
 	items, total, err := h.tickets.List(c.Request.Context(), actor, filter)
 	if response.ErrorFrom(c, err) {
@@ -175,7 +176,7 @@ func (h *TicketHandler) Create(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var in service.CreateTicketInput
+	var in ticket.CreateTicketInput
 	if !ticketBody(c, &in) {
 		return
 	}
@@ -188,7 +189,7 @@ func (h *TicketHandler) AdminCreate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var in service.AdminCreateTicketInput
+	var in ticket.AdminCreateTicketInput
 	if !ticketBody(c, &in) {
 		return
 	}
@@ -205,7 +206,7 @@ func (h *TicketHandler) reply(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	var in service.ReplyTicketInput
+	var in ticket.ReplyTicketInput
 	if !ticketBody(c, &in) {
 		return
 	}
@@ -222,7 +223,7 @@ func (h *TicketHandler) update(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	var in service.UpdateTicketInput
+	var in ticket.UpdateTicketInput
 	if !ticketBody(c, &in) {
 		return
 	}
@@ -256,11 +257,11 @@ func (h *TicketHandler) uploadAttachment(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.TicketMaxAttachmentBytes+(1<<20))
-	if err := c.Request.ParseMultipartForm(service.TicketMaxAttachmentBytes + (256 << 10)); err != nil {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, ticket.TicketMaxAttachmentBytes+(1<<20))
+	if err := c.Request.ParseMultipartForm(ticket.TicketMaxAttachmentBytes + (256 << 10)); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 			return
 		}
 		response.BadRequest(c, "invalid multipart image upload")
@@ -275,21 +276,21 @@ func (h *TicketHandler) uploadAttachment(c *gin.Context, admin bool) {
 		return
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, service.TicketMaxAttachmentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, ticket.TicketMaxAttachmentBytes+1))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 			return
 		}
 		response.BadRequest(c, "failed to read image file")
 		return
 	}
-	if len(data) > service.TicketMaxAttachmentBytes {
-		_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+	if len(data) > ticket.TicketMaxAttachmentBytes {
+		_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 		return
 	}
-	att, err := h.tickets.UploadAttachment(c.Request.Context(), actor, service.UploadTicketAttachmentInput{
+	att, err := h.tickets.UploadAttachment(c.Request.Context(), actor, ticket.UploadTicketAttachmentInput{
 		FileName: header.Filename,
 		Data:     data,
 	})
@@ -317,8 +318,8 @@ func (h *TicketHandler) getAttachment(c *gin.Context, admin bool) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	if !service.IsAllowedTicketImageContentType(att.ContentType) {
-		_ = response.ErrorFrom(c, service.ErrTicketAttachmentNotFound)
+	if !ticket.IsAllowedTicketImageContentType(att.ContentType) {
+		_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentNotFound)
 		return
 	}
 	c.Header("X-Content-Type-Options", "nosniff")

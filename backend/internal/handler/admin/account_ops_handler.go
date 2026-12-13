@@ -6,6 +6,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"strconv"
@@ -13,12 +14,12 @@ import (
 
 type AccountOpsHandler struct {
 	svc   *service.AccountOpsService
-	email *service.EmailService
+	email *subemail.EmailService
 	totp  *service.TotpService
 	users *service.UserService
 }
 
-func NewAccountOpsHandler(svc *service.AccountOpsService, email *service.EmailService) *AccountOpsHandler {
+func NewAccountOpsHandler(svc *service.AccountOpsService, email *subemail.EmailService) *AccountOpsHandler {
 	return &AccountOpsHandler{svc: svc, email: email}
 }
 

@@ -19,6 +19,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -123,11 +125,11 @@ type AuthService struct {
 	refreshTokenCache     RefreshTokenCache
 	cfg                   *config.Config
 	settingService        *SettingService
-	emailService          *EmailService
-	turnstileService      *TurnstileService
-	tencentCaptchaService *TencentCaptchaService
-	aliyunCaptchaService  *AliyunCaptchaService
-	emailQueueService     *EmailQueueService
+	emailService          *subemail.EmailService
+	turnstileService      *captcha.TurnstileService
+	tencentCaptchaService *captcha.TencentCaptchaService
+	aliyunCaptchaService  *captcha.AliyunCaptchaService
+	emailQueueService     *subemail.EmailQueueService
 	promoService          *PromoService
 	affiliateService      *AffiliateService
 	defaultSubAssigner    DefaultSubscriptionAssigner
@@ -179,9 +181,9 @@ func NewAuthService(
 	refreshTokenCache RefreshTokenCache,
 	cfg *config.Config,
 	settingService *SettingService,
-	emailService *EmailService,
-	turnstileService *TurnstileService,
-	emailQueueService *EmailQueueService,
+	emailService *subemail.EmailService,
+	turnstileService *captcha.TurnstileService,
+	emailQueueService *subemail.EmailQueueService,
 	promoService *PromoService,
 	defaultSubAssigner DefaultSubscriptionAssigner,
 	affiliateService *AffiliateService,
@@ -211,11 +213,11 @@ func (s *AuthService) EntClient() *dbent.Client {
 	return s.entClient
 }
 
-func (s *AuthService) SetTencentCaptchaService(tencentCaptchaService *TencentCaptchaService) {
+func (s *AuthService) SetTencentCaptchaService(tencentCaptchaService *captcha.TencentCaptchaService) {
 	s.tencentCaptchaService = tencentCaptchaService
 }
 
-func (s *AuthService) SetAliyunCaptchaService(aliyunCaptchaService *AliyunCaptchaService) {
+func (s *AuthService) SetAliyunCaptchaService(aliyunCaptchaService *captcha.AliyunCaptchaService) {
 	s.aliyunCaptchaService = aliyunCaptchaService
 }
 
@@ -657,7 +659,7 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 
-	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
+	return s.emailService.SendVerifyCode(ctx, email, siteName, subemail.FirstEmailLocale(locale))
 }
 
 // SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
@@ -678,10 +680,10 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	}
 	// Fail fast before per-email checks when email delivery is explicitly
 	// unconfigured/disabled for this tenant (tenant-level gate -> zero enumeration).
-	if s.emailService != nil && s.emailService.settingRepo != nil {
+	if s.emailService != nil && s.emailService.SettingRepo() != nil {
 		if _, cfgErr := s.emailService.GetSMTPConfig(ctx); cfgErr != nil {
-			if errors.Is(cfgErr, ErrEmailNotConfigured) {
-				return nil, ErrEmailNotConfigured
+			if errors.Is(cfgErr, subemail.ErrEmailNotConfigured) {
+				return nil, subemail.ErrEmailNotConfigured
 			}
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email delivery configuration: %v", cfgErr)
 			return nil, ErrServiceUnavailable
@@ -721,7 +723,7 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		subsiteID = tenant.ID
 	}
 	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", logredact.MaskEmail(email))
-	if err := s.emailQueueService.EnqueueVerifyCodeWithSubsite(subsiteID, email, siteName, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.EnqueueVerifyCodeWithSubsite(subsiteID, email, siteName, subemail.FirstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
 		return nil, fmt.Errorf("enqueue verify code: %w", err)
 	}
@@ -758,7 +760,7 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	required := !isSubsite && s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
-			return ErrTurnstileNotConfigured
+			return captcha.ErrTurnstileNotConfigured
 		}
 		return nil
 	}
@@ -776,24 +778,24 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	}
 	if tencentEnabled {
 		if s.tencentCaptchaService == nil {
-			return ErrTencentCaptchaNotConfigured
+			return captcha.ErrTencentCaptchaNotConfigured
 		}
 		return s.tencentCaptchaService.VerifyTicketWithConfig(ctx, providerConfig.Tencent, proof.TencentTicket, proof.TencentRandstr, remoteIP)
 	}
 	if aliyunEnabled {
 		if s.aliyunCaptchaService == nil {
-			return ErrAliyunCaptchaNotConfigured
+			return captcha.ErrAliyunCaptchaNotConfigured
 		}
 		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
 	}
 	if turnstileEnabled {
 		if s.turnstileService == nil || strings.TrimSpace(providerConfig.TurnstileSecretKey) == "" {
-			return ErrTurnstileNotConfigured
+			return captcha.ErrTurnstileNotConfigured
 		}
 		return s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP)
 	}
 	if required {
-		return ErrTurnstileNotConfigured
+		return captcha.ErrTurnstileNotConfigured
 	}
 	return nil
 }
@@ -831,12 +833,12 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	}
 	if aliyunEnabled {
 		if s.aliyunCaptchaService == nil {
-			return ErrAliyunCaptchaNotConfigured
+			return captcha.ErrAliyunCaptchaNotConfigured
 		}
 		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
 	}
 	if s.tencentCaptchaService == nil {
-		return ErrTencentCaptchaNotConfigured
+		return captcha.ErrTencentCaptchaNotConfigured
 	}
 	return s.tencentCaptchaService.VerifyTicketWithConfig(
 		ctx,
@@ -2039,7 +2041,7 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		subsiteID = subsiteTenant.ID
 	}
 
-	if err := s.emailQueueService.EnqueuePasswordResetWithSubsite(subsiteID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.EnqueuePasswordResetWithSubsite(subsiteID, email, siteName, resetURL, subemail.FirstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -2075,7 +2077,7 @@ func (s *AuthService) ResetPasswordForUser(ctx context.Context, email, token, ne
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
-			return 0, ErrInvalidResetToken // Token was valid but user was deleted
+			return 0, subemail.ErrInvalidResetToken // Token was valid but user was deleted
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error getting user for password reset: %v", err)
 		return 0, ErrServiceUnavailable

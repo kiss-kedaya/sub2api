@@ -12,18 +12,19 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 // announcementStepUpRepo 是公告仓储桩：记录写调用次数，GetByID 返回预置公告。
 type announcementStepUpRepo struct {
-	item       *service.Announcement
+	item       *announcement.Announcement
 	createCall int
 	updateCall int
 }
 
-func (r *announcementStepUpRepo) Create(_ context.Context, a *service.Announcement) error {
+func (r *announcementStepUpRepo) Create(_ context.Context, a *announcement.Announcement) error {
 	r.createCall++
 	item := *a
 	if item.ID == 0 {
@@ -33,15 +34,15 @@ func (r *announcementStepUpRepo) Create(_ context.Context, a *service.Announceme
 	return nil
 }
 
-func (r *announcementStepUpRepo) GetByID(_ context.Context, _ int64) (*service.Announcement, error) {
+func (r *announcementStepUpRepo) GetByID(_ context.Context, _ int64) (*announcement.Announcement, error) {
 	if r.item == nil {
-		return nil, service.ErrAnnouncementNotFound
+		return nil, announcement.ErrAnnouncementNotFound
 	}
 	item := *r.item
 	return &item, nil
 }
 
-func (r *announcementStepUpRepo) Update(_ context.Context, a *service.Announcement) error {
+func (r *announcementStepUpRepo) Update(_ context.Context, a *announcement.Announcement) error {
 	r.updateCall++
 	item := *a
 	r.item = &item
@@ -50,15 +51,15 @@ func (r *announcementStepUpRepo) Update(_ context.Context, a *service.Announceme
 
 func (r *announcementStepUpRepo) Delete(context.Context, int64) error { return nil }
 
-func (r *announcementStepUpRepo) List(context.Context, pagination.PaginationParams, service.AnnouncementListFilters) ([]service.Announcement, *pagination.PaginationResult, error) {
+func (r *announcementStepUpRepo) List(context.Context, pagination.PaginationParams, announcement.AnnouncementListFilters) ([]announcement.Announcement, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }
 
-func (r *announcementStepUpRepo) ListActive(context.Context, time.Time) ([]service.Announcement, error) {
+func (r *announcementStepUpRepo) ListActive(context.Context, time.Time) ([]announcement.Announcement, error) {
 	return nil, nil
 }
 
-func (r *announcementStepUpRepo) ListActiveForScope(context.Context, time.Time, service.AnnouncementActiveScope) ([]service.Announcement, error) {
+func (r *announcementStepUpRepo) ListActiveForScope(context.Context, time.Time, announcement.AnnouncementActiveScope) ([]announcement.Announcement, error) {
 	return nil, nil
 }
 
@@ -67,7 +68,7 @@ type announcementStepUpHarness struct {
 	actorTotp     bool
 	grant         bool
 	adminAPIKey   bool
-	existing      *service.Announcement
+	existing      *announcement.Announcement
 }
 
 func setupAnnouncementStepUpRouter(t *testing.T, h announcementStepUpHarness) (*gin.Engine, *announcementStepUpRepo) {
@@ -113,12 +114,12 @@ func setupAnnouncementStepUpRouter(t *testing.T, h announcementStepUpHarness) (*
 	return router, repo
 }
 
-func activeAnnouncement() *service.Announcement {
-	return &service.Announcement{ID: 7, Title: "在线公告", Content: "正文", Status: service.AnnouncementStatusActive}
+func activeAnnouncement() *announcement.Announcement {
+	return &announcement.Announcement{ID: 7, Title: "在线公告", Content: "正文", Status: announcement.AnnouncementStatusActive}
 }
 
-func draftAnnouncement() *service.Announcement {
-	return &service.Announcement{ID: 7, Title: "草稿", Content: "正文", Status: service.AnnouncementStatusDraft}
+func draftAnnouncement() *announcement.Announcement {
+	return &announcement.Announcement{ID: 7, Title: "草稿", Content: "正文", Status: announcement.AnnouncementStatusDraft}
 }
 
 // 公告发布属用户可见内容的对外发布：未完成 step-up 必须被拦，完成后放行。

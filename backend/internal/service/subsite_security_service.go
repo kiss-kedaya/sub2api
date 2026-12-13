@@ -15,6 +15,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	gocache "github.com/patrickmn/go-cache"
 	"golang.org/x/sync/singleflight"
@@ -356,14 +358,14 @@ type subsiteSecurityScopedSaver interface {
 }
 
 type subsiteSecuritySMTPReader interface {
-	GetSMTPSettingsBySubsiteID(ctx context.Context, subsiteID int64) (mode string, cfg *SMTPConfig, adminDisabled bool, err error)
+	GetSMTPSettingsBySubsiteID(ctx context.Context, subsiteID int64) (mode string, cfg *email.SMTPConfig, adminDisabled bool, err error)
 }
 
 type SubsiteSecurityReader interface {
 	GetPublicSecurity(ctx context.Context, subsiteID int64) (*SubsitePublicSecurity, error)
 	GetCaptchaConfig(ctx context.Context, subsiteID int64) (CaptchaProviderConfig, error)
 	GetOAuthProviderConfig(ctx context.Context, subsiteID int64, provider string) (*SubsiteResolvedOAuthConfig, error)
-	GetSMTPConfig(ctx context.Context, subsiteID int64) (mode string, cfg *SMTPConfig, adminDisabled bool, err error)
+	GetSMTPConfig(ctx context.Context, subsiteID int64) (mode string, cfg *email.SMTPConfig, adminDisabled bool, err error)
 }
 
 // SubsiteSecurityVersionStore tracks cross-instance security config cache versions.
@@ -375,9 +377,9 @@ type SubsiteSecurityVersionStore interface {
 type SubsiteSecurityService struct {
 	repo                 SubsiteSecurityRepository
 	subsiteService       *SubsiteService
-	turnstileService     *TurnstileService
-	aliyunCaptchaService *AliyunCaptchaService
-	emailService         *EmailService
+	turnstileService     *captcha.TurnstileService
+	aliyunCaptchaService *captcha.AliyunCaptchaService
+	emailService         *email.EmailService
 	versionStore         SubsiteSecurityVersionStore
 
 	cache    *gocache.Cache
@@ -395,9 +397,9 @@ type cachedSubsiteSecurityEntry struct {
 func NewSubsiteSecurityService(
 	repo SubsiteSecurityRepository,
 	subsiteService *SubsiteService,
-	turnstileService *TurnstileService,
-	aliyunCaptchaService *AliyunCaptchaService,
-	emailService *EmailService,
+	turnstileService *captcha.TurnstileService,
+	aliyunCaptchaService *captcha.AliyunCaptchaService,
+	emailService *email.EmailService,
 ) *SubsiteSecurityService {
 	svc := &SubsiteSecurityService{
 		repo:                 repo,
@@ -488,13 +490,13 @@ func defaultSubsiteSecurityConfig(subsiteID int64) *SubsiteSecurityConfig {
 		SubsiteID:       subsiteID,
 		CaptchaProvider: SubsiteCaptchaProviderDisabled,
 		CaptchaPublic: SubsiteCaptchaPublicConfig{
-			TencentRegion: TencentCaptchaRegionCN,
-			AliyunRegion:  AliyunCaptchaRegionCN,
+			TencentRegion: captcha.TencentCaptchaRegionCN,
+			AliyunRegion:  captcha.AliyunCaptchaRegionCN,
 		},
 		OAuthConfigs: make(map[string]SubsiteOAuthProviderConfig),
 		OAuthSecrets: make(map[string]SubsiteOAuthProviderSecret),
 		SMTPMode:     SubsiteSMTPModeInheritPlatform,
-		SMTPProvider: EmailRelayProviderSMTP,
+		SMTPProvider: email.EmailRelayProviderSMTP,
 		SMTPPort:     587,
 		SMTPUseTLS:   true,
 	}
@@ -651,14 +653,14 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 
 func effectiveSubsiteSMTPProvider(cfg *SubsiteSecurityConfig) string {
 	if cfg == nil {
-		return EmailRelayProviderSMTP
+		return email.EmailRelayProviderSMTP
 	}
-	provider := NormalizeEmailRelayProvider(cfg.SMTPProvider)
+	provider := email.NormalizeEmailRelayProvider(cfg.SMTPProvider)
 	// Mixed-version safety: new Cloudflare writers always clear SMTPHost; a non-empty
 	// SMTPHost means a pre-upgrade SMTP writer replaced smtp_password_enc with an SMTP
 	// password while leaving smtp_provider='cloudflare' untouched, so treat it as SMTP.
-	if provider == EmailRelayProviderCloudflare && strings.TrimSpace(cfg.SMTPHost) != "" {
-		return EmailRelayProviderSMTP
+	if provider == email.EmailRelayProviderCloudflare && strings.TrimSpace(cfg.SMTPHost) != "" {
+		return email.EmailRelayProviderSMTP
 	}
 	return provider
 }
@@ -668,8 +670,8 @@ func normalizeLoadedSubsiteSecurityConfig(cfg *SubsiteSecurityConfig) {
 		return
 	}
 	cfg.CaptchaProvider = normalizeSubsiteCaptchaProvider(cfg.CaptchaProvider)
-	cfg.CaptchaPublic.TencentRegion = normalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion)
-	cfg.CaptchaPublic.AliyunRegion = normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion)
+	cfg.CaptchaPublic.TencentRegion = captcha.NormalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion)
+	cfg.CaptchaPublic.AliyunRegion = captcha.NormalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion)
 	if cfg.OAuthConfigs == nil {
 		cfg.OAuthConfigs = make(map[string]SubsiteOAuthProviderConfig)
 	}
@@ -677,7 +679,7 @@ func normalizeLoadedSubsiteSecurityConfig(cfg *SubsiteSecurityConfig) {
 		cfg.OAuthSecrets = make(map[string]SubsiteOAuthProviderSecret)
 	}
 	cfg.SMTPMode = normalizeSubsiteSMTPMode(cfg.SMTPMode)
-	cfg.SMTPProvider = NormalizeEmailRelayProvider(cfg.SMTPProvider)
+	cfg.SMTPProvider = email.NormalizeEmailRelayProvider(cfg.SMTPProvider)
 	cfg.SMTPCloudflareAccountID = strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 	if cfg.SMTPPort <= 0 || cfg.SMTPPort > 65535 {
 		cfg.SMTPPort = 587
@@ -804,13 +806,13 @@ func (s *SubsiteSecurityService) toDTO(ctx context.Context, cfg *SubsiteSecurity
 		TurnstileSiteKey:                cfg.CaptchaPublic.TurnstileSiteKey,
 		TurnstileSecretKeyConfigured:    strings.TrimSpace(cfg.CaptchaSecrets.TurnstileSecretKey) != "",
 		TencentAppID:                    cfg.CaptchaPublic.TencentAppID,
-		TencentRegion:                   normalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
+		TencentRegion:                   captcha.NormalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
 		TencentAppSecretKeyConfigured:   strings.TrimSpace(cfg.CaptchaSecrets.TencentAppSecretKey) != "",
 		TencentCloudSecretIDConfigured:  strings.TrimSpace(cfg.CaptchaSecrets.TencentCloudSecretID) != "",
 		TencentCloudSecretKeyConfigured: strings.TrimSpace(cfg.CaptchaSecrets.TencentCloudSecretKey) != "",
 		AliyunSceneID:                   cfg.CaptchaPublic.AliyunSceneID,
 		AliyunPrefix:                    cfg.CaptchaPublic.AliyunPrefix,
-		AliyunRegion:                    normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
+		AliyunRegion:                    captcha.NormalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
 		AliyunAccessKeyIDConfigured:     strings.TrimSpace(cfg.CaptchaSecrets.AliyunAccessKeyID) != "",
 		AliyunAccessKeySecretConfigured: strings.TrimSpace(cfg.CaptchaSecrets.AliyunAccessKeySecret) != "",
 		OAuthProviders:                  oauthDTOs,
@@ -912,10 +914,10 @@ func (s *SubsiteSecurityService) GetPublicSecurity(ctx context.Context, subsiteI
 		AdminDisabledCaptcha: cfg.AdminDisabledCaptcha,
 		TurnstileSiteKey:     cfg.CaptchaPublic.TurnstileSiteKey,
 		TencentAppID:         cfg.CaptchaPublic.TencentAppID,
-		TencentRegion:        normalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
+		TencentRegion:        captcha.NormalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
 		AliyunSceneID:        cfg.CaptchaPublic.AliyunSceneID,
 		AliyunPrefix:         cfg.CaptchaPublic.AliyunPrefix,
-		AliyunRegion:         normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
+		AliyunRegion:         captcha.NormalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
 		AdminDisabledOAuth:   cfg.AdminDisabledOAuth,
 		OAuthProviders:       make(map[string]SubsitePublicOAuthProvider, len(subsiteOAuthProviderOrder)),
 		EmailVerifyEnabled:   cfg.EmailVerifyEnabled && !smtpDisabled && !cfg.AdminDisabledSMTP,
@@ -966,7 +968,7 @@ func (s *SubsiteSecurityService) GetCaptchaConfig(ctx context.Context, subsiteID
 				AppSecretKey:   cfg.CaptchaSecrets.TencentAppSecretKey,
 				CloudSecretID:  cfg.CaptchaSecrets.TencentCloudSecretID,
 				CloudSecretKey: cfg.CaptchaSecrets.TencentCloudSecretKey,
-				Region:         normalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
+				Region:         captcha.NormalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion),
 			},
 		}, nil
 	case SubsiteCaptchaProviderAliyun:
@@ -976,7 +978,7 @@ func (s *SubsiteSecurityService) GetCaptchaConfig(ctx context.Context, subsiteID
 				AccessKeyID:     cfg.CaptchaSecrets.AliyunAccessKeyID,
 				AccessKeySecret: cfg.CaptchaSecrets.AliyunAccessKeySecret,
 				SceneID:         cfg.CaptchaPublic.AliyunSceneID,
-				Region:          normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
+				Region:          captcha.NormalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
 			},
 		}, nil
 	default:
@@ -1008,7 +1010,7 @@ func (s *SubsiteSecurityService) GetOAuthProviderConfig(ctx context.Context, sub
 	}, nil
 }
 
-func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *SMTPConfig, bool, error) {
+func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *email.SMTPConfig, bool, error) {
 	if cfg == nil {
 		return SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
@@ -1020,13 +1022,13 @@ func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *S
 	if mode != SubsiteSMTPModeCustom {
 		return mode, nil, false, nil
 	}
-	if effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderCloudflare {
+	if effectiveSubsiteSMTPProvider(cfg) == email.EmailRelayProviderCloudflare {
 		accountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
-		if !IsValidCloudflareAccountID(accountID) || strings.TrimSpace(cfg.SMTPPassword) == "" || strings.TrimSpace(cfg.SMTPFromEmail) == "" {
+		if !email.IsValidCloudflareAccountID(accountID) || strings.TrimSpace(cfg.SMTPPassword) == "" || strings.TrimSpace(cfg.SMTPFromEmail) == "" {
 			return SubsiteSMTPModeInheritPlatform, nil, false, nil
 		}
-		return SubsiteSMTPModeCustom, &SMTPConfig{
-			Provider:  EmailRelayProviderCloudflare,
+		return SubsiteSMTPModeCustom, &email.SMTPConfig{
+			Provider:  email.EmailRelayProviderCloudflare,
 			AccountID: accountID,
 			Password:  cfg.SMTPPassword,
 			From:      cfg.SMTPFromEmail,
@@ -1036,8 +1038,8 @@ func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *S
 	if strings.TrimSpace(cfg.SMTPHost) == "" {
 		return SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
-	return SubsiteSMTPModeCustom, &SMTPConfig{
-		Provider: EmailRelayProviderSMTP,
+	return SubsiteSMTPModeCustom, &email.SMTPConfig{
+		Provider: email.EmailRelayProviderSMTP,
 		Host:     cfg.SMTPHost,
 		Port:     cfg.SMTPPort,
 		Username: cfg.SMTPUsername,
@@ -1048,7 +1050,7 @@ func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *S
 	}, false, nil
 }
 
-func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
+func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID int64) (string, *email.SMTPConfig, bool, error) {
 	cfg, err := s.loadConfig(ctx, subsiteID)
 	if err != nil {
 		if smtpReader, ok := s.repo.(subsiteSecuritySMTPReader); ok {
@@ -1063,7 +1065,7 @@ func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID in
 // SMTP configuration directly from the backing repository. Used by high-risk custom
 // recipient alert delivery so an unreadable Redis version store can never serve a
 // stale custom SMTP config after revocation. Fails closed on missing repo or errors.
-func (s *SubsiteSecurityService) GetFreshSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
+func (s *SubsiteSecurityService) GetFreshSMTPConfig(ctx context.Context, subsiteID int64) (string, *email.SMTPConfig, bool, error) {
 	if s == nil || s.repo == nil || subsiteID <= 0 {
 		return "", nil, false, ErrServiceUnavailable
 	}
@@ -1117,7 +1119,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 			if curCfg != nil && curCfg.AdminDisabledCaptcha {
 				return nil, ErrSubsiteSecurityAdminDisabled
 			}
-			if s.turnstileService != nil && s.turnstileService.verifier != nil {
+			if s.turnstileService.HasVerifier() {
 				if err := s.turnstileService.ValidateSecretKey(ctx, newSecret); err != nil {
 					return nil, err
 				}
@@ -1129,10 +1131,10 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		sceneID := strings.TrimSpace(input.AliyunSceneID)
 		prefix := strings.TrimSpace(input.AliyunPrefix)
 		rawRegion := strings.TrimSpace(input.AliyunRegion)
-		if rawRegion != "" && rawRegion != AliyunCaptchaRegionCN && rawRegion != AliyunCaptchaRegionSGP {
+		if rawRegion != "" && rawRegion != captcha.AliyunCaptchaRegionCN && rawRegion != captcha.AliyunCaptchaRegionSGP {
 			return nil, ErrSubsiteCaptchaConfigInvalid
 		}
-		region := normalizeAliyunCaptchaRegion(rawRegion)
+		region := captcha.NormalizeAliyunCaptchaRegion(rawRegion)
 		newAK := strings.TrimSpace(input.AliyunAccessKeyID)
 		newSK := strings.TrimSpace(input.AliyunAccessKeySecret)
 		if hasUnsafeSubsiteChars(sceneID) || hasUnsafeSubsiteChars(prefix) || hasUnsafeSubsiteChars(newAK) || hasUnsafeSubsiteChars(newSK) {
@@ -1154,7 +1156,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		prevProv := normalizeSubsiteCaptchaProvider(curCfg.CaptchaProvider)
 		sceneOrRegionChanged := prevProv != SubsiteCaptchaProviderAliyun ||
 			sceneID != strings.TrimSpace(curCfg.CaptchaPublic.AliyunSceneID) ||
-			region != normalizeAliyunCaptchaRegion(curCfg.CaptchaPublic.AliyunRegion)
+			region != captcha.NormalizeAliyunCaptchaRegion(curCfg.CaptchaPublic.AliyunRegion)
 		prefixChanged := prefix != strings.TrimSpace(curCfg.CaptchaPublic.AliyunPrefix)
 
 		ak := ""
@@ -1176,7 +1178,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		if ak == "" || sk == "" {
 			return nil, ErrSubsiteCaptchaConfigInvalid
 		}
-		if s.aliyunCaptchaService != nil && s.aliyunCaptchaService.verifier != nil {
+		if s.aliyunCaptchaService.HasVerifier() {
 			if err := s.aliyunCaptchaService.ValidateCredentials(ctx, ak, sk, sceneID, region); err != nil {
 				return nil, err
 			}
@@ -1196,8 +1198,8 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		case SubsiteCaptchaProviderDisabled:
 			cfg.CaptchaProvider = SubsiteCaptchaProviderDisabled
 			cfg.CaptchaPublic = SubsiteCaptchaPublicConfig{
-				TencentRegion: TencentCaptchaRegionCN,
-				AliyunRegion:  AliyunCaptchaRegionCN,
+				TencentRegion: captcha.TencentCaptchaRegionCN,
+				AliyunRegion:  captcha.AliyunCaptchaRegionCN,
 			}
 			cfg.CaptchaSecrets = SubsiteCaptchaSecrets{}
 			return nil
@@ -1224,8 +1226,8 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 			cfg.CaptchaProvider = SubsiteCaptchaProviderTurnstile
 			cfg.CaptchaPublic = SubsiteCaptchaPublicConfig{
 				TurnstileSiteKey: siteKey,
-				TencentRegion:    TencentCaptchaRegionCN,
-				AliyunRegion:     AliyunCaptchaRegionCN,
+				TencentRegion:    captcha.TencentCaptchaRegionCN,
+				AliyunRegion:     captcha.AliyunCaptchaRegionCN,
 			}
 			cfg.CaptchaSecrets = SubsiteCaptchaSecrets{
 				TurnstileSecretKey: secret,
@@ -1235,10 +1237,10 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 		case SubsiteCaptchaProviderTencent:
 			appID := strings.TrimSpace(input.TencentAppID)
 			rawRegion := strings.TrimSpace(input.TencentRegion)
-			if rawRegion != "" && rawRegion != TencentCaptchaRegionCN && rawRegion != TencentCaptchaRegionINTL {
+			if rawRegion != "" && rawRegion != captcha.TencentCaptchaRegionCN && rawRegion != captcha.TencentCaptchaRegionINTL {
 				return ErrSubsiteCaptchaConfigInvalid
 			}
-			region := normalizeTencentCaptchaRegion(rawRegion)
+			region := captcha.NormalizeTencentCaptchaRegion(rawRegion)
 			newAppSecret := strings.TrimSpace(input.TencentAppSecretKey)
 			newCloudID := strings.TrimSpace(input.TencentCloudSecretID)
 			newCloudKey := strings.TrimSpace(input.TencentCloudSecretKey)
@@ -1248,7 +1250,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 
 			originChanged := providerChanged ||
 				appID != strings.TrimSpace(cfg.CaptchaPublic.TencentAppID) ||
-				region != normalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion)
+				region != captcha.NormalizeTencentCaptchaRegion(cfg.CaptchaPublic.TencentRegion)
 
 			appSecret := ""
 			cloudID := ""
@@ -1271,7 +1273,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 				cloudKey = newCloudKey
 			}
 
-			if _, ok := parseTencentCaptchaCredentials(TencentCaptchaConfig{
+			if _, ok := captcha.ParseTencentCaptchaCredentials(TencentCaptchaConfig{
 				Enabled:        true,
 				AppID:          appID,
 				AppSecretKey:   appSecret,
@@ -1286,7 +1288,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 			cfg.CaptchaPublic = SubsiteCaptchaPublicConfig{
 				TencentAppID:  appID,
 				TencentRegion: region,
-				AliyunRegion:  AliyunCaptchaRegionCN,
+				AliyunRegion:  captcha.AliyunCaptchaRegionCN,
 			}
 			cfg.CaptchaSecrets = SubsiteCaptchaSecrets{
 				TencentAppSecretKey:   appSecret,
@@ -1299,10 +1301,10 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 			sceneID := strings.TrimSpace(input.AliyunSceneID)
 			prefix := strings.TrimSpace(input.AliyunPrefix)
 			rawRegion := strings.TrimSpace(input.AliyunRegion)
-			if rawRegion != "" && rawRegion != AliyunCaptchaRegionCN && rawRegion != AliyunCaptchaRegionSGP {
+			if rawRegion != "" && rawRegion != captcha.AliyunCaptchaRegionCN && rawRegion != captcha.AliyunCaptchaRegionSGP {
 				return ErrSubsiteCaptchaConfigInvalid
 			}
-			region := normalizeAliyunCaptchaRegion(rawRegion)
+			region := captcha.NormalizeAliyunCaptchaRegion(rawRegion)
 			newAK := strings.TrimSpace(input.AliyunAccessKeyID)
 			newSK := strings.TrimSpace(input.AliyunAccessKeySecret)
 			if hasUnsafeSubsiteChars(sceneID) || hasUnsafeSubsiteChars(prefix) || hasUnsafeSubsiteChars(newAK) || hasUnsafeSubsiteChars(newSK) {
@@ -1314,7 +1316,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 
 			sceneOrRegionChanged := providerChanged ||
 				sceneID != strings.TrimSpace(cfg.CaptchaPublic.AliyunSceneID) ||
-				region != normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion)
+				region != captcha.NormalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion)
 			prefixChanged := prefix != strings.TrimSpace(cfg.CaptchaPublic.AliyunPrefix)
 
 			ak := ""
@@ -1337,7 +1339,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 				return ErrSubsiteCaptchaConfigInvalid
 			}
 			// Guard against a concurrent rotation between pre-read validation and FOR UPDATE lock.
-			if s.aliyunCaptchaService != nil && s.aliyunCaptchaService.verifier != nil {
+			if s.aliyunCaptchaService.HasVerifier() {
 				if ak != validatedAliyunAK || sk != validatedAliyunSK {
 					return ErrSubsiteCaptchaConfigInvalid
 				}
@@ -1345,7 +1347,7 @@ func (s *SubsiteSecurityService) UpdateCaptchaConfig(
 
 			cfg.CaptchaProvider = SubsiteCaptchaProviderAliyun
 			cfg.CaptchaPublic = SubsiteCaptchaPublicConfig{
-				TencentRegion: TencentCaptchaRegionCN,
+				TencentRegion: captcha.TencentCaptchaRegionCN,
 				AliyunSceneID: sceneID,
 				AliyunPrefix:  prefix,
 				AliyunRegion:  region,
@@ -1658,7 +1660,7 @@ func (s *SubsiteSecurityService) UpdateOAuthConfig(
 }
 
 func validateSubsiteSMTPHost(rawHost string) (string, error) {
-	if containsSMTPUnsafeChars(rawHost) || hasUnsafeSubsiteChars(rawHost) {
+	if email.ContainsSMTPUnsafeChars(rawHost) || hasUnsafeSubsiteChars(rawHost) {
 		return "", ErrSubsiteSMTPHeaderInjection
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
@@ -1671,13 +1673,13 @@ func validateSubsiteSMTPHost(rawHost string) (string, error) {
 	if urlvalidator.IsNonCanonicalIPv4Host(host) {
 		return "", ErrSubsiteSMTPHostInvalid
 	}
-	if !smtpAllowPrivateTargets.Load() {
+	if !email.SMTPAllowPrivateTargetsFlag.Load() {
 		if urlvalidator.IsBlockedHost(host) {
-			return "", ErrSMTPTargetBlocked
+			return "", email.ErrSMTPTargetBlocked
 		}
 		if ip, err := netip.ParseAddr(host); err == nil {
 			if !urlvalidator.IsPublicResolvedIP(ip) {
-				return "", ErrSMTPTargetBlocked
+				return "", email.ErrSMTPTargetBlocked
 			}
 		}
 	}
@@ -1697,16 +1699,16 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		return nil, ErrSubsiteSMTPHostInvalid
 	}
 
-	provider := EmailRelayProviderSMTP
+	provider := email.EmailRelayProviderSMTP
 	if mode == SubsiteSMTPModeCustom {
-		if strings.TrimSpace(input.SMTPProvider) != "" && !IsValidEmailRelayProvider(input.SMTPProvider) {
+		if strings.TrimSpace(input.SMTPProvider) != "" && !email.IsValidEmailRelayProvider(input.SMTPProvider) {
 			return nil, ErrSubsiteSMTPProviderInvalid
 		}
-		provider = NormalizeEmailRelayProvider(input.SMTPProvider)
-		if err := ValidateSMTPNoCRLF(input.SMTPHost, input.SMTPUsername, input.SMTPFromEmail, input.SMTPFromName, input.SMTPCloudflareAccountID, ""); err != nil {
+		provider = email.NormalizeEmailRelayProvider(input.SMTPProvider)
+		if err := email.ValidateSMTPNoCRLF(input.SMTPHost, input.SMTPUsername, input.SMTPFromEmail, input.SMTPFromName, input.SMTPCloudflareAccountID, ""); err != nil {
 			return nil, err
 		}
-		if containsSMTPUnsafeChars(input.SMTPPassword) {
+		if email.ContainsSMTPUnsafeChars(input.SMTPPassword) {
 			return nil, ErrSubsiteSMTPHeaderInjection
 		}
 	}
@@ -1717,7 +1719,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		}
 		if mode != SubsiteSMTPModeCustom {
 			cfg.SMTPMode = mode
-			cfg.SMTPProvider = EmailRelayProviderSMTP
+			cfg.SMTPProvider = email.EmailRelayProviderSMTP
 			cfg.SMTPCloudflareAccountID = ""
 			cfg.SMTPHost = ""
 			cfg.SMTPPort = 587
@@ -1735,20 +1737,20 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		}
 
 		fromEmail := strings.TrimSpace(input.SMTPFromEmail)
-		if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+		if _, err := email.ParseSMTPAddress(fromEmail, "from"); err != nil {
 			return ErrSubsiteSMTPHostInvalid
 		}
 		fromName := SanitizeSubsitePlainText(input.SMTPFromName, 120)
 
-		if provider == EmailRelayProviderCloudflare {
+		if provider == email.EmailRelayProviderCloudflare {
 			accountID := strings.ToLower(strings.TrimSpace(input.SMTPCloudflareAccountID))
-			if !IsValidCloudflareAccountID(accountID) {
+			if !email.IsValidCloudflareAccountID(accountID) {
 				return ErrSubsiteCloudflareAccountIDInvalid
 			}
 
 			prevAccountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 			originChanged := normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom ||
-				effectiveSubsiteSMTPProvider(cfg) != EmailRelayProviderCloudflare ||
+				effectiveSubsiteSMTPProvider(cfg) != email.EmailRelayProviderCloudflare ||
 				accountID != prevAccountID
 
 			token := ""
@@ -1763,7 +1765,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 			}
 
 			cfg.SMTPMode = SubsiteSMTPModeCustom
-			cfg.SMTPProvider = EmailRelayProviderCloudflare
+			cfg.SMTPProvider = email.EmailRelayProviderCloudflare
 			cfg.SMTPCloudflareAccountID = accountID
 			cfg.SMTPHost = ""
 			cfg.SMTPPort = 587
@@ -1789,7 +1791,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 
 		prevHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
 		originChanged := normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom ||
-			effectiveSubsiteSMTPProvider(cfg) != EmailRelayProviderSMTP ||
+			effectiveSubsiteSMTPProvider(cfg) != email.EmailRelayProviderSMTP ||
 			host != prevHost ||
 			input.SMTPPort != cfg.SMTPPort ||
 			username != strings.TrimSpace(cfg.SMTPUsername) ||
@@ -1807,7 +1809,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		}
 
 		cfg.SMTPMode = SubsiteSMTPModeCustom
-		cfg.SMTPProvider = EmailRelayProviderSMTP
+		cfg.SMTPProvider = email.EmailRelayProviderSMTP
 		cfg.SMTPCloudflareAccountID = ""
 		cfg.SMTPHost = host
 		cfg.SMTPPort = input.SMTPPort
@@ -1843,10 +1845,10 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 	if s == nil || s.emailService == nil {
 		return ErrServiceUnavailable
 	}
-	if err := ValidateSMTPNoCRLF(input.SMTPHost, input.SMTPUsername, input.SMTPFromEmail, input.SMTPFromName, input.ToEmail, input.SMTPCloudflareAccountID); err != nil {
+	if err := email.ValidateSMTPNoCRLF(input.SMTPHost, input.SMTPUsername, input.SMTPFromEmail, input.SMTPFromName, input.ToEmail, input.SMTPCloudflareAccountID); err != nil {
 		return err
 	}
-	if containsSMTPUnsafeChars(input.SMTPPassword) {
+	if email.ContainsSMTPUnsafeChars(input.SMTPPassword) {
 		return ErrSubsiteSMTPHeaderInjection
 	}
 
@@ -1860,7 +1862,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 
 	toEmail := strings.TrimSpace(input.ToEmail)
 	if toEmail != "" {
-		if _, err := parseSMTPAddress(toEmail, "recipient"); err != nil {
+		if _, err := email.ParseSMTPAddress(toEmail, "recipient"); err != nil {
 			return ErrSubsiteSMTPHostInvalid
 		}
 	}
@@ -1873,32 +1875,32 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 		strings.TrimSpace(input.SMTPUsername) == "" &&
 		strings.TrimSpace(input.SMTPPassword) == ""
 
-	var smtpCfg *SMTPConfig
+	var smtpCfg *email.SMTPConfig
 	if isEmptyPayload {
 		if normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom {
 			return ErrSubsiteSMTPHostInvalid
 		}
 		savedProvider := effectiveSubsiteSMTPProvider(cfg)
-		if err := ValidateSMTPNoCRLF(cfg.SMTPHost, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, toEmail, cfg.SMTPCloudflareAccountID); err != nil {
+		if err := email.ValidateSMTPNoCRLF(cfg.SMTPHost, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, toEmail, cfg.SMTPCloudflareAccountID); err != nil {
 			return err
 		}
-		if containsSMTPUnsafeChars(cfg.SMTPPassword) {
+		if email.ContainsSMTPUnsafeChars(cfg.SMTPPassword) {
 			return ErrSubsiteSMTPHeaderInjection
 		}
 		fromEmail := strings.TrimSpace(cfg.SMTPFromEmail)
-		if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+		if _, err := email.ParseSMTPAddress(fromEmail, "from"); err != nil {
 			return ErrSubsiteSMTPHostInvalid
 		}
-		if savedProvider == EmailRelayProviderCloudflare {
+		if savedProvider == email.EmailRelayProviderCloudflare {
 			accountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
-			if !IsValidCloudflareAccountID(accountID) {
+			if !email.IsValidCloudflareAccountID(accountID) {
 				return ErrSubsiteCloudflareAccountIDInvalid
 			}
 			if strings.TrimSpace(cfg.SMTPPassword) == "" {
 				return ErrSubsiteCloudflareTokenRequired
 			}
-			smtpCfg = &SMTPConfig{
-				Provider:  EmailRelayProviderCloudflare,
+			smtpCfg = &email.SMTPConfig{
+				Provider:  email.EmailRelayProviderCloudflare,
 				AccountID: accountID,
 				Password:  cfg.SMTPPassword,
 				From:      fromEmail,
@@ -1915,8 +1917,8 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			if strings.TrimSpace(cfg.SMTPPassword) == "" {
 				return ErrSubsiteSMTPPasswordRequired
 			}
-			smtpCfg = &SMTPConfig{
-				Provider: EmailRelayProviderSMTP,
+			smtpCfg = &email.SMTPConfig{
+				Provider: email.EmailRelayProviderSMTP,
 				Host:     host,
 				Port:     cfg.SMTPPort,
 				Username: strings.TrimSpace(cfg.SMTPUsername),
@@ -1927,18 +1929,18 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			}
 		}
 	} else {
-		if strings.TrimSpace(input.SMTPProvider) != "" && !IsValidEmailRelayProvider(input.SMTPProvider) {
+		if strings.TrimSpace(input.SMTPProvider) != "" && !email.IsValidEmailRelayProvider(input.SMTPProvider) {
 			return ErrSubsiteSMTPProviderInvalid
 		}
-		provider := NormalizeEmailRelayProvider(input.SMTPProvider)
-		if provider == EmailRelayProviderCloudflare {
+		provider := email.NormalizeEmailRelayProvider(input.SMTPProvider)
+		if provider == email.EmailRelayProviderCloudflare {
 			accountID := strings.ToLower(strings.TrimSpace(input.SMTPCloudflareAccountID))
-			if !IsValidCloudflareAccountID(accountID) {
+			if !email.IsValidCloudflareAccountID(accountID) {
 				return ErrSubsiteCloudflareAccountIDInvalid
 			}
 			fromEmail := strings.TrimSpace(input.SMTPFromEmail)
 			if toEmail != "" || fromEmail != "" {
-				if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+				if _, err := email.ParseSMTPAddress(fromEmail, "from"); err != nil {
 					return ErrSubsiteSMTPHostInvalid
 				}
 			}
@@ -1948,7 +1950,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			if token == "" {
 				savedAccountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 				canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
-					effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderCloudflare &&
+					effectiveSubsiteSMTPProvider(cfg) == email.EmailRelayProviderCloudflare &&
 					accountID == savedAccountID &&
 					strings.TrimSpace(cfg.SMTPPassword) != ""
 				if !canReuseSaved {
@@ -1956,8 +1958,8 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 				}
 				token = cfg.SMTPPassword
 			}
-			smtpCfg = &SMTPConfig{
-				Provider:  EmailRelayProviderCloudflare,
+			smtpCfg = &email.SMTPConfig{
+				Provider:  email.EmailRelayProviderCloudflare,
 				AccountID: accountID,
 				Password:  token,
 				From:      fromEmail,
@@ -1972,7 +1974,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 				return ErrSubsiteSMTPHostInvalid
 			}
 			fromEmail := strings.TrimSpace(input.SMTPFromEmail)
-			if _, err := parseSMTPAddress(fromEmail, "from"); err != nil {
+			if _, err := email.ParseSMTPAddress(fromEmail, "from"); err != nil {
 				return ErrSubsiteSMTPHostInvalid
 			}
 			username := strings.TrimSpace(input.SMTPUsername)
@@ -1982,7 +1984,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			if strings.TrimSpace(password) == "" {
 				savedHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
 				canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
-					effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderSMTP &&
+					effectiveSubsiteSMTPProvider(cfg) == email.EmailRelayProviderSMTP &&
 					host == savedHost &&
 					input.SMTPPort == cfg.SMTPPort &&
 					username == strings.TrimSpace(cfg.SMTPUsername) &&
@@ -1994,8 +1996,8 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 				password = cfg.SMTPPassword
 			}
 
-			smtpCfg = &SMTPConfig{
-				Provider: EmailRelayProviderSMTP,
+			smtpCfg = &email.SMTPConfig{
+				Provider: email.EmailRelayProviderSMTP,
 				Host:     host,
 				Port:     input.SMTPPort,
 				Username: username,
@@ -2013,11 +2015,11 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 		err = s.emailService.TestSMTPConnectionWithConfigContext(ctx, smtpCfg)
 	}
 	if err != nil {
-		if isSMTPSecurityRejection(err) {
-			return ErrSMTPTargetBlocked
+		if email.IsSMTPSecurityRejection(err) {
+			return email.ErrSMTPTargetBlocked
 		}
-		if smtpCfg.Provider == EmailRelayProviderCloudflare {
-			return infraerrors.BadRequest("SUBSITE_EMAIL_TEST_FAILED", CloudflareEmailPublicTestMessage(err))
+		if smtpCfg.Provider == email.EmailRelayProviderCloudflare {
+			return infraerrors.BadRequest("SUBSITE_EMAIL_TEST_FAILED", email.CloudflareEmailPublicTestMessage(err))
 		}
 		return sanitizeSubsiteSMTPTestError(err)
 	}

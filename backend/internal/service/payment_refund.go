@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/shopspring/decimal"
 )
 
@@ -384,7 +385,7 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 			return fmt.Errorf("check active invoice for refund: %w", invErr)
 		}
 		if hasInv {
-			return ErrInvoiceOrderHasActive
+			return invoice.ErrInvoiceOrderHasActive
 		}
 	}
 
@@ -446,7 +447,7 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 			return nil, infraerrors.InternalServer("INVOICE_STATE_LOOKUP_FAILED", "failed to check invoice status for order").WithCause(invErr)
 		}
 		if hasInv {
-			return nil, ErrInvoiceOrderHasActive
+			return nil, invoice.ErrInvoiceOrderHasActive
 		}
 	}
 	return o, nil

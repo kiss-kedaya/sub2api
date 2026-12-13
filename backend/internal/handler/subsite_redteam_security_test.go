@@ -24,6 +24,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	subticket "github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/pquerna/otp/totp"
 	"github.com/shopspring/decimal"
@@ -33,7 +36,7 @@ import (
 // --- Red-Team isolated in-memory test harnesses ---
 
 type rtTicketRecord struct {
-	ticket    service.Ticket
+	ticket    subticket.Ticket
 	ownerUser int64
 	messages  []service.SubsiteTicketMessageItem
 }
@@ -451,12 +454,12 @@ func (r *rtSubsiteRepo) GetSubsiteTicketDetail(_ context.Context, subsiteID, own
 	defer r.mu.Unlock()
 	rec, ok := r.tickets[ticketID]
 	if !ok || rec.ticket.SubsiteID == nil || *rec.ticket.SubsiteID != subsiteID {
-		return nil, service.ErrTicketNotFound
+		return nil, subticket.ErrTicketNotFound
 	}
 	if rec.ownerUser != ownerUserID {
 		u := r.users[rec.ticket.UserID]
 		if u == nil || u.SubsiteID == nil || *u.SubsiteID != subsiteID {
-			return nil, service.ErrTicketNotFound
+			return nil, subticket.ErrTicketNotFound
 		}
 	}
 	return &service.SubsiteTicketDetail{
@@ -470,7 +473,7 @@ func (r *rtSubsiteRepo) ReplySubsiteTicket(_ context.Context, subsiteID, ownerUs
 	defer r.mu.Unlock()
 	rec, ok := r.tickets[ticketID]
 	if !ok || rec.ticket.SubsiteID == nil || *rec.ticket.SubsiteID != subsiteID {
-		return nil, service.ErrTicketNotFound
+		return nil, subticket.ErrTicketNotFound
 	}
 	msg := service.SubsiteTicketMessageItem{
 		ID:         int64(len(rec.messages) + 1),
@@ -483,12 +486,12 @@ func (r *rtSubsiteRepo) ReplySubsiteTicket(_ context.Context, subsiteID, ownerUs
 	return &msg, nil
 }
 
-func (r *rtSubsiteRepo) UpdateSubsiteTicketStatus(_ context.Context, subsiteID, _, ticketID int64, status string) (*service.Ticket, error) {
+func (r *rtSubsiteRepo) UpdateSubsiteTicketStatus(_ context.Context, subsiteID, _, ticketID int64, status string) (*subticket.Ticket, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.tickets[ticketID]
 	if !ok || rec.ticket.SubsiteID == nil || *rec.ticket.SubsiteID != subsiteID {
-		return nil, service.ErrTicketNotFound
+		return nil, subticket.ErrTicketNotFound
 	}
 	rec.ticket.Status = status
 	cp := rec.ticket
@@ -578,13 +581,13 @@ func (r *rtAPIKeyRepo) Update(_ context.Context, key *service.APIKey, fields ser
 }
 
 type rtAnnouncementRepo struct {
-	service.AnnouncementRepository
+	announcement.AnnouncementRepository
 	mu     sync.Mutex
 	nextID int64
-	items  map[int64]*service.Announcement
+	items  map[int64]*announcement.Announcement
 }
 
-func (r *rtAnnouncementRepo) Create(_ context.Context, a *service.Announcement) error {
+func (r *rtAnnouncementRepo) Create(_ context.Context, a *announcement.Announcement) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.nextID == 0 {
@@ -597,17 +600,17 @@ func (r *rtAnnouncementRepo) Create(_ context.Context, a *service.Announcement) 
 	return nil
 }
 
-func (r *rtAnnouncementRepo) GetByID(_ context.Context, id int64) (*service.Announcement, error) {
+func (r *rtAnnouncementRepo) GetByID(_ context.Context, id int64) (*announcement.Announcement, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if a, ok := r.items[id]; ok {
 		cp := *a
 		return &cp, nil
 	}
-	return nil, service.ErrAnnouncementNotFound
+	return nil, announcement.ErrAnnouncementNotFound
 }
 
-func (r *rtAnnouncementRepo) Update(_ context.Context, a *service.Announcement) error {
+func (r *rtAnnouncementRepo) Update(_ context.Context, a *announcement.Announcement) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cp := *a
@@ -738,7 +741,7 @@ func mountFullSubsiteAdminRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	return r
 }
 
-func newRedTeamSubsiteAdminFixtureWithEmail(emailSvc *service.EmailService) (
+func newRedTeamSubsiteAdminFixtureWithEmail(emailSvc *email.EmailService) (
 	*gin.Engine,
 	*rtSubsiteRepo,
 	*rtUserRepo,
@@ -809,17 +812,17 @@ func newRedTeamSubsiteAdminFixtureWithEmail(emailSvc *service.EmailService) (
 		},
 		tickets: map[int64]*rtTicketRecord{
 			801: {
-				ticket:    service.Ticket{ID: 801, UserID: memberAID, SubsiteID: &subAID, Subject: "A Ticket", Status: "open"},
+				ticket:    subticket.Ticket{ID: 801, UserID: memberAID, SubsiteID: &subAID, Subject: "A Ticket", Status: "open"},
 				ownerUser: ownerAID,
 				messages:  []service.SubsiteTicketMessageItem{{ID: 1, SenderID: memberAID, SenderRole: "user", Content: "hello A"}},
 			},
 			802: {
-				ticket:    service.Ticket{ID: 802, UserID: memberBID, SubsiteID: &subBID, Subject: "B Confidential Ticket", Status: "open"},
+				ticket:    subticket.Ticket{ID: 802, UserID: memberBID, SubsiteID: &subBID, Subject: "B Confidential Ticket", Status: "open"},
 				ownerUser: ownerBID,
 				messages:  []service.SubsiteTicketMessageItem{{ID: 2, SenderID: memberBID, SenderRole: "user", Content: "B Private Secret Message"}},
 			},
 			803: {
-				ticket:    service.Ticket{ID: 803, UserID: mainUserID, SubsiteID: nil, Subject: "Main Confidential Ticket", Status: "open"},
+				ticket:    subticket.Ticket{ID: 803, UserID: mainUserID, SubsiteID: nil, Subject: "Main Confidential Ticket", Status: "open"},
 				ownerUser: 0,
 				messages:  []service.SubsiteTicketMessageItem{{ID: 3, SenderID: mainUserID, SenderRole: "user", Content: "Main Private Secret Message"}},
 			},
@@ -835,10 +838,10 @@ func newRedTeamSubsiteAdminFixtureWithEmail(emailSvc *service.EmailService) (
 		},
 	}
 	annRepo := &rtAnnouncementRepo{
-		items: map[int64]*service.Announcement{
-			901: {ID: 901, SubsiteID: &subAID, Title: "A Own Notice", Content: "A Body", Status: service.AnnouncementStatusActive},
-			902: {ID: 902, SubsiteID: &subBID, Title: "B Secret Notice", Content: "B Body", Status: service.AnnouncementStatusActive},
-			903: {ID: 903, SubsiteID: nil, Title: "Main Admin Notice", Content: "Main Body", Status: service.AnnouncementStatusActive},
+		items: map[int64]*announcement.Announcement{
+			901: {ID: 901, SubsiteID: &subAID, Title: "A Own Notice", Content: "A Body", Status: announcement.AnnouncementStatusActive},
+			902: {ID: 902, SubsiteID: &subBID, Title: "B Secret Notice", Content: "B Body", Status: announcement.AnnouncementStatusActive},
+			903: {ID: 903, SubsiteID: nil, Title: "Main Admin Notice", Content: "Main Body", Status: announcement.AnnouncementStatusActive},
 		},
 	}
 	annSvc := service.NewAnnouncementService(annRepo, nil, nil, nil)
@@ -1054,8 +1057,8 @@ func TestRedTeamSubsite_PrivilegeEscalation(t *testing.T) {
 
 // 3. API Key & Password Hygiene
 func TestRedTeamSubsite_APIKeyAndPasswordHygiene(t *testing.T) {
-	service.SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	email.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(false) })
 	smtpPort, smtpConns := startHandlerFakeSMTPServer(t)
 	emailSettingRepo := &oauthPendingFlowSettingRepoStub{
 		values: map[string]string{
@@ -1586,7 +1589,7 @@ func TestRedTeamSubsite_XSS_SVG_URLInjection(t *testing.T) {
 			createPayload, _ := json.Marshal(map[string]string{
 				"title":   `<script>alert(1)</script>Notice`,
 				"content": `<img src=x onerror=alert(1)>Body javascript:alert(1)`,
-				"status":  service.AnnouncementStatusActive,
+				"status":  announcement.AnnouncementStatusActive,
 			})
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/announcements", bytes.NewReader(createPayload))

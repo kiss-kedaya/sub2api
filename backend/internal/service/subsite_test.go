@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
@@ -781,10 +783,10 @@ func TestSubsiteService_BindUserToSubsiteIfEmpty(t *testing.T) {
 }
 
 type stubTurnstileVerifier struct {
-	resp *TurnstileVerifyResponse
+	resp *captcha.TurnstileVerifyResponse
 }
 
-func (v *stubTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
+func (v *stubTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	return v.resp, nil
 }
 
@@ -799,34 +801,34 @@ func TestTurnstileService_SubsiteHostnameValidation(t *testing.T) {
 	cfg := &config.Config{Server: config.ServerConfig{FrontendURL: "https://main.example.com"}}
 	settingSvc := NewSettingService(nil, cfg)
 
-	verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
+	verifier := &stubTurnstileVerifier{resp: &captcha.TurnstileVerifyResponse{Success: true}}
 	svc := NewTurnstileService(settingSvc, verifier)
 	svc.SetSubsiteDomainChecker(stubActiveDomainChecker{"sub.example.com": true})
 
 	// Empty hostname allowed for legacy mock compatibility
-	require.NoError(t, svc.validateVerifiedHostname(ctx, ""))
+	require.NoError(t, svc.ValidateVerifiedHostname(ctx, ""))
 	// Main host allowed on main-site request
-	require.NoError(t, svc.validateVerifiedHostname(ctx, "main.example.com"))
+	require.NoError(t, svc.ValidateVerifiedHostname(ctx, "main.example.com"))
 	// Active subsite host MUST be REJECTED on main-site request (no SubsiteTenant in ctx)
-	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "sub.example.com"), ErrTurnstileVerificationFailed)
-	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "SUB.EXAMPLE.COM."), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, svc.ValidateVerifiedHostname(ctx, "sub.example.com"), captcha.ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, svc.ValidateVerifiedHostname(ctx, "SUB.EXAMPLE.COM."), captcha.ErrTurnstileVerificationFailed)
 	// Active subsite host allowed ONLY when matching active SubsiteTenant is in ctx
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: 1, Status: SubsiteStatusActive, Domain: "sub.example.com", DomainStatus: SubsiteDomainStatusActive,
 	})
-	require.NoError(t, svc.validateVerifiedHostname(subCtx, "SUB.EXAMPLE.COM."))
-	require.ErrorIs(t, svc.validateVerifiedHostname(subCtx, "main.example.com"), ErrTurnstileVerificationFailed)
+	require.NoError(t, svc.ValidateVerifiedHostname(subCtx, "SUB.EXAMPLE.COM."))
+	require.ErrorIs(t, svc.ValidateVerifiedHostname(subCtx, "main.example.com"), captcha.ErrTurnstileVerificationFailed)
 	// Unknown attacker host rejected
-	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "evil.example.com"), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, svc.ValidateVerifiedHostname(ctx, "evil.example.com"), captcha.ErrTurnstileVerificationFailed)
 	// Control chars rejected
-	require.ErrorIs(t, svc.validateVerifiedHostname(ctx, "sub.example.com\r\n"), ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, svc.ValidateVerifiedHostname(ctx, "sub.example.com\r\n"), captcha.ErrTurnstileVerificationFailed)
 
 	// Unconfigured main site (no frontend_url / api_base_url / ReservedDomains):
 	// allows verified non-subsite tokens while still rejecting active subsite domains.
 	unconfiguredSvc := NewTurnstileService(NewSettingService(nil, &config.Config{}), verifier)
 	unconfiguredSvc.SetSubsiteDomainChecker(stubActiveDomainChecker{"sub.example.com": true})
-	require.NoError(t, unconfiguredSvc.validateVerifiedHostname(ctx, "fresh-install.example.com"))
-	require.ErrorIs(t, unconfiguredSvc.validateVerifiedHostname(ctx, "sub.example.com"), ErrTurnstileVerificationFailed)
+	require.NoError(t, unconfiguredSvc.ValidateVerifiedHostname(ctx, "fresh-install.example.com"))
+	require.ErrorIs(t, unconfiguredSvc.ValidateVerifiedHostname(ctx, "sub.example.com"), captcha.ErrTurnstileVerificationFailed)
 }
 
 func TestAnnouncementVisibleForUser_SubsiteIsolation(t *testing.T) {
@@ -834,10 +836,10 @@ func TestAnnouncementVisibleForUser_SubsiteIsolation(t *testing.T) {
 	subA := int64(10)
 	subB := int64(20)
 
-	mainOnly := Announcement{ID: 1, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: false}
-	mainBroadcast := Announcement{ID: 2, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
-	subAAnn := Announcement{ID: 3, Status: AnnouncementStatusActive, SubsiteID: &subA}
-	subBAnn := Announcement{ID: 4, Status: AnnouncementStatusActive, SubsiteID: &subB}
+	mainOnly := announcement.Announcement{ID: 1, Status: announcement.AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: false}
+	mainBroadcast := announcement.Announcement{ID: 2, Status: announcement.AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
+	subAAnn := announcement.Announcement{ID: 3, Status: announcement.AnnouncementStatusActive, SubsiteID: &subA}
+	subBAnn := announcement.Announcement{ID: 4, Status: announcement.AnnouncementStatusActive, SubsiteID: &subB}
 
 	mainUser := &User{ID: 1, SubsiteID: nil}
 	subAUser := &User{ID: 2, SubsiteID: &subA}

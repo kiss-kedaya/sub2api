@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -43,14 +44,14 @@ func TestTestSMTPRequestUseTLSOmissionFallsBackToSavedSetting(t *testing.T) {
 	req := bindSMTPRequest[TestSMTPRequest](t, `{}`)
 
 	require.Nil(t, req.SMTPUseTLS)
-	require.True(t, resolveSMTPUseTLS(req.SMTPUseTLS, &service.SMTPConfig{UseTLS: true}))
+	require.True(t, resolveSMTPUseTLS(req.SMTPUseTLS, &email.SMTPConfig{UseTLS: true}))
 }
 
 func TestTestSMTPRequestExplicitFalseOverridesSavedUseTLS(t *testing.T) {
 	req := bindSMTPRequest[TestSMTPRequest](t, `{"smtp_use_tls":false}`)
 
 	require.NotNil(t, req.SMTPUseTLS)
-	require.False(t, resolveSMTPUseTLS(req.SMTPUseTLS, &service.SMTPConfig{UseTLS: true}))
+	require.False(t, resolveSMTPUseTLS(req.SMTPUseTLS, &email.SMTPConfig{UseTLS: true}))
 }
 
 func TestTestSMTPRequestExplicitTrueOverridesMissingSavedUseTLS(t *testing.T) {
@@ -63,7 +64,7 @@ func TestTestSMTPRequestExplicitTrueOverridesMissingSavedUseTLS(t *testing.T) {
 func TestSendTestEmailRequestPreservesUseTLSOmissionSemantics(t *testing.T) {
 	omitted := bindSMTPRequest[SendTestEmailRequest](t, `{"email":"admin@example.com"}`)
 	explicitFalse := bindSMTPRequest[SendTestEmailRequest](t, `{"email":"admin@example.com","smtp_use_tls":false}`)
-	saved := &service.SMTPConfig{UseTLS: true}
+	saved := &email.SMTPConfig{UseTLS: true}
 
 	require.True(t, resolveSMTPUseTLS(omitted.SMTPUseTLS, saved))
 	require.False(t, resolveSMTPUseTLS(explicitFalse.SMTPUseTLS, saved))
@@ -73,8 +74,8 @@ func TestSendTestEmailRequestPreservesUseTLSOmissionSemantics(t *testing.T) {
 // 拒绝连接」的差异带出去，否则等于给了一个内网 host:port 状态预言机。
 func TestSMTPTestFailureMessageDoesNotLeakTargetDetails(t *testing.T) {
 	for _, err := range []error{
-		service.ErrSMTPTargetBlocked,
-		service.ErrEmailNotConfigured,
+		email.ErrSMTPTargetBlocked,
+		email.ErrEmailNotConfigured,
 	} {
 		message := smtpTestPublicMessage(err)
 		require.Equal(t, "SMTP connection test failed: unable to connect or authenticate", message)
@@ -85,7 +86,7 @@ func TestSMTPTestFailureMessageDoesNotLeakTargetDetails(t *testing.T) {
 
 func TestSMTPTestAndSendEmail_CredentialOriginBinding(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	relaysJSON, err := json.Marshal([]service.SMTPRelayConfig{
+	relaysJSON, err := json.Marshal([]email.SMTPRelayConfig{
 		{
 			ID:       "backup-1",
 			Name:     "Backup",
@@ -231,7 +232,7 @@ func TestUpdateSettings_SMTPRelaysAndOriginBinding(t *testing.T) {
 		},
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	savedRelays := service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	savedRelays := email.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
 	require.Len(t, savedRelays, 1)
 	require.Equal(t, "relay-secret-pass", savedRelays[0].Password)
 	require.Equal(t, 9, savedRelays[0].Weight)
@@ -253,7 +254,7 @@ func TestUpdateSettings_SMTPRelaysAndOriginBinding(t *testing.T) {
 		},
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	savedRelays = service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	savedRelays = email.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
 	require.Len(t, savedRelays, 1)
 	require.Equal(t, "", savedRelays[0].Password, "changing relay host without new password must clear stored password")
 	require.False(t, savedRelays[0].PasswordConfigured)
@@ -264,7 +265,7 @@ func TestUpdateSettings_SMTPRelaysAndOriginBinding(t *testing.T) {
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "weighted_round_robin", repo.values[service.SettingKeySMTPDispatchStrategy])
-	require.Len(t, service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays]), 1)
+	require.Len(t, email.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays]), 1)
 }
 
 func TestUpdateSettings_SMTPRelaysAtRestEncryptionAndOriginBinding(t *testing.T) {
@@ -303,7 +304,7 @@ func TestUpdateSettings_SMTPRelaysAtRestEncryptionAndOriginBinding(t *testing.T)
 	require.NotContains(t, rec.Body.String(), atrest.Prefix)
 	require.Contains(t, rec.Body.String(), `"password_configured":true`)
 
-	decrypted, err := service.ParseSMTPRelaysStrict(rawStored)
+	decrypted, err := email.ParseSMTPRelaysStrict(rawStored)
 	require.NoError(t, err)
 	require.Len(t, decrypted, 1)
 	require.Equal(t, "legacy-relay-secret", decrypted[0].Password)
@@ -327,7 +328,7 @@ func TestUpdateSettings_SMTPRelaysAtRestEncryptionAndOriginBinding(t *testing.T)
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"password_configured":false`)
-	decrypted, err = service.ParseSMTPRelaysStrict(repo.values[service.SettingKeySMTPRelays])
+	decrypted, err = email.ParseSMTPRelaysStrict(repo.values[service.SettingKeySMTPRelays])
 	require.NoError(t, err)
 	require.Len(t, decrypted, 1)
 	require.Empty(t, decrypted[0].Password)
@@ -339,7 +340,7 @@ func TestAdminSettings_UndecryptableSMTPRelayDoesNotLockOutAndCanBeRepairedOrPre
 	cipher, err := atrest.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	require.NoError(t, err)
 	atrest.Configure(cipher)
-	storedEnc, err := service.MarshalSMTPRelaysForStorage([]service.SMTPRelayConfig{
+	storedEnc, err := email.MarshalSMTPRelaysForStorage([]email.SMTPRelayConfig{
 		{
 			ID:       "relay-broken",
 			Name:     "Disabled Broken",
@@ -438,7 +439,7 @@ func TestAdminSettings_UndecryptableSMTPRelayDoesNotLockOutAndCanBeRepairedOrPre
 		},
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	repaired, err := service.ParseSMTPRelaysStrict(repo.values[service.SettingKeySMTPRelays])
+	repaired, err := email.ParseSMTPRelaysStrict(repo.values[service.SettingKeySMTPRelays])
 	require.NoError(t, err)
 	require.Len(t, repaired, 1)
 	require.Equal(t, "fresh-working-password", repaired[0].Password)
@@ -457,10 +458,10 @@ func doSMTPPost(t *testing.T, fn gin.HandlerFunc, path string, body map[string]a
 }
 
 func TestUpdateAndTestCloudflareEmailRelay(t *testing.T) {
-	service.SetSMTPAllowPrivateTargetsForTest(true)
+	email.SetSMTPAllowPrivateTargetsForTest(true)
 	t.Cleanup(func() {
-		service.SetSMTPAllowPrivateTargetsForTest(false)
-		service.SetCloudflareEmailAPIBaseURLForTest("")
+		email.SetSMTPAllowPrivateTargetsForTest(false)
+		email.SetCloudflareEmailAPIBaseURLForTest("")
 	})
 
 	const testToken = "cf-live-tok-123"
@@ -482,7 +483,7 @@ func TestUpdateAndTestCloudflareEmailRelay(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer cfSrv.Close()
-	service.SetCloudflareEmailAPIBaseURLForTest(cfSrv.URL)
+	email.SetCloudflareEmailAPIBaseURLForTest(cfSrv.URL)
 
 	h, repo := newSMTPTestHandler(t, map[string]string{
 		service.SettingKeySiteName: "DemoRelay",
@@ -570,7 +571,7 @@ func TestUpdateAndTestCloudflareEmailRelay(t *testing.T) {
 		},
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	savedRelays := service.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
+	savedRelays := email.ParseSMTPRelays(repo.values[service.SettingKeySMTPRelays])
 	require.Len(t, savedRelays, 1)
 	require.Empty(t, savedRelays[0].Password)
 	require.False(t, savedRelays[0].PasswordConfigured)

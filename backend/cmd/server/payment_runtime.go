@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -61,7 +62,7 @@ type localCryptoRuntime struct {
 	CryptoDepositHandler *handler.CryptoDepositHandler
 }
 
-func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Client, settings *service.SettingService, payments *service.PaymentService, bark *notify.UserBarkService, push *notify.PushAdapter, totp *service.TotpService, email *service.EmailService, rdb *redis.Client) localCryptoRuntime {
+func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Client, settings *service.SettingService, payments *service.PaymentService, bark *notify.UserBarkService, push *notify.PushAdapter, totp *service.TotpService, email *subemail.EmailService, rdb *redis.Client) localCryptoRuntime {
 	// The normal constructor checks shared wallet state synchronously, even
 	// when this process delegates chain scanning. Skip construction entirely.
 	if cfg.Server.DelegatePayments {

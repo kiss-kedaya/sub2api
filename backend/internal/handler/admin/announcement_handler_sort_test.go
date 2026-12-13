@@ -9,18 +9,19 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type announcementRepoCapture struct {
-	service.AnnouncementRepository
+	announcement.AnnouncementRepository
 	listParams pagination.PaginationParams
 }
 
-func (r *announcementRepoCapture) List(ctx context.Context, params pagination.PaginationParams, filters service.AnnouncementListFilters) ([]service.Announcement, *pagination.PaginationResult, error) {
+func (r *announcementRepoCapture) List(ctx context.Context, params pagination.PaginationParams, filters announcement.AnnouncementListFilters) ([]announcement.Announcement, *pagination.PaginationResult, error) {
 	r.listParams = params
-	return []service.Announcement{}, &pagination.PaginationResult{
+	return []announcement.Announcement{}, &pagination.PaginationResult{
 		Total:    0,
 		Page:     params.Page,
 		PageSize: params.PageSize,
@@ -28,12 +29,12 @@ func (r *announcementRepoCapture) List(ctx context.Context, params pagination.Pa
 	}, nil
 }
 
-func (r *announcementRepoCapture) GetByID(ctx context.Context, id int64) (*service.Announcement, error) {
-	return &service.Announcement{
+func (r *announcementRepoCapture) GetByID(ctx context.Context, id int64) (*announcement.Announcement, error) {
+	return &announcement.Announcement{
 		ID:        id,
 		Title:     "announcement",
 		Content:   "content",
-		Status:    service.AnnouncementStatusActive,
+		Status:    announcement.AnnouncementStatusActive,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}, nil
@@ -55,7 +56,7 @@ func (r *announcementUserRepoCapture) ListWithFilters(ctx context.Context, param
 }
 
 type announcementReadRepoCapture struct {
-	service.AnnouncementReadRepository
+	announcement.AnnouncementReadRepository
 }
 
 func (r *announcementReadRepoCapture) GetReadMapByUsers(ctx context.Context, announcementID int64, userIDs []int64) (map[int64]time.Time, error) {

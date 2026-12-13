@@ -22,7 +22,6 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -51,27 +50,6 @@ type oidcTokenResponse struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 	IDToken      string `json:"id_token,omitempty"`
-}
-
-type oidcTokenExchangeError struct {
-	StatusCode          int
-	ProviderError       string
-	ProviderDescription string
-	Body                string
-}
-
-func (e *oidcTokenExchangeError) Error() string {
-	if e == nil {
-		return ""
-	}
-	parts := []string{fmt.Sprintf("token exchange status=%d", e.StatusCode)}
-	if strings.TrimSpace(e.ProviderError) != "" {
-		parts = append(parts, "error="+strings.TrimSpace(e.ProviderError))
-	}
-	if strings.TrimSpace(e.ProviderDescription) != "" {
-		parts = append(parts, "error_description="+strings.TrimSpace(e.ProviderDescription))
-	}
-	return strings.Join(parts, " ")
 }
 
 type oidcIDTokenClaims struct {
@@ -123,66 +101,24 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 		return
 	}
 
-	state, err := oauth.GenerateState()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_STATE_GEN_FAILED", "failed to generate oauth state").WithCause(err))
-		return
-	}
-
-	redirectTo := sanitizeFrontendRedirectPath(c.Query("redirect"))
-	if redirectTo == "" {
-		redirectTo = oidcOAuthDefaultRedirectTo
-	}
-
-	browserSessionKey, err := generateOAuthPendingBrowserSession()
-	if err != nil {
-		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BROWSER_SESSION_GEN_FAILED", "failed to generate oauth browser session").WithCause(err))
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	subsiteTenant, ok := h.captureOAuthSubsiteOriginTenantForProvider(c, "oidc", secureCookie)
+	prepared, ok := h.prepareOAuthStart(c, oauthStartSpec{
+		Provider:           "oidc",
+		CookiePath:         oidcOAuthCookiePath,
+		CookieMaxAgeSec:    oidcOAuthCookieMaxAgeSec,
+		StateCookieName:    oidcOAuthStateCookieName,
+		RedirectCookieName: oidcOAuthRedirectCookie,
+		IntentCookieName:   oidcOAuthIntentCookieName,
+		BindUserCookieName: oidcOAuthBindUserCookieName,
+		VerifierCookieName: oidcOAuthVerifierCookie,
+		NonceCookieName:    oidcOAuthNonceCookie,
+		DefaultRedirectTo:  oidcOAuthDefaultRedirectTo,
+		UsePendingBrowser:  true,
+		CaptureAffiliate:   true,
+		UsePKCE:            cfg.UsePKCE,
+		UseNonce:           cfg.ValidateIDToken,
+	})
 	if !ok {
 		return
-	}
-	oidcSetCookie(c, oidcOAuthStateCookieName, encodeCookieValue(buildBoundOAuthStateCookieValue("oidc", state, subsiteTenant, h.oauthBindCookieSecret())), oidcOAuthCookieMaxAgeSec, secureCookie)
-	oidcSetCookie(c, oidcOAuthRedirectCookie, encodeCookieValue(redirectTo), oidcOAuthCookieMaxAgeSec, secureCookie)
-	intent := normalizeOAuthIntent(c.Query("intent"))
-	oidcSetCookie(c, oidcOAuthIntentCookieName, encodeCookieValue(intent), oidcOAuthCookieMaxAgeSec, secureCookie)
-	captureOAuthPromoCode(c, secureCookie)
-	captureOAuthAffiliateCode(c, secureCookie)
-	setOAuthPendingBrowserCookie(c, browserSessionKey, secureCookie)
-	clearOAuthPendingSessionCookie(c, secureCookie)
-	if intent == oauthIntentBindCurrentUser {
-		bindCookieValue, err := h.buildOAuthBindUserCookieFromContext(c)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		oidcSetCookie(c, oidcOAuthBindUserCookieName, encodeCookieValue(bindCookieValue), oidcOAuthCookieMaxAgeSec, secureCookie)
-	} else {
-		oidcClearCookie(c, oidcOAuthBindUserCookieName, secureCookie)
-	}
-
-	codeChallenge := ""
-	if cfg.UsePKCE {
-		verifier, genErr := oauth.GenerateCodeVerifier()
-		if genErr != nil {
-			response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_PKCE_GEN_FAILED", "failed to generate pkce verifier").WithCause(genErr))
-			return
-		}
-		codeChallenge = oauth.GenerateCodeChallenge(verifier)
-		oidcSetCookie(c, oidcOAuthVerifierCookie, encodeCookieValue(verifier), oidcOAuthCookieMaxAgeSec, secureCookie)
-	}
-
-	nonce := ""
-	if cfg.ValidateIDToken {
-		nonce, err = oauth.GenerateState()
-		if err != nil {
-			response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_NONCE_GEN_FAILED", "failed to generate oauth nonce").WithCause(err))
-			return
-		}
-		oidcSetCookie(c, oidcOAuthNonceCookie, encodeCookieValue(nonce), oidcOAuthCookieMaxAgeSec, secureCookie)
 	}
 
 	redirectURI := strings.TrimSpace(cfg.RedirectURL)
@@ -191,7 +127,7 @@ func (h *AuthHandler) OIDCOAuthStart(c *gin.Context) {
 		return
 	}
 
-	authURL, err := buildOIDCAuthorizeURL(cfg, state, nonce, codeChallenge, redirectURI)
+	authURL, err := buildOIDCAuthorizeURL(cfg, prepared.State, prepared.Nonce, prepared.CodeChallenge, redirectURI)
 	if err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("OAUTH_BUILD_URL_FAILED", "failed to build oauth authorization url").WithCause(err))
 		return
@@ -214,69 +150,33 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		frontendCallback = oidcOAuthDefaultFrontendCB
 	}
 
-	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
-		redirectOAuthError(c, frontendCallback, "provider_error", providerErr, c.Query("error_description"))
+	cb, cleanup, ok := h.prepareOAuthCallback(c, oauthCallbackSpec{
+		Provider:           "oidc",
+		FrontendCallback:   frontendCallback,
+		CookiePath:         oidcOAuthCookiePath,
+		StateCookieName:    oidcOAuthStateCookieName,
+		RedirectCookieName: oidcOAuthRedirectCookie,
+		IntentCookieName:   oidcOAuthIntentCookieName,
+		VerifierCookieName: oidcOAuthVerifierCookie,
+		NonceCookieName:    oidcOAuthNonceCookie,
+		ClearCookieNames: []string{
+			oidcOAuthStateCookieName,
+			oidcOAuthVerifierCookie,
+			oidcOAuthRedirectCookie,
+			oidcOAuthNonceCookie,
+			oidcOAuthIntentCookieName,
+			oidcOAuthBindUserCookieName,
+		},
+		ClearAffiliateCookie:  true,
+		DefaultRedirectTo:     oidcOAuthDefaultRedirectTo,
+		RequireBrowserSession: true,
+		RequirePKCE:           cfg.UsePKCE,
+		RequireNonce:          cfg.ValidateIDToken,
+	})
+	if !ok {
 		return
 	}
-
-	code := strings.TrimSpace(c.Query("code"))
-	state := strings.TrimSpace(c.Query("state"))
-	if code == "" || state == "" {
-		redirectOAuthError(c, frontendCallback, "missing_params", "missing code/state", "")
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	defer func() {
-		oidcClearCookie(c, oidcOAuthStateCookieName, secureCookie)
-		oidcClearCookie(c, oidcOAuthVerifierCookie, secureCookie)
-		oidcClearCookie(c, oidcOAuthRedirectCookie, secureCookie)
-		oidcClearCookie(c, oidcOAuthNonceCookie, secureCookie)
-		oidcClearCookie(c, oidcOAuthIntentCookieName, secureCookie)
-		oidcClearCookie(c, oidcOAuthBindUserCookieName, secureCookie)
-		clearOAuthPromoCodeCookie(c, secureCookie)
-		clearOAuthAffiliateCodeCookie(c, secureCookie)
-		clearOAuthSubsiteOriginCookie(c, secureCookie)
-	}()
-
-	expectedStateRaw, err := readCookieDecoded(c, oidcOAuthStateCookieName)
-	if err != nil || !h.verifyAndBindOAuthCallbackState(c, "oidc", expectedStateRaw, state, frontendCallback, "invalid_state", "invalid oauth state") {
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth state", "")
-		}
-		return
-	}
-
-	redirectTo, _ := readCookieDecoded(c, oidcOAuthRedirectCookie)
-	redirectTo = sanitizeFrontendRedirectPath(redirectTo)
-	if redirectTo == "" {
-		redirectTo = oidcOAuthDefaultRedirectTo
-	}
-	browserSessionKey, _ := readOAuthPendingBrowserCookie(c)
-	if strings.TrimSpace(browserSessionKey) == "" {
-		redirectOAuthError(c, frontendCallback, "missing_browser_session", "missing oauth browser session", "")
-		return
-	}
-	intent, _ := readCookieDecoded(c, oidcOAuthIntentCookieName)
-	intent = normalizeOAuthIntent(intent)
-
-	codeVerifier := ""
-	if cfg.UsePKCE {
-		codeVerifier, _ = readCookieDecoded(c, oidcOAuthVerifierCookie)
-		if codeVerifier == "" {
-			redirectOAuthError(c, frontendCallback, "missing_verifier", "missing pkce verifier", "")
-			return
-		}
-	}
-
-	expectedNonce := ""
-	if cfg.ValidateIDToken {
-		expectedNonce, _ = readCookieDecoded(c, oidcOAuthNonceCookie)
-		if expectedNonce == "" {
-			redirectOAuthError(c, frontendCallback, "missing_nonce", "missing oauth nonce", "")
-			return
-		}
-	}
+	defer cleanup()
 
 	redirectURI := strings.TrimSpace(cfg.RedirectURL)
 	if redirectURI == "" {
@@ -284,24 +184,9 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	tokenResp, err := oidcExchangeCode(c.Request.Context(), cfg, code, redirectURI, codeVerifier)
+	tokenResp, err := oidcExchangeCode(c.Request.Context(), cfg, cb.Code, redirectURI, cb.CodeVerifier)
 	if err != nil {
-		description := ""
-		var exchangeErr *oidcTokenExchangeError
-		if errors.As(err, &exchangeErr) && exchangeErr != nil {
-			log.Printf(
-				"[OIDC OAuth] token exchange failed: status=%d provider_error=%q provider_description=%q body=%s",
-				exchangeErr.StatusCode,
-				exchangeErr.ProviderError,
-				exchangeErr.ProviderDescription,
-				truncateLogValue(exchangeErr.Body, 2048),
-			)
-			description = exchangeErr.Error()
-		} else {
-			log.Printf("[OIDC OAuth] token exchange failed: %v", err)
-			description = err.Error()
-		}
-		redirectOAuthError(c, frontendCallback, "token_exchange_failed", "failed to exchange oauth code", singleLine(description))
+		logAndRedirectOAuthTokenExchangeError(c, "[OIDC OAuth]", frontendCallback, err)
 		return
 	}
 
@@ -312,7 +197,7 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 			return
 		}
 
-		idClaims, err = oidcParseAndValidateIDToken(c.Request.Context(), cfg, tokenResp.IDToken, expectedNonce)
+		idClaims, err = oidcParseAndValidateIDToken(c.Request.Context(), cfg, tokenResp.IDToken, cb.ExpectedNonce)
 		if err != nil {
 			log.Printf("[OIDC OAuth] id_token validation failed: %v", err)
 			redirectOAuthError(c, frontendCallback, "invalid_id_token", "failed to validate id_token", "")
@@ -406,32 +291,16 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 	if compatEmail != "" && !strings.EqualFold(strings.TrimSpace(compatEmail), strings.TrimSpace(email)) {
 		upstreamClaims["compat_email"] = compatEmail
 	}
-	if intent == oauthIntentBindCurrentUser {
-		bindMeta, err := h.readOAuthBindUserMetaFromCookie(c, oidcOAuthBindUserCookieName)
-		if err != nil {
-			redirectOAuthError(c, frontendCallback, "invalid_state", "invalid oauth bind target", "")
-			return
-		}
-		targetUserID := bindMeta.UserID
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent:                 oauthIntentBindCurrentUser,
-			Identity:               identityRef,
-			TargetUserID:           &targetUserID,
-			BindTokenIssuedAt:      bindMeta.TokenIssuedAt,
-			BindTokenVersion:       bindMeta.TokenVersion,
-			HasBindTokenVersion:    bindMeta.HasTokenVersion,
-			ResolvedEmail:          email,
-			RedirectTo:             redirectTo,
-			BrowserSessionKey:      browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse: map[string]any{
-				"redirect": redirectTo,
-			},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth bind", "")
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
+	if cb.Intent == oauthIntentBindCurrentUser {
+		h.handleOAuthBindCurrentUserCallback(c, oauthBindCallbackSpec{
+			BindUserCookieName: oidcOAuthBindUserCookieName,
+			FrontendCallback:   frontendCallback,
+			Identity:           identityRef,
+			ResolvedEmail:      email,
+			RedirectTo:         cb.RedirectTo,
+			BrowserSessionKey:  cb.BrowserSessionKey,
+			UpstreamClaims:     upstreamClaims,
+		})
 		return
 	}
 
@@ -448,36 +317,18 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		}
 	}
 	if existingIdentityUser != nil {
-		if err := h.ensureLoginPolicyAllowsUser(oauthCtx, &service.User{
-			ID:        existingIdentityUser.ID,
-			Email:     existingIdentityUser.Email,
-			Role:      existingIdentityUser.Role,
-			Status:    existingIdentityUser.Status,
-			SubsiteID: existingIdentityUser.SubsiteID,
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-		if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-			Intent:                 oauthIntentLogin,
-			Identity:               identityRef,
-			TargetUserID:           &existingIdentityUser.ID,
-			ResolvedEmail:          existingIdentityUser.Email,
-			RedirectTo:             redirectTo,
-			BrowserSessionKey:      browserSessionKey,
-			UpstreamIdentityClaims: upstreamClaims,
-			CompletionResponse: map[string]any{
-				"redirect": redirectTo,
-			},
-		}); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
+		h.handleExistingOAuthIdentityPendingLogin(c, oauthCtx, oauthExistingIdentityLoginSpec{
+			FrontendCallback:  frontendCallback,
+			Identity:          identityRef,
+			ExistingUser:      existingIdentityUser,
+			RedirectTo:        cb.RedirectTo,
+			BrowserSessionKey: cb.BrowserSessionKey,
+			UpstreamClaims:    upstreamClaims,
+		})
 		return
 	}
 
-	compatEmailUser, err := h.findOIDCCompatEmailUser(c.Request.Context(), compatEmail)
+	compatEmailUser, err := h.findThirdPartyCompatEmailUser(c.Request.Context(), compatEmail)
 	if err != nil {
 		redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 		return
@@ -498,7 +349,7 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		if handled := h.tryOIDCVerifiedEmailFastPath(
 			c,
 			frontendCallback,
-			redirectTo,
+			cb.RedirectTo,
 			identityRef,
 			compatEmail,
 			username,
@@ -508,38 +359,17 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		}
 	}
 
-	if h.isForceEmailOnThirdPartySignup(c.Request.Context()) {
-		if err := h.createOIDCOAuthChoicePendingSession(
-			c,
-			identityRef,
-			email,
-			email,
-			redirectTo,
-			browserSessionKey,
-			upstreamClaims,
-			compatEmail,
-			compatEmailUser,
-			true,
-		); err != nil {
-			redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
-			return
-		}
-		redirectToFrontendCallback(c, frontendCallback)
-		return
-	}
-
-	if err := h.createOIDCOAuthChoicePendingSession(
-		c,
-		identityRef,
-		email,
-		email,
-		redirectTo,
-		browserSessionKey,
-		upstreamClaims,
-		compatEmail,
-		compatEmailUser,
-		h.isForceEmailOnThirdPartySignup(c.Request.Context()),
-	); err != nil {
+	if err := h.createThirdPartyOAuthChoicePendingSession(c, thirdPartyOAuthChoiceSpec{
+		Identity:           identityRef,
+		SuggestedEmail:     email,
+		ResolvedEmail:      email,
+		RedirectTo:         cb.RedirectTo,
+		BrowserSessionKey:  cb.BrowserSessionKey,
+		UpstreamClaims:     upstreamClaims,
+		CompatEmail:        compatEmail,
+		CompatEmailUser:    compatEmailUser,
+		ForceEmailOnSignup: h.isForceEmailOnThirdPartySignup(c.Request.Context()),
+	}); err != nil {
 		redirectOAuthError(c, frontendCallback, "session_error", "failed to continue oauth login", "")
 		return
 	}
@@ -634,233 +464,13 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
 	return candidateUser, nil
 }
 
-func (h *AuthHandler) findOIDCCompatEmailUser(ctx context.Context, email string) (*dbent.User, error) {
-	client := h.entClient()
-	if client == nil {
-		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
-	}
-
-	email = strings.TrimSpace(strings.ToLower(email))
-	if email == "" ||
-		strings.HasSuffix(email, service.LinuxDoConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.OIDCConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.WeChatConnectSyntheticEmailDomain) ||
-		strings.HasSuffix(email, service.DingTalkConnectSyntheticEmailDomain) {
-		return nil, nil
-	}
-
-	userEntity, err := findUserByNormalizedEmail(ctx, client, email)
-	if err != nil {
-		if errors.Is(err, service.ErrUserNotFound) {
-			return nil, nil
-		}
-		return nil, infraerrors.InternalServer("COMPAT_EMAIL_LOOKUP_FAILED", "failed to look up compat email user").WithCause(err)
-	}
-	return userEntity, nil
-}
-
-func (h *AuthHandler) createOIDCOAuthChoicePendingSession(
-	c *gin.Context,
-	identity service.PendingAuthIdentityKey,
-	suggestedEmail string,
-	resolvedEmail string,
-	redirectTo string,
-	browserSessionKey string,
-	upstreamClaims map[string]any,
-	compatEmail string,
-	compatEmailUser *dbent.User,
-	forceEmailOnSignup bool,
-) error {
-	suggestionEmail := strings.TrimSpace(suggestedEmail)
-	canonicalEmail := strings.TrimSpace(resolvedEmail)
-	if suggestionEmail == "" {
-		suggestionEmail = canonicalEmail
-	}
-
-	completionResponse := map[string]any{
-		"step":                      oauthPendingChoiceStep,
-		"adoption_required":         true,
-		"redirect":                  strings.TrimSpace(redirectTo),
-		"email":                     suggestionEmail,
-		"resolved_email":            canonicalEmail,
-		"existing_account_email":    "",
-		"existing_account_bindable": false,
-		"create_account_allowed":    true,
-		"force_email_on_signup":     forceEmailOnSignup,
-		"choice_reason":             "third_party_signup",
-	}
-	if strings.TrimSpace(compatEmail) != "" {
-		completionResponse["compat_email"] = strings.TrimSpace(compatEmail)
-	}
-	if compatEmailUser != nil {
-		completionResponse["email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_email"] = strings.TrimSpace(compatEmailUser.Email)
-		completionResponse["existing_account_bindable"] = true
-		completionResponse["choice_reason"] = "compat_email_match"
-	}
-	if forceEmailOnSignup && compatEmailUser == nil {
-		completionResponse["choice_reason"] = "force_email_on_signup"
-	}
-
-	resolvedChoiceEmail := suggestionEmail
-	if compatEmailUser != nil {
-		resolvedChoiceEmail = strings.TrimSpace(compatEmailUser.Email)
-	}
-	var targetUserID *int64
-	if compatEmailUser != nil && compatEmailUser.ID > 0 {
-		targetUserID = &compatEmailUser.ID
-	}
-
-	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-		Intent:                 oauthIntentLogin,
-		Identity:               identity,
-		TargetUserID:           targetUserID,
-		ResolvedEmail:          resolvedChoiceEmail,
-		RedirectTo:             redirectTo,
-		BrowserSessionKey:      browserSessionKey,
-		UpstreamIdentityClaims: upstreamClaims,
-		CompletionResponse:     completionResponse,
-	})
-}
-
-type completeOIDCOAuthRequest struct {
-	InvitationCode   string `json:"invitation_code" binding:"required"`
-	AffCode          string `json:"aff_code,omitempty"`
-	AdoptDisplayName *bool  `json:"adopt_display_name,omitempty"`
-	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
-}
-
 // CompleteOIDCOAuthRegistration completes a pending OAuth registration by validating
 // the invitation code and creating the user account.
 // POST /api/v1/auth/oauth/oidc/complete-registration
 func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
-	var req completeOIDCOAuthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
-		return
-	}
-
-	secureCookie := h.isRequestHTTPS(c)
-	sessionToken, err := readOAuthPendingSessionCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthSessionNotFound)
-		return
-	}
-	browserSessionKey, err := readOAuthPendingBrowserCookie(c)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, service.ErrPendingAuthBrowserMismatch)
-		return
-	}
-	pendingSvc, err := h.pendingIdentityService()
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	session, err := pendingSvc.GetBrowserSession(c.Request.Context(), sessionToken, browserSessionKey)
-	if err != nil {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-		response.ErrorFrom(c, err)
-		return
-	}
-	clearPendingCookies := func() {
-		clearOAuthPendingSessionCookie(c, secureCookie)
-		clearOAuthPendingBrowserCookie(c, secureCookie)
-	}
-	if h.tryResumeCommittedSubsiteHandoff(c, session, "oidc", clearPendingCookies) {
-		return
-	}
-	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if updatedSession, handled, err := h.legacyCompleteRegistrationSessionStatus(c, session); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	} else if handled {
-		c.JSON(http.StatusOK, buildPendingOAuthSessionStatusPayload(updatedSession))
-		return
-	} else {
-		session = updatedSession
-	}
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	email := strings.TrimSpace(session.ResolvedEmail)
-	username := pendingSessionStringValue(session.UpstreamIdentityClaims, "username")
-	if email == "" || username == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid"))
-		return
-	}
-
-	client := h.entClient()
-	if client == nil {
-		response.ErrorFrom(c, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready"))
-		return
-	}
-	if err := ensurePendingOAuthRegistrationIdentityAvailable(c.Request.Context(), client, session); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	decision, err := h.ensurePendingOAuthAdoptionDecision(c, session.ID, oauthAdoptionDecisionRequest{
-		AdoptDisplayName: req.AdoptDisplayName,
-		AdoptAvatar:      req.AdoptAvatar,
+	h.completePendingOAuthRegistration(c, completePendingOAuthRegistrationSpec{
+		Provider: "oidc",
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		regCtx,
-		email,
-		username,
-		req.InvitationCode,
-		firstNonEmpty(strings.TrimSpace(req.AffCode), pendingOAuthAffiliateCode(session)),
-		pendingOAuthPromoCode(session),
-		"oidc",
-	)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if err := h.ensureLoginPolicyAllowsUser(regCtx, user); err != nil {
-		if tokenPair != nil {
-			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
-		}
-		response.ErrorFrom(c, err)
-		return
-	}
-	if h.requiresCrossOriginSubsiteHandoff(c.Request.Context(), session) {
-		if err := applyPendingOAuthAdoptionForSubsiteHandoff(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID, "oidc"); err != nil {
-			respondPendingOAuthBindingApplyError(c, err)
-			return
-		}
-		if h.finishSubsiteHandoffAndConsume(c, session, user, "oidc", tokenPair, clearPendingCookies) {
-			markAuthAuditSuccess(c, user.ID, user.Email)
-			h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-		}
-		return
-	}
-	if err := applyPendingOAuthAdoptionAndConsumeSession(c.Request.Context(), client, h.authService, h.userService, session, decision, user.ID); err != nil {
-		respondPendingOAuthBindingApplyError(c, err)
-		return
-	}
-	markAuthAuditSuccess(c, user.ID, user.Email)
-	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
-	clearPendingCookies()
-
-	h.writeOAuthTokenPairWithSubsiteHandoff(c, session, user, "oidc", tokenPair)
 }
 
 func (h *AuthHandler) getOIDCOAuthConfig(ctx context.Context) (config.OIDCConnectConfig, error) {
@@ -931,7 +541,7 @@ func oidcExchangeCode(
 	body := strings.TrimSpace(string(rawBody))
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		providerErr, providerDesc := parseOAuthProviderError(body)
-		return nil, &oidcTokenExchangeError{
+		return nil, &oauthTokenExchangeError{
 			StatusCode:          resp.StatusCode,
 			ProviderError:       providerErr,
 			ProviderDescription: providerDesc,
@@ -941,13 +551,13 @@ func oidcExchangeCode(
 
 	tokenResp, ok := oidcParseTokenResponse(body)
 	if !ok {
-		return nil, &oidcTokenExchangeError{StatusCode: resp.StatusCode, Body: body}
+		return nil, &oauthTokenExchangeError{StatusCode: resp.StatusCode, Body: body}
 	}
 	if strings.TrimSpace(tokenResp.TokenType) == "" {
 		tokenResp.TokenType = "Bearer"
 	}
 	if strings.TrimSpace(tokenResp.AccessToken) == "" && strings.TrimSpace(tokenResp.IDToken) == "" {
-		return nil, &oidcTokenExchangeError{StatusCode: resp.StatusCode, Body: body}
+		return nil, &oauthTokenExchangeError{StatusCode: resp.StatusCode, Body: body}
 	}
 	return tokenResp, nil
 }
@@ -1379,30 +989,6 @@ func oidcFallbackUsername(subject string) string {
 	}
 	sum := sha256.Sum256([]byte(subject))
 	return "oidc_" + hex.EncodeToString(sum[:])[:12]
-}
-
-func oidcSetCookie(c *gin.Context, name, value string, maxAgeSec int, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    value,
-		Path:     oidcOAuthCookiePath,
-		MaxAge:   maxAgeSec,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
-func oidcClearCookie(c *gin.Context, name string, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     name,
-		Value:    "",
-		Path:     oidcOAuthCookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
 }
 
 // tryOIDCVerifiedEmailFastPath 在 OIDC 上游已返回已验证邮箱时尝试跳过 choice/pending 页。

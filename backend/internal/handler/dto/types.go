@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 )
 
 type User struct {
@@ -652,7 +653,7 @@ type RedeemCode struct {
 	NewConcurrency         *int     `json:"new_concurrency,omitempty"`
 
 	// Invoice enrichment (main-site only; omitted for subsites or when invoicing is disabled).
-	Invoice          *service.OrderInvoiceSummary `json:"invoice,omitempty"`
+	Invoice          *invoice.OrderInvoiceSummary `json:"invoice,omitempty"`
 	InvoiceEligible  bool                         `json:"invoice_eligible,omitempty"`
 	InvoiceAmountCNY *float64                     `json:"invoice_amount_cny,omitempty"`
 }

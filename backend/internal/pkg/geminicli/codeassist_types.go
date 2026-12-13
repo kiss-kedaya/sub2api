@@ -1,8 +1,7 @@
 package geminicli
 
 import (
-	"bytes"
-	"encoding/json"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 )
 
 // LoadCodeAssistRequest matches done-hub's internal Code Assist call.
@@ -22,25 +21,8 @@ type TierInfo struct {
 
 // UnmarshalJSON supports both legacy string tiers and object tiers.
 func (t *TierInfo) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 || string(data) == "null" {
-		return nil
-	}
-	if data[0] == '"' {
-		var id string
-		if err := json.Unmarshal(data, &id); err != nil {
-			return err
-		}
-		t.ID = id
-		return nil
-	}
 	type alias TierInfo
-	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	*t = TierInfo(decoded)
-	return nil
+	return oauth.UnmarshalStringOrObject(data, func(id string) { t.ID = id }, (*alias)(t))
 }
 
 type LoadCodeAssistResponse struct {

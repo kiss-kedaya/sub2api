@@ -5,7 +5,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
-	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 )
 
@@ -35,7 +35,7 @@ type scopedAnnouncementReadResponse struct {
 	ReadAt   *time.Time `json:"read_at,omitempty"`
 }
 
-func adminAnnouncementReadResponse(c *gin.Context, items []service.AnnouncementUserReadStatus) any {
+func adminAnnouncementReadResponse(c *gin.Context, items []announcement.AnnouncementUserReadStatus) any {
 	if adminaccess.FromContext(c.Request.Context()) == nil {
 		return items
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,7 +70,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 
 	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "../evil",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 		SMTPPassword:            testToken,
@@ -79,7 +80,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	// 2. Save valid Cloudflare Email Service config without SMTP host/port.
 	dto, err := secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789ABCDEF0123456789ABCDEF",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 		SMTPFromName:            "",
@@ -87,7 +88,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	}, "198.51.100.1")
 	require.NoError(t, err)
 	require.Equal(t, SubsiteSMTPModeCustom, dto.SMTPMode)
-	require.Equal(t, EmailRelayProviderCloudflare, dto.SMTPProvider)
+	require.Equal(t, email.EmailRelayProviderCloudflare, dto.SMTPProvider)
 	require.Equal(t, "0123456789abcdef0123456789abcdef", dto.SMTPCloudflareAccountID)
 	require.True(t, dto.SMTPPasswordConfigured)
 	require.Empty(t, dto.SMTPHost)
@@ -95,7 +96,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	// 3. Updating non-origin field (FromName) without token preserves stored token.
 	dto, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 		SMTPFromName:            "Acme Brand",
@@ -106,7 +107,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	// 4. Changing Account ID without supplying a new token MUST reject (credential-origin binding).
 	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "fedcba9876543210fedcba9876543210",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 	}, "198.51.100.1")
@@ -115,7 +116,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	// 5. Switching from Cloudflare -> SMTP without supplying an SMTP password MUST reject (no token reuse).
 	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:      SubsiteSMTPModeCustom,
-		SMTPProvider:  EmailRelayProviderSMTP,
+		SMTPProvider:  email.EmailRelayProviderSMTP,
 		SMTPHost:      "smtp.sub55.example.test",
 		SMTPPort:      587,
 		SMTPUsername:  "u",
@@ -129,7 +130,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	require.Equal(t, int32(1), suppressionsCalls.Load())
 
 	require.NoError(t, secSvc.TestSMTPConfig(ctx, 55, SubsiteSMTPTestInput{
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 		ToEmail:                 "user@example.test",
@@ -138,7 +139,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 
 	// 7. Test connection rejects changed account ID without new token.
 	err = secSvc.TestSMTPConfig(ctx, 55, SubsiteSMTPTestInput{
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "fedcba9876543210fedcba9876543210",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 	})
@@ -154,7 +155,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	})
 	resolved, err := emailSvc.GetSMTPConfig(subCtx)
 	require.NoError(t, err)
-	require.Equal(t, EmailRelayProviderCloudflare, resolved.Provider)
+	require.Equal(t, email.EmailRelayProviderCloudflare, resolved.Provider)
 	require.Equal(t, "0123456789abcdef0123456789abcdef", resolved.AccountID)
 	require.Equal(t, "Acme Brand", resolved.FromName)
 
@@ -165,7 +166,7 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	// 9. When subsite FromName is blank, white-label tenant SiteName is applied automatically.
 	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 		SMTPFromName:            "",
@@ -186,21 +187,21 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 
 	resolvedLegacy, err := emailSvc.GetSMTPConfig(subCtx)
 	require.NoError(t, err)
-	require.Equal(t, EmailRelayProviderSMTP, resolvedLegacy.Provider)
+	require.Equal(t, email.EmailRelayProviderSMTP, resolvedLegacy.Provider)
 	require.Equal(t, "smtp.legacy-overwrite.example.test", resolvedLegacy.Host)
 	require.Equal(t, "legacy-smtp-password", resolvedLegacy.Password)
 
 	// Saving or testing Cloudflare without a fresh token after a legacy SMTP overwrite MUST reject.
 	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 	}, "198.51.100.1")
 	require.ErrorIs(t, err, ErrSubsiteCloudflareTokenRequired)
 
 	err = secSvc.TestSMTPConfig(ctx, 55, SubsiteSMTPTestInput{
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@sub55.example.test",
 	})
@@ -250,7 +251,7 @@ func TestSubsiteEmailVerify_DefaultsOffAndAllowsCustomCloudflareOptIn(t *testing
 	// 3. Configuring custom Cloudflare sender email without toggling email_verify_enabled keeps registration verify OFF.
 	dto, err := secSvc.UpdateSMTPConfig(ctx, subID, 560, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@partner56.example.test",
 		SMTPFromName:            "Partner Cloud",
@@ -264,7 +265,7 @@ func TestSubsiteEmailVerify_DefaultsOffAndAllowsCustomCloudflareOptIn(t *testing
 	enableVerify := true
 	dto, err = secSvc.UpdateSMTPConfig(ctx, subID, 560, SubsiteSMTPUpdateInput{
 		SMTPMode:                SubsiteSMTPModeCustom,
-		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPProvider:            email.EmailRelayProviderCloudflare,
 		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
 		SMTPFromEmail:           "noreply@partner56.example.test",
 		SMTPFromName:            "Partner Cloud",
@@ -328,6 +329,6 @@ func (f *failingEmailVerifySecurityReader) GetCaptchaConfig(context.Context, int
 func (f *failingEmailVerifySecurityReader) GetOAuthProviderConfig(context.Context, int64, string) (*SubsiteResolvedOAuthConfig, error) {
 	return nil, f.err
 }
-func (f *failingEmailVerifySecurityReader) GetSMTPConfig(context.Context, int64) (string, *SMTPConfig, bool, error) {
+func (f *failingEmailVerifySecurityReader) GetSMTPConfig(context.Context, int64) (string, *email.SMTPConfig, bool, error) {
 	return "", nil, false, f.err
 }

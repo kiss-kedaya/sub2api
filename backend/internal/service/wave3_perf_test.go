@@ -9,8 +9,86 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/stretchr/testify/require"
 )
+
+type announcementRepoStub struct {
+	item         *announcement.Announcement
+	activeItems  []announcement.Announcement
+	lastScope    announcement.AnnouncementActiveScope
+	scopedCalled bool
+}
+
+func (s *announcementRepoStub) Create(_ context.Context, a *announcement.Announcement) error {
+	s.item = a
+	return nil
+}
+
+func (s *announcementRepoStub) GetByID(_ context.Context, _ int64) (*announcement.Announcement, error) {
+	if s.item == nil {
+		return nil, announcement.ErrAnnouncementNotFound
+	}
+	return s.item, nil
+}
+
+func (s *announcementRepoStub) Update(_ context.Context, a *announcement.Announcement) error {
+	s.item = a
+	return nil
+}
+
+func (*announcementRepoStub) Delete(context.Context, int64) error { return nil }
+
+func (*announcementRepoStub) List(context.Context, pagination.PaginationParams, announcement.AnnouncementListFilters) ([]announcement.Announcement, *pagination.PaginationResult, error) {
+	return nil, nil, nil
+}
+
+func (s *announcementRepoStub) ListActive(context.Context, time.Time) ([]announcement.Announcement, error) {
+	return s.activeItems, nil
+}
+
+func (s *announcementRepoStub) ListActiveForScope(_ context.Context, _ time.Time, scope announcement.AnnouncementActiveScope) ([]announcement.Announcement, error) {
+	s.scopedCalled = true
+	s.lastScope = scope
+	var out []announcement.Announcement
+	for _, a := range s.activeItems {
+		if announcement.MatchesScope(scope, a) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+type annStubUserRepo struct {
+	UserRepository
+	users []User
+}
+
+func (r *annStubUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	for i := range r.users {
+		if r.users[i].ID == id {
+			cp := r.users[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrUserNotFound
+}
+
+func (r *annStubUserRepo) ListWithFilters(_ context.Context, params pagination.PaginationParams, _ UserListFilters) ([]User, *pagination.PaginationResult, error) {
+	return r.users, &pagination.PaginationResult{Total: int64(len(r.users)), Page: params.Page, PageSize: params.PageSize}, nil
+}
+
+type annStubReadRepo struct {
+	announcement.AnnouncementReadRepository
+}
+
+func (*annStubReadRepo) GetReadMapByUser(context.Context, int64, []int64) (map[int64]time.Time, error) {
+	return map[int64]time.Time{}, nil
+}
+
+func (*annStubReadRepo) GetReadMapByUsers(context.Context, int64, []int64) (map[int64]time.Time, error) {
+	return map[int64]time.Time{}, nil
+}
 
 type wave3CountingUserSubRepo struct {
 	UserSubscriptionRepository
@@ -64,8 +142,8 @@ func TestAnnouncementService_SkipsAndBatchesSubscriptionLookups(t *testing.T) {
 	}
 
 	// Non-subscription announcement: zero subscription queries on SummaryForUser & ListUserReadStatus.
-	plainAnn := Announcement{ID: 10, Status: AnnouncementStatusActive, Title: "All Users"}
-	annRepo := &announcementRepoStub{item: &plainAnn, activeItems: []Announcement{plainAnn}}
+	plainAnn := announcement.Announcement{ID: 10, Status: announcement.AnnouncementStatusActive, Title: "All Users"}
+	annRepo := &announcementRepoStub{item: &plainAnn, activeItems: []announcement.Announcement{plainAnn}}
 	svc := NewAnnouncementService(annRepo, &annStubReadRepo{}, userRepo, subRepo)
 
 	total, unread, err := svc.SummaryForUser(ctx, 1)
@@ -83,9 +161,9 @@ func TestAnnouncementService_SkipsAndBatchesSubscriptionLookups(t *testing.T) {
 	require.Zero(t, subRepo.batchCalls.Load())
 
 	// Subscription-targeted announcement: ListUserReadStatus uses single batch call instead of N+1.
-	subTargeted := Announcement{
+	subTargeted := announcement.Announcement{
 		ID:     11,
-		Status: AnnouncementStatusActive,
+		Status: announcement.AnnouncementStatusActive,
 		Title:  "Sub Only",
 		Targeting: domain.AnnouncementTargeting{
 			AnyOf: []domain.AnnouncementConditionGroup{

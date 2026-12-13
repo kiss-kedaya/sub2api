@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -101,13 +102,13 @@ func TestUpdateSettings_InvoiceAuditSnapshotAndWhitespaceSecrets(t *testing.T) {
 	baseRepo := &settingHandlerRepoStub{
 		values: map[string]string{
 			service.SettingKeySiteName:                   "Before Site",
-			service.SettingKeyInvoiceEnabled:             "true",
-			service.SettingKeyInvoiceAPIBaseURL:          "https://invoice.example.com",
-			service.SettingKeyInvoiceAPIKey:              encAPIKey,
-			service.SettingKeyInvoiceWebhookSecret:       encWebhookSecret,
-			service.SettingKeyInvoiceFeeSurchargePercent: "1",
-			service.SettingKeyInvoiceDefaultItem:         "技术服务费",
-			service.SettingKeyInvoiceMinAmountCNY:        "0.01",
+			invoice.SettingKeyInvoiceEnabled:             "true",
+			invoice.SettingKeyInvoiceAPIBaseURL:          "https://invoice.example.com",
+			invoice.SettingKeyInvoiceAPIKey:              encAPIKey,
+			invoice.SettingKeyInvoiceWebhookSecret:       encWebhookSecret,
+			invoice.SettingKeyInvoiceFeeSurchargePercent: "1",
+			invoice.SettingKeyInvoiceDefaultItem:         "技术服务费",
+			invoice.SettingKeyInvoiceMinAmountCNY:        "0.01",
 		},
 	}
 	repo := &hookableSettingRepo{settingHandlerRepoStub: baseRepo}
@@ -131,8 +132,8 @@ func TestUpdateSettings_InvoiceAuditSnapshotAndWhitespaceSecrets(t *testing.T) {
 	}, authPrepare)
 	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
 	require.Empty(t, capture.invoiceAuditChangedList(), "whitespace-only secrets must not produce audit log")
-	require.Equal(t, encAPIKey, baseRepo.values[service.SettingKeyInvoiceAPIKey])
-	require.Equal(t, encWebhookSecret, baseRepo.values[service.SettingKeyInvoiceWebhookSecret])
+	require.Equal(t, encAPIKey, baseRepo.values[invoice.SettingKeyInvoiceAPIKey])
+	require.Equal(t, encWebhookSecret, baseRepo.values[invoice.SettingKeyInvoiceWebhookSecret])
 
 	// 2. Invalid invoice patch (3-decimal surcharge) MUST fail fast in ValidateConfigUpdate
 	// BEFORE mutating unrelated general settings (site_name).
@@ -156,7 +157,7 @@ func TestUpdateSettings_InvoiceAuditSnapshotAndWhitespaceSecrets(t *testing.T) {
 	repo.onSetMultiple = func(settings map[string]string) {
 		if _, isGeneralWrite := settings[service.SettingKeySiteName]; isGeneralWrite {
 			simulatedConcurrentOnce.Do(func() {
-				baseRepo.values[service.SettingKeyInvoiceFeeSurchargePercent] = "2.5"
+				baseRepo.values[invoice.SettingKeyInvoiceFeeSurchargePercent] = "2.5"
 			})
 		}
 	}

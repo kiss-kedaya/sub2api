@@ -14,6 +14,7 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,7 +22,7 @@ import (
 type PaymentHandler struct {
 	paymentService *service.PaymentService
 	configService  *service.PaymentConfigService
-	invoiceService *service.InvoiceService
+	invoiceService *invoice.InvoiceService
 	cfg            *config.Config
 }
 
@@ -742,7 +743,7 @@ type PaymentOrderResult struct {
 	RefundRequestReason *string                      `json:"refund_request_reason,omitempty"`
 	PlanID              *int64                       `json:"plan_id,omitempty"`
 	ProviderInstanceID  *string                      `json:"provider_instance_id,omitempty"`
-	Invoice             *service.OrderInvoiceSummary `json:"invoice,omitempty"`
+	Invoice             *invoice.OrderInvoiceSummary `json:"invoice,omitempty"`
 }
 
 func sanitizePaymentOrdersForResponse(orders []*service.PaymentOrder) []PaymentOrderResult {

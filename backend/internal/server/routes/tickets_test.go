@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -41,53 +42,53 @@ func (r *ticketRouteUsers) UpdateUserLastActiveAt(context.Context, int64, time.T
 }
 
 type ticketRouteRepo struct {
-	service.TicketRepository
-	filter    service.TicketFilter
-	created   *service.CreateTicketInput
+	ticket.TicketRepository
+	filter    ticket.TicketFilter
+	created   *ticket.CreateTicketInput
 	lastRead  int64
-	uploaded  *service.TicketAttachmentRecord
+	uploaded  *ticket.TicketAttachmentRecord
 	deletedID int64
-	stats     *service.TicketStats
+	stats     *ticket.TicketStats
 }
 
-func (r *ticketRouteRepo) List(_ context.Context, a service.TicketActor, f service.TicketFilter) ([]service.Ticket, int64, error) {
+func (r *ticketRouteRepo) List(_ context.Context, a ticket.TicketActor, f ticket.TicketFilter) ([]ticket.Ticket, int64, error) {
 	r.filter = f
-	return []service.Ticket{{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}}, 1, nil
+	return []ticket.Ticket{{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}}, 1, nil
 }
-func (r *ticketRouteRepo) Stats(context.Context, service.TicketActor) (*service.TicketStats, error) {
+func (r *ticketRouteRepo) Stats(context.Context, ticket.TicketActor) (*ticket.TicketStats, error) {
 	if r.stats != nil {
 		cp := *r.stats
 		return &cp, nil
 	}
-	return &service.TicketStats{Total: 1, Open: 1, Unread: 1, CanCreate: false}, nil
+	return &ticket.TicketStats{Total: 1, Open: 1, Unread: 1, CanCreate: false}, nil
 }
-func (r *ticketRouteRepo) Detail(_ context.Context, a service.TicketActor, id, before int64) (*service.TicketDetail, error) {
+func (r *ticketRouteRepo) Detail(_ context.Context, a ticket.TicketActor, id, before int64) (*ticket.TicketDetail, error) {
 	if id != 10 || (!a.Admin && a.UserID != 7) {
-		return nil, service.ErrTicketNotFound
+		return nil, ticket.ErrTicketNotFound
 	}
-	return &service.TicketDetail{Ticket: &service.Ticket{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}, Messages: []service.TicketMessage{}, Requester: &service.TicketRequester{ID: 7, Username: "requester", Email: "requester@example.test", Balance: 12.5}}, nil
+	return &ticket.TicketDetail{Ticket: &ticket.Ticket{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}, Messages: []ticket.TicketMessage{}, Requester: &ticket.TicketRequester{ID: 7, Username: "requester", Email: "requester@example.test", Balance: 12.5}}, nil
 }
-func (r *ticketRouteRepo) Create(_ context.Context, _ service.TicketActor, in service.CreateTicketInput, _ string) (int64, error) {
+func (r *ticketRouteRepo) Create(_ context.Context, _ ticket.TicketActor, in ticket.CreateTicketInput, _ string) (int64, error) {
 	r.created = &in
 	return 10, nil
 }
-func (r *ticketRouteRepo) Mutate(_ context.Context, a service.TicketActor, id int64, _, _ string, fn func(*service.Ticket) (*service.TicketChange, error)) error {
+func (r *ticketRouteRepo) Mutate(_ context.Context, a ticket.TicketActor, id int64, _, _ string, fn func(*ticket.Ticket) (*ticket.TicketChange, error)) error {
 	if id != 10 || (!a.Admin && a.UserID != 7) {
-		return service.ErrTicketNotFound
+		return ticket.ErrTicketNotFound
 	}
-	_, err := fn(&service.Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"})
+	_, err := fn(&ticket.Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"})
 	return err
 }
-func (r *ticketRouteRepo) MarkRead(_ context.Context, a service.TicketActor, id, last int64) error {
+func (r *ticketRouteRepo) MarkRead(_ context.Context, a ticket.TicketActor, id, last int64) error {
 	if id != 10 || (!a.Admin && a.UserID != 7) {
-		return service.ErrTicketNotFound
+		return ticket.ErrTicketNotFound
 	}
 	r.lastRead = last
 	return nil
 }
-func (r *ticketRouteRepo) UploadAttachment(_ context.Context, _ service.TicketActor, rec service.TicketAttachmentRecord) (*service.TicketAttachment, error) {
+func (r *ticketRouteRepo) UploadAttachment(_ context.Context, _ ticket.TicketActor, rec ticket.TicketAttachmentRecord) (*ticket.TicketAttachment, error) {
 	r.uploaded = &rec
-	return &service.TicketAttachment{
+	return &ticket.TicketAttachment{
 		ID:          55,
 		FileName:    rec.FileName,
 		ContentType: rec.ContentType,
@@ -97,12 +98,12 @@ func (r *ticketRouteRepo) UploadAttachment(_ context.Context, _ service.TicketAc
 		CreatedAt:   time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC),
 	}, nil
 }
-func (r *ticketRouteRepo) GetAttachment(_ context.Context, a service.TicketActor, ticketID, attachmentID int64) (*service.TicketAttachmentContent, error) {
+func (r *ticketRouteRepo) GetAttachment(_ context.Context, a ticket.TicketActor, ticketID, attachmentID int64) (*ticket.TicketAttachmentContent, error) {
 	if ticketID != 10 || attachmentID != 55 || (!a.Admin && a.UserID != 7) {
-		return nil, service.ErrTicketAttachmentNotFound
+		return nil, ticket.ErrTicketAttachmentNotFound
 	}
-	return &service.TicketAttachmentContent{
-		TicketAttachment: service.TicketAttachment{
+	return &ticket.TicketAttachmentContent{
+		TicketAttachment: ticket.TicketAttachment{
 			ID:          55,
 			FileName:    "shot.png",
 			ContentType: "image/png",
@@ -113,7 +114,7 @@ func (r *ticketRouteRepo) GetAttachment(_ context.Context, a service.TicketActor
 		Data: []byte{0x89, 0x50, 0x4e, 0x47},
 	}, nil
 }
-func (r *ticketRouteRepo) DeletePendingAttachment(_ context.Context, _ service.TicketActor, attachmentID int64) error {
+func (r *ticketRouteRepo) DeletePendingAttachment(_ context.Context, _ ticket.TicketActor, attachmentID int64) error {
 	r.deletedID = attachmentID
 	return nil
 }
@@ -423,7 +424,7 @@ func TestTicketRoutesMinBalanceGateHTTPContract(t *testing.T) {
 	cfg.JWT.AccessTokenExpireMinutes = 60
 	auth := service.NewAuthService(nil, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	userService := service.NewUserService(users, nil, nil, nil)
-	repo := &ticketRouteRepo{stats: &service.TicketStats{Total: 0, CanCreate: true}}
+	repo := &ticketRouteRepo{stats: &ticket.TicketStats{Total: 0, CanCreate: true}}
 	h := &handler.Handlers{Admin: &handler.AdminHandlers{}, Ticket: handler.NewTicketHandler(service.NewTicketService(repo, users))}
 	r := gin.New()
 	v1 := r.Group("/api/v1")
@@ -457,7 +458,7 @@ func TestTicketRoutesMinBalanceGateHTTPContract(t *testing.T) {
 	require.Equal(t, 403, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"reason":"TICKET_MIN_BALANCE_REQUIRED"`)
 
-	repo.stats = &service.TicketStats{Total: 1, Open: 1, CanCreate: true}
+	repo.stats = &ticket.TicketStats{Total: 1, Open: 1, CanCreate: true}
 	w = ticketMultipartUpload(t, r, "/api/v1/tickets/attachments", token, "file", "reply.png", pngBuf.Bytes())
 	require.Equal(t, 200, w.Code, w.Body.String())
 

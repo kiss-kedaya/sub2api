@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -624,13 +625,13 @@ func TestBalanceLowEmail_NotifyInsufficientBalanceRepeatsEveryMinuteAcrossReplic
 }
 
 func TestBalanceLowEmail_RateGuardExemptsDailyCapButSkipsSyntheticDomains(t *testing.T) {
-	guard := newEmailRateGuard()
+	guard := email.NewRateGuard()
 	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
-	guard.now = func() time.Time { return now }
+	guard.SetNowFunc(func() time.Time { return now })
 
 	// Balance-low reminders must NOT stop after the 10/day global non-transactional cap.
-	for i := 0; i < emailGuardGlobalNonTransactionalDailyCap+5; i++ {
-		allowed, reason := guard.allow(context.Background(), nil, NotificationEmailSendInput{
+	for i := 0; i < email.EmailGuardGlobalNonTransactionalDailyCap+5; i++ {
+		allowed, reason := guard.Allow(context.Background(), nil, email.NotificationSendInput{
 			Event:          NotificationEmailEventBalanceLow,
 			RecipientEmail: "active-user@example.com",
 		})
@@ -639,7 +640,7 @@ func TestBalanceLowEmail_RateGuardExemptsDailyCapButSkipsSyntheticDomains(t *tes
 
 	// Synthetic/unroutable domains must still be fast-skipped before SMTP.
 	for _, synthetic := range []string{"u@fake.local", "u@demo.test", "u@localhost"} {
-		allowed, reason := guard.allow(context.Background(), nil, NotificationEmailSendInput{
+		allowed, reason := guard.Allow(context.Background(), nil, email.NotificationSendInput{
 			Event:          NotificationEmailEventBalanceLow,
 			RecipientEmail: synthetic,
 		})

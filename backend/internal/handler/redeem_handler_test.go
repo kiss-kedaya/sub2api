@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -169,7 +170,7 @@ func (s *redeemHistoryInvoiceSettingRepo) Delete(_ context.Context, key string) 
 
 type redeemHistoryInvoiceRepoStub struct {
 	userSubsiteID int64
-	activeMap     map[int64]service.OrderInvoiceSummary
+	activeMap     map[int64]invoice.OrderInvoiceSummary
 }
 
 func (r *redeemHistoryInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
@@ -178,47 +179,47 @@ func (r *redeemHistoryInvoiceRepoStub) WithConfigLock(ctx context.Context, fn fu
 func (r *redeemHistoryInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, int64, error) {
 	return decimal.NewFromInt(100), decimal.Zero, r.userSubsiteID, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleOrder, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]invoice.InvoiceEligibleOrder, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleRedeemCode, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]invoice.InvoiceEligibleRedeemCode, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*service.InvoiceRequest, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) CreateInvoiceRequestAtomic(context.Context, service.CreateInvoiceRequestAtomicInput) (*service.InvoiceRequest, float64, bool, error) {
+func (r *redeemHistoryInvoiceRepoStub) CreateInvoiceRequestAtomic(context.Context, invoice.CreateInvoiceRequestAtomicInput) (*invoice.InvoiceRequest, float64, bool, error) {
 	return nil, 0, false, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*service.InvoiceRequest, bool, error) {
+func (r *redeemHistoryInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*invoice.InvoiceRequest, bool, error) {
 	return nil, false, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*service.InvoiceRequest, error) {
+func (r *redeemHistoryInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*service.InvoiceRequest, error) {
+func (r *redeemHistoryInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) RejectPendingRequestAtomic(context.Context, int64, int64, string) (*service.InvoiceRequest, float64, error) {
+func (r *redeemHistoryInvoiceRepoStub) RejectPendingRequestAtomic(context.Context, int64, int64, string) (*invoice.InvoiceRequest, float64, error) {
 	return nil, 0, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, service.ApplyUpstreamStateInput) (*service.InvoiceRequest, float64, bool, error) {
+func (r *redeemHistoryInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, invoice.ApplyUpstreamStateInput) (*invoice.InvoiceRequest, float64, bool, error) {
 	return nil, 0, false, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetByID(context.Context, int64) (*service.InvoiceRequest, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetByID(context.Context, int64) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*service.InvoiceRequest, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) List(context.Context, service.InvoiceListParams) (*service.InvoiceListResult, error) {
-	return &service.InvoiceListResult{}, nil
+func (r *redeemHistoryInvoiceRepoStub) List(context.Context, invoice.InvoiceListParams) (*invoice.InvoiceListResult, error) {
+	return &invoice.InvoiceListResult{}, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+func (r *redeemHistoryInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]invoice.OrderInvoiceSummary, error) {
 	return nil, nil
 }
-func (r *redeemHistoryInvoiceRepoStub) GetActiveRedeemInvoiceMap(_ context.Context, _ int64, ids []int64) (map[int64]service.OrderInvoiceSummary, error) {
-	out := make(map[int64]service.OrderInvoiceSummary)
+func (r *redeemHistoryInvoiceRepoStub) GetActiveRedeemInvoiceMap(_ context.Context, _ int64, ids []int64) (map[int64]invoice.OrderInvoiceSummary, error) {
+	out := make(map[int64]invoice.OrderInvoiceSummary)
 	for _, id := range ids {
 		if s, ok := r.activeMap[id]; ok {
 			out[id] = s
@@ -254,13 +255,13 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	repo := &historyRepo{items: sampleItems}
 	settingRepo := &redeemHistoryInvoiceSettingRepo{
 		vals: map[string]string{
-			service.SettingKeyInvoiceEnabled:        "true",
+			invoice.SettingKeyInvoiceEnabled:        "true",
 			service.SettingSubscriptionUSDToCNYRate: "7.2", // must NOT affect 1:1 balance rate
 		},
 	}
 	invRepo := &redeemHistoryInvoiceRepoStub{
-		activeMap: map[int64]service.OrderInvoiceSummary{
-			8: {InvoiceRequestID: 90, InvoiceNo: "INV-2", Status: service.InvoiceStatusCompleted, RedFlushStatus: service.InvoiceRedFlushNone, Downloadable: true},
+		activeMap: map[int64]invoice.OrderInvoiceSummary{
+			8: {InvoiceRequestID: 90, InvoiceNo: "INV-2", Status: invoice.InvoiceStatusCompleted, RedFlushStatus: invoice.InvoiceRedFlushNone, Downloadable: true},
 		},
 	}
 	invSvc := service.NewInvoiceService(invRepo, settingRepo, nil, nil, nil, payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef")))
@@ -394,7 +395,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	repo.items = sampleItems
 
 	// 7. Disabled invoice feature omits all invoice fields.
-	settingRepo.vals[service.SettingKeyInvoiceEnabled] = "false"
+	settingRepo.vals[invoice.SettingKeyInvoiceEnabled] = "false"
 	wOff := httptest.NewRecorder()
 	cOff, _ := gin.CreateTestContext(wOff)
 	cOff.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history", nil)

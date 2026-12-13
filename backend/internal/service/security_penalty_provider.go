@@ -2,6 +2,7 @@ package service
 
 import (
 	"database/sql"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"log/slog"
 )
 
@@ -22,7 +23,7 @@ func ProvideContentModerationWithPenalties(
 	apiKeys APIKeyRepository,
 	proxies ProxyRepository,
 	invalidator APIKeyAuthCacheInvalidator,
-	email *EmailService,
+	email *subemail.EmailService,
 	penalties *SecurityPenaltyService,
 	opsService *OpsService,
 	auditLog *AuditLogService,

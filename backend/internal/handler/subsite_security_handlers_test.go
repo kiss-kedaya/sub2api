@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -375,8 +376,8 @@ func TestSubsiteSecurity_SharedContract_H5_B1_InvalidRequest(t *testing.T) {
 		},
 	}
 	annRepo := &fakeConsoleAnnouncementRepo{
-		items: map[int64]*service.Announcement{
-			5: {ID: 5, SubsiteID: &subID, Title: "Old Title", Content: "Old Content", Status: service.AnnouncementStatusActive, StartsAt: &origStart, EndsAt: &origEnd},
+		items: map[int64]*announcement.Announcement{
+			5: {ID: 5, SubsiteID: &subID, Title: "Old Title", Content: "Old Content", Status: announcement.AnnouncementStatusActive, StartsAt: &origStart, EndsAt: &origEnd},
 		},
 	}
 	annSvc := service.NewAnnouncementService(annRepo, nil, nil, nil)

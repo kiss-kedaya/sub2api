@@ -50,6 +50,14 @@ func (s *EmailQueueService) SetSubsiteTenantResolver(resolver SubsiteTenantResol
 	s.subsiteResolver = resolver
 }
 
+// SubsiteTenantResolver returns the attached subsite tenant resolver, or nil.
+func (s *EmailQueueService) SubsiteTenantResolver() SubsiteTenantResolver {
+	if s == nil {
+		return nil
+	}
+	return s.subsiteResolver
+}
+
 // TaskChan returns the underlying task channel.
 func (s *EmailQueueService) TaskChan() chan EmailTask {
 	if s == nil {
@@ -208,9 +216,25 @@ func (s *EmailQueueService) EnqueuePasswordResetWithSubsite(subsiteID int64, ema
 	}
 }
 
+// NewEmailQueueServiceForTest creates a buffered EmailQueueService without starting worker goroutines.
+func NewEmailQueueServiceForTest(bufferSize int) *EmailQueueService {
+	if bufferSize <= 0 {
+		bufferSize = 1
+	}
+	return &EmailQueueService{
+		taskChan: make(chan EmailTask, bufferSize),
+		stopChan: make(chan struct{}),
+	}
+}
+
 // Stop 停止队列服务
 func (s *EmailQueueService) Stop() {
-	close(s.stopChan)
+	if s == nil {
+		return
+	}
+	if s.stopChan != nil {
+		close(s.stopChan)
+	}
 	s.wg.Wait()
 	logger.LegacyPrintf("service.email_queue", "%s", "[EmailQueue] All workers stopped")
 }
