@@ -1416,6 +1416,9 @@ func ProvideSubsiteService(
 		// group visibility/overlays respect subsite distribution & pricing.
 		apiKeyService.SetSubsiteService(svc)
 		svc.SetAuthCacheInvalidator(apiKeyService)
+		if bc := apiKeyService.BillingCacheService(); bc != nil {
+			svc.SetBillingCacheService(bc)
+		}
 	}
 	startBackgroundJob(svc.StartInvalidationSubscriber)
 	return svc

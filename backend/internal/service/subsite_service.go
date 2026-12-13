@@ -948,6 +948,7 @@ type cachedSubsiteBrandEntry struct {
 type SubsiteService struct {
 	repo                 SubsiteRepository
 	bonusRepo            SubsiteBonusRepository
+	billingCacheService  *BillingCacheService
 	cfg                  *config.Config
 	settingService       *SettingService
 	dnsResolver          SubsiteDNSResolver
@@ -961,7 +962,7 @@ type SubsiteService struct {
 	userBrandCache      *gocache.Cache
 	pricingCache        *gocache.Cache
 	pricingCacheGen     atomic.Uint64
-	userSubsiteIDCache  *gocache.Cache
+	userSubsiteIDCache  *shardedUserSubsiteCache
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
 	cnameTargetCache    *gocache.Cache
@@ -1030,7 +1031,7 @@ func NewSubsiteService(
 		tenantByIDCache:     gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		userBrandCache:      gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		pricingCache:        gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
-		userSubsiteIDCache:  gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
+		userSubsiteIDCache:  newShardedUserSubsiteCache(userSubsiteCacheDefaultMaxSize, subsiteCacheCleanupInterval),
 		distGroupsCache:     gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		ownerSubsiteCache:   gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
 		cnameTargetCache:    gocache.New(subsiteTenantCachePositiveTTL, subsiteCacheCleanupInterval),
@@ -2147,7 +2148,7 @@ func (s *SubsiteService) InvalidateUserSubsiteCache(userID int64) {
 		s.userBrandCache.Delete(fmt.Sprintf("ubrand:%d", userID))
 	}
 	if s.userSubsiteIDCache != nil {
-		s.userSubsiteIDCache.Delete(fmt.Sprintf("usid:%d", userID))
+		s.userSubsiteIDCache.Delete(userID)
 	}
 }
 

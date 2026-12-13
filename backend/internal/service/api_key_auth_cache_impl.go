@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/dgraph-io/ristretto"
 )
 
@@ -545,10 +546,19 @@ func (s *APIKeyService) getAuthCacheEntryL2ForPlaintext(ctx context.Context, key
 }
 
 func prepareAuthCacheEntryForL1(entry *APIKeyAuthCacheEntry) {
-	if entry == nil || entry.Snapshot == nil || entry.Snapshot.Group == nil {
+	if entry == nil || entry.Snapshot == nil {
 		return
 	}
-	g := entry.Snapshot.Group
+	snap := entry.Snapshot
+	if !snap.ipRulesCompiled {
+		snap.compiledIPWhitelist = ip.CompileIPRules(snap.IPWhitelist)
+		snap.compiledIPBlacklist = ip.CompileIPRules(snap.IPBlacklist)
+		snap.ipRulesCompiled = true
+	}
+	if snap.Group == nil {
+		return
+	}
+	g := snap.Group
 	if !g.videoModelPricesNormalized {
 		g.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
 		g.videoModelPricesNormalized = true
@@ -719,6 +729,7 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 	}
 	isTeam := apiKey.TeamID != nil && *apiKey.TeamID > 0
 	if canCache && ((isTeam && s.teamInvalidationSeq.Load() == preLocalSeq) || (!isTeam && s.userInvalidationSeq.Load() == preUserLocalSeq)) {
+		prepareAuthCacheEntryForL1(entry)
 		s.setAuthCacheEntry(ctx, targetCacheKey, entry, s.authCfg.l2TTL)
 	}
 	return entry, nil
@@ -1237,7 +1248,12 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			QuotaUsed:  snapshot.TeamMember.QuotaUsed,
 		}
 	}
-	s.compileAPIKeyIPRules(apiKey)
+	if snapshot.ipRulesCompiled {
+		apiKey.CompiledIPWhitelist = snapshot.compiledIPWhitelist
+		apiKey.CompiledIPBlacklist = snapshot.compiledIPBlacklist
+	} else {
+		s.compileAPIKeyIPRules(apiKey)
+	}
 	return apiKey
 }
 

@@ -961,6 +961,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(ctx, c, resp)
+	defer directOutcome.Finish()
 
 	clientOutputCommitted := false
 	if isPreOutputFailoverDisabled(ctx) {
@@ -1025,9 +1027,12 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return false
 		}
 		errorEventSent = true
+		directOutcome.Enable()
+		directOutcome.MarkFailed()
 		if _, werr := w.Write(streamengine.FormatAnthropicErrorSSE(reason, message)); werr != nil {
 			return false
 		}
+		directOutcome.MarkOutputCommitted()
 		flusher.Flush()
 		MarkResponseCommitted(c)
 		if !clientOutputCommitted {
@@ -1138,6 +1143,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		if dataLine == "[DONE]" {
 			sawTerminalEvent = true
+			directOutcome.MarkCompleted()
 			return formatSSEBlock(eventName, dataLine), true, true, nil, nil
 		}
 
@@ -1159,6 +1165,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				lastObservedOutputBytes, sseUnescapeBuf = observeAnthropicFastDeltaProgress(progress, fast.deltaType, fast.deltaPayloadRaw, sseUnescapeBuf)
 				if cap(sseUnescapeBuf) > sseLoopScratchRetainCap {
 					sseUnescapeBuf = nil
+				}
+				if lastObservedOutputBytes > 0 && fast.deltaType == "text_delta" {
+					directOutcome.Enable()
+					directOutcome.MarkTextDelta()
 				}
 				if useNoopDeltaKeepalive && fast.hasIndex && claudeCodeKeepaliveFieldForDeltaType(fast.deltaType) != "" {
 					noopDeltaKeepaliveBlockIndex = fast.index
@@ -1184,6 +1194,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 			case "message_stop":
 				sawTerminalEvent = true
+				directOutcome.MarkCompleted()
 				if useNoopDeltaKeepalive {
 					noopDeltaKeepaliveBlockIndex = -1
 					noopDeltaKeepaliveDeltaType = ""
@@ -1191,6 +1202,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 			if !sawTerminalEvent && strings.EqualFold(eventName, "message_stop") {
 				sawTerminalEvent = true
+				directOutcome.MarkCompleted()
 			}
 			return formatSSEBlock(eventName, dataLine), true, false, nil, nil
 		}
@@ -1215,9 +1227,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if eventName == "" {
 						eventName = eventType
 					}
+					directOutcome.MarkExpectsTerminal()
 					usagePatch := lifecycle.extractUsagePatch()
 					if strings.EqualFold(eventName, "message_stop") {
 						sawTerminalEvent = true
+						directOutcome.MarkCompleted()
 					}
 					return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
 				}
@@ -1319,8 +1333,18 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		usagePatch := s.extractSSEUsagePatch(event)
+		directOutcome.ObserveEvent(eventType)
+		if eventType == "content_block_delta" && lastObservedOutputBytes > 0 {
+			if delta, ok := event["delta"].(map[string]any); ok {
+				if text, ok := delta["text"].(string); ok && text != "" {
+					directOutcome.Enable()
+					directOutcome.MarkTextDelta()
+				}
+			}
+		}
 		if anthropicStreamEventIsTerminal(eventName, dataLine) {
 			sawTerminalEvent = true
+			directOutcome.MarkCompleted()
 		}
 		if !eventChanged {
 			return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
@@ -1393,6 +1417,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 仅在下方 LegacyPrintf 内部日志中保留供运维诊断。
 				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(readErr)
 				if !c.Writer.Written() {
+					directOutcome.Disable()
 					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.Err)
 					body, _ := json.Marshal(map[string]any{
 						"type": "error",
@@ -1470,12 +1495,14 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				if len(outputBlock) > 0 {
 					wroteBlock := false
 					if !clientDisconnected {
+						directOutcome.Enable()
 						restored := restoreToolNamesInBytes(outputBlock, toolRewrite)
 						if _, werr := w.Write(restored); werr != nil {
 							// 立即关闭上游，不再排空。不 break：本事件携带的 usage 仍要合并，
 							// 已读入队列的帧也继续处理；后续写入由 clientDisconnected 守卫跳过。
 							markClientGone("client write failed")
 						} else {
+							directOutcome.MarkOutputCommitted()
 							wroteBlock = true
 							lastDataAt = time.Now()
 							if pump.QueueDrained() || !firstEventFlushed || sawTerminalEvent || isDone {

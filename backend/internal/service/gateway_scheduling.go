@@ -266,11 +266,11 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] load-aware enabled: group_id=%v model=%s session=%s platform=%s", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), platform)
 	}
 
-	accounts, useMixed, err := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+	accounts, useMixed, err := s.listSchedulableAccountPtrs(ctx, groupID, platform, hasForcePlatform)
 	if err != nil {
 		return nil, err
 	}
-	accounts, unsupported := filterAccountsSupportingRequestedModel(accounts, requestedModel)
+	accounts, unsupported := filterAccountPtrsSupportingRequestedModel(accounts, requestedModel)
 	if len(accounts) == 0 {
 		if unsupported > 0 && strings.TrimSpace(requestedModel) != "" {
 			return nil, noAvailableAccountsDueToModelSupport(requestedModel, unsupported)
@@ -281,14 +281,9 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		return nil, noAvailableAccountsDetail(requestedModel,
 			fmt.Sprintf("group=%v platform=%s schedulable_accounts=0", derefGroupID(groupID), platform))
 	}
-	ctx = s.withWindowCostPrefetch(ctx, accounts)
-	ctx = s.withRPMPrefetch(ctx, accounts)
+	ctx = s.withWindowCostPrefetchPtrs(ctx, accounts)
+	ctx = s.withRPMPrefetchPtrs(ctx, accounts)
 
-	// 提前构建 accountByID（供 Layer 1 和 Layer 1.5 使用）
-	accountByID := make(map[int64]*Account, len(accounts))
-	for i := range accounts {
-		accountByID[accounts[i].ID] = &accounts[i]
-	}
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
 			return false
@@ -329,6 +324,13 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	// ============ Layer 1: 模型路由优先选择（优先级高于粘性会话） ============
 	if len(routingAccountIDs) > 0 && s.concurrencyService != nil {
+		// Lazily build accountByID only when model routing needs indexed lookups.
+		accountByID := make(map[int64]*Account, len(accounts))
+		for _, acc := range accounts {
+			if acc != nil {
+				accountByID[acc.ID] = acc
+			}
+		}
 		// 1. 过滤出路由列表中可调度的账号
 		var routingCandidates []*Account
 		var filteredExcluded, filteredMissing, filteredUnsched, filteredPlatform, filteredModelScope, filteredModelMapping, filteredChannelRestricted, filteredWindowCost int
@@ -578,7 +580,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	if len(routingAccountIDs) == 0 && sessionHash != "" && stickyAccountID > 0 && !isExcluded(stickyAccountID) {
 		accountID := stickyAccountID
 		if accountID > 0 && !isExcluded(accountID) {
-			account, ok := accountByID[accountID]
+			account, ok := findAccountPtrByID(accounts, accountID)
 			if ok {
 				// 检查账户是否需要清理粘性会话绑定
 				clearSticky := shouldClearStickySession(account, requestedModel)
@@ -708,9 +710,8 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	)
 	candidates := make([]*Account, 0, len(accounts))
 	channelRestrictedCount := 0
-	for i := range accounts {
-		acc := &accounts[i]
-		if isExcluded(acc.ID) {
+	for _, acc := range accounts {
+		if acc == nil || isExcluded(acc.ID) {
 			continue
 		}
 		// Scheduler snapshots can be temporarily stale (bucket rebuild is throttled);
@@ -761,7 +762,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		}
 		// 候选被逐账号过滤光了：带上每个过滤原因的计数（平台/模型/调度/配额等），
 		// handler 据此能区分「模型不支持」「平台不匹配」「全忙/限流」。
-		stats := s.logDetailedSelectionFailure(ctx, groupID, sessionHash, requestedModel, platform, accounts, excludedIDs, useMixed)
+		stats := s.logDetailedSelectionFailurePtrs(ctx, groupID, sessionHash, requestedModel, platform, accounts, excludedIDs, useMixed)
 		return nil, noAvailableAccountsFromStats(requestedModel, fmt.Sprintf("group=%v platform=%s", derefGroupID(groupID), platform), stats)
 	}
 
@@ -1191,6 +1192,59 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 	return PlatformAnthropic, false, nil
 }
 
+func findAccountPtrByID(accounts []*Account, targetID int64) (*Account, bool) {
+	for _, acc := range accounts {
+		if acc != nil && acc.ID == targetID {
+			return acc, true
+		}
+	}
+	return nil, false
+}
+
+// listSchedulableAccountPtrs returns read-only *Account pointers referencing the
+// decoded scheduler snapshot without value-copying Account structs. Selected
+// accounts are always deep-cloned via hydrateSelectedAccount before mutation.
+func (s *GatewayService) listSchedulableAccountPtrs(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]*Account, bool, error) {
+	if s.schedulerSnapshot != nil {
+		accounts, useMixed, err := s.schedulerSnapshot.listSchedulableAccountPtrsForRequest(ctx, groupID, platform, hasForcePlatform)
+		if err == nil {
+			accounts = s.filterAccountPtrsBySchedulingThreshold(ctx, accounts)
+			if platform == PlatformGrok || strings.EqualFold(platform, PlatformGrok) {
+				accounts = s.filterGrokFreeQuotaAccountPtrsForGateway(ctx, accounts)
+			}
+			slog.Debug("account_scheduling_list_snapshot",
+				"group_id", derefGroupID(groupID),
+				"platform", platform,
+				"use_mixed", useMixed,
+				"count", len(accounts))
+			if slog.Default().Enabled(ctx, slog.LevelDebug) {
+				for _, acc := range accounts {
+					if acc == nil {
+						continue
+					}
+					slog.Debug("account_scheduling_account_detail",
+						"account_id", acc.ID,
+						"name", acc.Name,
+						"platform", acc.Platform,
+						"type", acc.Type,
+						"status", acc.Status,
+						"tls_fingerprint", acc.IsTLSFingerprintEnabled())
+				}
+			}
+		}
+		return accounts, useMixed, err
+	}
+	accounts, useMixed, err := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+	if err != nil {
+		return nil, useMixed, err
+	}
+	ptrs := make([]*Account, len(accounts))
+	for i := range accounts {
+		ptrs[i] = &accounts[i]
+	}
+	return ptrs, useMixed, nil
+}
+
 func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
 	if s.schedulerSnapshot != nil {
 		accounts, useMixed, err := s.schedulerSnapshot.listSchedulableAccountsForRequest(ctx, groupID, platform, hasForcePlatform)
@@ -1553,16 +1607,30 @@ func (s *GatewayService) withWindowCostPrefetch(ctx context.Context, accounts []
 	if ctx == nil || len(accounts) == 0 || s.sessionLimitCache == nil || s.usageLogRepo == nil {
 		return ctx
 	}
-
-	accountByID := make(map[int64]*Account)
-	accountIDs := make([]int64, 0, len(accounts))
+	ptrs := make([]*Account, len(accounts))
 	for i := range accounts {
-		account := &accounts[i]
+		ptrs[i] = &accounts[i]
+	}
+	return s.withWindowCostPrefetchPtrs(ctx, ptrs)
+}
+
+func (s *GatewayService) withWindowCostPrefetchPtrs(ctx context.Context, accounts []*Account) context.Context {
+	if ctx == nil || len(accounts) == 0 || s.sessionLimitCache == nil || s.usageLogRepo == nil {
+		return ctx
+	}
+
+	var accountByID map[int64]*Account
+	var accountIDs []int64
+	for _, account := range accounts {
 		if account == nil || !account.IsAnthropicOAuthOrSetupToken() {
 			continue
 		}
 		if account.GetWindowCostLimit() <= 0 {
 			continue
+		}
+		if accountByID == nil {
+			accountByID = make(map[int64]*Account, len(accounts))
+			accountIDs = make([]int64, 0, len(accounts))
 		}
 		accountByID[account.ID] = account
 		accountIDs = append(accountIDs, account.ID)
@@ -1839,6 +1907,29 @@ func rpmFromPrefetchContext(ctx context.Context, accountID int64) (int, bool) {
 	return 0, false
 }
 
+// withRPMPrefetchPtrs 批量预取所有候选账号的 RPM 计数（指针切片零值拷贝版本）
+func (s *GatewayService) withRPMPrefetchPtrs(ctx context.Context, accounts []*Account) context.Context {
+	if s.rpmCache == nil || len(accounts) == 0 {
+		return ctx
+	}
+
+	var ids []int64
+	for _, account := range accounts {
+		if account != nil && account.IsAnthropicOAuthOrSetupToken() && account.GetBaseRPM() > 0 {
+			ids = append(ids, account.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return ctx
+	}
+
+	counts, err := s.rpmCache.GetRPMBatch(ctx, ids)
+	if err != nil {
+		return ctx // 失败开放
+	}
+	return context.WithValue(ctx, rpmPrefetchContextKey, counts)
+}
+
 // withRPMPrefetch 批量预取所有候选账号的 RPM 计数
 func (s *GatewayService) withRPMPrefetch(ctx context.Context, accounts []Account) context.Context {
 	if s.rpmCache == nil {
@@ -2006,6 +2097,27 @@ func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID in
 	}
 	rememberSchedulerHydratedAccountReadOnly(ctx, account)
 	return account, nil
+}
+
+// filterAccountPtrsBySchedulingThreshold evaluates scheduling thresholds on a
+// caller-owned []*Account slice without mutating shared snapshot *Account values.
+func (s *GatewayService) filterAccountPtrsBySchedulingThreshold(ctx context.Context, accounts []*Account) []*Account {
+	if len(accounts) == 0 || s == nil || s.rateLimitService == nil {
+		return accounts
+	}
+	filtered := accounts[:0]
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		blocked, replacement := s.rateLimitService.ApplyAccountSchedulingThresholdReadOnly(ctx, account)
+		if blocked {
+			continue
+		}
+		filtered = append(filtered, replacement)
+	}
+	clear(accounts[len(filtered):])
+	return filtered
 }
 
 // filterAccountsBySchedulingThreshold 在 accounts 上原地剔除被调度阈值暂停的账号并返回剔除后的切片；
@@ -2985,6 +3097,87 @@ type selectionFailureDiagnosis struct {
 	Detail   string
 }
 
+func (s *GatewayService) logDetailedSelectionFailurePtrs(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	requestedModel string,
+	platform string,
+	accounts []*Account,
+	excludedIDs map[int64]struct{},
+	allowMixedScheduling bool,
+) selectionFailureStats {
+	stats := s.collectSelectionFailureStatsPtrs(ctx, accounts, requestedModel, platform, excludedIDs, allowMixedScheduling)
+	logger.LegacyPrintf(
+		"service.gateway",
+		"[SelectAccountDetailed] group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d profit_threshold=%d profit_invalid_account_rate=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v",
+		derefGroupID(groupID),
+		requestedModel,
+		platform,
+		shortSessionHash(sessionHash),
+		stats.Total,
+		stats.Eligible,
+		stats.Excluded,
+		stats.Unschedulable,
+		stats.PlatformFiltered,
+		stats.ModelUnsupported,
+		stats.ModelRateLimited,
+		stats.ProfitThreshold,
+		stats.ProfitInvalidRate,
+		stats.SamplePlatformIDs,
+		stats.SampleMappingIDs,
+		stats.SampleRateLimitIDs,
+	)
+	return stats
+}
+
+func (s *GatewayService) collectSelectionFailureStatsPtrs(
+	ctx context.Context,
+	accounts []*Account,
+	requestedModel string,
+	platform string,
+	excludedIDs map[int64]struct{},
+	allowMixedScheduling bool,
+) selectionFailureStats {
+	stats := selectionFailureStats{
+		Total: len(accounts),
+	}
+
+	for _, acc := range accounts {
+		diagnosis := s.diagnoseSelectionFailure(ctx, acc, requestedModel, platform, excludedIDs, allowMixedScheduling)
+		switch diagnosis.Category {
+		case "excluded":
+			stats.Excluded++
+		case "unschedulable":
+			stats.Unschedulable++
+		case "platform_filtered":
+			stats.PlatformFiltered++
+			if acc != nil {
+				stats.SamplePlatformIDs = appendSelectionFailureSampleID(stats.SamplePlatformIDs, acc.ID)
+			}
+		case "model_unsupported":
+			stats.ModelUnsupported++
+			if acc != nil {
+				stats.SampleMappingIDs = appendSelectionFailureSampleID(stats.SampleMappingIDs, acc.ID)
+			}
+		case "model_rate_limited":
+			stats.ModelRateLimited++
+			if acc != nil {
+				remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
+				stats.SampleRateLimitIDs = appendSelectionFailureRateSample(stats.SampleRateLimitIDs, acc.ID, remaining)
+			}
+		case openAIProfitFilterReasonThreshold:
+			stats.ProfitThreshold++
+		case openAIProfitFilterReasonInvalidAccountRate:
+			stats.ProfitInvalidRate++
+		default:
+			stats.Eligible++
+		}
+	}
+
+	return stats
+}
+
 func (s *GatewayService) logDetailedSelectionFailure(
 	ctx context.Context,
 	groupID *int64,
@@ -3244,7 +3437,7 @@ func (s *GatewayService) isModelSupportedByAccountWithChecker(
 		if checkModel(account, requestedModel) {
 			return true
 		}
-		requestedModel = normalizeRequestedModelForAccountLookup(*account, requestedModel)
+		requestedModel = normalizeRequestedModelForAccountLookupPtr(account, requestedModel)
 	}
 	// 其他平台使用账户的模型支持检查
 	return checkModel(account, requestedModel)

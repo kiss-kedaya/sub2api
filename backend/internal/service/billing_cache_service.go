@@ -224,6 +224,7 @@ type BillingCacheService struct {
 	teamRetryNextRev   uint64
 	teamRetryPending   map[int64]teamBalanceInvalidationRetry
 	balanceLoadSF      singleflight.Group
+	bonusBalanceLoadSF singleflight.Group
 	teamBalanceLoadSF  singleflight.Group
 	teamBalanceGen     sync.Map
 	rateLimitLoadSF    singleflight.Group
@@ -1646,7 +1647,7 @@ func (s *BillingCacheService) CheckSubsiteBonusEligibility(ctx context.Context, 
 	if s == nil || s.subsiteBonusRepo == nil || subsiteID <= 0 || userID <= 0 {
 		return ErrSubsiteBonusInsufficient
 	}
-	balDec, err := s.subsiteBonusRepo.GetBalance(ctx, subsiteID, userID)
+	balDec, err := s.GetSubsiteBonusBalance(ctx, subsiteID, userID)
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "ALERT: subsite bonus balance check failed subsite=%d user=%d: %v", subsiteID, userID, err)
 		return ErrBillingServiceUnavailable.WithCause(err)

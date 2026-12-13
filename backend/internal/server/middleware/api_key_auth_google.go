@@ -293,8 +293,8 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				}
 				var bonusBalance float64
 				if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
-					if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
-						balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
+					if subSvc.BonusRepository() != nil {
+						balDec, balErr := subSvc.GetBonusBalanceCached(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
 						if balErr != nil {
 							abortWithGoogleError(c, http.StatusServiceUnavailable, "Billing service temporarily unavailable. Please retry later.")
 							return

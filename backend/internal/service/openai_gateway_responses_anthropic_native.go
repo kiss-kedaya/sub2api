@@ -585,11 +585,15 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 	sawSynthCacheBuckets := false
 	sawExplicitCacheCreationBuckets := false
 	headersCommitted := false
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	defer directOutcome.Finish()
 	commitStreamHeaders := func() {
 		if headersCommitted {
 			return
 		}
 		headersCommitted = true
+		directOutcome.Enable()
+		directOutcome.MarkOutputCommitted()
 		if s.responseHeaderFilter != nil {
 			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		}
@@ -762,6 +766,10 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				}
 				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
+				directOutcome.ObserveEvent(eventType)
+				if eventType == "response.output_text.delta" && gjson.GetBytes(restored, "delta").String() != "" {
+					directOutcome.MarkTextDelta()
+				}
 				isTerminal := eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete"
 				sealingTerminal := isTerminal && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
@@ -850,6 +858,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 
 	if outcome.failed {
 		commitStreamHeaders()
+		directOutcome.MarkFailed()
 		return resultWithUsage(), writeCompatUpstreamStreamError(c, "responses", originalModel, outcome.source)
 	}
 	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
@@ -904,6 +913,10 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				}
 				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
+				directOutcome.ObserveEvent(eventType)
+				if eventType == "response.output_text.delta" && gjson.GetBytes(restored, "delta").String() != "" {
+					directOutcome.MarkTextDelta()
+				}
 				isTerminal := eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete"
 				sealingTerminal := isTerminal && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {

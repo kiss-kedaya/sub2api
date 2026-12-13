@@ -464,13 +464,18 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	defer watch.Stop()
 	var tally compatChatTally
 	policyRefusal := false
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	defer directOutcome.Finish()
 
 	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
 		if clientDisconnected || len(events) == 0 {
 			return
 		}
 		writeStreamHeaders()
+		directOutcome.Enable()
+		directOutcome.MarkOutputCommitted()
 		for _, event := range events {
+			directOutcome.ObserveResponsesEvent(&event)
 			sse, err := apicompat.ResponsesEventToSSE(event)
 			if err != nil {
 				logger.L().Warn("openai responses chat fallback: failed to marshal stream event",
@@ -512,6 +517,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	// A mid-stream balance abort already delivered output and must never be waived
 	// as a non-billable upstream error.
 	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) {
+		directOutcome.MarkFailed()
 		upstreamErr = writeCompatUpstreamStreamError(c, "responses", originalModel, scan.UpstreamError)
 	}
 
@@ -594,6 +600,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	writeEvents(finalEvents)
 	if !clientDisconnected {
 		writeStreamHeaders()
+		directOutcome.Enable()
+		directOutcome.MarkOutputCommitted()
+		directOutcome.MarkCompleted()
 		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
 			clientDisconnected = true
 		}

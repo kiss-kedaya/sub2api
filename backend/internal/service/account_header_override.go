@@ -118,14 +118,15 @@ func (a *Account) GetHeaderOverrides() map[string]string {
 	rawSig := uint64(0)
 	rawSigReady := false
 
-	if a.headerOverrideCacheReady &&
-		a.headerOverrideCacheCredentialsPtr == credentialsPtr &&
-		a.headerOverrideCacheRawPtr == rawPtr &&
-		a.headerOverrideCacheRawLen == rawLen {
+	state := a.headerOverrideState()
+	if memo := state.value.Load(); memo != nil &&
+		memo.credentialsPtr == credentialsPtr &&
+		memo.rawPtr == rawPtr &&
+		memo.rawLen == rawLen {
 		rawSig = modelMappingSignature(rawMapping)
 		rawSigReady = true
-		if a.headerOverrideCacheRawSig == rawSig {
-			return a.headerOverrideCache
+		if memo.rawSig == rawSig {
+			return memo.overrides
 		}
 	}
 
@@ -134,12 +135,13 @@ func (a *Account) GetHeaderOverrides() map[string]string {
 		rawSig = modelMappingSignature(rawMapping)
 	}
 
-	a.headerOverrideCache = overrides
-	a.headerOverrideCacheReady = true
-	a.headerOverrideCacheCredentialsPtr = credentialsPtr
-	a.headerOverrideCacheRawPtr = rawPtr
-	a.headerOverrideCacheRawLen = rawLen
-	a.headerOverrideCacheRawSig = rawSig
+	state.value.Store(&headerOverrideMemo{
+		credentialsPtr: credentialsPtr,
+		rawPtr:         rawPtr,
+		rawLen:         rawLen,
+		rawSig:         rawSig,
+		overrides:      overrides,
+	})
 	return overrides
 }
 

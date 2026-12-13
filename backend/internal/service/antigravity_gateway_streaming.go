@@ -212,6 +212,10 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	directOutcome.Enable()
+	directOutcome.MarkOutputCommitted()
+	defer directOutcome.Finish()
 
 	// 使用 Scanner 并限制单行大小，避免 ReadString 无上限导致 OOM
 	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(resp.Body, resolveUpstreamResponseReadLimit(s.settingService.cfg)))
@@ -322,6 +326,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			return
 		}
 		errorEventSent = true
+		directOutcome.MarkFailed()
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
 		MarkResponseCommitted(c)
@@ -418,6 +423,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 			observedBytes := meter.observe(rawBytes)
 			if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
+				directOutcome.MarkFailed()
 				if !cw.Disconnected() {
 					WriteUpstreamFinancialError(c, sig.Status, finBytes)
 				}
@@ -428,8 +434,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					nonBillableUpstreamError: true,
 				}, nil
 			}
-			if observedBytes > 0 && sig.Kind != geminiSignalError {
+			if sig.Kind == geminiSignalError || framer.IsErrorEvent() {
+				directOutcome.MarkFailed()
+			} else if observedBytes > 0 {
 				nonBillableUpstreamError = false
+				directOutcome.MarkTextDelta()
 			}
 			if bytes.Contains(rawBytes, geminiMalformedFnCallNeedle) {
 				var parsed map[string]any
@@ -1531,6 +1540,8 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	defer directOutcome.Finish()
 
 	processor := antigravity.NewStreamingProcessor(originalModel)
 	var firstTokenMs *int
@@ -1634,6 +1645,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			return
 		}
 		errorEventSent = true
+		directOutcome.MarkFailed()
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
 		MarkResponseCommitted(c)
@@ -1669,6 +1681,8 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		clientErrType, clientErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, status, errType, errMsg)
 		responseWritten := false
 		if !cw.Disconnected() {
+			directOutcome.Enable()
+			directOutcome.MarkFailed()
 			errPayload, _ := json.Marshal(gin.H{
 				"type": "error",
 				"error": gin.H{
@@ -1721,9 +1735,15 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				finalWriteOK := true
 				if len(finalEvents) > 0 {
 					if !disconnectedBeforeFinal {
+						directOutcome.Enable()
+						directOutcome.MarkOutputCommitted()
+						if bytes.Contains(finalEvents, []byte("message_stop")) {
+							directOutcome.MarkCompleted()
+						}
 						finalWriteOK = cw.Write(finalEvents)
 					}
 				} else if !processor.MessageStartSent() && !disconnectedBeforeFinal {
+					directOutcome.Disable()
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
 					// 触发 failover 在同账号重试，避免向客户端发出缺少 message_start 的残缺流
 					logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Claude-Stream] empty stream response (no valid events parsed), triggering failover")
@@ -1807,6 +1827,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 						sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 						if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, payloadBytes); ok {
 							setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(finBytes), "")
+							directOutcome.MarkFailed()
 							if !cw.Disconnected() {
 								WriteUpstreamFinancialError(c, sig.Status, finBytes)
 							}
@@ -1860,6 +1881,12 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				if firstTokenMs == nil {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
+				}
+				directOutcome.Enable()
+				directOutcome.MarkOutputCommitted()
+				directOutcome.MarkExpectsTerminal()
+				if observedBytes > 0 && bytes.Contains(claudeEvents, []byte(`"text_delta"`)) {
+					directOutcome.MarkTextDelta()
 				}
 				cw.Write(claudeEvents)
 			}

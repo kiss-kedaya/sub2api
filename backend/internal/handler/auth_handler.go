@@ -1303,12 +1303,15 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	reqCtx := c.Request.Context()
 	isolatedHost := isActiveSubsiteHost(reqCtx)
 
-	if !shouldBypassCurrentUserCache(c) {
+	bypassCache := shouldBypassCurrentUserCache(c)
+	if !bypassCache {
 		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
 			var freshBonus *float64
 			if cached.cachedSubsiteID > 0 && h.subsiteService != nil {
-				if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
-					if balDec, bErr := bonusRepo.GetBalance(reqCtx, cached.cachedSubsiteID, subject.UserID); bErr == nil {
+				if h.subsiteService.BonusRepository() != nil {
+					// Read from cluster-shared Redis short-TTL cache (never process-local L1)
+					// so mutations invalidate immediately across all gateway instances.
+					if balDec, bErr := h.subsiteService.GetBonusBalanceCached(reqCtx, cached.cachedSubsiteID, subject.UserID); bErr == nil {
 						bal, _ := balDec.Float64()
 						freshBonus = &bal
 					}
@@ -1352,7 +1355,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	isSubsiteUser := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
 	if isSubsiteUser && h.subsiteService != nil {
-		if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
+		if h.subsiteService.BonusRepository() != nil {
 			sid := *user.SubsiteID
 			uid := user.ID
 			wg.Add(1)
@@ -1363,7 +1366,12 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 						slog.Error("auth.me_subsite_bonus_panic", "user_id", uid, "subsite_id", sid, "panic", recovered)
 					}
 				}()
-				if balDec, bErr := bonusRepo.GetBalance(reqCtx, sid, uid); bErr == nil {
+				if bypassCache {
+					if balDec, bErr := h.subsiteService.GetBonusBalanceFresh(reqCtx, sid, uid); bErr == nil {
+						bal, _ := balDec.Float64()
+						bonusBalance = &bal
+					}
+				} else if balDec, bErr := h.subsiteService.GetBonusBalanceCached(reqCtx, sid, uid); bErr == nil {
 					bal, _ := balDec.Float64()
 					bonusBalance = &bal
 				}

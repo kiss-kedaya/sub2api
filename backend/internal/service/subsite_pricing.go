@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,10 +37,6 @@ type cachedSubsitePricingSnapshot struct {
 	ownerPersonalRates            map[int64]float64  // owner's user_group_rate_multipliers for discount-only wholesale floor
 	ownerPersonalRatesUnavailable bool               // true when GetUserGroupRateMultipliers failed; snapshot stays uncached and spread is suppressed
 	selfOperatedGroupIDs          map[int64]struct{} // active self-operated groups owned by this subsite
-}
-
-type cachedUserSubsiteEntry struct {
-	subsiteID *int64
 }
 
 type cachedOwnerSubsiteEntry struct {
@@ -264,19 +261,26 @@ func ComputeSubsiteSelfOperatedSplitDecimal(billedUSD float64) (billed, platform
 	return billed, platformCut, ownerCommission
 }
 
+func (s *SubsiteService) warmUserSubsiteIDCache(userID int64, subsiteID int64, hasSubsite bool, ttl time.Duration) {
+	if s == nil || s.userSubsiteIDCache == nil || userID <= 0 {
+		return
+	}
+	s.userSubsiteIDCache.SetIfChanged(userID, subsiteID, hasSubsite, ttl)
+}
+
 func (s *SubsiteService) getCachedUserSubsiteIDOnly(userID int64) (*int64, bool) {
 	if s == nil || s.userSubsiteIDCache == nil || userID <= 0 {
 		return nil, false
 	}
-	cached, hit := s.userSubsiteIDCache.Get(fmt.Sprintf("usid:%d", userID))
+	subsiteID, hasSubsite, hit := s.userSubsiteIDCache.Get(userID)
 	if !hit {
 		return nil, false
 	}
-	entry, ok := cached.(*cachedUserSubsiteEntry)
-	if !ok || entry == nil {
-		return nil, false
+	if !hasSubsite {
+		return nil, true
 	}
-	return cloneInt64Pointer(entry.subsiteID), true
+	v := subsiteID
+	return &v, true
 }
 
 // GetUserSubsiteIDCached returns the permanent subsite_id of userID with local TTL caching.
@@ -297,7 +301,7 @@ func (s *SubsiteService) GetUserSubsiteIDCached(ctx context.Context, userID int6
 	if sid, hit := s.getCachedUserSubsiteIDOnly(userID); hit {
 		return sid, nil
 	}
-	cacheKey := fmt.Sprintf("usid:%d", userID)
+	cacheKey := "usid:" + strconv.FormatInt(userID, 10)
 	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -305,24 +309,27 @@ func (s *SubsiteService) GetUserSubsiteIDCached(ctx context.Context, userID int6
 		if repoErr != nil {
 			return nil, repoErr
 		}
-		entry := &cachedUserSubsiteEntry{subsiteID: cloneInt64Pointer(sid)}
+		var subsiteVal int64
+		hasSubsite := sid != nil
 		ttl := subsiteUserSubsiteNegativeCacheTTL
 		if sid != nil {
+			subsiteVal = *sid
 			ttl = subsitePricingCachePositiveTTL
 		}
 		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Set(cacheKey, entry, ttl)
+			s.userSubsiteIDCache.Set(userID, subsiteVal, hasSubsite, ttl)
 		}
-		return entry, nil
+		return userSubsiteCacheItem{subsiteID: subsiteVal, hasSubsite: hasSubsite}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	entry, ok := val.(*cachedUserSubsiteEntry)
-	if !ok || entry == nil {
+	entry, ok := val.(userSubsiteCacheItem)
+	if !ok || !entry.hasSubsite {
 		return nil, nil
 	}
-	return cloneInt64Pointer(entry.subsiteID), nil
+	v := entry.subsiteID
+	return &v, nil
 }
 
 // GetOwnedSubsiteIDCached returns the subsite ID owned by userID (or nil) using local TTL cache.
@@ -917,13 +924,9 @@ func (s *SubsiteService) ResolveSubsiteImageConfig(
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		v := *user.SubsiteID
 		subsiteID = &v
-		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: &v}, subsitePricingCachePositiveTTL)
-		}
+		s.warmUserSubsiteIDCache(userID, v, true, subsitePricingCachePositiveTTL)
 	} else if user != nil && user.SubsiteID == nil && (user.Email != "" || user.Role != "") {
-		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: nil}, subsiteUserSubsiteNegativeCacheTTL)
-		}
+		s.warmUserSubsiteIDCache(userID, 0, false, subsiteUserSubsiteNegativeCacheTTL)
 		return fallback
 	} else {
 		var err error
@@ -1112,13 +1115,9 @@ func resolveAPIKeySubsiteSnapshotForConstraints(
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		v := *user.SubsiteID
 		subsiteID = &v
-		if subsiteSvc.userSubsiteIDCache != nil {
-			subsiteSvc.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: &v}, subsitePricingCachePositiveTTL)
-		}
+		subsiteSvc.warmUserSubsiteIDCache(userID, v, true, subsitePricingCachePositiveTTL)
 	} else if user != nil && user.SubsiteID == nil && (user.Email != "" || user.Role != "") {
-		if subsiteSvc.userSubsiteIDCache != nil {
-			subsiteSvc.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: nil}, subsiteUserSubsiteNegativeCacheTTL)
-		}
+		subsiteSvc.warmUserSubsiteIDCache(userID, 0, false, subsiteUserSubsiteNegativeCacheTTL)
 		return nil, false
 	} else {
 		var err error
@@ -1285,11 +1284,11 @@ func (s *SubsiteService) ResolveSubsiteRateSnapshotOnly(userID, groupID int64, g
 	if s == nil || userID <= 0 || groupID <= 0 {
 		return groupDefaultMultiplier, false
 	}
-	subsiteID, hit := s.getCachedUserSubsiteIDOnly(userID)
-	if !hit || subsiteID == nil || *subsiteID <= 0 {
+	subsiteID, hasSubsite, hit := s.userSubsiteIDCache.Get(userID)
+	if !hit || !hasSubsite || subsiteID <= 0 {
 		return groupDefaultMultiplier, false
 	}
-	snap, snapHit := s.getPricingSnapshotCachedOnly(*subsiteID)
+	snap, snapHit := s.getPricingSnapshotCachedOnly(subsiteID)
 	if !snapHit {
 		return groupDefaultMultiplier, false
 	}
@@ -1391,15 +1390,11 @@ func (s *SubsiteService) ResolveSubsiteRate(
 		subsiteID = &v
 		// Opportunistically warm local user->subsite cache so ResolveSnapshotOnly
 		// hits on subsequent hot-path calls with zero DB queries.
-		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: &v}, subsitePricingCachePositiveTTL)
-		}
+		s.warmUserSubsiteIDCache(userID, v, true, subsitePricingCachePositiveTTL)
 	} else if user != nil && user.SubsiteID == nil && (user.Email != "" || user.Role != "") {
 		// Loaded main-site user: users.subsite_id is immutable after registration,
 		// so short-circuit with zero PostgreSQL round trips and warm negative cache.
-		if s.userSubsiteIDCache != nil {
-			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: nil}, subsiteUserSubsiteNegativeCacheTTL)
-		}
+		s.warmUserSubsiteIDCache(userID, 0, false, subsiteUserSubsiteNegativeCacheTTL)
 		return fallback
 	} else {
 		var err error

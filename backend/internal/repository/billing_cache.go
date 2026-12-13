@@ -13,12 +13,16 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
+	"github.com/shopspring/decimal"
 )
 
 const (
 	billingBalanceKeyPrefix              = "billing:balance:"
 	billingBalanceDisabledKeyPrefix      = "billing:balance_disabled:"
 	billingBalanceDisabledEpochKeyPrefix = "billing:balance_disabled_epoch:"
+	billingSubsiteBonusKeyPrefix         = "billing:subsite_bonus:"
+	billingSubsiteBonusEpochKeyPrefix    = "billing:subsite_bonus_epoch:"
+	billingSubsiteBonusEpochTTLSeconds   = 86400
 	billingSubKeyPrefix                  = "billing:sub:"
 	billingRateLimitKeyPrefix            = "apikey:rate:"
 	subCacheInvalidateChannel            = "subscription:cache:invalidate"
@@ -55,6 +59,30 @@ func billingBalanceDisabledEpochKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceDisabledEpochKeyPrefix, userID)
 }
 
+// billingSubsiteBonusKeys returns hash-tagged Redis keys for subsite bonus
+// wallet balance cache and its invalidation epoch so Lua scripts execute in a
+// single Redis Cluster slot.
+func billingSubsiteBonusKeys(subsiteID, userID int64) (string, string) {
+	return fmt.Sprintf("%s{%d:%d}", billingSubsiteBonusKeyPrefix, subsiteID, userID),
+		fmt.Sprintf("%s{%d:%d}", billingSubsiteBonusEpochKeyPrefix, subsiteID, userID)
+}
+
+var invalidateSubsiteBonusBalanceScript = redis.NewScript(`
+redis.call("INCR", KEYS[2])
+redis.call("EXPIRE", KEYS[2], ARGV[1])
+redis.call("DEL", KEYS[1])
+return 1
+`)
+
+var setSubsiteBonusBalanceIfEpochScript = redis.NewScript(`
+local cur = tonumber(redis.call("GET", KEYS[2]) or "0")
+if cur ~= tonumber(ARGV[3]) then
+    return 0
+end
+redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+return 1
+`)
+
 // invalidateUserBalanceDisabledScript atomically advances the per-user
 // invalidation epoch (persistent, no TTL) and deletes the cached freeze bit so
 // any in-flight DB read that started before the freeze commit cannot repopulate
@@ -79,6 +107,7 @@ return 1
 var (
 	_ service.UserBalanceDisabledCache      = (*billingCache)(nil)
 	_ service.UserBalanceDisabledEpochCache = (*billingCache)(nil)
+	_ service.SubsiteBonusBalanceCache      = (*billingCache)(nil)
 )
 
 func (c *billingCache) GetUserBalanceDisabled(ctx context.Context, userID int64) (bool, bool, error) {
@@ -171,6 +200,83 @@ func (c *billingCache) InvalidateUserBalanceDisabledAtomic(ctx context.Context, 
 		ctx,
 		c.rdb,
 		[]string{billingBalanceDisabledKey(userID), billingBalanceDisabledEpochKey(userID)},
+	).Err()
+}
+
+func (c *billingCache) GetSubsiteBonusBalance(ctx context.Context, subsiteID, userID int64) (decimal.Decimal, bool, error) {
+	if c == nil || c.rdb == nil || subsiteID <= 0 || userID <= 0 {
+		return decimal.Zero, false, nil
+	}
+	balKey, _ := billingSubsiteBonusKeys(subsiteID, userID)
+	val, err := c.rdb.Get(ctx, balKey).Result()
+	if errors.Is(err, redis.Nil) {
+		return decimal.Zero, false, nil
+	}
+	if err != nil {
+		return decimal.Zero, false, err
+	}
+	parsed, parseErr := decimal.NewFromString(strings.TrimSpace(val))
+	if parseErr != nil {
+		return decimal.Zero, false, parseErr
+	}
+	return parsed, true, nil
+}
+
+func (c *billingCache) GetSubsiteBonusBalanceEpoch(ctx context.Context, subsiteID, userID int64) (int64, error) {
+	if c == nil || c.rdb == nil || subsiteID <= 0 || userID <= 0 {
+		return 0, nil
+	}
+	_, epochKey := billingSubsiteBonusKeys(subsiteID, userID)
+	val, err := c.rdb.Get(ctx, epochKey).Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	ep, parseErr := strconv.ParseInt(val, 10, 64)
+	if parseErr != nil {
+		return 0, parseErr
+	}
+	return ep, nil
+}
+
+func (c *billingCache) SetSubsiteBonusBalanceIfEpoch(ctx context.Context, subsiteID, userID int64, balance decimal.Decimal, expectedEpoch int64, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || subsiteID <= 0 || userID <= 0 {
+		return false, nil
+	}
+	if ttl <= 0 {
+		ttl = 15 * time.Second
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1000
+	}
+	balKey, epochKey := billingSubsiteBonusKeys(subsiteID, userID)
+	res, err := setSubsiteBonusBalanceIfEpochScript.Run(
+		ctx,
+		c.rdb,
+		[]string{balKey, epochKey},
+		balance.String(),
+		ttlMs,
+		expectedEpoch,
+	).Int()
+	if err != nil {
+		return false, err
+	}
+	return res == 1, nil
+}
+
+func (c *billingCache) InvalidateSubsiteBonusBalanceAtomic(ctx context.Context, subsiteID, userID int64) error {
+	if c == nil || c.rdb == nil || subsiteID <= 0 || userID <= 0 {
+		return nil
+	}
+	balKey, epochKey := billingSubsiteBonusKeys(subsiteID, userID)
+	return invalidateSubsiteBonusBalanceScript.Run(
+		ctx,
+		c.rdb,
+		[]string{balKey, epochKey},
+		billingSubsiteBonusEpochTTLSeconds,
 	).Err()
 }
 

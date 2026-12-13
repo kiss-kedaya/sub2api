@@ -77,13 +77,36 @@ type Account struct {
 	// 解析 map，避免每次模型判定重新分配/复制。
 	modelMappingCache unsafe.Pointer // *modelMappingCacheState
 
-	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）
-	headerOverrideCache               map[string]string
-	headerOverrideCacheReady          bool
-	headerOverrideCacheCredentialsPtr uintptr
-	headerOverrideCacheRawPtr         uintptr
-	headerOverrideCacheRawLen         int
-	headerOverrideCacheRawSig         uint64
+	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）。
+	// 字段本身只保存指向含 atomic.Pointer 状态结构的指针，保证 Account 值复制安全
+	// 且共享只读 *Account 在多 goroutine 并发读时零数据竞争。
+	headerOverrideCache unsafe.Pointer // *headerOverrideCacheState
+}
+
+type headerOverrideMemo struct {
+	credentialsPtr uintptr
+	rawPtr         uintptr
+	rawLen         int
+	rawSig         uint64
+	overrides      map[string]string
+}
+
+type headerOverrideCacheState struct {
+	value atomic.Pointer[headerOverrideMemo]
+}
+
+func (a *Account) headerOverrideState() *headerOverrideCacheState {
+	if a == nil {
+		return nil
+	}
+	if p := atomic.LoadPointer(&a.headerOverrideCache); p != nil {
+		return (*headerOverrideCacheState)(p)
+	}
+	state := &headerOverrideCacheState{}
+	if atomic.CompareAndSwapPointer(&a.headerOverrideCache, nil, unsafe.Pointer(state)) {
+		return state
+	}
+	return (*headerOverrideCacheState)(atomic.LoadPointer(&a.headerOverrideCache))
 }
 
 // modelMappingMemo 是 model_mapping 热路径缓存的不可变快照。指纹字段用于

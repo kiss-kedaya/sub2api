@@ -1,9 +1,6 @@
 package service
 
-import (
-	"reflect"
-	"strings"
-)
+import "strings"
 
 // 请求体里切出来的短字符串（模型名、reasoning effort、prompt_cache_key……）大多是零拷贝子串，
 // 指针指向请求体本身。这些字符串一旦被放进「活得比请求久」的对象——计费任务队列、usage_logs
@@ -11,55 +8,89 @@ import (
 // 队列被消费完。计费库一变慢，队列里排着几千份已经结束的请求体，这是进程内存涨到
 // GOMEMLIMIT 的主要放大器。
 //
-// detachStringFields 把一个结构体上所有导出的 string / *string / []string 字段换成自己的拷贝，
-// 值不变，只是不再指向请求体。拷贝只有几十个小字符串，相对一次请求可以忽略。
+// 本文件直接按字段逐一 strings.Clone，避免热路径反射开销，同时通过单测里的反射守卫确保
+// 新增导出的 string / *string / []string 字段不会被遗漏。
+
+func cloneNonEmptyString(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	return strings.Clone(s)
+}
+
+func cloneDetachedStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	cp := strings.Clone(*p)
+	return &cp
+}
+
+func cloneDetachedStringSlice(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	cp := make([]string, len(src))
+	for i, s := range src {
+		cp[i] = strings.Clone(s)
+	}
+	return cp
+}
 
 // DetachRequestStrings 复制结果里所有字符串字段，使其不再引用请求体。
-func (r *ForwardResult) DetachRequestStrings() { detachStringFields(r) }
+func (r *ForwardResult) DetachRequestStrings() {
+	if r == nil {
+		return
+	}
+	r.RequestID = cloneNonEmptyString(r.RequestID)
+	r.ResponseMsgID = cloneNonEmptyString(r.ResponseMsgID)
+	r.Model = cloneNonEmptyString(r.Model)
+	r.UpstreamModel = cloneNonEmptyString(r.UpstreamModel)
+	r.UpstreamResponseModel = cloneNonEmptyString(r.UpstreamResponseModel)
+	r.UpstreamResponseServiceTier = cloneNonEmptyString(r.UpstreamResponseServiceTier)
+	r.ReasoningEffort = cloneDetachedStringPtr(r.ReasoningEffort)
+	r.RequestedReasoningEffort = cloneDetachedStringPtr(r.RequestedReasoningEffort)
+	r.ServiceTier = cloneDetachedStringPtr(r.ServiceTier)
+	r.ImageSize = cloneNonEmptyString(r.ImageSize)
+	r.ImageInputSize = cloneNonEmptyString(r.ImageInputSize)
+	r.ImageOutputSize = cloneNonEmptyString(r.ImageOutputSize)
+	r.ImageOutputSizes = cloneDetachedStringSlice(r.ImageOutputSizes)
+	r.ImageSizeSource = cloneNonEmptyString(r.ImageSizeSource)
+}
 
 // DetachRequestStrings 复制结果里所有字符串字段，使其不再引用请求体。
-func (r *OpenAIForwardResult) DetachRequestStrings() { detachStringFields(r) }
+func (r *OpenAIForwardResult) DetachRequestStrings() {
+	if r == nil {
+		return
+	}
+	r.VideoStatus = cloneNonEmptyString(r.VideoStatus)
+	r.RequestID = cloneNonEmptyString(r.RequestID)
+	r.ResponseID = cloneNonEmptyString(r.ResponseID)
+	r.ResponseMsgID = cloneNonEmptyString(r.ResponseMsgID)
+	r.Model = cloneNonEmptyString(r.Model)
+	r.BillingModel = cloneNonEmptyString(r.BillingModel)
+	r.UpstreamModel = cloneNonEmptyString(r.UpstreamModel)
+	r.UpstreamResponseModel = cloneNonEmptyString(r.UpstreamResponseModel)
+	r.UpstreamResponseServiceTier = cloneNonEmptyString(r.UpstreamResponseServiceTier)
+	r.UpstreamEndpoint = cloneNonEmptyString(r.UpstreamEndpoint)
+	r.ServiceTier = cloneDetachedStringPtr(r.ServiceTier)
+	r.ReasoningEffort = cloneDetachedStringPtr(r.ReasoningEffort)
+	r.RequestedReasoningEffort = cloneDetachedStringPtr(r.RequestedReasoningEffort)
+	r.UpstreamTerminalEvent = cloneNonEmptyString(r.UpstreamTerminalEvent)
+	r.ImageSize = cloneNonEmptyString(r.ImageSize)
+	r.ImageInputSize = cloneNonEmptyString(r.ImageInputSize)
+	r.ImageOutputSize = cloneNonEmptyString(r.ImageOutputSize)
+	r.ImageOutputSizes = cloneDetachedStringSlice(r.ImageOutputSizes)
+	r.ImageSizeSource = cloneNonEmptyString(r.ImageSizeSource)
+	r.VideoProvider = cloneNonEmptyString(r.VideoProvider)
+	r.VideoResolution = cloneNonEmptyString(r.VideoResolution)
+}
 
 // Detached 返回字符串字段都已复制的副本。
 func (f ChannelUsageFields) Detached() ChannelUsageFields {
-	detachStringFields(&f)
+	f.OriginalModel = cloneNonEmptyString(f.OriginalModel)
+	f.ChannelMappedModel = cloneNonEmptyString(f.ChannelMappedModel)
+	f.BillingModelSource = cloneNonEmptyString(f.BillingModelSource)
+	f.ModelMappingChain = cloneNonEmptyString(f.ModelMappingChain)
 	return f
-}
-
-// detachStringFields 复制 v（必须是指向结构体的指针）的导出 string、*string、[]string 字段。
-// *string 换成指向新字符串的新指针，不改被指向的原对象（它可能被别处共享）。
-func detachStringFields(v any) {
-	rv := reflect.ValueOf(v)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
-		return
-	}
-	rv = rv.Elem()
-	for i := 0; i < rv.NumField(); i++ {
-		f := rv.Field(i)
-		if !f.CanSet() {
-			continue
-		}
-		switch f.Kind() {
-		case reflect.String:
-			if f.Len() > 0 {
-				f.SetString(strings.Clone(f.String()))
-			}
-		case reflect.Pointer:
-			if f.IsNil() || f.Type().Elem().Kind() != reflect.String {
-				continue
-			}
-			cp := reflect.New(f.Type().Elem())
-			cp.Elem().SetString(strings.Clone(f.Elem().String()))
-			f.Set(cp)
-		case reflect.Slice:
-			if f.IsNil() || f.Type().Elem().Kind() != reflect.String {
-				continue
-			}
-			cp := reflect.MakeSlice(f.Type(), f.Len(), f.Len())
-			for j := 0; j < f.Len(); j++ {
-				cp.Index(j).SetString(strings.Clone(f.Index(j).String()))
-			}
-			f.Set(cp)
-		}
-	}
 }

@@ -473,6 +473,11 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.WriteHeader(http.StatusOK)
 
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	directOutcome.Enable()
+	directOutcome.MarkOutputCommitted()
+	defer directOutcome.Finish()
+
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
 	ccState := apicompat.NewResponsesEventToChatState()
@@ -573,6 +578,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		if clientDisconnected {
 			return false
 		}
+		directOutcome.ObserveChatChunk(chunk)
 		sse, err := apicompat.ChatChunkToSSE(chunk)
 		if err != nil {
 			return false
@@ -695,6 +701,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	if outcome.failed {
+		directOutcome.MarkFailed()
 		return resultWithUsage(), writeCompatUpstreamStreamError(c, "chat", originalModel, outcome.source)
 	}
 	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
@@ -734,6 +741,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	if !clientDisconnected {
+		directOutcome.MarkCompleted()
 		sealingDone := !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
 			clientDisconnected = true

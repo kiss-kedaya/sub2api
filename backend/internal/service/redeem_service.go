@@ -756,6 +756,13 @@ func (s *RedeemService) invalidateRedeemCaches(ctx context.Context, userID int64
 		if s.billingCacheService == nil {
 			return
 		}
+	case RedeemTypeSubsiteBonus:
+		if s.authCacheInvalidator != nil {
+			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+		}
+		if s.billingCacheService != nil && redeemCode.SubsiteID != nil && *redeemCode.SubsiteID > 0 {
+			_ = s.billingCacheService.InvalidateSubsiteBonusBalance(ctx, *redeemCode.SubsiteID, userID)
+		}
 	case RedeemTypeSubscription:
 		if s.authCacheInvalidator != nil {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)

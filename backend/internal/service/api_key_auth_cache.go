@@ -1,6 +1,10 @@
 package service
 
-import "time"
+import (
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+)
 
 // APIKeyAuthCacheSchemaVersion namespaces L2 entries as well as validating
 // payloads. Different rolling-release writers must not replace each other.
@@ -8,26 +12,29 @@ const APIKeyAuthCacheSchemaVersion = 31
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
-	ConcurrencyLimit   int                           `json:"concurrency_limit"`
-	Version            int                           `json:"version"`
-	APIKeyID           int64                         `json:"api_key_id"`
-	UserID             int64                         `json:"user_id"`
-	GroupID            *int64                        `json:"group_id,omitempty"`
-	TeamID             *int64                        `json:"team_id,omitempty"`
-	TeamIdentityLoaded bool                          `json:"team_identity_loaded"`
-	TeamAuthEpoch      int64                         `json:"team_auth_epoch,omitempty"`
-	teamLocalAuthGen   int64                         `json:"-"`
-	UserAuthEpoch      int64                         `json:"user_auth_epoch,omitempty"`
-	userLocalAuthGen   int64                         `json:"-"`
-	RouteGroupIDs      []int64                       `json:"route_group_ids,omitempty"`
-	Name               string                        `json:"name"`
-	Status             string                        `json:"status"`
-	IPWhitelist        []string                      `json:"ip_whitelist,omitempty"`
-	IPBlacklist        []string                      `json:"ip_blacklist,omitempty"`
-	User               APIKeyAuthUserSnapshot        `json:"user"`
-	Group              *APIKeyAuthGroupSnapshot      `json:"group,omitempty"`
-	Team               *APIKeyAuthTeamSnapshot       `json:"team,omitempty"`
-	TeamMember         *APIKeyAuthTeamMemberSnapshot `json:"team_member,omitempty"`
+	ConcurrencyLimit    int                           `json:"concurrency_limit"`
+	Version             int                           `json:"version"`
+	APIKeyID            int64                         `json:"api_key_id"`
+	UserID              int64                         `json:"user_id"`
+	GroupID             *int64                        `json:"group_id,omitempty"`
+	TeamID              *int64                        `json:"team_id,omitempty"`
+	TeamIdentityLoaded  bool                          `json:"team_identity_loaded"`
+	TeamAuthEpoch       int64                         `json:"team_auth_epoch,omitempty"`
+	teamLocalAuthGen    int64                         `json:"-"`
+	UserAuthEpoch       int64                         `json:"user_auth_epoch,omitempty"`
+	userLocalAuthGen    int64                         `json:"-"`
+	RouteGroupIDs       []int64                       `json:"route_group_ids,omitempty"`
+	Name                string                        `json:"name"`
+	Status              string                        `json:"status"`
+	IPWhitelist         []string                      `json:"ip_whitelist,omitempty"`
+	IPBlacklist         []string                      `json:"ip_blacklist,omitempty"`
+	compiledIPWhitelist *ip.CompiledIPRules           `json:"-"`
+	compiledIPBlacklist *ip.CompiledIPRules           `json:"-"`
+	ipRulesCompiled     bool                          `json:"-"`
+	User                APIKeyAuthUserSnapshot        `json:"user"`
+	Group               *APIKeyAuthGroupSnapshot      `json:"group,omitempty"`
+	Team                *APIKeyAuthTeamSnapshot       `json:"team,omitempty"`
+	TeamMember          *APIKeyAuthTeamMemberSnapshot `json:"team_member,omitempty"`
 
 	// Quota fields for API Key independent quota feature
 	Quota     float64 `json:"quota"`      // Quota limit in USD (0 = unlimited)

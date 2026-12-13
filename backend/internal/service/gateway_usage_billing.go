@@ -294,6 +294,8 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 				AllowPartialClamp: true,
 			}); err != nil {
 				slog.Error("deduct subsite bonus failed", "subsite_id", p.SubsiteSnapshot.SubsiteID, "user_id", p.User.ID, "error", err)
+			} else {
+				invalidateSubsiteBonusBalanceAfterMutation(billingCtx, deps, p.SubsiteSnapshot.SubsiteID, p.User.ID)
 			}
 		}
 	} else {
@@ -689,8 +691,13 @@ func applyUsageBillingCore(ctx, applyBudgetCtx context.Context, requestID string
 	}()
 
 	if applyErr == nil && result != nil {
-		if result.Applied && IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && usageLog != nil {
-			usageLog.SubsiteBonusDeducted = result.SubsiteBonusDeducted
+		if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && p.SubsiteSnapshot != nil && p.User != nil {
+			if result.Applied && usageLog != nil {
+				usageLog.SubsiteBonusDeducted = result.SubsiteBonusDeducted
+			}
+			if result.Applied || cmd.SubsiteBonusCost > 0 {
+				invalidateSubsiteBonusBalanceAfterMutation(ensurePostCommitCtx(), deps, p.SubsiteSnapshot.SubsiteID, p.User.ID)
+			}
 		}
 		evictExhaustedUsageAuthCaches(ensurePostCommitCtx(), p, result)
 	}
@@ -740,6 +747,19 @@ func applyUsageBillingCore(ctx, applyBudgetCtx context.Context, requestID string
 	}
 	outcome.applied = true
 	return outcome, nil
+}
+
+func invalidateSubsiteBonusBalanceAfterMutation(ctx context.Context, deps *billingDeps, subsiteID, userID int64) {
+	if deps == nil || subsiteID <= 0 || userID <= 0 {
+		return
+	}
+	if deps.billingCacheService != nil {
+		_ = deps.billingCacheService.InvalidateSubsiteBonusBalance(ctx, subsiteID, userID)
+		return
+	}
+	if deps.subsiteService != nil {
+		deps.subsiteService.InvalidateBonusBalanceCache(ctx, subsiteID, userID)
+	}
 }
 
 func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParams, result *UsageBillingApplyResult) {

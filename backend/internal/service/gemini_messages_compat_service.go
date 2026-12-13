@@ -2601,6 +2601,11 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	directOutcome.Enable()
+	directOutcome.MarkOutputCommitted()
+	directOutcome.MarkExpectsTerminal()
+	defer directOutcome.Finish()
 	// writeSSE drops write errors, so track them: a failed client write ends the stream at
 	// once (the caller's deferred body close hangs up on the upstream) instead of draining.
 	tracker := &geminiWriteTracker{ResponseWriter: c.Writer}
@@ -2802,6 +2807,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
+				directOutcome.MarkTextDelta()
 				writeSSE(c.Writer, "content_block_delta", map[string]any{
 					"type":  "content_block_delta",
 					"index": openBlockIndex,
@@ -2993,6 +2999,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		},
 		"usage": usageObj,
 	})
+	directOutcome.MarkCompleted()
 	writeSSE(c.Writer, "message_stop", map[string]any{
 		"type": "message_stop",
 	})
@@ -3716,6 +3723,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	defer directOutcome.Finish()
 
 	lineLimit := resolveGeminiSSELineLimit(s.cfg)
 	readLimit := resolveUpstreamResponseReadLimit(s.cfg)
@@ -3741,6 +3750,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		if clientGone || len(data) == 0 {
 			return
 		}
+		directOutcome.Enable()
+		directOutcome.MarkOutputCommitted()
 		if _, err := c.Writer.Write(data); err != nil {
 			clientGone = true
 			return
@@ -3842,8 +3853,16 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				observeGeminiImageOutputs(c, rawBytes)
 				if upstreamFinancialFailureEnvelope(rawBytes) {
 					s.markGeminiResponseSignal(c, account, best, true, upstreamRequestID)
+					directOutcome.MarkFailed()
 					WriteUpstreamFinancialError(c, best.Status, rawBytes)
 					return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, nil
+				}
+
+				if sig.Kind == geminiSignalError || framer.IsErrorEvent() {
+					directOutcome.MarkFailed()
+				} else if observedBytes > 0 && !isKeepaliveObj {
+					directOutcome.Enable()
+					directOutcome.MarkTextDelta()
 				}
 
 				if firstTokenMs == nil && !isKeepaliveObj {
