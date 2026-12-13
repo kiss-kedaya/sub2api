@@ -10,9 +10,6 @@ import (
 	"sync"
 	"time"
 
-	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbapikey "github.com/Wei-Shaw/sub2api/ent/apikey"
-	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -1062,95 +1059,36 @@ func (r *usageLogRepository) loadUsers(ctx context.Context, ids []int64, compact
 }
 
 func (r *usageLogRepository) loadAPIKeys(ctx context.Context, ids []int64, compact bool) (map[int64]*service.APIKey, error) {
-	out := make(map[int64]*service.APIKey)
 	if len(ids) == 0 {
-		return out, nil
+		return make(map[int64]*service.APIKey), nil
 	}
+	client := clientFromContext(ctx, r.client)
 	if compact {
-		models, err := r.client.APIKey.Query().
-			Where(dbapikey.IDIn(ids...)).
-			Select(dbapikey.FieldID, dbapikey.FieldName).
-			All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			out[m.ID] = apiKeyEntityToService(m)
-		}
-		return out, nil
+		return queryAPIKeysByIDsCompact(ctx, client, ids)
 	}
-	models, err := r.client.APIKey.Query().Where(dbapikey.IDIn(ids...)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range models {
-		out[m.ID] = apiKeyEntityToService(m)
-	}
-	return out, nil
+	return queryAPIKeysByIDs(ctx, client, ids)
 }
 
 func (r *usageLogRepository) loadAccounts(ctx context.Context, ids []int64, compact bool) (map[int64]*service.Account, error) {
-	out := make(map[int64]*service.Account)
 	if len(ids) == 0 {
-		return out, nil
+		return make(map[int64]*service.Account), nil
 	}
+	client := clientFromContext(ctx, r.client)
 	if compact {
-		models, err := r.client.Account.Query().
-			Where(dbaccount.IDIn(ids...)).
-			Select(dbaccount.FieldID, dbaccount.FieldName).
-			All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			account, convErr := accountEntityToService(m)
-			if convErr != nil {
-				return nil, convErr
-			}
-			out[m.ID] = account
-		}
-		return out, nil
+		return queryAccountsByIDsCompact(ctx, client, ids)
 	}
-	models, err := r.client.Account.Query().Where(dbaccount.IDIn(ids...)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range models {
-		account, convErr := accountEntityToService(m)
-		if convErr != nil {
-			return nil, convErr
-		}
-		out[m.ID] = account
-	}
-	return out, nil
+	return queryAccountsByIDs(ctx, client, ids)
 }
 
 func (r *usageLogRepository) loadGroups(ctx context.Context, ids []int64, compact bool) (map[int64]*service.Group, error) {
-	out := make(map[int64]*service.Group)
 	if len(ids) == 0 {
-		return out, nil
+		return make(map[int64]*service.Group), nil
 	}
+	client := clientFromContext(ctx, r.client)
 	if compact {
-		models, err := r.client.Group.Query().
-			Where(dbgroup.IDIn(ids...)).
-			Select(dbgroup.FieldID, dbgroup.FieldName).
-			All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			out[m.ID] = groupEntityToService(m)
-		}
-		return out, nil
+		return queryGroupsByIDsCompact(ctx, client, ids)
 	}
-	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range models {
-		out[m.ID] = groupEntityToService(m)
-	}
-	return out, nil
+	return queryGroupsByIDs(ctx, client, ids)
 }
 
 func (r *usageLogRepository) loadSubscriptions(ctx context.Context, ids []int64) (map[int64]*service.UserSubscription, error) {

@@ -1,10 +1,10 @@
 package repository
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,10 +13,8 @@ import (
 // regression here can silently starve eligible accounts behind ordinary
 // future 429 rows (the candidate query has a bounded LIMIT).
 func TestCodexOverdraftRateLimitPredicate(t *testing.T) {
-	selector := entsql.Select().From(entsql.Table("accounts"))
-	codexOverdraftRateLimitPredicate()(selector)
-	query, args := selector.Query()
-	require.Empty(t, args, "quota evidence predicate should not interpolate runtime values")
+	query := codexOverdraftRateLimitSQL()
+	require.False(t, regexp.MustCompile(`\$\d+`).MatchString(query), "quota evidence predicate should not interpolate runtime placeholders")
 
 	normalized := normalizeSQLWhitespace(strings.ToLower(query))
 	// Preserve the normal rate-limit behavior for accounts without a live

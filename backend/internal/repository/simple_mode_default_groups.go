@@ -3,9 +3,9 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -29,12 +29,16 @@ func ensureSimpleModeDefaultGroups(ctx context.Context, client *dbent.Client) er
 	}
 
 	for platform, minCount := range requiredByPlatform {
-		count, err := client.Group.Query().
-			Where(group.PlatformEQ(platform), group.DeletedAtIsNil()).
-			Count(ctx)
+		count64, err := sqlQueryCount(
+			ctx,
+			client,
+			`SELECT COUNT(*) FROM groups WHERE platform = $1 AND deleted_at IS NULL`,
+			platform,
+		)
 		if err != nil {
 			return fmt.Errorf("count groups for platform %s: %w", platform, err)
 		}
+		count := int(count64)
 
 		if platform == service.PlatformAntigravity {
 			if count < minCount {
@@ -59,9 +63,12 @@ func ensureSimpleModeDefaultGroups(ctx context.Context, client *dbent.Client) er
 }
 
 func createGroupIfNotExists(ctx context.Context, client *dbent.Client, name, platform string) error {
-	exists, err := client.Group.Query().
-		Where(group.NameEQ(name), group.DeletedAtIsNil()).
-		Exist(ctx)
+	exists, err := sqlQueryExists(
+		ctx,
+		client,
+		`SELECT 1 FROM groups WHERE name = $1 AND deleted_at IS NULL LIMIT 1`,
+		name,
+	)
 	if err != nil {
 		return fmt.Errorf("check group exists %s: %w", name, err)
 	}
@@ -69,18 +76,27 @@ func createGroupIfNotExists(ctx context.Context, client *dbent.Client, name, pla
 		return nil
 	}
 
-	_, err = client.Group.Create().
-		SetName(name).
-		SetDescription(simpleModeDefaultGroupDescription).
-		SetPlatform(platform).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1.0).
-		SetIsExclusive(false).
-		SetAllowImageGeneration(platform == service.PlatformGrok).
-		Save(ctx)
+	now := time.Now()
+	_, err = client.ExecContext(
+		ctx,
+		`INSERT INTO groups (
+			name, description, platform, status, subscription_type,
+			rate_multiplier, is_exclusive, allow_image_generation,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		name,
+		simpleModeDefaultGroupDescription,
+		platform,
+		service.StatusActive,
+		service.SubscriptionTypeStandard,
+		1.0,
+		false,
+		platform == service.PlatformGrok,
+		now,
+		now,
+	)
 	if err != nil {
-		if dbent.IsConstraintError(err) {
+		if isUniqueConstraintViolation(err) || dbent.IsConstraintError(err) {
 			// Concurrent server startups may race on creation; treat as success.
 			return nil
 		}
@@ -90,17 +106,24 @@ func createGroupIfNotExists(ctx context.Context, client *dbent.Client, name, pla
 }
 
 func backfillSimpleModeGrokDefaultImageGeneration(ctx context.Context, client *dbent.Client) error {
-	_, err := client.Group.Update().
-		Where(
-			group.NameEQ(service.PlatformGrok+"-default"),
-			group.PlatformEQ(service.PlatformGrok),
-			group.DescriptionEQ(simpleModeDefaultGroupDescription),
-			group.StatusEQ(service.StatusActive),
-			group.AllowImageGenerationEQ(false),
-			group.DeletedAtIsNil(),
-		).
-		SetAllowImageGeneration(true).
-		Save(ctx)
+	_, err := client.ExecContext(
+		ctx,
+		`UPDATE groups
+		 SET allow_image_generation = $1, updated_at = $2
+		 WHERE name = $3
+		   AND platform = $4
+		   AND description = $5
+		   AND status = $6
+		   AND allow_image_generation = $7
+		   AND deleted_at IS NULL`,
+		true,
+		time.Now(),
+		service.PlatformGrok+"-default",
+		service.PlatformGrok,
+		simpleModeDefaultGroupDescription,
+		service.StatusActive,
+		false,
+	)
 	if err != nil {
 		return fmt.Errorf("backfill auto-created grok default image generation: %w", err)
 	}

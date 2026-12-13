@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -33,14 +31,10 @@ func TestUpstreamBalanceSortExpressionAndOrder(t *testing.T) {
 		{name: "desc", sortOrder: "desc", wantDir: "DESC NULLS LAST"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orders := accountListOrder(pagination.PaginationParams{
+			query := accountListOrderSQL(pagination.PaginationParams{
 				SortBy:    "upstream_balance",
 				SortOrder: tc.sortOrder,
 			})
-			require.Len(t, orders, 1)
-			sel := entsql.Dialect(dialect.Postgres).Select("id").From(entsql.Table("accounts"))
-			orders[0](sel)
-			query, _ := sel.Query()
 			require.Contains(t, query, tc.wantDir)
 			require.True(t, strings.Contains(query, `"accounts"."type" = 'apikey'`), "expected apikey guard in query: %s", query)
 			require.Contains(t, query, `"accounts"."id"`)

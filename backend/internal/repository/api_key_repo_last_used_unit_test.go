@@ -49,6 +49,7 @@ func newAPIKeyRepoSQLite(t *testing.T) (*apiKeyRepository, *dbent.Client) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 
 	// api_key_hashes 是 326 迁移新增的原生 DDL 表，enttest 只建 schema 里的表，
 	// 这里用 SQLite 兼容的列类型补一份，保证创建/轮换/删除的双写路径可测。
@@ -132,15 +133,16 @@ func mustCreateAPIKeyRepoUser(t *testing.T, ctx context.Context, client *dbent.C
 
 func mustCreateAPIKeyRepoAccount(t *testing.T, ctx context.Context, client *dbent.Client, name string) int64 {
 	t.Helper()
-	a, err := client.Account.Create().
-		SetName(name).
-		SetPlatform(service.PlatformOpenAI).
-		SetType(service.AccountTypeAPIKey).
-		SetStatus(service.StatusActive).
-		SetCredentials(map[string]any{"api_key": "sk-test"}).
-		Save(ctx)
-	require.NoError(t, err)
-	return a.ID
+	now := time.Now().UTC()
+	var id int64
+	require.NoError(t, scanSingleRow(
+		ctx,
+		client,
+		`INSERT INTO accounts (name, platform, type, status, credentials, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		[]any{name, service.PlatformOpenAI, service.AccountTypeAPIKey, service.StatusActive, `{"api_key":"sk-test"}`, now, now},
+		&id,
+	))
+	return id
 }
 
 func mustCreateAPIKeyRepoUsageLog(t *testing.T, ctx context.Context, client *dbent.Client, userID, apiKeyID, accountID int64, requestID string, createdAt time.Time, ipAddress *string) {

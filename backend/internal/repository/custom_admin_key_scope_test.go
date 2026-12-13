@@ -25,7 +25,7 @@ import (
 func TestScopedAdminAccountListScopesCountAndPageInSQL(t *testing.T) {
 	var countScope string
 	matcher := sqlmock.QueryMatcherFunc(func(expected, actual string) error {
-		if !strings.Contains(actual, `"type"`) || !strings.Contains(actual, `"account_groups"`) || !strings.Contains(actual, " OR ") {
+		if !strings.Contains(actual, `type`) || !strings.Contains(actual, `account_groups`) || !strings.Contains(actual, " OR ") {
 			return fmt.Errorf("查询缺少完整规则: %s", actual)
 		}
 		where := actual[strings.Index(actual, " WHERE "):]
@@ -42,8 +42,8 @@ func TestScopedAdminAccountListScopesCountAndPageInSQL(t *testing.T) {
 				return fmt.Errorf("分页和统计范围不同")
 			}
 			// 允许模型映射子字段投影，禁止读取完整 credentials。
-			projected := strings.ReplaceAll(actual, `"accounts"."credentials"->'model_mapping' AS model_mapping`, "model_mapping")
-			if strings.Contains(projected, `"credentials"`) || strings.Contains(projected, `"extra"`) {
+			projected := strings.ReplaceAll(actual, `credentials->'model_mapping' AS model_mapping`, "model_mapping")
+			if strings.Contains(projected, `credentials`) || strings.Contains(projected, `extra`) {
 				return fmt.Errorf("读取了敏感字段")
 			}
 		}

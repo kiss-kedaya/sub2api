@@ -225,21 +225,23 @@ func createBenchBillingFixtures(t *testing.T, ctx context.Context, client *dbent
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	create := client.APIKey.Create().
-		SetUserID(user.ID).
-		SetKey("sk-bench-merge-" + suffix).
-		SetName("bench").
-		SetStatus(service.StatusActive)
+	quotaVal := 0.0
 	if quota {
 		// Large quota so the key never becomes exhausted during the load test; the
 		// point is the api_keys row update contention, not the exhaustion transition.
-		create.SetQuota(1e9)
+		quotaVal = 1e9
 	}
-	key, err := create.Save(ctx)
-	if err != nil {
+	var keyID int64
+	if err := scanSingleRow(
+		ctx,
+		client,
+		`INSERT INTO api_keys (user_id, key, name, status, quota, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, NOW(), NOW()) RETURNING id`,
+		[]any{user.ID, "sk-bench-merge-" + suffix, "bench", service.StatusActive, quotaVal},
+		&keyID,
+	); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	return user.ID, key.ID
+	return user.ID, keyID
 }
 
 func readBalance(t *testing.T, ctx context.Context, db *sql.DB, userID int64) (float64, string) {

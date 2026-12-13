@@ -8,9 +8,6 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/account"
-	"github.com/Wei-Shaw/sub2api/ent/apikey"
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 )
@@ -71,87 +68,6 @@ func (f TraverseFunc) Traverse(ctx context.Context, q ent.Query) error {
 	return f(ctx, query)
 }
 
-// The APIKeyFunc type is an adapter to allow the use of ordinary function as a Querier.
-type APIKeyFunc func(context.Context, *ent.APIKeyQuery) (ent.Value, error)
-
-// Query calls f(ctx, q).
-func (f APIKeyFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
-	if q, ok := q.(*ent.APIKeyQuery); ok {
-		return f(ctx, q)
-	}
-	return nil, fmt.Errorf("unexpected query type %T. expect *ent.APIKeyQuery", q)
-}
-
-// The TraverseAPIKey type is an adapter to allow the use of ordinary function as Traverser.
-type TraverseAPIKey func(context.Context, *ent.APIKeyQuery) error
-
-// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
-func (f TraverseAPIKey) Intercept(next ent.Querier) ent.Querier {
-	return next
-}
-
-// Traverse calls f(ctx, q).
-func (f TraverseAPIKey) Traverse(ctx context.Context, q ent.Query) error {
-	if q, ok := q.(*ent.APIKeyQuery); ok {
-		return f(ctx, q)
-	}
-	return fmt.Errorf("unexpected query type %T. expect *ent.APIKeyQuery", q)
-}
-
-// The AccountFunc type is an adapter to allow the use of ordinary function as a Querier.
-type AccountFunc func(context.Context, *ent.AccountQuery) (ent.Value, error)
-
-// Query calls f(ctx, q).
-func (f AccountFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
-	if q, ok := q.(*ent.AccountQuery); ok {
-		return f(ctx, q)
-	}
-	return nil, fmt.Errorf("unexpected query type %T. expect *ent.AccountQuery", q)
-}
-
-// The TraverseAccount type is an adapter to allow the use of ordinary function as Traverser.
-type TraverseAccount func(context.Context, *ent.AccountQuery) error
-
-// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
-func (f TraverseAccount) Intercept(next ent.Querier) ent.Querier {
-	return next
-}
-
-// Traverse calls f(ctx, q).
-func (f TraverseAccount) Traverse(ctx context.Context, q ent.Query) error {
-	if q, ok := q.(*ent.AccountQuery); ok {
-		return f(ctx, q)
-	}
-	return fmt.Errorf("unexpected query type %T. expect *ent.AccountQuery", q)
-}
-
-// The GroupFunc type is an adapter to allow the use of ordinary function as a Querier.
-type GroupFunc func(context.Context, *ent.GroupQuery) (ent.Value, error)
-
-// Query calls f(ctx, q).
-func (f GroupFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
-	if q, ok := q.(*ent.GroupQuery); ok {
-		return f(ctx, q)
-	}
-	return nil, fmt.Errorf("unexpected query type %T. expect *ent.GroupQuery", q)
-}
-
-// The TraverseGroup type is an adapter to allow the use of ordinary function as Traverser.
-type TraverseGroup func(context.Context, *ent.GroupQuery) error
-
-// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
-func (f TraverseGroup) Intercept(next ent.Querier) ent.Querier {
-	return next
-}
-
-// Traverse calls f(ctx, q).
-func (f TraverseGroup) Traverse(ctx context.Context, q ent.Query) error {
-	if q, ok := q.(*ent.GroupQuery); ok {
-		return f(ctx, q)
-	}
-	return fmt.Errorf("unexpected query type %T. expect *ent.GroupQuery", q)
-}
-
 // The UserFunc type is an adapter to allow the use of ordinary function as a Querier.
 type UserFunc func(context.Context, *ent.UserQuery) (ent.Value, error)
 
@@ -182,12 +98,6 @@ func (f TraverseUser) Traverse(ctx context.Context, q ent.Query) error {
 // NewQuery returns the generic Query interface for the given typed query.
 func NewQuery(q ent.Query) (Query, error) {
 	switch q := q.(type) {
-	case *ent.APIKeyQuery:
-		return &query[*ent.APIKeyQuery, predicate.APIKey, apikey.OrderOption]{typ: ent.TypeAPIKey, tq: q}, nil
-	case *ent.AccountQuery:
-		return &query[*ent.AccountQuery, predicate.Account, account.OrderOption]{typ: ent.TypeAccount, tq: q}, nil
-	case *ent.GroupQuery:
-		return &query[*ent.GroupQuery, predicate.Group, group.OrderOption]{typ: ent.TypeGroup, tq: q}, nil
 	case *ent.UserQuery:
 		return &query[*ent.UserQuery, predicate.User, user.OrderOption]{typ: ent.TypeUser, tq: q}, nil
 	default:

@@ -7,10 +7,6 @@ import (
 	"strings"
 	"time"
 
-	entsql "entgo.io/ent/dialect/sql"
-	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
-	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -122,73 +118,31 @@ func listAccountGroupsByAccountIDs(ctx context.Context, q sqlQueryer, accountIDs
 	return out, nil
 }
 
-func accountHasAnyGroupPredicate() dbpredicate.Account {
-	return dbpredicate.Account(func(s *entsql.Selector) {
-		ag := entsql.Table("account_groups").As("ag")
-		sub := entsql.Dialect(s.Dialect()).
-			Select().
-			SelectExpr(entsql.Expr("1")).
-			From(ag).
-			Where(entsql.ColumnsEQ(ag.C("account_id"), s.C(dbaccount.FieldID)))
-		s.Where(entsql.Exists(sub))
-	})
+func accountHasAnyGroupSQL(accountIDCol string) string {
+	return `EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id = ` + accountIDCol + `)`
 }
 
-func accountHasGroupInPredicate(groupIDs ...int64) dbpredicate.Account {
-	return dbpredicate.Account(func(s *entsql.Selector) {
-		ag := entsql.Table("account_groups").As("ag")
-		vals := make([]any, len(groupIDs))
-		for i, id := range groupIDs {
-			vals[i] = id
-		}
-		sub := entsql.Dialect(s.Dialect()).
-			Select().
-			SelectExpr(entsql.Expr("1")).
-			From(ag).
-			Where(entsql.And(
-				entsql.ColumnsEQ(ag.C("account_id"), s.C(dbaccount.FieldID)),
-				entsql.In(ag.C("group_id"), vals...),
-			))
-		s.Where(entsql.Exists(sub))
-	})
+func accountHasGroupInSQL(wb *sqlCondBuilder, accountIDCol string, groupIDs ...int64) string {
+	if len(groupIDs) == 0 {
+		return "1 = 0"
+	}
+	start := len(wb.args) + 1
+	for _, id := range groupIDs {
+		wb.args = append(wb.args, id)
+	}
+	return `EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id = ` + accountIDCol + ` AND ag.group_id IN (` + sqlPlaceholders(start, len(groupIDs)) + `))`
 }
 
-func accountHasSubsiteGroupPredicate(subsiteID, groupID int64) dbpredicate.Account {
-	return dbpredicate.Account(func(s *entsql.Selector) {
-		ag := entsql.Table("account_groups").As("ag")
-		g := entsql.Table("groups").As("g")
-		conds := []*entsql.Predicate{
-			entsql.ColumnsEQ(ag.C("account_id"), s.C(dbaccount.FieldID)),
-			entsql.EQ(g.C("subsite_id"), subsiteID),
-			entsql.IsNull(g.C("deleted_at")),
-		}
-		if groupID > 0 {
-			conds = append(conds, entsql.EQ(ag.C("group_id"), groupID))
-		}
-		sub := entsql.Dialect(s.Dialect()).
-			Select().
-			SelectExpr(entsql.Expr("1")).
-			From(ag).
-			Join(g).On(ag.C("group_id"), g.C("id")).
-			Where(entsql.And(conds...))
-		s.Where(entsql.Exists(sub))
-	})
+func accountHasSubsiteGroupSQL(wb *sqlCondBuilder, accountIDCol string, subsiteID, groupID int64) string {
+	pSub := wb.arg(subsiteID)
+	cond := `ag.account_id = ` + accountIDCol + ` AND g.subsite_id = ` + pSub + ` AND g.deleted_at IS NULL`
+	if groupID > 0 {
+		cond += ` AND ag.group_id = ` + wb.arg(groupID)
+	}
+	return `EXISTS (SELECT 1 FROM account_groups ag JOIN groups g ON ag.group_id = g.id WHERE ` + cond + `)`
 }
 
-func groupHasAccountPredicate(accountID int64) dbpredicate.Group {
-	return dbpredicate.Group(func(s *entsql.Selector) {
-		ag := entsql.Table("account_groups").As("ag")
-		a := entsql.Table("accounts").As("a")
-		sub := entsql.Dialect(s.Dialect()).
-			Select().
-			SelectExpr(entsql.Expr("1")).
-			From(ag).
-			Join(a).On(ag.C("account_id"), a.C("id")).
-			Where(entsql.And(
-				entsql.ColumnsEQ(ag.C("group_id"), s.C(dbgroup.FieldID)),
-				entsql.EQ(ag.C("account_id"), accountID),
-				entsql.IsNull(a.C("deleted_at")),
-			))
-		s.Where(entsql.Exists(sub))
-	})
+func groupHasAccountSQL(wb *sqlCondBuilder, groupIDCol string, accountID int64) string {
+	pAcc := wb.arg(accountID)
+	return `EXISTS (SELECT 1 FROM account_groups ag JOIN accounts a ON ag.account_id = a.id WHERE ag.group_id = ` + groupIDCol + ` AND ag.account_id = ` + pAcc + ` AND a.deleted_at IS NULL)`
 }

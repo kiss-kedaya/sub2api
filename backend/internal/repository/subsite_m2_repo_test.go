@@ -353,8 +353,8 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 				WithArgs(gid, subA).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			// soft-delete group
-			mock.ExpectExec(`UPDATE "groups" SET "updated_at" = \$1, "deleted_at" = \$2`).
-				WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), gid, subA).
+			mock.ExpectExec(`UPDATE groups SET deleted_at = \$3, updated_at = \$3 WHERE deleted_at IS NULL AND \(id = \$1 AND subsite_id = \$2\)`).
+				WithArgs(gid, subA, sqlmock.AnyArg()).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()
@@ -394,8 +394,8 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 			mock.ExpectExec(`(?s)UPDATE channel_account_stats_pricing_rules r\s+SET account_ids = array_remove\(r\.account_ids, \$1\), updated_at = NOW\(\)\s+FROM channels c\s+WHERE r\.channel_id = c\.id\s+AND c\.subsite_id = \$2\s+AND \$1 = ANY\(r\.account_ids\)`).
 				WithArgs(aid, subA).
 				WillReturnResult(sqlmock.NewResult(0, 1))
-			mock.ExpectExec(`UPDATE "accounts" SET "updated_at" = \$1, "deleted_at" = \$2`).
-				WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), aid, subA).
+			mock.ExpectExec(`UPDATE accounts SET deleted_at = \$3, updated_at = \$3 WHERE deleted_at IS NULL AND \(id = \$1 AND subsite_id = \$2\)`).
+				WithArgs(aid, subA, sqlmock.AnyArg()).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()

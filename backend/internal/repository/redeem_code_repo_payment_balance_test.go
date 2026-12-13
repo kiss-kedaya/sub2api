@@ -55,6 +55,7 @@ func newRedeemCodePaymentBalanceRepo(t *testing.T) (*redeemCodeRepository, *dben
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 
 	_, err = db.Exec(slice2RedeemCodesTestDDL)
 	require.NoError(t, err)

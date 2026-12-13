@@ -208,14 +208,9 @@ func TestLockAndMergeAccountProbeExtra_BalancePauseCredentialRotationAndResumeGu
 			WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
 				AddRow(false, false, true, []byte(`true`), nil, []byte(`{"status":"ok"}`), nil, nil, nil, pauseExtraJSON, nil, false, ""))
 
-		// Verify ent UPDATE explicitly includes "schedulable" = true even under WithPreservedSchedulable(ctx).
-		mock.ExpectBegin()
-		mock.ExpectExec(`(?s)UPDATE "accounts" SET .*"schedulable" = \$\d+.*WHERE "id" = \$\d+`).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`(?s)SELECT .* FROM "accounts" WHERE "id" = \$1`).
-			WithArgs(int64(45)).
+		// Verify SQL UPDATE explicitly includes schedulable = $N even under WithPreservedSchedulable(ctx).
+		mock.ExpectQuery(`(?s)UPDATE accounts SET .*schedulable = \$\d+.*WHERE id = \$\d+ AND deleted_at IS NULL RETURNING updated_at, schedulable`).
 			WillReturnError(sqlmock.ErrCancelled)
-		mock.ExpectRollback()
 
 		account := &service.Account{
 			ID:          45,

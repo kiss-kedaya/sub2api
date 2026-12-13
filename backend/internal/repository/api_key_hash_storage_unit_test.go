@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -279,8 +278,7 @@ func TestAPIKeyRepository_TeamKeyDomainSeparatedHashIsolatesBaseRevision(t *test
 	require.True(t, exists)
 
 	// 4. 新版 findByCredential 命中团队域分离哈希并校验 team_id 归属作用域。
-	identity := func(q *dbent.APIKeyQuery) *dbent.APIKeyQuery { return q }
-	got, err := repo.findByCredential(ctx, plaintext, identity)
+	got, err := repo.findByCredential(ctx, plaintext)
 	require.NoError(t, err)
 	require.Equal(t, key.ID, got.ID)
 	require.NotNil(t, got.TeamID)
@@ -296,16 +294,16 @@ func TestAPIKeyRepository_TeamKeyDomainSeparatedHashIsolatesBaseRevision(t *test
 	loaded.KeyPrefix = ""
 	require.NoError(t, repo.Update(ctx, loaded, service.APIKeyUpdateFields{Key: true}))
 
-	gotRotated, err := repo.findByCredential(ctx, rotatedPlaintext, identity)
+	gotRotated, err := repo.findByCredential(ctx, rotatedPlaintext)
 	require.NoError(t, err)
 	require.Equal(t, service.HashTeamAPIKey(rotatedPlaintext), gotRotated.KeyHash)
-	_, err = repo.findByCredential(ctx, plaintext, identity)
-	require.True(t, dbent.IsNotFound(err))
+	_, err = repo.findByCredential(ctx, plaintext)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 
 	// 6. 即使团队行被篡改为个人哈希，findByCredential 也必须因作用域不匹配拒绝。
 	require.NoError(t, mustExec(ctx, repo.sql,
 		`UPDATE api_keys SET key_hash = $1 WHERE id = $2`, service.HashAPIKey(rotatedPlaintext), key.ID))
-	_, err = repo.findByCredential(ctx, rotatedPlaintext, identity)
+	_, err = repo.findByCredential(ctx, rotatedPlaintext)
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 }
 

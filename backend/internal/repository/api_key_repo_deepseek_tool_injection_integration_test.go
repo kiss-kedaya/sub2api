@@ -12,11 +12,17 @@ func (s *APIKeyRepoSuite) TestDeepSeekToolInjectionDefaultAndAuthProjection() {
 	s.Require().NoError(err)
 	s.Require().True(loaded.IsDeepSeekToolInjectionEnabled())
 
-	// Ent creates that omit the new field use the same true database default.
-	entity, err := s.client.APIKey.Create().SetUserID(user.ID).
-		SetKey("deepseek-ent-default-key").SetName("ent default").Save(s.ctx)
+	// Direct inserts that omit the new field use the same true database default.
+	var defaultEnabled bool
+	err = scanSingleRow(
+		s.ctx,
+		s.client,
+		`INSERT INTO api_keys (user_id, key, name, created_at, updated_at) VALUES ($1, $2, $3, NOW(), NOW()) RETURNING deepseek_tool_injection_enabled`,
+		[]any{user.ID, "deepseek-ent-default-key", "ent default"},
+		&defaultEnabled,
+	)
 	s.Require().NoError(err)
-	s.Require().True(entity.DeepseekToolInjectionEnabled)
+	s.Require().True(defaultEnabled)
 }
 
 func (s *APIKeyRepoSuite) TestDeepSeekToolInjectionDisabledPersistsAndUnrelatedEditsPreserveIt() {

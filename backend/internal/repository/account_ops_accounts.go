@@ -2,62 +2,120 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 
-	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // ListAccountOpsSnapshots reads the fields used by monitor grouping, threshold
 // checks, and wallet route identity verification (including proxy hydration),
 // without loading routing groups. Nil ids means all accounts; an empty, non-nil
-// slice means no accounts. Ent retains soft-delete and observer visibility
-// filtering, just as the full account repository does.
-func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []int64) ([]service.Account, error) {
+// slice means no accounts. Soft-delete and observer visibility filtering are
+// applied just as in the full account repository.
+func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []int64) (accounts []service.Account, err error) {
 	if ids != nil && len(ids) == 0 {
 		return []service.Account{}, nil
 	}
-	query := r.applyAccountOwnerScope(ctx, r.client.Account.Query().Where(dbaccount.DeletedAtIsNil()))
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	applyAccountOwnerScopeSQL(ctx, wb)
 	if ids != nil {
-		query = query.Where(dbaccount.IDIn(ids...))
+		wb.inInt64("id", ids)
 	}
-	rows, err := query.Select(dbaccount.FieldID, dbaccount.FieldName,
-		dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldCredentials,
-		dbaccount.FieldCredentialsCipher, dbaccount.FieldProxyID,
-		dbaccount.FieldExtra, dbaccount.FieldSessionWindowEnd,
-		dbaccount.FieldStatus, dbaccount.FieldSchedulable).All(ctx)
+	client := clientFromContext(ctx, r.client)
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT id, name, platform, type, credentials, credentials_cipher, proxy_id, extra, session_window_end, status, schedulable FROM accounts`+wb.whereSQL(),
+		wb.args...,
+	)
 	if err != nil {
 		return nil, err
 	}
-	proxyIDs := make([]int64, 0, len(rows))
-	for _, row := range rows {
-		if row.ProxyID != nil {
-			proxyIDs = append(proxyIDs, *row.ProxyID)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
 		}
+	}()
+
+	accounts = make([]service.Account, 0)
+	proxyIDs := make([]int64, 0)
+	for rows.Next() {
+		var (
+			id                int64
+			name              string
+			platform          string
+			accType           string
+			credentialsRaw    []byte
+			credentialsCipher sql.NullString
+			proxyID           sql.NullInt64
+			extraRaw          []byte
+			sessionWindowEnd  sql.NullTime
+			status            string
+			schedulable       bool
+		)
+		if scanErr := rows.Scan(
+			&id, &name, &platform, &accType,
+			&credentialsRaw, &credentialsCipher, &proxyID,
+			&extraRaw, &sessionWindowEnd, &status, &schedulable,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		var rawCreds map[string]any
+		if len(credentialsRaw) > 0 && string(credentialsRaw) != "null" {
+			if unmarshalErr := json.Unmarshal(credentialsRaw, &rawCreds); unmarshalErr != nil {
+				return nil, fmt.Errorf("unmarshal accounts.credentials (id=%d): %w", id, unmarshalErr)
+			}
+		}
+		creds, credErr := accountCredentialsFromStored(id, rawCreds, sqlNullStringPtr(credentialsCipher))
+		if credErr != nil {
+			return nil, credErr
+		}
+		var extra map[string]any
+		if len(extraRaw) > 0 && string(extraRaw) != "null" {
+			if unmarshalErr := json.Unmarshal(extraRaw, &extra); unmarshalErr != nil {
+				return nil, fmt.Errorf("unmarshal accounts.extra (id=%d): %w", id, unmarshalErr)
+			}
+		}
+		zero := 0.0
+		acc := service.Account{
+			ID:               id,
+			Name:             name,
+			Platform:         platform,
+			Type:             accType,
+			Credentials:      creds,
+			Extra:            copyJSONMap(extra),
+			ProxyID:          sqlNullInt64Ptr(proxyID),
+			RateMultiplier:   &zero,
+			Status:           status,
+			Schedulable:      schedulable,
+			SessionWindowEnd: sqlNullTimePtr(sessionWindowEnd),
+		}
+		if acc.ProxyID != nil {
+			proxyIDs = append(proxyIDs, *acc.ProxyID)
+		}
+		accounts = append(accounts, acc)
 	}
-	proxyMap, err := loadProxiesByIDs(ctx, clientFromContext(ctx, r.client), proxyIDs)
-	if err != nil {
+	if err = rows.Err(); err != nil {
 		return nil, err
 	}
 
-	accounts := make([]service.Account, 0, len(rows))
-	for _, row := range rows {
-		account, convErr := accountEntityToService(row)
-		if convErr != nil {
-			return nil, convErr
-		}
-		if account == nil {
-			continue
-		}
-		if row.ProxyID != nil {
-			if proxyModel, ok := proxyMap[*row.ProxyID]; ok && proxyModel != nil {
+	proxyMap, err := loadProxiesByIDs(ctx, client, proxyIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range accounts {
+		if accounts[i].ProxyID != nil {
+			if proxyModel, ok := proxyMap[*accounts[i].ProxyID]; ok && proxyModel != nil {
 				copied := *proxyModel
-				account.Proxy = &copied
-				if err := service.DecodeManagedProxyCredential(account.Proxy, r.proxySecretEncryptor); err != nil {
+				accounts[i].Proxy = &copied
+				if err := service.DecodeManagedProxyCredential(accounts[i].Proxy, r.proxySecretEncryptor); err != nil {
 					return nil, err
 				}
 			}
 		}
-		accounts = append(accounts, *account)
 	}
 	return accounts, nil
 }

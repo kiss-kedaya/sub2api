@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/group"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -154,28 +156,76 @@ func (s *PaymentConfigService) GetGroupInfoMap(ctx context.Context, plans []*Sub
 			ids = append(ids, p.GroupID)
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 || s.entClient == nil {
 		return nil
 	}
-	groups, err := s.entClient.Group.Query().Where(group.IDIn(ids...)).All(ctx)
+	exec := s.entClient
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		exec = tx.Client()
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+		args[i] = id
+	}
+	rows, err := exec.QueryContext(ctx, `
+		SELECT
+			id, platform, name, rate_multiplier,
+			peak_rate_enabled, peak_start, peak_end, peak_rate_multiplier,
+			daily_limit_usd, weekly_limit_usd, monthly_limit_usd, supported_model_scopes
+		FROM groups
+		WHERE deleted_at IS NULL AND id IN (`+strings.Join(placeholders, ",")+`)
+	`, args...)
 	if err != nil {
 		return nil
 	}
-	m := make(map[int64]PlanGroupInfo, len(groups))
-	for _, g := range groups {
-		m[int64(g.ID)] = PlanGroupInfo{
-			Platform:           g.Platform,
-			Name:               g.Name,
-			RateMultiplier:     g.RateMultiplier,
-			PeakRateEnabled:    g.PeakRateEnabled,
-			PeakStart:          g.PeakStart,
-			PeakEnd:            g.PeakEnd,
-			PeakRateMultiplier: g.PeakRateMultiplier,
-			DailyLimitUSD:      g.DailyLimitUsd,
-			WeeklyLimitUSD:     g.WeeklyLimitUsd,
-			MonthlyLimitUSD:    g.MonthlyLimitUsd,
-			ModelScopes:        g.SupportedModelScopes,
+	defer func() { _ = rows.Close() }()
+	m := make(map[int64]PlanGroupInfo, len(ids))
+	for rows.Next() {
+		var (
+			id              int64
+			info            PlanGroupInfo
+			dailyLimitUSD   sql.NullFloat64
+			weeklyLimitUSD  sql.NullFloat64
+			monthlyLimitUSD sql.NullFloat64
+			scopesRaw       []byte
+		)
+		if scanErr := rows.Scan(
+			&id,
+			&info.Platform,
+			&info.Name,
+			&info.RateMultiplier,
+			&info.PeakRateEnabled,
+			&info.PeakStart,
+			&info.PeakEnd,
+			&info.PeakRateMultiplier,
+			&dailyLimitUSD,
+			&weeklyLimitUSD,
+			&monthlyLimitUSD,
+			&scopesRaw,
+		); scanErr != nil {
+			return nil
 		}
+		if dailyLimitUSD.Valid {
+			v := dailyLimitUSD.Float64
+			info.DailyLimitUSD = &v
+		}
+		if weeklyLimitUSD.Valid {
+			v := weeklyLimitUSD.Float64
+			info.WeeklyLimitUSD = &v
+		}
+		if monthlyLimitUSD.Valid {
+			v := monthlyLimitUSD.Float64
+			info.MonthlyLimitUSD = &v
+		}
+		if len(scopesRaw) > 0 && string(scopesRaw) != "null" {
+			_ = json.Unmarshal(scopesRaw, &info.ModelScopes)
+		}
+		m[id] = info
+	}
+	if err := rows.Err(); err != nil {
+		return nil
 	}
 	return m
 }

@@ -4,14 +4,16 @@ import (
 	"context"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
-func TestGroupEntityToService_PreservesMessagesDispatchModelConfig(t *testing.T) {
-	group := &dbent.Group{
-		ID:                    1,
+func TestGroupRepository_PreservesMessagesDispatchModelConfig(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
+	ctx := context.Background()
+
+	group := &service.Group{
 		Name:                  "openai-dispatch",
 		Platform:              service.PlatformOpenAI,
 		Status:                service.StatusActive,
@@ -32,7 +34,9 @@ func TestGroupEntityToService_PreservesMessagesDispatchModelConfig(t *testing.T)
 		},
 	}
 
-	got := groupEntityToService(group)
+	require.NoError(t, groupRepo.Create(ctx, group))
+	got, err := groupRepo.GetByID(ctx, group.ID)
+	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, group.MessagesDispatchModelConfig, got.MessagesDispatchModelConfig)
 	require.Equal(t, group.VideoModelPrices, got.VideoModelPrices)
@@ -40,27 +44,28 @@ func TestGroupEntityToService_PreservesMessagesDispatchModelConfig(t *testing.T)
 
 func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_SQLite(t *testing.T) {
 	repo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
 	ctx := context.Background()
 	user := mustCreateAPIKeyRepoUser(t, ctx, client, "getbykey-auth-dispatch-unit@test.com")
 
-	group, err := client.Group.Create().
-		SetName("g-auth-dispatch-unit").
-		SetPlatform(service.PlatformOpenAI).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1).
-		SetAllowMessagesDispatch(true).
-		SetDefaultMappedModel("gpt-5.4").
-		SetMessagesDispatchModelConfig(service.OpenAIMessagesDispatchModelConfig{
+	group := &service.Group{
+		Name:                  "g-auth-dispatch-unit",
+		Platform:              service.PlatformOpenAI,
+		Status:                service.StatusActive,
+		SubscriptionType:      service.SubscriptionTypeStandard,
+		RateMultiplier:        1,
+		AllowMessagesDispatch: true,
+		DefaultMappedModel:    "gpt-5.4",
+		MessagesDispatchModelConfig: service.OpenAIMessagesDispatchModelConfig{
 			OpusMappedModel:   "gpt-5.4-nano",
 			SonnetMappedModel: "gpt-5.3-codex",
 			HaikuMappedModel:  "gpt-5.4-mini",
 			ExactModelMappings: map[string]string{
 				"claude-sonnet-4.5": "gpt-5.4-nano",
 			},
-		}).
-		Save(ctx)
-	require.NoError(t, err)
+		},
+	}
+	require.NoError(t, groupRepo.Create(ctx, group))
 
 	key := &service.APIKey{
 		UserID:  user.ID,
@@ -80,6 +85,7 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 
 func TestAPIKeyRepository_GetByKeyForAuth_PreservesSubsiteAttributionAndDistribution_SQLite(t *testing.T) {
 	repo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
 	ctx := context.Background()
 	subsiteID := int64(42)
 	u, err := client.User.Create().
@@ -92,15 +98,15 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesSubsiteAttributionAndDistribu
 		Save(ctx)
 	require.NoError(t, err)
 
-	group, err := client.Group.Create().
-		SetName("g-auth-subsite-unit").
-		SetPlatform(service.PlatformOpenAI).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1.0).
-		SetSubsiteDistributable(true).
-		SetSubsiteMinRateMultiplier(1.5).
-		Save(ctx)
+	group := &service.Group{
+		Name:             "g-auth-subsite-unit",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+	}
+	require.NoError(t, groupRepo.Create(ctx, group))
+	_, err = client.ExecContext(ctx, `UPDATE groups SET subsite_distributable = 1, subsite_min_rate_multiplier = $1 WHERE id = $2`, 1.5, group.ID)
 	require.NoError(t, err)
 
 	key := &service.APIKey{

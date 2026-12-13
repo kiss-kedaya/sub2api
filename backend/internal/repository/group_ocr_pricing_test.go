@@ -1,17 +1,32 @@
 package repository
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGroupOCRPriceEntityProjection(t *testing.T) {
-	for _, price := range []*float64{nil, func() *float64 { v := 0.0; return &v }(), func() *float64 { v := 2.5; return &v }()} {
-		group := groupEntityToService(&dbent.Group{ID: 36, OcrPricePer1kPages: price})
+	repo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
+	ctx := context.Background()
+
+	for i, price := range []*float64{nil, func() *float64 { v := 0.0; return &v }(), func() *float64 { v := 2.5; return &v }()} {
+		in := &service.Group{
+			Name:               fmt.Sprintf("ocr-%d", i),
+			Platform:           service.PlatformOpenAI,
+			Status:             service.StatusActive,
+			SubscriptionType:   service.SubscriptionTypeStandard,
+			RateMultiplier:     1.0,
+			OCRPricePer1kPages: price,
+		}
+		require.NoError(t, groupRepo.Create(ctx, in))
+		group, err := groupRepo.GetByID(ctx, in.ID)
+		require.NoError(t, err)
 		require.Equal(t, price, group.OCRPricePer1kPages)
 	}
 }

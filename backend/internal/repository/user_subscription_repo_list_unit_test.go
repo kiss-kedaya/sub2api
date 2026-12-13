@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -13,6 +12,7 @@ import (
 
 func TestUserSubscriptionRepository_ListHydratesGroupAndDailyResetMode_SQLite(t *testing.T) {
 	apiKeyRepo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, apiKeyRepo.sql)
 	subRepo := NewUserSubscriptionRepository(client)
 	ctx := context.Background()
 
@@ -20,25 +20,25 @@ func TestUserSubscriptionRepository_ListHydratesGroupAndDailyResetMode_SQLite(t 
 	user2 := mustCreateAPIKeyRepoUser(t, ctx, client, "sub-list-hydrate-2@test.com")
 	user3 := mustCreateAPIKeyRepoUser(t, ctx, client, "sub-list-hydrate-3@test.com")
 
-	anchoredGroup, err := client.Group.Create().
-		SetName("g-anchored-24h-list").
-		SetPlatform(service.PlatformAnthropic).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeSubscription).
-		SetDailyResetMode(service.DailyResetModeAnchored24h).
-		SetRateMultiplier(1).
-		Save(ctx)
-	require.NoError(t, err)
+	anchoredGroup := &service.Group{
+		Name:             "g-anchored-24h-list",
+		Platform:         service.PlatformAnthropic,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeSubscription,
+		DailyResetMode:   service.DailyResetModeAnchored24h,
+		RateMultiplier:   1,
+	}
+	require.NoError(t, groupRepo.Create(ctx, anchoredGroup))
 
-	softDeletedGroup, err := client.Group.Create().
-		SetName("g-anchored-24h-soft-deleted").
-		SetPlatform(service.PlatformOpenAI).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeSubscription).
-		SetDailyResetMode(service.DailyResetModeAnchored24h).
-		SetRateMultiplier(1).
-		Save(ctx)
-	require.NoError(t, err)
+	softDeletedGroup := &service.Group{
+		Name:             "g-anchored-24h-soft-deleted",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeSubscription,
+		DailyResetMode:   service.DailyResetModeAnchored24h,
+		RateMultiplier:   1,
+	}
+	require.NoError(t, groupRepo.Create(ctx, softDeletedGroup))
 
 	now := time.Now().UTC().Truncate(time.Second)
 	startsAt := now.Add(-2 * time.Hour)
@@ -76,7 +76,7 @@ func TestUserSubscriptionRepository_ListHydratesGroupAndDailyResetMode_SQLite(t 
 	require.NoError(t, subRepo.Create(ctx, expiredSubOnDeletedGroup))
 
 	// Soft-delete the second group after creating subscriptions.
-	_, err = client.Group.Delete().Where(group.IDEQ(softDeletedGroup.ID)).Exec(ctx)
+	_, err := softDeleteGroups(ctx, client, "id = $1", softDeletedGroup.ID)
 	require.NoError(t, err)
 
 	params := pagination.PaginationParams{Page: 1, PageSize: 20}

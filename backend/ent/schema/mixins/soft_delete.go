@@ -76,6 +76,16 @@ func SkipSoftDelete(parent context.Context) context.Context {
 	return context.WithValue(parent, softDeleteKey{}, true)
 }
 
+// IsSkipSoftDelete 报告 ctx 是否通过 SkipSoftDelete 跳过了软删除过滤。
+// 供原生 SQL 仓储保持与 Ent SoftDeleteMixin 完全一致的软删除语义。
+func IsSkipSoftDelete(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(softDeleteKey{}).(bool)
+	return skip
+}
+
 // Interceptors 返回查询拦截器列表。
 // 拦截器会自动为所有查询添加 deleted_at IS NULL 条件，
 // 确保软删除的记录不会出现在普通查询结果中。

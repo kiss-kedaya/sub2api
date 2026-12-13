@@ -23,16 +23,14 @@ func TestUserRepository_RemoveGroupFromAllowedGroups_RemovesAllOccurrences(t *te
 	tx := testEntTx(t)
 	entClient := tx.Client()
 
-	targetGroup, err := entClient.Group.Create().
-		SetName(uniqueTestValue(t, "target-group")).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err)
-	otherGroup, err := entClient.Group.Create().
-		SetName(uniqueTestValue(t, "other-group")).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err)
+	targetGroup := mustCreateGroup(t, entClient, &service.Group{
+		Name:   uniqueTestValue(t, "target-group"),
+		Status: service.StatusActive,
+	})
+	otherGroup := mustCreateGroup(t, entClient, &service.Group{
+		Name:   uniqueTestValue(t, "other-group"),
+		Status: service.StatusActive,
+	})
 
 	repo := newUserRepositoryWithSQL(entClient, tx)
 
@@ -85,16 +83,14 @@ func TestGroupRepository_DeleteCascade_PreservesApiKeyGroupID(t *testing.T) {
 	tx := testEntTx(t)
 	entClient := tx.Client()
 
-	targetGroup, err := entClient.Group.Create().
-		SetName(uniqueTestValue(t, "delete-cascade-target")).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err)
-	otherGroup, err := entClient.Group.Create().
-		SetName(uniqueTestValue(t, "delete-cascade-other")).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err)
+	targetGroup := mustCreateGroup(t, entClient, &service.Group{
+		Name:   uniqueTestValue(t, "delete-cascade-target"),
+		Status: service.StatusActive,
+	})
+	otherGroup := mustCreateGroup(t, entClient, &service.Group{
+		Name:   uniqueTestValue(t, "delete-cascade-other"),
+		Status: service.StatusActive,
+	})
 
 	userRepo := newUserRepositoryWithSQL(entClient, tx)
 	groupRepo := newGroupRepositoryWithSQL(entClient, tx)
@@ -119,7 +115,7 @@ func TestGroupRepository_DeleteCascade_PreservesApiKeyGroupID(t *testing.T) {
 	}
 	require.NoError(t, apiKeyRepo.Create(ctx, key))
 
-	_, err = groupRepo.DeleteCascade(ctx, targetGroup.ID)
+	_, err := groupRepo.DeleteCascade(ctx, targetGroup.ID)
 	require.NoError(t, err)
 
 	// Deleted group should be hidden by default queries (soft-delete semantics).

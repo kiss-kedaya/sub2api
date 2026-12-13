@@ -18,7 +18,7 @@ func TestR4AccountOpsProjectionIncludesRefreshEligibility(t *testing.T) {
 	require.NoError(t, err)
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
-	mock.ExpectQuery(`SELECT .*"accounts"\."proxy_id".*"accounts"\."status", "accounts"\."schedulable".*FROM "accounts"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "extra", "session_window_end", "status", "schedulable", "proxy_id"}).AddRow(int64(9101), "synthetic-active", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key"}`), []byte(`{}`), nil, service.StatusActive, true, nil))
+	mock.ExpectQuery(`SELECT .*proxy_id.*status, schedulable FROM accounts`).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "credentials_cipher", "proxy_id", "extra", "session_window_end", "status", "schedulable"}).AddRow(int64(9101), "synthetic-active", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key"}`), nil, nil, []byte(`{}`), nil, service.StatusActive, true))
 	repo := newAccountRepositoryWithSQL(client, db, nil)
 	accounts, err := repo.ListAccountOpsSnapshots(context.Background(), []int64{9101})
 	require.NoError(t, err)
@@ -34,9 +34,9 @@ func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 
-	mock.ExpectQuery(`SELECT .*"accounts"\."proxy_id".*FROM "accounts"`).WillReturnRows(
-		sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "extra", "session_window_end", "status", "schedulable", "proxy_id"}).
-			AddRow(int64(9102), "synthetic-proxied", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://shared.example.invalid/v1"}`), []byte(`{}`), nil, service.StatusActive, true, int64(42)),
+	mock.ExpectQuery(`SELECT .*proxy_id.*FROM accounts`).WillReturnRows(
+		sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "credentials_cipher", "proxy_id", "extra", "session_window_end", "status", "schedulable"}).
+			AddRow(int64(9102), "synthetic-proxied", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://shared.example.invalid/v1"}`), nil, int64(42), []byte(`{}`), nil, service.StatusActive, true),
 	)
 	now := time.Now().UTC()
 	mock.ExpectQuery(`SELECT .*FROM proxies WHERE deleted_at IS NULL AND id IN \(\$1\)`).WithArgs(int64(42)).WillReturnRows(

@@ -93,6 +93,7 @@ func newSQLiteEntClientForSearchIDTest(t *testing.T) (*dbent.Client, *sql.DB) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS account_groups (
 			account_id INTEGER NOT NULL,
@@ -223,50 +224,60 @@ func TestAccountRepositoryListWithFilters_IDSearchExactFirstAndSubsiteScope(t *t
 	repo := &accountRepository{client: client, sql: db}
 	ctx := context.Background()
 
-	target, err := client.Account.Create().
-		SetName("zzz-primary").
-		SetPlatform("openai").
-		SetType("apikey").
-		SetCredentials(map[string]any{}).
-		Save(ctx)
-	require.NoError(t, err)
+	target := &service.Account{
+		Name:        "zzz-primary",
+		Platform:    "openai",
+		Type:        "apikey",
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{},
+	}
+	require.NoError(t, repo.Create(ctx, target))
 
 	targetIDStr := fmt.Sprintf("%d", target.ID)
 	for i := 0; i < 4; i++ {
-		_, createErr := client.Account.Create().
-			SetName(fmt.Sprintf("aaa-acc-%d-ref-%s", i, targetIDStr)).
-			SetPlatform("openai").
-			SetType("apikey").
-			SetCredentials(map[string]any{}).
-			Save(ctx)
-		require.NoError(t, createErr)
+		require.NoError(t, repo.Create(ctx, &service.Account{
+			Name:        fmt.Sprintf("aaa-acc-%d-ref-%s", i, targetIDStr),
+			Platform:    "openai",
+			Type:        "apikey",
+			Status:      service.StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{},
+		}))
 	}
 
 	// Self-operated accounts in two different subsites to verify tenant isolation.
-	sub10Acc, err := client.Account.Create().
-		SetName("sub10-zzz").
-		SetPlatform("anthropic").
-		SetType("apikey").
-		SetSubsiteID(10).
-		SetCredentials(map[string]any{}).
-		Save(ctx)
-	require.NoError(t, err)
-	_, err = client.Account.Create().
-		SetName(fmt.Sprintf("sub10-aaa-%d", sub10Acc.ID)).
-		SetPlatform("anthropic").
-		SetType("apikey").
-		SetSubsiteID(10).
-		SetCredentials(map[string]any{}).
-		Save(ctx)
-	require.NoError(t, err)
-	sub20Acc, err := client.Account.Create().
-		SetName("sub20-secret").
-		SetPlatform("anthropic").
-		SetType("apikey").
-		SetSubsiteID(20).
-		SetCredentials(map[string]any{}).
-		Save(ctx)
-	require.NoError(t, err)
+	sub10 := int64(10)
+	sub20 := int64(20)
+	sub10Acc := &service.Account{
+		Name:        "sub10-zzz",
+		Platform:    "anthropic",
+		Type:        "apikey",
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub10,
+		Credentials: map[string]any{},
+	}
+	require.NoError(t, repo.Create(ctx, sub10Acc))
+	require.NoError(t, repo.Create(ctx, &service.Account{
+		Name:        fmt.Sprintf("sub10-aaa-%d", sub10Acc.ID),
+		Platform:    "anthropic",
+		Type:        "apikey",
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub10,
+		Credentials: map[string]any{},
+	}))
+	sub20Acc := &service.Account{
+		Name:        "sub20-secret",
+		Platform:    "anthropic",
+		Type:        "apikey",
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub20,
+		Credentials: map[string]any{},
+	}
+	require.NoError(t, repo.Create(ctx, sub20Acc))
 
 	// Main list search with bare ID and small page size: exact ID first.
 	accounts, page, err := repo.ListWithFilters(ctx, pagination.PaginationParams{

@@ -20,18 +20,16 @@ func TestCreateGroupFromSourceRollsBackWhenOutboxInsertFails(t *testing.T) {
 	suffix := time.Now().UnixNano()
 	operationID := strings.Repeat("b", 64)
 
-	source, err := client.Group.Create().
-		SetName(fmt.Sprintf("duplicate-rollback-source-%d", suffix)).
-		SetPlatform(service.PlatformAnthropic).
-		Save(ctx)
-	require.NoError(t, err)
-	account, err := client.Account.Create().
-		SetName(fmt.Sprintf("duplicate-rollback-account-%d", suffix)).
-		SetPlatform(service.PlatformAnthropic).
-		SetType(service.AccountTypeOAuth).
-		Save(ctx)
-	require.NoError(t, err)
-	err = insertAccountGroups(ctx, integrationDB, []service.AccountGroup{{
+	source := mustCreateGroup(t, client, &service.Group{
+		Name:     fmt.Sprintf("duplicate-rollback-source-%d", suffix),
+		Platform: service.PlatformAnthropic,
+	})
+	account := mustCreateAccount(t, client, &service.Account{
+		Name:     fmt.Sprintf("duplicate-rollback-account-%d", suffix),
+		Platform: service.PlatformAnthropic,
+		Type:     service.AccountTypeOAuth,
+	})
+	err := insertAccountGroups(ctx, integrationDB, []service.AccountGroup{{
 		AccountID: account.ID,
 		GroupID:   source.ID,
 		Priority:  29,

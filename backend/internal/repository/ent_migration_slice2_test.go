@@ -36,6 +36,7 @@ func newEntSlice2SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 
 	if strings.TrimSpace(ddl) != "" {
 		_, err = db.Exec(ddl)
@@ -348,12 +349,13 @@ func TestUserSubscriptionRepository_SQL(t *testing.T) {
 	repo, ok := NewUserSubscriptionRepository(client).(*userSubscriptionRepository)
 	require.True(t, ok)
 
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
 	u, err := client.User.Create().SetEmail("sub-slice2@example.com").SetPasswordHash("hash").Save(ctx)
 	require.NoError(t, err)
-	g1, err := client.Group.Create().SetName("sub-g1").SetPlatform(service.PlatformAnthropic).Save(ctx)
-	require.NoError(t, err)
-	g2, err := client.Group.Create().SetName("sub-g2").SetPlatform(service.PlatformOpenAI).Save(ctx)
-	require.NoError(t, err)
+	g1 := &service.Group{Name: "sub-g1", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groupRepo.Create(ctx, g1))
+	g2 := &service.Group{Name: "sub-g2", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groupRepo.Create(ctx, g2))
 
 	now := time.Now().UTC().Truncate(time.Second)
 	activeSub := &service.UserSubscription{
@@ -426,13 +428,13 @@ func TestUserSubscriptionRepository_SQL(t *testing.T) {
 
 func TestUserAllowedGroupsAndAccountGroups_SQL(t *testing.T) {
 	client, db := newEntSlice2SQLiteClient(t, `
-		CREATE TABLE user_allowed_groups (
+		CREATE TABLE IF NOT EXISTS user_allowed_groups (
 			user_id INTEGER NOT NULL,
 			group_id INTEGER NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (user_id, group_id)
 		);
-		CREATE TABLE account_groups (
+		CREATE TABLE IF NOT EXISTS account_groups (
 			account_id INTEGER NOT NULL,
 			group_id INTEGER NOT NULL,
 			priority INTEGER NOT NULL DEFAULT 50,
@@ -489,11 +491,12 @@ func TestUserAllowedGroupsAndAccountGroups_SQL(t *testing.T) {
 	userRepo := newUserRepositoryWithSQL(client, db)
 	apiKeyRepo := &apiKeyRepository{client: client, sql: db}
 	accountRepo := newAccountRepositoryWithSQL(client, db, nil)
+	groupRepo := newGroupRepositoryWithSQL(client, db)
 
-	g1, err := client.Group.Create().SetName("ag-1").SetPlatform(service.PlatformOpenAI).SetStatus(service.StatusActive).Save(ctx)
-	require.NoError(t, err)
-	g2, err := client.Group.Create().SetName("ag-2").SetPlatform(service.PlatformOpenAI).SetStatus(service.StatusActive).Save(ctx)
-	require.NoError(t, err)
+	g1 := &service.Group{Name: "ag-1", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groupRepo.Create(ctx, g1))
+	g2 := &service.Group{Name: "ag-2", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groupRepo.Create(ctx, g2))
 
 	// User allowed_groups CRUD + API key auth hydration excluding soft-deleted group.
 	u := &service.User{
@@ -517,7 +520,7 @@ func TestUserAllowedGroupsAndAccountGroups_SQL(t *testing.T) {
 	require.NoError(t, apiKeyRepo.Create(ctx, apiKey))
 
 	// Soft-delete g2 and confirm GetByKeyForAuth returns only non-deleted g1.
-	_, err = client.Group.UpdateOneID(g2.ID).SetDeletedAt(time.Now().UTC()).Save(ctx)
+	_, err := softDeleteGroups(ctx, client, "id = $1", g2.ID)
 	require.NoError(t, err)
 	authKey, err := apiKeyRepo.GetByKeyForAuth(ctx, keyPlain)
 	require.NoError(t, err)
@@ -533,22 +536,22 @@ func TestUserAllowedGroupsAndAccountGroups_SQL(t *testing.T) {
 	require.Empty(t, reloadedUser.AllowedGroups)
 
 	// Account-group bindings + priority ordering + group account count.
-	acc1, err := client.Account.Create().
-		SetName("acc-slice2-1").
-		SetPlatform(service.PlatformOpenAI).
-		SetType(service.AccountTypeAPIKey).
-		SetStatus(service.StatusActive).
-		SetSchedulable(true).
-		Save(ctx)
-	require.NoError(t, err)
-	acc2, err := client.Account.Create().
-		SetName("acc-slice2-2").
-		SetPlatform(service.PlatformOpenAI).
-		SetType(service.AccountTypeAPIKey).
-		SetStatus(service.StatusActive).
-		SetSchedulable(true).
-		Save(ctx)
-	require.NoError(t, err)
+	acc1 := &service.Account{
+		Name:        "acc-slice2-1",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+	}
+	require.NoError(t, accountRepo.Create(ctx, acc1))
+	acc2 := &service.Account{
+		Name:        "acc-slice2-2",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+	}
+	require.NoError(t, accountRepo.Create(ctx, acc2))
 
 	require.NoError(t, insertAccountGroups(ctx, db, []service.AccountGroup{
 		{AccountID: acc1.ID, GroupID: g1.ID, Priority: 50},

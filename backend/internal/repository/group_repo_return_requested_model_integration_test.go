@@ -51,8 +51,7 @@ func TestGroupReturnRequestedModelInvalidatesDurableAuthSnapshotsOnlyOnChange(t 
 	ctx := context.Background()
 	tx := testEntTx(t)
 	client := tx.Client()
-	group, err := client.Group.Create().SetName("response-model-invalidation").Save(ctx)
-	require.NoError(t, err)
+	group := mustCreateGroup(t, client, &service.Group{Name: "response-model-invalidation"})
 	user := mustCreateUser(t, client, &service.User{Email: "response-model-invalidation@example.com", Concurrency: 5})
 	key := &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: "sk-model-invalidate", Name: "fixture", Status: service.StatusActive}
 	require.NoError(t, newAPIKeyRepositoryWithSQL(client, tx).Create(ctx, key))
@@ -65,17 +64,17 @@ func TestGroupReturnRequestedModelInvalidatesDurableAuthSnapshotsOnlyOnChange(t 
 	}
 	require.Zero(t, countInvalidations())
 	for _, enabled := range []bool{true, false} {
-		_, err := client.Group.UpdateOneID(group.ID).SetReturnRequestedModel(enabled).Save(ctx)
+		_, err := tx.ExecContext(ctx, "UPDATE groups SET return_requested_model = $1 WHERE id = $2", enabled, group.ID)
 		require.NoError(t, err)
 		require.Equal(t, 1, countInvalidations(), "changing the response policy must enqueue durable invalidation")
 		_, err = tx.ExecContext(ctx,
 			"DELETE FROM auth_cache_invalidation_outbox WHERE cache_key=encode(sha256(convert_to($1,'UTF8')),'hex')", key.Key)
 		require.NoError(t, err)
-		_, err = client.Group.UpdateOneID(group.ID).SetReturnRequestedModel(enabled).Save(ctx)
+		_, err = tx.ExecContext(ctx, "UPDATE groups SET return_requested_model = $1 WHERE id = $2", enabled, group.ID)
 		require.NoError(t, err)
 		require.Zero(t, countInvalidations(), "same-value policy updates must retain existing no-op behavior")
 	}
-	_, err = client.Group.UpdateOneID(group.ID).SetName("response-model-cosmetic").Save(ctx)
+	_, err := tx.ExecContext(ctx, "UPDATE groups SET name = $1 WHERE id = $2", "response-model-cosmetic", group.ID)
 	require.NoError(t, err)
 	require.Zero(t, countInvalidations(), "cosmetic updates must retain existing no-op behavior")
 }
@@ -86,10 +85,9 @@ func TestGroupReturnRequestedModelDefaultsFalse(t *testing.T) {
 	schemaTx := testTx(t)
 	requireColumn(t, schemaTx, "groups", "return_requested_model", "boolean", 0, false)
 	requireColumnDefaultContains(t, schemaTx, "groups", "return_requested_model", "false")
-	group, err := tx.Client().Group.Create().SetName("response-model-default").Save(ctx)
-	require.NoError(t, err)
-	require.False(t, group.ReturnRequestedModel)
+	var groupID int64
 	var stored bool
-	require.NoError(t, scanSingleRow(ctx, tx, "SELECT return_requested_model FROM groups WHERE id=$1", []any{group.ID}, &stored))
+	require.NoError(t, scanSingleRow(ctx, tx, "INSERT INTO groups (name, created_at, updated_at) VALUES ($1, NOW(), NOW()) RETURNING id, return_requested_model", []any{"response-model-default"}, &groupID, &stored))
+	require.Positive(t, groupID)
 	require.False(t, stored)
 }
