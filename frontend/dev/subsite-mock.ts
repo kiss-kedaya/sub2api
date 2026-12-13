@@ -588,7 +588,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   ]
 
   const makeProbeData = (rate: number, observedAt: string) => ({
-    object: 'sub2api.key_billing', schema_version: 1, billing_scope: 'token',
+    object: 'sub2api.key_billing' as const, schema_version: 1 as const, billing_scope: 'token' as const,
     group_rate_multiplier: rate, resolved_rate_multiplier: rate, peak_rate_enabled: false,
     effective_rate_multiplier: rate, observed_at: observedAt,
   })

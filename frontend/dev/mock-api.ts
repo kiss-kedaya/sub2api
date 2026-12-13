@@ -1361,7 +1361,7 @@ export function createMockApi(now = new Date()) {
       client_ip: '198.51.100.47', request_path: '/v1/chat/completions', upstream_endpoint: '', user_agent: 'demo-client/0.9',
     }),
   ]
-  const syncInvoiceLinkedRecords = (invoiceId: number, next?: { status: string; downloadable?: boolean }) => {
+  const syncInvoiceLinkedRecords = (invoiceId: number, next?: Partial<NonNullable<PaymentOrder['invoice']>>) => {
     for (const o of data.paymentOrders) {
       if (o.invoice?.invoice_request_id === invoiceId) o.invoice = next ? { ...o.invoice, ...next } : undefined
     }
