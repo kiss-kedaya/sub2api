@@ -223,20 +223,38 @@ func (s *PaymentService) RevokeProvisionalDepositCredit(ctx context.Context, in 
 	//    chain deposit for audit. Only write it when the deduction actually
 	//    happened (deleted users have no balance to explain).
 	if deducted > 0 {
-		now := time.Now()
-		ledger, err := tx.RedeemCode.Create().
-			SetType(RedeemTypeCryptoRevoke).
-			SetValue(-amount.Float64).
-			SetStatus(StatusUsed).
-			SetUsedBy(userID.Int64).
-			SetUsedAt(now).
-			SetNotes(provisionalRevokeLedgerNotes).
-			SetSourceRef(provisionalRevokeSourceRef(depositID.Int64, chain, txHash, in.LogIndex)).
-			Save(txCtx)
+		now := time.Now().UTC()
+		ledgerRows, err := tx.QueryContext(
+			txCtx,
+			`INSERT INTO redeem_codes (type, value, status, used_by, used_at, notes, source_ref, validity_days, created_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			 RETURNING id`,
+			RedeemTypeCryptoRevoke,
+			-amount.Float64,
+			StatusUsed,
+			userID.Int64,
+			now,
+			provisionalRevokeLedgerNotes,
+			provisionalRevokeSourceRef(depositID.Int64, chain, txHash, in.LogIndex),
+			30,
+			now,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("provisional revocation: write balance ledger: %w", err)
 		}
-		result.LedgerID = ledger.ID
+		var ledgerID int64
+		if ledgerRows.Next() {
+			err = ledgerRows.Scan(&ledgerID)
+		} else if err = ledgerRows.Err(); err == nil {
+			err = sql.ErrNoRows
+		}
+		if closeErr := ledgerRows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return nil, fmt.Errorf("provisional revocation: write balance ledger: %w", err)
+		}
+		result.LedgerID = ledgerID
 	}
 
 	// 5. Audit trail next to the original recharge order.

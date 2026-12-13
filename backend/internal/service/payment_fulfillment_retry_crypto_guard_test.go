@@ -38,7 +38,13 @@ func TestRetryFulfillmentRejectsCryptoOrdersForEveryRetryableOrTerminalState(t *
 			require.NoError(t, loadErr)
 			require.Equal(t, status, unchanged.Status, "generic retry must not claim or mutate the order")
 			require.Zero(t, client.PaymentAuditLog.Query().CountX(ctx), "rejected retry must not write a retry audit event")
-			require.Zero(t, client.RedeemCode.Query().CountX(ctx), "rejected retry must not create/consume a credit code")
+			rows, rcErr := client.QueryContext(ctx, `SELECT COUNT(*) FROM redeem_codes`)
+			require.NoError(t, rcErr)
+			require.True(t, rows.Next())
+			var redeemCount int
+			require.NoError(t, rows.Scan(&redeemCount))
+			require.NoError(t, rows.Close())
+			require.Zero(t, redeemCount, "rejected retry must not create/consume a credit code")
 			require.Zero(t, client.User.GetX(ctx, order.UserID).Balance, "rejected retry must not credit balance")
 		})
 	}

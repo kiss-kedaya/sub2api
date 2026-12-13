@@ -24,10 +24,21 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 		dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldCredentials,
 		dbaccount.FieldCredentialsCipher, dbaccount.FieldProxyID,
 		dbaccount.FieldExtra, dbaccount.FieldSessionWindowEnd,
-		dbaccount.FieldStatus, dbaccount.FieldSchedulable).WithProxy().All(ctx)
+		dbaccount.FieldStatus, dbaccount.FieldSchedulable).All(ctx)
 	if err != nil {
 		return nil, err
 	}
+	proxyIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		if row.ProxyID != nil {
+			proxyIDs = append(proxyIDs, *row.ProxyID)
+		}
+	}
+	proxyMap, err := loadProxiesByIDs(ctx, clientFromContext(ctx, r.client), proxyIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	accounts := make([]service.Account, 0, len(rows))
 	for _, row := range rows {
 		account, convErr := accountEntityToService(row)
@@ -37,14 +48,13 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 		if account == nil {
 			continue
 		}
-		if row.Edges.Proxy != nil {
-			proxyModel, convErr := proxyEntityToService(row.Edges.Proxy)
-			if convErr != nil {
-				return nil, convErr
-			}
-			account.Proxy = proxyModel
-			if err := service.DecodeManagedProxyCredential(account.Proxy, r.proxySecretEncryptor); err != nil {
-				return nil, err
+		if row.ProxyID != nil {
+			if proxyModel, ok := proxyMap[*row.ProxyID]; ok && proxyModel != nil {
+				copied := *proxyModel
+				account.Proxy = &copied
+				if err := service.DecodeManagedProxyCredential(account.Proxy, r.proxySecretEncryptor); err != nil {
+					return nil, err
+				}
 			}
 		}
 		accounts = append(accounts, *account)

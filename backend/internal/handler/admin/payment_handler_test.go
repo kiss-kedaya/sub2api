@@ -82,7 +82,7 @@ func TestParsePaymentOrderDateRangeIncludesExplicitEndSecond(t *testing.T) {
 func TestAdminSubscriptionPlansForResponseIncludesCompositeGroupInfo(t *testing.T) {
 	weekly := 25.0
 	now := time.Now()
-	plans := []*dbent.SubscriptionPlan{
+	plans := []*service.SubscriptionPlan{
 		{
 			ID:           11,
 			GroupID:      7,

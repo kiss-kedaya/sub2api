@@ -281,33 +281,29 @@ func TestProxyPasswordFromEntity(t *testing.T) {
 	plaintextPassword := "legacy-pass"
 
 	// 双写行：明文优先，无密钥时也不会因为密文拖死读取。
-	dualWrite := &dbent.Proxy{ID: 1, PasswordCipher: &ciphertext, Password: &plaintextPassword}
-	password, err := proxyPasswordFromEntity(dualWrite)
+	password, err := proxyPasswordFromColumns(1, &plaintextPassword, &ciphertext)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-pass", password, "plaintext column wins on dual-write rows")
 
 	// 封存行：明文列为空，走密文解密。
 	empty := ""
-	sealedRow := &dbent.Proxy{ID: 4, PasswordCipher: &ciphertext, Password: &empty}
-	password, err = proxyPasswordFromEntity(sealedRow)
+	password, err = proxyPasswordFromColumns(4, &empty, &ciphertext)
 	require.NoError(t, err)
 	require.Equal(t, "proxy-pass", password, "cipher is used when plaintext column is empty")
 
-	legacy := &dbent.Proxy{ID: 2, Password: &plaintextPassword}
-	password, err = proxyPasswordFromEntity(legacy)
+	password, err = proxyPasswordFromColumns(2, &plaintextPassword, nil)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-pass", password)
 
-	managed := &dbent.Proxy{ID: 3, Password: atrestStringPtr("enc:managed:v1:abc")}
-	password, err = proxyPasswordFromEntity(managed)
+	password, err = proxyPasswordFromColumns(3, atrestStringPtr("enc:managed:v1:abc"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "enc:managed:v1:abc", password, "managed ciphertext is decoded by the decorator")
 
 	atrest.Reset()
-	password, err = proxyPasswordFromEntity(dualWrite)
+	password, err = proxyPasswordFromColumns(1, &plaintextPassword, &ciphertext)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-pass", password, "dual-write row must survive a missing key")
-	_, err = proxyPasswordFromEntity(sealedRow)
+	_, err = proxyPasswordFromColumns(4, &empty, &ciphertext)
 	require.Error(t, err)
 	require.ErrorIs(t, err, atrest.ErrNoKey)
 }

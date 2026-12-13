@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -37,11 +38,14 @@ func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 		sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "extra", "session_window_end", "status", "schedulable", "proxy_id"}).
 			AddRow(int64(9102), "synthetic-proxied", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://shared.example.invalid/v1"}`), []byte(`{}`), nil, service.StatusActive, true, int64(42)),
 	)
-	mock.ExpectQuery(`SELECT .*FROM "proxies" WHERE "proxies"\."id" IN \(\$1\)`).WithArgs(int64(42)).WillReturnRows(
+	now := time.Now().UTC()
+	mock.ExpectQuery(`SELECT .*FROM proxies WHERE deleted_at IS NULL AND id IN \(\$1\)`).WithArgs(int64(42)).WillReturnRows(
 		sqlmock.NewRows([]string{
-			"id", "created_at", "updated_at", "deleted_at", "name", "protocol", "host", "port",
-			"username", "password", "password_cipher", "status", "expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days",
-		}).AddRow(int64(42), nil, nil, nil, "p1", "http", "proxy.example.invalid", 8080, "", "", nil, service.StatusActive, nil, "", nil, 0),
+			"id", "name", "protocol", "host", "port",
+			"username", "password", "password_cipher", "status",
+			"expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days",
+			"created_at", "updated_at",
+		}).AddRow(int64(42), "p1", "http", "proxy.example.invalid", 8080, "", "", nil, service.StatusActive, nil, "", nil, 0, now, now),
 	)
 
 	repo := newAccountRepositoryWithSQL(client, db, nil)

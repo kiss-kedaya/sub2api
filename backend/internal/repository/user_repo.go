@@ -13,13 +13,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
-	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
-	"github.com/Wei-Shaw/sub2api/ent/userallowedgroup"
-	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -541,9 +538,7 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	}
 
 	if filters.GroupName != "" {
-		q = q.Where(dbuser.HasAllowedGroupsWith(
-			dbgroup.NameContainsFold(filters.GroupName),
-		))
+		q = q.Where(userHasAllowedGroupNamePredicate(filters.GroupName))
 	}
 
 	if filters.APIKeyGroupID > 0 {
@@ -609,20 +604,14 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	shouldLoadSubscriptions := filters.IncludeSubscriptions == nil || *filters.IncludeSubscriptions
 	if shouldLoadSubscriptions {
 		// Batch load active subscriptions with groups to avoid N+1.
-		subs, err := r.client.UserSubscription.Query().
-			Where(
-				usersubscription.UserIDIn(userIDs...),
-				usersubscription.StatusEQ(service.SubscriptionStatusActive),
-			).
-			WithGroup().
-			All(ctx)
+		subs, err := queryActiveUserSubscriptionsByUserIDs(ctx, r.client, userIDs)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		for i := range subs {
 			if u, ok := userMap[subs[i].UserID]; ok {
-				u.Subscriptions = append(u.Subscriptions, *userSubscriptionEntityToService(subs[i]))
+				u.Subscriptions = append(u.Subscriptions, subs[i])
 			}
 		}
 	}
@@ -1416,14 +1405,34 @@ func emailAliasUniquenessLockKey(email string) string {
 	return "users:email-alias-identity:" + identity
 }
 
+func userHasAllowedGroupNamePredicate(groupName string) predicate.User {
+	pattern := "%" + escapeLikePattern(groupName) + "%"
+	return predicate.User(func(s *entsql.Selector) {
+		uag := entsql.Table("user_allowed_groups").As("uag")
+		g := entsql.Table("groups").As("g")
+		sub := entsql.Dialect(s.Dialect()).
+			Select().
+			SelectExpr(entsql.Expr("1")).
+			From(uag).
+			Join(g).On(uag.C("group_id"), g.C("id")).
+			Where(entsql.And(
+				entsql.ColumnsEQ(uag.C("user_id"), s.C(dbuser.FieldID)),
+				entsql.IsNull(g.C("deleted_at")),
+				entsql.P(func(b *entsql.Builder) {
+					b.WriteString("LOWER(").Ident(g.C("name")).WriteString(") LIKE LOWER(").Arg(pattern).WriteString(`) ESCAPE '\'`)
+				}),
+			))
+		s.Where(entsql.Exists(sub))
+	})
+}
+
 func (r *userRepository) AddGroupToAllowedGroups(ctx context.Context, userID int64, groupID int64) error {
 	client := clientFromContext(ctx, r.client)
-	err := client.UserAllowedGroup.Create().
-		SetUserID(userID).
-		SetGroupID(groupID).
-		OnConflictColumns(userallowedgroup.FieldUserID, userallowedgroup.FieldGroupID).
-		DoNothing().
-		Exec(ctx)
+	_, err := client.ExecContext(
+		ctx,
+		`INSERT INTO user_allowed_groups (user_id, group_id, created_at) VALUES ($1, $2, $3) ON CONFLICT (user_id, group_id) DO NOTHING`,
+		userID, groupID, time.Now().UTC(),
+	)
 	if isSQLNoRowsError(err) {
 		return nil
 	}
@@ -1432,21 +1441,25 @@ func (r *userRepository) AddGroupToAllowedGroups(ctx context.Context, userID int
 
 func (r *userRepository) RemoveGroupFromAllowedGroups(ctx context.Context, groupID int64) (int64, error) {
 	// 仅操作 user_allowed_groups 联接表，legacy users.allowed_groups 列已弃用。
-	affected, err := r.client.UserAllowedGroup.Delete().
-		Where(userallowedgroup.GroupIDEQ(groupID)).
-		Exec(ctx)
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM user_allowed_groups WHERE group_id = $1`,
+		groupID,
+	)
 	if err != nil {
 		return 0, err
 	}
-	return int64(affected), nil
+	return res.RowsAffected()
 }
 
 // RemoveGroupFromUserAllowedGroups 移除单个用户的指定分组权限
 func (r *userRepository) RemoveGroupFromUserAllowedGroups(ctx context.Context, userID int64, groupID int64) error {
 	client := clientFromContext(ctx, r.client)
-	_, err := client.UserAllowedGroup.Delete().
-		Where(userallowedgroup.UserIDEQ(userID), userallowedgroup.GroupIDEQ(groupID)).
-		Exec(ctx)
+	_, err := client.ExecContext(
+		ctx,
+		`DELETE FROM user_allowed_groups WHERE user_id = $1 AND group_id = $2`,
+		userID, groupID,
+	)
 	return err
 }
 
@@ -1487,21 +1500,39 @@ func (r *userRepository) GetFirstAdmin(ctx context.Context) (*service.User, erro
 	return out, nil
 }
 
-func (r *userRepository) loadAllowedGroups(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {
-	out := make(map[int64][]int64, len(userIDs))
+func (r *userRepository) loadAllowedGroups(ctx context.Context, userIDs []int64) (out map[int64][]int64, err error) {
+	out = make(map[int64][]int64, len(userIDs))
 	if len(userIDs) == 0 {
 		return out, nil
 	}
 
-	rows, err := clientFromContext(ctx, r.client).UserAllowedGroup.Query().
-		Where(userallowedgroup.UserIDIn(userIDs...)).
-		All(ctx)
+	args := make([]any, len(userIDs))
+	for i, id := range userIDs {
+		args[i] = id
+	}
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id IN (`+sqlPlaceholders(1, len(userIDs))+`)`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
-	for i := range rows {
-		out[rows[i].UserID] = append(out[rows[i].UserID], rows[i].GroupID)
+	for rows.Next() {
+		var uid, gid int64
+		if scanErr := rows.Scan(&uid, &gid); scanErr != nil {
+			return nil, scanErr
+		}
+		out[uid] = append(out[uid], gid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	for userID := range out {
@@ -1518,10 +1549,28 @@ func (r *userRepository) syncUserAllowedGroupsWithClient(ctx context.Context, cl
 		return nil
 	}
 
-	existingRows, err := client.UserAllowedGroup.Query().
-		Where(userallowedgroup.UserIDEQ(userID)).
-		All(ctx)
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT group_id FROM user_allowed_groups WHERE user_id = $1`,
+		userID,
+	)
 	if err != nil {
+		return err
+	}
+	existingGroupIDs := make([]int64, 0)
+	for rows.Next() {
+		var gid int64
+		if scanErr := rows.Scan(&gid); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		existingGroupIDs = append(existingGroupIDs, gid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
 		return err
 	}
 
@@ -1533,34 +1582,51 @@ func (r *userRepository) syncUserAllowedGroupsWithClient(ctx context.Context, cl
 		desired[id] = struct{}{}
 	}
 
-	existing := make(map[int64]struct{}, len(existingRows))
+	existing := make(map[int64]struct{}, len(existingGroupIDs))
 	removed := make([]int64, 0)
-	for _, row := range existingRows {
-		existing[row.GroupID] = struct{}{}
-		if _, keep := desired[row.GroupID]; !keep {
-			removed = append(removed, row.GroupID)
+	for _, gid := range existingGroupIDs {
+		existing[gid] = struct{}{}
+		if _, keep := desired[gid]; !keep {
+			removed = append(removed, gid)
 		}
 	}
 	if len(removed) > 0 {
-		if _, err := client.UserAllowedGroup.Delete().
-			Where(userallowedgroup.UserIDEQ(userID), userallowedgroup.GroupIDIn(removed...)).
-			Exec(ctx); err != nil {
+		delArgs := make([]any, 0, len(removed)+1)
+		delArgs = append(delArgs, userID)
+		for _, gid := range removed {
+			delArgs = append(delArgs, gid)
+		}
+		if _, err := client.ExecContext(
+			ctx,
+			`DELETE FROM user_allowed_groups WHERE user_id = $1 AND group_id IN (`+sqlPlaceholders(2, len(removed))+`)`,
+			delArgs...,
+		); err != nil {
 			return err
 		}
 	}
 
-	creates := make([]*dbent.UserAllowedGroupCreate, 0, len(desired))
+	added := make([]int64, 0, len(desired))
 	for groupID := range desired {
 		if _, present := existing[groupID]; !present {
-			creates = append(creates, client.UserAllowedGroup.Create().SetUserID(userID).SetGroupID(groupID))
+			added = append(added, groupID)
 		}
 	}
-	if len(creates) > 0 {
-		if err := client.UserAllowedGroup.
-			CreateBulk(creates...).
-			OnConflictColumns(userallowedgroup.FieldUserID, userallowedgroup.FieldGroupID).
-			DoNothing().
-			Exec(ctx); err != nil {
+	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
+	if len(added) > 0 {
+		now := time.Now().UTC()
+		var sb strings.Builder
+		_, _ = sb.WriteString(`INSERT INTO user_allowed_groups (user_id, group_id, created_at) VALUES `)
+		args := make([]any, 0, len(added)*3)
+		for i, gid := range added {
+			if i > 0 {
+				_ = sb.WriteByte(',')
+			}
+			base := i*3 + 1
+			_, _ = fmt.Fprintf(&sb, "($%d,$%d,$%d)", base, base+1, base+2)
+			args = append(args, userID, gid, now)
+		}
+		_, _ = sb.WriteString(` ON CONFLICT (user_id, group_id) DO NOTHING`)
+		if _, err := client.ExecContext(ctx, sb.String(), args...); err != nil {
 			if isSQLNoRowsError(err) {
 				return nil
 			}

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -65,10 +64,10 @@ func TestGroupRepo_GetByIDForSubsite_HydratesOnlyOwnedBoundAccounts(t *testing.T
 	require.NoError(t, accountRepo.Create(ctx, accForeign))
 
 	// Manually insert both owned and foreign accounts into account_groups to simulate tampering.
-	_, err := client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(g1.ID).SetPriority(2).Save(ctx)
-	require.NoError(t, err)
-	_, err = client.AccountGroup.Create().SetAccountID(accForeign.ID).SetGroupID(g1.ID).SetPriority(1).Save(ctx)
-	require.NoError(t, err)
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: acc1.ID, GroupID: g1.ID, Priority: 2},
+		{AccountID: accForeign.ID, GroupID: g1.ID, Priority: 1},
+	}))
 
 	gotGroup, err := groupRepo.GetByIDForSubsite(ctx, g1.ID, sub1)
 	require.NoError(t, err)
@@ -146,10 +145,10 @@ func TestGroupAndAccountRepo_DuplicateAndBatchIsolation_SQLite(t *testing.T) {
 	require.NoError(t, accountRepo.Create(ctx, aForeign))
 
 	// Bind both a1 and foreign account to g1, then duplicate g1 via CreateFromSourceForSubsite
-	_, err := client.AccountGroup.Create().SetAccountID(a1.ID).SetGroupID(g1.ID).SetPriority(5).Save(ctx)
-	require.NoError(t, err)
-	_, err = client.AccountGroup.Create().SetAccountID(aForeign.ID).SetGroupID(g1.ID).SetPriority(1).Save(ctx)
-	require.NoError(t, err)
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: a1.ID, GroupID: g1.ID, Priority: 5},
+		{AccountID: aForeign.ID, GroupID: g1.ID, Priority: 1},
+	}))
 
 	gCopy := &service.Group{
 		Name:                    "g-src (Copy)",
@@ -162,7 +161,7 @@ func TestGroupAndAccountRepo_DuplicateAndBatchIsolation_SQLite(t *testing.T) {
 	}
 	require.NoError(t, groupRepo.CreateFromSourceForSubsite(ctx, gCopy, g1.ID, sub1))
 
-	copiedBindings, err := client.AccountGroup.Query().Where(dbaccountgroup.GroupIDEQ(gCopy.ID)).All(ctx)
+	copiedBindings, err := listAccountGroupsByGroupID(ctx, client, gCopy.ID)
 	require.NoError(t, err)
 	require.Len(t, copiedBindings, 1)
 	require.Equal(t, a1.ID, copiedBindings[0].AccountID)

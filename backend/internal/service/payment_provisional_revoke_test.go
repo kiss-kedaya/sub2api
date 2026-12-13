@@ -51,7 +51,25 @@ func newProvisionalRevokeEnv(t *testing.T, balance, credited float64) *provision
 		order_id INTEGER, status TEXT NOT NULL,
 		provisional INTEGER NOT NULL DEFAULT 0,
 		credited_at TIMESTAMP, revoked_at TIMESTAMP, revoke_reason TEXT,
-		UNIQUE(chain, tx_hash, log_index))`)
+		UNIQUE(chain, tx_hash, log_index));
+	CREATE TABLE IF NOT EXISTS redeem_codes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		code TEXT NULL UNIQUE,
+		code_hash TEXT NULL UNIQUE,
+		code_prefix TEXT NULL,
+		type TEXT NOT NULL DEFAULT 'balance',
+		value REAL NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'unused',
+		used_by INTEGER NULL,
+		used_at TIMESTAMP NULL,
+		notes TEXT NULL,
+		source_ref TEXT NULL,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		expires_at TIMESTAMP NULL,
+		group_id INTEGER NULL,
+		validity_days INTEGER NOT NULL DEFAULT 30,
+		subsite_id INTEGER NULL
+	)`)
 	require.NoError(t, err)
 
 	user, err := client.User.Create().

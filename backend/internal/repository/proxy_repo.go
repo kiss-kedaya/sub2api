@@ -9,14 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-
-	entsql "entgo.io/ent/dialect/sql"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -27,7 +25,15 @@ type proxyRepository struct {
 	sql    sqlExecutor
 }
 
-const proxyProbeOutboxAccountChunkSize = 500
+const (
+	proxyProbeOutboxAccountChunkSize = 500
+	proxyBatchLookupChunkSize        = 500
+
+	proxyColumns = `
+		id, name, protocol, host, port, username, password, password_cipher,
+		status, expires_at, fallback_mode, backup_proxy_id, expiry_warn_days,
+		created_at, updated_at`
+)
 
 func NewProxyRepository(client *dbent.Client, sqlDB *sql.DB) service.ProxyRepository {
 	return newProxyRepositoryWithSQL(client, sqlDB)
@@ -37,17 +43,159 @@ func newProxyRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *proxyRep
 	return &proxyRepository{client: client, sql: sqlq}
 }
 
+func isSQLiteClient(client *dbent.Client) bool {
+	if client == nil || client.Driver() == nil {
+		return false
+	}
+	return client.Driver().Dialect() == dialect.SQLite
+}
+
+func scanProxyRow(rows *sql.Rows) (*service.Proxy, error) {
+	var (
+		p              service.Proxy
+		username       sql.NullString
+		password       sql.NullString
+		passwordCipher sql.NullString
+		expiresAt      sql.NullTime
+		backupProxyID  sql.NullInt64
+	)
+	if err := rows.Scan(
+		&p.ID,
+		&p.Name,
+		&p.Protocol,
+		&p.Host,
+		&p.Port,
+		&username,
+		&password,
+		&passwordCipher,
+		&p.Status,
+		&expiresAt,
+		&p.FallbackMode,
+		&backupProxyID,
+		&p.ExpiryWarnDays,
+		&p.CreatedAt,
+		&p.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if username.Valid {
+		p.Username = username.String
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		p.ExpiresAt = &t
+	}
+	if backupProxyID.Valid {
+		v := backupProxyID.Int64
+		p.BackupProxyID = &v
+	}
+	var passwordPtr, cipherPtr *string
+	if password.Valid {
+		v := password.String
+		passwordPtr = &v
+	}
+	if passwordCipher.Valid {
+		v := passwordCipher.String
+		cipherPtr = &v
+	}
+	resolvedPassword, err := proxyPasswordFromColumns(p.ID, passwordPtr, cipherPtr)
+	if err != nil {
+		return nil, err
+	}
+	p.Password = resolvedPassword
+	return &p, nil
+}
+
+// proxyPasswordFromColumns 返回代理密码：明文列有值优先（默认关闭时唯一副本、
+// 双写期也是完整副本），明文列为空时才用 password_cipher 解密；解密失败
+// fail-closed，绝不把密文当密码返回。托管代理的 enc:managed:v1: 线格式由上层
+// decorator 解码，这里原样返回。
+//
+// 2026-11-22 事故的直接原因是读取「密文优先」：密码列有明文、密文列存在但密钥
+// 缺失时请求直接失败。这里改为明文优先后，双写行在无密钥时仍可用，只有真正
+// 只剩密文的封存行才会 fail-closed。
+func proxyPasswordFromColumns(proxyID int64, password, passwordCipher *string) (string, error) {
+	if password != nil && strings.TrimSpace(*password) != "" {
+		return *password, nil
+	}
+	ciphertext := derefString(passwordCipher)
+	if strings.TrimSpace(ciphertext) != "" {
+		plain, err := atrest.DecryptString(ciphertext)
+		if err != nil {
+			logger.LegacyPrintf("repository.proxy",
+				"[AtRest] password_cipher decrypt failed: proxy=%d err=%v", proxyID, err)
+			return "", fmt.Errorf("proxy %d password cannot be decrypted: %w", proxyID, err)
+		}
+		return plain, nil
+	}
+	if password != nil {
+		return *password, nil
+	}
+	return "", nil
+}
+
+func queryProxyRows(ctx context.Context, q sqlQueryer, query string, args ...any) (out []service.Proxy, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	out = make([]service.Proxy, 0)
+	for rows.Next() {
+		p, scanErr := scanProxyRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// loadProxiesByIDs batch-loads non-deleted proxies by ID using parameterized SQL.
+func loadProxiesByIDs(ctx context.Context, q sqlQueryer, ids []int64) (map[int64]*service.Proxy, error) {
+	out := make(map[int64]*service.Proxy)
+	uniqueIDs := uniqueInt64s(ids)
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(uniqueIDs); start += proxyBatchLookupChunkSize {
+		end := start + proxyBatchLookupChunkSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		proxies, err := queryProxyRows(
+			ctx,
+			q,
+			`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND id IN (`+sqlPlaceholders(1, len(chunk))+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for i := range proxies {
+			p := proxies[i]
+			out[p.ID] = &p
+		}
+	}
+	return out, nil
+}
+
 func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) error {
-	builder := r.client.Proxy.Create().
-		SetName(proxyIn.Name).
-		SetProtocol(proxyIn.Protocol).
-		SetHost(proxyIn.Host).
-		SetPort(proxyIn.Port).
-		SetStatus(proxyIn.Status).
-		SetFallbackMode(proxyIn.FallbackMode).
-		SetExpiryWarnDays(proxyIn.ExpiryWarnDays)
+	var username any
 	if proxyIn.Username != "" {
-		builder.SetUsername(proxyIn.Username)
+		username = proxyIn.Username
 	}
 	// 新代理没有回滚历史：sealing 开启时直接封存明文列；默认关闭时只写明文，
 	// password_cipher 保持 NULL。
@@ -55,60 +203,98 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 	if err != nil {
 		return err
 	}
+	var passwordArg, cipherArg any
 	if passwordPlain != "" {
-		builder.SetPassword(passwordPlain)
+		passwordArg = passwordPlain
 	} else if proxyIn.Password != "" {
-		builder.SetPassword("")
+		passwordArg = ""
 	}
 	if passwordCipher != "" {
-		builder.SetPasswordCipher(passwordCipher)
+		cipherArg = passwordCipher
 	}
+	var expiresAt, backupProxyID any
 	if proxyIn.ExpiresAt != nil {
-		builder.SetExpiresAt(*proxyIn.ExpiresAt)
+		expiresAt = *proxyIn.ExpiresAt
 	}
 	if proxyIn.BackupProxyID != nil {
-		builder.SetBackupProxyID(*proxyIn.BackupProxyID)
+		backupProxyID = *proxyIn.BackupProxyID
 	}
-
-	created, err := builder.Save(ctx)
-	if err == nil {
-		applyProxyEntityToService(proxyIn, created)
-	}
-	return err
+	now := time.Now().UTC()
+	const query = `
+		INSERT INTO proxies (
+			name, protocol, host, port, username, password, password_cipher,
+			status, expires_at, fallback_mode, backup_proxy_id, expiry_warn_days,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		RETURNING id, created_at, updated_at`
+	return scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		query,
+		[]any{
+			proxyIn.Name,
+			proxyIn.Protocol,
+			proxyIn.Host,
+			proxyIn.Port,
+			username,
+			passwordArg,
+			cipherArg,
+			proxyIn.Status,
+			expiresAt,
+			proxyIn.FallbackMode,
+			backupProxyID,
+			proxyIn.ExpiryWarnDays,
+			now,
+			now,
+		},
+		&proxyIn.ID, &proxyIn.CreatedAt, &proxyIn.UpdatedAt,
+	)
 }
 
-func (r *proxyRepository) GetByID(ctx context.Context, id int64) (*service.Proxy, error) {
-	m, err := r.client.Proxy.Get(ctx, id)
+func (r *proxyRepository) GetByID(ctx context.Context, id int64) (out *service.Proxy, err error) {
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+proxyColumns+` FROM proxies WHERE id = $1 AND deleted_at IS NULL`,
+		id,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
-			return nil, service.ErrProxyNotFound
-		}
 		return nil, err
 	}
-	return proxyEntityToService(m)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrProxyNotFound
+	}
+	out, err = scanProxyRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *proxyRepository) ListByIDs(ctx context.Context, ids []int64) ([]service.Proxy, error) {
 	if len(ids) == 0 {
 		return []service.Proxy{}, nil
 	}
-
-	proxies, err := r.client.Proxy.Query().
-		Where(proxy.IDIn(ids...)).
-		All(ctx)
-	if err != nil {
-		return nil, err
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
 	}
-
-	out := make([]service.Proxy, 0, len(proxies))
-	for i := range proxies {
-		converted, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, convErr
-		}
-		out = append(out, *converted)
-	}
-	return out, nil
+	return queryProxyRows(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND id IN (`+sqlPlaceholders(1, len(ids))+`)`,
+		args...,
+	)
 }
 
 func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) error {
@@ -129,7 +315,7 @@ func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) er
 		}
 	}
 
-	updated, err := updateProxyAndInvalidateProbeSnapshots(ctx, client, proxyIn)
+	createdAt, updatedAt, err := updateProxyAndInvalidateProbeSnapshots(ctx, client, proxyIn)
 	if err != nil {
 		return err
 	}
@@ -138,7 +324,8 @@ func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) er
 			return err
 		}
 	}
-	applyProxyEntityToService(proxyIn, updated)
+	proxyIn.CreatedAt = createdAt
+	proxyIn.UpdatedAt = updatedAt
 	return nil
 }
 
@@ -194,89 +381,116 @@ func proxyPasswordCipherEncrypted(ciphertext string) bool {
 	return strings.TrimSpace(ciphertext) != ""
 }
 
-func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.Client, proxyIn *service.Proxy) (*dbent.Proxy, error) {
+func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.Client, proxyIn *service.Proxy) (time.Time, time.Time, error) {
 	currentIdentity, sealed, err := lockProxyProbeIdentity(ctx, client, proxyIn.ID)
 	if err != nil {
-		return nil, err
+		return time.Time{}, time.Time{}, err
 	}
-	builder := client.Proxy.UpdateOneID(proxyIn.ID).
-		SetName(proxyIn.Name).
-		SetProtocol(proxyIn.Protocol).
-		SetHost(proxyIn.Host).
-		SetPort(proxyIn.Port).
-		SetStatus(proxyIn.Status).
-		SetFallbackMode(proxyIn.FallbackMode).
-		SetExpiryWarnDays(proxyIn.ExpiryWarnDays)
+
+	var usernameArg, passwordArg, cipherArg, expiresAtArg, backupProxyIDArg any
 	if proxyIn.Username != "" {
-		builder.SetUsername(proxyIn.Username)
-	} else {
-		builder.ClearUsername()
+		usernameArg = proxyIn.Username
 	}
 	if proxyIn.Password != "" {
 		if strings.HasPrefix(proxyIn.Password, "enc:") {
 			// 托管代理的既有密文线格式原样落明文列，由上层 decorator 解码；
 			// 之前的 at-rest 密文列必须清掉，否则读路径会拿旧密文覆盖。
-			builder.SetPassword(proxyIn.Password)
-			builder.ClearPasswordCipher()
+			passwordArg = proxyIn.Password
+			cipherArg = nil
 		} else if atrest.Enabled() {
 			ciphertext, encErr := atrest.EncryptString(proxyIn.Password)
 			if encErr != nil {
-				return nil, encErr
+				return time.Time{}, time.Time{}, encErr
 			}
-			builder.SetPasswordCipher(ciphertext)
+			cipherArg = ciphertext
 			// 已封存行保持封存；未封存行双写明文，旧二进制仍可回滚读取。
 			if sealed {
-				builder.SetPassword("")
+				passwordArg = ""
 			} else {
-				builder.SetPassword(proxyIn.Password)
+				passwordArg = proxyIn.Password
 			}
 		} else {
 			// 总开关关闭（默认）：只写明文，password_cipher 清成 NULL。
-			builder.SetPassword(proxyIn.Password)
-			builder.ClearPasswordCipher()
+			passwordArg = proxyIn.Password
+			cipherArg = nil
 		}
-	} else {
-		builder.ClearPassword()
-		builder.ClearPasswordCipher()
 	}
 	if proxyIn.ExpiresAt != nil {
-		builder.SetExpiresAt(*proxyIn.ExpiresAt)
-	} else {
-		builder.ClearExpiresAt()
+		expiresAtArg = *proxyIn.ExpiresAt
 	}
 	if proxyIn.BackupProxyID != nil {
-		builder.SetBackupProxyID(*proxyIn.BackupProxyID)
-	} else {
-		builder.ClearBackupProxyID()
+		backupProxyIDArg = *proxyIn.BackupProxyID
 	}
 
-	updated, err := builder.Save(ctx)
-	if dbent.IsNotFound(err) {
-		return nil, service.ErrProxyNotFound
+	now := time.Now().UTC()
+	const query = `
+		UPDATE proxies
+		SET name = $2,
+		    protocol = $3,
+		    host = $4,
+		    port = $5,
+		    username = $6,
+		    password = $7,
+		    password_cipher = $8,
+		    status = $9,
+		    expires_at = $10,
+		    fallback_mode = $11,
+		    backup_proxy_id = $12,
+		    expiry_warn_days = $13,
+		    updated_at = $14
+		WHERE id = $1 AND deleted_at IS NULL
+		RETURNING created_at, updated_at`
+	var createdAt, updatedAt time.Time
+	err = scanSingleRow(
+		ctx,
+		client,
+		query,
+		[]any{
+			proxyIn.ID,
+			proxyIn.Name,
+			proxyIn.Protocol,
+			proxyIn.Host,
+			proxyIn.Port,
+			usernameArg,
+			passwordArg,
+			cipherArg,
+			proxyIn.Status,
+			expiresAtArg,
+			proxyIn.FallbackMode,
+			backupProxyIDArg,
+			proxyIn.ExpiryWarnDays,
+			now,
+		},
+		&createdAt, &updatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, time.Time{}, service.ErrProxyNotFound
 	}
 	if err != nil {
-		return nil, err
+		return time.Time{}, time.Time{}, err
 	}
 	if currentIdentity == proxyProbeIdentityFromService(proxyIn) {
-		return updated, nil
+		return createdAt, updatedAt, nil
 	}
 	accountIDs, err := invalidateProxyProbeSnapshots(ctx, client, proxyIn.ID)
 	if err != nil {
-		return nil, err
+		return time.Time{}, time.Time{}, err
 	}
 	if err := enqueueProxyProbeAccountChanges(ctx, client, accountIDs); err != nil {
-		return nil, err
+		return time.Time{}, time.Time{}, err
 	}
-	return updated, nil
+	return createdAt, updatedAt, nil
 }
 
 func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID int64) (proxyProbeIdentity, bool, error) {
-	rows, err := client.QueryContext(ctx, `
+	query := `
 		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), COALESCE(password_cipher, ''), status
 		FROM proxies
-		WHERE id = $1 AND deleted_at IS NULL
-		FOR NO KEY UPDATE
-	`, proxyID)
+		WHERE id = $1 AND deleted_at IS NULL`
+	if !isSQLiteClient(client) {
+		query += ` FOR NO KEY UPDATE`
+	}
+	rows, err := client.QueryContext(ctx, query, proxyID)
 	if err != nil {
 		return proxyProbeIdentity{}, false, err
 	}
@@ -359,7 +573,11 @@ func enqueueProxyProbeAccountChanges(ctx context.Context, exec sqlExecutor, acco
 }
 
 func (r *proxyRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.Proxy.Delete().Where(proxy.IDEQ(id)).Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE proxies SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
+		time.Now().UTC(), id,
+	)
 	return err
 }
 
@@ -367,53 +585,59 @@ func (r *proxyRepository) List(ctx context.Context, params pagination.Pagination
 	return r.ListWithFilters(ctx, params, "", "", "")
 }
 
+func buildProxyFilterWhere(protocol, status, search string) (string, []any) {
+	whereParts := []string{`deleted_at IS NULL`}
+	args := make([]any, 0, 3)
+	if protocol != "" {
+		args = append(args, protocol)
+		whereParts = append(whereParts, fmt.Sprintf(`protocol = $%d`, len(args)))
+	}
+	if status != "" {
+		args = append(args, status)
+		whereParts = append(whereParts, fmt.Sprintf(`status = $%d`, len(args)))
+	}
+	if search != "" {
+		args = append(args, "%"+escapeLikePattern(search)+"%")
+		whereParts = append(whereParts, fmt.Sprintf(`LOWER(name) LIKE LOWER($%d) ESCAPE '\'`, len(args)))
+	}
+	return strings.Join(whereParts, " AND "), args
+}
+
 // ListWithFilters lists proxies with optional filtering by protocol, status, and search query
 func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, protocol, status, search string) ([]service.Proxy, *pagination.PaginationResult, error) {
 	if r == nil || r.client == nil {
 		return nil, nil, errors.New("proxy repository is not initialized")
 	}
-	q := r.client.Proxy.Query()
-	if protocol != "" {
-		q = q.Where(proxy.ProtocolEQ(protocol))
-	}
-	if status != "" {
-		q = q.Where(proxy.StatusEQ(status))
-	}
-	if search != "" {
-		q = q.Where(proxy.NameContainsFold(search))
-	}
+	whereSQL, baseArgs := buildProxyFilterWhere(protocol, status, search)
+	countQuery := `SELECT COUNT(*) FROM proxies WHERE ` + whereSQL
+	listArgs := append(append([]any(nil), baseArgs...), params.Limit(), params.Offset())
+	listQuery := fmt.Sprintf(
+		`SELECT %s FROM proxies WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+		proxyColumns, whereSQL, proxyListOrderSQL(params), len(baseArgs)+1, len(baseArgs)+2,
+	)
 
-	proxiesQuery := q.Clone().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range proxyListOrder(params) {
-		proxiesQuery = proxiesQuery.Order(order)
-	}
-
+	client := clientFromContext(ctx, r.client)
 	var (
-		total   int
-		proxies []*dbent.Proxy
+		total   int64
+		proxies []service.Proxy
 		err     error
 	)
 	if !canParallelizeEntClient(ctx, r.client) {
-		total, err = q.Clone().Count(ctx)
-		if err != nil {
+		if err = scanSingleRow(ctx, client, countQuery, baseArgs, &total); err != nil {
 			return nil, nil, err
 		}
-		proxies, err = proxiesQuery.All(ctx)
+		proxies, err = queryProxyRows(ctx, client, listQuery, listArgs...)
 		if err != nil {
 			return nil, nil, err
 		}
 	} else {
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
-			var countErr error
-			total, countErr = q.Clone().Count(gctx)
-			return countErr
+			return scanSingleRow(gctx, client, countQuery, baseArgs, &total)
 		})
 		g.Go(func() error {
 			var listErr error
-			proxies, listErr = proxiesQuery.All(gctx)
+			proxies, listErr = queryProxyRows(gctx, client, listQuery, listArgs...)
 			return listErr
 		})
 		if err = g.Wait(); err != nil {
@@ -421,16 +645,7 @@ func (r *proxyRepository) ListWithFilters(ctx context.Context, params pagination
 		}
 	}
 
-	outProxies := make([]service.Proxy, 0, len(proxies))
-	for i := range proxies {
-		converted, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, nil, convErr
-		}
-		outProxies = append(outProxies, *converted)
-	}
-
-	return outProxies, paginationResultFromTotal(int64(total), params), nil
+	return proxies, paginationResultFromTotal(total, params), nil
 }
 
 // ListWithFiltersAndAccountCount lists proxies with filters and includes account count per proxy
@@ -438,41 +653,32 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 	if r == nil || r.client == nil || r.sql == nil {
 		return nil, nil, errors.New("proxy repository is not initialized")
 	}
-	q := r.client.Proxy.Query()
-	if protocol != "" {
-		q = q.Where(proxy.ProtocolEQ(protocol))
-	}
-	if status != "" {
-		q = q.Where(proxy.StatusEQ(status))
-	}
-	if search != "" {
-		q = q.Where(proxy.NameContainsFold(search))
-	}
+	whereSQL, baseArgs := buildProxyFilterWhere(protocol, status, search)
 
 	if strings.EqualFold(strings.TrimSpace(params.SortBy), "account_count") {
-		return r.listWithAccountCountSort(ctx, q, params)
+		return r.listWithAccountCountSort(ctx, whereSQL, baseArgs, params)
 	}
 
-	proxiesQuery := q.Clone().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range proxyListOrder(params) {
-		proxiesQuery = proxiesQuery.Order(order)
-	}
+	countQuery := `SELECT COUNT(*) FROM proxies WHERE ` + whereSQL
+	listArgs := append(append([]any(nil), baseArgs...), params.Limit(), params.Offset())
+	listQuery := fmt.Sprintf(
+		`SELECT %s FROM proxies WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+		proxyColumns, whereSQL, proxyListOrderSQL(params), len(baseArgs)+1, len(baseArgs)+2,
+	)
 
+	client := clientFromContext(ctx, r.client)
 	var (
-		total   int
-		proxies []*dbent.Proxy
+		total   int64
+		proxies []service.Proxy
 		counts  map[int64]int64
 		err     error
 	)
 	_, sqlIsPool := r.sql.(*sql.DB)
 	if !canParallelizeEntClient(ctx, r.client) || !sqlIsPool {
-		total, err = q.Clone().Count(ctx)
-		if err != nil {
+		if err = scanSingleRow(ctx, client, countQuery, baseArgs, &total); err != nil {
 			return nil, nil, err
 		}
-		proxies, err = proxiesQuery.All(ctx)
+		proxies, err = queryProxyRows(ctx, client, listQuery, listArgs...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -483,13 +689,11 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 	} else {
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
-			var countErr error
-			total, countErr = q.Clone().Count(gctx)
-			return countErr
+			return scanSingleRow(gctx, client, countQuery, baseArgs, &total)
 		})
 		g.Go(func() error {
 			var listErr error
-			proxies, listErr = proxiesQuery.All(gctx)
+			proxies, listErr = queryProxyRows(gctx, client, listQuery, listArgs...)
 			return listErr
 		})
 		g.Go(func() error {
@@ -502,18 +706,20 @@ func (r *proxyRepository) ListWithFiltersAndAccountCount(ctx context.Context, pa
 		}
 	}
 
-	return buildProxyWithAccountCountRows(proxies, counts, params, int64(total))
+	return buildProxyWithAccountCountRows(proxies, counts, params, total), paginationResultFromTotal(total, params), nil
 }
 
-func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent.ProxyQuery, params pagination.PaginationParams) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, whereSQL string, baseArgs []any, params pagination.PaginationParams) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+	listQuery := `SELECT ` + proxyColumns + ` FROM proxies WHERE ` + whereSQL + ` ORDER BY id DESC`
+	client := clientFromContext(ctx, r.client)
 	var (
-		proxies []*dbent.Proxy
+		proxies []service.Proxy
 		counts  map[int64]int64
 		err     error
 	)
 	_, sqlIsPool := r.sql.(*sql.DB)
 	if !canParallelizeEntClient(ctx, r.client) || !sqlIsPool {
-		proxies, err = q.Order(dbent.Desc(proxy.FieldID)).All(ctx)
+		proxies, err = queryProxyRows(ctx, client, listQuery, baseArgs...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -525,7 +731,7 @@ func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
 			var listErr error
-			proxies, listErr = q.Clone().Order(dbent.Desc(proxy.FieldID)).All(gctx)
+			proxies, listErr = queryProxyRows(gctx, client, listQuery, baseArgs...)
 			return listErr
 		})
 		g.Go(func() error {
@@ -539,10 +745,7 @@ func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 	}
 
 	total := int64(len(proxies))
-	result, _, err := buildProxyWithAccountCountRows(proxies, counts, params, total)
-	if err != nil {
-		return nil, nil, err
-	}
+	result := buildProxyWithAccountCountRows(proxies, counts, params, total)
 
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
 	sort.SliceStable(result, func(i, j int) bool {
@@ -558,112 +761,104 @@ func (r *proxyRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 	return paginateSlice(result, params), paginationResultFromTotal(total, params), nil
 }
 
-func buildProxyWithAccountCountRows(proxies []*dbent.Proxy, counts map[int64]int64, params pagination.PaginationParams, total int64) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+func buildProxyWithAccountCountRows(proxies []service.Proxy, counts map[int64]int64, _ pagination.PaginationParams, _ int64) []service.ProxyWithAccountCount {
 	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
 	for i := range proxies {
-		proxyOut, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, nil, convErr
-		}
-		if proxyOut == nil {
-			continue
-		}
 		result = append(result, service.ProxyWithAccountCount{
-			Proxy:        *proxyOut,
-			AccountCount: counts[proxyOut.ID],
+			Proxy:        proxies[i],
+			AccountCount: counts[proxies[i].ID],
 		})
 	}
-
-	return result, paginationResultFromTotal(total, params), nil
+	return result
 }
 
-func proxyListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {
+func proxyListOrderSQL(params pagination.PaginationParams) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
 
 	var field string
 	switch sortBy {
 	case "name":
-		field = proxy.FieldName
+		field = "name"
 	case "protocol":
-		field = proxy.FieldProtocol
+		field = "protocol"
 	case "status":
-		field = proxy.FieldStatus
+		field = "status"
 	case "created_at":
-		field = proxy.FieldCreatedAt
+		field = "created_at"
 	case "expiry":
 		// expires_at 可空(NULL=永不过期)。不写显式 NULLS:
-		// dbent.Asc/Desc 不带 NULLS 子句,继承 PG 默认
-		// (ASC→NULLS LAST、DESC→NULLS FIRST),即 NULL 视为最晚——
+		// 继承 PG 默认 (ASC→NULLS LAST、DESC→NULLS FIRST),即 NULL 视为最晚——
 		// 升序垫底、降序置顶。
-		field = proxy.FieldExpiresAt
+		field = "expires_at"
 	default:
-		field = proxy.FieldID
+		field = "id"
 	}
 
 	if sortOrder == pagination.SortOrderAsc {
-		return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(proxy.FieldID)}
+		if field == "id" {
+			return "id ASC"
+		}
+		return field + " ASC, id ASC"
 	}
-	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(proxy.FieldID)}
+	if field == "id" {
+		return "id DESC"
+	}
+	return field + " DESC, id DESC"
 }
 
 func (r *proxyRepository) ListActive(ctx context.Context) ([]service.Proxy, error) {
-	proxies, err := r.client.Proxy.Query().
-		Where(proxy.StatusEQ(service.StatusActive)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	outProxies := make([]service.Proxy, 0, len(proxies))
-	for i := range proxies {
-		converted, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, convErr
-		}
-		outProxies = append(outProxies, *converted)
-	}
-	return outProxies, nil
+	return queryProxyRows(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND status = $1`,
+		service.StatusActive,
+	)
 }
 
 // ExistsByHostPortAuth checks if a proxy with the same host, port, username, and password exists
 func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string, port int, username, password string) (bool, error) {
+	client := clientFromContext(ctx, r.client)
 	// 有密钥时库内可能有 at-rest 密文（含总开关关闭但历史行仍是密文的情况），
 	// 明文等值查询会漏判重复；改为读回明文后比较。没有密钥时密文行读不出来，
 	// 也就只能按明文列比较。
 	if atrest.KeyConfigured() {
-		candidates, err := r.client.Proxy.Query().
-			Where(proxy.HostEQ(host), proxy.PortEQ(port)).
-			All(ctx)
+		candidates, err := queryProxyRows(
+			ctx,
+			client,
+			`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND host = $1 AND port = $2`,
+			host, port,
+		)
 		if err != nil {
 			return false, err
 		}
-		for _, m := range candidates {
-			candidate, convErr := proxyEntityToService(m)
-			if convErr != nil {
-				return false, convErr
-			}
-			if candidate.Username == username && candidate.Password == password {
+		for i := range candidates {
+			if candidates[i].Username == username && candidates[i].Password == password {
 				return true, nil
 			}
 		}
 		return false, nil
 	}
-	q := r.client.Proxy.Query().
-		Where(proxy.HostEQ(host), proxy.PortEQ(port))
 
+	whereParts := []string{`deleted_at IS NULL`, `host = $1`, `port = $2`}
+	args := []any{host, port}
 	if username == "" {
-		q = q.Where(proxy.Or(proxy.UsernameIsNil(), proxy.UsernameEQ("")))
+		whereParts = append(whereParts, `(username IS NULL OR username = '')`)
 	} else {
-		q = q.Where(proxy.UsernameEQ(username))
+		args = append(args, username)
+		whereParts = append(whereParts, fmt.Sprintf(`username = $%d`, len(args)))
 	}
 	if password == "" {
-		q = q.Where(proxy.Or(proxy.PasswordIsNil(), proxy.PasswordEQ("")))
+		whereParts = append(whereParts, `(password IS NULL OR password = '')`)
 	} else {
-		q = q.Where(proxy.PasswordEQ(password))
+		args = append(args, password)
+		whereParts = append(whereParts, fmt.Sprintf(`password = $%d`, len(args)))
 	}
-
-	count, err := q.Count(ctx)
-	return count > 0, err
+	var count int64
+	if err := scanSingleRow(ctx, client, `SELECT COUNT(*) FROM proxies WHERE `+strings.Join(whereParts, " AND "), args, &count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // CountAccountsByProxyID returns the number of accounts using a specific proxy
@@ -748,10 +943,12 @@ func (r *proxyRepository) GetAccountCountsForProxies(ctx context.Context) (count
 
 // ListActiveWithAccountCount returns all active proxies with account count, sorted by creation time descending
 func (r *proxyRepository) ListActiveWithAccountCount(ctx context.Context) ([]service.ProxyWithAccountCount, error) {
-	proxies, err := r.client.Proxy.Query().
-		Where(proxy.StatusEQ(service.StatusActive)).
-		Order(dbent.Desc(proxy.FieldCreatedAt)).
-		All(ctx)
+	proxies, err := queryProxyRows(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND status = $1 ORDER BY created_at DESC`,
+		service.StatusActive,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -762,109 +959,24 @@ func (r *proxyRepository) ListActiveWithAccountCount(ctx context.Context) ([]ser
 		return nil, err
 	}
 
-	// Build result with account counts
 	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
 	for i := range proxies {
-		proxyOut, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, convErr
-		}
-		if proxyOut == nil {
-			continue
-		}
 		result = append(result, service.ProxyWithAccountCount{
-			Proxy:        *proxyOut,
-			AccountCount: counts[proxyOut.ID],
+			Proxy:        proxies[i],
+			AccountCount: counts[proxies[i].ID],
 		})
 	}
 
 	return result, nil
 }
 
-func proxyEntityToService(m *dbent.Proxy) (*service.Proxy, error) {
-	if m == nil {
-		return nil, nil
-	}
-	out := &service.Proxy{
-		ID:             m.ID,
-		Name:           m.Name,
-		Protocol:       m.Protocol,
-		Host:           m.Host,
-		Port:           m.Port,
-		Status:         m.Status,
-		CreatedAt:      m.CreatedAt,
-		UpdatedAt:      m.UpdatedAt,
-		ExpiresAt:      m.ExpiresAt,
-		FallbackMode:   m.FallbackMode,
-		BackupProxyID:  m.BackupProxyID,
-		ExpiryWarnDays: m.ExpiryWarnDays,
-	}
-	if m.Username != nil {
-		out.Username = *m.Username
-	}
-	password, err := proxyPasswordFromEntity(m)
-	if err != nil {
-		return nil, err
-	}
-	out.Password = password
-	return out, nil
-}
-
-// proxyPasswordFromEntity 返回代理密码：明文列有值优先（默认关闭时唯一副本、
-// 双写期也是完整副本），明文列为空时才用 password_cipher 解密；解密失败
-// fail-closed，绝不把密文当密码返回。托管代理的 enc:managed:v1: 线格式由上层
-// decorator 解码，这里原样返回。
-//
-// 2026-11-22 事故的直接原因是读取「密文优先」：密码列有明文、密文列存在但密钥
-// 缺失时请求直接失败。这里改为明文优先后，双写行在无密钥时仍可用，只有真正
-// 只剩密文的封存行才会 fail-closed。
-func proxyPasswordFromEntity(m *dbent.Proxy) (string, error) {
-	if m == nil {
-		return "", nil
-	}
-	if m.Password != nil && strings.TrimSpace(*m.Password) != "" {
-		return *m.Password, nil
-	}
-	ciphertext := derefString(m.PasswordCipher)
-	if strings.TrimSpace(ciphertext) != "" {
-		plain, err := atrest.DecryptString(ciphertext)
-		if err != nil {
-			logger.LegacyPrintf("repository.proxy",
-				"[AtRest] password_cipher decrypt failed: proxy=%d err=%v", m.ID, err)
-			return "", fmt.Errorf("proxy %d password cannot be decrypted: %w", m.ID, err)
-		}
-		return plain, nil
-	}
-	if m.Password != nil {
-		return *m.Password, nil
-	}
-	return "", nil
-}
-
-func applyProxyEntityToService(dst *service.Proxy, src *dbent.Proxy) {
-	if dst == nil || src == nil {
-		return
-	}
-	dst.ID = src.ID
-	dst.CreatedAt = src.CreatedAt
-	dst.UpdatedAt = src.UpdatedAt
-}
-
 // ListAllForFallback 返回所有代理（含过期/非活跃），供改投逻辑使用。
 func (r *proxyRepository) ListAllForFallback(ctx context.Context) ([]service.Proxy, error) {
-	proxies, err := r.client.Proxy.Query().All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]service.Proxy, 0, len(proxies))
-	for i := range proxies {
-		converted, convErr := proxyEntityToService(proxies[i])
-		if convErr != nil {
-			return nil, convErr
-		}
-		out = append(out, *converted)
-	}
-	return out, nil
+	return queryProxyRows(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL`,
+	)
 }
 
 // SweepExpiredProxies 扫描到期 active 代理，标记 expired 并按 fallback 策略改写绑定账号的 proxy_id，

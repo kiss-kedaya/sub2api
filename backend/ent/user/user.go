@@ -77,24 +77,12 @@ const (
 	FieldBalanceDisabled = "balance_disabled"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
-	// EdgeRedeemCodes holds the string denoting the redeem_codes edge name in mutations.
-	EdgeRedeemCodes = "redeem_codes"
-	// EdgeSubscriptions holds the string denoting the subscriptions edge name in mutations.
-	EdgeSubscriptions = "subscriptions"
-	// EdgeAssignedSubscriptions holds the string denoting the assigned_subscriptions edge name in mutations.
-	EdgeAssignedSubscriptions = "assigned_subscriptions"
-	// EdgeAllowedGroups holds the string denoting the allowed_groups edge name in mutations.
-	EdgeAllowedGroups = "allowed_groups"
-	// EdgeUsageLogs holds the string denoting the usage_logs edge name in mutations.
-	EdgeUsageLogs = "usage_logs"
 	// EdgePaymentOrders holds the string denoting the payment_orders edge name in mutations.
 	EdgePaymentOrders = "payment_orders"
 	// EdgeAuthIdentities holds the string denoting the auth_identities edge name in mutations.
 	EdgeAuthIdentities = "auth_identities"
 	// EdgePendingAuthSessions holds the string denoting the pending_auth_sessions edge name in mutations.
 	EdgePendingAuthSessions = "pending_auth_sessions"
-	// EdgeUserAllowedGroups holds the string denoting the user_allowed_groups edge name in mutations.
-	EdgeUserAllowedGroups = "user_allowed_groups"
 	// Table holds the table name of the user in the database.
 	Table = "users"
 	// APIKeysTable is the table that holds the api_keys relation/edge.
@@ -104,39 +92,6 @@ const (
 	APIKeysInverseTable = "api_keys"
 	// APIKeysColumn is the table column denoting the api_keys relation/edge.
 	APIKeysColumn = "user_id"
-	// RedeemCodesTable is the table that holds the redeem_codes relation/edge.
-	RedeemCodesTable = "redeem_codes"
-	// RedeemCodesInverseTable is the table name for the RedeemCode entity.
-	// It exists in this package in order to avoid circular dependency with the "redeemcode" package.
-	RedeemCodesInverseTable = "redeem_codes"
-	// RedeemCodesColumn is the table column denoting the redeem_codes relation/edge.
-	RedeemCodesColumn = "used_by"
-	// SubscriptionsTable is the table that holds the subscriptions relation/edge.
-	SubscriptionsTable = "user_subscriptions"
-	// SubscriptionsInverseTable is the table name for the UserSubscription entity.
-	// It exists in this package in order to avoid circular dependency with the "usersubscription" package.
-	SubscriptionsInverseTable = "user_subscriptions"
-	// SubscriptionsColumn is the table column denoting the subscriptions relation/edge.
-	SubscriptionsColumn = "user_id"
-	// AssignedSubscriptionsTable is the table that holds the assigned_subscriptions relation/edge.
-	AssignedSubscriptionsTable = "user_subscriptions"
-	// AssignedSubscriptionsInverseTable is the table name for the UserSubscription entity.
-	// It exists in this package in order to avoid circular dependency with the "usersubscription" package.
-	AssignedSubscriptionsInverseTable = "user_subscriptions"
-	// AssignedSubscriptionsColumn is the table column denoting the assigned_subscriptions relation/edge.
-	AssignedSubscriptionsColumn = "assigned_by"
-	// AllowedGroupsTable is the table that holds the allowed_groups relation/edge. The primary key declared below.
-	AllowedGroupsTable = "user_allowed_groups"
-	// AllowedGroupsInverseTable is the table name for the Group entity.
-	// It exists in this package in order to avoid circular dependency with the "group" package.
-	AllowedGroupsInverseTable = "groups"
-	// UsageLogsTable is the table that holds the usage_logs relation/edge.
-	UsageLogsTable = "usage_logs"
-	// UsageLogsInverseTable is the table name for the UsageLog entity.
-	// It exists in this package in order to avoid circular dependency with the "usagelog" package.
-	UsageLogsInverseTable = "usage_logs"
-	// UsageLogsColumn is the table column denoting the usage_logs relation/edge.
-	UsageLogsColumn = "user_id"
 	// PaymentOrdersTable is the table that holds the payment_orders relation/edge.
 	PaymentOrdersTable = "payment_orders"
 	// PaymentOrdersInverseTable is the table name for the PaymentOrder entity.
@@ -158,13 +113,6 @@ const (
 	PendingAuthSessionsInverseTable = "pending_auth_sessions"
 	// PendingAuthSessionsColumn is the table column denoting the pending_auth_sessions relation/edge.
 	PendingAuthSessionsColumn = "target_user_id"
-	// UserAllowedGroupsTable is the table that holds the user_allowed_groups relation/edge.
-	UserAllowedGroupsTable = "user_allowed_groups"
-	// UserAllowedGroupsInverseTable is the table name for the UserAllowedGroup entity.
-	// It exists in this package in order to avoid circular dependency with the "userallowedgroup" package.
-	UserAllowedGroupsInverseTable = "user_allowed_groups"
-	// UserAllowedGroupsColumn is the table column denoting the user_allowed_groups relation/edge.
-	UserAllowedGroupsColumn = "user_id"
 )
 
 // Columns holds all SQL columns for user fields.
@@ -201,12 +149,6 @@ var Columns = []string{
 	FieldSubsitePreMigrationBalance,
 	FieldBalanceDisabled,
 }
-
-var (
-	// AllowedGroupsPrimaryKey and AllowedGroupsColumn2 are the table columns denoting the
-	// primary key for the allowed_groups relation (M2M).
-	AllowedGroupsPrimaryKey = []string{"user_id", "group_id"}
-)
 
 // ValidColumn reports if the column name is valid (part of the table columns).
 func ValidColumn(column string) bool {
@@ -454,76 +396,6 @@ func ByAPIKeys(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
-// ByRedeemCodesCount orders the results by redeem_codes count.
-func ByRedeemCodesCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newRedeemCodesStep(), opts...)
-	}
-}
-
-// ByRedeemCodes orders the results by redeem_codes terms.
-func ByRedeemCodes(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newRedeemCodesStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// BySubscriptionsCount orders the results by subscriptions count.
-func BySubscriptionsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newSubscriptionsStep(), opts...)
-	}
-}
-
-// BySubscriptions orders the results by subscriptions terms.
-func BySubscriptions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newSubscriptionsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByAssignedSubscriptionsCount orders the results by assigned_subscriptions count.
-func ByAssignedSubscriptionsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAssignedSubscriptionsStep(), opts...)
-	}
-}
-
-// ByAssignedSubscriptions orders the results by assigned_subscriptions terms.
-func ByAssignedSubscriptions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAssignedSubscriptionsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByAllowedGroupsCount orders the results by allowed_groups count.
-func ByAllowedGroupsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAllowedGroupsStep(), opts...)
-	}
-}
-
-// ByAllowedGroups orders the results by allowed_groups terms.
-func ByAllowedGroups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAllowedGroupsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByUsageLogsCount orders the results by usage_logs count.
-func ByUsageLogsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newUsageLogsStep(), opts...)
-	}
-}
-
-// ByUsageLogs orders the results by usage_logs terms.
-func ByUsageLogs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newUsageLogsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
 // ByPaymentOrdersCount orders the results by payment_orders count.
 func ByPaymentOrdersCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -565,60 +437,11 @@ func ByPendingAuthSessions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOpti
 		sqlgraph.OrderByNeighborTerms(s, newPendingAuthSessionsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
-
-// ByUserAllowedGroupsCount orders the results by user_allowed_groups count.
-func ByUserAllowedGroupsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newUserAllowedGroupsStep(), opts...)
-	}
-}
-
-// ByUserAllowedGroups orders the results by user_allowed_groups terms.
-func ByUserAllowedGroups(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newUserAllowedGroupsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
 func newAPIKeysStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(APIKeysInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, APIKeysTable, APIKeysColumn),
-	)
-}
-func newRedeemCodesStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(RedeemCodesInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, RedeemCodesTable, RedeemCodesColumn),
-	)
-}
-func newSubscriptionsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(SubscriptionsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, SubscriptionsTable, SubscriptionsColumn),
-	)
-}
-func newAssignedSubscriptionsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AssignedSubscriptionsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, AssignedSubscriptionsTable, AssignedSubscriptionsColumn),
-	)
-}
-func newAllowedGroupsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AllowedGroupsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.M2M, false, AllowedGroupsTable, AllowedGroupsPrimaryKey...),
-	)
-}
-func newUsageLogsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(UsageLogsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, UsageLogsTable, UsageLogsColumn),
 	)
 }
 func newPaymentOrdersStep() *sqlgraph.Step {
@@ -640,12 +463,5 @@ func newPendingAuthSessionsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(PendingAuthSessionsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, PendingAuthSessionsTable, PendingAuthSessionsColumn),
-	)
-}
-func newUserAllowedGroupsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(UserAllowedGroupsInverseTable, UserAllowedGroupsColumn),
-		sqlgraph.Edge(sqlgraph.O2M, true, UserAllowedGroupsTable, UserAllowedGroupsColumn),
 	)
 }

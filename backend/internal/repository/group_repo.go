@@ -11,9 +11,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
-	dbusersub "github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -665,7 +663,7 @@ func cleanupBindingsForDeletedGroup(ctx context.Context, txClient *dbent.Client,
 			}
 		}
 	}
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.GroupIDEQ(groupID)).Exec(ctx); err != nil {
+	if err := deleteAccountGroupsByGroupID(ctx, txClient, groupID); err != nil {
 		return err
 	}
 	return cleanupChannelBindingsForDeletedGroup(ctx, txClient, isPostgres, groupID, ownerSubsiteID)
@@ -1898,10 +1896,7 @@ func (r *groupRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID i
 	out.ActiveAccountCount = c.Active
 	out.RateLimitedAccountCount = c.RateLimited
 
-	agRows, err := r.client.AccountGroup.Query().
-		Where(dbaccountgroup.GroupIDEQ(out.ID)).
-		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
-		All(ctx)
+	agRows, err := listAccountGroupsByGroupID(ctx, clientFromContext(ctx, r.client), out.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -2006,10 +2001,7 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 		return err
 	}
 
-	agRows, err := txClient.AccountGroup.Query().
-		Where(dbaccountgroup.GroupIDEQ(sourceGroupID)).
-		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
-		All(ctx)
+	agRows, err := listAccountGroupsByGroupID(ctx, txClient, sourceGroupID)
 	if err != nil {
 		return err
 	}
@@ -2032,22 +2024,22 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 			for _, a := range ownedAccs {
 				ownedSet[a.ID] = struct{}{}
 			}
-			builders := make([]*dbent.AccountGroupCreate, 0, len(ownedSet))
+			toInsert := make([]service.AccountGroup, 0, len(ownedSet))
 			for _, ag := range agRows {
 				if _, ok := ownedSet[ag.AccountID]; !ok {
 					continue
 				}
-				builders = append(builders, txClient.AccountGroup.Create().
-					SetAccountID(ag.AccountID).
-					SetGroupID(groupIn.ID).
-					SetPriority(ag.Priority),
-				)
+				toInsert = append(toInsert, service.AccountGroup{
+					AccountID: ag.AccountID,
+					GroupID:   groupIn.ID,
+					Priority:  ag.Priority,
+				})
 			}
-			if len(builders) > 0 {
-				if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+			if len(toInsert) > 0 {
+				if err := insertAccountGroups(ctx, txClient, toInsert); err != nil {
 					return err
 				}
-				groupIn.AccountCount = int64(len(builders))
+				groupIn.AccountCount = int64(len(toInsert))
 			}
 		}
 	}
@@ -2143,11 +2135,17 @@ func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID i
 				return nil, err
 			}
 		case "delete":
-			hasSub, err := txClient.UserSubscription.Query().
-				Where(dbusersub.GroupIDEQ(id)).
-				Exist(ctx)
-			if err != nil {
-				return nil, err
+			var subMarker int
+			subErr := scanSingleRow(
+				ctx,
+				txClient,
+				`SELECT 1 FROM user_subscriptions WHERE group_id = $1 AND deleted_at IS NULL LIMIT 1`,
+				[]any{id},
+				&subMarker,
+			)
+			hasSub := subErr == nil
+			if subErr != nil && !errors.Is(subErr, sql.ErrNoRows) {
+				return nil, subErr
 			}
 			if hasSub {
 				res.FailedCount++

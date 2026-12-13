@@ -1,20 +1,26 @@
 package repository
 
 import (
+	"fmt"
 	"strconv"
-
-	"github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/ent/proxy"
+	"strings"
 )
 
-// proxyOptionSearchPredicate 数字关键词同时匹配端口和 ID；文本搜索保持参数化。
-func proxyOptionSearchPredicate(search string) predicate.Proxy {
-	filters := []predicate.Proxy{proxy.NameContainsFold(search), proxy.HostContainsFold(search)}
+// proxyOptionSearchCondition 数字关键词同时匹配端口和 ID；文本搜索保持参数化。
+func proxyOptionSearchCondition(search string, startArg int) (string, []any) {
+	pattern := "%" + escapeLikePattern(search) + "%"
+	args := []any{pattern}
+	parts := []string{
+		fmt.Sprintf(`LOWER(name) LIKE LOWER($%d) ESCAPE '\'`, startArg),
+		fmt.Sprintf(`LOWER(host) LIKE LOWER($%d) ESCAPE '\'`, startArg),
+	}
 	if n, err := strconv.ParseInt(search, 10, 64); err == nil && n > 0 {
 		if n <= 65535 {
-			filters = append(filters, proxy.PortEQ(int(n)))
+			args = append(args, int(n))
+			parts = append(parts, fmt.Sprintf(`port = $%d`, startArg+len(args)-1))
 		}
-		filters = append(filters, proxy.IDEQ(n))
+		args = append(args, n)
+		parts = append(parts, fmt.Sprintf(`id = $%d`, startArg+len(args)-1))
 	}
-	return proxy.Or(filters...)
+	return "(" + strings.Join(parts, " OR ") + ")", args
 }

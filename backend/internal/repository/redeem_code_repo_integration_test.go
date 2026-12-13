@@ -49,6 +49,44 @@ func (s *RedeemCodeRepoSuite) createGroup(name string) *dbent.Group {
 	return g
 }
 
+func (s *RedeemCodeRepoSuite) seedLegacyRedeemCode(rc service.RedeemCode) *service.RedeemCode {
+	s.T().Helper()
+	if rc.Status == "" {
+		rc.Status = service.StatusUnused
+	}
+	if rc.Type == "" {
+		rc.Type = service.RedeemTypeBalance
+	}
+	if rc.ValidityDays == 0 {
+		rc.ValidityDays = 30
+	}
+	createdAt := rc.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	var usedBy, usedAt, groupID any
+	if rc.UsedBy != nil {
+		usedBy = *rc.UsedBy
+	}
+	if rc.UsedAt != nil {
+		usedAt = *rc.UsedAt
+	}
+	if rc.GroupID != nil {
+		groupID = *rc.GroupID
+	}
+	err := scanSingleRow(
+		s.ctx,
+		clientFromContext(s.ctx, s.client),
+		`INSERT INTO redeem_codes (code, type, value, status, used_by, used_at, notes, group_id, validity_days, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		 RETURNING id, created_at`,
+		[]any{rc.Code, rc.Type, rc.Value, rc.Status, usedBy, usedAt, rc.Notes, groupID, rc.ValidityDays, createdAt},
+		&rc.ID, &rc.CreatedAt,
+	)
+	s.Require().NoError(err, "seed legacy redeem code")
+	return &rc
+}
+
 // --- Create / CreateBatch / GetByID / GetByCode ---
 
 func (s *RedeemCodeRepoSuite) TestCreate() {
@@ -105,15 +143,12 @@ func (s *RedeemCodeRepoSuite) TestGetByID_NotFound() {
 }
 
 func (s *RedeemCodeRepoSuite) TestGetByCode() {
-	_, err := s.client.RedeemCode.Create().
-		SetCode("GET-BY-CODE").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		Save(s.ctx)
-	s.Require().NoError(err, "seed redeem code")
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "GET-BY-CODE",
+		Type:         service.RedeemTypeBalance,
+		Status:       service.StatusUnused,
+		ValidityDays: 30,
+	})
 
 	got, err := s.repo.GetByCode(s.ctx, "GET-BY-CODE")
 	s.Require().NoError(err, "GetByCode")
@@ -129,17 +164,14 @@ func (s *RedeemCodeRepoSuite) TestGetByCode_NotFound() {
 // --- Delete ---
 
 func (s *RedeemCodeRepoSuite) TestDelete() {
-	created, err := s.client.RedeemCode.Create().
-		SetCode("TO-DELETE").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	created := s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "TO-DELETE",
+		Type:         service.RedeemTypeBalance,
+		Status:       service.StatusUnused,
+		ValidityDays: 30,
+	})
 
-	err = s.repo.Delete(s.ctx, created.ID)
+	err := s.repo.Delete(s.ctx, created.ID)
 	s.Require().NoError(err, "Delete")
 
 	_, err = s.repo.GetByID(s.ctx, created.ID)
@@ -222,16 +254,14 @@ func (s *RedeemCodeRepoSuite) TestListWithFilters_Search() {
 
 func (s *RedeemCodeRepoSuite) TestListWithFilters_GroupPreload() {
 	group := s.createGroup(uniqueTestValue(s.T(), "g-preload"))
-	_, err := s.client.RedeemCode.Create().
-		SetCode("WITH-GROUP").
-		SetType(service.RedeemTypeSubscription).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		SetGroupID(group.ID).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	groupID := group.ID
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "WITH-GROUP",
+		Type:         service.RedeemTypeSubscription,
+		Status:       service.StatusUnused,
+		ValidityDays: 30,
+		GroupID:      &groupID,
+	})
 
 	codes, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "")
 	s.Require().NoError(err)
@@ -427,30 +457,24 @@ func (s *RedeemCodeRepoSuite) TestListByUser() {
 	base := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 
 	usedAt1 := base
-	_, err := s.client.RedeemCode.Create().
-		SetCode("USER-1").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUsed).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		SetUsedBy(user.ID).
-		SetUsedAt(usedAt1).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "USER-1",
+		Type:         service.RedeemTypeBalance,
+		Status:       service.StatusUsed,
+		ValidityDays: 30,
+		UsedBy:       &user.ID,
+		UsedAt:       &usedAt1,
+	})
 
 	usedAt2 := base.Add(1 * time.Hour)
-	_, err = s.client.RedeemCode.Create().
-		SetCode("USER-2").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUsed).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		SetUsedBy(user.ID).
-		SetUsedAt(usedAt2).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "USER-2",
+		Type:         service.RedeemTypeBalance,
+		Status:       service.StatusUsed,
+		ValidityDays: 30,
+		UsedBy:       &user.ID,
+		UsedAt:       &usedAt2,
+	})
 
 	codes, err := s.repo.ListByUser(s.ctx, user.ID, 10)
 	s.Require().NoError(err, "ListByUser")
@@ -463,19 +487,18 @@ func (s *RedeemCodeRepoSuite) TestListByUser() {
 func (s *RedeemCodeRepoSuite) TestListByUser_WithGroupPreload() {
 	user := s.createUser(uniqueTestValue(s.T(), "grp") + "@example.com")
 	group := s.createGroup(uniqueTestValue(s.T(), "g-listby"))
+	now := time.Now()
+	groupID := group.ID
 
-	_, err := s.client.RedeemCode.Create().
-		SetCode("WITH-GRP").
-		SetType(service.RedeemTypeSubscription).
-		SetStatus(service.StatusUsed).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		SetUsedBy(user.ID).
-		SetUsedAt(time.Now()).
-		SetGroupID(group.ID).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "WITH-GRP",
+		Type:         service.RedeemTypeSubscription,
+		Status:       service.StatusUsed,
+		ValidityDays: 30,
+		UsedBy:       &user.ID,
+		UsedAt:       &now,
+		GroupID:      &groupID,
+	})
 
 	codes, err := s.repo.ListByUser(s.ctx, user.ID, 10)
 	s.Require().NoError(err)
@@ -486,17 +509,15 @@ func (s *RedeemCodeRepoSuite) TestListByUser_WithGroupPreload() {
 
 func (s *RedeemCodeRepoSuite) TestListByUser_DefaultLimit() {
 	user := s.createUser(uniqueTestValue(s.T(), "deflimit") + "@example.com")
-	_, err := s.client.RedeemCode.Create().
-		SetCode("DEF-LIM").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUsed).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		SetUsedBy(user.ID).
-		SetUsedAt(time.Now()).
-		Save(s.ctx)
-	s.Require().NoError(err)
+	now := time.Now()
+	s.seedLegacyRedeemCode(service.RedeemCode{
+		Code:         "DEF-LIM",
+		Type:         service.RedeemTypeBalance,
+		Status:       service.StatusUsed,
+		ValidityDays: 30,
+		UsedBy:       &user.ID,
+		UsedAt:       &now,
+	})
 
 	// limit <= 0 should default to 10
 	codes, err := s.repo.ListByUser(s.ctx, user.ID, 0)
@@ -536,14 +557,11 @@ func (s *RedeemCodeRepoSuite) TestCreateBatch_Filters_Use_Idempotency_ListByUser
 	s.Require().NoError(err, "GetByCode")
 
 	// Use fixed time instead of time.Sleep for deterministic ordering.
-	_, err = s.client.RedeemCode.UpdateOneID(codeB.ID).
-		SetUsedAt(time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)).
-		Save(s.ctx)
+	q := clientFromContext(s.ctx, s.client)
+	_, err = q.ExecContext(s.ctx, "UPDATE redeem_codes SET used_at = $1 WHERE id = $2", time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC), codeB.ID)
 	s.Require().NoError(err)
 	s.Require().NoError(s.repo.Use(s.ctx, codeA.ID, user.ID), "Use codeA")
-	_, err = s.client.RedeemCode.UpdateOneID(codeA.ID).
-		SetUsedAt(time.Date(2025, 1, 1, 13, 0, 0, 0, time.UTC)).
-		Save(s.ctx)
+	_, err = q.ExecContext(s.ctx, "UPDATE redeem_codes SET used_at = $1 WHERE id = $2", time.Date(2025, 1, 1, 13, 0, 0, 0, time.UTC), codeA.ID)
 	s.Require().NoError(err)
 
 	used, err := s.repo.ListByUser(s.ctx, user.ID, 10)

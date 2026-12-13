@@ -114,6 +114,7 @@ var (
 		{Name: "credentials", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "credentials_cipher", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
 		{Name: "extra", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
+		{Name: "proxy_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "proxy_fallback_origin_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "concurrency", Type: field.TypeInt, Default: 3},
 		{Name: "load_factor", Type: field.TypeInt, Nullable: true},
@@ -135,7 +136,6 @@ var (
 		{Name: "session_window_status", Type: field.TypeString, Nullable: true, Size: 20},
 		{Name: "quota_dimension", Type: field.TypeEnum, Enums: []string{"global", "spark"}, Default: "global"},
 		{Name: "subsite_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "proxy_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "parent_account_id", Type: field.TypeInt64, Nullable: true},
 	}
 	// AccountsTable holds the schema information for the "accounts" table.
@@ -144,12 +144,6 @@ var (
 		Columns:    AccountsColumns,
 		PrimaryKey: []*schema.Column{AccountsColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "accounts_proxies_proxy",
-				Columns:    []*schema.Column{AccountsColumns[32]},
-				RefColumns: []*schema.Column{ProxiesColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
 			{
 				Symbol:     "accounts_accounts_children",
 				Columns:    []*schema.Column{AccountsColumns[33]},
@@ -171,52 +165,52 @@ var (
 			{
 				Name:    "account_status",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[16]},
+				Columns: []*schema.Column{AccountsColumns[17]},
 			},
 			{
 				Name:    "account_proxy_id",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[32]},
+				Columns: []*schema.Column{AccountsColumns[11]},
 			},
 			{
 				Name:    "account_priority",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[14]},
+				Columns: []*schema.Column{AccountsColumns[15]},
 			},
 			{
 				Name:    "account_last_used_at",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[18]},
+				Columns: []*schema.Column{AccountsColumns[19]},
 			},
 			{
 				Name:    "account_schedulable",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[21]},
+				Columns: []*schema.Column{AccountsColumns[22]},
 			},
 			{
 				Name:    "account_rate_limited_at",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[22]},
+				Columns: []*schema.Column{AccountsColumns[23]},
 			},
 			{
 				Name:    "account_rate_limit_reset_at",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[23]},
+				Columns: []*schema.Column{AccountsColumns[24]},
 			},
 			{
 				Name:    "account_overload_until",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[24]},
+				Columns: []*schema.Column{AccountsColumns[25]},
 			},
 			{
 				Name:    "account_platform_priority",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[6], AccountsColumns[14]},
+				Columns: []*schema.Column{AccountsColumns[6], AccountsColumns[15]},
 			},
 			{
 				Name:    "account_priority_status",
 				Unique:  false,
-				Columns: []*schema.Column{AccountsColumns[14], AccountsColumns[16]},
+				Columns: []*schema.Column{AccountsColumns[15], AccountsColumns[17]},
 			},
 			{
 				Name:    "account_deleted_at",
@@ -227,45 +221,6 @@ var (
 				Name:    "account_parent_account_id",
 				Unique:  false,
 				Columns: []*schema.Column{AccountsColumns[33]},
-			},
-		},
-	}
-	// AccountGroupsColumns holds the columns for the "account_groups" table.
-	AccountGroupsColumns = []*schema.Column{
-		{Name: "priority", Type: field.TypeInt, Default: 50},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "account_id", Type: field.TypeInt64},
-		{Name: "group_id", Type: field.TypeInt64},
-	}
-	// AccountGroupsTable holds the schema information for the "account_groups" table.
-	AccountGroupsTable = &schema.Table{
-		Name:       "account_groups",
-		Columns:    AccountGroupsColumns,
-		PrimaryKey: []*schema.Column{AccountGroupsColumns[2], AccountGroupsColumns[3]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "account_groups_accounts_account",
-				Columns:    []*schema.Column{AccountGroupsColumns[2]},
-				RefColumns: []*schema.Column{AccountsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "account_groups_groups_group",
-				Columns:    []*schema.Column{AccountGroupsColumns[3]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "accountgroup_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{AccountGroupsColumns[3]},
-			},
-			{
-				Name:    "accountgroup_priority",
-				Unique:  false,
-				Columns: []*schema.Column{AccountGroupsColumns[0]},
 			},
 		},
 	}
@@ -373,43 +328,6 @@ var (
 				Name:    "authidentitychannel_identity_id",
 				Unique:  false,
 				Columns: []*schema.Column{AuthIdentityChannelsColumns[11]},
-			},
-		},
-	}
-	// ErrorPassthroughRulesColumns holds the columns for the "error_passthrough_rules" table.
-	ErrorPassthroughRulesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "name", Type: field.TypeString, Size: 100},
-		{Name: "enabled", Type: field.TypeBool, Default: true},
-		{Name: "priority", Type: field.TypeInt, Default: 0},
-		{Name: "error_codes", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "keywords", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "match_mode", Type: field.TypeString, Size: 10, Default: "any"},
-		{Name: "platforms", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "passthrough_code", Type: field.TypeBool, Default: true},
-		{Name: "response_code", Type: field.TypeInt, Nullable: true},
-		{Name: "passthrough_body", Type: field.TypeBool, Default: true},
-		{Name: "custom_message", Type: field.TypeString, Nullable: true, Size: 2147483647},
-		{Name: "skip_monitoring", Type: field.TypeBool, Default: false},
-		{Name: "description", Type: field.TypeString, Nullable: true, Size: 2147483647},
-	}
-	// ErrorPassthroughRulesTable holds the schema information for the "error_passthrough_rules" table.
-	ErrorPassthroughRulesTable = &schema.Table{
-		Name:       "error_passthrough_rules",
-		Columns:    ErrorPassthroughRulesColumns,
-		PrimaryKey: []*schema.Column{ErrorPassthroughRulesColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "errorpassthroughrule_enabled",
-				Unique:  false,
-				Columns: []*schema.Column{ErrorPassthroughRulesColumns[4]},
-			},
-			{
-				Name:    "errorpassthroughrule_priority",
-				Unique:  false,
-				Columns: []*schema.Column{ErrorPassthroughRulesColumns[5]},
 			},
 		},
 	}
@@ -825,344 +743,6 @@ var (
 			},
 		},
 	}
-	// ProxiesColumns holds the columns for the "proxies" table.
-	ProxiesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "name", Type: field.TypeString, Size: 100},
-		{Name: "protocol", Type: field.TypeString, Size: 20},
-		{Name: "host", Type: field.TypeString, Size: 255},
-		{Name: "port", Type: field.TypeInt},
-		{Name: "username", Type: field.TypeString, Nullable: true, Size: 100},
-		{Name: "password", Type: field.TypeString, Nullable: true, Size: 255},
-		{Name: "password_cipher", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "status", Type: field.TypeString, Size: 20, Default: "active"},
-		{Name: "expires_at", Type: field.TypeTime, Nullable: true},
-		{Name: "fallback_mode", Type: field.TypeString, Size: 20, Default: "none"},
-		{Name: "expiry_warn_days", Type: field.TypeInt, Default: 7},
-		{Name: "backup_proxy_id", Type: field.TypeInt64, Nullable: true},
-	}
-	// ProxiesTable holds the schema information for the "proxies" table.
-	ProxiesTable = &schema.Table{
-		Name:       "proxies",
-		Columns:    ProxiesColumns,
-		PrimaryKey: []*schema.Column{ProxiesColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "proxies_proxies_backup_proxy",
-				Columns:    []*schema.Column{ProxiesColumns[15]},
-				RefColumns: []*schema.Column{ProxiesColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "proxy_status",
-				Unique:  false,
-				Columns: []*schema.Column{ProxiesColumns[11]},
-			},
-			{
-				Name:    "proxy_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{ProxiesColumns[3]},
-			},
-			{
-				Name:    "proxy_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{ProxiesColumns[12]},
-			},
-			{
-				Name:    "proxy_backup_proxy_id",
-				Unique:  false,
-				Columns: []*schema.Column{ProxiesColumns[15]},
-			},
-		},
-	}
-	// RedeemCodesColumns holds the columns for the "redeem_codes" table.
-	RedeemCodesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "code", Type: field.TypeString, Unique: true, Nullable: true, Size: 32},
-		{Name: "code_hash", Type: field.TypeString, Unique: true, Nullable: true, Size: 64},
-		{Name: "code_prefix", Type: field.TypeString, Nullable: true, Size: 16},
-		{Name: "type", Type: field.TypeString, Size: 20, Default: "balance"},
-		{Name: "value", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,8)"}},
-		{Name: "status", Type: field.TypeString, Size: 20, Default: "unused"},
-		{Name: "used_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "notes", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "source_ref", Type: field.TypeString, Nullable: true, Size: 160},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "expires_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "validity_days", Type: field.TypeInt, Default: 30},
-		{Name: "subsite_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "group_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "used_by", Type: field.TypeInt64, Nullable: true},
-	}
-	// RedeemCodesTable holds the schema information for the "redeem_codes" table.
-	RedeemCodesTable = &schema.Table{
-		Name:       "redeem_codes",
-		Columns:    RedeemCodesColumns,
-		PrimaryKey: []*schema.Column{RedeemCodesColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "redeem_codes_groups_redeem_codes",
-				Columns:    []*schema.Column{RedeemCodesColumns[14]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-			{
-				Symbol:     "redeem_codes_users_redeem_codes",
-				Columns:    []*schema.Column{RedeemCodesColumns[15]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "redeemcode_status",
-				Unique:  false,
-				Columns: []*schema.Column{RedeemCodesColumns[6]},
-			},
-			{
-				Name:    "redeemcode_used_by",
-				Unique:  false,
-				Columns: []*schema.Column{RedeemCodesColumns[15]},
-			},
-			{
-				Name:    "redeemcode_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{RedeemCodesColumns[14]},
-			},
-			{
-				Name:    "redeemcode_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{RedeemCodesColumns[11]},
-			},
-			{
-				Name:    "redeemcode_code_prefix",
-				Unique:  false,
-				Columns: []*schema.Column{RedeemCodesColumns[3]},
-			},
-		},
-	}
-	// SecuritySecretsColumns holds the columns for the "security_secrets" table.
-	SecuritySecretsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "key", Type: field.TypeString, Unique: true, Size: 100},
-		{Name: "value", Type: field.TypeString, SchemaType: map[string]string{"postgres": "text"}},
-	}
-	// SecuritySecretsTable holds the schema information for the "security_secrets" table.
-	SecuritySecretsTable = &schema.Table{
-		Name:       "security_secrets",
-		Columns:    SecuritySecretsColumns,
-		PrimaryKey: []*schema.Column{SecuritySecretsColumns[0]},
-	}
-	// SettingsColumns holds the columns for the "settings" table.
-	SettingsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "key", Type: field.TypeString, Unique: true, Size: 100},
-		{Name: "value", Type: field.TypeString, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// SettingsTable holds the schema information for the "settings" table.
-	SettingsTable = &schema.Table{
-		Name:       "settings",
-		Columns:    SettingsColumns,
-		PrimaryKey: []*schema.Column{SettingsColumns[0]},
-	}
-	// SubscriptionPlansColumns holds the columns for the "subscription_plans" table.
-	SubscriptionPlansColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "group_id", Type: field.TypeInt64},
-		{Name: "name", Type: field.TypeString, Size: 100},
-		{Name: "description", Type: field.TypeString, Default: "", SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "price", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "decimal(20,3)"}},
-		{Name: "original_price", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,3)"}},
-		{Name: "currency", Type: field.TypeString, Size: 3, Default: ""},
-		{Name: "validity_days", Type: field.TypeInt, Default: 30},
-		{Name: "validity_unit", Type: field.TypeString, Size: 10, Default: "day"},
-		{Name: "features", Type: field.TypeString, Default: "", SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "product_name", Type: field.TypeString, Size: 100, Default: ""},
-		{Name: "for_sale", Type: field.TypeBool, Default: true},
-		{Name: "sort_order", Type: field.TypeInt, Default: 0},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// SubscriptionPlansTable holds the schema information for the "subscription_plans" table.
-	SubscriptionPlansTable = &schema.Table{
-		Name:       "subscription_plans",
-		Columns:    SubscriptionPlansColumns,
-		PrimaryKey: []*schema.Column{SubscriptionPlansColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "subscriptionplan_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{SubscriptionPlansColumns[1]},
-			},
-			{
-				Name:    "subscriptionplan_for_sale",
-				Unique:  false,
-				Columns: []*schema.Column{SubscriptionPlansColumns[11]},
-			},
-		},
-	}
-	// UsageLogsColumns holds the columns for the "usage_logs" table.
-	UsageLogsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "request_id", Type: field.TypeString, Size: 64},
-		{Name: "model", Type: field.TypeString, Size: 100},
-		{Name: "requested_model", Type: field.TypeString, Nullable: true, Size: 100},
-		{Name: "upstream_model", Type: field.TypeString, Nullable: true, Size: 100},
-		{Name: "upstream_response_model", Type: field.TypeString, Nullable: true, Size: 200},
-		{Name: "upstream_model_mismatch", Type: field.TypeBool, Nullable: true},
-		{Name: "channel_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "model_mapping_chain", Type: field.TypeString, Nullable: true, Size: 500},
-		{Name: "billing_tier", Type: field.TypeString, Nullable: true, Size: 50},
-		{Name: "billing_mode", Type: field.TypeString, Nullable: true, Size: 20},
-		{Name: "subsite_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "subsite_funding_mode", Type: field.TypeString, Nullable: true, Size: 20},
-		{Name: "subsite_bonus_deducted", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,8)"}},
-		{Name: "input_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "output_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "cache_creation_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "cache_read_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "cache_creation_5m_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "cache_creation_1h_tokens", Type: field.TypeInt, Default: 0},
-		{Name: "input_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "output_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "cache_creation_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "cache_read_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "total_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "actual_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "rate_multiplier", Type: field.TypeFloat64, Default: 1, SchemaType: map[string]string{"postgres": "decimal(10,4)"}},
-		{Name: "long_context_billing_applied", Type: field.TypeBool, Default: false},
-		{Name: "account_rate_multiplier", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(10,4)"}},
-		{Name: "billing_type", Type: field.TypeInt8, Default: 0},
-		{Name: "stream", Type: field.TypeBool, Default: false},
-		{Name: "duration_ms", Type: field.TypeInt, Nullable: true},
-		{Name: "first_token_ms", Type: field.TypeInt, Nullable: true},
-		{Name: "user_agent", Type: field.TypeString, Nullable: true, Size: 512},
-		{Name: "ip_address", Type: field.TypeString, Nullable: true, Size: 45},
-		{Name: "image_count", Type: field.TypeInt, Default: 0},
-		{Name: "image_size", Type: field.TypeString, Nullable: true, Size: 10},
-		{Name: "image_input_size", Type: field.TypeString, Nullable: true, Size: 32},
-		{Name: "image_output_size", Type: field.TypeString, Nullable: true, Size: 32},
-		{Name: "image_size_source", Type: field.TypeString, Nullable: true, Size: 16},
-		{Name: "image_size_breakdown", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "video_count", Type: field.TypeInt, Default: 0},
-		{Name: "video_resolution", Type: field.TypeString, Nullable: true, Size: 10},
-		{Name: "video_duration_seconds", Type: field.TypeInt, Nullable: true},
-		{Name: "cache_ttl_overridden", Type: field.TypeBool, Default: false},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "api_key_id", Type: field.TypeInt64},
-		{Name: "account_id", Type: field.TypeInt64},
-		{Name: "group_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "subscription_id", Type: field.TypeInt64, Nullable: true},
-	}
-	// UsageLogsTable holds the schema information for the "usage_logs" table.
-	UsageLogsTable = &schema.Table{
-		Name:       "usage_logs",
-		Columns:    UsageLogsColumns,
-		PrimaryKey: []*schema.Column{UsageLogsColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "usage_logs_api_keys_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[46]},
-				RefColumns: []*schema.Column{APIKeysColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "usage_logs_accounts_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[47]},
-				RefColumns: []*schema.Column{AccountsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "usage_logs_groups_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[48]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-			{
-				Symbol:     "usage_logs_users_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[49]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "usage_logs_user_subscriptions_usage_logs",
-				Columns:    []*schema.Column{UsageLogsColumns[50]},
-				RefColumns: []*schema.Column{UserSubscriptionsColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "usagelog_user_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[49]},
-			},
-			{
-				Name:    "usagelog_api_key_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[46]},
-			},
-			{
-				Name:    "usagelog_account_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[47]},
-			},
-			{
-				Name:    "usagelog_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[48]},
-			},
-			{
-				Name:    "usagelog_subscription_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[50]},
-			},
-			{
-				Name:    "usagelog_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[45]},
-			},
-			{
-				Name:    "usagelog_model",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[2]},
-			},
-			{
-				Name:    "usagelog_requested_model",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[3]},
-			},
-			{
-				Name:    "usagelog_request_id",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[1]},
-			},
-			{
-				Name:    "usagelog_user_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[49], UsageLogsColumns[45]},
-			},
-			{
-				Name:    "usagelog_api_key_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[46], UsageLogsColumns[45]},
-			},
-			{
-				Name:    "usagelog_group_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageLogsColumns[48], UsageLogsColumns[45]},
-			},
-		},
-	}
 	// UsersColumns holds the columns for the "users" table.
 	UsersColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -1215,151 +795,19 @@ var (
 			},
 		},
 	}
-	// UserAllowedGroupsColumns holds the columns for the "user_allowed_groups" table.
-	UserAllowedGroupsColumns = []*schema.Column{
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "group_id", Type: field.TypeInt64},
-	}
-	// UserAllowedGroupsTable holds the schema information for the "user_allowed_groups" table.
-	UserAllowedGroupsTable = &schema.Table{
-		Name:       "user_allowed_groups",
-		Columns:    UserAllowedGroupsColumns,
-		PrimaryKey: []*schema.Column{UserAllowedGroupsColumns[1], UserAllowedGroupsColumns[2]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "user_allowed_groups_users_user",
-				Columns:    []*schema.Column{UserAllowedGroupsColumns[1]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "user_allowed_groups_groups_group",
-				Columns:    []*schema.Column{UserAllowedGroupsColumns[2]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "userallowedgroup_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserAllowedGroupsColumns[2]},
-			},
-		},
-	}
-	// UserSubscriptionsColumns holds the columns for the "user_subscriptions" table.
-	UserSubscriptionsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "starts_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "expires_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "status", Type: field.TypeString, Size: 20, Default: "active"},
-		{Name: "daily_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "weekly_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "monthly_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "daily_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "weekly_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "monthly_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "assigned_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "notes", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "group_id", Type: field.TypeInt64},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "assigned_by", Type: field.TypeInt64, Nullable: true},
-	}
-	// UserSubscriptionsTable holds the schema information for the "user_subscriptions" table.
-	UserSubscriptionsTable = &schema.Table{
-		Name:       "user_subscriptions",
-		Columns:    UserSubscriptionsColumns,
-		PrimaryKey: []*schema.Column{UserSubscriptionsColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "user_subscriptions_groups_subscriptions",
-				Columns:    []*schema.Column{UserSubscriptionsColumns[15]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "user_subscriptions_users_subscriptions",
-				Columns:    []*schema.Column{UserSubscriptionsColumns[16]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "user_subscriptions_users_assigned_subscriptions",
-				Columns:    []*schema.Column{UserSubscriptionsColumns[17]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.SetNull,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "usersubscription_user_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[16]},
-			},
-			{
-				Name:    "usersubscription_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[15]},
-			},
-			{
-				Name:    "usersubscription_status",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[6]},
-			},
-			{
-				Name:    "usersubscription_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[5]},
-			},
-			{
-				Name:    "usersubscription_user_id_status_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[16], UserSubscriptionsColumns[6], UserSubscriptionsColumns[5]},
-			},
-			{
-				Name:    "usersubscription_assigned_by",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[17]},
-			},
-			{
-				Name:    "usersubscription_user_id_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[16], UserSubscriptionsColumns[15]},
-			},
-			{
-				Name:    "usersubscription_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{UserSubscriptionsColumns[3]},
-			},
-		},
-	}
 	// Tables holds all the tables in the schema.
 	Tables = []*schema.Table{
 		APIKeysTable,
 		AccountsTable,
-		AccountGroupsTable,
 		AuthIdentitiesTable,
 		AuthIdentityChannelsTable,
-		ErrorPassthroughRulesTable,
 		GroupsTable,
 		IdentityAdoptionDecisionsTable,
 		PaymentAuditLogsTable,
 		PaymentOrdersTable,
 		PaymentProviderInstancesTable,
 		PendingAuthSessionsTable,
-		ProxiesTable,
-		RedeemCodesTable,
-		SecuritySecretsTable,
-		SettingsTable,
-		SubscriptionPlansTable,
-		UsageLogsTable,
 		UsersTable,
-		UserAllowedGroupsTable,
-		UserSubscriptionsTable,
 	}
 )
 
@@ -1369,15 +817,9 @@ func init() {
 	APIKeysTable.Annotation = &entsql.Annotation{
 		Table: "api_keys",
 	}
-	AccountsTable.ForeignKeys[0].RefTable = ProxiesTable
-	AccountsTable.ForeignKeys[1].RefTable = AccountsTable
+	AccountsTable.ForeignKeys[0].RefTable = AccountsTable
 	AccountsTable.Annotation = &entsql.Annotation{
 		Table: "accounts",
-	}
-	AccountGroupsTable.ForeignKeys[0].RefTable = AccountsTable
-	AccountGroupsTable.ForeignKeys[1].RefTable = GroupsTable
-	AccountGroupsTable.Annotation = &entsql.Annotation{
-		Table: "account_groups",
 	}
 	AuthIdentitiesTable.ForeignKeys[0].RefTable = UsersTable
 	AuthIdentitiesTable.Annotation = &entsql.Annotation{
@@ -1386,9 +828,6 @@ func init() {
 	AuthIdentityChannelsTable.ForeignKeys[0].RefTable = AuthIdentitiesTable
 	AuthIdentityChannelsTable.Annotation = &entsql.Annotation{
 		Table: "auth_identity_channels",
-	}
-	ErrorPassthroughRulesTable.Annotation = &entsql.Annotation{
-		Table: "error_passthrough_rules",
 	}
 	GroupsTable.Annotation = &entsql.Annotation{
 		Table: "groups",
@@ -1412,44 +851,7 @@ func init() {
 	PendingAuthSessionsTable.Annotation = &entsql.Annotation{
 		Table: "pending_auth_sessions",
 	}
-	ProxiesTable.ForeignKeys[0].RefTable = ProxiesTable
-	ProxiesTable.Annotation = &entsql.Annotation{
-		Table: "proxies",
-	}
-	RedeemCodesTable.ForeignKeys[0].RefTable = GroupsTable
-	RedeemCodesTable.ForeignKeys[1].RefTable = UsersTable
-	RedeemCodesTable.Annotation = &entsql.Annotation{
-		Table: "redeem_codes",
-	}
-	SecuritySecretsTable.Annotation = &entsql.Annotation{
-		Table: "security_secrets",
-	}
-	SettingsTable.Annotation = &entsql.Annotation{
-		Table: "settings",
-	}
-	SubscriptionPlansTable.Annotation = &entsql.Annotation{
-		Table: "subscription_plans",
-	}
-	UsageLogsTable.ForeignKeys[0].RefTable = APIKeysTable
-	UsageLogsTable.ForeignKeys[1].RefTable = AccountsTable
-	UsageLogsTable.ForeignKeys[2].RefTable = GroupsTable
-	UsageLogsTable.ForeignKeys[3].RefTable = UsersTable
-	UsageLogsTable.ForeignKeys[4].RefTable = UserSubscriptionsTable
-	UsageLogsTable.Annotation = &entsql.Annotation{
-		Table: "usage_logs",
-	}
 	UsersTable.Annotation = &entsql.Annotation{
 		Table: "users",
-	}
-	UserAllowedGroupsTable.ForeignKeys[0].RefTable = UsersTable
-	UserAllowedGroupsTable.ForeignKeys[1].RefTable = GroupsTable
-	UserAllowedGroupsTable.Annotation = &entsql.Annotation{
-		Table: "user_allowed_groups",
-	}
-	UserSubscriptionsTable.ForeignKeys[0].RefTable = GroupsTable
-	UserSubscriptionsTable.ForeignKeys[1].RefTable = UsersTable
-	UserSubscriptionsTable.ForeignKeys[2].RefTable = UsersTable
-	UserSubscriptionsTable.Annotation = &entsql.Annotation{
-		Table: "user_subscriptions",
 	}
 }

@@ -330,9 +330,9 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 
 		accRepo := &accountRepository{client: client, sql: db}
 		// loadAccountGroupIDs
-		mock.ExpectQuery(`FROM "account_groups"`).
+		mock.ExpectQuery(`SELECT group_id FROM account_groups WHERE account_id = \$1`).
 			WithArgs(int64(1)).
-			WillReturnRows(sqlmock.NewRows([]string{"account_id", "group_id", "priority", "created_at"}))
+			WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
 		mock.ExpectBegin()
 		// lockLiveGroups
 		mock.ExpectQuery(`SELECT id FROM groups`).

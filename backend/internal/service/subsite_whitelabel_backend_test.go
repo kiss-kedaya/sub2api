@@ -763,7 +763,7 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	require.Equal(t, "pay62.example.test 50.00 CNY", got)
 
 	// 3. Subsite subscription order without custom ProductName uses subsite brand, no main affixes.
-	got = paySvc.buildPaymentSubjectForOrder(ctx, subOrder, &dbent.SubscriptionPlan{Name: "Pro"}, 0, mainCfg, nil)
+	got = paySvc.buildPaymentSubjectForOrder(ctx, subOrder, &SubscriptionPlan{Name: "Pro"}, 0, mainCfg, nil)
 	require.Equal(t, "Prism Cloud Subscription Pro", got)
 
 	// 4. Main-site order preserves existing main affixes & default behavior.

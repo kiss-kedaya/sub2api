@@ -402,6 +402,46 @@ func newPaymentConfigServiceTestClient(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS redeem_codes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			code TEXT NULL UNIQUE,
+			code_hash TEXT NULL UNIQUE,
+			code_prefix TEXT NULL,
+			type TEXT NOT NULL DEFAULT 'balance',
+			value REAL NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'unused',
+			used_by INTEGER NULL,
+			used_at TIMESTAMP NULL,
+			notes TEXT NULL,
+			source_ref TEXT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at TIMESTAMP NULL,
+			group_id INTEGER NULL,
+			validity_days INTEGER NOT NULL DEFAULT 30,
+			subsite_id INTEGER NULL
+		);
+		CREATE TABLE IF NOT EXISTS subscription_plans (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			group_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			price REAL NOT NULL,
+			original_price REAL NULL,
+			currency TEXT NOT NULL DEFAULT '',
+			validity_days INTEGER NOT NULL DEFAULT 30,
+			validity_unit TEXT NOT NULL DEFAULT 'day',
+			features TEXT NOT NULL DEFAULT '',
+			product_name TEXT NOT NULL DEFAULT '',
+			for_sale BOOLEAN NOT NULL DEFAULT TRUE,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`)
+	if err != nil {
+		t.Fatalf("create slice2 payment test tables: %v", err)
+	}
 	return client
 }
 

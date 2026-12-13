@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -47,7 +46,7 @@ func TestRedeemCodeRepositoryCreateStoresOnlyHash(t *testing.T) {
 	require.NoError(t, repo.Create(ctx, code))
 	require.NotZero(t, code.ID)
 
-	stored, err := client.RedeemCode.Query().Where(redeemcode.IDEQ(code.ID)).Only(ctx)
+	stored, err := repo.GetByID(ctx, code.ID)
 	require.NoError(t, err)
 	require.Empty(t, stored.Code, "plaintext code column must stay NULL for new rows")
 	require.Equal(t, service.HashRedeemCode(plain), stored.CodeHash)
@@ -76,7 +75,7 @@ func TestRedeemCodeRepositoryCreateBatchStoresOnlyHashAndLedger(t *testing.T) {
 	}
 	require.NoError(t, repo.CreateBatch(ctx, codes))
 
-	stored, err := client.RedeemCode.Query().Order(dbent.Asc(redeemcode.FieldID)).All(ctx)
+	stored, err := queryRedeemCodeRows(ctx, client, `SELECT `+redeemCodeColumns+` FROM redeem_codes ORDER BY id ASC`)
 	require.NoError(t, err)
 	require.Len(t, stored, count)
 
@@ -123,17 +122,18 @@ func TestRedeemCodeRepositoryGetByCodeHitsHashAndFallsBackToLegacyPlaintext(t *t
 	require.Equal(t, code.ID, found.ID)
 
 	// 尚未回填哈希的历史行：只有明文列。
-	legacy, err := client.RedeemCode.Create().
-		SetCode("legacy-plaintext-code").
-		SetType(service.RedeemTypeBalance).
-		SetValue(1).
-		SetStatus(service.StatusUnused).
-		Save(ctx)
-	require.NoError(t, err)
+	var legacyID int64
+	require.NoError(t, scanSingleRow(
+		ctx,
+		client,
+		`INSERT INTO redeem_codes (code, type, value, status, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		[]any{"legacy-plaintext-code", service.RedeemTypeBalance, 1.0, service.StatusUnused, time.Now().UTC()},
+		&legacyID,
+	))
 
 	legacyFound, err := repo.GetByCode(ctx, "legacy-plaintext-code")
 	require.NoError(t, err)
-	require.Equal(t, legacy.ID, legacyFound.ID)
+	require.Equal(t, legacyID, legacyFound.ID)
 	require.Empty(t, legacyFound.CodeHash)
 
 	_, err = repo.GetByCode(ctx, "no-such-code")
@@ -155,12 +155,11 @@ func TestRedeemCodeRepositorySearchUsesHashPrefixAndLegacyPlaintext(t *testing.T
 			Code: plain, Type: service.RedeemTypeBalance, Value: 1, Status: service.StatusUnused,
 		}))
 	}
-	_, err := client.RedeemCode.Create().
-		SetCode("legacy-searchable").
-		SetType(service.RedeemTypeBalance).
-		SetValue(1).
-		SetStatus(service.StatusUnused).
-		Save(ctx)
+	_, err := client.ExecContext(
+		ctx,
+		`INSERT INTO redeem_codes (code, type, value, status, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		"legacy-searchable", service.RedeemTypeBalance, 1.0, service.StatusUnused, time.Now().UTC(),
+	)
 	require.NoError(t, err)
 
 	params := pagination.PaginationParams{Page: 1, PageSize: 50}
@@ -194,7 +193,7 @@ func TestRedeemCodeRepositorySearchUsesHashPrefixAndLegacyPlaintext(t *testing.T
 // TestRedeemCodeRepositoryUpdateKeepsPlaintextColumnNull 覆盖要求 6：
 // 更新路径不得把明文写回（否则回填过的行会重新长出明文卡密）。
 func TestRedeemCodeRepositoryUpdateKeepsPlaintextColumnNull(t *testing.T) {
-	repo, client := newRedeemCodeHashRepo(t)
+	repo, _ := newRedeemCodeHashRepo(t)
 	ctx := context.Background()
 
 	plain := "ABCDEF0123456789ABCDEF0123456789"
@@ -206,10 +205,10 @@ func TestRedeemCodeRepositoryUpdateKeepsPlaintextColumnNull(t *testing.T) {
 	code.Notes = "operator note"
 	require.NoError(t, repo.Update(ctx, code))
 
-	stored, err := client.RedeemCode.Query().Where(redeemcode.IDEQ(code.ID)).Only(ctx)
+	stored, err := repo.GetByID(ctx, code.ID)
 	require.NoError(t, err)
 	require.Equal(t, service.StatusExpired, stored.Status)
-	require.Equal(t, "operator note", derefString(stored.Notes))
+	require.Equal(t, "operator note", stored.Notes)
 	require.Empty(t, stored.Code, "update must never rewrite the plaintext credential")
 	require.Equal(t, service.HashRedeemCode(plain), stored.CodeHash)
 }
@@ -264,7 +263,7 @@ func TestRedeemCodeRepositoryDeleteProtectsUsedCodes(t *testing.T) {
 
 	// Even if a redeemed row's status was altered out-of-band to expired while keeping used_by/used_at,
 	// Delete must still refuse to erase redemption metadata.
-	_, err = client.RedeemCode.UpdateOneID(usedCode.ID).SetStatus(service.StatusExpired).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE redeem_codes SET status = $1 WHERE id = $2`, service.StatusExpired, usedCode.ID)
 	require.NoError(t, err)
 	require.ErrorIs(t, repo.Delete(ctx, usedCode.ID), service.ErrRedeemCodeDeleteUsed)
 	stillThere, err := repo.GetByID(ctx, usedCode.ID)

@@ -18,8 +18,8 @@ func TestSettingRepositoryCompareAndSwapGuardsExpectedValueAndInvalidatesCaches(
 			const key, original, updated = "crypto.config", `{"rpc":{}}`, `{"rpc":{"bsc":"https://fixture.test"}}`
 			repo.keyCache[key] = settingCacheEntry{found: true, setting: &service.Setting{Key: key, Value: original}, expiresAt: time.Now().Add(time.Minute).UnixNano()}
 			repo.allCache = &settingAllCacheEntry{values: map[string]string{key: original}, expiresAt: time.Now().Add(time.Minute).UnixNano()}
-			mock.ExpectExec(`UPDATE "settings" SET .* WHERE .*"key" = \$3 AND .*"value" = \$4`).
-				WithArgs(updated, sqlmock.AnyArg(), key, original).WillReturnResult(sqlmock.NewResult(0, affected))
+			mock.ExpectExec(`UPDATE settings SET value = \$3, updated_at = \$4 WHERE key = \$1 AND value = \$2`).
+				WithArgs(key, original, updated, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, affected))
 			expected := original
 			changed, err := repo.CompareAndSwapValue(context.Background(), key, &expected, updated)
 			require.NoError(t, err)
@@ -36,12 +36,12 @@ func TestSettingRepositoryCompareAndSwapInitialInsertNeverOverwritesExistingKey(
 	for _, conflict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "inserted", true: "already exists"}[conflict], func(t *testing.T) {
 			repo, mock := newSettingRepositorySQLMock(t)
-			rows := sqlmock.NewRows([]string{"id"})
-			if !conflict {
-				rows.AddRow(int64(8))
+			affected := int64(1)
+			if conflict {
+				affected = 0
 			}
-			mock.ExpectQuery(`INSERT INTO "settings" .* ON CONFLICT \("key"\) DO NOTHING RETURNING "id"`).
-				WithArgs("crypto.config", "{}", sqlmock.AnyArg()).WillReturnRows(rows)
+			mock.ExpectExec(`INSERT INTO settings \(key, value, updated_at\) VALUES \(\$1, \$2, \$3\) ON CONFLICT \(key\) DO NOTHING`).
+				WithArgs("crypto.config", "{}", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, affected))
 			changed, err := repo.CompareAndSwapValue(context.Background(), "crypto.config", nil, "{}")
 			require.NoError(t, err)
 			require.Equal(t, !conflict, changed)
@@ -53,7 +53,7 @@ func TestSettingRepositoryCompareAndSwapInitialInsertNeverOverwritesExistingKey(
 func TestSettingRepositoryCompareAndSwapPropagatesDatabaseFailure(t *testing.T) {
 	repo, mock := newSettingRepositorySQLMock(t)
 	failure := errors.New("database offline")
-	mock.ExpectExec(`UPDATE "settings"`).WillReturnError(failure)
+	mock.ExpectExec(`UPDATE settings`).WillReturnError(failure)
 	expected := "{}"
 	changed, err := repo.CompareAndSwapValue(context.Background(), "crypto.config", &expected, "{}")
 	require.False(t, changed)

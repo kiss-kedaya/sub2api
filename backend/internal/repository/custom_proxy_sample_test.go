@@ -18,14 +18,14 @@ import (
 
 func TestProxySampleSQLRandomizesWholePoolBeforeLimit(t *testing.T) {
 	matcher := sqlmock.QueryMatcherFunc(func(expected, actual string) error {
-		if !strings.Contains(actual, `"status"`) || !strings.Contains(actual, `"expires_at"`) {
+		if !strings.Contains(actual, "status") || !strings.Contains(actual, "expires_at") {
 			return fmt.Errorf("缺少可用池过滤: %s", actual)
 		}
-		if strings.Contains(actual, `"username"`) || strings.Contains(actual, `"password"`) {
+		if strings.Contains(actual, "username") || strings.Contains(actual, "password") {
 			return fmt.Errorf("抽样不应查询认证字段: %s", actual)
 		}
 		if expected == "sample" {
-			if !strings.Contains(actual, "ORDER BY RANDOM() LIMIT 50") || strings.Contains(actual, "OFFSET") || strings.Contains(actual, "ORDER BY \"proxies\".\"id\"") {
+			if !strings.Contains(actual, "ORDER BY RANDOM() LIMIT 50") || strings.Contains(actual, "OFFSET") || strings.Contains(actual, "ORDER BY id") || strings.Contains(actual, `ORDER BY "proxies"."id"`) {
 				return fmt.Errorf("未在全池随机后限制50: %s", actual)
 			}
 			if strings.Count(actual, "SELECT") != 1 {
@@ -39,7 +39,7 @@ func TestProxySampleSQLRandomizesWholePoolBeforeLimit(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	mock.ExpectQuery("count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(20000))
-	mock.ExpectQuery("sample").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "host", "port", "status"}).AddRow(1234, "候选", "192.0.2.1", 8080, "active"))
+	mock.ExpectQuery("sample").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "protocol", "host", "port", "status", "expires_at"}).AddRow(1234, "候选", "http", "192.0.2.1", 8080, "active", nil))
 	items, total, err := newProxyRepositoryWithSQL(client, db).SampleOptions(context.Background(), "region")
 	require.NoError(t, err)
 	require.EqualValues(t, 20000, total)

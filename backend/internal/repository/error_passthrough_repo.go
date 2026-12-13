@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/errorpassthroughrule"
 	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -18,164 +21,290 @@ func NewErrorPassthroughRepository(client *ent.Client) service.ErrorPassthroughR
 	return &errorPassthroughRepository{client: client}
 }
 
+const errorPassthroughRuleColumns = `
+	id, name, enabled, priority, error_codes, keywords, match_mode,
+	platforms, passthrough_code, response_code, passthrough_body,
+	custom_message, skip_monitoring, description, created_at, updated_at`
+
 // List 获取所有规则
 func (r *errorPassthroughRepository) List(ctx context.Context) ([]*model.ErrorPassthroughRule, error) {
-	rules, err := r.client.ErrorPassthroughRule.Query().
-		Order(ent.Asc(errorpassthroughrule.FieldPriority)).
-		All(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+errorPassthroughRuleColumns+` FROM error_passthrough_rules ORDER BY priority ASC`,
+	)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	result := make([]*model.ErrorPassthroughRule, len(rules))
-	for i, rule := range rules {
-		result[i] = r.toModel(rule)
+	result := make([]*model.ErrorPassthroughRule, 0)
+	for rows.Next() {
+		rule, scanErr := scanErrorPassthroughRule(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		result = append(result, rule)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
 // GetByID 根据 ID 获取规则
 func (r *errorPassthroughRepository) GetByID(ctx context.Context, id int64) (*model.ErrorPassthroughRule, error) {
-	rule, err := r.client.ErrorPassthroughRule.Get(ctx, id)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+errorPassthroughRuleColumns+` FROM error_passthrough_rules WHERE id = $1`,
+		id,
+	)
 	if err != nil {
-		if ent.IsNotFound(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return r.toModel(rule), nil
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	rule, err := scanErrorPassthroughRule(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return rule, nil
 }
 
 // Create 创建规则
 func (r *errorPassthroughRepository) Create(ctx context.Context, rule *model.ErrorPassthroughRule) (*model.ErrorPassthroughRule, error) {
-	builder := r.client.ErrorPassthroughRule.Create().
-		SetName(rule.Name).
-		SetEnabled(rule.Enabled).
-		SetPriority(rule.Priority).
-		SetMatchMode(rule.MatchMode).
-		SetPassthroughCode(rule.PassthroughCode).
-		SetPassthroughBody(rule.PassthroughBody).
-		SetSkipMonitoring(rule.SkipMonitoring)
-
-	if len(rule.ErrorCodes) > 0 {
-		builder.SetErrorCodes(rule.ErrorCodes)
-	}
-	if len(rule.Keywords) > 0 {
-		builder.SetKeywords(rule.Keywords)
-	}
-	if len(rule.Platforms) > 0 {
-		builder.SetPlatforms(rule.Platforms)
-	}
-	if rule.ResponseCode != nil {
-		builder.SetResponseCode(*rule.ResponseCode)
-	}
-	if rule.CustomMessage != nil {
-		builder.SetCustomMessage(*rule.CustomMessage)
-	}
-	if rule.Description != nil {
-		builder.SetDescription(*rule.Description)
-	}
-
-	created, err := builder.Save(ctx)
+	args, err := errorPassthroughRuleWriteArgs(rule)
 	if err != nil {
 		return nil, err
 	}
-	return r.toModel(created), nil
+	now := time.Now().UTC()
+	args = append(args, now, now)
+
+	const query = `
+		INSERT INTO error_passthrough_rules (
+			name, enabled, priority, error_codes, keywords, match_mode,
+			platforms, passthrough_code, response_code, passthrough_body,
+			custom_message, skip_monitoring, description, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		RETURNING ` + errorPassthroughRuleColumns
+
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, sql.ErrNoRows
+	}
+	created, err := scanErrorPassthroughRule(rows)
+	if err != nil {
+		return nil, err
+	}
+	return created, rows.Err()
 }
 
 // Update 更新规则
 func (r *errorPassthroughRepository) Update(ctx context.Context, rule *model.ErrorPassthroughRule) (*model.ErrorPassthroughRule, error) {
-	builder := r.client.ErrorPassthroughRule.UpdateOneID(rule.ID).
-		SetName(rule.Name).
-		SetEnabled(rule.Enabled).
-		SetPriority(rule.Priority).
-		SetMatchMode(rule.MatchMode).
-		SetPassthroughCode(rule.PassthroughCode).
-		SetPassthroughBody(rule.PassthroughBody).
-		SetSkipMonitoring(rule.SkipMonitoring)
-
-	// 处理可选字段
-	if len(rule.ErrorCodes) > 0 {
-		builder.SetErrorCodes(rule.ErrorCodes)
-	} else {
-		builder.ClearErrorCodes()
-	}
-	if len(rule.Keywords) > 0 {
-		builder.SetKeywords(rule.Keywords)
-	} else {
-		builder.ClearKeywords()
-	}
-	if len(rule.Platforms) > 0 {
-		builder.SetPlatforms(rule.Platforms)
-	} else {
-		builder.ClearPlatforms()
-	}
-	if rule.ResponseCode != nil {
-		builder.SetResponseCode(*rule.ResponseCode)
-	} else {
-		builder.ClearResponseCode()
-	}
-	if rule.CustomMessage != nil {
-		builder.SetCustomMessage(*rule.CustomMessage)
-	} else {
-		builder.ClearCustomMessage()
-	}
-	if rule.Description != nil {
-		builder.SetDescription(*rule.Description)
-	} else {
-		builder.ClearDescription()
-	}
-
-	updated, err := builder.Save(ctx)
+	writeArgs, err := errorPassthroughRuleWriteArgs(rule)
 	if err != nil {
 		return nil, err
 	}
-	return r.toModel(updated), nil
+	now := time.Now().UTC()
+	args := make([]any, 0, len(writeArgs)+2)
+	args = append(args, rule.ID)
+	args = append(args, writeArgs...)
+	args = append(args, now)
+
+	const query = `
+		UPDATE error_passthrough_rules
+		SET name = $2,
+		    enabled = $3,
+		    priority = $4,
+		    error_codes = $5,
+		    keywords = $6,
+		    match_mode = $7,
+		    platforms = $8,
+		    passthrough_code = $9,
+		    response_code = $10,
+		    passthrough_body = $11,
+		    custom_message = $12,
+		    skip_monitoring = $13,
+		    description = $14,
+		    updated_at = $15
+		WHERE id = $1
+		RETURNING ` + errorPassthroughRuleColumns
+
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, sql.ErrNoRows
+	}
+	updated, err := scanErrorPassthroughRule(rows)
+	if err != nil {
+		return nil, err
+	}
+	return updated, rows.Err()
 }
 
 // Delete 删除规则
 func (r *errorPassthroughRepository) Delete(ctx context.Context, id int64) error {
-	return r.client.ErrorPassthroughRule.DeleteOneID(id).Exec(ctx)
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM error_passthrough_rules WHERE id = $1`,
+		id,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return errors.New("error_passthrough_rule not found")
+	}
+	return nil
 }
 
-// toModel 将 Ent 实体转换为服务模型
-func (r *errorPassthroughRepository) toModel(e *ent.ErrorPassthroughRule) *model.ErrorPassthroughRule {
-	rule := &model.ErrorPassthroughRule{
-		ID:              int64(e.ID),
-		Name:            e.Name,
-		Enabled:         e.Enabled,
-		Priority:        e.Priority,
-		ErrorCodes:      e.ErrorCodes,
-		Keywords:        e.Keywords,
-		MatchMode:       e.MatchMode,
-		Platforms:       e.Platforms,
-		PassthroughCode: e.PassthroughCode,
-		PassthroughBody: e.PassthroughBody,
-		SkipMonitoring:  e.SkipMonitoring,
-		CreatedAt:       e.CreatedAt,
-		UpdatedAt:       e.UpdatedAt,
+func errorPassthroughRuleWriteArgs(rule *model.ErrorPassthroughRule) ([]any, error) {
+	var errorCodes any
+	if len(rule.ErrorCodes) > 0 {
+		b, err := json.Marshal(rule.ErrorCodes)
+		if err != nil {
+			return nil, err
+		}
+		errorCodes = string(b)
+	}
+	var keywords any
+	if len(rule.Keywords) > 0 {
+		b, err := json.Marshal(rule.Keywords)
+		if err != nil {
+			return nil, err
+		}
+		keywords = string(b)
+	}
+	var platforms any
+	if len(rule.Platforms) > 0 {
+		b, err := json.Marshal(rule.Platforms)
+		if err != nil {
+			return nil, err
+		}
+		platforms = string(b)
+	}
+	var responseCode any
+	if rule.ResponseCode != nil {
+		responseCode = *rule.ResponseCode
+	}
+	var customMessage any
+	if rule.CustomMessage != nil {
+		customMessage = *rule.CustomMessage
+	}
+	var description any
+	if rule.Description != nil {
+		description = *rule.Description
+	}
+	return []any{
+		rule.Name,
+		rule.Enabled,
+		rule.Priority,
+		errorCodes,
+		keywords,
+		rule.MatchMode,
+		platforms,
+		rule.PassthroughCode,
+		responseCode,
+		rule.PassthroughBody,
+		customMessage,
+		rule.SkipMonitoring,
+		description,
+	}, nil
+}
+
+func scanErrorPassthroughRule(rows *sql.Rows) (*model.ErrorPassthroughRule, error) {
+	var (
+		rule                         model.ErrorPassthroughRule
+		errorCodesRaw, kwRaw, pltRaw []byte
+		responseCode                 sql.NullInt64
+		customMessage, description   sql.NullString
+	)
+	if err := rows.Scan(
+		&rule.ID,
+		&rule.Name,
+		&rule.Enabled,
+		&rule.Priority,
+		&errorCodesRaw,
+		&kwRaw,
+		&rule.MatchMode,
+		&pltRaw,
+		&rule.PassthroughCode,
+		&responseCode,
+		&rule.PassthroughBody,
+		&customMessage,
+		&rule.SkipMonitoring,
+		&description,
+		&rule.CreatedAt,
+		&rule.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if responseCode.Valid {
+		v := int(responseCode.Int64)
+		rule.ResponseCode = &v
+	}
+	if customMessage.Valid {
+		v := customMessage.String
+		rule.CustomMessage = &v
+	}
+	if description.Valid {
+		v := description.String
+		rule.Description = &v
 	}
 
-	if e.ResponseCode != nil {
-		rule.ResponseCode = e.ResponseCode
+	rule.ErrorCodes = []int{}
+	if len(errorCodesRaw) > 0 && string(errorCodesRaw) != "null" {
+		if err := json.Unmarshal(errorCodesRaw, &rule.ErrorCodes); err != nil {
+			return nil, err
+		}
+		if rule.ErrorCodes == nil {
+			rule.ErrorCodes = []int{}
+		}
 	}
-	if e.CustomMessage != nil {
-		rule.CustomMessage = e.CustomMessage
+	rule.Keywords = []string{}
+	if len(kwRaw) > 0 && string(kwRaw) != "null" {
+		if err := json.Unmarshal(kwRaw, &rule.Keywords); err != nil {
+			return nil, err
+		}
+		if rule.Keywords == nil {
+			rule.Keywords = []string{}
+		}
 	}
-	if e.Description != nil {
-		rule.Description = e.Description
+	rule.Platforms = []string{}
+	if len(pltRaw) > 0 && string(pltRaw) != "null" {
+		if err := json.Unmarshal(pltRaw, &rule.Platforms); err != nil {
+			return nil, err
+		}
+		if rule.Platforms == nil {
+			rule.Platforms = []string{}
+		}
 	}
-
-	// 确保切片不为 nil
-	if rule.ErrorCodes == nil {
-		rule.ErrorCodes = []int{}
-	}
-	if rule.Keywords == nil {
-		rule.Keywords = []string{}
-	}
-	if rule.Platforms == nil {
-		rule.Platforms = []string{}
-	}
-
-	return rule
+	return &rule, nil
 }

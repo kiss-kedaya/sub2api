@@ -13,8 +13,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -95,6 +93,60 @@ func newSQLiteEntClientForSearchIDTest(t *testing.T) (*dbent.Client, *sql.DB) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS account_groups (
+			account_id INTEGER NOT NULL,
+			group_id INTEGER NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 50,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (account_id, group_id)
+		);
+		CREATE TABLE IF NOT EXISTS proxies (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			protocol TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			username TEXT NULL,
+			password TEXT NULL,
+			password_cipher TEXT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			expires_at DATETIME NULL,
+			fallback_mode TEXT NOT NULL DEFAULT 'none',
+			backup_proxy_id INTEGER NULL,
+			expiry_warn_days INTEGER NOT NULL DEFAULT 7,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			deleted_at DATETIME NULL
+		);
+		CREATE TABLE IF NOT EXISTS user_allowed_groups (
+			user_id INTEGER NOT NULL,
+			group_id INTEGER NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, group_id)
+		);
+		CREATE TABLE IF NOT EXISTS user_subscriptions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			group_id INTEGER NOT NULL,
+			starts_at DATETIME NOT NULL,
+			expires_at DATETIME NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			daily_window_start DATETIME NULL,
+			weekly_window_start DATETIME NULL,
+			monthly_window_start DATETIME NULL,
+			daily_usage_usd REAL NOT NULL DEFAULT 0,
+			weekly_usage_usd REAL NOT NULL DEFAULT 0,
+			monthly_usage_usd REAL NOT NULL DEFAULT 0,
+			assigned_by INTEGER NULL,
+			assigned_at DATETIME NOT NULL,
+			notes TEXT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			deleted_at DATETIME NULL
+		);
+	`)
+	require.NoError(t, err)
 	return client, db
 }
 
@@ -308,13 +360,10 @@ func TestRedeemCodeRepositoryListWithFilters_UserIDSearchAndBoundedCount(t *test
 	}
 
 	// Verify bounded count SQL shape on Postgres dialect (no unbounded count, no EXISTS subquery).
-	countSQL, countArgs := redeemCodeBoundedCountQuery(dialect.Postgres, []dbpredicate.RedeemCode{
-		redeemcode.UsedByIn(u.ID),
-	}, boundedListCountLimit(0, 20))
-	require.Contains(t, countSQL, "SELECT COUNT(*) FROM (SELECT 1 FROM")
-	require.Contains(t, countSQL, "LIMIT 10001")
+	countSQL, countArgs := redeemCodeBoundedCountSQL("used_by IN ($1)", []any{u.ID}, boundedListCountLimit(0, 20))
+	require.Contains(t, countSQL, "SELECT COUNT(*) FROM (SELECT 1 FROM redeem_codes WHERE used_by IN ($1) LIMIT $2) AS _c")
 	require.NotContains(t, strings.ToUpper(countSQL), "EXISTS")
-	require.Equal(t, []any{u.ID}, countArgs)
+	require.Equal(t, []any{u.ID, 10001}, countArgs)
 }
 
 func TestAffiliateRepositoryListUsersWithCustomSettings_IDSearchSQL(t *testing.T) {

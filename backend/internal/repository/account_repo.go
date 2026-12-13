@@ -24,10 +24,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
-	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
-	dbproxy "github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
@@ -342,16 +340,10 @@ func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account
 		return err
 	}
 	if len(groups) > 0 {
-		builders := make([]*dbent.AccountGroupCreate, 0, len(groups))
 		for i := range groups {
 			groups[i].AccountID = account.ID
-			builders = append(builders, txClient.AccountGroup.Create().
-				SetAccountID(account.ID).
-				SetGroupID(groups[i].GroupID).
-				SetPriority(groups[i].Priority),
-			)
 		}
-		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+		if err := insertAccountGroups(ctx, txClient, groups); err != nil {
 			return err
 		}
 	}
@@ -663,7 +655,6 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 	}
 
 	entAccounts, err := r.applyAccountOwnerScope(ctx, r.client.Account.Query().Where(dbaccount.IDIn(uniqueIDs...))).
-		WithProxy().
 		All(ctx)
 	if err != nil {
 		return nil, err
@@ -673,12 +664,20 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 	}
 
 	accountIDs := make([]int64, 0, len(entAccounts))
+	proxyIDs := make([]int64, 0, len(entAccounts))
 	entByID := make(map[int64]*dbent.Account, len(entAccounts))
 	for _, acc := range entAccounts {
 		entByID[acc.ID] = acc
 		accountIDs = append(accountIDs, acc.ID)
+		if acc.ProxyID != nil {
+			proxyIDs = append(proxyIDs, *acc.ProxyID)
+		}
 	}
 
+	proxyMap, err := r.loadProxies(ctx, proxyIDs)
+	if err != nil {
+		return nil, err
+	}
 	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs)
 	if err != nil {
 		return nil, err
@@ -694,15 +693,10 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 			continue
 		}
 
-		// Prefer the preloaded proxy edge when available.
-		if entAcc.Edges.Proxy != nil {
-			proxyModel, convErr := proxyEntityToService(entAcc.Edges.Proxy)
-			if convErr != nil {
-				return nil, convErr
-			}
-			out.Proxy = proxyModel
-			if err := service.DecodeManagedProxyCredential(out.Proxy, r.proxySecretEncryptor); err != nil {
-				return nil, err
+		if entAcc.ProxyID != nil {
+			if proxyModel, ok := proxyMap[*entAcc.ProxyID]; ok && proxyModel != nil {
+				copied := *proxyModel
+				out.Proxy = &copied
 			}
 		}
 
@@ -1817,7 +1811,7 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		ownerSubsiteID = lockedSubID
 	}
 
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
+	if err := deleteAccountGroupsByAccountID(ctx, txClient, id); err != nil {
 		return err
 	}
 	if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil {
@@ -1930,9 +1924,9 @@ func (r *accountRepository) accountListFilteredBaseQuery(platform, accountType, 
 		}
 	}
 	if groupID == service.AccountListGroupUngrouped {
-		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
+		q = q.Where(dbaccount.Not(accountHasAnyGroupPredicate()))
 	} else if groupID > 0 {
-		q = q.Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(groupID)))
+		q = q.Where(accountHasGroupInPredicate(groupID))
 	}
 	if privacyMode != "" {
 		q = q.Where(dbpredicate.Account(func(s *entsql.Selector) {
@@ -2003,7 +1997,7 @@ func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platfor
 		q = q.Where(dbaccount.PlatformEQ(platformFilter))
 	}
 	if groupIDFilter != nil && *groupIDFilter > 0 {
-		q = q.Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(*groupIDFilter)))
+		q = q.Where(accountHasGroupInPredicate(*groupIDFilter))
 	}
 
 	accounts, err := q.
@@ -2875,11 +2869,11 @@ func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID i
 	if err := lockLiveGroups(ctx, client, []int64{groupID}); err != nil {
 		return err
 	}
-	_, err = client.AccountGroup.Create().
-		SetAccountID(accountID).
-		SetGroupID(groupID).
-		SetPriority(priority).
-		Save(ctx)
+	err = insertAccountGroups(ctx, client, []service.AccountGroup{{
+		AccountID: accountID,
+		GroupID:   groupID,
+		Priority:  priority,
+	}})
 	if err != nil {
 		return err
 	}
@@ -2897,12 +2891,11 @@ func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID i
 }
 
 func (r *accountRepository) RemoveFromGroup(ctx context.Context, accountID, groupID int64) error {
-	_, err := r.client.AccountGroup.Delete().
-		Where(
-			dbaccountgroup.AccountIDEQ(accountID),
-			dbaccountgroup.GroupIDEQ(groupID),
-		).
-		Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM account_groups WHERE account_id = $1 AND group_id = $2`,
+		accountID, groupID,
+	)
 	if err != nil {
 		return err
 	}
@@ -2916,9 +2909,7 @@ func (r *accountRepository) RemoveFromGroup(ctx context.Context, accountID, grou
 
 func (r *accountRepository) GetGroups(ctx context.Context, accountID int64) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
-		Where(
-			dbgroup.HasAccountsWith(dbaccount.IDEQ(accountID)),
-		).
+		Where(groupHasAccountPredicate(accountID)).
 		All(ctx)
 	if err != nil {
 		return nil, err
@@ -2995,7 +2986,7 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		}
 	}
 
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID)).Exec(ctx); err != nil {
+	if err := deleteAccountGroupsByAccountID(ctx, txClient, accountID); err != nil {
 		return err
 	}
 
@@ -3009,16 +3000,16 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		return nil
 	}
 
-	builders := make([]*dbent.AccountGroupCreate, 0, len(groupIDs))
+	toInsert := make([]service.AccountGroup, 0, len(groupIDs))
 	for i, groupID := range groupIDs {
-		builders = append(builders, txClient.AccountGroup.Create().
-			SetAccountID(accountID).
-			SetGroupID(groupID).
-			SetPriority(i+1),
-		)
+		toInsert = append(toInsert, service.AccountGroup{
+			AccountID: accountID,
+			GroupID:   groupID,
+			Priority:  i + 1,
+		})
 	}
 
-	if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+	if err := insertAccountGroups(ctx, txClient, toInsert); err != nil {
 		return err
 	}
 
@@ -3238,7 +3229,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Conte
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			dbaccount.SubsiteIDIsNil(),
-			dbaccount.Not(dbaccount.HasAccountGroups()),
+			dbaccount.Not(accountHasAnyGroupPredicate()),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -3263,7 +3254,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatforms(ctx context.Cont
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			dbaccount.SubsiteIDIsNil(),
-			dbaccount.Not(dbaccount.HasAccountGroups()),
+			dbaccount.Not(accountHasAnyGroupPredicate()),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -3406,7 +3397,7 @@ func (r *accountRepository) listModelAvailabilityCandidatesEnt(
 		dbaccount.PlatformIn(platforms...),
 	}
 	if !includeGrouped {
-		preds = append(preds, dbaccount.Not(dbaccount.HasAccountGroups()))
+		preds = append(preds, dbaccount.Not(accountHasAnyGroupPredicate()))
 	}
 	accounts, err := r.client.Account.Query().
 		Where(preds...).
@@ -4954,12 +4945,10 @@ type accountGroupQueryOptions struct {
 }
 
 func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID int64, opts accountGroupQueryOptions) ([]service.Account, error) {
-	q := r.client.AccountGroup.Query().
-		Where(dbaccountgroup.GroupIDEQ(groupID))
-
-	// 通过 account_groups 中间表查询账号，并按需叠加状态/平台/调度能力过滤。
-	preds := make([]dbpredicate.Account, 0, 7)
-	preds = append(preds, dbaccount.DeletedAtIsNil(), sameGroupSubsitePredicate(groupID))
+	// 通过 account_groups EXISTS 与 sameGroupSubsitePredicate 在首条账号查询里完成过滤，
+	// 既避免空分组额外往返，也保证多租户隔离谓词始终在主查询中生效。
+	preds := make([]dbpredicate.Account, 0, 8)
+	preds = append(preds, dbaccount.DeletedAtIsNil(), sameGroupSubsitePredicate(groupID), accountHasGroupInPredicate(groupID))
 	if opts.status != "" {
 		preds = append(preds, dbaccount.StatusEQ(opts.status))
 	}
@@ -4979,40 +4968,33 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		}
 	}
 
-	if len(preds) > 0 {
-		q = q.Where(dbaccountgroup.HasAccountWith(preds...))
-	}
-
-	groups, err := q.
-		Order(
-			dbaccountgroup.ByPriority(),
-			dbaccountgroup.ByAccountField(dbaccount.FieldPriority),
-		).
-		WithAccount().
-		All(ctx)
+	accounts, err := r.client.Account.Query().Where(preds...).All(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	orderedIDs := make([]int64, 0, len(groups))
-	accountMap := make(map[int64]*dbent.Account, len(groups))
-	for _, ag := range groups {
-		if ag.Edges.Account == nil {
-			continue
-		}
-		if _, exists := accountMap[ag.AccountID]; exists {
-			continue
-		}
-		accountMap[ag.AccountID] = ag.Edges.Account
-		orderedIDs = append(orderedIDs, ag.AccountID)
+	if len(accounts) == 0 {
+		return []service.Account{}, nil
 	}
 
-	accounts := make([]*dbent.Account, 0, len(orderedIDs))
-	for _, id := range orderedIDs {
-		if acc, ok := accountMap[id]; ok {
-			accounts = append(accounts, acc)
+	agRows, err := listAccountGroupsByGroupID(ctx, clientFromContext(ctx, r.client), groupID)
+	if err != nil {
+		return nil, err
+	}
+	agPriorityByAccount := make(map[int64]int, len(agRows))
+	for _, ag := range agRows {
+		if _, exists := agPriorityByAccount[ag.AccountID]; !exists {
+			agPriorityByAccount[ag.AccountID] = ag.Priority
 		}
 	}
+
+	sort.SliceStable(accounts, func(i, j int) bool {
+		pi := agPriorityByAccount[accounts[i].ID]
+		pj := agPriorityByAccount[accounts[j].ID]
+		if pi != pj {
+			return pi < pj
+		}
+		return accounts[i].Priority < accounts[j].Priority
+	})
 
 	return r.accountsToService(ctx, accounts)
 }
@@ -5098,30 +5080,17 @@ func notExpiredPredicate(now time.Time) dbpredicate.Account {
 }
 
 func (r *accountRepository) loadProxies(ctx context.Context, proxyIDs []int64) (map[int64]*service.Proxy, error) {
-	proxyMap := make(map[int64]*service.Proxy)
 	proxyIDs = uniquePositiveInt64s(proxyIDs)
 	if len(proxyIDs) == 0 {
-		return proxyMap, nil
+		return make(map[int64]*service.Proxy), nil
 	}
-
-	for start := 0; start < len(proxyIDs); start += postgresParameterBatchSize {
-		end := start + postgresParameterBatchSize
-		if end > len(proxyIDs) {
-			end = len(proxyIDs)
-		}
-		proxies, err := r.client.Proxy.Query().Where(dbproxy.IDIn(proxyIDs[start:end]...)).All(ctx)
-		if err != nil {
+	proxyMap, err := loadProxiesByIDs(ctx, clientFromContext(ctx, r.client), proxyIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range proxyMap {
+		if err := service.DecodeManagedProxyCredential(p, r.proxySecretEncryptor); err != nil {
 			return nil, err
-		}
-		for _, p := range proxies {
-			converted, convErr := proxyEntityToService(p)
-			if convErr != nil {
-				return nil, convErr
-			}
-			if err := service.DecodeManagedProxyCredential(converted, r.proxySecretEncryptor); err != nil {
-				return nil, err
-			}
-			proxyMap[p.ID] = converted
 		}
 	}
 	return proxyMap, nil
@@ -5137,17 +5106,15 @@ func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []
 		return groupsByAccount, groupIDsByAccount, accountGroupsByAccount, nil
 	}
 
-	entriesByAccount := make([]*dbent.AccountGroup, 0)
+	entriesByAccount := make([]service.AccountGroup, 0)
 	allGroupIDs := make([]int64, 0)
+	client := clientFromContext(ctx, r.client)
 	for start := 0; start < len(accountIDs); start += postgresParameterBatchSize {
 		end := start + postgresParameterBatchSize
 		if end > len(accountIDs) {
 			end = len(accountIDs)
 		}
-		entries, err := r.client.AccountGroup.Query().
-			Where(dbaccountgroup.AccountIDIn(accountIDs[start:end]...)).
-			Order(dbaccountgroup.ByAccountID(), dbaccountgroup.ByPriority()).
-			All(ctx)
+		entries, err := listAccountGroupsByAccountIDs(ctx, client, accountIDs[start:end])
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -5230,17 +5197,30 @@ func uniquePositiveInt64s(ids []int64) []int64 {
 	return out
 }
 
-func (r *accountRepository) loadAccountGroupIDs(ctx context.Context, accountID int64) ([]int64, error) {
-	entries, err := r.client.AccountGroup.
-		Query().
-		Where(dbaccountgroup.AccountIDEQ(accountID)).
-		All(ctx)
+func (r *accountRepository) loadAccountGroupIDs(ctx context.Context, accountID int64) (ids []int64, err error) {
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT group_id FROM account_groups WHERE account_id = $1`,
+		accountID,
+	)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, entry.GroupID)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	ids = make([]int64, 0)
+	for rows.Next() {
+		var gid int64
+		if scanErr := rows.Scan(&gid); scanErr != nil {
+			return nil, scanErr
+		}
+		ids = append(ids, gid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
@@ -5863,14 +5843,9 @@ func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subs
 	q := r.accountListFilteredBaseQuery(filter.Platform, filter.AccountType, filter.Status, filter.Search, 0, "").
 		Where(dbaccount.SubsiteIDEQ(subsiteID))
 	if filter.GroupID == service.AccountListGroupUngrouped {
-		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroupsWith(
-			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID), dbgroup.DeletedAtIsNil()),
-		)))
+		q = q.Where(dbaccount.Not(accountHasSubsiteGroupPredicate(subsiteID, 0)))
 	} else if filter.GroupID > 0 {
-		q = q.Where(dbaccount.HasAccountGroupsWith(
-			dbaccountgroup.GroupIDEQ(filter.GroupID),
-			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID), dbgroup.DeletedAtIsNil()),
-		))
+		q = q.Where(accountHasSubsiteGroupPredicate(subsiteID, filter.GroupID))
 	}
 	q = r.applyAccountHasUpstreamBalanceFilter(ctx, r.applyAccountUpstreamHostFilter(ctx, q))
 	outAccounts, pageRes, err := r.listSubsiteScopedAccounts(ctx, q, params, filter.Search)
@@ -5899,7 +5874,6 @@ func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID
 	}
 	m, err := r.client.Account.Query().
 		Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
-		WithProxy().
 		Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
@@ -6018,7 +5992,7 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 				return nil, err
 			}
 		case "delete":
-			if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
+			if err := deleteAccountGroupsByAccountID(ctx, txClient, id); err != nil {
 				return nil, err
 			}
 			if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil && !isMissingRelationError(err) {
@@ -6151,16 +6125,34 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 		}
 	}
 
-	agRows, err := txClient.AccountGroup.Query().
-		Where(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.AccountIDIn(targetIDs...)).
-		Select(dbaccountgroup.FieldAccountID).
-		All(ctx)
+	agArgs := make([]any, 0, len(targetIDs)+1)
+	agArgs = append(agArgs, groupID)
+	for _, tid := range targetIDs {
+		agArgs = append(agArgs, tid)
+	}
+	agRows, err := txClient.QueryContext(
+		ctx,
+		`SELECT account_id FROM account_groups WHERE group_id = $1 AND account_id IN (`+sqlPlaceholders(2, len(targetIDs))+`)`,
+		agArgs...,
+	)
 	if err != nil {
 		return 0, err
 	}
-	boundSet := make(map[int64]struct{}, len(agRows))
-	for _, ag := range agRows {
-		boundSet[ag.AccountID] = struct{}{}
+	boundSet := make(map[int64]struct{}, len(targetIDs))
+	for agRows.Next() {
+		var aid int64
+		if scanErr := agRows.Scan(&aid); scanErr != nil {
+			_ = agRows.Close()
+			return 0, scanErr
+		}
+		boundSet[aid] = struct{}{}
+	}
+	if err := agRows.Err(); err != nil {
+		_ = agRows.Close()
+		return 0, err
+	}
+	if err := agRows.Close(); err != nil {
+		return 0, err
 	}
 
 	accQuery := txClient.Account.Query().Where(dbaccount.IDIn(targetIDs...))
@@ -6200,10 +6192,11 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 		if _, err := accUpdate.Save(ctx); err != nil {
 			return 0, err
 		}
-		if _, err := txClient.AccountGroup.Update().
-			Where(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.AccountIDEQ(aid)).
-			SetPriority(newPriority).
-			Save(ctx); err != nil {
+		if _, err := txClient.ExecContext(
+			ctx,
+			`UPDATE account_groups SET priority = $1 WHERE group_id = $2 AND account_id = $3`,
+			newPriority, groupID, aid,
+		); err != nil {
 			return 0, err
 		}
 		updatedIDs = append(updatedIDs, aid)

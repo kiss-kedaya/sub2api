@@ -334,14 +334,14 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 
 		for _, gid := range []int64{30, 10} {
 			// UserSubscription Exist check
-			mock.ExpectQuery(`SELECT "user_subscriptions"\."id" FROM "user_subscriptions"`).
+			mock.ExpectQuery(`SELECT 1 FROM user_subscriptions WHERE group_id = \$1 AND deleted_at IS NULL LIMIT 1`).
 				WithArgs(gid).
-				WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				WillReturnRows(sqlmock.NewRows([]string{"1"}))
 			// api_key_group_routes & user_allowed_groups
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("api_key_group_routes").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("user_allowed_groups").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 			// account_groups delete
-			mock.ExpectExec(`DELETE FROM "account_groups"`).WithArgs(gid).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(`DELETE FROM account_groups WHERE group_id = \$1`).WithArgs(gid).WillReturnResult(sqlmock.NewResult(0, 0))
 			// tenant-scoped channel cleanup
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channels").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channel_groups").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -387,7 +387,7 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(50)).AddRow(int64(90)))
 
 		for _, aid := range []int64{90, 50} {
-			mock.ExpectExec(`DELETE FROM "account_groups"`).WithArgs(aid).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(`DELETE FROM account_groups WHERE account_id = \$1`).WithArgs(aid).WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec(`DELETE FROM scheduled_test_plans WHERE account_id = \$1`).WithArgs(aid).WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channels").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channel_account_stats_pricing_rules").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))

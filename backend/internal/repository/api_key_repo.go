@@ -145,11 +145,7 @@ func (r *apiKeyRepository) GetKeyHashAndOwnerID(ctx context.Context, id int64) (
 func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.APIKey, error) {
 	m, err := r.findByCredential(ctx, key, func(q *dbent.APIKeyQuery) *dbent.APIKeyQuery {
 		return q.
-			WithUser(func(q *dbent.UserQuery) {
-				q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
-					gq.Select(group.FieldID)
-				})
-			}).
+			WithUser().
 			WithGroup()
 	})
 	if err != nil {
@@ -161,6 +157,9 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 	out, err := r.apiKeyEntityToServiceWithRoutes(ctx, m)
 	if err != nil || out == nil {
 		return out, err
+	}
+	if err := r.attachUserAllowedGroups(ctx, out); err != nil {
+		return nil, err
 	}
 	if out.TeamID != nil && *out.TeamID > 0 {
 		if err := r.attachTeamAuthContext(ctx, out); err != nil {
@@ -251,9 +250,6 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					user.FieldSubsiteID,
 					user.FieldBalanceDisabled,
 				)
-				q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
-					gq.Select(group.FieldID)
-				})
 			}).
 			WithGroup(func(q *dbent.GroupQuery) {
 				q.Select(
@@ -350,12 +346,52 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 	if err != nil || out == nil {
 		return out, err
 	}
+	if err := r.attachUserAllowedGroups(ctx, out); err != nil {
+		return nil, err
+	}
 	if out.TeamID != nil && *out.TeamID > 0 {
 		if err := r.attachTeamAuthContext(ctx, out); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func (r *apiKeyRepository) attachUserAllowedGroups(ctx context.Context, out *service.APIKey) (err error) {
+	if out == nil || out.User == nil || out.User.ID <= 0 {
+		return nil
+	}
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT uag.group_id
+		 FROM user_allowed_groups uag
+		 JOIN groups g ON g.id = uag.group_id
+		 WHERE uag.user_id = $1 AND g.deleted_at IS NULL`,
+		out.User.ID,
+	)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	allowed := make([]int64, 0)
+	for rows.Next() {
+		var groupID int64
+		if scanErr := rows.Scan(&groupID); scanErr != nil {
+			return scanErr
+		}
+		allowed = append(allowed, groupID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(allowed) > 0 {
+		out.User.AllowedGroups = allowed
+	}
+	return nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -1456,14 +1492,6 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)
-		if allowed := m.Edges.User.Edges.AllowedGroups; len(allowed) > 0 {
-			out.User.AllowedGroups = make([]int64, 0, len(allowed))
-			for _, g := range allowed {
-				if g != nil {
-					out.User.AllowedGroups = append(out.User.AllowedGroups, g.ID)
-				}
-			}
-		}
 	}
 	if m.Edges.Group != nil {
 		out.Group = groupEntityToService(m.Edges.Group)

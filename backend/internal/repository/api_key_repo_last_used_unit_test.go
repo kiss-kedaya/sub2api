@@ -76,6 +76,45 @@ func newAPIKeyRepoSQLite(t *testing.T) (*apiKeyRepository, *dbent.Client) {
 	)`)
 	require.NoError(t, err)
 
+	// usage_logs 与 user_allowed_groups 已迁移出 Ent schema，SQLite 单测补等价表结构。
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS usage_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		api_key_id INTEGER NOT NULL,
+		account_id INTEGER NOT NULL,
+		request_id TEXT NOT NULL,
+		model TEXT NOT NULL,
+		ip_address TEXT NULL,
+		created_at TIMESTAMP NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS user_allowed_groups (
+		user_id INTEGER NOT NULL,
+		group_id INTEGER NOT NULL,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (user_id, group_id)
+	);
+	CREATE TABLE IF NOT EXISTS user_subscriptions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		group_id INTEGER NOT NULL,
+		starts_at DATETIME NOT NULL,
+		expires_at DATETIME NOT NULL,
+		status TEXT NOT NULL DEFAULT 'active',
+		daily_window_start DATETIME NULL,
+		weekly_window_start DATETIME NULL,
+		monthly_window_start DATETIME NULL,
+		daily_usage_usd REAL NOT NULL DEFAULT 0,
+		weekly_usage_usd REAL NOT NULL DEFAULT 0,
+		monthly_usage_usd REAL NOT NULL DEFAULT 0,
+		assigned_by INTEGER NULL,
+		assigned_at DATETIME NOT NULL,
+		notes TEXT NULL,
+		created_at DATETIME NOT NULL,
+		updated_at DATETIME NOT NULL,
+		deleted_at DATETIME NULL
+	)`)
+	require.NoError(t, err)
+
 	return &apiKeyRepository{client: client, sql: db}, client
 }
 
@@ -106,17 +145,15 @@ func mustCreateAPIKeyRepoAccount(t *testing.T, ctx context.Context, client *dben
 
 func mustCreateAPIKeyRepoUsageLog(t *testing.T, ctx context.Context, client *dbent.Client, userID, apiKeyID, accountID int64, requestID string, createdAt time.Time, ipAddress *string) {
 	t.Helper()
-	builder := client.UsageLog.Create().
-		SetUserID(userID).
-		SetAPIKeyID(apiKeyID).
-		SetAccountID(accountID).
-		SetRequestID(requestID).
-		SetModel("gpt-5").
-		SetCreatedAt(createdAt)
+	var ip any
 	if ipAddress != nil {
-		builder.SetIPAddress(*ipAddress)
+		ip = *ipAddress
 	}
-	_, err := builder.Save(ctx)
+	_, err := client.ExecContext(
+		ctx,
+		`INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, ip_address, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		userID, apiKeyID, accountID, requestID, "gpt-5", ip, createdAt,
+	)
 	require.NoError(t, err)
 }
 

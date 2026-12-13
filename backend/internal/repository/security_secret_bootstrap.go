@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/securitysecret"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -87,9 +86,9 @@ func ensureTOTPInstallationKey(ctx context.Context, client *ent.Client, cfg *con
 		}
 	}
 
-	stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyTOTP)).Only(ctx)
+	storedValue, err := querySecuritySecretValue(ctx, client, securitySecretKeyTOTP)
 	rowPresent := err == nil
-	if err != nil && !ent.IsNotFound(err) {
+	if err != nil && !isSecretNotFoundError(err) {
 		return fmt.Errorf("load TOTP installation key: %w", err)
 	}
 	if readOnly && !rowPresent && !configured {
@@ -103,7 +102,7 @@ func ensureTOTPInstallationKey(ctx context.Context, client *ent.Client, cfg *con
 		// mismatch is a deployment mistake worth a warning, not a startup
 		// failure: refusing to boot would let a stale database row block the
 		// change that moves the key out of the database.
-		if !strings.EqualFold(strings.TrimSpace(stored.Value), configuredKey) {
+		if !strings.EqualFold(strings.TrimSpace(storedValue), configuredKey) {
 			log.Println("Warning: TOTP_ENCRYPTION_KEY from the deployment environment differs from the installation key stored in security_secrets; using the environment key. Restore the original value if existing two-factor and wallet ciphertext must stay readable, then delete the stale database row.")
 		}
 		key = configuredKey
@@ -121,7 +120,7 @@ func ensureTOTPInstallationKey(ctx context.Context, client *ent.Client, cfg *con
 		if !readOnly {
 			log.Println("Warning: TOTP_ENCRYPTION_KEY is not configured; using the legacy installation key stored in security_secrets. Move that value into the deployment environment (sub2api -export-totp-key) and delete the database row.")
 		}
-		key = strings.TrimSpace(stored.Value)
+		key = strings.TrimSpace(storedValue)
 		cfg.Totp.EncryptionKeySource = config.TotpEncryptionKeySourceDatabase
 	default:
 		if readOnly {
@@ -350,15 +349,15 @@ func loadIsolatedTestJWTSecret(cfg *config.Config) error {
 }
 
 func getOrCreateGeneratedSecuritySecret(ctx context.Context, client *ent.Client, key string, byteLength int) (string, bool, error) {
-	existing, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(key)).Only(ctx)
+	existingValue, err := querySecuritySecretValue(ctx, client, key)
 	if err == nil {
-		value := strings.TrimSpace(existing.Value)
+		value := strings.TrimSpace(existingValue)
 		if len([]byte(value)) < 32 {
 			return "", false, fmt.Errorf("stored secret %q must be at least 32 bytes", key)
 		}
 		return value, false, nil
 	}
-	if !ent.IsNotFound(err) {
+	if !isSecretNotFoundError(err) {
 		return "", false, err
 	}
 
@@ -367,22 +366,17 @@ func getOrCreateGeneratedSecuritySecret(ctx context.Context, client *ent.Client,
 		return "", false, err
 	}
 
-	if err := client.SecuritySecret.Create().
-		SetKey(key).
-		SetValue(generated).
-		OnConflictColumns(securitysecret.FieldKey).
-		DoNothing().
-		Exec(ctx); err != nil {
+	if err := insertSecuritySecretIfAbsent(ctx, client, key, generated); err != nil {
 		if !isSQLNoRowsError(err) {
 			return "", false, err
 		}
 	}
 
-	stored, err := querySecuritySecretWithRetry(ctx, client, key)
+	storedValue, err := querySecuritySecretWithRetry(ctx, client, key)
 	if err != nil {
 		return "", false, err
 	}
-	value := strings.TrimSpace(stored.Value)
+	value := strings.TrimSpace(storedValue)
 	if len([]byte(value)) < 32 {
 		return "", false, fmt.Errorf("stored secret %q must be at least 32 bytes", key)
 	}
@@ -395,12 +389,7 @@ func createSecuritySecretIfAbsent(ctx context.Context, client *ent.Client, key, 
 		return "", fmt.Errorf("secret %q must be at least 32 bytes", key)
 	}
 
-	if err := client.SecuritySecret.Create().
-		SetKey(key).
-		SetValue(value).
-		OnConflictColumns(securitysecret.FieldKey).
-		DoNothing().
-		Exec(ctx); err != nil {
+	if err := insertSecuritySecretIfAbsent(ctx, client, key, value); err != nil {
 		if !isSQLNoRowsError(err) {
 			return "", err
 		}
@@ -410,22 +399,56 @@ func createSecuritySecretIfAbsent(ctx context.Context, client *ent.Client, key, 
 	if err != nil {
 		return "", err
 	}
-	storedValue := strings.TrimSpace(stored.Value)
+	storedValue := strings.TrimSpace(stored)
 	if len([]byte(storedValue)) < 32 {
 		return "", fmt.Errorf("stored secret %q must be at least 32 bytes", key)
 	}
 	return storedValue, nil
 }
 
-func querySecuritySecretWithRetry(ctx context.Context, client *ent.Client, key string) (*ent.SecuritySecret, error) {
+func querySecuritySecretValue(ctx context.Context, client *ent.Client, key string) (string, error) {
+	var value string
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, client),
+		`SELECT value FROM security_secrets WHERE key = $1`,
+		[]any{key},
+		&value,
+	)
+	if err != nil {
+		return "", err
+	}
+	return value, nil
+}
+
+func insertSecuritySecretIfAbsent(ctx context.Context, client *ent.Client, key, value string) error {
+	if len(key) == 0 || len(key) > 100 {
+		return fmt.Errorf("security secret key length must be between 1 and 100 bytes")
+	}
+	if len(value) == 0 {
+		return fmt.Errorf("security secret value must not be empty")
+	}
+	now := time.Now().UTC()
+	_, err := clientFromContext(ctx, client).ExecContext(
+		ctx,
+		`INSERT INTO security_secrets (key, value, created_at, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (key) DO NOTHING`,
+		key,
+		value,
+		now,
+		now,
+	)
+	return err
+}
+
+func querySecuritySecretWithRetry(ctx context.Context, client *ent.Client, key string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt <= securitySecretReadRetryMax; attempt++ {
-		stored, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(key)).Only(ctx)
+		stored, err := querySecuritySecretValue(ctx, client, key)
 		if err == nil {
 			return stored, nil
 		}
 		if !isSecretNotFoundError(err) {
-			return nil, err
+			return "", err
 		}
 		lastErr = err
 		if attempt == securitySecretReadRetryMax {
@@ -436,11 +459,11 @@ func querySecuritySecretWithRetry(ctx context.Context, client *ent.Client, key s
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		case <-timer.C:
 		}
 	}
-	return nil, lastErr
+	return "", lastErr
 }
 
 func isSecretNotFoundError(err error) bool {
