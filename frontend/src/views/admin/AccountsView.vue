@@ -3900,11 +3900,32 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Keep the expanded filter tray and table seated snugly beneath the teleported toolbar. */
+:global(.console-frame .signal-main:has(> .accounts-workspace)) {
+  padding-top: 12px;
+}
+
+@media (max-width: 639px) {
+  :global(.console-frame .signal-main:has(> .accounts-workspace)) {
+    padding-top: 10px;
+  }
+}
+
 .accounts-workspace {
   width: 100%;
   max-width: none;
   min-width: 0;
   gap: 12px;
+}
+
+/* Collapse empty teleported header/filter wrappers so TablePageLayout never inserts a ghost gap. */
+.accounts-workspace :deep(.layout-section-fixed:first-child:not(:has(*))),
+.accounts-workspace :deep(.layout-section-fixed:has(> .account-table-filters--idle):not(:has(> :not(.account-table-filters)))) {
+  display: none;
+}
+
+.accounts-workspace :deep(.account-table-filters--idle + *) {
+  margin-top: 0;
 }
 
 .accounts-workspace :deep(.layout-section-scrollable),
