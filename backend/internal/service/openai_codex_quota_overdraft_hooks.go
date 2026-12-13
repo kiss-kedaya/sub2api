@@ -23,16 +23,6 @@ func codexQuotaOverdraftBypassesSchedulingThreshold(ctx context.Context, account
 		codexQuotaOverdraftSchedulingAllowed(account, time.Now().UTC())
 }
 
-func (s *RateLimitService) notifyCodexQuotaOverdraftAwareSchedulingBlock(
-	ctx context.Context,
-	account *Account,
-	until time.Time,
-) {
-	if !codexQuotaOverdraftBypassesSchedulingThreshold(ctx, account) {
-		s.notifyAccountSchedulingBlocked(account, until, "account_scheduling_threshold")
-	}
-}
-
 func (s *OpenAIGatewayService) listCodexQuotaOverdraftSchedulableAccounts(
 	ctx context.Context,
 	groupID *int64,
@@ -178,56 +168,4 @@ func (s *OpenAIGatewayService) handleCodexQuotaOverdraftUpstream429(
 		preferredModel = canonicalModel[0]
 	}
 	return s.codexQuotaOverdraft.HandleQuota429(ctx, account, headers, responseBody, preferredModel)
-}
-
-func (s *OpenAIGatewayService) processCodexQuotaOverdraftUsageSnapshot(
-	ctx context.Context,
-	accountID int64,
-	now time.Time,
-	updates map[string]any,
-) {
-	persistSnapshot := s.getCodexSnapshotThrottle().Allow(accountID, now)
-	businessSuccess := codexQuotaOverdraftWasInjected(ctx, accountID)
-	if !persistSnapshot && !businessSuccess {
-		// Do not turn every high-utilization response into a DB read/write. The
-		// next throttled snapshot (or an explicit quota 429) will advance state.
-		return
-	}
-
-	go func() {
-		updateCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var account *Account
-		if persistSnapshot {
-			if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err != nil {
-				return
-			}
-		}
-		if s.codexQuotaOverdraft == nil {
-			return
-		}
-		if account == nil {
-			current, err := s.accountRepo.GetByID(updateCtx, accountID)
-			if err != nil || current == nil {
-				return
-			}
-			account = current
-		}
-		mergeAccountExtra(account, updates)
-		if businessSuccess {
-			s.codexQuotaOverdraft.observeBusinessSuccess(account, "")
-		} else {
-			s.codexQuotaOverdraft.observeAccount(account, "")
-		}
-	}()
-}
-
-func (s *OpenAIGatewayService) observeCodexQuotaOverdraftScheduleSuccess(
-	accountID int64,
-	model string,
-	requestCtx []context.Context,
-) {
-	if len(requestCtx) > 0 && s.codexQuotaOverdraft != nil && codexQuotaOverdraftWasInjected(requestCtx[0], accountID) {
-		s.codexQuotaOverdraft.ObserveBusinessSuccessByID(accountID, model)
-	}
 }

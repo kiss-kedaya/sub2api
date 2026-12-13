@@ -2678,35 +2678,6 @@ func (s *BillingService) CalculateWebSearchCost(callCount int, groupPrice *float
 	}
 }
 
-// CalculateOCRCost bills document parsing / OCR by page count, per 1,000 pages.
-// groupPricePer1kPages: nil -> defaultOCRPricePer1kPages; explicit 0 -> free;
-// >0 -> that rate. Negative values are treated as free rather than as a credit.
-func (s *BillingService) CalculateOCRCost(pages int, groupPricePer1kPages *float64, rateMultiplier float64) *CostBreakdown {
-	if pages <= 0 {
-		return &CostBreakdown{}
-	}
-	pricePer1k := defaultOCRPricePer1kPages
-	if groupPricePer1kPages != nil {
-		if *groupPricePer1kPages < 0 {
-			return &CostBreakdown{}
-		}
-		pricePer1k = *groupPricePer1kPages
-	}
-	if pricePer1k == 0 {
-		return &CostBreakdown{}
-	}
-	if rateMultiplier < 0 {
-		rateMultiplier = 0
-	}
-	unit := pricePer1k / 1000.0
-	total := unit * float64(pages)
-	return &CostBreakdown{
-		TotalCost:   total,
-		ActualCost:  total * rateMultiplier,
-		BillingMode: string(BillingModePerRequest),
-	}
-}
-
 // CalculateSearchCost bills search/tool invocations (e.g. web_search) per 1k calls.
 // groupPricePer1k: nil → defaultSearchPricePer1k; explicit 0 → free; >0 → that rate.
 func (s *BillingService) CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {

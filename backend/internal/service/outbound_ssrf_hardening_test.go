@@ -440,11 +440,5 @@ func TestSelfOperatedAccountOutboundGuard_CoversCodexModelsTicketAndGrokWS(t *te
 		require.NotNil(t, wsCap.lastCtx)
 		require.True(t, HTTPUpstreamPublicHostsOnly(wsCap.lastCtx))
 		require.True(t, HTTPUpstreamRedirectsDisabled(wsCap.lastCtx))
-
-		wsCap.lastCtx = nil
-		_ = svc.ProbeGrokRealtime(context.Background(), grokSub, "test-key-must-not-leak", "grok-voice-latest")
-		require.NotNil(t, wsCap.lastCtx)
-		require.True(t, HTTPUpstreamPublicHostsOnly(wsCap.lastCtx))
-		require.True(t, HTTPUpstreamRedirectsDisabled(wsCap.lastCtx))
 	})
 }

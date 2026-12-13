@@ -2,11 +2,9 @@ package basispoints
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 )
 
@@ -179,79 +177,4 @@ func (h *ImageHistory) WithInput(input []any, compact bool) ([]byte, error) {
 		delete(source, "response_format")
 	}
 	return json.Marshal(source)
-}
-
-// CompactWindow accepts an actual upstream compaction, not a fabricated summary.
-// Retained messages remain part of the canonical window for the continuation.
-func CompactWindow(response map[string]any) ([]any, []any, error) {
-	if text(response["status"]) != "completed" {
-		return nil, nil, fmt.Errorf("image compaction did not complete")
-	}
-	output, ok := response["output"].([]any)
-	if !ok {
-		return nil, nil, fmt.Errorf("image compaction returned no window")
-	}
-	var markers []any
-	for _, raw := range output {
-		m, ok := raw.(object)
-		if !ok {
-			return nil, nil, fmt.Errorf("invalid image compaction item")
-		}
-		switch text(m["type"]) {
-		case "compaction":
-			if text(m["encrypted_content"]) == "" {
-				return nil, nil, fmt.Errorf("image compaction returned an empty state")
-			}
-			markers = append(markers, m)
-		case "message":
-		default:
-			return nil, nil, fmt.Errorf("unexpected image compaction output item")
-		}
-	}
-	if len(markers) != 1 {
-		return nil, nil, fmt.Errorf("image compaction must return one state item")
-	}
-	return output, markers, nil
-}
-
-// ValidateImageBudget preserves raw upload byte protections even when old
-// verified images are omitted from the active upstream window.
-func ValidateImageBudget(raw []byte, maxImageMiB, maxTotalMiB int) error {
-	h, err := InspectImageHistory(raw)
-	if err != nil {
-		return err
-	}
-	var total int64
-	for _, v := range h.Input {
-		item, _ := v.(object)
-		field := "content"
-		switch text(item["type"]) {
-		case "", "message", "agent_message":
-		case "function_call_output", "custom_tool_call_output":
-			field = "output"
-		default:
-			continue
-		}
-		parts, _ := item[field].([]any)
-		for _, v := range parts {
-			part, _ := v.(object)
-			url := text(part["image_url"])
-			if text(part["type"]) != "input_image" || !strings.HasPrefix(strings.ToLower(url), "data:") {
-				continue
-			}
-			_, payload, e := relayImagePayload(url, maxImageMiB)
-			if e != nil {
-				return e
-			}
-			size, e := io.Copy(io.Discard, io.LimitReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload)), int64(maxImageMiB)<<20+1))
-			if e != nil || size == 0 || size > int64(maxImageMiB)<<20 {
-				return fmt.Errorf("invalid or oversized inline image")
-			}
-			total += size
-			if total > int64(maxTotalMiB)<<20 {
-				return fmt.Errorf("inline images exceed the configured %d MiB raw request limit; run compact manually", maxTotalMiB)
-			}
-		}
-	}
-	return nil
 }

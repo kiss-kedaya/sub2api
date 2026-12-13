@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -176,130 +175,6 @@ func TestSystemIncludesClaudeCodePrompt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := systemIncludesClaudeCodePrompt(tt.system)
 			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestInjectClaudeCodePrompt(t *testing.T) {
-	claudePrefix := strings.TrimSpace(claudeCodeSystemPrompt)
-
-	tests := []struct {
-		name           string
-		body           string
-		system         any
-		wantSystemLen  int
-		wantFirstText  string
-		wantSecondText string
-	}{
-		{
-			name:          "nil system",
-			body:          `{"model":"claude-3"}`,
-			system:        nil,
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-		{
-			name:          "empty string system",
-			body:          `{"model":"claude-3"}`,
-			system:        "",
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-		{
-			name:           "string system",
-			body:           `{"model":"claude-3"}`,
-			system:         "Custom prompt",
-			wantSystemLen:  2,
-			wantFirstText:  claudeCodeSystemPrompt,
-			wantSecondText: claudePrefix + "\n\nCustom prompt",
-		},
-		{
-			name:          "string system equals Claude Code prompt",
-			body:          `{"model":"claude-3"}`,
-			system:        claudeCodeSystemPrompt,
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-		{
-			name:   "array system",
-			body:   `{"model":"claude-3"}`,
-			system: []any{map[string]any{"type": "text", "text": "Custom"}},
-			// Claude Code + Custom = 2
-			wantSystemLen:  2,
-			wantFirstText:  claudeCodeSystemPrompt,
-			wantSecondText: claudePrefix + "\n\nCustom",
-		},
-		{
-			name: "array system with existing Claude Code prompt (should dedupe)",
-			body: `{"model":"claude-3"}`,
-			system: []any{
-				map[string]any{"type": "text", "text": claudeCodeSystemPrompt},
-				map[string]any{"type": "text", "text": "Other"},
-			},
-			// Claude Code at start + Other = 2 (deduped)
-			wantSystemLen:  2,
-			wantFirstText:  claudeCodeSystemPrompt,
-			wantSecondText: claudePrefix + "\n\nOther",
-		},
-		{
-			name:          "empty array",
-			body:          `{"model":"claude-3"}`,
-			system:        []any{},
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-		// json.RawMessage cases (conversion path: ForwardAsResponses / ForwardAsChatCompletions)
-		{
-			name:           "json.RawMessage string system",
-			body:           `{"model":"claude-3","system":"Custom prompt"}`,
-			system:         json.RawMessage(`"Custom prompt"`),
-			wantSystemLen:  2,
-			wantFirstText:  claudeCodeSystemPrompt,
-			wantSecondText: claudePrefix + "\n\nCustom prompt",
-		},
-		{
-			name:          "json.RawMessage nil system",
-			body:          `{"model":"claude-3"}`,
-			system:        json.RawMessage(nil),
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-		{
-			name:          "json.RawMessage Claude Code prompt (should not duplicate)",
-			body:          `{"model":"claude-3","system":"` + claudeCodeSystemPrompt + `"}`,
-			system:        json.RawMessage(`"` + claudeCodeSystemPrompt + `"`),
-			wantSystemLen: 1,
-			wantFirstText: claudeCodeSystemPrompt,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := injectClaudeCodePrompt([]byte(tt.body), tt.system)
-
-			var parsed map[string]any
-			err := json.Unmarshal(result, &parsed)
-			require.NoError(t, err)
-
-			system, ok := parsed["system"].([]any)
-			require.True(t, ok, "system should be an array")
-			require.Len(t, system, tt.wantSystemLen)
-
-			first, ok := system[0].(map[string]any)
-			require.True(t, ok)
-			require.Equal(t, tt.wantFirstText, first["text"])
-			require.Equal(t, "text", first["type"])
-
-			// Check cache_control
-			cc, ok := first["cache_control"].(map[string]any)
-			require.True(t, ok)
-			require.Equal(t, "ephemeral", cc["type"])
-
-			if tt.wantSecondText != "" && len(system) > 1 {
-				second, ok := system[1].(map[string]any)
-				require.True(t, ok)
-				require.Equal(t, tt.wantSecondText, second["text"])
-			}
 		})
 	}
 }

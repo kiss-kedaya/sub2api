@@ -142,7 +142,6 @@ func benchSpanPair(b *testing.B, name string, build func(msgs, size int) []byte,
 func BenchmarkSpanPatch(b *testing.B) {
 	deepseek := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolAdaptive}}
 	chat := func(msgs, size int) []byte { return buildSpanChatBody(msgs, size, false) }
-	chatOrphans := func(msgs, size int) []byte { return buildSpanChatBody(msgs, size, true) }
 	responses := func(items, size int) []byte { return buildSpanResponsesBody(items, size, false) }
 	responsesMissing := func(items, size int) []byte { return buildSpanResponsesBody(items, size, true) }
 
@@ -161,10 +160,6 @@ func BenchmarkSpanPatch(b *testing.B) {
 	benchSpanPair(b, "NativeReasoningPlaceholders", responses,
 		func(body []byte) []byte { return legacyEnsureDeepSeekNativeReasoningPlaceholders(deepseek, body) },
 		func(body []byte) []byte { return ensureDeepSeekNativeReasoningPlaceholders(deepseek, body) })
-	benchSpanPair(b, "DropOrphanToolMessages/none", chat,
-		legacyDropOrphanDeepSeekToolMessages, dropOrphanDeepSeekToolMessages)
-	benchSpanPair(b, "DropOrphanToolMessages/some", chatOrphans,
-		legacyDropOrphanDeepSeekToolMessages, dropOrphanDeepSeekToolMessages)
 	benchSpanPair(b, "NormalizeChatMessages", chat,
 		legacyNormalizeDeepSeekChatMessages, normalizeDeepSeekChatMessages)
 	benchSpanPair(b, "RepairMissingToolOutputs/complete", responses,
@@ -215,7 +210,6 @@ func TestSpanPatchAllocationCeilings(t *testing.T) {
 	deepseek := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolAdaptive}}
 	const msgs, size = 300, 800 << 10
 	chat := buildSpanChatBody(msgs, size, false)
-	chatOrphans := buildSpanChatBody(msgs, size, true)
 	anthropic := buildSpanAnthropicBody(msgs, size)
 	responses := buildSpanResponsesBody(msgs, size, false)
 	responsesMissing := buildSpanResponsesBody(msgs, size, true)
@@ -240,9 +234,6 @@ func TestSpanPatchAllocationCeilings(t *testing.T) {
 		{"native reasoning placeholders", responses, 1.5, 10,
 			func(b []byte) { legacyEnsureDeepSeekNativeReasoningPlaceholders(deepseek, b) },
 			func(b []byte) { ensureDeepSeekNativeReasoningPlaceholders(deepseek, b) }},
-		{"drop orphan tool messages", chatOrphans, 1.5, 2,
-			func(b []byte) { legacyDropOrphanDeepSeekToolMessages(b) },
-			func(b []byte) { dropOrphanDeepSeekToolMessages(b) }},
 		{"repair, nothing missing", responses, 0.1, 10,
 			func(b []byte) { _, _, _ = legacyRepairDeepSeekMissingToolOutputs(b) },
 			func(b []byte) { _, _, _ = repairDeepSeekMissingToolOutputs(b) }},

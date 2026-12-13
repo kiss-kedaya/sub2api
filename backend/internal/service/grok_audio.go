@@ -291,50 +291,6 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 	return audioObserved.Load(), relayErr
 }
 
-// ProbeGrokRealtime performs the upstream WebSocket handshake without sending
-// any client-visible events. Handlers use it before accepting the downstream
-// upgrade so authentication and endpoint failures remain ordinary HTTP errors.
-func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *Account, token, model string) error {
-	if s == nil || account == nil {
-		return fmt.Errorf("realtime service and account are required")
-	}
-	if account.Platform != PlatformGrok {
-		return fmt.Errorf("account platform %s is not supported for grok realtime", account.Platform)
-	}
-	base, err := buildGrokVoiceURL(account, s.cfg, "realtime")
-	if err != nil {
-		return err
-	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return err
-	}
-	if u.Scheme == "http" && s.cfg != nil && s.cfg.Security.URLAllowlist.AllowInsecureHTTP {
-		u.Scheme = "ws"
-	} else {
-		u.Scheme = "wss"
-	}
-	q := u.Query()
-	q.Set("model", firstNonEmpty(model, "grok-voice-latest"))
-	u.RawQuery = q.Encode()
-	headers := http.Header{"Authorization": []string{"Bearer " + token}}
-	if account.IsGrokOAuth() && isGrokCLIProxyTarget(u.String()) {
-		applyGrokCLIHeaders(headers)
-	}
-	account.ApplyHeaderOverrides(ctx, headers)
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
-	dialer := s.getOpenAIWSPassthroughDialer()
-	dialCtx := WithSelfOperatedAccountOutboundGuard(ctx, account)
-	conn, _, _, err := dialer.Dial(dialCtx, u.String(), headers, proxyURL)
-	if err != nil {
-		return err
-	}
-	return conn.Close()
-}
-
 func awaitGrokRealtimeAudioObserved(errCh <-chan error, audioObserved *atomic.Bool) (bool, error) {
 	err := <-errCh
 	if audioObserved == nil {

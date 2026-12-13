@@ -26,14 +26,6 @@ import (
 // Admin paths (QueryQuota / import probe) never call this filter.
 // Defaults live on config.Gateway.Grok (see config load defaults / tests).
 
-type GrokFreeQuotaPolicy struct {
-	Enabled         bool  `json:"enabled"`
-	TokenLimit      int64 `json:"token_limit"`
-	SoftGatePercent int   `json:"soft_gate_percent"`
-	SoftGateTokens  int64 `json:"soft_gate_tokens"`
-	WindowHours     int   `json:"window_hours"`
-}
-
 type grokFreeQuotaGateSettings struct {
 	limitTokens int64
 	gateTokens  int64

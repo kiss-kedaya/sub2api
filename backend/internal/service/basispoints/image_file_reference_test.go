@@ -1,7 +1,6 @@
 package basispoints
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -28,35 +27,6 @@ func TestMessageFileImagesOnlySendNativeFields(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestNativeImageFileReferencesAfterUploadAndReplay(t *testing.T) {
-	url, _ := nativeTestURL(t)
-	raw := nativeTestRequest(t, url, url)
-	cache := new(AttachmentCache)
-	uploads := 0
-	for range 2 {
-		plan, err := PrepareNativeImages(raw)
-		require.NoError(t, err)
-		_, bridge, err := plan.PrepareWithCatalog("same-scope", nil, nil)
-		require.NoError(t, err)
-		body, err := plan.Upload(context.Background(), cache, "same-scope", func(context.Context, InlineAttachment) (string, error) {
-			uploads++
-			return "file-uploaded", nil
-		})
-		require.NoError(t, err)
-		wire, _, err := bridge.Reprepare(body)
-		require.NoError(t, err)
-		var decoded object
-		require.NoError(t, decode(wire, &decoded))
-		items := mustTestValue[[]any](t, decoded["input"])
-		parts := mustTestValue[[]any](t, mustTestValue[object](t, items[len(items)-1])["content"])
-		require.Equal(t, []any{
-			object{"type": "input_image", "file_id": "file-uploaded"},
-			object{"type": "input_image", "file_id": "file-uploaded"},
-		}, parts)
-	}
-	require.Equal(t, 1, uploads, "normalization must preserve scoped attachment reuse")
 }
 
 func TestMessageFileImagesValidateBeforeNormalizing(t *testing.T) {

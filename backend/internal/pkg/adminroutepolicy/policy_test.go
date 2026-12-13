@@ -190,7 +190,6 @@ func TestRedactedResourceReadsAreSecretFreeButWritesAreGated(t *testing.T) {
 		"/api/v1/admin/settings",
 		"/api/v1/admin/payment/orders",
 		"/api/v1/admin/backups",
-		"/api/v1/admin/data-management/config",
 	}
 	for _, path := range reads {
 		resolved, ok := Resolve("GET", path)
@@ -207,7 +206,6 @@ func TestRedactedResourceReadsAreSecretFreeButWritesAreGated(t *testing.T) {
 		"/api/v1/admin/settings",
 		"/api/v1/admin/payment/providers",
 		"/api/v1/admin/backups",
-		"/api/v1/admin/data-management/backups",
 	} {
 		resolved, ok := Resolve("POST", path)
 		if !ok {

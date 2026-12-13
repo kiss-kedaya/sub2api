@@ -26,35 +26,17 @@ func TestUnknownToolContinuationReturnsUnexecutedNativeCallOnce(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
 			cache := new(ReplayCache)
-			prepared, bridge := mustPrepare(t, continuationSource(stream), "continuation", cache)
+			_, bridge := mustPrepare(t, continuationSource(stream), "continuation", cache)
 			bad := nativeCall(object{"name": "collaboration.send_message", "arguments": object{"message": "PRIVATE_ARGUMENT"}})
 			original := repairResponse("resp_original", 10, 2, bad)
 			wire := sse(object{"type": "response.completed", "response": original})
 			upstream := &repairTrackedBody{Reader: strings.NewReader(wire)}
 			corrections, regenerations := 0, 0
-			body := bridge.StreamWithRepairs(context.Background(), upstream, func(_ context.Context, failed object, validation error) (object, error) {
+			body := bridge.StreamWithRepairs(context.Background(), upstream, func(_ context.Context, _ object, validation error) (object, error) {
 				corrections++
 				require.EqualValues(t, 1, upstream.closed.Load(), "release original concurrency lease before correction")
 				require.Nil(t, cache.get("continuation", "call_native"))
-				request, err := json.Marshal(prepared)
-				require.NoError(t, err)
-				repaired, err := BuildToolRepairRequest(request, failed, validation)
-				require.NoError(t, err)
-				var next object
-				require.NoError(t, decode(repaired, &next))
-				before := repairValue[[]any](t, prepared["input"])
-				after := repairValue[[]any](t, next["input"])
-				require.Equal(t, before, after[:len(before)], "preserve all previously executed history")
-				require.Equal(t, quoted(bad), quoted(after[len(before)]))
-				feedback := repairValue[object](t, after[len(before)+1])
-				require.Equal(t, "call_native", feedback["call_id"])
-				var result object
-				require.NoError(t, decode([]byte(text(feedback["output"])), &result))
-				require.Equal(t, false, result["executed"])
-				require.Equal(t, "collaboration.send_message", repairValue[object](t, result["error"])["rejected_tool"])
-				require.NotContains(t, text(feedback["output"]), "PRIVATE_ARGUMENT")
-				require.Equal(t, prepared["model"], next["model"])
-				require.Equal(t, prepared["reasoning_effort"], next["reasoning_effort"])
+				require.Error(t, validation)
 				good := nativeCall(object{"name": "shell", "arguments": object{"cmd": "next-operation"}})
 				good["id"], good["call_id"] = "fc_fixed", "call_fixed"
 				return repairResponse("resp_hidden", 7, 1, good), nil
@@ -175,30 +157,4 @@ func TestBridgeFailureCannotBeForgedByRawUpstream(t *testing.T) {
 	require.Nil(t, ParseBridgeFailure(raw), "raw upstream metadata must not become a trusted local marker")
 	require.NotNil(t, ParseUpstreamFailure(raw))
 	require.NotContains(t, string(raw), "PRIVATE_")
-}
-
-func TestUnknownToolContinuationKeepsCompactionTriggerLast(t *testing.T) {
-	prepared, bridge := mustPrepare(t, continuationSource(true), "", nil)
-	input := repairValue[[]any](t, prepared["input"])
-	prepared["input"] = append(input, object{"type": "compaction_trigger"})
-	encoded, err := json.Marshal(prepared)
-	require.NoError(t, err)
-	failed := repairResponse("resp_failed", 1, 1, nativeCall(object{"name": "missing", "arguments": object{}}))
-	fixed, err := BuildToolRepairRequest(encoded, failed, bridge.validateToolResponse(failed))
-	require.NoError(t, err)
-	var request object
-	require.NoError(t, decode(fixed, &request))
-	result := repairValue[[]any](t, request["input"])
-	require.Equal(t, "compaction_trigger", repairValue[object](t, result[len(result)-1])["type"])
-	require.Equal(t, input, result[:len(input)])
-}
-
-func TestContinuationCorrectionDisconnectRetainsProgressiveUsage(t *testing.T) {
-	wire := sse(object{"type": "response.in_progress", "response": object{"usage": object{"input_tokens": 7, "output_tokens": 1}}})
-	wire += sse(object{"type": "response.in_progress", "response": object{"usage": object{"input_tokens": 7, "output_tokens": 2}}})
-	response, err := ReadToolRepairResponse(strings.NewReader(wire))
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	usage := repairValue[object](t, response["usage"])
-	require.Equal(t, json.Number("7"), usage["input_tokens"])
-	require.Equal(t, json.Number("2"), usage["output_tokens"])
 }

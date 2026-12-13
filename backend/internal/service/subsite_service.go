@@ -1197,38 +1197,6 @@ func (s *SubsiteService) CountAwaitingDomains(ctx context.Context) (int64, error
 	return s.repo.CountDomainsByStatus(ctx, SubsiteDomainStatusDNSVerified)
 }
 
-// UpdateCnameTarget validates and persists SettingKeySubsiteCnameTarget in DB settings,
-// invalidates subsite caches, and returns the resolved effective/db/env values.
-// An empty string clears the DB override so env fallback takes effect.
-func (s *SubsiteService) UpdateCnameTarget(ctx context.Context, raw string) (effective string, dbValue string, envDefault string, err error) {
-	if s == nil || s.settingService == nil {
-		return "", "", "", ErrServiceUnavailable
-	}
-	if hasUnsafeSubsiteChars(raw) {
-		return "", "", "", ErrSubsiteDomainInvalid
-	}
-	trimmed := strings.TrimSpace(raw)
-	normalized := ""
-	if trimmed != "" {
-		norm, normErr := NormalizeSubsiteDomain(trimmed)
-		if normErr != nil {
-			return "", "", "", normErr
-		}
-		normalized = norm
-	}
-	if err := s.settingService.SetRawSetting(ctx, SettingKeySubsiteCnameTarget, normalized); err != nil {
-		return "", "", "", err
-	}
-	s.InvalidateCaches(ctx)
-	envDefault = s.envCnameTarget()
-	dbValue = normalized
-	effective = dbValue
-	if effective == "" {
-		effective = envDefault
-	}
-	return effective, dbValue, envDefault, nil
-}
-
 func (s *SubsiteService) readRawSubsiteSetting(ctx context.Context, key string) (string, bool, error) {
 	if s == nil || s.settingService == nil {
 		return "", false, nil
@@ -2164,49 +2132,6 @@ func (s *SubsiteService) BindAffiliateInviterForSubsite(ctx context.Context, use
 }
 
 // --- Subsite & Domain Lifecycle Operations ---
-
-func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, siteName, siteSubtitle, contactURL, footerText string) (*Subsite, error) {
-	if s == nil || s.repo == nil {
-		return nil, ErrServiceUnavailable
-	}
-	if ownerUserID <= 0 {
-		return nil, ErrUserNotFound
-	}
-	cleanName := SanitizeSubsitePlainText(siteName, 120)
-	if cleanName == "" {
-		return nil, infraerrors.BadRequest("SUBSITE_NAME_REQUIRED", "site_name is required")
-	}
-	cleanSubtitle := SanitizeSubsitePlainText(siteSubtitle, 200)
-	cleanFooter := SanitizeSubsitePlainText(footerText, 500)
-	cleanContact, err := SanitizeSubsiteBrandURL(contactURL, false)
-	if err != nil {
-		return nil, err
-	}
-
-	sub := &Subsite{
-		OwnerUserID:             ownerUserID,
-		Status:                  SubsiteStatusPending,
-		SiteName:                cleanName,
-		SiteSubtitle:            cleanSubtitle,
-		ContactURL:              cleanContact,
-		FooterText:              cleanFooter,
-		ShowMainAnnouncements:   true,
-		ShowSelfOperatedMonitor: true,
-		AutoApproveDomains:      true,
-		RebateMode:              SubsiteDefaultRebateMode,
-		MaxMarkupRatio:          SubsiteDefaultMaxMarkupRatio,
-		CommissionFreezeDays:    SubsiteDefaultCommissionFreezeDay,
-		DailyTransferLimit:      SubsiteDefaultDailyTransferLimit,
-	}
-	if err := s.clearOwnerPriorSubsiteMembership(ctx, ownerUserID); err != nil {
-		return nil, err
-	}
-	if err := s.repo.CreateSubsite(ctx, sub); err != nil {
-		return nil, err
-	}
-	s.InvalidateCaches(ctx)
-	return sub, nil
-}
 
 // EdgeSecretConfigured reports whether at least one SUBSITE_EDGE_SECRET
 // (primary or previous) is non-empty. Never exposes any secret value.

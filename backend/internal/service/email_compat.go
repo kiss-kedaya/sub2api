@@ -648,10 +648,6 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 	return s.core().SendPasswordResetLinkForSubsiteUser(ctx, userID, addr, siteName, resetURLBase, locale...)
 }
 
-func (s *EmailService) IssuePasswordResetLink(ctx context.Context, addr, siteName, resetURLBase string, locale ...string) (string, bool, error) {
-	return s.core().IssuePasswordResetLink(ctx, addr, siteName, resetURLBase, locale...)
-}
-
 func (s *EmailService) SendSubsitePasswordResetNotice(ctx context.Context, addr, siteName, reason string) bool {
 	return s.core().SendSubsitePasswordResetNotice(ctx, addr, siteName, reason)
 }

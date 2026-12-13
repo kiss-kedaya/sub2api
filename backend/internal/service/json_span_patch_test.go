@@ -277,13 +277,6 @@ func TestEnsureDeepSeekThinkingReplayPlaceholdersMatchesSJSONOracle(t *testing.T
 		})
 }
 
-func TestDropOrphanDeepSeekToolMessagesMatchesSJSONOracle(t *testing.T) {
-	runSpanOracle(t, func(g *spanGen) (string, bool) { return g.pairingDoc() }, spanBytesIdentical,
-		func(t *testing.T, seed int64, input []byte) ([]byte, []byte) {
-			return legacyDropOrphanDeepSeekToolMessages(input), dropOrphanDeepSeekToolMessages(input)
-		})
-}
-
 func TestNormalizeDeepSeekChatMessagesMatchesSJSONOracle(t *testing.T) {
 	// normalizeDeepSeekChatMessages preserves raw spans of untouched messages
 	// (including original key order, whitespace, HTML chars <, >, &, and extra

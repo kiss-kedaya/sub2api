@@ -22,7 +22,6 @@ type AdminHandlers struct {
 	Account               *admin.AccountHandler
 	DebugDump             *admin.DebugDumpHandler
 	Announcement          *admin.AnnouncementHandler
-	DataManagement        *admin.DataManagementHandler
 	Backup                *admin.BackupHandler
 	OAuth                 *admin.OAuthHandler
 	OpenAIOAuth           *admin.OpenAIOAuthHandler

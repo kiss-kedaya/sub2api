@@ -353,65 +353,6 @@ func TestToolRepairCloseCancelsInFlightCorrection(t *testing.T) {
 	}
 }
 
-func TestToolRepairBuilderPreservesNativeHistoryAndSettings(t *testing.T) {
-	prepared, _ := repairBridge(t, nil)
-	encoded, err := json.Marshal(prepared)
-	require.NoError(t, err)
-	initialLen := len(repairValue[[]any](t, prepared["input"]))
-	for attempt := 0; attempt < 2; attempt++ {
-		failed := repairResponse("resp", 10, 2, repairCall(fmt.Sprint(attempt), "Run", "text(1)"))
-		encoded, err = BuildToolRepairRequest(encoded, failed, errors.New("missing CUSTOM marker"))
-		require.NoError(t, err)
-		var request object
-		require.NoError(t, decode(encoded, &request))
-		for _, field := range []string{"model", "reasoning_effort", "model_selection", "prompt_cache_key", "context_management"} {
-			require.Equal(t, prepared[field], request[field])
-		}
-		require.NotContains(t, request, "tools")
-		require.NotContains(t, request, "previous_response_id")
-		metadata := repairValue[object](t, request["metadata"])
-		require.Equal(t, repairValue[object](t, prepared["metadata"])["task_id"], metadata["task_id"])
-		require.Equal(t, repairValue[object](t, prepared["metadata"])["turn_id"], metadata["turn_id"])
-		require.Equal(t, fmt.Sprint(attempt+2), metadata["agent_iteration"])
-		input := repairValue[[]any](t, request["input"])
-		require.Len(t, input, initialLen+(attempt+1)*3)
-		require.Equal(t, prepared["input"], input[:initialLen])
-		result := repairValue[object](t, input[len(input)-2])
-		require.Equal(t, fmt.Sprint(attempt), result["call_id"])
-		var feedback object
-		require.NoError(t, decode([]byte(text(result["output"])), &feedback))
-		require.Equal(t, false, feedback["executed"])
-		require.Equal(t, "invalid_client_tool_transport", repairValue[object](t, feedback["error"])["code"])
-	}
-}
-
-func TestToolRepairReaderRejectsIncompleteOrMissingTools(t *testing.T) {
-	item := repairCall("good", "codex2api.custom/functions.exec", "text(1)")
-	for _, kind := range []string{"response.completed", "response.failed", "response.incomplete", "missing_tool", "truncated"} {
-		t.Run(kind, func(t *testing.T) {
-			response := repairResponse("resp", 10, 2, item)
-			event := kind
-			if kind == "missing_tool" {
-				response["output"], event = []any{}, "response.completed"
-			}
-			wire := sse(object{"type": "response.output_item.done", "item": item})
-			if kind != "truncated" {
-				wire += sse(object{"type": event, "response": response})
-			}
-			actual, err := ReadToolRepairResponse(strings.NewReader(wire))
-			if kind == "response.completed" {
-				require.NoError(t, err)
-				require.Equal(t, "resp", actual["id"])
-			} else {
-				require.Error(t, err)
-			}
-			if kind != "truncated" {
-				require.Equal(t, json.Number("10"), repairValue[object](t, actual["usage"])["input_tokens"])
-			}
-		})
-	}
-}
-
 func TestToolRepairBindsOriginalRawCommand(t *testing.T) {
 	source := testSource()
 	source["tools"] = []any{functionCmdTestTool("exec_command")}

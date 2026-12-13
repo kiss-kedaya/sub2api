@@ -39,17 +39,6 @@ type LiveBalanceAdjustmentOutboxWorker struct {
 	lastError atomic.Value
 }
 
-func NewLiveBalanceAdjustmentOutboxWorker(
-	repo LiveBalanceAdjustmentOutboxRepository,
-	cache *BillingCacheService,
-) *LiveBalanceAdjustmentOutboxWorker {
-	worker := newLiveBalanceAdjustmentOutboxWorker(repo, cache)
-	if cache != nil {
-		worker.teamApplier = cache
-	}
-	return worker
-}
-
 // ProvideLiveBalanceAdjustmentOutboxWorker starts durable Redis delivery. A
 // missing wallet is rebuilt from the same PostgreSQL balance/watermark snapshot
 // used by request preauthorization before the claimed event is replayed.

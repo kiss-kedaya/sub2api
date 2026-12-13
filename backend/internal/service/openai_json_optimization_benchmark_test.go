@@ -27,12 +27,15 @@ func BenchmarkToolContinuationValidationLegacy(b *testing.B) {
 }
 
 func BenchmarkToolContinuationValidationOptimized(b *testing.B) {
-	reqBody := benchmarkToolContinuationRequestBody()
+	raw, err := json.Marshal(benchmarkToolContinuationRequestBody())
+	if err != nil {
+		b.Fatal(err)
+	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		benchmarkToolContinuationBoolSink = optimizedValidateFunctionCallOutputContext(reqBody)
+		benchmarkToolContinuationBoolSink = optimizedValidateFunctionCallOutputContextBytes(raw)
 	}
 }
 
@@ -145,13 +148,12 @@ func legacyValidateFunctionCallOutputContext(reqBody map[string]any) bool {
 	return legacyHasItemReferenceForCallIDs(reqBody, callIDs)
 }
 
-func optimizedValidateFunctionCallOutputContext(reqBody map[string]any) bool {
-	validation := ValidateFunctionCallOutputContext(reqBody)
+func optimizedValidateFunctionCallOutputContextBytes(raw []byte) bool {
+	validation := ValidateFunctionCallOutputContextBytes(raw)
 	if !validation.HasFunctionCallOutput {
 		return true
 	}
-	previousResponseID, _ := reqBody["previous_response_id"].(string)
-	if strings.TrimSpace(previousResponseID) != "" {
+	if strings.TrimSpace(gjson.GetBytes(raw, "previous_response_id").String()) != "" {
 		return true
 	}
 	if validation.HasToolCallContext {

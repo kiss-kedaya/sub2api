@@ -47,7 +47,7 @@ func TestUpstreamFailureClassificationBoundaries(t *testing.T) {
 }
 
 func TestUpstreamFailureStopsReadersWithoutEOF(t *testing.T) {
-	for _, mode := range []string{"bridge", "tool correction", "unknown tool correction", "compaction"} {
+	for _, mode := range []string{"bridge", "unknown tool correction"} {
 		t.Run(mode, func(t *testing.T) {
 			_, bridge := mustPrepare(t, testSource(), "", nil)
 			reader, writer := io.Pipe()
@@ -69,14 +69,8 @@ func TestUpstreamFailureStopsReadersWithoutEOF(t *testing.T) {
 						err = io.ErrUnexpectedEOF
 					}
 					done <- err
-				case "tool correction":
-					_, err := ReadToolRepairResponse(reader)
-					done <- err
 				case "unknown tool correction":
 					_, err := readRepairResponse(reader)
-					done <- err
-				case "compaction":
-					_, err := ReadImageCompaction(reader, nil)
 					done <- err
 				}
 			}()
@@ -87,11 +81,9 @@ func TestUpstreamFailureStopsReadersWithoutEOF(t *testing.T) {
 				} else {
 					require.Error(t, err)
 					require.NotContains(t, err.Error(), "PRIVATE")
-					if mode != "compaction" {
-						var failure *UpstreamFailure
-						require.ErrorAs(t, err, &failure)
-						require.Equal(t, 429, failure.Status)
-					}
+					var failure *UpstreamFailure
+					require.ErrorAs(t, err, &failure)
+					require.Equal(t, 429, failure.Status)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("reader waited for EOF after cancellation terminal")
@@ -120,23 +112,4 @@ func TestUpstreamFailureWithholdsPendingToolsAndNeverRepairs(t *testing.T) {
 	require.NotContains(t, string(raw), "PRIVATE")
 	require.NotContains(t, string(raw), "function_call")
 	require.Contains(t, string(raw), "invalid_value")
-}
-
-func TestCompactedCancellationRetainsWindowAndUsage(t *testing.T) {
-	wire := sse(object{"type": "response.cancelled", "response": object{
-		"id": "resp_cancelled", "status": "cancelled", "output": []any{},
-		"usage": object{"input_tokens": 7, "output_tokens": 2},
-		"error": object{"code": "rate_limit_exceeded"},
-	}})
-	window := []any{object{"type": "compaction", "id": "compaction_test"}}
-	body := WithCompactedWindow(context.Background(), io.NopCloser(strings.NewReader(wire)), window, object{"input_tokens": 5, "output_tokens": 1})
-	defer func() { _ = body.Close() }()
-	events := repairEvents(t, body)
-	last := events[len(events)-1]
-	require.Equal(t, "response.cancelled", last["type"])
-	response := mustTestValue[object](t, last["response"])
-	require.Equal(t, window, response["output"])
-	usage := mustTestValue[object](t, response["usage"])
-	require.Equal(t, json.Number("12"), usage["input_tokens"])
-	require.Equal(t, json.Number("3"), usage["output_tokens"])
 }

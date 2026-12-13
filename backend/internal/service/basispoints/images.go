@@ -6,6 +6,21 @@ import (
 	"strings"
 )
 
+// ValidAttachmentID reports whether id matches a valid BPS attachment ID.
+func ValidAttachmentID(id string) bool {
+	if !strings.HasPrefix(id, "file-") || len(id) < 6 || len(id) > 256 {
+		return false
+	}
+	for _, ch := range id[5:] {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Accept HTTPS URLs or validated native attachment references.
 func validateImage(part object) error {
 	if fileID, exists := part["file_id"]; exists {

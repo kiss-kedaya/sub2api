@@ -24,7 +24,6 @@ func TestNewEncryptedAssignmentsFailBeforeOmission(t *testing.T) {
 			raw, _ := json.Marshal(source)
 			for _, check := range []func() error{
 				func() error { return ValidateNewAgentMessage(raw) },
-				func() error { _, err := StripEncryptedContent(raw); return err },
 				func() error { _, _, err := Prepare(raw, "scope", nil); return err },
 			} {
 				if err := check(); err == nil || !strings.Contains(err.Error(), "encrypted_content") || strings.Contains(err.Error(), "SYNTHETIC_PRIVATE_PAYLOAD") {
@@ -32,23 +31,6 @@ func TestNewEncryptedAssignmentsFailBeforeOmission(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func TestHistoricalTopLevelAgentCiphertextIsOmittedSafely(t *testing.T) {
-	source := testSource()
-	source["input"] = []any{object{"type": "agent_message", "encrypted_content": "SYNTHETIC_PRIVATE_PAYLOAD", "content": "Old header"}, message("user", "Current task")}
-	raw, _ := json.Marshal(source)
-	if _, _, err := Prepare(raw, "scope", nil); err == nil {
-		t.Fatal("top-level ciphertext must fail when omission is disabled")
-	}
-	stripped, err := StripEncryptedContent(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _, err := Prepare(stripped, "scope", nil)
-	if err != nil || strings.Contains(string(body), "SYNTHETIC_PRIVATE_PAYLOAD") || !strings.Contains(string(body), encryptedContentOmitted) || !strings.Contains(string(body), "Current task") {
-		t.Fatalf("unsafe historical omission: %s %v", body, err)
 	}
 }
 

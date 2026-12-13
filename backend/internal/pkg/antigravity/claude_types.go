@@ -131,18 +131,6 @@ type ClaudeUsage struct {
 	ImageOutputTokens        int `json:"image_output_tokens,omitempty"`
 }
 
-// ClaudeError Claude 错误响应
-type ClaudeError struct {
-	Type  string      `json:"type"` // "error"
-	Error ErrorDetail `json:"error"`
-}
-
-// ErrorDetail 错误详情
-type ErrorDetail struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-}
-
 // modelDef Antigravity 模型定义（内部使用）
 type modelDef struct {
 	ID          string

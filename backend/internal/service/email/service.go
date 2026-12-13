@@ -1220,57 +1220,6 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 	return nil
 }
 
-// IssuePasswordResetLink always mints a fresh one-time password reset token,
-// persists it in EmailCache, builds the full reset URL, and attempts to send
-// the notification email (best-effort). Used by subsite owner assisted resets.
-func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteName, resetURLBase string, locale ...string) (string, bool, error) {
-	if s == nil || s.cache == nil {
-		return "", false, ErrServiceUnavailable
-	}
-	token, err := s.GeneratePasswordResetToken()
-	if err != nil {
-		return "", false, fmt.Errorf("generate token: %w", err)
-	}
-	data := &PasswordResetTokenData{
-		Token:     token,
-		CreatedAt: time.Now(),
-	}
-	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
-		return "", false, fmt.Errorf("save reset token: %w", err)
-	}
-
-	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
-
-	sendCtx := WithCloudflareEligibleEmail(ctx)
-	if s.notificationSender != nil {
-		sendErr := s.notificationSender.Send(sendCtx, NotificationSendInput{
-			Event:          NotificationEmailEventAuthPasswordReset,
-			Locale:         FirstEmailLocale(locale),
-			RecipientEmail: email,
-			RecipientName:  EmailRecipientName(email),
-			Variables: map[string]string{
-				"reset_url":          fullResetURL,
-				"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
-			},
-		})
-		if sendErr == nil {
-			return fullResetURL, true, nil
-		}
-		if !s.notificationSender.ShouldFallback(sendErr) {
-			slog.Warn("subsite password reset templated email failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
-			return fullResetURL, false, nil
-		}
-	}
-
-	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
-	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-	if sendErr := s.SendEmail(WithTransactionalEmail(sendCtx), email, subject, body); sendErr != nil {
-		slog.Warn("subsite password reset email send failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
-		return fullResetURL, false, nil
-	}
-	return fullResetURL, true, nil
-}
-
 // SendSubsitePasswordResetNotice sends a best-effort security notice after an
 // administrator or subsite owner sets a temporary password. It NEVER includes
 // the temporary password itself in the email body.
