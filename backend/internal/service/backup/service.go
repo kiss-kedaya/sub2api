@@ -1,4 +1,4 @@
-package service
+package backup
 
 import (
 	"compress/gzip"
@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,7 +26,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const (
@@ -485,6 +482,7 @@ type BackupService struct {
 	lockCache  LeaderLockCache
 	db         *sql.DB
 	instanceID string
+	hooks      RuntimeHooks
 
 	wg            sync.WaitGroup     // 追踪活跃的备份/恢复 goroutine
 	shuttingDown  atomic.Bool        // 阻止新备份启动
@@ -885,7 +883,7 @@ func (s *BackupService) SetLeaderLock(lockCache LeaderLockCache, db *sql.DB) {
 
 // Start 启动定时备份调度器并清理孤立记录
 func (s *BackupService) Start() {
-	if BackgroundJobsDisabled() {
+	if s.backgroundJobsDisabled() {
 		return
 	}
 	s.logSnapshotMode(logger.L())
@@ -1165,21 +1163,6 @@ func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error
 	// 脱敏返回
 	cfg.SecretAccessKey = ""
 	return cfg, nil
-}
-
-func s3EndpointOrigin(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return strings.ToLower(trimmed)
-	}
-	if origin := urlvalidator.CanonicalOrigin(parsed); origin != "" {
-		return origin
-	}
-	return strings.ToLower(trimmed)
 }
 
 func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) (*BackupS3Config, error) {
@@ -1499,7 +1482,7 @@ func (s *BackupService) syncScheduleFromDB(ctx context.Context) (*BackupSchedule
 	hash := sha256.Sum256([]byte(raw))
 	s.cronMu.Lock()
 	cronMatches := true
-	if s.cronSched != nil && !BackgroundJobsDisabled() {
+	if s.cronSched != nil && !s.backgroundJobsDisabled() {
 		if s.lastScheduleEnabled && s.lastScheduleCronExpr != "" {
 			cronMatches = s.cronEntryID != 0 && s.activeCronExpr == s.lastScheduleCronExpr
 		} else {
@@ -1633,7 +1616,7 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 }
 
 func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
-	if BackgroundJobsDisabled() {
+	if s.backgroundJobsDisabled() {
 		return nil
 	}
 	cronExpr := strings.TrimSpace(cfg.CronExpr)
@@ -1703,7 +1686,7 @@ func (s *BackupService) runScheduledBackupForCron(expectedCronExpr string) {
 	// 多实例保护: 集群部署时只让 leader 执行定时备份, 避免每个实例各自对同一个
 	// 数据库跑一次全量 dump、上传时峰值内存翻倍、以及多份同名对象互相覆盖。
 	// 手动触发的备份 (CreateBackup/StartBackup) 不受此限, 运维仍可随时在任一节点强制备份。
-	release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, backupScheduledLeaderLockKey, s.instanceID, backupScheduledLeaderLockTTL)
+	release, ok := s.acquireLeaderLock(ctx, backupScheduledLeaderLockKey, s.instanceID, backupScheduledLeaderLockTTL)
 	if !ok {
 		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 本实例非 leader")
 		return
@@ -3075,6 +3058,11 @@ func (s *BackupService) getStoreForRecord(ctx context.Context, record *BackupRec
 	return s.getOrCreateStore(ctx, s3Cfg)
 }
 
+// LoadS3Config loads and decrypts the persisted BackupS3Config (nil when unconfigured).
+func (s *BackupService) LoadS3Config(ctx context.Context) (*BackupS3Config, error) {
+	return s.loadS3Config(ctx)
+}
+
 func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, error) {
 	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupS3Config)
 	if err != nil || raw == "" {
@@ -3095,36 +3083,6 @@ func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, erro
 		}
 	}
 	return &cfg, nil
-}
-
-func newObjectStoreSafeHTTPClient() *http.Client {
-	policy := urlvalidator.OutboundPolicy{
-		AllowInsecureHTTP: true,
-		AllowPrivate:      adminOutboundAllowPrivateForTest.Load(),
-	}
-	client := urlvalidator.NewSafeHTTPClient(policy, urlvalidator.HTTPClientOptions{
-		// Do not set a short client-level Timeout here: backup uploads/downloads
-		// can stream gigabytes and are bounded by the caller's request context.
-		Timeout:             0,
-		TLSHandshakeTimeout: 10 * time.Second,
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 8,
-	})
-	baseCheckRedirect := client.CheckRedirect
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req == nil || req.URL == nil {
-			return urlvalidator.ErrOutboundTargetNotAllowed
-		}
-		scheme := strings.ToLower(req.URL.Scheme)
-		if scheme != "http" && scheme != "https" {
-			return urlvalidator.ErrOutboundTargetNotAllowed
-		}
-		if baseCheckRedirect != nil {
-			return baseCheckRedirect(req, via)
-		}
-		return nil
-	}
-	return client
 }
 
 func s3ConfigsMatch(a, b *BackupS3Config) bool {

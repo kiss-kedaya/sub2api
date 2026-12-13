@@ -388,7 +388,7 @@ func (s *ImageStorageSettingService) backupCredentials(ctx context.Context) (*Ba
 	if s.backup == nil {
 		return nil, errors.New("backup service is unavailable")
 	}
-	return s.backup.loadS3Config(ctx)
+	return s.backup.LoadS3Config(ctx)
 }
 
 // load 读出后台设置；从未保存过时返回 nil。
