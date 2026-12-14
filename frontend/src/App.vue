@@ -142,11 +142,26 @@ function updateDocumentTitle() {
 // the light/dark class is only reset when the site default mode itself changed.
 const { theme: appliedSiteTheme } = useSiteTheme()
 watch(
-  () => JSON.stringify(normalizeSiteTheme(appStore.cachedPublicSettings)),
-  (next) => {
-    if (next === JSON.stringify(appliedSiteTheme.value)) return
+  [
+    () => appStore.cachedPublicSettings?.theme_primary,
+    () => appStore.cachedPublicSettings?.theme_neutral,
+    () => appStore.cachedPublicSettings?.theme_radius,
+    () => appStore.cachedPublicSettings?.theme_font,
+    () => appStore.cachedPublicSettings?.theme_default_mode,
+  ],
+  () => {
     const theme = normalizeSiteTheme(appStore.cachedPublicSettings)
-    applySiteTheme(theme, { colorMode: theme.theme_default_mode !== appliedSiteTheme.value.theme_default_mode })
+    const applied = appliedSiteTheme.value
+    if (
+      theme.theme_primary === applied.theme_primary &&
+      theme.theme_neutral === applied.theme_neutral &&
+      theme.theme_radius === applied.theme_radius &&
+      theme.theme_font === applied.theme_font &&
+      theme.theme_default_mode === applied.theme_default_mode
+    ) {
+      return
+    }
+    applySiteTheme(theme, { colorMode: theme.theme_default_mode !== applied.theme_default_mode })
   }
 )
 
@@ -163,6 +178,19 @@ watch(
   { immediate: true }
 )
 
+const activeCustomMenuLabel = computed(() => {
+  if (route.name !== 'CustomPage') return ''
+  const id = typeof route.params.id === 'string' ? route.params.id : ''
+  if (!id || appStore.isSubsite || authStore.isSubsiteUser) return ''
+  const publicItems = appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? []
+  const matchedPublic = publicItems.find((item) => item.id === id)
+  if (matchedPublic) return matchedPublic.label
+  if (authStore.isAdmin) {
+    return readLoadedAdminCustomMenuItems().find((item) => item.id === id)?.label ?? ''
+  }
+  return ''
+})
+
 watch(
   [
     () => route.fullPath,
@@ -170,12 +198,10 @@ watch(
     () => route.meta.titleKey,
     () => appStore.effectiveSiteName,
     () => appStore.effectiveSiteSubtitle,
-    () => appStore.effectiveCustomMenuItems,
     () => authStore.isAdmin,
-    () => readLoadedAdminCustomMenuItems(),
+    activeCustomMenuLabel,
   ],
   updateDocumentTitle,
-  { deep: true }
 )
 
 // Badge counts only. Announcement bodies, the announcement timeline and the

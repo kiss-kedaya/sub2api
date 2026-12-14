@@ -260,11 +260,11 @@
             @click="retryDetail"
           />
         </div>
-        <div
+        <AnnouncementMarkdownBody
           v-else-if="detailContent"
-          class="markdown-body prose prose-sm max-w-none dark:prose-invert"
-          v-html="renderMarkdown(detailContent, selectedAnnouncement)"
-        ></div>
+          :content="detailContent"
+          :forbid-external-images="isSelectedSubsiteScoped"
+        />
         <p v-else class="py-8 text-center text-sm text-muted">{{ t('announcements.empty') }}</p>
       </template>
 
@@ -287,32 +287,39 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import { marked } from 'marked'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeTime, formatRelativeWithDateTime } from '@/utils/format'
-import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import type { AnnouncementListItem } from '@/api/announcements'
 import type { GroupWatchEventType, GroupWatchNotification } from '@/api/groupWatch'
 import EmptyState from './EmptyState.vue'
-import '@/styles/announcement-markdown.css'
+
+// Keep marked + DOMPurify + announcement markdown CSS out of the initial console shell chunk;
+// they only load once the user actually opens the announcements bell/detail.
+let announcementMarkdownModulePromise: Promise<typeof import('./AnnouncementMarkdownBody.vue')> | null = null
+
+function loadAnnouncementMarkdownBody() {
+  if (!announcementMarkdownModulePromise) {
+    announcementMarkdownModulePromise = import('./AnnouncementMarkdownBody.vue').catch((err) => {
+      announcementMarkdownModulePromise = null
+      throw err
+    })
+  }
+  return announcementMarkdownModulePromise
+}
+
+const AnnouncementMarkdownBody = defineAsyncComponent(loadAnnouncementMarkdownBody)
 
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const announcementStore = useAnnouncementStore()
-
-// Configure marked
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-})
 
 // Badge counts come from the summary endpoint; the timeline is fetched on open.
 const {
@@ -357,32 +364,43 @@ const detailContent = computed(() => {
   return cached?.content || selectedAnnouncement.value?.content || ''
 })
 
-// Methods
-function renderMarkdown(
-  content: string,
-  item?: Pick<AnnouncementListItem, 'subsite_id'> | null,
-): string {
-  if (!content) return ''
-  const html = marked.parse(content) as string
-  const isSubsiteScoped =
-    Boolean(item?.subsite_id && item.subsite_id > 0) ||
-    appStore.isSubsite ||
-    authStore.isSubsiteUser
-  return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteScoped })
-}
+const isSelectedSubsiteScoped = computed(() =>
+  Boolean(selectedAnnouncement.value?.subsite_id && selectedAnnouncement.value.subsite_id > 0) ||
+  appStore.isSubsite ||
+  authStore.isSubsiteUser,
+)
 
 // One line of plain text under each title, like the template's notification rows.
-// The list endpoint already ships an excerpt; older payloads fall back to the body.
+// The list endpoint already ships an excerpt; older payloads fall back to a lightweight
+// plain-text stripper (rendered as text interpolation, never v-html) so marked/DOMPurify
+// are not pulled into the console shell boot bundle.
 function rowExcerpt(item: AnnouncementListItem): string {
   if (item.excerpt) return item.excerpt
-  return excerpt(item.content || '', item)
+  return stripMarkdownToPlainText(item.content || '')
 }
 
-function excerpt(content: string, item?: Pick<AnnouncementListItem, 'subsite_id'> | null): string {
+function stripMarkdownToPlainText(content: string): string {
   if (!content) return ''
-  const html = renderMarkdown(content, item)
-  const text = new DOMParser().parseFromString(html, 'text/html').body.textContent || ''
-  return text.replace(/\s+/g, ' ').trim().slice(0, 140)
+  return content
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/gm, '')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/~~(.*?)~~/g, '$1')
+    .replace(/(^|[\s(])([*_])(?=\S)(.*?)(?<=\S)\2(?=$|[\s).,!?;:])/g, '$1$3')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140)
 }
 
 function openModal() {
@@ -391,6 +409,8 @@ function openModal() {
   if (unreadCount.value === 0 && groupWatchUnreadCount.value > 0) {
     activeTab.value = 'group_watch'
   }
+  // Preload markdown chunk in parallel with timeline fetch (never loaded during console boot).
+  void loadAnnouncementMarkdownBody().catch(() => undefined)
   // Lazy: the timelines are only fetched when the panel is actually opened.
   void announcementStore.ensureList()
   void announcementStore.ensureGroupWatchList()
