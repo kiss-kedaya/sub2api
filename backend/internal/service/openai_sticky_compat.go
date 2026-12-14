@@ -76,6 +76,19 @@ func attachOpenAILegacySessionHashToGin(c *gin.Context, legacyHash string) {
 	c.Request = c.Request.WithContext(withOpenAILegacySessionHash(c.Request.Context(), legacyHash))
 }
 
+// CopyOpenAILegacySessionHashContext propagates any attached legacy session
+// hash from src onto dst without pulling unrelated per-turn context values.
+func CopyOpenAILegacySessionHashContext(dst, src context.Context) context.Context {
+	if dst == nil {
+		return nil
+	}
+	legacyHash := openAILegacySessionHashFromContext(src)
+	if legacyHash == "" {
+		return dst
+	}
+	return withOpenAILegacySessionHash(dst, legacyHash)
+}
+
 func (s *OpenAIGatewayService) openAISessionHashReadOldFallbackEnabled() bool {
 	if s == nil || s.cfg == nil {
 		return true
@@ -232,6 +245,157 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 		setPrefetchedStickyAccount(ctx, gid, legacyKey, 0)
 	}
 	return accountID, err
+}
+
+// getLiveStickySessionAccountID queries the live sticky session store directly,
+// bypassing any request-scoped prefetch snapshot captured on earlier turns.
+func (s *OpenAIGatewayService) getLiveStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) (int64, error) {
+	if s == nil || s.cache == nil {
+		return 0, nil
+	}
+
+	primaryKey := s.openAISessionCacheKey(sessionHash)
+	if primaryKey == "" {
+		return 0, nil
+	}
+	gid := derefGroupID(groupID)
+	readOldFallback := s.openAISessionHashReadOldFallbackEnabled()
+	legacyKey := ""
+	if readOldFallback {
+		legacyKey = s.openAILegacySessionCacheKey(ctx, sessionHash)
+	}
+
+	if legacyKey != "" {
+		if batch, ok := s.cache.(sessionAccountBatchCache); ok {
+			values, err := batch.GetSessionAccountIDs(ctx, gid, []string{primaryKey, legacyKey})
+			if err == nil {
+				primaryID := values[primaryKey]
+				legacyID := values[legacyKey]
+				if primaryID > 0 {
+					return primaryID, nil
+				}
+				openAIStickyLegacyReadFallbackTotal.Add(1)
+				if legacyID > 0 {
+					openAIStickyLegacyReadFallbackHit.Add(1)
+					return legacyID, nil
+				}
+				return 0, ErrStickySessionNotFound
+			}
+		}
+	}
+
+	accountID, err := s.cache.GetSessionAccountID(ctx, gid, primaryKey)
+	if err == nil && accountID > 0 {
+		return accountID, nil
+	}
+	if !readOldFallback || legacyKey == "" {
+		return accountID, err
+	}
+
+	openAIStickyLegacyReadFallbackTotal.Add(1)
+	legacyAccountID, legacyErr := s.cache.GetSessionAccountID(ctx, gid, legacyKey)
+	if legacyErr == nil && legacyAccountID > 0 {
+		openAIStickyLegacyReadFallbackHit.Add(1)
+		return legacyAccountID, nil
+	}
+	return accountID, err
+}
+
+func openAIStickyReplaceableAccountIDs(stickyAccountID int64, excludedIDs map[int64]struct{}) []int64 {
+	if stickyAccountID <= 0 && len(excludedIDs) == 0 {
+		return nil
+	}
+	replaceable := make([]int64, 0, len(excludedIDs)+1)
+	if stickyAccountID > 0 {
+		replaceable = append(replaceable, stickyAccountID)
+	}
+	for id := range excludedIDs {
+		if id > 0 && id != stickyAccountID {
+			replaceable = append(replaceable, id)
+		}
+	}
+	return replaceable
+}
+
+func (s *OpenAIGatewayService) openAIStickySessionTTL() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds > 0 {
+		return time.Duration(s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds) * time.Second
+	}
+	return openaiStickySessionTTL
+}
+
+// setStickySessionAccountIDUnlessRebound performs an atomic compare-and-bind on
+// the primary sticky key so concurrent Layer-2 selections cannot overwrite a
+// healthy binding established by another request. Dual-write to the legacy key
+// runs only when the primary CAS succeeds. Caches without compare capability
+// fall back to setStickySessionAccountID.
+func (s *OpenAIGatewayService) setStickySessionAccountIDUnlessRebound(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	accountID int64,
+	replaceableAccountIDs []int64,
+	ttl time.Duration,
+) error {
+	if s == nil || s.cache == nil || accountID <= 0 {
+		return nil
+	}
+	compareCache, ok := s.cache.(GatewayStickySessionCompareCache)
+	if !ok {
+		return s.setStickySessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
+	}
+	primaryKey := s.openAISessionCacheKey(sessionHash)
+	if primaryKey == "" {
+		return nil
+	}
+	gid := derefGroupID(groupID)
+
+	dualWrite := s.openAISessionHashDualWriteOldEnabled()
+	legacyKey := ""
+	var legacyTTL time.Duration
+	if dualWrite {
+		legacyKey = s.openAILegacySessionCacheKey(ctx, sessionHash)
+		if legacyKey != "" {
+			legacyTTL = s.openAIStickyLegacyTTL(ttl)
+		}
+	}
+	replaceableCopy := append([]int64(nil), replaceableAccountIDs...)
+
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, primaryKey), "openai_compare_and_bind_sticky_session", func(writeCtx context.Context) error {
+		bound, err := compareCache.CompareAndBindSessionAccountID(writeCtx, gid, primaryKey, accountID, replaceableCopy, ttl)
+		if err != nil || !bound {
+			return err
+		}
+		setPrefetchedStickyAccount(ctx, gid, primaryKey, accountID)
+		if legacyKey == "" {
+			return nil
+		}
+		if err := s.cache.SetSessionAccountID(writeCtx, gid, legacyKey, accountID, legacyTTL); err != nil {
+			return err
+		}
+		setPrefetchedStickyAccount(ctx, gid, legacyKey, accountID)
+		openAIStickyLegacyDualWriteTotal.Add(1)
+		return nil
+	})
+}
+
+// BindStickySessionUnlessRebound writes the session -> account binding using
+// compare-and-bind semantics unless another request already bound a different
+// account not listed in replaceableAccountIDs.
+func (s *OpenAIGatewayService) BindStickySessionUnlessRebound(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	accountID int64,
+	replaceableAccountIDs []int64,
+) error {
+	if sessionHash == "" || accountID <= 0 {
+		return nil
+	}
+	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+		return nil
+	}
+	return s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, accountID, replaceableAccountIDs, s.openAIStickySessionTTL())
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {

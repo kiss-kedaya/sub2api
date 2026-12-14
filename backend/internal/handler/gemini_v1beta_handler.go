@@ -616,9 +616,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		parsedReq, _ := service.ParseGatewayRequest(service.NewRequestBodyRef(body), domain.PlatformGemini)
 		if parsedReq != nil {
 			parsedReq.SessionContext = &service.SessionContext{
-				ClientIP:  ip.GetClientIP(c),
-				UserAgent: c.GetHeader("User-Agent"),
-				APIKeyID:  apiKey.ID,
+				ClientIP:        ip.GetClientIP(c),
+				UserAgent:       c.GetHeader("User-Agent"),
+				APIKeyID:        apiKey.ID,
+				HeaderSessionID: service.ExtractAnthropicSessionHeaderID(c),
 			}
 		}
 		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)

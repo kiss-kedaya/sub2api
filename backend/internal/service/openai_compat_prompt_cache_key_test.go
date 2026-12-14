@@ -149,3 +149,43 @@ func TestGPT6SolLunaCompatCacheIdentity(t *testing.T) {
 		require.False(t, shouldAutoInjectPromptCacheKeyForCompat(model), model)
 	}
 }
+
+func TestDeriveCompatPromptCacheKey_IgnoresMidConversationSystemAndToolChoice(t *testing.T) {
+	turn1 := &apicompat.ChatCompletionsRequest{
+		Model:      "gpt-5.4",
+		ToolChoice: mustRawJSON(t, `"auto"`),
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Follow repository rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+		},
+	}
+	turn2 := &apicompat.ChatCompletionsRequest{
+		Model:      "gpt-5.4",
+		ToolChoice: mustRawJSON(t, `{"type":"function","function":{"name":"run_tool"}}`),
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Follow repository rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+			{Role: "assistant", Content: mustRawJSON(t, `"Hi!"`)},
+			{Role: "system", Content: mustRawJSON(t, `"Mid-turn injected tool reminder"`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Another mid-turn reminder"`)},
+			{Role: "user", Content: mustRawJSON(t, `"Next turn"`)},
+		},
+	}
+	differentLeadingDev := &apicompat.ChatCompletionsRequest{
+		Model: "gpt-5.4",
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Different rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+		},
+	}
+
+	k1 := deriveCompatPromptCacheKey(turn1, "gpt-5.4")
+	k2 := deriveCompatPromptCacheKey(turn2, "gpt-5.4")
+	kDiff := deriveCompatPromptCacheKey(differentLeadingDev, "gpt-5.4")
+	require.NotEmpty(t, k1)
+	require.Equal(t, k1, k2, "mid-conversation system/developer messages and volatile tool_choice must not churn prompt_cache_key")
+	require.NotEqual(t, k1, kDiff, "leading system/developer prefix must still differentiate sessions")
+}

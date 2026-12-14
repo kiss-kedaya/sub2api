@@ -201,6 +201,63 @@ func TestDeriveOpenAIContentSessionSeed_ResponsesAPI_InputArray(t *testing.T) {
 	require.Contains(t, seed, "|first_user=")
 }
 
+func TestDeriveOpenAIContentSessionSeed_ResponsesAPI_IgnoresMidConversationSystemDeveloper(t *testing.T) {
+	turn1 := []byte(`{
+		"model": "gpt-5.4",
+		"input": [
+			{"role": "system", "content": "Root system"},
+			{"role": "developer", "content": "Leading developer"},
+			{"role": "user", "content": [{"type":"input_text","text":"First question"}]}
+		]
+	}`)
+	turn2 := []byte(`{
+		"model": "gpt-5.4",
+		"input": [
+			{"role": "system", "content": "Root system"},
+			{"role": "developer", "content": "Leading developer"},
+			{"role": "user", "content": [{"type":"input_text","text":"First question"}]},
+			{"role": "assistant", "content": "Answer"},
+			{"role": "developer", "content": "<system-reminder>dynamic reminder turn 2</system-reminder>"},
+			{"role": "system", "content": "dynamic system turn 2"},
+			{"role": "user", "content": "Follow up"}
+		]
+	}`)
+	// Escaped member key forces the GJSON fallback inside stream/append input walkers.
+	turn2GJSONFallback := []byte(`{
+		"model": "gpt-5.4",
+		"input": [
+			{"role": "system", "content": "Root system"},
+			{"role": "developer", "content": "Leading developer"},
+			{"ro\u006ce": "user", "content": [{"type":"input_text","text":"First question"}]},
+			{"role": "developer", "content": "dynamic reminder turn 2"},
+			{"role": "user", "content": "Follow up"}
+		]
+	}`)
+	changedLeadingDev := []byte(`{
+		"model": "gpt-5.4",
+		"input": [
+			{"role": "system", "content": "Root system"},
+			{"role": "developer", "content": "Different leading developer"},
+			{"role": "user", "content": [{"type":"input_text","text":"First question"}]}
+		]
+	}`)
+
+	s1 := deriveOpenAIContentSessionSeed(turn1)
+	s2 := deriveOpenAIContentSessionSeed(turn2)
+	s2Fallback := deriveOpenAIContentSessionSeed(turn2GJSONFallback)
+	require.Equal(t, s1, s2, "mid-conversation developer/system items must not drift Responses session seed")
+	require.Equal(t, s1, s2Fallback, "GJSON fallback must also enforce systemPrefixOpen cutoff")
+	require.NotEqual(t, s1, deriveOpenAIContentSessionSeed(changedLeadingDev), "leading developer prefix must still affect seed")
+
+	h1Cur, h1Leg := deriveOpenAIContentSessionHashes(turn1, "")
+	h2Cur, h2Leg := deriveOpenAIContentSessionHashes(turn2, "")
+	h2FbCur, h2FbLeg := deriveOpenAIContentSessionHashes(turn2GJSONFallback, "")
+	require.Equal(t, h1Cur, h2Cur, "streaming fast-path hash must stay stable across mid-conversation developer/system injections")
+	require.Equal(t, h1Leg, h2Leg)
+	require.Equal(t, h1Cur, h2FbCur)
+	require.Equal(t, h1Leg, h2FbLeg)
+}
+
 func TestDeriveOpenAIContentSessionSeed_ResponsesAPI_WithInstructions(t *testing.T) {
 	body := []byte(`{
 		"model": "gpt-5.4",
@@ -412,15 +469,19 @@ func referenceDeriveOpenAIContentSessionSeed(body []byte) string {
 			_, _ = b.WriteString("|input=")
 			_, _ = b.WriteString(inp.String())
 		} else if inp.IsArray() {
+			systemPrefixOpen := true
 			inp.ForEach(func(_, item gjson.Result) bool {
 				role := item.Get("role").String()
 				switch role {
 				case "system", "developer":
-					_, _ = b.WriteString("|system=")
-					if c := item.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+					if systemPrefixOpen {
+						_, _ = b.WriteString("|system=")
+						if c := item.Get("content"); c.Exists() {
+							_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+						}
 					}
 				case "user":
+					systemPrefixOpen = false
 					if !firstUserCaptured {
 						_, _ = b.WriteString("|first_user=")
 						if c := item.Get("content"); c.Exists() {
@@ -428,15 +489,18 @@ func referenceDeriveOpenAIContentSessionSeed(body []byte) string {
 						}
 						firstUserCaptured = true
 					}
+				default:
+					systemPrefixOpen = false
 				}
 				if !firstUserCaptured && item.Get("type").String() == "input_text" {
+					systemPrefixOpen = false
 					_, _ = b.WriteString("|first_user=")
 					if text := item.Get("text").String(); text != "" {
 						_, _ = b.WriteString(text)
 					}
 					firstUserCaptured = true
 				}
-				return true
+				return systemPrefixOpen || !firstUserCaptured
 			})
 		}
 	}
@@ -805,7 +869,6 @@ func TestDeriveCompatPromptCacheKey_MatchesLegacyReference(t *testing.T) {
 	wantChatParts := []string{
 		"model=" + normalizeCodexModel("gpt-5.4"),
 		"reasoning_effort=high",
-		"tool_choice=" + normalizeCompatSeedJSON(chatReq.ToolChoice),
 		"tools=" + normalizeCompatSeedJSON(toolsRaw),
 		"system=" + normalizeCompatSeedJSON(chatReq.Messages[0].Content),
 		"first_user=" + normalizeCompatSeedJSON(chatReq.Messages[1].Content),

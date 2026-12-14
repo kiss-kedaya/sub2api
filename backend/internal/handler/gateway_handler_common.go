@@ -438,9 +438,10 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		parsedReq = &service.ParsedRequest{Model: reqModel, Stream: reqStream, Body: bodyRef}
 	}
 	parsedReq.SessionContext = &service.SessionContext{
-		ClientIP:  ip.GetClientIP(c),
-		UserAgent: c.GetHeader("User-Agent"),
-		APIKeyID:  apiKey.ID,
+		ClientIP:        ip.GetClientIP(c),
+		UserAgent:       c.GetHeader("User-Agent"),
+		APIKeyID:        apiKey.ID,
+		HeaderSessionID: service.ExtractAnthropicSessionHeaderID(c),
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 	initialGroupPlatform := effectiveAPIKeyPlatform(c, apiKey)

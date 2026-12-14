@@ -196,7 +196,7 @@ func TestGenerateSessionHash_NilSessionContextBackwardCompatible(t *testing.T) {
 	require.Equal(t, h1, h2, "nil SessionContext should produce same hash as no SessionContext")
 }
 
-func TestGenerateSessionHash_ContinuousConversation_HashChangesWithMessages(t *testing.T) {
+func TestGenerateSessionHash_ContinuousConversation_StablePrefixAcrossTurns(t *testing.T) {
 	svc := &GatewayService{}
 	ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "test", APIKeyID: 1}
 	round1 := mustParseSessionHashRequest(t, anthropicSessionBody("You are a helpful assistant.", []any{msg("user", "hello")}, ""), ctx)
@@ -207,11 +207,8 @@ func TestGenerateSessionHash_ContinuousConversation_HashChangesWithMessages(t *t
 	h2 := svc.GenerateSessionHash(round2)
 	h3 := svc.GenerateSessionHash(round3)
 	require.NotEmpty(t, h1)
-	require.NotEmpty(t, h2)
-	require.NotEmpty(t, h3)
-	require.NotEqual(t, h1, h2, "different conversation rounds should produce different hashes")
-	require.NotEqual(t, h2, h3, "each new round should produce a different hash")
-	require.NotEqual(t, h1, h3, "round 1 and round 3 should differ")
+	require.Equal(t, h1, h2, "multi-turn conversation with same system and first user should keep stable hash")
+	require.Equal(t, h1, h3, "further turns should preserve sticky session hash")
 }
 
 func TestGenerateSessionHash_ContinuousConversation_SameRoundSameHash(t *testing.T) {
@@ -284,10 +281,13 @@ func TestGenerateSessionHash_MessageRollback(t *testing.T) {
 	ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "test", APIKeyID: 1}
 	original := mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", []any{msg("user", "msg1"), msg("assistant", "reply1"), msg("user", "msg2"), msg("assistant", "reply2"), msg("user", "msg3")}, ""), ctx)
 	rollback := mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", []any{msg("user", "msg1"), msg("assistant", "reply1"), msg("user", "msg2"), msg("assistant", "reply2"), msg("user", "different msg3")}, ""), ctx)
+	newSession := mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", []any{msg("user", "different msg1")}, ""), ctx)
 
 	hOrig := svc.GenerateSessionHash(original)
 	hRollback := svc.GenerateSessionHash(rollback)
-	require.NotEqual(t, hOrig, hRollback, "rollback with different last message should produce different hash")
+	hNew := svc.GenerateSessionHash(newSession)
+	require.Equal(t, hOrig, hRollback, "editing later turns within the same session should keep prefix hash stable")
+	require.NotEqual(t, hOrig, hNew, "changing the first user message should produce a different hash")
 }
 
 func TestGenerateSessionHash_MessageRollbackSameContent(t *testing.T) {
@@ -404,15 +404,16 @@ func TestGenerateSessionHash_SameUserGrowingConversation(t *testing.T) {
 		msg("user", "msg3"), msg("assistant", "reply3"), msg("user", "msg4"),
 	}
 
-	prevHash := ""
+	firstHash := ""
 	for round := 1; round <= len(messages); round += 2 {
 		parsed := mustParseSessionHashRequest(t, anthropicSessionBody("System", messages[:round], ""), ctx)
 		h := svc.GenerateSessionHash(parsed)
 		require.NotEmpty(t, h, "round %d hash should not be empty", round)
-		if prevHash != "" {
-			require.NotEqual(t, prevHash, h, "round %d hash should differ from previous round", round)
+		if firstHash == "" {
+			firstHash = h
+		} else {
+			require.Equal(t, firstHash, h, "round %d hash should remain sticky to the initial conversation prefix", round)
 		}
-		prevHash = h
 		h2 := svc.GenerateSessionHash(parsed)
 		require.Equal(t, h, h2, "retry of round %d should produce same hash", round)
 	}
@@ -425,9 +426,13 @@ func TestGenerateSessionHash_MultipleUserMessages(t *testing.T) {
 	h := svc.GenerateSessionHash(parsed)
 	require.NotEmpty(t, h)
 
-	parsed2 := mustParseSessionHashRequest(t, anthropicSessionBody(nil, []any{msg("user", "first"), msg("user", "CHANGED"), msg("user", "third"), msg("user", "fourth"), msg("user", "fifth")}, ""), ctx)
-	h2 := svc.GenerateSessionHash(parsed2)
-	require.NotEqual(t, h, h2, "changing any message should change the hash")
+	parsedLaterChanged := mustParseSessionHashRequest(t, anthropicSessionBody(nil, []any{msg("user", "first"), msg("user", "CHANGED"), msg("user", "third"), msg("user", "fourth"), msg("user", "fifth")}, ""), ctx)
+	hLater := svc.GenerateSessionHash(parsedLaterChanged)
+	require.Equal(t, h, hLater, "later user turns should not churn the sticky session hash")
+
+	parsedFirstChanged := mustParseSessionHashRequest(t, anthropicSessionBody(nil, []any{msg("user", "CHANGED-FIRST"), msg("user", "second")}, ""), ctx)
+	hFirst := svc.GenerateSessionHash(parsedFirstChanged)
+	require.NotEqual(t, h, hFirst, "changing the first user message should change the hash")
 }
 
 func TestGenerateSessionHash_MessageOrderMatters(t *testing.T) {
@@ -516,7 +521,7 @@ func TestGenerateSessionHash_LongConversation(t *testing.T) {
 	moreMessages := append(append([]any{}, messages...), msg("user", "one more"), msg("assistant", "ok"))
 	parsed2 := mustParseSessionHashRequest(t, anthropicSessionBody("System prompt", moreMessages, ""), ctx)
 	h2 := svc.GenerateSessionHash(parsed2)
-	require.NotEqual(t, h, h2, "adding more messages to long conversation should change hash")
+	require.Equal(t, h, h2, "appending turns to a long conversation should preserve the sticky prefix hash")
 }
 
 func TestGenerateSessionHash_GeminiContentsProducesHash(t *testing.T) {
@@ -549,7 +554,7 @@ func TestGenerateSessionHash_GeminiSameContentsSameHash(t *testing.T) {
 	require.Equal(t, h1, h2, "same Gemini contents should produce identical hash")
 }
 
-func TestGenerateSessionHash_GeminiMultiTurnHashChanges(t *testing.T) {
+func TestGenerateSessionHash_GeminiMultiTurnHashStable(t *testing.T) {
 	svc := &GatewayService{}
 	ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "gemini-cli", APIKeyID: 1}
 	round1 := mustParseGeminiSessionHashRequest(t, geminiSessionBody(nil, []any{geminiMsg("user", "hello")}), ctx)
@@ -558,8 +563,7 @@ func TestGenerateSessionHash_GeminiMultiTurnHashChanges(t *testing.T) {
 	h1 := svc.GenerateSessionHash(round1)
 	h2 := svc.GenerateSessionHash(round2)
 	require.NotEmpty(t, h1)
-	require.NotEmpty(t, h2)
-	require.NotEqual(t, h1, h2, "Gemini multi-turn should produce different hashes per round")
+	require.Equal(t, h1, h2, "Gemini multi-turn should preserve sticky prefix hash across rounds")
 }
 
 func TestGenerateSessionHash_GeminiDifferentUsersSameContentDifferentHash(t *testing.T) {
@@ -606,7 +610,7 @@ func TestGenerateSessionHash_GeminiNonTextPartsIgnored(t *testing.T) {
 	require.NotEmpty(t, h, "Gemini message with mixed parts should still produce a hash from text parts")
 }
 
-func TestGenerateSessionHash_GeminiMultiTurnHashNotSticky(t *testing.T) {
+func TestGenerateSessionHash_GeminiMultiTurnHashSticky(t *testing.T) {
 	svc := &GatewayService{}
 	ctx := &SessionContext{ClientIP: "10.0.0.1", UserAgent: "gemini-cli", APIKeyID: 42}
 	rounds := []string{
@@ -621,13 +625,72 @@ func TestGenerateSessionHash_GeminiMultiTurnHashNotSticky(t *testing.T) {
 		hashes[i] = svc.GenerateSessionHash(parsed)
 		require.NotEmpty(t, hashes[i], "round %d hash should not be empty", i+1)
 	}
-	require.NotEqual(t, hashes[0], hashes[1], "round 1 vs 2 hash should differ (contents grow)")
-	require.NotEqual(t, hashes[1], hashes[2], "round 2 vs 3 hash should differ (contents grow)")
-	require.NotEqual(t, hashes[0], hashes[2], "round 1 vs 3 hash should differ")
+	require.Equal(t, hashes[0], hashes[1], "round 1 vs 2 hash should stay sticky")
+	require.Equal(t, hashes[0], hashes[2], "round 1 vs 3 hash should stay sticky")
 
 	parsedAgain := mustParseGeminiSessionHashRequest(t, rounds[1], ctx)
 	h2Again := svc.GenerateSessionHash(parsedAgain)
 	require.Equal(t, hashes[1], h2Again, "retry of same round should produce same hash")
+}
+
+func TestGenerateSessionHash_StandardSessionHeadersPriorityAndIsolation(t *testing.T) {
+	svc := &GatewayService{}
+	cacheControlBody := anthropicSessionBody(
+		[]any{map[string]any{"type": "text", "text": "sys", "cache_control": map[string]any{"type": "ephemeral"}}},
+		[]any{msg("user", "turn 1")},
+		"",
+	)
+	cacheControlBodyTurn2 := anthropicSessionBody(
+		[]any{map[string]any{"type": "text", "text": "sys", "cache_control": map[string]any{"type": "ephemeral"}}},
+		[]any{
+			msg("user", "turn 1"),
+			msg("assistant", "ok"),
+			msg("user", []any{map[string]any{"type": "text", "text": "turn 2 sliding breakpoint", "cache_control": map[string]any{"type": "ephemeral"}}}),
+		},
+		"",
+	)
+
+	t.Run("UUID header matches metadata session_id format and outranks cache_control", func(t *testing.T) {
+		const sessionUUID = "123e4567-e89b-12d3-a456-426614174000"
+		p1 := mustParseSessionHashRequest(t, cacheControlBody, &SessionContext{APIKeyID: 11, HeaderSessionID: sessionUUID})
+		p2 := mustParseSessionHashRequest(t, cacheControlBodyTurn2, &SessionContext{APIKeyID: 11, HeaderSessionID: sessionUUID})
+		require.Equal(t, sessionUUID, svc.GenerateSessionHash(p1))
+		require.Equal(t, sessionUUID, svc.GenerateSessionHash(p2))
+	})
+
+	t.Run("metadata user_id still outranks HeaderSessionID", func(t *testing.T) {
+		metadata := "user_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2_account__session_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		p := mustParseSessionHashRequest(t, anthropicSessionBody("sys", []any{msg("user", "hi")}, metadata), &SessionContext{
+			APIKeyID:        11,
+			HeaderSessionID: "123e4567-e89b-12d3-a456-426614174000",
+		})
+		require.Equal(t, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", svc.GenerateSessionHash(p))
+	})
+
+	t.Run("non-UUID session header is stable across sliding cache_control and isolated by APIKeyID", func(t *testing.T) {
+		p1 := mustParseSessionHashRequest(t, cacheControlBody, &SessionContext{APIKeyID: 101, HeaderSessionID: "default-thread"})
+		p2 := mustParseSessionHashRequest(t, cacheControlBodyTurn2, &SessionContext{APIKeyID: 101, HeaderSessionID: "default-thread"})
+		otherKey := mustParseSessionHashRequest(t, cacheControlBody, &SessionContext{APIKeyID: 202, HeaderSessionID: "default-thread"})
+
+		h1 := svc.GenerateSessionHash(p1)
+		h2 := svc.GenerateSessionHash(p2)
+		hOther := svc.GenerateSessionHash(otherKey)
+		require.NotEmpty(t, h1)
+		require.Equal(t, h1, h2, "same API key + session header must stay stable even when cache_control slides")
+		require.NotEqual(t, h1, hOther, "different API keys with identical non-UUID session header must not collide")
+	})
+
+	t.Run("mid-conversation injected system message does not drift fallback hash", func(t *testing.T) {
+		ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "sdk/1.0", APIKeyID: 7}
+		turn1 := mustParseSessionHashRequest(t, anthropicSessionBody("root system", []any{msg("user", "first prompt")}, ""), ctx)
+		turn2 := mustParseSessionHashRequest(t, anthropicSessionBody("root system", []any{
+			msg("user", "first prompt"),
+			msg("assistant", "reply"),
+			msg("system", "mid-turn injected reminder"),
+			msg("user", "follow-up"),
+		}, ""), ctx)
+		require.Equal(t, svc.GenerateSessionHash(turn1), svc.GenerateSessionHash(turn2))
+	})
 }
 
 func TestGenerateSessionHash_GeminiEndToEnd(t *testing.T) {

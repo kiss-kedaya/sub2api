@@ -153,3 +153,43 @@ func TestExtractClientSessionID_InjectionHeaderDropped(t *testing.T) {
 	c.Request.Header.Set("session_id", "abc\r\nX-Injected: 1")
 	require.Equal(t, "", ExtractClientSessionID(c))
 }
+
+func TestExtractAnthropicSessionHeaderID(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{
+			name:    "claude code header highest priority",
+			headers: map[string]string{claudeCodeSessionHeader: "cc-1", openCodeSessionIDHeader: "xs-2", "session_id": "sid-3"},
+			want:    "cc-1",
+		},
+		{
+			name:    "X-Session-Id beats session_id",
+			headers: map[string]string{openCodeSessionIDHeader: "xs-2", "session_id": "sid-3"},
+			want:    "xs-2",
+		},
+		{
+			name:    "session_id supported",
+			headers: map[string]string{"session_id": "sid-3"},
+			want:    "sid-3",
+		},
+		{
+			name:    "session-id supported",
+			headers: map[string]string{"session-id": "sid-4"},
+			want:    "sid-4",
+		},
+		{
+			name:    "absent returns empty",
+			headers: map[string]string{},
+			want:    "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newSessionHeaderContext(t, tc.headers)
+			require.Equal(t, tc.want, ExtractAnthropicSessionHeaderID(c))
+		})
+	}
+}

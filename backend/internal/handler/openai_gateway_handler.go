@@ -3478,6 +3478,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer turnInflight.releaseAll()
 
 	ctx, wsPricingAt := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
+	c.Request = c.Request.WithContext(ctx)
 	turnPreauth := newOpenAIWSTurnPreauth("")
 	defer turnPreauth.refundAll(reqLog)
 	turn1PreauthReqID := turnPreauth.nextRequestID(1)
@@ -3510,6 +3511,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		firstMessage,
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
+	// GenerateSessionHashWithFallback attaches legacyHash to c.Request.Context();
+	// copy it into ctx without pulling turn1Guard's per-turn preauth scope into
+	// the connection-wide ctx.
+	ctx = service.CopyOpenAILegacySessionHashContext(ctx, c.Request.Context())
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -3807,8 +3812,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
-			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		if selection.ProfitGateActive() {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
+		} else {
+			replaceable := make([]int64, 0, len(failedAccountIDs))
+			for id := range failedAccountIDs {
+				replaceable = append(replaceable, id)
+			}
+			if err := h.gatewayService.BindStickySessionUnlessRebound(ctx, apiKey.GroupID, sessionHash, account.ID, replaceable); err != nil {
+				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
 		}
 
 		service.ClearOpsUpstreamStatusCode(c)
@@ -4156,6 +4171,31 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							zap.Int64("account_id", account.ID),
 							zap.String("reason", reason))
 						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
+					}
+					if turn > 1 {
+						turnRequiredCapability := requiredCapability
+						if turnImageIntent && requestPlatform == service.PlatformOpenAI {
+							turnRequiredCapability = service.OpenAIEndpointCapabilityResponses
+						}
+						if movedAccountID, shouldReconnect := h.gatewayService.CheckOpenAIWSHTTPBridgeStickyRebind(
+							turnPriceCtx,
+							turnKey.GroupID,
+							requestPlatform,
+							sessionHash,
+							account,
+							turnModel,
+							failedAccountIDs,
+							requiredTransport,
+							turnRequiredCapability,
+						); shouldReconnect {
+							releaseReservedOnErr()
+							reqLog.Info("openai.websocket_http_bridge_sticky_rebind_reconnect",
+								zap.Int("turn", turn),
+								zap.Int64("account_id", account.ID),
+								zap.Int64("sticky_account_id", movedAccountID),
+							)
+							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "sticky session moved to another account, please reconnect", nil)
+						}
 					}
 					turnPricing.freeze(turnAt)
 					if turn > 1 || !turnPreauth.has(turn) {
