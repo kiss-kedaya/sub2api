@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -95,4 +96,76 @@ func TestGatewayStreamingAwareErrorAppendsAfterSemanticBytes(t *testing.T) {
 	(&GatewayHandler{}).handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "late failure", false)
 
 	require.Contains(t, recorder.Body.String(), "late failure")
+}
+
+func TestGeminiNativePreHeaderKeepalive_ErrorDegradationAndFailoverAccounting(t *testing.T) {
+	t.Run("before commit googleError keeps HTTP JSON status", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+		cfg := &config.Config{
+			Gateway: config.GatewayConfig{
+				StreamKeepaliveInterval:      10,
+				StreamPreHeaderKeepaliveMode: config.StreamPreHeaderKeepaliveModeDefault,
+			},
+		}
+		stop := service.StartStreamSSEKeepalive(c, service.ResolveStreamSSEKeepaliveOptions(cfg, service.StreamSSEKeepaliveProtocolGeminiNative))
+		defer stop()
+
+		googleError(c, http.StatusTooManyRequests, "rate limited")
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+		require.Contains(t, rec.Body.String(), `"status":"RESOURCE_EXHAUSTED"`)
+		require.NotContains(t, rec.Body.String(), "data: ")
+	})
+
+	t.Run("enabled mode commits data:{} keepalive, preserves failover accounting, and degrades error to Gemini SSE", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+
+		stop := service.StartStreamSSEKeepalive(c, service.StreamSSEKeepaliveOptions{
+			Interval:          10 * time.Millisecond,
+			InitialDelay:      10 * time.Millisecond,
+			Payload:           service.SSEKeepalivePayloadGeminiEmpty,
+			GateUntilUpstream: false,
+		})
+		defer stop()
+
+		writerBefore := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		time.Sleep(35 * time.Millisecond)
+
+		// Pre-header keepalive bytes must not count as semantic output or block failover.
+		require.Equal(t, writerBefore, service.OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		require.False(t, service.IsOpenAIStreamSSEKeepaliveArmed(c))
+
+		googleError(c, http.StatusBadGateway, "all gemini accounts failed")
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := rec.Body.String()
+		require.Contains(t, body, "data: {}\n\n")
+		require.NotContains(t, body, ": keepalive")
+		require.Contains(t, body, `data: {"error":{"code":502,"message":"all gemini accounts failed","status":"INTERNAL"}}`+"\n\n")
+	})
+
+	t.Run("disabled mode gates OpenAI Responses so pre-header silence keeps HTTP 502 JSON", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointResponses, nil)
+
+		stop := service.StartStreamSSEKeepalive(c, service.StreamSSEKeepaliveOptions{
+			Interval:          10 * time.Millisecond,
+			InitialDelay:      10 * time.Millisecond,
+			Payload:           service.SSEKeepalivePayloadComment,
+			GateUntilUpstream: true,
+		})
+		defer stop()
+		time.Sleep(35 * time.Millisecond)
+
+		(&GatewayHandler{}).responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "upstream stalled")
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.NotContains(t, rec.Body.String(), ": keepalive")
+		require.NotContains(t, rec.Body.String(), "event: response.failed")
+	})
 }

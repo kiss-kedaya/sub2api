@@ -131,17 +131,6 @@ func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
 	wg.Wait()
 }
 
-// streamKeepaliveInterval returns the configured interval for compatibility
-// streaming requests. A nil config or an explicit zero keeps the feature
-// disabled, matching the native OpenAI handlers and preserving test/lightweight
-// handler construction semantics.
-func (h *GatewayHandler) streamKeepaliveInterval() time.Duration {
-	if h == nil || h.cfg == nil || h.cfg.Gateway.StreamKeepaliveInterval <= 0 {
-		return 0
-	}
-	return time.Duration(h.cfg.Gateway.StreamKeepaliveInterval) * time.Second
-}
-
 // NewGatewayHandler creates a new GatewayHandler
 func NewGatewayHandler(
 	gatewayService *service.GatewayService,
@@ -400,9 +389,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// validation/billing so pre-stream errors retain their normal HTTP status.
 	stopStreamHeaderKeepalive := func() {}
 	if reqStream {
-		stopStreamHeaderKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.streamKeepaliveInterval())
-		// Anthropic 直通：上游响应头到达前不写 200，保证上游 4xx/5xx 原样透传。
-		service.GateOpenAIStreamSSEKeepaliveUntilUpstream(c)
+		stopStreamHeaderKeepalive = service.StartStreamSSEKeepalive(
+			c,
+			service.ResolveStreamSSEKeepaliveOptions(h.cfg, service.StreamSSEKeepaliveProtocolAnthropic),
+		)
 	}
 	defer stopStreamHeaderKeepalive()
 

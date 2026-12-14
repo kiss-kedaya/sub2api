@@ -1259,6 +1259,9 @@ func (s *AntigravityGatewayService) writeMappedClaudeError(c *gin.Context, accou
 }
 
 func (s *AntigravityGatewayService) writeGoogleError(c *gin.Context, status int, message string) error {
+	if WriteGoogleSSEErrorIfCommitted(c, status, message) {
+		return fmt.Errorf("%s", message)
+	}
 	MarkResponseCommitted(c)
 	statusStr := "UNKNOWN"
 	switch status {

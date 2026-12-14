@@ -2308,6 +2308,21 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "gateway.stream_keepalive_interval",
 		},
 		{
+			name:    "gateway stream pre-header keepalive mode invalid",
+			mutate:  func(c *Config) { c.Gateway.StreamPreHeaderKeepaliveMode = "always" },
+			wantErr: "gateway.stream_pre_header_keepalive_mode",
+		},
+		{
+			name:    "gateway stream pre-header keepalive delay negative",
+			mutate:  func(c *Config) { c.Gateway.StreamPreHeaderKeepaliveDelay = -1 },
+			wantErr: "gateway.stream_pre_header_keepalive_delay must be non-negative",
+		},
+		{
+			name:    "gateway stream pre-header keepalive delay too large",
+			mutate:  func(c *Config) { c.Gateway.StreamPreHeaderKeepaliveDelay = 61 },
+			wantErr: "gateway.stream_pre_header_keepalive_delay",
+		},
+		{
 			name:    "gateway openai ws oauth max conns factor",
 			mutate:  func(c *Config) { c.Gateway.OpenAIWS.OAuthMaxConnsFactor = 0 },
 			wantErr: "gateway.openai_ws.oauth_max_conns_factor",
@@ -3018,6 +3033,12 @@ func TestLoad_DefaultGatewayImageStreamConfig(t *testing.T) {
 	}
 	if cfg.Gateway.StreamKeepaliveInterval != 10 {
 		t.Fatalf("stream_keepalive_interval = %d, want 10", cfg.Gateway.StreamKeepaliveInterval)
+	}
+	if cfg.Gateway.StreamPreHeaderKeepaliveMode != StreamPreHeaderKeepaliveModeDefault {
+		t.Fatalf("stream_pre_header_keepalive_mode = %q, want %q", cfg.Gateway.StreamPreHeaderKeepaliveMode, StreamPreHeaderKeepaliveModeDefault)
+	}
+	if cfg.Gateway.StreamPreHeaderKeepaliveDelay != 0 {
+		t.Fatalf("stream_pre_header_keepalive_delay = %d, want 0", cfg.Gateway.StreamPreHeaderKeepaliveDelay)
 	}
 	if cfg.Gateway.ImageStreamDataIntervalTimeout != 900 {
 		t.Fatalf("image_stream_data_interval_timeout = %d, want 900", cfg.Gateway.ImageStreamDataIntervalTimeout)

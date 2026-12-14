@@ -198,7 +198,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// failover, so comments never suppress a safe account switch.
 	stopStreamHeaderKeepalive := func() {}
 	if reqStream {
-		stopStreamHeaderKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.openAICompactKeepaliveInterval())
+		stopStreamHeaderKeepalive = service.StartStreamSSEKeepalive(
+			c,
+			service.ResolveStreamSSEKeepaliveOptions(h.cfg, service.StreamSSEKeepaliveProtocolOpenAIChat),
+		)
 	}
 	defer stopStreamHeaderKeepalive()
 

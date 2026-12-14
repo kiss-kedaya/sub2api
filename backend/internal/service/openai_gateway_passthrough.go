@@ -2826,6 +2826,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	// compact 标记，而这里是普通 /v1/responses 透传。走到这一行时上游已回
 	// text/event-stream、SSE 响应头也已设好，处于流式上下文是确定的。
 	stopKeepalive := func() {}
+	ArmOpenAIStreamSSEKeepalive(c)
 	if s.cfg != nil {
 		if keepaliveInterval := streamengine.ResolveKeepaliveInterval(s.cfg.Gateway.StreamKeepaliveInterval); keepaliveInterval > 0 {
 			stopKeepalive = StartOpenAIStreamSSEKeepalive(c, keepaliveInterval)
