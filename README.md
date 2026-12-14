@@ -24,12 +24,13 @@ This repository is [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api)
 Compared with upstream, this tree is maintained around production gateway, billing, payment, and security workflows:
 
 - **Smart multi-group routing** — one API key can bind multiple groups; the router ranks eligible groups by composite health, cache hit rate, TTFT, rate multiplier, and group order with 1-hour sticky group binding, skipping incompatible protocols instead of forcing cross-protocol failover.
-- **Built-in payments & on-chain crypto wallet** — supports EasyPay (including relative `payurl`/`qrcode`), Alipay Direct, WeChat Pay Direct (APIv3), Stripe, Airwallex, EPUSDT, and a built-in on-chain crypto deposit & sweep wallet (HD deposit addresses + dedicated gas wallet stored in an AES-256-GCM vault with optional SLIP-39 / Shamir 2-of-3 signer shards, automated chain scanning, and per-provider fees/multipliers). See [docs/PAYMENT.md](docs/PAYMENT.md) and [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md).
-- **Multi-provider billing & Model Plaza** — supports Anthropic (OAuth / Setup Token / API Key), OpenAI (API Key / OAuth, Fast/UltraFast tier multipliers, long-context pricing), Gemini, Antigravity, Grok, and DeepSeek (including `/v1/tools/{search,fetch,ocr,asr,tts}` per-call tool billing and independent tool multipliers), plus per-call/per-second video pricing and a Model Plaza price catalog.
-- **Security & access control** — TOTP and Passkey (WebAuthn) 2FA, 5-minute 2FA grants, step-up verification for sensitive admin actions, scoped admin API keys (`adm_sc_`, [docs/admin-api-keys.md](docs/admin-api-keys.md)), configurable API key creation verification and browser-side secret sealing, 14-day sliding refresh sessions, audit logging, IP risk controls, and `GET /v1/sub2api/account` self-service balance/usage lookup.
-- **Usage dashboard, monitoring & workspace** — 30-day usage analytics with hourly rollups, Channel Monitor V2 (passive minute-rollup and quality events), support tickets with image attachments, decoupled SMTP alerts, and an Infinite Canvas workspace (`/canvas`).
-- **Operator controls & backups** — connection timelines, scoped payload capture, cache tests, traffic reports, notifications, channel drilldowns, managed proxies, and S3/R2 database backups (full or key-table-only snapshots). See the [operator capability guide](docs/operator-capabilities.md).
-- **Gateway reliability & hot-path performance** — single-pass pure Go JSON request-body handling (`CGO_ENABLED=0`), account error-rate circuit breaking with automatic recovery, WebSocket client-close isolation, oversized passthrough HTTP fallback, and immediate session-slot release on forward failure.
+- **Built-in payments, invoicing & on-chain crypto wallet** — supports EasyPay (including relative `payurl`/`qrcode`), Alipay Direct, WeChat Pay Direct (APIv3), Stripe, Airwallex, EPUSDT, electronic invoicing, multi-partial refund/rebate atomicity, and a built-in on-chain crypto deposit & sweep wallet (HD deposit addresses + dedicated gas wallet stored in an AES-256-GCM vault with optional SLIP-39 / Shamir 2-of-3 signer shards, automated chain scanning, and per-provider fees/multipliers). See [docs/PAYMENT.md](docs/PAYMENT.md) and [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md).
+- **Multi-tenant white-label subsites & teams** — custom CNAME domains with zero-trace white-label isolation, self-operated accounts/groups, per-subsite pricing and custom group sort order, bonus wallets, subsite invoicing, USDT/Alipay owner withdrawals, and shared team wallets/API keys.
+- **Multi-provider billing & Model Plaza** — supports Anthropic (OAuth / Setup Token / API Key), OpenAI (API Key / OAuth, Fast/UltraFast tier multipliers, long-context pricing), Gemini, Antigravity, Grok, and DeepSeek (including `/v1/tools/{search,fetch,ocr,asr,tts}` per-call tool billing and independent tool multipliers), plus per-call/per-second video pricing, zero-output upstream billing diagnostics with configurable per-account cancel policies (`bill_after_accepted` / `waive_always` / `bill_always`), and a Model Plaza price catalog.
+- **Security & access control** — TOTP and Passkey (WebAuthn) 2FA, 5-minute 2FA grants, step-up verification for sensitive admin actions, scoped admin API keys (`adm_sc_`, [docs/admin-api-keys.md](docs/admin-api-keys.md)), personal API keys (`uak_`), at-rest AES-256-GCM credential sealing, automatic upstream vendor-promo error redaction, configurable API key creation verification and browser-side secret sealing, 14-day sliding refresh sessions, audit logging, IP risk controls, and `GET /v1/sub2api/account` self-service balance/usage lookup.
+- **Usage dashboard, monitoring & workspace** — 30-day usage analytics with hourly rollups, persistent server-side async usage exports (CSV/XLSX), Channel Monitor V2 (passive minute-rollup and quality events), support tickets with image attachments, multi-SMTP + Cloudflare Email Sending relay pool, and an Infinite Canvas workspace (`/canvas`).
+- **Operator controls & backups** — connection timelines, scoped payload capture, cache tests, traffic reports, notifications, channel drilldowns, managed proxies, and encrypted database backups to S3/R2 or private GitHub Releases (`age` offline public key, full or key-table-only snapshots). See the [operator capability guide](docs/operator-capabilities.md).
+- **Gateway reliability & hot-path performance** — pure Go parameterized PostgreSQL `database/sql` data layer (Ent/Atlas ORM, `go-zero`, and `gorilla/websocket` fully removed), single-pass pure Go JSON & SSE handling (`CGO_ENABLED=0`), pointer-based scheduler snapshots, sharded TTL caches, account error-rate circuit breaking with automatic recovery, WebSocket (`coder/websocket`) client-close isolation, oversized passthrough HTTP fallback, and immediate session-slot release on forward failure.
 - **Base URL tolerance** — an Anthropic-style bare host or an OpenAI-style `/v1` base both work; duplicated prefixes (`/v1/v1/messages`) and missing prefixes (`/messages`) are folded/expanded by the server, with auth, rate limits, billing and logs identical to the canonical path. Per-client setup table: [docs/gateway-base-url.md](docs/gateway-base-url.md).
 - **Nuxt UI frontend** — Vue 3 pages use `@nuxt/ui` inside a Vite SPA. The complete UI is embedded in the Go binary; no Node, Nitro or BFF service is required.
 - **Ops-safe upgrades** — production `DATABASE_MIGRATION_MODE=validate` on the live process; schema changes are applied out of band. Version is a single file: `backend/cmd/server/VERSION`. GitHub Releases fire only on semantic `v*` tags.
@@ -42,9 +43,10 @@ Balance charges are settled per request by default. The optional durable merge s
 
 - Multi-account upstreams: Anthropic OAuth / Setup Token / API Key, OpenAI API Key / OAuth, Gemini, Grok, Antigravity, DeepSeek
 - API keys, multi-group smart routing, sticky sessions, concurrency and rate limits
-- Token-level, long-context, service-tier, tool-call, and video usage & billing
-- Built-in fiat payments (EasyPay, Alipay Direct, WeChat Pay Direct, Stripe, Airwallex, EPUSDT) and built-in on-chain crypto deposit & sweep wallet
-- Admin and user dashboards, Model Plaza, Channel Monitor V2, support tickets, and Infinite Canvas
+- Token-level, long-context, service-tier, tool-call, video, and zero-output diagnostics usage & billing
+- Built-in fiat payments (EasyPay, Alipay Direct, WeChat Pay Direct, Stripe, Airwallex, EPUSDT), electronic invoicing, and built-in on-chain crypto deposit & sweep wallet
+- Multi-tenant white-label subsites (custom domains, self-operated accounts/groups, bonus wallets, withdrawals) and shared team workspaces
+- Admin and user dashboards, async CSV/XLSX usage exports, Model Plaza, Channel Monitor V2, support tickets, and Infinite Canvas
 - Composite groups for multi-provider model routing ([docs/COMPOSITE_GROUPS.md](docs/COMPOSITE_GROUPS.md))
 - TOTP + Passkey 2FA, step-up authentication, scoped admin API keys, and audit logs
 - Codex / Claude Code / Gemini CLI / Grok CLI configuration from the key page
@@ -53,7 +55,7 @@ Balance charges are settled per request by default. The optional durable merge s
 
 | Layer | Tech |
 |-------|------|
-| Backend | Go 1.27.5, Gin, Ent |
+| Backend | Go 1.27.5, Gin, `database/sql` (`lib/pq`), Wire |
 | Frontend | Vue 3, @nuxt/ui 4, Vite SPA, TailwindCSS, pnpm |
 | UI packaging | Complete SPA embedded in the Go binary (`-tags=embed`) |
 | Database | PostgreSQL 15+ |
@@ -73,7 +75,7 @@ sub2api/
 │   ├── src/                 # Vue views, stores, router and API clients
 │   └── scripts/             # frontend manifest and verification tools
 ├── deploy/                  # systemd, Docker, install and SPA proxy templates
-└── docs/                    # payment, composite groups, operators, plugins
+└── docs/                    # payment, composite groups, operators, release notes
 ```
 
 ## Build from source
