@@ -971,6 +971,9 @@ func (h *AuthHandler) finalizePendingOAuthBindOn2FAComplete(
 		response.ErrorFrom(c, err)
 		return nil, false
 	}
+	isExistingIdentityPostLoginSync := pendingOAuthRequiresPostLoginSyncAfter2FA(pendingSession) &&
+		!pendingOAuthRequiresBindAfter2FA(pendingSession)
+	applyFirstBindDefaults := !isExistingIdentityPostLoginSync
 	if err := applyPendingOAuthBindingAndConsumeSession(
 		c.Request.Context(),
 		h.entClient(),
@@ -980,13 +983,17 @@ func (h *AuthHandler) finalizePendingOAuthBindOn2FAComplete(
 		decision,
 		user.ID,
 		true,
-		true,
+		applyFirstBindDefaults,
 	); err != nil {
 		cleanupOnTerminalErr(err)
 		respondPendingOAuthBindingApplyError(c, err)
 		return nil, false
 	}
-	h.maybeSyncDingTalkAfterLogin(c.Request.Context(), pendingSession, user.ID)
+	syncCtx := c.Request.Context()
+	if pendingCtx, ctxErr := h.applyPendingOAuthSubsiteContext(syncCtx, pendingSession); ctxErr == nil {
+		syncCtx = pendingCtx
+	}
+	h.maybeSyncDingTalkAfterLogin(syncCtx, pendingSession, user.ID)
 
 	secureCookie := h.isRequestHTTPS(c)
 	clearOAuthPendingSessionCookie(c, secureCookie)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -744,13 +745,19 @@ func (r *redeemCodeRepository) BatchUpdate(ctx context.Context, ids []int64, fie
 }
 
 func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Client, ids []int64, fields service.RedeemCodeBatchUpdateFields) (int64, error) {
-	idArgs := make([]any, len(ids))
-	for i, id := range ids {
+	sortedIDs := append([]int64(nil), ids...)
+	slices.Sort(sortedIDs)
+	idArgs := make([]any, len(sortedIDs))
+	for i, id := range sortedIDs {
 		idArgs[i] = id
+	}
+	selectQuery := `SELECT id, status, used_by, used_at FROM redeem_codes WHERE id IN (` + sqlPlaceholders(1, len(sortedIDs)) + `)`
+	if isEntPostgresClient(client) {
+		selectQuery += ` ORDER BY id ASC FOR UPDATE`
 	}
 	rows, err := client.QueryContext(
 		ctx,
-		`SELECT id, status FROM redeem_codes WHERE id IN (`+sqlPlaceholders(1, len(ids))+`)`,
+		selectQuery,
 		idArgs...,
 	)
 	if err != nil {
@@ -762,13 +769,15 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 		var (
 			id     int64
 			status string
+			usedBy sql.NullInt64
+			usedAt sql.NullTime
 		)
-		if scanErr := rows.Scan(&id, &status); scanErr != nil {
+		if scanErr := rows.Scan(&id, &status, &usedBy, &usedAt); scanErr != nil {
 			_ = rows.Close()
 			return 0, scanErr
 		}
 		existingCount++
-		if status == service.StatusUsed {
+		if status == service.StatusUsed || usedBy.Valid || usedAt.Valid {
 			hasUsed = true
 		}
 	}
@@ -779,7 +788,7 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
-	if existingCount != len(ids) {
+	if existingCount != len(sortedIDs) {
 		return 0, service.ErrRedeemCodeNotFound
 	}
 	if fields.TouchesUsedSensitiveFields() && hasUsed {
@@ -787,7 +796,7 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 	}
 
 	setClauses := make([]string, 0, 4)
-	args := make([]any, 0, 4+len(ids))
+	args := make([]any, 0, 5+len(sortedIDs))
 	addSet := func(col string, val any) {
 		args = append(args, val)
 		setClauses = append(setClauses, fmt.Sprintf(`%s = $%d`, col, len(args)))
@@ -818,9 +827,14 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 
 	inStart := len(args) + 1
 	args = append(args, idArgs...)
+	whereClause := fmt.Sprintf(`id IN (%s)`, sqlPlaceholders(inStart, len(sortedIDs)))
+	if fields.TouchesUsedSensitiveFields() {
+		args = append(args, service.StatusUsed)
+		whereClause += fmt.Sprintf(` AND status <> $%d AND used_by IS NULL AND used_at IS NULL`, len(args))
+	}
 	res, err := client.ExecContext(
 		ctx,
-		fmt.Sprintf(`UPDATE redeem_codes SET %s WHERE id IN (%s)`, strings.Join(setClauses, ", "), sqlPlaceholders(inStart, len(ids))),
+		fmt.Sprintf(`UPDATE redeem_codes SET %s WHERE %s`, strings.Join(setClauses, ", "), whereClause),
 		args...,
 	)
 	if err != nil {
@@ -830,7 +844,10 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 	if err != nil {
 		return 0, err
 	}
-	if affected != int64(len(ids)) {
+	if affected != int64(len(sortedIDs)) {
+		if fields.TouchesUsedSensitiveFields() {
+			return 0, service.ErrRedeemCodeUsed
+		}
 		return 0, service.ErrRedeemCodeNotFound
 	}
 	return affected, nil
@@ -841,7 +858,7 @@ func (r *redeemCodeRepository) Use(ctx context.Context, id, userID int64) error 
 	client := clientFromContext(ctx, r.client)
 	res, err := client.ExecContext(
 		ctx,
-		`UPDATE redeem_codes SET status = $1, used_by = $2, used_at = $3 WHERE id = $4 AND status = $5`,
+		`UPDATE redeem_codes SET status = $1, used_by = $2, used_at = $3 WHERE id = $4 AND status = $5 AND used_by IS NULL AND used_at IS NULL`,
 		service.StatusUsed, userID, now, id, service.StatusUnused,
 	)
 	if err != nil {

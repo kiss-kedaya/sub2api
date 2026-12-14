@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -388,4 +389,53 @@ func TestSubsiteBonusHold_ReleaseAndHeldTotal(t *testing.T) {
 	total, err = cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
 	require.NoError(t, err)
 	require.InDelta(t, 0.0, total, 1e-9)
+}
+
+func TestSubsiteBonusHold_ChunksOver1000ExpiredMembersInLua(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &billingCache{rdb: rdb}
+	ctx := context.Background()
+
+	const subsiteID int64 = 12
+	const userID int64 = 202
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+
+	seedExpired := func(prefix string, count int) {
+		expiredScore := float64(time.Now().Add(-time.Minute).UnixMilli())
+		pipe := rdb.Pipeline()
+		for i := 0; i < count; i++ {
+			member := fmt.Sprintf("%s-%d", prefix, i)
+			pipe.ZAdd(ctx, zkey, redis.Z{Score: expiredScore, Member: member})
+			pipe.HSet(ctx, hkey, member, "1.0")
+		}
+		_, err := pipe.Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	// Verify reserveSubsiteBonusHoldScript cleans >1,000 expired members without Lua unpack overflow.
+	seedExpired("exp-reserve", 2500)
+	allowed, held, err := cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "live-req-1", 3.5, 10.0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 3.5, held, 1e-9)
+	zcard, err := rdb.ZCard(ctx, zkey).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), zcard)
+	hlen, err := rdb.HLen(ctx, hkey).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), hlen)
+
+	// Verify subsiteBonusHeldTotalScript also cleans >1,000 expired members in chunks.
+	seedExpired("exp-total", 2500)
+	total, err := cache.SubsiteBonusHeldTotal(ctx, subsiteID, userID)
+	require.NoError(t, err)
+	require.InDelta(t, 3.5, total, 1e-9)
+	zcard, err = rdb.ZCard(ctx, zkey).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), zcard)
+	hlen, err = rdb.HLen(ctx, hkey).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), hlen)
 }

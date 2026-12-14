@@ -258,16 +258,14 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 	}
 	if existingIdentityUser != nil {
 		h.handleExistingOAuthIdentityPendingLogin(c, oauthCtx, oauthExistingIdentityLoginSpec{
-			FrontendCallback:  frontendCallback,
-			Intent:            cb.Intent,
-			Identity:          identityRef,
-			ExistingUser:      existingIdentityUser,
-			RedirectTo:        cb.RedirectTo,
-			BrowserSessionKey: cb.BrowserSessionKey,
-			UpstreamClaims:    upstreamClaims,
-			BeforeCreateSession: func(u *service.User) error {
-				return h.ensureWeChatRuntimeIdentityBinding(c.Request.Context(), u.ID, identityRef, upstreamClaims)
-			},
+			FrontendCallback:           frontendCallback,
+			Intent:                     cb.Intent,
+			Identity:                   identityRef,
+			ExistingUser:               existingIdentityUser,
+			RedirectTo:                 cb.RedirectTo,
+			BrowserSessionKey:          cb.BrowserSessionKey,
+			UpstreamClaims:             upstreamClaims,
+			DeferPostLoginSyncAfter2FA: true,
 		})
 		return
 	}
@@ -1097,38 +1095,6 @@ func singleWeChatChannelUser(records []*service.AuthIdentityChannel, usersByID m
 		}
 	}
 	return resolved, nil
-}
-
-func (h *AuthHandler) ensureWeChatRuntimeIdentityBinding(
-	ctx context.Context,
-	userID int64,
-	identity service.PendingAuthIdentityKey,
-	upstreamClaims map[string]any,
-) error {
-	client := h.entClient()
-	if client == nil {
-		return infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
-	}
-
-	tx, err := client.Tx(ctx)
-	if err != nil {
-		return infraerrors.InternalServer("AUTH_IDENTITY_BIND_FAILED", "failed to begin wechat identity repair transaction").WithCause(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	subjectPlaintext, subjectHash, subjectPrefix := pendingSessionSubjectFields(identity.ProviderType, identity.ProviderSubject)
-	_, err = ensurePendingOAuthIdentityForUser(dbent.NewTxContext(ctx, tx), tx, &service.PendingAuthSession{
-		ProviderType:           strings.TrimSpace(identity.ProviderType),
-		ProviderKey:            strings.TrimSpace(identity.ProviderKey),
-		ProviderSubject:        subjectPlaintext,
-		ProviderSubjectHash:    subjectHash,
-		ProviderSubjectPrefix:  subjectPrefix,
-		UpstreamIdentityClaims: clonePendingMap(upstreamClaims),
-	}, userID)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (h *AuthHandler) getWeChatOAuthConfig(ctx context.Context, rawMode string, c *gin.Context) (wechatOAuthConfig, error) {

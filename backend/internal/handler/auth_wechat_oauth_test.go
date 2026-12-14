@@ -985,6 +985,23 @@ func TestWeChatOAuthCallbackRepairsLegacyOpenIDOnlyIdentity(t *testing.T) {
 	require.Equal(t, legacyUser.ID, *session.TargetUserID)
 	require.Equal(t, legacyUser.Email, session.ResolvedEmail)
 
+	// Security invariant (P2-1): callback MUST NOT mutate auth_identities / auth_identity_channels
+	// before ExchangePendingOAuthCompletion evaluates 2FA.
+	_, err = service.GetAuthIdentityByProviderSubject(ctx, client, "wechat", wechatOAuthProviderKey, service.AuthSubjectMatch{Plaintext: "union-456"})
+	require.Error(t, err, "legacy identity must not be repaired before exchange/2FA")
+	channelCountBefore, err := testCountAuthIdentityChannelsWhere(ctx, client, "provider_type = $1 AND provider_key = $2", "wechat", wechatOAuthProviderKey)
+	require.NoError(t, err)
+	require.Zero(t, channelCountBefore)
+
+	exRecorder := httptest.NewRecorder()
+	exCtx, _ := gin.CreateTestContext(exRecorder)
+	exReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	exReq.AddCookie(sessionCookie)
+	exReq.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-123"))
+	exCtx.Request = exReq
+	handler.ExchangePendingOAuthCompletion(exCtx)
+	require.Equal(t, http.StatusOK, exRecorder.Code, exRecorder.Body.String())
+
 	repairedIdentity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "wechat", wechatOAuthProviderKey, service.AuthSubjectMatch{Plaintext: "union-456"})
 	require.NoError(t, err)
 	require.Equal(t, legacyIdentity.ID, repairedIdentity.ID)
@@ -1166,6 +1183,23 @@ func TestWeChatOAuthCallbackRepairsLegacyProviderKeyCanonicalIdentity(t *testing
 	require.Equal(t, legacyUser.ID, *session.TargetUserID)
 	require.Equal(t, legacyUser.Email, session.ResolvedEmail)
 
+	// Security invariant (P2-1): callback MUST NOT mutate legacy provider_key or insert channels
+	// before ExchangePendingOAuthCompletion evaluates 2FA.
+	_, err = service.GetAuthIdentityByProviderSubject(ctx, client, "wechat", wechatOAuthProviderKey, service.AuthSubjectMatch{Plaintext: "union-456"})
+	require.Error(t, err, "legacy provider_key must not be repaired before exchange/2FA")
+	channelCountBefore, err := testCountAuthIdentityChannelsWhere(ctx, client, "provider_type = $1 AND provider_key = $2", "wechat", wechatOAuthProviderKey)
+	require.NoError(t, err)
+	require.Zero(t, channelCountBefore)
+
+	exRecorder := httptest.NewRecorder()
+	exCtx, _ := gin.CreateTestContext(exRecorder)
+	exReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	exReq.AddCookie(sessionCookie)
+	exReq.AddCookie(encodedCookie(oauthPendingBrowserCookieName, "browser-123"))
+	exCtx.Request = exReq
+	handler.ExchangePendingOAuthCompletion(exCtx)
+	require.Equal(t, http.StatusOK, exRecorder.Code, exRecorder.Body.String())
+
 	repairedIdentity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "wechat", wechatOAuthProviderKey, service.AuthSubjectMatch{Plaintext: "union-456"})
 	require.NoError(t, err)
 	require.Equal(t, legacyIdentity.ID, repairedIdentity.ID)
@@ -1210,6 +1244,18 @@ func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool,
 	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
+	_, err = db.Exec(`
+CREATE TABLE IF NOT EXISTS user_avatars (
+	user_id INTEGER PRIMARY KEY,
+	storage_provider TEXT NOT NULL,
+	storage_key TEXT NOT NULL DEFAULT '',
+	url TEXT NOT NULL,
+	content_type TEXT NOT NULL DEFAULT '',
+	byte_size INTEGER NOT NULL DEFAULT 0,
+	sha256 TEXT NOT NULL DEFAULT '',
+	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`)
+	require.NoError(t, err)
 
 	// 微信流程用例覆盖阶段 A 的旧行为（pending 封存 + identity 双写明文），
 	// 阶段 B 保留在过渡开关后面；默认只写 hash 的行为由
@@ -1262,9 +1308,15 @@ func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool,
 		nil,
 	)
 
+	userSvc := service.NewUserService(userRepo, nil, nil, nil)
+	totpSvc := service.NewTotpService(userRepo, oauthPendingFlowTotpEncryptorStub{}, &oauthPendingFlowTotpCacheStub{}, settingSvc, nil, nil)
+	authSvc.SetLoginTwoFactorPolicy(totpSvc)
+
 	return &AuthHandler{
 		authService: authSvc,
+		userService: userSvc,
 		settingSvc:  settingSvc,
+		totpService: totpSvc,
 		cfg:         cfg,
 	}, client
 }

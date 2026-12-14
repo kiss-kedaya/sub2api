@@ -221,23 +221,25 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 
 	// 使用 ent 事务包裹用户更新与 allowed_groups 同步，避免跨层事务不一致。
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-
+	// 注意：ent 的 Client.Tx 不感知上下文中的事务（只检查 driver 类型），
+	// 因此必须先检查 TxFromContext，避免嵌套调用开启独立事务或自锁。
 	var txClient *dbent.Client
 	txCtx := ctx
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-		txCtx = dbent.NewTxContext(ctx, tx)
+	var ownedTx *dbent.Tx
+	if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
+		txClient = existingTx.Client()
 	} else {
-		// 已处于外部事务中（ErrTxStarted），复用当前事务 client 并由调用方负责提交/回滚。
-		if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
-			txClient = existingTx.Client()
-		} else {
+		tx, err := r.client.Tx(ctx)
+		switch {
+		case errors.Is(err, dbent.ErrTxStarted):
 			txClient = r.client
+		case err != nil:
+			return err
+		default:
+			ownedTx = tx
+			defer func() { _ = ownedTx.Rollback() }()
+			txClient = tx.Client()
+			txCtx = dbent.NewTxContext(ctx, tx)
 		}
 	}
 
@@ -362,8 +364,8 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		return err
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -514,7 +516,7 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 			sqlContainsFoldExpr("users.notes", wb.arg(pattern)),
 			// 明文列在阶段 B 清理后为 NULL：按 key 搜索必须同时命中 key_prefix，
 			// 否则新版上「用 key 搜用户」会静默搜不到。
-			"EXISTS (SELECT 1 FROM api_keys ak WHERE ak.user_id = users.id AND (LOWER(COALESCE(ak.key, '')) LIKE LOWER("+wb.arg(pattern)+`) ESCAPE '\' OR LOWER(COALESCE(ak.key_prefix, '')) LIKE LOWER(`+wb.arg(pattern)+`) ESCAPE '\'))`,
+			"EXISTS (SELECT 1 FROM api_keys ak WHERE ak.user_id = users.id AND ak.deleted_at IS NULL AND (LOWER(COALESCE(ak.key, '')) LIKE LOWER("+wb.arg(pattern)+`) ESCAPE '\' OR LOWER(COALESCE(ak.key_prefix, '')) LIKE LOWER(`+wb.arg(pattern)+`) ESCAPE '\'))`,
 		)
 		wb.add("(" + strings.Join(searchConds, " OR ") + ")")
 	}
@@ -1581,14 +1583,11 @@ func applyUserEntityToService(dst *service.User, src *service.User) {
 }
 
 func userSignupSourceOrDefault(signupSource string) string {
-	switch strings.TrimSpace(strings.ToLower(signupSource)) {
-	case "", "email":
-		return "email"
-	case "linuxdo", "wechat", "oidc", "dingtalk":
-		return strings.TrimSpace(strings.ToLower(signupSource))
-	default:
-		return "email"
+	normalized := strings.TrimSpace(strings.ToLower(signupSource))
+	if service.ValidateUserSignupSource(normalized) == nil {
+		return normalized
 	}
+	return "email"
 }
 
 // marshalExtraEmails serializes notify email entries to JSON for storage.

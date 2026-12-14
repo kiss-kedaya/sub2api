@@ -487,3 +487,38 @@ func TestAuthPendingIdentityService_ConsumeBrowserSessionScrubsLegacyCompletionT
 	require.NotContains(t, completion, "token_type")
 	require.Equal(t, "/dashboard", completion["redirect"])
 }
+
+func TestAuthPendingIdentityService_UpsertAdoptionDecisionReusesTxFromContext(t *testing.T) {
+	svc, client := newAuthPendingIdentityServiceTestClient(t)
+	ctx := context.Background()
+
+	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
+		Intent: "login",
+		Identity: PendingAuthIdentityKey{
+			ProviderType:    "linuxdo",
+			ProviderKey:     "linuxdo",
+			ProviderSubject: "nested-tx-adoption-subject",
+		},
+		BrowserSessionKey: "browser-nested-tx",
+	})
+	require.NoError(t, err)
+
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	decision, err := svc.UpsertAdoptionDecision(txCtx, PendingIdentityAdoptionDecisionInput{
+		PendingAuthSessionID: session.ID,
+		AdoptDisplayName:     true,
+		AdoptAvatar:          false,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	require.True(t, decision.AdoptDisplayName)
+
+	// Rolling back the outer transaction MUST revert the adoption decision row.
+	require.NoError(t, tx.Rollback())
+
+	_, err = GetIdentityAdoptionDecisionBySessionID(ctx, client, session.ID)
+	require.Error(t, err, "UpsertAdoptionDecision must participate in outer tx and roll back")
+}
