@@ -755,6 +755,27 @@ func TestCaptureGeminiPromptFeedbackBlockReasonAndPresetFiller(t *testing.T) {
 		require.Zero(t, snap.DeliveredContentBytes)
 	})
 
+	t.Run("sse BLOCKED_REASON_UNSPECIFIED does not set stopReason or terminal", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:streamGenerateContent", nil)
+		_, attempt := StartAttempt(req)
+		sse := `data: {"promptFeedback":{"blockReason":"BLOCKED_REASON_UNSPECIFIED"},"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":0}}` + "\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(sse)), true)
+		require.NotNil(t, snap)
+		require.Empty(t, snap.StopReason)
+		require.False(t, snap.SawTerminalEvent)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+	})
+
 	t.Run("non-stream wrapped response.promptFeedback.blockReason sets stopReason", func(t *testing.T) {
 		cap := NewCapture()
 		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:generateContent", nil)

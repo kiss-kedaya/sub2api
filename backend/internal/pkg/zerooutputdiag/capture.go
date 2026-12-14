@@ -1232,7 +1232,8 @@ func (a *Attempt) extractStopReasonFromSSELocked(eventLower string, payload []by
 	if bytes.Contains(payload, keyBlockReason) {
 		for _, path := range []string{"promptFeedback.blockReason", "response.promptFeedback.blockReason"} {
 			if res := gjson.GetBytes(payload, path); res.Type == gjson.String {
-				if sr := strings.TrimSpace(res.String()); sr != "" {
+				sr := strings.TrimSpace(res.String())
+				if sr != "" && !strings.EqualFold(sr, "BLOCKED_REASON_UNSPECIFIED") && !strings.EqualFold(sr, "BLOCK_REASON_UNSPECIFIED") {
 					a.stopReason = sr
 					a.sawTerminalEvent = true
 					return
