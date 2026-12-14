@@ -135,6 +135,30 @@ func filterGrokTeamModelRateLimitedAccounts(accounts []Account, model string, no
 	return out
 }
 
+func filterGrokTeamModelRateLimitedAccountPtrs(accounts []*Account, model string, now time.Time) []*Account {
+	if len(accounts) == 0 || strings.TrimSpace(model) == "" {
+		return accounts
+	}
+	out := accounts[:0]
+	kept := false
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
+		upstreamModel := canonicalOpenAIAccountSchedulingModel(acc, model)
+		if isGrokTeamModelRateLimited(acc, upstreamModel, now) {
+			continue
+		}
+		out = append(out, acc)
+		kept = true
+	}
+	clear(accounts[len(out):])
+	if !kept && len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // resolveGrokTeamRateLimitUntil derives a team cool window from an observed
 // account rate-limit reset, with sane clamps.
 func resolveGrokTeamRateLimitUntil(resetAt, now time.Time) time.Time {

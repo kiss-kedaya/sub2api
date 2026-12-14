@@ -482,6 +482,48 @@ func applySchedulerFreshnessAccounts(ctx context.Context, accounts []Account) []
 	return filtered
 }
 
+func withSchedulerFreshnessAccountPtrs(ctx context.Context, accountRepo AccountRepository, snapshot *SchedulerSnapshotService, accounts []*Account) context.Context {
+	state := schedulerFreshnessFromContext(ctx)
+	if state == nil {
+		if schedulerSnapshotOnlyFromContext(ctx) && !schedulerFreshnessFallbackFromContext(ctx) {
+			return ctx
+		}
+		ctx = withSchedulerFreshness(ctx, accountRepo, snapshot)
+		state = schedulerFreshnessFromContext(ctx)
+	}
+	if state == nil || !state.enabled() {
+		return ctx
+	}
+	for _, account := range accounts {
+		state.addAccount(account)
+	}
+	state.prime(ctx)
+	return ctx
+}
+
+// applySchedulerFreshnessForRequestPtrs is the zero-value-copy pointer-slice
+// equivalent of applySchedulerFreshnessForRequest. Cached *Account targets are
+// never mutated; state.apply returns a request-scoped copy when needed.
+func applySchedulerFreshnessForRequestPtrs(ctx context.Context, accountRepo AccountRepository, snapshot *SchedulerSnapshotService, accounts []*Account) []*Account {
+	state := schedulerFreshnessFromContext(ctx)
+	if state == nil || !state.enabled() || len(accounts) == 0 {
+		return accounts
+	}
+	withSchedulerFreshnessAccountPtrs(ctx, accountRepo, snapshot, accounts)
+	filtered := make([]*Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		fresh, ok := state.apply(ctx, account)
+		if !ok {
+			continue
+		}
+		filtered = append(filtered, fresh)
+	}
+	return filtered
+}
+
 func (r *schedulerFreshnessRequest) addIDs(ids ...int64) {
 	if r == nil {
 		return

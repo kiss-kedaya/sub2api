@@ -4402,6 +4402,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		  WHERE s.user_id = ANY($1)
 		    AND s.team_id IS NULL
 		    AND s.status IN (0, 1, 2, 3)
+		    AND s.user_id > 0
 		  GROUP BY s.user_id`,
 		pq.Array(ids),
 	)
@@ -5768,6 +5769,7 @@ func (r *subsiteRepository) GetSubsiteUserUnsettledPersonalSettlements(ctx conte
 		  AND u.subsite_id = $2
 		  AND s.team_id IS NULL
 		  AND s.status IN (0, 1, 2, 3)
+		  AND s.user_id > 0
 	`, userID, subsiteID).Scan(&unsettled); err != nil {
 		return 0, err
 	}

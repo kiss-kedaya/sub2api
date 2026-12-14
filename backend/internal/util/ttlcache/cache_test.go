@@ -81,3 +81,34 @@ func TestCache_ConcurrentAccessRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCache_BoundedSampleEvictionCapsLargeCapacity(t *testing.T) {
+	const maxEntries = 64
+	c := New[int](time.Minute, maxEntries, 64)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	// Insert 120 live entries exceeding capacity (> 32 sample window); map size must stay <= maxEntries.
+	for i := 0; i < 120; i++ {
+		c.SetWithTTL(fmt.Sprintf("live-%03d", i), i, now, time.Duration(10+i)*time.Second)
+	}
+	c.mu.RLock()
+	gotLen := len(c.entries)
+	c.mu.RUnlock()
+	if gotLen > maxEntries {
+		t.Fatalf("expected len(entries) <= %d, got %d", maxEntries, gotLen)
+	}
+
+	// Expire all current entries by advancing clock beyond max TTL, then insert one new key:
+	// bounded sample sweep must reclaim expired entries and keep the new key.
+	later := now.Add(5 * time.Minute)
+	c.SetWithTTL("fresh", 999, later, time.Minute)
+	if v, ok := c.Get("fresh", later.Add(time.Second)); !ok || v != 999 {
+		t.Fatalf("expected fresh=999 after expired sweep, got (%d, %v)", v, ok)
+	}
+	c.mu.RLock()
+	afterLen := len(c.entries)
+	c.mu.RUnlock()
+	if afterLen > maxEntries {
+		t.Fatalf("expected len(entries) <= %d after sweep, got %d", maxEntries, afterLen)
+	}
+}

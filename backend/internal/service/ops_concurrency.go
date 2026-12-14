@@ -268,10 +268,38 @@ func (s *OpsService) GetConcurrencyStats(
 	return platform, group, account, &collectedAt, nil
 }
 
+// UserConcurrencyBrief carries only the 4 columns needed by Ops user concurrency stats.
+type UserConcurrencyBrief struct {
+	ID          int64
+	Email       string
+	Username    string
+	Concurrency int
+}
+
+type activeUserConcurrencyBriefReader interface {
+	ListActiveUserConcurrencyBriefs(ctx context.Context) ([]UserConcurrencyBrief, error)
+}
+
 // listAllActiveUsersForOps returns all active users with their concurrency settings.
 func (s *OpsService) listAllActiveUsersForOps(ctx context.Context) ([]User, error) {
 	if s == nil || s.userRepo == nil {
 		return []User{}, nil
+	}
+	if briefReader, ok := s.userRepo.(activeUserConcurrencyBriefReader); ok {
+		briefs, err := briefReader.ListActiveUserConcurrencyBriefs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]User, len(briefs))
+		for i, b := range briefs {
+			out[i] = User{
+				ID:          b.ID,
+				Email:       b.Email,
+				Username:    b.Username,
+				Concurrency: b.Concurrency,
+			}
+		}
+		return out, nil
 	}
 
 	out := make([]User, 0, 128)

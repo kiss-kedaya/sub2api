@@ -356,166 +356,211 @@ func validateGroupInput(g *service.Group) error {
 	return nil
 }
 
-func scanGroupRow(rows *sql.Rows) (*service.Group, error) {
-	var (
-		g                              service.Group
-		description                    sql.NullString
-		duplicateOpID                  sql.NullString
-		dailyLimitUSD                  sql.NullFloat64
-		weeklyLimitUSD                 sql.NullFloat64
-		monthlyLimitUSD                sql.NullFloat64
-		imagePrice1K                   sql.NullFloat64
-		imagePrice2K                   sql.NullFloat64
-		imagePrice4K                   sql.NullFloat64
-		videoPrice480P                 sql.NullFloat64
-		videoPrice720P                 sql.NullFloat64
-		videoPrice1080P                sql.NullFloat64
-		videoModelPricesRaw            []byte
-		webSearchPricePerCall          sql.NullFloat64
-		searchPricePer1k               sql.NullFloat64
-		fetchPricePer1k                sql.NullFloat64
-		ocrPricePer1kPages             sql.NullFloat64
-		searchProviderBaseURL          sql.NullString
-		searchProviderAPIKey           sql.NullString
-		grokModerationRefusalPrice     sql.NullFloat64
-		audioRealtimePricePerMin       sql.NullFloat64
-		audioTTSPricePerMillionChars   sql.NullFloat64
-		audioSTTPricePerHour           sql.NullFloat64
-		modelPricingRaw                []byte
-		fallbackGroupID                sql.NullInt64
-		fallbackGroupIDOnInvalidReq    sql.NullInt64
-		modelRoutingRaw                []byte
-		supportedModelScopesRaw        []byte
-		openaiFastMultiplier           sql.NullFloat64
-		openaiUltrafastMultiplier      sql.NullFloat64
-		messagesDispatchModelConfigRaw []byte
-		modelAllowlistRaw              []byte
-		codexModelsManifestConfigRaw   []byte
-		reasoningEffortMappingsRaw     []byte
-		subsiteMinRateMultiplier       sql.NullFloat64
-		subsiteID                      sql.NullInt64
-		selfOperatedFundingMode        sql.NullString
-	)
-	if err := rows.Scan(
-		&g.ID, &g.CreatedAt, &g.UpdatedAt,
-		&g.Name, &description, &g.RateMultiplier,
-		&g.PeakRateEnabled, &g.PeakStart, &g.PeakEnd, &g.PeakRateMultiplier,
-		&g.IsExclusive, &g.Status, &duplicateOpID,
-		&g.Platform, &g.SubscriptionType, &g.DailyResetMode,
-		&dailyLimitUSD, &weeklyLimitUSD, &monthlyLimitUSD, &g.DefaultValidityDays,
-		&g.AllowImageGeneration, &g.AllowBatchImageGeneration,
-		&g.ImageRateIndependent, &g.ImageRateMultiplier,
-		&imagePrice1K, &imagePrice2K, &imagePrice4K,
-		&g.BatchImageDiscountMultiplier, &g.BatchImageHoldMultiplier,
-		&g.VideoRateIndependent, &g.VideoRateMultiplier,
-		&videoPrice480P, &videoPrice720P, &videoPrice1080P, &videoModelPricesRaw,
-		&webSearchPricePerCall,
-		&g.ToolRateIndependent, &g.ToolRateMultiplier,
-		&searchPricePer1k, &fetchPricePer1k, &ocrPricePer1kPages,
-		&searchProviderBaseURL, &searchProviderAPIKey,
-		&grokModerationRefusalPrice,
-		&audioRealtimePricePerMin, &audioTTSPricePerMillionChars, &audioSTTPricePerHour,
-		&g.LongContextPricingEnabled, &modelPricingRaw,
-		&g.ClaudeCodeOnly, &fallbackGroupID, &fallbackGroupIDOnInvalidReq,
-		&modelRoutingRaw, &g.ModelRoutingEnabled, &g.MCPXMLInject, &supportedModelScopesRaw,
-		&g.SortOrder, &g.AllowMessagesDispatch, &g.CrossProtocolConversionEnabled,
-		&g.ReturnRequestedModel, &g.SaveResponseMsgID, &g.RedactUpstreamErrors,
-		&g.AllowLive, &g.ForceOpenAIFast, &g.FreeOpenAIFast,
-		&openaiFastMultiplier, &openaiUltrafastMultiplier,
-		&g.RequireOAuthOnly, &g.RequirePrivacySet, &g.DefaultMappedModel,
-		&messagesDispatchModelConfigRaw, &modelAllowlistRaw, &codexModelsManifestConfigRaw,
-		&g.RPMLimit, &g.MaxReasoningEffort, &g.MaxReasoningEffortOverLimit, &reasoningEffortMappingsRaw,
-		&g.ProfitControlEnabled, &g.ProfitMinMargin, &g.ProfitSafetyBuffer,
-		&g.SubsiteDistributable, &g.SubsiteOnly, &subsiteMinRateMultiplier,
-		&subsiteID, &selfOperatedFundingMode,
-	); err != nil {
-		return nil, err
-	}
+// groupAuthLeftJoinColumns selects the exact same column order as groupSQLColumns
+// from alias g, coalescing non-nullable Go scan targets so LEFT JOIN NULL rows scan cleanly.
+const groupAuthLeftJoinColumns = `
+	COALESCE(g.id, 0), COALESCE(g.created_at, TIMESTAMPTZ 'epoch'), COALESCE(g.updated_at, TIMESTAMPTZ 'epoch'),
+	COALESCE(g.name, ''), g.description, COALESCE(g.rate_multiplier, 0),
+	COALESCE(g.peak_rate_enabled, false), COALESCE(g.peak_start, ''), COALESCE(g.peak_end, ''), COALESCE(g.peak_rate_multiplier, 0),
+	COALESCE(g.is_exclusive, false), COALESCE(g.status, ''), g.duplicate_operation_id,
+	COALESCE(g.platform, ''), COALESCE(g.subscription_type, ''), COALESCE(g.daily_reset_mode, ''),
+	g.daily_limit_usd, g.weekly_limit_usd, g.monthly_limit_usd, COALESCE(g.default_validity_days, 0),
+	COALESCE(g.allow_image_generation, false), COALESCE(g.allow_batch_image_generation, false),
+	COALESCE(g.image_rate_independent, false), COALESCE(g.image_rate_multiplier, 0),
+	g.image_price_1k, g.image_price_2k, g.image_price_4k,
+	COALESCE(g.batch_image_discount_multiplier, 0), COALESCE(g.batch_image_hold_multiplier, 0),
+	COALESCE(g.video_rate_independent, false), COALESCE(g.video_rate_multiplier, 0),
+	g.video_price_480p, g.video_price_720p, g.video_price_1080p, g.video_model_prices,
+	g.web_search_price_per_call,
+	COALESCE(g.tool_rate_independent, false), COALESCE(g.tool_rate_multiplier, 0),
+	g.search_price_per_1k, g.fetch_price_per_1k, g.ocr_price_per_1k_pages,
+	g.search_provider_base_url, g.search_provider_api_key,
+	g.grok_moderation_refusal_price,
+	g.audio_realtime_price_per_min, g.audio_tts_price_per_million_chars, g.audio_stt_price_per_hour,
+	COALESCE(g.long_context_pricing_enabled, false), g.model_pricing,
+	COALESCE(g.claude_code_only, false), g.fallback_group_id, g.fallback_group_id_on_invalid_request,
+	g.model_routing, COALESCE(g.model_routing_enabled, false), COALESCE(g.mcp_xml_inject, false), g.supported_model_scopes,
+	COALESCE(g.sort_order, 0), COALESCE(g.allow_messages_dispatch, false), COALESCE(g.cross_protocol_conversion_enabled, false),
+	COALESCE(g.return_requested_model, false), COALESCE(g.save_response_msg_id, false), COALESCE(g.redact_upstream_errors, false),
+	COALESCE(g.allow_live, false), COALESCE(g.force_openai_fast, false), COALESCE(g.free_openai_fast, false),
+	g.openai_fast_multiplier, g.openai_ultrafast_multiplier,
+	COALESCE(g.require_oauth_only, false), COALESCE(g.require_privacy_set, false), COALESCE(g.default_mapped_model, ''),
+	g.messages_dispatch_model_config, g.model_allowlist, g.codex_models_manifest_config,
+	COALESCE(g.rpm_limit, 0), COALESCE(g.max_reasoning_effort, ''), COALESCE(g.max_reasoning_effort_over_limit, ''), g.reasoning_effort_mappings,
+	COALESCE(g.profit_control_enabled, false), COALESCE(g.profit_min_margin, 0), COALESCE(g.profit_safety_buffer, 0),
+	COALESCE(g.subsite_distributable, false), COALESCE(g.subsite_only, false), g.subsite_min_rate_multiplier,
+	g.subsite_id, g.self_operated_funding_mode`
 
+type groupRowScanner struct {
+	g                              service.Group
+	description                    sql.NullString
+	duplicateOpID                  sql.NullString
+	dailyLimitUSD                  sql.NullFloat64
+	weeklyLimitUSD                 sql.NullFloat64
+	monthlyLimitUSD                sql.NullFloat64
+	imagePrice1K                   sql.NullFloat64
+	imagePrice2K                   sql.NullFloat64
+	imagePrice4K                   sql.NullFloat64
+	videoPrice480P                 sql.NullFloat64
+	videoPrice720P                 sql.NullFloat64
+	videoPrice1080P                sql.NullFloat64
+	videoModelPricesRaw            []byte
+	webSearchPricePerCall          sql.NullFloat64
+	searchPricePer1k               sql.NullFloat64
+	fetchPricePer1k                sql.NullFloat64
+	ocrPricePer1kPages             sql.NullFloat64
+	searchProviderBaseURL          sql.NullString
+	searchProviderAPIKey           sql.NullString
+	grokModerationRefusalPrice     sql.NullFloat64
+	audioRealtimePricePerMin       sql.NullFloat64
+	audioTTSPricePerMillionChars   sql.NullFloat64
+	audioSTTPricePerHour           sql.NullFloat64
+	modelPricingRaw                []byte
+	fallbackGroupID                sql.NullInt64
+	fallbackGroupIDOnInvalidReq    sql.NullInt64
+	modelRoutingRaw                []byte
+	supportedModelScopesRaw        []byte
+	openaiFastMultiplier           sql.NullFloat64
+	openaiUltrafastMultiplier      sql.NullFloat64
+	messagesDispatchModelConfigRaw []byte
+	modelAllowlistRaw              []byte
+	codexModelsManifestConfigRaw   []byte
+	reasoningEffortMappingsRaw     []byte
+	subsiteMinRateMultiplier       sql.NullFloat64
+	subsiteID                      sql.NullInt64
+	selfOperatedFundingMode        sql.NullString
+}
+
+func (s *groupRowScanner) dests() []any {
+	return []any{
+		&s.g.ID, &s.g.CreatedAt, &s.g.UpdatedAt,
+		&s.g.Name, &s.description, &s.g.RateMultiplier,
+		&s.g.PeakRateEnabled, &s.g.PeakStart, &s.g.PeakEnd, &s.g.PeakRateMultiplier,
+		&s.g.IsExclusive, &s.g.Status, &s.duplicateOpID,
+		&s.g.Platform, &s.g.SubscriptionType, &s.g.DailyResetMode,
+		&s.dailyLimitUSD, &s.weeklyLimitUSD, &s.monthlyLimitUSD, &s.g.DefaultValidityDays,
+		&s.g.AllowImageGeneration, &s.g.AllowBatchImageGeneration,
+		&s.g.ImageRateIndependent, &s.g.ImageRateMultiplier,
+		&s.imagePrice1K, &s.imagePrice2K, &s.imagePrice4K,
+		&s.g.BatchImageDiscountMultiplier, &s.g.BatchImageHoldMultiplier,
+		&s.g.VideoRateIndependent, &s.g.VideoRateMultiplier,
+		&s.videoPrice480P, &s.videoPrice720P, &s.videoPrice1080P, &s.videoModelPricesRaw,
+		&s.webSearchPricePerCall,
+		&s.g.ToolRateIndependent, &s.g.ToolRateMultiplier,
+		&s.searchPricePer1k, &s.fetchPricePer1k, &s.ocrPricePer1kPages,
+		&s.searchProviderBaseURL, &s.searchProviderAPIKey,
+		&s.grokModerationRefusalPrice,
+		&s.audioRealtimePricePerMin, &s.audioTTSPricePerMillionChars, &s.audioSTTPricePerHour,
+		&s.g.LongContextPricingEnabled, &s.modelPricingRaw,
+		&s.g.ClaudeCodeOnly, &s.fallbackGroupID, &s.fallbackGroupIDOnInvalidReq,
+		&s.modelRoutingRaw, &s.g.ModelRoutingEnabled, &s.g.MCPXMLInject, &s.supportedModelScopesRaw,
+		&s.g.SortOrder, &s.g.AllowMessagesDispatch, &s.g.CrossProtocolConversionEnabled,
+		&s.g.ReturnRequestedModel, &s.g.SaveResponseMsgID, &s.g.RedactUpstreamErrors,
+		&s.g.AllowLive, &s.g.ForceOpenAIFast, &s.g.FreeOpenAIFast,
+		&s.openaiFastMultiplier, &s.openaiUltrafastMultiplier,
+		&s.g.RequireOAuthOnly, &s.g.RequirePrivacySet, &s.g.DefaultMappedModel,
+		&s.messagesDispatchModelConfigRaw, &s.modelAllowlistRaw, &s.codexModelsManifestConfigRaw,
+		&s.g.RPMLimit, &s.g.MaxReasoningEffort, &s.g.MaxReasoningEffortOverLimit, &s.reasoningEffortMappingsRaw,
+		&s.g.ProfitControlEnabled, &s.g.ProfitMinMargin, &s.g.ProfitSafetyBuffer,
+		&s.g.SubsiteDistributable, &s.g.SubsiteOnly, &s.subsiteMinRateMultiplier,
+		&s.subsiteID, &s.selfOperatedFundingMode,
+	}
+}
+
+func (s *groupRowScanner) build() (*service.Group, error) {
+	g := &s.g
 	g.Hydrated = true
-	g.Description = description.String
-	g.DuplicateOperationID = duplicateOpID.String
+	g.Description = s.description.String
+	g.DuplicateOperationID = s.duplicateOpID.String
 	g.DailyResetMode = service.NormalizeDailyResetMode(g.DailyResetMode)
-	g.DailyLimitUSD = sqlNullFloat64Ptr(dailyLimitUSD)
-	g.WeeklyLimitUSD = sqlNullFloat64Ptr(weeklyLimitUSD)
-	g.MonthlyLimitUSD = sqlNullFloat64Ptr(monthlyLimitUSD)
-	g.ImagePrice1K = sqlNullFloat64Ptr(imagePrice1K)
-	g.ImagePrice2K = sqlNullFloat64Ptr(imagePrice2K)
-	g.ImagePrice4K = sqlNullFloat64Ptr(imagePrice4K)
-	g.VideoPrice480P = sqlNullFloat64Ptr(videoPrice480P)
-	g.VideoPrice720P = sqlNullFloat64Ptr(videoPrice720P)
-	g.VideoPrice1080P = sqlNullFloat64Ptr(videoPrice1080P)
-	if len(videoModelPricesRaw) > 0 && string(videoModelPricesRaw) != "null" {
+	g.DailyLimitUSD = sqlNullFloat64Ptr(s.dailyLimitUSD)
+	g.WeeklyLimitUSD = sqlNullFloat64Ptr(s.weeklyLimitUSD)
+	g.MonthlyLimitUSD = sqlNullFloat64Ptr(s.monthlyLimitUSD)
+	g.ImagePrice1K = sqlNullFloat64Ptr(s.imagePrice1K)
+	g.ImagePrice2K = sqlNullFloat64Ptr(s.imagePrice2K)
+	g.ImagePrice4K = sqlNullFloat64Ptr(s.imagePrice4K)
+	g.VideoPrice480P = sqlNullFloat64Ptr(s.videoPrice480P)
+	g.VideoPrice720P = sqlNullFloat64Ptr(s.videoPrice720P)
+	g.VideoPrice1080P = sqlNullFloat64Ptr(s.videoPrice1080P)
+	if len(s.videoModelPricesRaw) > 0 && string(s.videoModelPricesRaw) != "null" {
 		var rawPrices map[string]map[string]float64
-		if err := json.Unmarshal(videoModelPricesRaw, &rawPrices); err != nil {
+		if err := json.Unmarshal(s.videoModelPricesRaw, &rawPrices); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.video_model_prices (id=%d): %w", g.ID, err)
 		}
 		g.VideoModelPrices = service.NormalizeVideoModelPrices(rawPrices)
 	}
-	g.WebSearchPricePerCall = sqlNullFloat64Ptr(webSearchPricePerCall)
-	g.SearchPricePer1k = sqlNullFloat64Ptr(searchPricePer1k)
-	g.FetchPricePer1k = sqlNullFloat64Ptr(fetchPricePer1k)
-	g.OCRPricePer1kPages = sqlNullFloat64Ptr(ocrPricePer1kPages)
-	g.SearchProviderBaseURL = sqlNullStringPtr(searchProviderBaseURL)
-	g.SearchProviderAPIKey = sqlNullStringPtr(searchProviderAPIKey)
-	g.GrokModerationRefusalPrice = sqlNullFloat64Ptr(grokModerationRefusalPrice)
-	g.AudioRealtimePricePerMin = sqlNullFloat64Ptr(audioRealtimePricePerMin)
-	g.AudioTTSPricePerMillionChars = sqlNullFloat64Ptr(audioTTSPricePerMillionChars)
-	g.AudioSTTPricePerHour = sqlNullFloat64Ptr(audioSTTPricePerHour)
-	if len(modelPricingRaw) > 0 && string(modelPricingRaw) != "null" {
+	g.WebSearchPricePerCall = sqlNullFloat64Ptr(s.webSearchPricePerCall)
+	g.SearchPricePer1k = sqlNullFloat64Ptr(s.searchPricePer1k)
+	g.FetchPricePer1k = sqlNullFloat64Ptr(s.fetchPricePer1k)
+	g.OCRPricePer1kPages = sqlNullFloat64Ptr(s.ocrPricePer1kPages)
+	g.SearchProviderBaseURL = sqlNullStringPtr(s.searchProviderBaseURL)
+	g.SearchProviderAPIKey = sqlNullStringPtr(s.searchProviderAPIKey)
+	g.GrokModerationRefusalPrice = sqlNullFloat64Ptr(s.grokModerationRefusalPrice)
+	g.AudioRealtimePricePerMin = sqlNullFloat64Ptr(s.audioRealtimePricePerMin)
+	g.AudioTTSPricePerMillionChars = sqlNullFloat64Ptr(s.audioTTSPricePerMillionChars)
+	g.AudioSTTPricePerHour = sqlNullFloat64Ptr(s.audioSTTPricePerHour)
+	if len(s.modelPricingRaw) > 0 && string(s.modelPricingRaw) != "null" {
 		var modelPricing []service.ChannelModelPricing
-		if err := json.Unmarshal(modelPricingRaw, &modelPricing); err != nil {
+		if err := json.Unmarshal(s.modelPricingRaw, &modelPricing); err != nil {
 			slog.Warn("group model_pricing unmarshal failed; falling back to channel/builtin pricing",
 				"group_id", g.ID, "error", err)
 			modelPricing = nil
 		}
 		g.ModelPricing = modelPricing
 	}
-	g.FallbackGroupID = sqlNullInt64Ptr(fallbackGroupID)
-	g.FallbackGroupIDOnInvalidRequest = sqlNullInt64Ptr(fallbackGroupIDOnInvalidReq)
-	if len(modelRoutingRaw) > 0 && string(modelRoutingRaw) != "null" {
+	g.FallbackGroupID = sqlNullInt64Ptr(s.fallbackGroupID)
+	g.FallbackGroupIDOnInvalidRequest = sqlNullInt64Ptr(s.fallbackGroupIDOnInvalidReq)
+	if len(s.modelRoutingRaw) > 0 && string(s.modelRoutingRaw) != "null" {
 		var routing map[string][]int64
-		if err := json.Unmarshal(modelRoutingRaw, &routing); err != nil {
+		if err := json.Unmarshal(s.modelRoutingRaw, &routing); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.model_routing (id=%d): %w", g.ID, err)
 		}
 		g.ModelRouting = routing
 	}
-	if len(supportedModelScopesRaw) > 0 && string(supportedModelScopesRaw) != "null" {
+	if len(s.supportedModelScopesRaw) > 0 && string(s.supportedModelScopesRaw) != "null" {
 		var scopes []string
-		if err := json.Unmarshal(supportedModelScopesRaw, &scopes); err != nil {
+		if err := json.Unmarshal(s.supportedModelScopesRaw, &scopes); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.supported_model_scopes (id=%d): %w", g.ID, err)
 		}
 		g.SupportedModelScopes = scopes
 	}
-	g.OpenAIFastMultiplier = sqlNullFloat64Ptr(openaiFastMultiplier)
-	g.OpenAIUltrafastMultiplier = sqlNullFloat64Ptr(openaiUltrafastMultiplier)
-	if len(messagesDispatchModelConfigRaw) > 0 && string(messagesDispatchModelConfigRaw) != "null" {
-		if err := json.Unmarshal(messagesDispatchModelConfigRaw, &g.MessagesDispatchModelConfig); err != nil {
+	g.OpenAIFastMultiplier = sqlNullFloat64Ptr(s.openaiFastMultiplier)
+	g.OpenAIUltrafastMultiplier = sqlNullFloat64Ptr(s.openaiUltrafastMultiplier)
+	if len(s.messagesDispatchModelConfigRaw) > 0 && string(s.messagesDispatchModelConfigRaw) != "null" {
+		if err := json.Unmarshal(s.messagesDispatchModelConfigRaw, &g.MessagesDispatchModelConfig); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.messages_dispatch_model_config (id=%d): %w", g.ID, err)
 		}
 	}
-	if len(modelAllowlistRaw) > 0 && string(modelAllowlistRaw) != "null" {
+	if len(s.modelAllowlistRaw) > 0 && string(s.modelAllowlistRaw) != "null" {
 		var domAllowlist domain.GroupModelAllowlist
-		if err := json.Unmarshal(modelAllowlistRaw, &domAllowlist); err != nil {
+		if err := json.Unmarshal(s.modelAllowlistRaw, &domAllowlist); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.model_allowlist (id=%d): %w", g.ID, err)
 		}
 		g.ModelAllowlist = service.GroupModelAllowlistFromDomain(domAllowlist)
 	}
-	if len(codexModelsManifestConfigRaw) > 0 && string(codexModelsManifestConfigRaw) != "null" {
-		if err := json.Unmarshal(codexModelsManifestConfigRaw, &g.CodexModelsManifestConfig); err != nil {
+	if len(s.codexModelsManifestConfigRaw) > 0 && string(s.codexModelsManifestConfigRaw) != "null" {
+		if err := json.Unmarshal(s.codexModelsManifestConfigRaw, &g.CodexModelsManifestConfig); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.codex_models_manifest_config (id=%d): %w", g.ID, err)
 		}
 	}
-	if len(reasoningEffortMappingsRaw) > 0 && string(reasoningEffortMappingsRaw) != "null" {
-		if err := json.Unmarshal(reasoningEffortMappingsRaw, &g.ReasoningEffortMappings); err != nil {
+	if len(s.reasoningEffortMappingsRaw) > 0 && string(s.reasoningEffortMappingsRaw) != "null" {
+		if err := json.Unmarshal(s.reasoningEffortMappingsRaw, &g.ReasoningEffortMappings); err != nil {
 			return nil, fmt.Errorf("unmarshal groups.reasoning_effort_mappings (id=%d): %w", g.ID, err)
 		}
 	}
-	g.SubsiteMinRateMultiplier = sqlNullFloat64Ptr(subsiteMinRateMultiplier)
-	g.SubsiteID = sqlNullInt64Ptr(subsiteID)
-	g.SelfOperatedFundingMode = sqlNullStringPtr(selfOperatedFundingMode)
+	g.SubsiteMinRateMultiplier = sqlNullFloat64Ptr(s.subsiteMinRateMultiplier)
+	g.SubsiteID = sqlNullInt64Ptr(s.subsiteID)
+	g.SelfOperatedFundingMode = sqlNullStringPtr(s.selfOperatedFundingMode)
 
-	return &g, nil
+	return g, nil
+}
+
+func scanGroupRow(rows *sql.Rows) (*service.Group, error) {
+	var s groupRowScanner
+	if err := rows.Scan(s.dests()...); err != nil {
+		return nil, err
+	}
+	return s.build()
 }
 
 func queryGroupsList(ctx context.Context, q sqlQueryer, query string, args ...any) (out []*service.Group, err error) {
@@ -722,62 +767,84 @@ func validateAPIKeyInput(k *service.APIKey) error {
 	return nil
 }
 
-func scanAPIKeyRow(rows *sql.Rows) (*service.APIKey, error) {
-	var (
-		k                   service.APIKey
-		keyPlain            sql.NullString
-		keyHash             sql.NullString
-		keyPrefix           sql.NullString
-		groupID             sql.NullInt64
-		teamID              sql.NullInt64
-		lastUsedAt          sql.NullTime
-		keyRotatedAt        sql.NullTime
-		ipWhitelistRaw      []byte
-		ipBlacklistRaw      []byte
-		expiresAt           sql.NullTime
-		window5hStart       sql.NullTime
-		window1dStart       sql.NullTime
-		window7dStart       sql.NullTime
-		deepseekToolEnabled bool
-	)
-	if err := rows.Scan(
-		&k.ID, &k.CreatedAt, &k.UpdatedAt,
-		&k.UserID, &keyPlain, &keyHash, &keyPrefix, &k.Name, &groupID, &teamID, &k.Status,
-		&lastUsedAt, &keyRotatedAt,
-		&ipWhitelistRaw, &ipBlacklistRaw, &k.AutoBlockDatacenterIPs,
-		&k.Quota, &k.QuotaUsed, &expiresAt,
-		&k.RateLimit5h, &k.RateLimit1d, &k.RateLimit7d,
-		&k.Usage5h, &k.Usage1d, &k.Usage7d,
-		&window5hStart, &window1dStart, &window7dStart,
-		&k.ConcurrencyLimit, &k.AnthropicCacheTTLMode, &deepseekToolEnabled,
-	); err != nil {
-		return nil, err
-	}
+const apiKeySQLColumnsAliased = `
+	ak.id, ak.created_at, ak.updated_at,
+	ak.user_id, ak.key, ak.key_hash, ak.key_prefix, ak.name, ak.group_id, ak.team_id, ak.status,
+	ak.last_used_at, ak.key_rotated_at,
+	ak.ip_whitelist, ak.ip_blacklist, ak.auto_block_datacenter_ips,
+	ak.quota, ak.quota_used, ak.expires_at,
+	ak.rate_limit_5h, ak.rate_limit_1d, ak.rate_limit_7d,
+	ak.usage_5h, ak.usage_1d, ak.usage_7d,
+	ak.window_5h_start, ak.window_1d_start, ak.window_7d_start,
+	ak.concurrency_limit, ak.anthropic_cache_ttl_mode, ak.deepseek_tool_injection_enabled`
 
-	k.Key = keyPlain.String
-	k.KeyHash = keyHash.String
-	k.KeyPrefix = keyPrefix.String
-	k.GroupID = sqlNullInt64Ptr(groupID)
-	k.TeamID = sqlNullInt64Ptr(teamID)
-	k.LastUsedAt = sqlNullTimePtr(lastUsedAt)
-	k.KeyRotatedAt = sqlNullTimePtr(keyRotatedAt)
-	if len(ipWhitelistRaw) > 0 && string(ipWhitelistRaw) != "null" {
-		if err := json.Unmarshal(ipWhitelistRaw, &k.IPWhitelist); err != nil {
+type apiKeyRowScanner struct {
+	k                   service.APIKey
+	keyPlain            sql.NullString
+	keyHash             sql.NullString
+	keyPrefix           sql.NullString
+	groupID             sql.NullInt64
+	teamID              sql.NullInt64
+	lastUsedAt          sql.NullTime
+	keyRotatedAt        sql.NullTime
+	ipWhitelistRaw      []byte
+	ipBlacklistRaw      []byte
+	expiresAt           sql.NullTime
+	window5hStart       sql.NullTime
+	window1dStart       sql.NullTime
+	window7dStart       sql.NullTime
+	deepseekToolEnabled bool
+}
+
+func (s *apiKeyRowScanner) dests() []any {
+	return []any{
+		&s.k.ID, &s.k.CreatedAt, &s.k.UpdatedAt,
+		&s.k.UserID, &s.keyPlain, &s.keyHash, &s.keyPrefix, &s.k.Name, &s.groupID, &s.teamID, &s.k.Status,
+		&s.lastUsedAt, &s.keyRotatedAt,
+		&s.ipWhitelistRaw, &s.ipBlacklistRaw, &s.k.AutoBlockDatacenterIPs,
+		&s.k.Quota, &s.k.QuotaUsed, &s.expiresAt,
+		&s.k.RateLimit5h, &s.k.RateLimit1d, &s.k.RateLimit7d,
+		&s.k.Usage5h, &s.k.Usage1d, &s.k.Usage7d,
+		&s.window5hStart, &s.window1dStart, &s.window7dStart,
+		&s.k.ConcurrencyLimit, &s.k.AnthropicCacheTTLMode, &s.deepseekToolEnabled,
+	}
+}
+
+func (s *apiKeyRowScanner) build() (*service.APIKey, error) {
+	k := &s.k
+	k.Key = s.keyPlain.String
+	k.KeyHash = s.keyHash.String
+	k.KeyPrefix = s.keyPrefix.String
+	k.GroupID = sqlNullInt64Ptr(s.groupID)
+	k.TeamID = sqlNullInt64Ptr(s.teamID)
+	k.LastUsedAt = sqlNullTimePtr(s.lastUsedAt)
+	k.KeyRotatedAt = sqlNullTimePtr(s.keyRotatedAt)
+	if len(s.ipWhitelistRaw) > 0 && string(s.ipWhitelistRaw) != "null" {
+		if err := json.Unmarshal(s.ipWhitelistRaw, &k.IPWhitelist); err != nil {
 			return nil, fmt.Errorf("unmarshal api_keys.ip_whitelist (id=%d): %w", k.ID, err)
 		}
 	}
-	if len(ipBlacklistRaw) > 0 && string(ipBlacklistRaw) != "null" {
-		if err := json.Unmarshal(ipBlacklistRaw, &k.IPBlacklist); err != nil {
+	if len(s.ipBlacklistRaw) > 0 && string(s.ipBlacklistRaw) != "null" {
+		if err := json.Unmarshal(s.ipBlacklistRaw, &k.IPBlacklist); err != nil {
 			return nil, fmt.Errorf("unmarshal api_keys.ip_blacklist (id=%d): %w", k.ID, err)
 		}
 	}
-	k.ExpiresAt = sqlNullTimePtr(expiresAt)
-	k.Window5hStart = sqlNullTimePtr(window5hStart)
-	k.Window1dStart = sqlNullTimePtr(window1dStart)
-	k.Window7dStart = sqlNullTimePtr(window7dStart)
+	k.ExpiresAt = sqlNullTimePtr(s.expiresAt)
+	k.Window5hStart = sqlNullTimePtr(s.window5hStart)
+	k.Window1dStart = sqlNullTimePtr(s.window1dStart)
+	k.Window7dStart = sqlNullTimePtr(s.window7dStart)
 	k.AnthropicCacheTTLMode = service.NormalizeAnthropicCacheTTLMode(k.AnthropicCacheTTLMode)
-	k.DeepSeekToolInjectionEnabled = &deepseekToolEnabled
-	return &k, nil
+	deepseekVal := s.deepseekToolEnabled
+	k.DeepSeekToolInjectionEnabled = &deepseekVal
+	return k, nil
+}
+
+func scanAPIKeyRow(rows *sql.Rows) (*service.APIKey, error) {
+	var s apiKeyRowScanner
+	if err := rows.Scan(s.dests()...); err != nil {
+		return nil, err
+	}
+	return s.build()
 }
 
 func queryAPIKeysList(ctx context.Context, q sqlQueryer, query string, args ...any) (out []*service.APIKey, err error) {
@@ -993,13 +1060,7 @@ func scanAccountRow(rows *sql.Rows) (*service.Account, error) {
 		return nil, err
 	}
 
-	var rawCreds map[string]any
-	if len(credentialsRaw) > 0 && string(credentialsRaw) != "null" {
-		if err := json.Unmarshal(credentialsRaw, &rawCreds); err != nil {
-			return nil, fmt.Errorf("unmarshal accounts.credentials (id=%d): %w", a.ID, err)
-		}
-	}
-	credentials, err := accountCredentialsFromStored(a.ID, rawCreds, sqlNullStringPtr(credentialsCipher))
+	credentials, err := accountCredentialsFromRawBytes(a.ID, credentialsRaw, sqlNullStringPtr(credentialsCipher))
 	if err != nil {
 		return nil, err
 	}
@@ -1013,7 +1074,7 @@ func scanAccountRow(rows *sql.Rows) (*service.Account, error) {
 	rm := rateMultiplier
 	a.Notes = sqlNullStringPtr(notes)
 	a.Credentials = credentials
-	a.Extra = copyJSONMap(extra)
+	a.Extra = extra
 	a.ProxyID = sqlNullInt64Ptr(proxyID)
 	a.ProxyFallbackOriginID = sqlNullInt64Ptr(proxyFallbackOriginID)
 	a.LoadFactor = sqlNullIntPtr(loadFactor)

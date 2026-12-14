@@ -70,9 +70,12 @@ func (c *Cache[T]) SetWithTTL(key string, value T, now time.Time, ttl time.Durat
 	c.SetWithTTLLimit(key, value, now, ttl, c.maxEntries)
 }
 
+const ttlCacheEvictSampleLimit = 32
+
 // SetWithTTLLimit stores value under key with an explicit TTL and entry capacity cap.
-// When full and key is new, expired entries are swept first; if still full, the entry
-// with the earliest expiration timestamp is evicted.
+// When full and key is new, up to ttlCacheEvictSampleLimit entries are sampled under
+// the write lock to sweep expired entries first and otherwise evict the earliest-expiring
+// sampled entry in O(1) bounded time.
 func (c *Cache[T]) SetWithTTLLimit(key string, value T, now time.Time, ttl time.Duration, maxEntries int) {
 	if c == nil {
 		return
@@ -89,23 +92,27 @@ func (c *Cache[T]) SetWithTTLLimit(key string, value T, now time.Time, ttl time.
 	}
 	if maxEntries > 0 && len(c.entries) >= maxEntries {
 		if _, exists := c.entries[key]; !exists {
+			var (
+				oldestKey string
+				oldestExp time.Time
+				sampled   int
+				evicted   int
+			)
 			for k, e := range c.entries {
 				if !now.Before(e.expiresAt) {
 					delete(c.entries, k)
+					evicted++
+				} else if oldestKey == "" || e.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = e.expiresAt
+				}
+				sampled++
+				if sampled >= ttlCacheEvictSampleLimit {
+					break
 				}
 			}
-			if len(c.entries) >= maxEntries {
-				var oldestKey string
-				var oldestExp time.Time
-				for k, e := range c.entries {
-					if oldestKey == "" || e.expiresAt.Before(oldestExp) {
-						oldestKey = k
-						oldestExp = e.expiresAt
-					}
-				}
-				if oldestKey != "" {
-					delete(c.entries, oldestKey)
-				}
+			if evicted == 0 && len(c.entries) >= maxEntries && oldestKey != "" {
+				delete(c.entries, oldestKey)
 			}
 		}
 	}

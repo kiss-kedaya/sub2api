@@ -249,11 +249,24 @@ func HasControlOrBackslash(s string) bool {
 // Canonical dotted-quad IPv4 addresses without a trailing dot (e.g. 8.8.8.8,
 // 127.0.0.1) return false; use IsBlockedHost or IsPublicResolvedIP to check
 // whether a canonical IP literal is routable/public.
+func looksLikeIPLiteral(host string) bool {
+	if len(host) == 0 {
+		return false
+	}
+	return (host[0] >= '0' && host[0] <= '9') || strings.IndexByte(host, ':') >= 0
+}
+
 func IsNonCanonicalIPv4Host(rawHost string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(rawHost))
+	trimmed := strings.TrimSpace(rawHost)
 	if trimmed == "" {
 		return false
 	}
+	// Every canonical or non-canonical IPv4 literal (decimal, shorthand, octal,
+	// hex 0x..., binary 0b..., trailing-dot) must start with an ASCII digit.
+	if trimmed[0] < '0' || trimmed[0] > '9' {
+		return false
+	}
+	trimmed = strings.ToLower(trimmed)
 	hadTrailingDot := strings.HasSuffix(trimmed, ".")
 	canonical := strings.TrimRight(trimmed, ".")
 	if canonical == "" {
@@ -262,20 +275,33 @@ func IsNonCanonicalIPv4Host(rawHost string) bool {
 	if addr, err := netip.ParseAddr(canonical); err == nil {
 		return hadTrailingDot && addr.Is4()
 	}
-	parts := strings.Split(canonical, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
+	// Scan up to 4 dot-separated parts without allocating a []string via strings.Split.
+	partCount := 0
+	rem := canonical
+	for {
+		partCount++
+		if partCount > 4 {
 			return false
 		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
+		dot := strings.IndexByte(rem, '.')
+		var part string
+		if dot < 0 {
+			part = rem
+		} else {
+			part = rem[:dot]
+		}
+		if part == "" || part[0] < '0' || part[0] > '9' {
+			return false
 		}
 		if !isNumericOrHexIPv4Part(part) {
-			return false
+			if _, err := strconv.ParseUint(part, 0, 64); err != nil {
+				return false
+			}
 		}
+		if dot < 0 {
+			break
+		}
+		rem = rem[dot+1:]
 	}
 	return true
 }
@@ -315,12 +341,16 @@ func isBlockedHost(rawHost string) bool {
 	if IsNonCanonicalIPv4Host(rawHost) {
 		return true
 	}
-	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	host := normalizeOutboundHost(rawHost)
+	host = strings.TrimRight(host, ".")
 	if host == "" {
 		return false
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
+	}
+	if !looksLikeIPLiteral(host) {
+		return false
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return !IsPublicResolvedIP(addr)

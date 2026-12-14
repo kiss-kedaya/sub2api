@@ -78,6 +78,25 @@ type GeminiMessagesCompatService struct {
 	settingService            *SettingService
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
+	asyncSessionWrites        gatewayAsyncWritePool
+}
+
+// EnableAsyncSessionWrites starts the bounded sharded background pool for
+// best-effort Gemini sticky-session Redis writes (TTL refresh / bind / delete).
+func (s *GeminiMessagesCompatService) EnableAsyncSessionWrites() {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Enable(defaultGatewayAsyncWriteWorkers, defaultGatewayAsyncWriteQueueSize)
+}
+
+// DrainAsyncSessionWrites flushes pending asynchronous Gemini sticky-session
+// writes during graceful shutdown.
+func (s *GeminiMessagesCompatService) DrainAsyncSessionWrites(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Stop(ctx)
 }
 
 func (s *GeminiMessagesCompatService) settingServiceForOutboundCap() *SettingService {
@@ -158,18 +177,18 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 
 	// 3. 查询可调度账户（强制平台模式：优先按分组查找，找不到再查全部）
 	// Query schedulable accounts (force platform mode: try group first, fallback to all)
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, platform, hasForcePlatform)
+	accounts, err := s.listSchedulableAccountPtrsOnce(ctx, groupID, platform, hasForcePlatform)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
 	// 强制平台模式下，分组中找不到账户时回退查询全部
 	if len(accounts) == 0 && groupID != nil && hasForcePlatform {
-		accounts, err = s.listSchedulableAccountsOnce(ctx, nil, platform, hasForcePlatform)
+		accounts, err = s.listSchedulableAccountPtrsOnce(ctx, nil, platform, hasForcePlatform)
 		if err != nil {
 			return nil, fmt.Errorf("query accounts failed: %w", err)
 		}
 	}
-	accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
+	accounts = applySchedulerFreshnessForRequestPtrs(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
 	// 4. 按优先级 + LRU 选择最佳账号
 	// Select best account by priority + LRU
 	selected := s.selectBestGeminiAccount(ctx, accounts, requestedModel, excludedIDs, platform, useMixedScheduling)
@@ -183,8 +202,12 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 
 	// 5. 设置粘性会话绑定
 	// Set sticky session binding
-	if sessionHash != "" {
-		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, selected.ID, geminiStickySessionTTL)
+	if sessionHash != "" && s.cache != nil {
+		gid := derefGroupID(groupID)
+		selectedID := selected.ID
+		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, cacheKey), "gemini_set_sticky_session", func(writeCtx context.Context) error {
+			return s.cache.SetSessionAccountID(writeCtx, gid, cacheKey, selectedID, geminiStickySessionTTL)
+		})
 	}
 
 	return s.hydrateSelectedAccount(ctx, selected)
@@ -265,8 +288,11 @@ func (s *GeminiMessagesCompatService) tryStickySessionHit(
 
 	// 检查账号是否需要清理粘性会话
 	// Check if sticky session should be cleared
+	gid := derefGroupID(groupID)
 	if shouldClearStickySession(account, requestedModel) {
-		_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
+		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, cacheKey), "gemini_delete_sticky_session", func(writeCtx context.Context) error {
+			return s.cache.DeleteSessionAccountID(writeCtx, gid, cacheKey)
+		})
 		return nil
 	}
 
@@ -278,7 +304,9 @@ func (s *GeminiMessagesCompatService) tryStickySessionHit(
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
-	_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), cacheKey, geminiStickySessionTTL)
+	_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, cacheKey), "gemini_refresh_sticky_ttl", func(writeCtx context.Context) error {
+		return s.cache.RefreshSessionTTL(writeCtx, gid, cacheKey, geminiStickySessionTTL)
+	})
 	return s.isolateSelectedAccount(account)
 }
 
@@ -370,7 +398,7 @@ func (s *GeminiMessagesCompatService) passesRateLimitPreCheckWithCache(ctx conte
 // Returns nil if no available account.
 func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	ctx context.Context,
-	accounts []Account,
+	accounts []*Account,
 	requestedModel string,
 	excludedIDs map[int64]struct{},
 	platform string,
@@ -379,8 +407,10 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	var selected *Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
 
-	for i := range accounts {
-		acc := &accounts[i]
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
 
 		// 跳过被排除的账号
 		if _, excluded := excludedIDs[acc.ID]; excluded {
@@ -406,17 +436,12 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	return selected
 }
 
-func (s *GeminiMessagesCompatService) buildPreCheckUsageResultMap(ctx context.Context, accounts []Account, requestedModel string) map[int64]bool {
+func (s *GeminiMessagesCompatService) buildPreCheckUsageResultMap(ctx context.Context, accounts []*Account, requestedModel string) map[int64]bool {
 	if s.rateLimitService == nil || requestedModel == "" || len(accounts) == 0 {
 		return nil
 	}
 
-	candidates := make([]*Account, 0, len(accounts))
-	for i := range accounts {
-		candidates = append(candidates, &accounts[i])
-	}
-
-	result, err := s.rateLimitService.PreCheckUsageBatch(ctx, candidates, requestedModel)
+	result, err := s.rateLimitService.PreCheckUsageBatch(ctx, accounts, requestedModel)
 	if err != nil {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini PreCheckBatch] failed: %v", err)
 	}
@@ -516,9 +541,9 @@ func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context
 	return hydrated, nil
 }
 
-func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
+func (s *GeminiMessagesCompatService) listSchedulableAccountPtrsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]*Account, error) {
 	if s.schedulerSnapshot != nil {
-		accounts, _, err := s.schedulerSnapshot.listSchedulableAccountsForRequest(ctx, groupID, platform, hasForcePlatform)
+		accounts, _, err := s.schedulerSnapshot.listSchedulableAccountPtrsForRequest(ctx, groupID, platform, hasForcePlatform)
 		return accounts, err
 	}
 
@@ -528,13 +553,23 @@ func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Co
 		queryPlatforms = []string{platform, PlatformAntigravity}
 	}
 
+	var accounts []Account
+	var err error
 	if groupID != nil {
-		return s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, queryPlatforms)
+		accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, queryPlatforms)
+	} else if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		accounts, err = s.accountRepo.ListSchedulableByPlatforms(ctx, queryPlatforms)
+	} else {
+		accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, queryPlatforms)
 	}
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
-		return s.accountRepo.ListSchedulableByPlatforms(ctx, queryPlatforms)
+	if err != nil || len(accounts) == 0 {
+		return nil, err
 	}
-	return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, queryPlatforms)
+	ptrs := make([]*Account, len(accounts))
+	for i := range accounts {
+		ptrs[i] = &accounts[i]
+	}
+	return ptrs, nil
 }
 
 func (s *GeminiMessagesCompatService) validateUpstreamBaseURL(raw string) (string, error) {
@@ -567,13 +602,13 @@ func (s *GeminiMessagesCompatService) validateUpstreamBaseURL(raw string) (strin
 // Antigravity accounts. Mixed routes must additionally respect the account opt-in.
 func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Context, groupID *int64, requireMixed bool) ([]string, error) {
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformAntigravity, false)
+	accounts, err := s.listSchedulableAccountPtrsOnce(ctx, groupID, PlatformAntigravity, false)
 	if err != nil {
 		return nil, err
 	}
 	seen := make(map[string]struct{})
 	for _, account := range accounts {
-		if account.Platform != PlatformAntigravity || (requireMixed && !account.IsMixedSchedulingEnabled()) {
+		if account == nil || account.Platform != PlatformAntigravity || (requireMixed && !account.IsMixedSchedulingEnabled()) {
 			continue
 		}
 		for model := range account.GetModelMapping() {
@@ -593,7 +628,7 @@ func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Cont
 // HasAntigravityAccounts 检查是否有可用的 antigravity 账户
 func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context, groupID *int64) (bool, error) {
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformAntigravity, false)
+	accounts, err := s.listSchedulableAccountPtrsOnce(ctx, groupID, PlatformAntigravity, false)
 	if err != nil {
 		return false, err
 	}
@@ -610,14 +645,14 @@ func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context
 // 4) Any remaining Gemini accounts (fallback)
 func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx context.Context, groupID *int64) (*Account, error) {
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, true)
+	accounts, err := s.listSchedulableAccountPtrsOnce(ctx, groupID, PlatformGemini, true)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
 	if len(accounts) == 0 {
 		return nil, errors.New("no available Gemini accounts")
 	}
-	accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
+	accounts = applySchedulerFreshnessForRequestPtrs(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
 	if len(accounts) == 0 {
 		return nil, errors.New("no available Gemini accounts after freshness validation")
 	}
@@ -653,8 +688,10 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 	}
 
 	var selected *Account
-	for i := range accounts {
-		acc := &accounts[i]
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
 		if selected == nil {
 			selected = acc
 			continue

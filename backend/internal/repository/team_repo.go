@@ -656,6 +656,7 @@ func sumUnsettledPersonalSettlementsTx(ctx context.Context, tx *sql.Tx, userID i
 		WHERE s.user_id = $1
 			AND s.team_id IS NULL
 			AND s.status IN (0, 1, 2, 3)
+			AND s.user_id > 0
 	`, userID).Scan(&unsettledRaw); err != nil {
 		return decimal.Zero, err
 	}

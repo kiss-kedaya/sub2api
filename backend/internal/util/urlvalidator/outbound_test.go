@@ -550,3 +550,34 @@ func TestOutboundHostDNSCache_ConcurrentRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestValidateOutboundHost_CachedFastPathZeroAllocAndNonCanonicalIPv4Blocked(t *testing.T) {
+	// Not t.Parallel(): exercises process-level default cache.
+	restore := SetResolveOutboundHostForTest(func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	defer restore()
+
+	// Warm validated domain host into cache.
+	require.NoError(t, ValidateOutboundHost(context.Background(), "api.openai.com", false))
+
+	// Cached lowercase canonical domain hit must allocate 0 bytes/op.
+	allocs := testing.AllocsPerRun(50, func() {
+		if err := ValidateOutboundHost(context.Background(), "api.openai.com", false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	require.Zero(t, allocs, "cached validated domain host should allocate 0 on hot path")
+
+	// Non-canonical IPv4 forms must remain rejected even with cache active.
+	for _, host := range []string{"127.1", "0177.0.0.1", "2130706433", "0x7f.1", "0x7f000001"} {
+		require.ErrorIs(t, ValidateOutboundHost(context.Background(), host, false), ErrOutboundTargetNotAllowed, host)
+	}
+
+	// Canceled context must still fail closed even when host is cached.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledErr := ValidateOutboundHost(canceledCtx, "api.openai.com", false)
+	require.ErrorIs(t, canceledErr, ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, canceledErr, ErrOutboundDNSLookupFailed)
+}

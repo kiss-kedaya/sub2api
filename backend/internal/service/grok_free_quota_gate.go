@@ -104,6 +104,13 @@ func (s *defaultOpenAIAccountScheduler) filterGrokFreeQuotaAccounts(ctx context.
 	return filterGrokFreeQuotaAccountsCore(ctx, s.service.cfg, s.service.usageLogRepo, &s.grokFreeQuotaGateCache, accounts)
 }
 
+func (s *defaultOpenAIAccountScheduler) filterGrokFreeQuotaAccountPtrs(ctx context.Context, accounts []*Account) []*Account {
+	if s == nil || s.service == nil {
+		return accounts
+	}
+	return filterGrokFreeQuotaAccountPtrsCore(ctx, s.service.cfg, s.service.usageLogRepo, &s.grokFreeQuotaGateCache, accounts)
+}
+
 // filterGrokFreeQuotaAccountsForGateway applies the same soft gate on Gateway
 // scheduling (e.g. /v1/web_search) so free accounts near local 95%/1M are not
 // still selected for native search while Responses soft-gates them out.

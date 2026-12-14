@@ -103,6 +103,13 @@ func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
 			h.gatewayService.DrainAsyncSessionWrites(ctx)
 		}()
 	}
+	if h.geminiCompatService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.geminiCompatService.DrainAsyncSessionWrites(ctx)
+		}()
+	}
 	if h.userService != nil {
 		wg.Add(1)
 		go func() {

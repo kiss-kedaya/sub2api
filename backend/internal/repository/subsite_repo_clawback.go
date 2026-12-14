@@ -58,6 +58,7 @@ func sumUnsettledPersonalSettlementsQuery(ctx context.Context, q subsiteSQLQueri
 		WHERE s.user_id = $1
 		  AND s.team_id IS NULL
 		  AND s.status IN (0, 1, 2, 3)
+		  AND s.user_id > 0
 	`, userID).Scan(&unsettledStr); err != nil {
 		return decimal.Zero, err
 	}

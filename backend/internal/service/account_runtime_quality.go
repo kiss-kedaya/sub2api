@@ -3,6 +3,7 @@ package service
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,9 +26,10 @@ type accountRuntimeQualityEntry struct {
 }
 
 type AccountRuntimeQuality struct {
-	mu      sync.Mutex
-	entries map[int64]*accountRuntimeQualityEntry
-	now     func() time.Time
+	mu         sync.RWMutex
+	entryCount atomic.Int64
+	entries    map[int64]*accountRuntimeQualityEntry
+	now        func() time.Time
 }
 
 func NewAccountRuntimeQuality() *AccountRuntimeQuality {
@@ -65,6 +67,9 @@ func (q *AccountRuntimeQuality) ObserveFailure(accountID int64) {
 	now := q.clock()
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.entries == nil {
+		q.entries = make(map[int64]*accountRuntimeQualityEntry)
+	}
 	if len(q.entries) >= accountRuntimeQualityMaxEntries {
 		q.evictLocked(now)
 	}
@@ -76,11 +81,12 @@ func (q *AccountRuntimeQuality) ObserveFailure(accountID int64) {
 	}
 	entry.errorRate = accountRuntimeQualityAlpha + (1-accountRuntimeQualityAlpha)*previous
 	entry.updatedAt = now
+	q.entryCount.Store(int64(len(q.entries)))
 }
 
 // ObserveSuccess records one successful request; it pulls the error rate down.
 func (q *AccountRuntimeQuality) ObserveSuccess(accountID int64) {
-	if q == nil || accountID <= 0 {
+	if q == nil || accountID <= 0 || q.entryCount.Load() == 0 {
 		return
 	}
 	now := q.clock()
@@ -94,18 +100,20 @@ func (q *AccountRuntimeQuality) ObserveSuccess(accountID int64) {
 	entry.updatedAt = now
 	if entry.errorRate < 1e-4 {
 		delete(q.entries, accountID)
+		q.entryCount.Store(int64(len(q.entries)))
 	}
 }
 
 // ErrorRate returns the decayed error rate, 0 when unknown.
 func (q *AccountRuntimeQuality) ErrorRate(accountID int64) float64 {
-	if q == nil || accountID <= 0 {
+	if q == nil || accountID <= 0 || q.entryCount.Load() == 0 {
 		return 0
 	}
 	now := q.clock()
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.decayedLocked(q.entries[accountID], now)
+	q.mu.RLock()
+	rate := q.decayedLocked(q.entries[accountID], now)
+	q.mu.RUnlock()
+	return rate
 }
 
 // Score blends the observed error rate with the current load into 0..1. An
@@ -124,6 +132,7 @@ func (q *AccountRuntimeQuality) evictLocked(now time.Time) {
 			delete(q.entries, id)
 		}
 	}
+	q.entryCount.Store(int64(len(q.entries)))
 }
 
 // selectByRuntimeQuality picks the healthiest candidate inside one
@@ -137,8 +146,65 @@ func (s *GatewayService) selectByRuntimeQuality(candidates []accountWithLoad, pr
 		return selectByLRU(candidates, preferOAuth)
 	}
 	quality := s.rateLimitService.accountRuntime
+
+	// Steady-state lock-free & alloc-free fast path: when no fault entries are tracked,
+	// every account has errorRate == 0 (health == 1.0), so score depends only on loadRate.
+	if quality.entryCount.Load() == 0 {
+		bestScore := math.Inf(-1)
+		bestIdx := -1
+		validCount := 0
+		tieCount := 0
+		for i, candidate := range candidates {
+			if candidate.account == nil {
+				continue
+			}
+			validCount++
+			loadRate := 0.0
+			if candidate.loadInfo != nil {
+				loadRate = float64(candidate.loadInfo.LoadRate)
+			}
+			score := 0.5 + 0.5*(1-clampUnit(loadRate/100))
+			switch {
+			case score > bestScore+1e-9:
+				bestScore = score
+				bestIdx = i
+				tieCount = 1
+			case math.Abs(score-bestScore) <= 1e-9:
+				tieCount++
+			}
+		}
+		if validCount == 0 || tieCount == len(candidates) {
+			return selectByLRU(candidates, preferOAuth)
+		}
+		if tieCount == 1 && bestIdx >= 0 {
+			winner := candidates[bestIdx]
+			return &winner
+		}
+		best := make([]accountWithLoad, 0, tieCount)
+		for _, candidate := range candidates {
+			if candidate.account == nil {
+				continue
+			}
+			loadRate := 0.0
+			if candidate.loadInfo != nil {
+				loadRate = float64(candidate.loadInfo.LoadRate)
+			}
+			score := 0.5 + 0.5*(1-clampUnit(loadRate/100))
+			if math.Abs(score-bestScore) <= 1e-9 {
+				best = append(best, candidate)
+			}
+		}
+		if len(best) == 0 {
+			return selectByLRU(candidates, preferOAuth)
+		}
+		return selectByLRU(best, preferOAuth)
+	}
+
+	// Non-empty fault table: single clock read + single shared RLock across the batch.
+	now := quality.clock()
 	bestScore := math.Inf(-1)
 	best := make([]accountWithLoad, 0, len(candidates))
+	quality.mu.RLock()
 	for _, candidate := range candidates {
 		if candidate.account == nil {
 			continue
@@ -147,7 +213,13 @@ func (s *GatewayService) selectByRuntimeQuality(candidates []accountWithLoad, pr
 		if candidate.loadInfo != nil {
 			loadRate = float64(candidate.loadInfo.LoadRate)
 		}
-		score := quality.Score(candidate.account.ID, loadRate)
+		var errRate float64
+		if candidate.account.ID > 0 {
+			errRate = quality.decayedLocked(quality.entries[candidate.account.ID], now)
+		}
+		health := 1 - clampUnit(errRate)
+		load := 1 - clampUnit(loadRate/100)
+		score := health*0.5 + load*0.5
 		switch {
 		case score > bestScore+1e-9:
 			bestScore = score
@@ -156,6 +228,7 @@ func (s *GatewayService) selectByRuntimeQuality(candidates []accountWithLoad, pr
 			best = append(best, candidate)
 		}
 	}
+	quality.mu.RUnlock()
 	if len(best) == 0 {
 		return selectByLRU(candidates, preferOAuth)
 	}

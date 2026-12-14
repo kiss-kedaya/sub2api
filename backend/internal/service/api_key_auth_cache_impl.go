@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,6 +42,16 @@ type TeamAuthEpochCache interface {
 type UserAuthEpochCache interface {
 	GetUserAuthEpoch(ctx context.Context, userID int64) (int64, error)
 	BumpUserAuthEpoch(ctx context.Context, userID int64) (int64, error)
+}
+
+// AuthCacheBatchReader is an optional extension on APIKeyCache that fetches both
+// personal and team L2 auth cache entries in a single Redis round trip.
+type AuthCacheBatchReader interface {
+	MGetAuthCache(ctx context.Context, personalKey, teamKey string) (personal *APIKeyAuthCacheEntry, team *APIKeyAuthCacheEntry, err error)
+}
+
+type groupSubsiteOnlyBatchReader interface {
+	ListSubsiteOnlyFlagsByIDs(ctx context.Context, ids []int64) (map[int64]bool, error)
 }
 
 func formatUserAuthCacheInvalidation(userID, epoch int64) string {
@@ -451,8 +459,7 @@ func (s *APIKeyService) StopAuthCacheInvalidationSubscriber() {
 }
 
 func (s *APIKeyService) authCacheKey(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
+	return HashAPIKey(key)
 }
 
 func (s *APIKeyService) authTeamCacheKey(key string) string {
@@ -489,58 +496,80 @@ func (s *APIKeyService) getAuthCacheEntryL1ForPlaintext(key, personalCacheKey st
 	return nil, "", false
 }
 
+func (s *APIKeyService) validateAndPromotePersonalL2Entry(ctx context.Context, personalCacheKey string, entry *APIKeyAuthCacheEntry) (*APIKeyAuthCacheEntry, string, bool) {
+	if entry != nil && entry.Snapshot != nil && entry.Snapshot.UserID > 0 && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
+		uid := entry.Snapshot.UserID
+		if entry.Snapshot.UserAuthEpoch < s.getLocalUserAuthEpoch(uid) {
+			return nil, "", false
+		}
+		if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
+			redisEpoch, epochErr := epochCache.GetUserAuthEpoch(ctx, uid)
+			if epochErr != nil {
+				return nil, "", false
+			}
+			if redisEpoch > s.getLocalUserAuthEpoch(uid) {
+				s.advanceLocalUserAuthEpoch(uid, redisEpoch)
+			}
+			if entry.Snapshot.UserAuthEpoch < redisEpoch {
+				return nil, "", false
+			}
+		}
+		entry.Snapshot.userLocalAuthGen = s.getLocalUserAuthGen(uid)
+	}
+	prepareAuthCacheEntryForL1(entry)
+	s.setAuthCacheL1(personalCacheKey, entry)
+	return entry, personalCacheKey, true
+}
+
+func (s *APIKeyService) validateAndPromoteTeamL2Entry(ctx context.Context, teamCacheKey string, entry *APIKeyAuthCacheEntry) (*APIKeyAuthCacheEntry, string, bool) {
+	if entry != nil && entry.Snapshot != nil && entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 {
+		tid := *entry.Snapshot.TeamID
+		if entry.Snapshot.TeamAuthEpoch < s.getLocalTeamAuthEpoch(tid) {
+			return nil, "", false
+		}
+		if epochCache, ok := s.cache.(TeamAuthEpochCache); ok {
+			redisEpoch, epochErr := epochCache.GetTeamAuthEpoch(ctx, tid)
+			if epochErr != nil {
+				return nil, "", false
+			}
+			if redisEpoch > s.getLocalTeamAuthEpoch(tid) {
+				s.advanceLocalTeamAuthEpoch(tid, redisEpoch)
+			}
+			if entry.Snapshot.TeamAuthEpoch < redisEpoch {
+				return nil, "", false
+			}
+		}
+		entry.Snapshot.teamLocalAuthGen = s.getLocalTeamAuthGen(tid)
+	}
+	prepareAuthCacheEntryForL1(entry)
+	s.setAuthCacheL1(teamCacheKey, entry)
+	return entry, teamCacheKey, true
+}
+
 func (s *APIKeyService) getAuthCacheEntryL2ForPlaintext(ctx context.Context, key, personalCacheKey string) (*APIKeyAuthCacheEntry, string, bool) {
 	if s.cache == nil || !s.authCfg.l2Enabled() {
 		return nil, "", false
 	}
-	if entry, err := s.cache.GetAuthCache(ctx, personalCacheKey); err == nil {
-		if entry != nil && entry.Snapshot != nil && entry.Snapshot.UserID > 0 && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
-			uid := entry.Snapshot.UserID
-			if entry.Snapshot.UserAuthEpoch < s.getLocalUserAuthEpoch(uid) {
-				return nil, "", false
-			}
-			if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
-				redisEpoch, epochErr := epochCache.GetUserAuthEpoch(ctx, uid)
-				if epochErr != nil {
-					return nil, "", false
-				}
-				if redisEpoch > s.getLocalUserAuthEpoch(uid) {
-					s.advanceLocalUserAuthEpoch(uid, redisEpoch)
-				}
-				if entry.Snapshot.UserAuthEpoch < redisEpoch {
-					return nil, "", false
-				}
-			}
-			entry.Snapshot.userLocalAuthGen = s.getLocalUserAuthGen(uid)
-		}
-		prepareAuthCacheEntryForL1(entry)
-		s.setAuthCacheL1(personalCacheKey, entry)
-		return entry, personalCacheKey, true
-	}
 	teamCacheKey := s.authTeamCacheKey(key)
-	if entry, err := s.cache.GetAuthCache(ctx, teamCacheKey); err == nil {
-		if entry != nil && entry.Snapshot != nil && entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 {
-			tid := *entry.Snapshot.TeamID
-			if entry.Snapshot.TeamAuthEpoch < s.getLocalTeamAuthEpoch(tid) {
-				return nil, "", false
-			}
-			if epochCache, ok := s.cache.(TeamAuthEpochCache); ok {
-				redisEpoch, epochErr := epochCache.GetTeamAuthEpoch(ctx, tid)
-				if epochErr != nil {
-					return nil, "", false
-				}
-				if redisEpoch > s.getLocalTeamAuthEpoch(tid) {
-					s.advanceLocalTeamAuthEpoch(tid, redisEpoch)
-				}
-				if entry.Snapshot.TeamAuthEpoch < redisEpoch {
-					return nil, "", false
-				}
-			}
-			entry.Snapshot.teamLocalAuthGen = s.getLocalTeamAuthGen(tid)
+	if batchCache, ok := s.cache.(AuthCacheBatchReader); ok {
+		personalEntry, teamEntry, err := batchCache.MGetAuthCache(ctx, personalCacheKey, teamCacheKey)
+		if err != nil {
+			return nil, "", false
 		}
-		prepareAuthCacheEntryForL1(entry)
-		s.setAuthCacheL1(teamCacheKey, entry)
-		return entry, teamCacheKey, true
+		// Preserve exact personal-before-team precedence (including stale rejection).
+		if personalEntry != nil {
+			return s.validateAndPromotePersonalL2Entry(ctx, personalCacheKey, personalEntry)
+		}
+		if teamEntry != nil {
+			return s.validateAndPromoteTeamL2Entry(ctx, teamCacheKey, teamEntry)
+		}
+		return nil, "", false
+	}
+	if entry, err := s.cache.GetAuthCache(ctx, personalCacheKey); err == nil {
+		return s.validateAndPromotePersonalL2Entry(ctx, personalCacheKey, entry)
+	}
+	if entry, err := s.cache.GetAuthCache(ctx, teamCacheKey); err == nil {
+		return s.validateAndPromoteTeamL2Entry(ctx, teamCacheKey, entry)
 	}
 	return nil, "", false
 }
@@ -792,22 +821,49 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 		loaded[apiKey.Group.ID] = apiKey.Group
 	}
 	filteredIDs := make([]int64, 0, len(candidateIDs))
-	for _, gid := range candidateIDs {
-		g, ok := loaded[gid]
-		if !ok {
-			fetched, err := s.groupRepo.GetByIDLite(ctx, gid)
-			if err != nil && !errors.Is(err, ErrGroupNotFound) {
-				return fmt.Errorf("load route group %d: %w", gid, err)
-			}
-			if fetched != nil {
-				g = fetched
-				loaded[gid] = g
+	if batchReader, ok := s.groupRepo.(groupSubsiteOnlyBatchReader); ok {
+		missingIDs := make([]int64, 0, len(candidateIDs))
+		for _, gid := range candidateIDs {
+			if _, exists := loaded[gid]; !exists {
+				missingIDs = append(missingIDs, gid)
 			}
 		}
-		if g != nil && g.IsSubsiteOnly() {
-			continue
+		var flags map[int64]bool
+		if len(missingIDs) > 0 {
+			var err error
+			flags, err = batchReader.ListSubsiteOnlyFlagsByIDs(ctx, missingIDs)
+			if err != nil {
+				return fmt.Errorf("load route group subsite flags: %w", err)
+			}
 		}
-		filteredIDs = append(filteredIDs, gid)
+		for _, gid := range candidateIDs {
+			if g, exists := loaded[gid]; exists {
+				if g != nil && g.IsSubsiteOnly() {
+					continue
+				}
+			} else if flags[gid] {
+				continue
+			}
+			filteredIDs = append(filteredIDs, gid)
+		}
+	} else {
+		for _, gid := range candidateIDs {
+			g, ok := loaded[gid]
+			if !ok {
+				fetched, err := s.groupRepo.GetByIDLite(ctx, gid)
+				if err != nil && !errors.Is(err, ErrGroupNotFound) {
+					return fmt.Errorf("load route group %d: %w", gid, err)
+				}
+				if fetched != nil {
+					g = fetched
+					loaded[gid] = g
+				}
+			}
+			if g != nil && g.IsSubsiteOnly() {
+				continue
+			}
+			filteredIDs = append(filteredIDs, gid)
+		}
 	}
 	if len(filteredIDs) == len(candidateIDs) {
 		return nil
@@ -816,7 +872,17 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 	if primaryWasSubsiteOnly {
 		var promoted *Group
 		for _, gid := range filteredIDs {
-			g := loaded[gid]
+			g, ok := loaded[gid]
+			if !ok {
+				fetched, err := s.groupRepo.GetByIDLite(ctx, gid)
+				if err != nil && !errors.Is(err, ErrGroupNotFound) {
+					return fmt.Errorf("load route group %d: %w", gid, err)
+				}
+				if fetched != nil {
+					g = fetched
+					loaded[gid] = g
+				}
+			}
 			if g == nil || !g.IsActiveForMainSite() || g.IsSelfOperated() {
 				continue
 			}
@@ -956,17 +1022,22 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		},
 	}
 
-	// 填充 (user, group) RPM override —— snapshot 构建时查一次 DB，后续请求零 DB 往返。
-	if apiKey.GroupID != nil && *apiKey.GroupID > 0 && s.userGroupRateRepo != nil {
-		override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
-		if err == nil {
-			snapshot.User.UserGroupRPMOverride = override
+	// 填充 (user, group) RPM override —— snapshot 构建时优先复用单查询预加载结果，否则查一次 DB。
+	if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		if apiKey.User.UserGroupRPMOverrideGroupID == *apiKey.GroupID {
+			snapshot.User.UserGroupRPMOverride = apiKey.User.UserGroupRPMOverride
 			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
-		} else {
-			// Mark the optional override as resolved for THIS group even when the
-			// control-plane lookup is temporarily unavailable, preventing a per-request
-			// DB retry storm while keeping other groups isolated via GroupID matching.
-			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
+		} else if s.userGroupRateRepo != nil {
+			override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
+			if err == nil {
+				snapshot.User.UserGroupRPMOverride = override
+				snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
+			} else {
+				// Mark the optional override as resolved for THIS group even when the
+				// control-plane lookup is temporarily unavailable, preventing a per-request
+				// DB retry storm while keeping other groups isolated via GroupID matching.
+				snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
+			}
 		}
 	}
 	if apiKey.Group != nil {
@@ -1081,6 +1152,12 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 	return snapshot
 }
 
+type materializedAuthAPIKey struct {
+	apiKey APIKey
+	user   User
+	group  Group
+}
+
 func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapshot, precomputedKeyHash ...string) *APIKey {
 	if snapshot == nil {
 		return nil
@@ -1091,7 +1168,33 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	} else {
 		keyHash = HashAPIKeyForScope(key, snapshot.TeamID)
 	}
-	apiKey := &APIKey{
+	// Allocate APIKey + User + Group in one contiguous block to cut L1-hit heap churn.
+	mat := &materializedAuthAPIKey{
+		user: User{
+			ID:                                snapshot.User.ID,
+			Status:                            snapshot.User.Status,
+			Role:                              snapshot.User.Role,
+			Balance:                           snapshot.User.Balance,
+			Concurrency:                       snapshot.User.Concurrency,
+			AllowedGroups:                     snapshot.User.AllowedGroups,
+			Email:                             snapshot.User.Email,
+			Username:                          snapshot.User.Username,
+			BalanceNotifyEnabled:              snapshot.User.BalanceNotifyEnabled,
+			RestrictPublicGroups:              snapshot.User.RestrictPublicGroups,
+			BalanceNotifyThresholdType:        snapshot.User.BalanceNotifyThresholdType,
+			BalanceNotifyThreshold:            snapshot.User.BalanceNotifyThreshold,
+			BalanceNotifyExtraEmails:          snapshot.User.BalanceNotifyExtraEmails,
+			BalanceNotifyPrimaryEmailDisabled: snapshot.User.BalanceNotifyPrimaryEmailDisabled,
+			TotalRecharged:                    snapshot.User.TotalRecharged,
+			RPMLimit:                          snapshot.User.RPMLimit,
+			UserGroupRPMOverride:              snapshot.User.UserGroupRPMOverride,
+			UserGroupRPMOverrideGroupID:       snapshot.User.UserGroupRPMOverrideGroupID,
+			SubsiteID:                         cloneInt64Pointer(snapshot.User.SubsiteID),
+			BalanceDisabled:                   snapshot.User.BalanceDisabled,
+		},
+	}
+	apiKey := &mat.apiKey
+	*apiKey = APIKey{
 		ID:            snapshot.APIKeyID,
 		UserID:        snapshot.UserID,
 		GroupID:       snapshot.GroupID,
@@ -1115,31 +1218,10 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		AnthropicCacheTTLMode:        NormalizeAnthropicCacheTTLMode(snapshot.AnthropicCacheTTLMode),
 		DeepSeekToolInjectionEnabled: snapshot.DeepSeekToolInjectionEnabled,
 		ConcurrencyLimit:             snapshot.ConcurrencyLimit,
-		User: &User{
-			ID:                                snapshot.User.ID,
-			Status:                            snapshot.User.Status,
-			Role:                              snapshot.User.Role,
-			Balance:                           snapshot.User.Balance,
-			Concurrency:                       snapshot.User.Concurrency,
-			AllowedGroups:                     snapshot.User.AllowedGroups,
-			Email:                             snapshot.User.Email,
-			Username:                          snapshot.User.Username,
-			BalanceNotifyEnabled:              snapshot.User.BalanceNotifyEnabled,
-			RestrictPublicGroups:              snapshot.User.RestrictPublicGroups,
-			BalanceNotifyThresholdType:        snapshot.User.BalanceNotifyThresholdType,
-			BalanceNotifyThreshold:            snapshot.User.BalanceNotifyThreshold,
-			BalanceNotifyExtraEmails:          snapshot.User.BalanceNotifyExtraEmails,
-			BalanceNotifyPrimaryEmailDisabled: snapshot.User.BalanceNotifyPrimaryEmailDisabled,
-			TotalRecharged:                    snapshot.User.TotalRecharged,
-			RPMLimit:                          snapshot.User.RPMLimit,
-			UserGroupRPMOverride:              snapshot.User.UserGroupRPMOverride,
-			UserGroupRPMOverrideGroupID:       snapshot.User.UserGroupRPMOverrideGroupID,
-			SubsiteID:                         cloneInt64Pointer(snapshot.User.SubsiteID),
-			BalanceDisabled:                   snapshot.User.BalanceDisabled,
-		},
+		User:                         &mat.user,
 	}
 	if snapshot.Group != nil {
-		apiKey.Group = &Group{
+		mat.group = Group{
 			ID:                        snapshot.Group.ID,
 			Name:                      snapshot.Group.Name,
 			Platform:                  snapshot.Group.Platform,
@@ -1222,6 +1304,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			SubsiteID:                       cloneInt64Pointer(snapshot.Group.SubsiteID),
 			SelfOperatedFundingMode:         cloneStringPtr(snapshot.Group.SelfOperatedFundingMode),
 		}
+		apiKey.Group = &mat.group
 	}
 	if snapshot.Team != nil {
 		apiKey.Team = &APIKeyTeamContext{
@@ -1251,7 +1334,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	if snapshot.ipRulesCompiled {
 		apiKey.CompiledIPWhitelist = snapshot.compiledIPWhitelist
 		apiKey.CompiledIPBlacklist = snapshot.compiledIPBlacklist
-	} else {
+	} else if len(snapshot.IPWhitelist) > 0 || len(snapshot.IPBlacklist) > 0 {
 		s.compileAPIKeyIPRules(apiKey)
 	}
 	return apiKey
