@@ -824,6 +824,8 @@ const (
 	SubsiteUsageErrorsMaxWindow = 30 * 24 * time.Hour
 	// SubsiteUsageErrorsMaxPageSize caps page size for subsite error log lists.
 	SubsiteUsageErrorsMaxPageSize = 100
+	// SubsiteUsageErrorsMaxPage caps page number so offset cannot inflate boundedListCountLimit.
+	SubsiteUsageErrorsMaxPage = 500
 )
 
 // ListSubsiteErrorLogs returns bounded, tenant-isolated, white-label customer
@@ -873,6 +875,9 @@ func (s *OpsService) ListSubsiteErrorLogs(
 
 	if f.Page <= 0 {
 		f.Page = 1
+	}
+	if f.Page > SubsiteUsageErrorsMaxPage {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "page cannot exceed 500")
 	}
 	if f.PageSize <= 0 {
 		f.PageSize = 20

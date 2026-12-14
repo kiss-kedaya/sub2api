@@ -1134,6 +1134,10 @@ func (h *SubsiteAdminHandler) ListUsageErrors(c *gin.Context) {
 	}
 
 	page, pageSize := response.ParsePagination(c)
+	if page > service.SubsiteUsageErrorsMaxPage {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "page cannot exceed 500", "INVALID_REQUEST", nil)
+		return
+	}
 	if pageSize > service.SubsiteUsageErrorsMaxPageSize {
 		pageSize = service.SubsiteUsageErrorsMaxPageSize
 	}

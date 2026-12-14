@@ -128,6 +128,20 @@ func TestListSubsiteErrorLogs_EnforcesStrictBoundsAndTenantIsolation(t *testing.
 	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{RequestID: "*abc"}, nil)
 	require.Error(t, err)
 	require.True(t, infraerrors.IsBadRequest(err))
+
+	// page > 500 rejected to prevent boundedListCountLimit offset inflation
+	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{Page: SubsiteUsageErrorsMaxPage + 1}, nil)
+	require.Error(t, err)
+	require.True(t, infraerrors.IsBadRequest(err))
+
+	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{Page: 1000000}, nil)
+	require.Error(t, err)
+	require.True(t, infraerrors.IsBadRequest(err))
+
+	// Boundary page == 500 allowed
+	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{Page: SubsiteUsageErrorsMaxPage}, nil)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteUsageErrorsMaxPage, stub.gotFilter.Page)
 }
 
 func TestSubsiteUsageError_WhiteLabelRedaction_DistributedVsSelfOperated(t *testing.T) {

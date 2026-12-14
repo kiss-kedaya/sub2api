@@ -191,6 +191,17 @@ func TestSubsiteUsageErrorsHandler_SecurityMatrix(t *testing.T) {
 		wShort := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?start_date=2026-12-01&end_date=2026-12-05&request_id=^ab", nil)
 		require.Equal(t, http.StatusBadRequest, wShort.Code)
 
+		opsRepo.listCalls = 0
+		wHugePage := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=1000000", nil)
+		require.Equal(t, http.StatusBadRequest, wHugePage.Code)
+		wPage501 := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=501", nil)
+		require.Equal(t, http.StatusBadRequest, wPage501.Code)
+		require.Zero(t, opsRepo.listCalls, "page > 500 must be rejected before querying ops_error_logs")
+
+		wPage500 := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=500", nil)
+		require.Equal(t, http.StatusOK, wPage500.Code, wPage500.Body.String())
+		require.Equal(t, 500, opsRepo.lastFilter.Page)
+
 		wOK := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page_size=500&query=trgm_attack&account_id=7001&phase=upstream&category=upstream&request_id=^req-sub", nil)
 		require.Equal(t, http.StatusOK, wOK.Code, wOK.Body.String())
 		require.NotNil(t, opsRepo.lastFilter)
