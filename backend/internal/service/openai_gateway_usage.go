@@ -710,6 +710,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		Stream:                   usageLog.Stream,
 		OpenAIWSMode:             usageLog.OpenAIWSMode,
 		ClaudeRefusal:            result.Usage.Refusal,
+		PolicyRefusalBilled:      result.PolicyRefusalBilled,
 		ClientDisconnect:         result.ClientDisconnect,
 		NonBillableUpstreamError: nonBillableUpstreamError,
 		OutputTokens:             usageLog.OutputTokens,

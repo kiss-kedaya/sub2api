@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -3881,7 +3882,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				if isKeepaliveObj && framer.SuppressKeepalive() {
 					continue
 				}
-				if !isKeepaliveObj {
+				isPresetFiller := !framer.IsErrorEvent() && !isKeepaliveObj && zerooutputdiag.IsGeminiPresetFillerPayload(rawBytes)
+				if !isKeepaliveObj && !isPresetFiller {
 					sawDataEvent = true
 				}
 				sig, ok := detectGeminiResponseSignal(rawBytes, framer.EventType())
@@ -3903,7 +3905,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				if observeGrounding != nil {
 					observeGrounding(rawBytes)
 				}
-				observedBytes := meter.observe(rawBytes)
+				var observedBytes int
+				if !isPresetFiller {
+					observedBytes = meter.observe(rawBytes)
+				}
 				observer.ObserveGemini(rawBytes)
 				observeGeminiImageOutputs(c, rawBytes)
 				if upstreamFinancialFailureEnvelope(rawBytes) {
@@ -3920,7 +3925,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					directOutcome.MarkTextDelta()
 				}
 
-				if firstTokenMs == nil && !isKeepaliveObj {
+				if firstTokenMs == nil && !isKeepaliveObj && !isPresetFiller {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}

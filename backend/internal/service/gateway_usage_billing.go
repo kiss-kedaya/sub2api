@@ -1731,6 +1731,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		Stream:                   usageLog.Stream,
 		OpenAIWSMode:             usageLog.OpenAIWSMode,
 		ClaudeRefusal:            claudeRefusal,
+		PolicyRefusalBilled:      result.PolicyRefusalBilled,
 		ClientDisconnect:         result.ClientDisconnect,
 		NonBillableUpstreamError: nonBillableUpstreamError,
 		OutputTokens:             usageLog.OutputTokens,

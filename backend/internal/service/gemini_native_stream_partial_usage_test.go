@@ -144,3 +144,52 @@ func TestGeminiForwardNative_UpstreamReadErrorPreservesObservedUsageAndInvariant
 		}
 	})
 }
+
+func TestGeminiForwardNative_PresetFillerDoesNotCountAsTTFTOrDeliveredOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reqBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	target := "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+	presetChunk := `data: {"candidates":[{"content":{"parts":[{"text":"**Thinking**\nSynthetic relay filler","thought":true}],"role":"model"},"index":0}],"modelVersion":"gemini-2.5-pro","origin":"preset","responseId":"interaction_1"}` + "\n\n"
+	realFinalChunk := `data: {"candidates":[{"content":{"parts":[{"text":"real answer"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":4,"totalTokenCount":16}}` + "\n\n"
+
+	t.Run("preset filler alone before EOF is relayed but leaves FirstTokenMs nil and IncompleteStream true", func(t *testing.T) {
+		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: presetChunk, err: io.EOF})
+		c, rec := newGeminiStreamReadErrTestCtx(target, reqBody)
+		account := geminiGoneAPIKeyAccount()
+
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-pro", "streamGenerateContent", true, reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Nil(t, res.FirstTokenMs, "synthetic preset filler must not record fake TTFT")
+		require.True(t, res.IncompleteStream)
+		require.Zero(t, res.Usage.OutputTokens)
+		require.Contains(t, rec.Body.String(), `"origin":"preset"`, "filler frame must still pass through downstream")
+	})
+
+	t.Run("preset filler followed by read error stays unbilled", func(t *testing.T) {
+		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: presetChunk, err: io.ErrUnexpectedEOF})
+		c, rec := newGeminiStreamReadErrTestCtx(target, reqBody)
+		account := geminiGoneAPIKeyAccount()
+
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-pro", "streamGenerateContent", true, reqBody)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Nil(t, res)
+		require.Contains(t, rec.Body.String(), `"origin":"preset"`)
+	})
+
+	t.Run("preset filler followed by real chunk records TTFT and usage cleanly", func(t *testing.T) {
+		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: presetChunk + realFinalChunk, err: io.EOF})
+		c, rec := newGeminiStreamReadErrTestCtx(target, reqBody)
+		account := geminiGoneAPIKeyAccount()
+
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-pro", "streamGenerateContent", true, reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.NotNil(t, res.FirstTokenMs)
+		require.False(t, res.IncompleteStream)
+		require.Equal(t, 12, res.Usage.InputTokens)
+		require.Equal(t, 4, res.Usage.OutputTokens)
+		require.Contains(t, rec.Body.String(), `"origin":"preset"`)
+		require.Contains(t, rec.Body.String(), "real answer")
+	})
+}
