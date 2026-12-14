@@ -110,11 +110,12 @@ func TestUpstreamChannelReadsAreSecretFreeWhileWritesAndRevealAreGated(t *testin
 }
 
 // 页面加载用的批量只读聚合即使实现成 POST，也不能被 mutating 规则误判成 step-up：
-// AccountsView 加载时会自动调用 today-stats/batch 与 usage/batch。
+// AccountsView 加载时会自动调用 today-stats/batch、usage/batch 与 cache-stats/batch。
 func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/admin/accounts/today-stats/batch",
 		"/api/v1/admin/accounts/usage/batch",
+		"/api/v1/admin/accounts/cache-stats/batch",
 	} {
 		resolved, ok := Resolve("POST", path)
 		if !ok {
@@ -123,11 +124,21 @@ func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 		if resolved.Class != ClassSecretFree || resolved.Reason != ReasonAccountUsageAggregate {
 			t.Fatalf("POST %s 应为 secret_free/%s，实际 %s/%s", path, ReasonAccountUsageAggregate, resolved.Class, resolved.Reason)
 		}
+		if IsMachineAllowlisted("POST", path) {
+			t.Fatalf("POST %s 不得进入机器白名单", path)
+		}
 		// 同一前缀的写操作仍必须要求 step-up。
 		write, ok := Resolve("POST", "/api/v1/admin/accounts/batch")
 		if !ok || write.Class != ClassStepUpRequired {
 			t.Fatalf("POST /api/v1/admin/accounts/batch 必须保持 step-up，实际 %+v", write)
 		}
+	}
+	groupCacheSummary, ok := Resolve("GET", "/api/v1/admin/accounts/group-cache-summary")
+	if !ok || groupCacheSummary.Class != ClassSecretFree || IsStepUpRequired("GET", "/api/v1/admin/accounts/group-cache-summary") {
+		t.Fatalf("GET /api/v1/admin/accounts/group-cache-summary 应为 secret_free，实际 %+v ok=%v", groupCacheSummary, ok)
+	}
+	if IsMachineAllowlisted("GET", "/api/v1/admin/accounts/group-cache-summary") {
+		t.Fatal("GET /api/v1/admin/accounts/group-cache-summary 不得进入机器白名单")
 	}
 	timerBatch, ok := Resolve("POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary")
 	if !ok || timerBatch.Class != ClassSecretFree || timerBatch.Reason != ReasonAccountTimerBatchSummary {

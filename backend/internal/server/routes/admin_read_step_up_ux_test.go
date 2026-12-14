@@ -36,6 +36,8 @@ func pageLoadReadRoutes() []adminroutepolicy.Route {
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/temp-unschedulable"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/today-stats/batch"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/usage/batch"},
+		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/cache-stats/batch"},
+		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/group-cache-summary"},
 		// 账号列表滚动后自动触发的自定义用量读取（只回用量数字）。
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/:id/custom-usage-query"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/custom-usage-batch"},
