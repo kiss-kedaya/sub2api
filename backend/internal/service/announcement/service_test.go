@@ -162,20 +162,21 @@ func TestAnnouncementService_VisibleForUserScopesQueryBeforeLimit(t *testing.T) 
 		subB: false,
 	})
 
-	// Main-site user -> ListActiveForScope receives SubsiteID == 0
+	// Main-site user -> ListActiveForScope receives SubsiteID == 0 and sees main announcements only
 	gotMain, err := svc.ListForUser(ctx, 1, false)
 	require.NoError(t, err)
 	require.True(t, annRepo.scopedCalled)
 	require.Equal(t, int64(0), annRepo.lastScope.SubsiteID)
 	require.Len(t, gotMain, 2)
 
-	// Subsite A user (show_main_announcements = true) -> receives SubsiteID=10, ShowMainAnnouncements=true
+	// Subsite A user -> strictly isolated to Subsite A (never sees main announcements even if ShowOnSubsites=true)
 	gotA, err := svc.ListForUser(ctx, 2, false)
 	require.NoError(t, err)
-	require.Equal(t, AnnouncementActiveScope{SubsiteID: subA, ShowMainAnnouncements: true}, annRepo.lastScope)
-	require.Len(t, gotA, 2)
+	require.Equal(t, AnnouncementActiveScope{SubsiteID: subA, ShowMainAnnouncements: false}, annRepo.lastScope)
+	require.Len(t, gotA, 1)
+	require.Equal(t, int64(3), gotA[0].Announcement.ID)
 
-	// Subsite B user (show_main_announcements = false) -> receives SubsiteID=20, ShowMainAnnouncements=false
+	// Subsite B user -> strictly isolated to Subsite B
 	gotB, err := svc.ListForUser(ctx, 3, false)
 	require.NoError(t, err)
 	require.Equal(t, AnnouncementActiveScope{SubsiteID: subB, ShowMainAnnouncements: false}, annRepo.lastScope)
@@ -212,12 +213,12 @@ func TestAnnouncementService_ListUserReadStatusIncludesSubsiteEligibility(t *tes
 	require.False(t, rows[1].Eligible, "subsite A user NOT eligible for main-only announcement")
 	require.False(t, rows[2].Eligible, "subsite B user NOT eligible for main-only announcement")
 
-	// Case 2: Main-site broadcast (ShowOnSubsites=true) -> main + subsite A (show_main=true), NOT subsite B (show_main=false)
+	// Case 2: Main-site announcement with legacy ShowOnSubsites=true -> still ONLY main user eligible (strict isolation)
 	annRepo.item = &Announcement{ID: 102, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
 	rows, _, err = svc.ListUserReadStatus(ctx, 102, pagination.PaginationParams{Page: 1, PageSize: 20}, "")
 	require.NoError(t, err)
 	require.True(t, rows[0].Eligible)
-	require.True(t, rows[1].Eligible)
+	require.False(t, rows[1].Eligible)
 	require.False(t, rows[2].Eligible)
 
 	// Case 3: Subsite A announcement -> ONLY subsite A user eligible

@@ -8,9 +8,60 @@
           :description="t('admin.announcements.description')"
         >
           <template #actions>
-            <UButton icon="i-lucide-plus" :label="t('admin.announcements.createAnnouncement')" @click="openCreateDialog" />
+            <UButton
+              icon="i-lucide-plus"
+              :label="activeScope === 'subsite' ? t('admin.announcements.createMainAnnouncement') : t('admin.announcements.createAnnouncement')"
+              @click="openCreateDialog"
+            />
           </template>
         </AdminPageHeader>
+
+        <!-- Main-site vs Subsite scope tabs (strictly separated) -->
+        <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            role="tablist"
+            :aria-label="t('admin.announcements.title')"
+            class="inline-flex w-fit items-center gap-1 rounded-xl bg-elevated/80 p-1 ring-1 ring-inset ring-default"
+          >
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeScope === 'main'"
+              data-testid="announcements-scope-main"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+              :class="activeScope === 'main'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-inset ring-default/70'
+                : 'text-muted hover:text-highlighted'"
+              @click="handleScopeChange('main')"
+            >
+              <UIcon name="i-lucide-home" class="size-4" :class="activeScope === 'main' ? 'text-primary' : 'text-muted'" />
+              <span>{{ t('admin.announcements.scopeTabs.main') }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeScope === 'subsite'"
+              data-testid="announcements-scope-subsite"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+              :class="activeScope === 'subsite'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-inset ring-default/70'
+                : 'text-muted hover:text-highlighted'"
+              @click="handleScopeChange('subsite')"
+            >
+              <UIcon name="i-lucide-network" class="size-4" :class="activeScope === 'subsite' ? 'text-primary' : 'text-muted'" />
+              <span>{{ t('admin.announcements.scopeTabs.subsite') }}</span>
+            </button>
+          </div>
+          <div class="inline-flex items-center gap-1.5 text-xs text-muted">
+            <UIcon
+              :name="activeScope === 'main' ? 'i-lucide-shield-check' : 'i-lucide-layers'"
+              class="size-3.5 shrink-0"
+              :class="activeScope === 'main' ? 'text-emerald-500' : 'text-primary'"
+            />
+            <span>{{ activeScope === 'main' ? t('admin.announcements.scopeHintMain') : t('admin.announcements.scopeHintSubsite') }}</span>
+          </div>
+        </div>
+
         <!-- Toolbar row (template customers page) -->
         <PageToolbar>
           <template #left>
@@ -22,6 +73,16 @@
               @update:model-value="handleSearch"
             />
             <Select v-model="filters.status" :options="statusFilterOptions" class="w-40" @change="handleStatusChange" />
+            <Select
+              v-if="activeScope === 'subsite'"
+              v-model="filters.subsite_id"
+              :options="subsiteFilterOptions"
+              searchable
+              :search-placeholder="t('admin.announcements.searchSubsitePlaceholder')"
+              class="w-56"
+              data-testid="announcements-subsite-filter"
+              @change="handleSubsiteFilterChange"
+            />
           </template>
           <template #right>
             <UButton
@@ -33,7 +94,7 @@
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
               :title="t('common.refresh')"
               :aria-label="t('common.refresh')"
-              @click="loadAnnouncements"
+              @click="() => loadAnnouncements()"
             />
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
               <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.announcements.displayColumns')">
@@ -59,6 +120,32 @@
               <p class="truncate font-medium text-highlighted">{{ value }}</p>
               <p class="mt-0.5 text-xs tabular-nums text-muted">#{{ row.id }} · {{ formatDateTime(row.created_at) }}</p>
             </div>
+          </template>
+
+          <template #cell-subsite="{ row }">
+            <button
+              v-if="row.subsite_id && row.subsite_id > 0"
+              type="button"
+              class="group flex max-w-52 cursor-pointer flex-col items-start gap-0.5 text-left"
+              :title="formatSubsiteLabel(row)"
+              @click.stop="filterBySubsiteId(row.subsite_id)"
+            >
+              <UBadge
+                color="primary"
+                variant="subtle"
+                size="sm"
+                class="max-w-full truncate group-hover:ring-1 group-hover:ring-primary/40"
+              >
+                #{{ row.subsite_id }} {{ row.subsite_name || row.subsite_domain || '' }}
+              </UBadge>
+              <span
+                v-if="row.subsite_domain && row.subsite_name"
+                class="max-w-full truncate font-mono text-[11px] text-muted"
+              >
+                {{ row.subsite_domain }}
+              </span>
+            </button>
+            <span v-else class="text-xs text-muted">-</span>
           </template>
 
           <template #cell-status="{ value }">
@@ -104,10 +191,17 @@
 
           <template #empty>
             <EmptyState
+              v-if="activeScope === 'main'"
               :title="t('empty.noData')"
               :description="t('admin.announcements.createFirstAnnouncement')"
               :action-text="t('admin.announcements.createAnnouncement')"
               @action="openCreateDialog"
+            />
+            <EmptyState
+              v-else
+              icon="i-lucide-network"
+              :title="t('empty.noData')"
+              :description="t('admin.announcements.subsiteEmptyDescription')"
             />
           </template>
         </DataTable>
@@ -133,6 +227,20 @@
       @close="closeEdit"
     >
       <UForm id="announcement-form" :state="form" class="space-y-4" @submit="handleSave">
+        <UAlert
+          v-if="editingSubsiteLabel"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-network"
+          :description="t('admin.announcements.editingSubsiteBanner', { name: editingSubsiteLabel })"
+        />
+        <UAlert
+          v-else-if="!isEditing"
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-shield-check"
+          :description="t('admin.announcements.creatingMainNotice')"
+        />
         <UFormField :label="t('admin.announcements.form.title')" required>
           <UInput v-model="form.title" required class="w-full" />
         </UFormField>
@@ -155,7 +263,7 @@
             <UInput v-model="form.ends_at_str" type="datetime-local" max="9999-12-31T23:59" class="w-full" />
           </UFormField>
         </div>
-        <AnnouncementTargetingEditor v-model="form.targeting" :groups="subscriptionGroups" />
+        <AnnouncementTargetingEditor v-if="!editingSubsiteLabel" v-model="form.targeting" :groups="subscriptionGroups" />
       </UForm>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -196,12 +304,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { adminAPI } from '@/api/admin'
+import type { AdminSubsiteItem } from '@/api/admin/subsites'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import type { AdminGroup, Announcement, AnnouncementTargeting } from '@/types'
 import type { Column } from '@/components/common/types'
@@ -226,6 +336,8 @@ import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
 const stepUp = useStepUp()
 
@@ -257,9 +369,13 @@ async function saveWithStepUpMaybe<T>(publish: boolean, action: () => Promise<T>
 
 const announcements = ref<Announcement[]>([])
 const loading = ref(false)
+const activeScope = ref<'main' | 'subsite'>('main')
+const subsites = ref<AdminSubsiteItem[]>([])
+const subsitesLoaded = ref(false)
 
 const filters = reactive({
   status: '',
+  subsite_id: '',
 })
 const searchQuery = ref('')
 
@@ -293,15 +409,71 @@ const notifyModeOptions = computed(() => [
   { value: 'popup', label: t('admin.announcements.notifyModeLabels.popup'), icon: 'i-lucide-bell-ring', iconClass: 'text-primary' }
 ])
 
-const allColumns = computed<Column[]>(() => [
-  { key: 'title', label: t('admin.announcements.columns.title'), sortable: true },
-  { key: 'status', label: t('admin.announcements.columns.status'), sortable: true },
-  { key: 'notify_mode', label: t('admin.announcements.columns.notifyMode'), sortable: true },
-  { key: 'targeting', label: t('admin.announcements.columns.targeting') },
-  { key: 'timeRange', label: t('admin.announcements.columns.timeRange') },
-  { key: 'created_at', label: t('admin.announcements.columns.createdAt'), sortable: true },
-  { key: 'actions', label: t('admin.announcements.columns.actions') }
+const subsiteFilterOptions = computed(() => [
+  { value: '', label: t('admin.announcements.allSubsites'), icon: 'i-lucide-network' },
+  ...subsites.value.map((sub) => {
+    const primaryDomain = sub.domains?.find((d) => d.status === 'active' && d.is_primary)?.domain
+      || sub.domains?.find((d) => d.status === 'active')?.domain
+      || sub.domains?.[0]?.domain
+      || ''
+    const displayName = sub.site_name?.trim() || primaryDomain || `#${sub.id}`
+    return {
+      value: String(sub.id),
+      label: primaryDomain && sub.site_name?.trim() ? `#${sub.id} ${displayName} · ${primaryDomain}` : `#${sub.id} ${displayName}`,
+    }
+  })
 ])
+
+const allColumns = computed<Column[]>(() => {
+  if (activeScope.value === 'subsite') {
+    return [
+      { key: 'title', label: t('admin.announcements.columns.title'), sortable: true },
+      { key: 'subsite', label: t('admin.announcements.columns.subsite') },
+      { key: 'status', label: t('admin.announcements.columns.status'), sortable: true },
+      { key: 'notify_mode', label: t('admin.announcements.columns.notifyMode'), sortable: true },
+      { key: 'timeRange', label: t('admin.announcements.columns.timeRange') },
+      { key: 'created_at', label: t('admin.announcements.columns.createdAt'), sortable: true },
+      { key: 'actions', label: t('admin.announcements.columns.actions') }
+    ]
+  }
+  return [
+    { key: 'title', label: t('admin.announcements.columns.title'), sortable: true },
+    { key: 'status', label: t('admin.announcements.columns.status'), sortable: true },
+    { key: 'notify_mode', label: t('admin.announcements.columns.notifyMode'), sortable: true },
+    { key: 'targeting', label: t('admin.announcements.columns.targeting') },
+    { key: 'timeRange', label: t('admin.announcements.columns.timeRange') },
+    { key: 'created_at', label: t('admin.announcements.columns.createdAt'), sortable: true },
+    { key: 'actions', label: t('admin.announcements.columns.actions') }
+  ]
+})
+
+function formatSubsiteLabel(row: Announcement): string {
+  if (!row.subsite_id || row.subsite_id <= 0) return ''
+  const name = (row.subsite_name || '').trim()
+  const domain = (row.subsite_domain || '').trim()
+  if (name && domain) return `#${row.subsite_id} ${name} (${domain})`
+  if (name) return `#${row.subsite_id} ${name}`
+  if (domain) return `#${row.subsite_id} ${domain}`
+  return `#${row.subsite_id}`
+}
+
+async function ensureSubsitesLoaded() {
+  if (subsitesLoaded.value) return
+  try {
+    const collected: AdminSubsiteItem[] = []
+    const pageSize = 100
+    for (let page = 1; page <= 5; page++) {
+      const res = await adminAPI.subsites.list({ page, page_size: pageSize })
+      const items = res.items || []
+      collected.push(...items)
+      if (items.length < pageSize || (res.pages && page >= res.pages)) break
+    }
+    subsites.value = collected
+    subsitesLoaded.value = true
+  } catch (error) {
+    console.error('Error loading subsites for announcement filter:', error)
+  }
+}
 
 // "显示列": the title cell already shows the created time, so the created column starts hidden
 const { visibleColumns, menuItems: columnMenuItems } = useListColumnMenu({
@@ -341,7 +513,10 @@ async function loadAnnouncements() {
 
   try {
     loading.value = true
+    const parsedSubsiteId = activeScope.value === 'subsite' && filters.subsite_id ? Number(filters.subsite_id) : undefined
     const res = await adminAPI.announcements.list(pagination.page, pagination.page_size, {
+      scope: activeScope.value,
+      subsite_id: parsedSubsiteId && Number.isInteger(parsedSubsiteId) && parsedSubsiteId > 0 ? parsedSubsiteId : undefined,
       status: filters.status || undefined,
       search: searchQuery.value || undefined,
       sort_by: sortState.sort_by,
@@ -385,6 +560,56 @@ function handlePageSizeChange(pageSize: number) {
   loadAnnouncements()
 }
 
+function syncScopeQuery() {
+  const nextQuery: Record<string, string> = {}
+  if (activeScope.value === 'subsite') {
+    nextQuery.scope = 'subsite'
+    if (filters.subsite_id) nextQuery.subsite_id = filters.subsite_id
+  }
+  const curScope = typeof route.query.scope === 'string' ? route.query.scope : ''
+  const curSubsite = typeof route.query.subsite_id === 'string' ? route.query.subsite_id : ''
+  if (curScope === (nextQuery.scope || '') && curSubsite === (nextQuery.subsite_id || '')) return
+  void router.replace({ query: nextQuery })
+}
+
+function handleScopeChange(scope: 'main' | 'subsite') {
+  if (activeScope.value === scope) return
+  activeScope.value = scope
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
+  if (scope === 'main') {
+    filters.subsite_id = ''
+  } else {
+    void ensureSubsitesLoaded()
+  }
+  pagination.page = 1
+  syncScopeQuery()
+  void loadAnnouncements()
+}
+
+function handleSubsiteFilterChange() {
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
+  pagination.page = 1
+  syncScopeQuery()
+  void loadAnnouncements()
+}
+
+function filterBySubsiteId(subsiteId: number) {
+  if (subsiteId <= 0) return
+  activeScope.value = 'subsite'
+  filters.subsite_id = String(subsiteId)
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
+  void ensureSubsitesLoaded()
+  pagination.page = 1
+  syncScopeQuery()
+  void loadAnnouncements()
+}
+
 function handleStatusChange() {
   pagination.page = 1
   loadAnnouncements()
@@ -412,6 +637,11 @@ const saving = ref(false)
 const editingAnnouncement = ref<Announcement | null>(null)
 
 const isEditing = computed(() => !!editingAnnouncement.value)
+const editingSubsiteLabel = computed(() => {
+  const target = editingAnnouncement.value
+  if (!target || !target.subsite_id || target.subsite_id <= 0) return ''
+  return formatSubsiteLabel(target)
+})
 
 const form = reactive({
   title: '',
@@ -546,6 +776,12 @@ async function handleSave() {
       if (created === undefined) return
       appStore.showSuccess(t('common.success'))
       showEditDialog.value = false
+      if (activeScope.value !== 'main') {
+        activeScope.value = 'main'
+        filters.subsite_id = ''
+        pagination.page = 1
+        syncScopeQuery()
+      }
       await loadAnnouncements()
       return
     }
@@ -611,7 +847,36 @@ function openReadStatus(row: Announcement) {
   showReadStatusDialog.value = true
 }
 
+function applyScopeFromRouteQuery(): boolean {
+  const rawScope = typeof route.query.scope === 'string' ? route.query.scope.trim().toLowerCase() : ''
+  const rawSubsiteId = typeof route.query.subsite_id === 'string' ? route.query.subsite_id.trim() : ''
+  const validSubsite = /^\d+$/.test(rawSubsiteId) && Number(rawSubsiteId) > 0 ? rawSubsiteId : ''
+  const nextScope: 'main' | 'subsite' = (rawScope === 'subsite' || validSubsite !== '') ? 'subsite' : 'main'
+  const nextSubsite = nextScope === 'subsite' ? validSubsite : ''
+  const changed = activeScope.value !== nextScope || filters.subsite_id !== nextSubsite
+  activeScope.value = nextScope
+  filters.subsite_id = nextSubsite
+  if (nextScope === 'subsite') {
+    void ensureSubsitesLoaded()
+  }
+  return changed
+}
+
+watch(
+  [() => route.query.scope, () => route.query.subsite_id],
+  () => {
+    if (applyScopeFromRouteQuery()) {
+      announcements.value = []
+      pagination.total = 0
+      pagination.pages = 0
+      pagination.page = 1
+      void loadAnnouncements()
+    }
+  }
+)
+
 onMounted(async () => {
+  applyScopeFromRouteQuery()
   await loadSubscriptionGroups()
   await loadAnnouncements()
 })

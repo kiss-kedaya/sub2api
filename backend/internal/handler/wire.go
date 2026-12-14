@@ -219,15 +219,18 @@ func ProvideAdminSettingHandler(settingService *service.SettingService, emailSer
 }
 
 // ProvideAdminAnnouncementHandler creates the admin announcement handler and
-// injects step-up dependencies (publishing an announcement requires 2FA).
+// injects step-up dependencies (publishing an announcement requires 2FA) and
+// subsite metadata lookup for super-admin announcement separation.
 func ProvideAdminAnnouncementHandler(
 	announcementService *announcement.AnnouncementService,
 	totpService *service.TotpService,
 	userService *service.UserService,
 	settingService *service.SettingService,
+	subsiteConsoleService *service.SubsiteConsoleService,
 ) *admin.AnnouncementHandler {
 	h := admin.NewAnnouncementHandler(announcementService)
 	h.SetStepUpDependencies(totpService, userService, settingService)
+	h.SetSubsiteMetaResolver(subsiteConsoleService)
 	return h
 }
 

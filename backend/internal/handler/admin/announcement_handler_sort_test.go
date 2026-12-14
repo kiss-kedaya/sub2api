@@ -16,16 +16,23 @@ import (
 
 type announcementRepoCapture struct {
 	announcement.AnnouncementRepository
-	listParams pagination.PaginationParams
+	listParams  pagination.PaginationParams
+	listFilters announcement.AnnouncementListFilters
+	listItems   []announcement.Announcement
 }
 
 func (r *announcementRepoCapture) List(ctx context.Context, params pagination.PaginationParams, filters announcement.AnnouncementListFilters) ([]announcement.Announcement, *pagination.PaginationResult, error) {
 	r.listParams = params
-	return []announcement.Announcement{}, &pagination.PaginationResult{
-		Total:    0,
+	r.listFilters = filters
+	items := r.listItems
+	if items == nil {
+		items = []announcement.Announcement{}
+	}
+	return items, &pagination.PaginationResult{
+		Total:    int64(len(items)),
 		Page:     params.Page,
 		PageSize: params.PageSize,
-		Pages:    0,
+		Pages:    1,
 	}, nil
 }
 
@@ -136,4 +143,105 @@ func TestAdminAnnouncementReadStatusSortDefaults(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "email", userRepo.listParams.SortBy)
 	require.Equal(t, "asc", userRepo.listParams.SortOrder)
+}
+
+type stubAnnouncementSubsiteMetaResolver struct {
+	meta  map[int64]service.AdminSubsiteDisplayMeta
+	calls int
+}
+
+func (r *stubAnnouncementSubsiteMetaResolver) AdminResolveSubsiteDisplayMeta(_ context.Context, _ []int64) map[int64]service.AdminSubsiteDisplayMeta {
+	r.calls++
+	return r.meta
+}
+
+func TestAdminAnnouncementListScopeSeparationAndSubsiteMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subID := int64(42)
+	announcementRepo := &announcementRepoCapture{
+		listItems: []announcement.Announcement{
+			{
+				ID:        73,
+				Title:     "Subsite Notice",
+				Content:   "Only for subsite",
+				Status:    announcement.AnnouncementStatusActive,
+				SubsiteID: &subID,
+				CreatedAt: time.Now(),
+				UpdatedAt: time.Now(),
+			},
+		},
+	}
+	resolver := &stubAnnouncementSubsiteMetaResolver{
+		meta: map[int64]service.AdminSubsiteDisplayMeta{
+			42: {Name: "Alpha Station", Domain: "alpha.example.test"},
+		},
+	}
+	svc := service.NewAnnouncementService(
+		announcementRepo,
+		&announcementReadRepoCapture{},
+		&announcementUserRepoCapture{},
+		&announcementUserSubRepoCapture{},
+	)
+	h := NewAnnouncementHandler(svc)
+	h.SetSubsiteMetaResolver(resolver)
+	router := gin.New()
+	router.GET("/admin/announcements", h.List)
+
+	// 1. Default omits scope -> MainOnly=true
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, announcementRepo.listFilters.MainOnly)
+	require.False(t, announcementRepo.listFilters.SubsitesOnly)
+	require.Nil(t, announcementRepo.listFilters.SubsiteID)
+
+	// 2. scope=subsite -> SubsitesOnly=true & enriches subsite_id/subsite_name/subsite_domain
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=subsite", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.False(t, announcementRepo.listFilters.MainOnly)
+	require.True(t, announcementRepo.listFilters.SubsitesOnly)
+	require.Nil(t, announcementRepo.listFilters.SubsiteID)
+	require.Contains(t, rec.Body.String(), `"subsite_id":42`)
+	require.Contains(t, rec.Body.String(), `"subsite_name":"Alpha Station"`)
+	require.Contains(t, rec.Body.String(), `"subsite_domain":"alpha.example.test"`)
+
+	// 3. scope=subsite&subsite_id=42 -> SubsiteID=42
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=subsite&subsite_id=42", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, announcementRepo.listFilters.SubsiteID)
+	require.Equal(t, int64(42), *announcementRepo.listFilters.SubsiteID)
+	require.False(t, announcementRepo.listFilters.MainOnly)
+	require.False(t, announcementRepo.listFilters.SubsitesOnly)
+
+	// 4. scope=all -> neither MainOnly nor SubsitesOnly
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=all", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.False(t, announcementRepo.listFilters.MainOnly)
+	require.False(t, announcementRepo.listFilters.SubsitesOnly)
+
+	// 5. Invalid scope or conflicting scope=main&subsite_id=42 -> 400
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=invalid", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=main&subsite_id=42", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?subsite_id=0", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 6. Main-only rows skip subsite metadata lookups entirely
+	announcementRepo.listItems = []announcement.Announcement{
+		{ID: 1, Title: "Main Notice", Content: "Global", Status: announcement.AnnouncementStatusActive},
+	}
+	callsBefore := resolver.calls
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/announcements?scope=main", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, callsBefore, resolver.calls)
 }

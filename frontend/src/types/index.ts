@@ -445,6 +445,10 @@ export interface Announcement {
   content: string
   status: AnnouncementStatus
   notify_mode: AnnouncementNotifyMode
+  show_on_subsites?: boolean
+  subsite_id?: number | null
+  subsite_name?: string
+  subsite_domain?: string
   targeting: AnnouncementTargeting
   starts_at?: string
   ends_at?: string

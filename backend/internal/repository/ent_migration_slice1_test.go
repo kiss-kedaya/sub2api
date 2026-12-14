@@ -241,14 +241,26 @@ func TestAnnouncementAndReadRepositories_SQL(t *testing.T) {
 	_, err = annRepo.GetByID(ctx, 99999)
 	require.ErrorIs(t, err, service.ErrAnnouncementNotFound)
 
-	// Search + filters
+	// Search + scope filters (MainOnly vs SubsitesOnly)
 	items, page, err := annRepo.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 10, SortBy: "title", SortOrder: "asc"}, service.AnnouncementListFilters{Search: "promo"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), page.Total)
 	require.Len(t, items, 1)
 	require.Equal(t, subAnn.ID, items[0].ID)
 
-	// Active scopes
+	mainOnlyItems, mainOnlyPage, err := annRepo.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.AnnouncementListFilters{MainOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), mainOnlyPage.Total)
+	require.Len(t, mainOnlyItems, 1)
+	require.Equal(t, mainAnn.ID, mainOnlyItems[0].ID)
+
+	subOnlyItems, subOnlyPage, err := annRepo.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.AnnouncementListFilters{SubsitesOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), subOnlyPage.Total)
+	require.Len(t, subOnlyItems, 1)
+	require.Equal(t, subAnn.ID, subOnlyItems[0].ID)
+
+	// Active scopes: main-site announcements are strictly isolated from subsites even if ShowOnSubsites=true
 	activeMain, err := annRepo.ListActive(ctx, now)
 	require.NoError(t, err)
 	require.Len(t, activeMain, 1)
@@ -256,7 +268,8 @@ func TestAnnouncementAndReadRepositories_SQL(t *testing.T) {
 
 	activeSubWithMain, err := annRepo.ListActiveForScope(ctx, now, service.AnnouncementActiveScope{SubsiteID: subsiteID, ShowMainAnnouncements: true})
 	require.NoError(t, err)
-	require.Len(t, activeSubWithMain, 2)
+	require.Len(t, activeSubWithMain, 1)
+	require.Equal(t, subAnn.ID, activeSubWithMain[0].ID)
 
 	activeSubOnly, err := annRepo.ListActiveForScope(ctx, now, service.AnnouncementActiveScope{SubsiteID: subsiteID, ShowMainAnnouncements: false})
 	require.NoError(t, err)

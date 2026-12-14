@@ -2007,13 +2007,7 @@
                 </div>
               </div>
 
-              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <UFormField
-                  :label="t('subsiteAdmin.brand.showMainAnnouncements')"
-                  class="flex items-center justify-between gap-2.5 sm:justify-start"
-                >
-                  <USwitch v-model="brandForm.show_main_announcements" />
-                </UFormField>
+              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-end">
                 <UButton
                   type="submit"
                   color="primary"

@@ -161,6 +161,8 @@ func (r *announcementRepository) List(
 		whereParts = append(whereParts, fmt.Sprintf("subsite_id = $%d", len(baseArgs)))
 	} else if filters.MainOnly {
 		whereParts = append(whereParts, "subsite_id IS NULL")
+	} else if filters.SubsitesOnly {
+		whereParts = append(whereParts, "subsite_id IS NOT NULL")
 	}
 	if filters.Search != "" {
 		pattern := "%" + escapeLikePattern(filters.Search) + "%"
@@ -264,11 +266,7 @@ func (r *announcementRepository) ListActiveForScope(ctx context.Context, now tim
 
 	if scope.SubsiteID > 0 {
 		args = append(args, scope.SubsiteID)
-		if scope.ShowMainAnnouncements {
-			where += " AND (subsite_id = $3 OR (subsite_id IS NULL AND show_on_subsites = TRUE))"
-		} else {
-			where += " AND subsite_id = $3"
-		}
+		where += " AND subsite_id = $3"
 	} else {
 		where += " AND subsite_id IS NULL"
 	}

@@ -2698,6 +2698,11 @@ func (s *SubsiteConsoleService) BatchOwnerSelfOperatedGroups(
 
 // --- Super-Admin Supervision for Subsite Self-Operated Groups & Accounts ---
 
+type AdminSubsiteDisplayMeta struct {
+	Name   string
+	Domain string
+}
+
 func (s *SubsiteConsoleService) AdminResolveSubsiteNames(ctx context.Context, subsiteIDs []int64) map[int64]string {
 	out := make(map[int64]string)
 	repo := s.repo()
@@ -2716,6 +2721,67 @@ func (s *SubsiteConsoleService) AdminResolveSubsiteNames(ctx context.Context, su
 		sub, err := repo.GetSubsiteByID(ctx, id)
 		if err == nil && sub != nil && strings.TrimSpace(sub.SiteName) != "" {
 			out[id] = sub.SiteName
+		}
+	}
+	return out
+}
+
+func (s *SubsiteConsoleService) AdminResolveSubsiteDisplayMeta(ctx context.Context, subsiteIDs []int64) map[int64]AdminSubsiteDisplayMeta {
+	out := make(map[int64]AdminSubsiteDisplayMeta)
+	repo := s.repo()
+	if repo == nil || len(subsiteIDs) == 0 {
+		return out
+	}
+	seen := make(map[int64]struct{}, len(subsiteIDs))
+	for _, id := range subsiteIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		sub, err := repo.GetSubsiteByID(ctx, id)
+		if err != nil || sub == nil {
+			continue
+		}
+		entry := AdminSubsiteDisplayMeta{Name: strings.TrimSpace(sub.SiteName)}
+		if domains, dErr := repo.ListDomainsBySubsiteID(ctx, id); dErr == nil && len(domains) > 0 {
+			bestIdx := -1
+			for i := range domains {
+				d := domains[i]
+				if strings.TrimSpace(d.Domain) == "" {
+					continue
+				}
+				if bestIdx < 0 {
+					bestIdx = i
+					continue
+				}
+				best := domains[bestIdx]
+				dActive := d.Status == SubsiteDomainStatusActive
+				bActive := best.Status == SubsiteDomainStatusActive
+				if dActive != bActive {
+					if dActive {
+						bestIdx = i
+					}
+					continue
+				}
+				if d.IsPrimary != best.IsPrimary {
+					if d.IsPrimary {
+						bestIdx = i
+					}
+					continue
+				}
+				if d.ID < best.ID {
+					bestIdx = i
+				}
+			}
+			if bestIdx >= 0 {
+				entry.Domain = strings.TrimSpace(domains[bestIdx].Domain)
+			}
+		}
+		if entry.Name != "" || entry.Domain != "" {
+			out[id] = entry
 		}
 	}
 	return out

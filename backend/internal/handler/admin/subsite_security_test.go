@@ -124,19 +124,19 @@ func TestAdminAnnouncementHandler_B2_ShowOnSubsites(t *testing.T) {
 	r.POST("/admin/announcements", h.Create)
 	r.PUT("/admin/announcements/:id", h.Update)
 
-	// Create with show_on_subsites=false
+	// Create with show_on_subsites=true is forced to false (main-site announcements never leak to subsites)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/announcements", bytes.NewBufferString(`{"title":"Main Only","content":"Hello","show_on_subsites":false}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/announcements", bytes.NewBufferString(`{"title":"Main Only","content":"Hello","show_on_subsites":true}`)))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NotNil(t, repo.created)
 	require.False(t, repo.created.ShowOnSubsites)
 	require.Contains(t, w.Body.String(), `"show_on_subsites":false`)
 
-	// Update toggling show_on_subsites=true
+	// Update trying to toggle show_on_subsites=true is also forced to false
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/admin/announcements/77", bytes.NewBufferString(`{"show_on_subsites":true}`)))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NotNil(t, repo.updated)
-	require.True(t, repo.updated.ShowOnSubsites)
-	require.Contains(t, w.Body.String(), `"show_on_subsites":true`)
+	require.False(t, repo.updated.ShowOnSubsites)
+	require.Contains(t, w.Body.String(), `"show_on_subsites":false`)
 }

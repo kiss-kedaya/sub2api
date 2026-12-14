@@ -1429,18 +1429,10 @@ func (s *SubsiteService) ResolveWithSubsiteSpread(ctx context.Context, user *Use
 	return res.EffectiveRate, res.FloorRate, res.SubsiteID, res.EligibleForSpread
 }
 
-// ShouldShowMainAnnouncementsForSubsite returns the cached show_main_announcements
-// preference for subsiteID (fails closed on lookup errors so main-site announcements
-// never leak to subsites that disabled them).
-func (s *SubsiteService) ShouldShowMainAnnouncementsForSubsite(ctx context.Context, subsiteID int64) bool {
-	if s == nil || subsiteID <= 0 {
-		return true
-	}
-	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
-	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-		return false
-	}
-	return snap.subsite.ShowMainAnnouncements
+// ShouldShowMainAnnouncementsForSubsite always returns false: main-site announcements
+// are strictly isolated and never displayed to subsite users or subsite domains.
+func (s *SubsiteService) ShouldShowMainAnnouncementsForSubsite(_ context.Context, _ int64) bool {
+	return false
 }
 
 // ShouldShowSelfOperatedMonitorForSubsite returns the cached
