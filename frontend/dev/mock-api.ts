@@ -2075,6 +2075,107 @@ export function createMockApi(now = new Date()) {
               : 'observed_accepted_cancels',
           }
         }
+        if (path === '/api/v1/admin/accounts/group-cache-summary') {
+          const groupId = Number(query.get('group_id') ?? 0)
+          const rawWindow = Number(query.get('window_minutes') ?? 5)
+          const windowMinutes = rawWindow === 15 || rawWindow === 60 ? rawWindow : 5
+          const group = data.adminGroups.find(item => item.id === groupId)
+          if (!group) throw new PreviewError(404, '本地演示分组不存在')
+          const scale = windowMinutes === 60 ? 10 : windowMinutes === 15 ? 3 : 1
+          const members = data.adminAccounts.filter(acc => acc.group_ids?.includes(groupId))
+          const profiles: Array<{ reqs: number; hitRatio: number; cacheRate: number; inTok: number; ccTok: number }> = [
+            { reqs: 514, hitRatio: 0.81, cacheRate: 0.742, inTok: 15_300_000, ccTok: 0 },
+            { reqs: 244, hitRatio: 0.64, cacheRate: 0.465, inTok: 9_550_000, ccTok: 0 },
+            { reqs: 102, hitRatio: 0.56, cacheRate: 0.268, inTok: 5_880_000, ccTok: 0 },
+            { reqs: 38, hitRatio: 0.87, cacheRate: 0.796, inTok: 924_000, ccTok: 120_000 },
+            { reqs: 3, hitRatio: 0.33, cacheRate: 0.18, inTok: 112_000, ccTok: 0 },
+            { reqs: 0, hitRatio: 0, cacheRate: 0, inTok: 0, ccTok: 0 },
+          ]
+          let totalReqs = 0
+          let totalHitReqs = 0
+          let totalIn = 0
+          let totalCr = 0
+          let totalCc = 0
+          let activeAccounts = 0
+          let lowCacheAccounts = 0
+          let idleAccounts = 0
+          const accounts = members.map((acc, idx) => {
+            const p = profiles[idx % profiles.length]
+            const requests = p.reqs * scale
+            if (requests === 0) {
+              idleAccounts += 1
+              return {
+                account_id: acc.id,
+                name: acc.name,
+                platform: acc.platform,
+                type: acc.type,
+                status: acc.status,
+                schedulable: acc.schedulable,
+                priority: acc.priority,
+                requests: 0,
+                cache_hit_requests: 0,
+                input_tokens: 0,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+                cache_rate: null,
+                request_hit_rate: null,
+                low_cache: false,
+              }
+            }
+            activeAccounts += 1
+            const cacheHitRequests = Math.round(requests * p.hitRatio)
+            const inputTokens = p.inTok * scale
+            const cacheCreationTokens = p.ccTok * scale
+            const cacheReadTokens = Math.round(((inputTokens + cacheCreationTokens) * p.cacheRate) / Math.max(0.01, 1 - p.cacheRate))
+            const denom = inputTokens + cacheCreationTokens + cacheReadTokens
+            const cacheRate = denom > 0 ? cacheReadTokens / denom : null
+            const requestHitRate = requests > 0 ? cacheHitRequests / requests : null
+            const lowCache = requests >= 5 && cacheRate !== null && cacheRate < 0.30
+            if (lowCache) lowCacheAccounts += 1
+            totalReqs += requests
+            totalHitReqs += cacheHitRequests
+            totalIn += inputTokens
+            totalCr += cacheReadTokens
+            totalCc += cacheCreationTokens
+            return {
+              account_id: acc.id,
+              name: acc.name,
+              platform: acc.platform,
+              type: acc.type,
+              status: acc.status,
+              schedulable: acc.schedulable,
+              priority: acc.priority,
+              requests,
+              cache_hit_requests: cacheHitRequests,
+              input_tokens: inputTokens,
+              cache_read_tokens: cacheReadTokens,
+              cache_creation_tokens: cacheCreationTokens,
+              cache_rate: cacheRate,
+              request_hit_rate: requestHitRate,
+              low_cache: lowCache,
+            }
+          })
+          const sumDenom = totalIn + totalCc + totalCr
+          return {
+            window_minutes: windowMinutes,
+            group: { id: group.id, name: group.name, platform: group.platform },
+            summary: {
+              total_accounts: members.length,
+              active_accounts: activeAccounts,
+              low_cache_accounts: lowCacheAccounts,
+              idle_accounts: idleAccounts,
+              requests: totalReqs,
+              cache_hit_requests: totalHitReqs,
+              input_tokens: totalIn,
+              cache_read_tokens: totalCr,
+              cache_creation_tokens: totalCc,
+              cache_rate: sumDenom > 0 ? totalCr / sumDenom : null,
+              request_hit_rate: totalReqs > 0 ? totalHitReqs / totalReqs : null,
+            },
+            accounts,
+            computed_at: data.now,
+          }
+        }
         const adminAccount = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)$/)
         if (adminAccount) {
           const account = data.adminAccounts.find(item => item.id === Number(adminAccount[1]))
@@ -3001,6 +3102,51 @@ export function createMockApi(now = new Date()) {
       if (method === 'POST' && path === '/api/v1/admin/accounts/today-stats/batch') {
         if (!Array.isArray(body.account_ids) || body.account_ids.some(id => !Number.isSafeInteger(id))) throw new PreviewError(422, '无效的账号列表')
         return { stats: Object.fromEntries(body.account_ids.map(id => [String(id), data.todayStatsByAccount[String(id)] ?? { requests: 0, tokens: 0, cost: 0 }])) }
+      }
+      if (method === 'POST' && path === '/api/v1/admin/accounts/cache-stats/batch') {
+        if (!Array.isArray(body.account_ids) || body.account_ids.some(id => !Number.isSafeInteger(id))) throw new PreviewError(422, '无效的账号列表')
+        const rawWindow = Number(body.window_minutes ?? 5)
+        const windowMinutes = rawWindow === 15 || rawWindow === 60 ? rawWindow : 5
+        const groupId = Number(body.group_id ?? 0) > 0 ? Number(body.group_id) : 0
+        const scale = windowMinutes === 60 ? 10 : windowMinutes === 15 ? 3 : 1
+        const profiles: Array<{ reqs: number; hitRatio: number; cacheRate: number; inTok: number; ccTok: number }> = [
+          { reqs: 514, hitRatio: 0.81, cacheRate: 0.742, inTok: 15_300_000, ccTok: 0 },
+          { reqs: 244, hitRatio: 0.64, cacheRate: 0.465, inTok: 9_550_000, ccTok: 0 },
+          { reqs: 102, hitRatio: 0.56, cacheRate: 0.268, inTok: 5_880_000, ccTok: 0 },
+          { reqs: 38, hitRatio: 0.87, cacheRate: 0.796, inTok: 924_000, ccTok: 120_000 },
+          { reqs: 3, hitRatio: 0.33, cacheRate: 0.18, inTok: 112_000, ccTok: 0 },
+          { reqs: 0, hitRatio: 0, cacheRate: 0, inTok: 0, ccTok: 0 },
+        ]
+        const stats = Object.fromEntries(body.account_ids.map((id, idx) => {
+          const p = profiles[(Number(id) + idx) % profiles.length]
+          const requests = p.reqs * scale
+          if (requests === 0) {
+            return [String(id), {
+              requests: 0,
+              cache_hit_requests: 0,
+              input_tokens: 0,
+              cache_read_tokens: 0,
+              cache_creation_tokens: 0,
+              cache_rate: null,
+              request_hit_rate: null,
+            }]
+          }
+          const cacheHitRequests = Math.round(requests * p.hitRatio)
+          const inputTokens = p.inTok * scale
+          const cacheCreationTokens = p.ccTok * scale
+          const cacheReadTokens = Math.round(((inputTokens + cacheCreationTokens) * p.cacheRate) / Math.max(0.01, 1 - p.cacheRate))
+          const denom = inputTokens + cacheCreationTokens + cacheReadTokens
+          return [String(id), {
+            requests,
+            cache_hit_requests: cacheHitRequests,
+            input_tokens: inputTokens,
+            cache_read_tokens: cacheReadTokens,
+            cache_creation_tokens: cacheCreationTokens,
+            cache_rate: denom > 0 ? cacheReadTokens / denom : null,
+            request_hit_rate: requests > 0 ? cacheHitRequests / requests : null,
+          }]
+        }))
+        return { window_minutes: windowMinutes, group_id: groupId, stats, computed_at: data.now }
       }
       if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-request-id-header/detect-preview') {
         const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim().toLowerCase() : ''

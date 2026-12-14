@@ -122,6 +122,20 @@
           :description="t('admin.accounts.listPendingSyncHint')"
           :actions="[{ label: t('admin.accounts.listPendingSyncAction'), color: 'warning', variant: 'outline', size: 'xs', onClick: syncPendingListChanges }]"
         />
+        <GroupUpstreamCacheStrip
+          v-if="selectedNumericGroupId > 0"
+          class="mt-2.5"
+          :data="groupCacheSummary"
+          :fallback-group-id="selectedNumericGroupId"
+          :fallback-group-name="selectedGroupMeta?.name ?? null"
+          :fallback-platform="selectedGroupMeta?.platform ?? null"
+          :window-minutes="cacheWindowMinutes"
+          :loading="groupCacheLoading"
+          :error="groupCacheError"
+          @update:window-minutes="handleCacheWindowChange"
+          @refresh="() => refreshCacheStats({ force: true })"
+          @select-account="handleSelectCacheSummaryAccount"
+        />
       </template>
       <template #table>
         <div ref="accountTableRef" class="accounts-table-stage" :class="{ 'accounts-table-stage--grouped': groupByUpstream && !tableLoading && accounts.length > 0 }">
@@ -308,6 +322,32 @@
           </template>
           <template #cell-groups="{ row }">
             <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="3" />
+          </template>
+          <template #header-cache_rate>
+            <div class="flex min-w-[116px] items-center gap-1 whitespace-nowrap">
+              <span>{{ t('admin.accounts.columns.cacheRate') }}</span>
+              <button
+                type="button"
+                class="inline-flex h-5 cursor-pointer items-center rounded-md bg-elevated px-1.5 font-mono text-[10px] font-medium text-muted ring-1 ring-inset ring-default transition-colors hover:text-highlighted"
+                :title="t('admin.accounts.cacheRate.windowSelectorLabel')"
+                data-testid="cache-rate-header-window-cycle"
+                @click.stop="cycleCacheWindow"
+              >
+                {{ cacheWindowShortLabel }}
+              </button>
+              <span @click.stop>
+                <HelpTooltip :content="t('admin.accounts.cacheRate.columnHint')" width-class="w-72" />
+              </span>
+            </div>
+          </template>
+          <template #cell-cache_rate="{ row }">
+            <AccountCacheRateCell
+              :stats="cacheStatsByAccountId[String(row.id)] ?? null"
+              :window-minutes="cacheWindowMinutes"
+              :group-label="selectedGroupLabel"
+              :loading="cacheStatsLoading"
+              :error="cacheStatsError"
+            />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -699,6 +739,9 @@
       :account="detailAccount"
       :groups="detailAccount ? accountGroupsForRow(detailAccount) : []"
       :today-stats="detailAccount ? (todayStatsByAccountId[String(detailAccount.id)] ?? null) : null"
+      :cache-stats="detailAccount ? (cacheStatsByAccountId[String(detailAccount.id)] ?? null) : null"
+      :cache-window-minutes="cacheWindowMinutes"
+      :cache-group-label="selectedGroupLabel"
       :show-timer="authStore.isAdmin && !authStore.isAdminObserver"
       :timer-refresh-key="timerRefreshKey"
       :timer-summary="detailAccount ? (timerSummariesByAccountId[String(detailAccount.id)] ?? null) : null"
@@ -793,6 +836,8 @@ import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
+import AccountCacheRateCell from '@/components/account/AccountCacheRateCell.vue'
+import GroupUpstreamCacheStrip from '@/components/admin/account/GroupUpstreamCacheStrip.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
@@ -901,7 +946,7 @@ import type { BadgeProps } from '@nuxt/ui'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, GroupCacheSummaryResponse, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
 import { confirm } from '@/composables/useConfirmation'
 
 const { t } = useI18n({ useScope: 'local', messages: { zh: { admin: { accounts: { timer: timerZh } } }, en: { admin: { accounts: { timer: timerEn } } } } })
@@ -1098,6 +1143,30 @@ const todayStatsLoading = ref(false)
 const todayStatsError = ref<string | null>(null)
 const todayStatsReqSeq = ref(0)
 const pendingTodayStatsRefresh = ref(false)
+const CACHE_WINDOW_STORAGE_KEY = 'account-cache-rate-window'
+const loadSavedCacheWindow = (): AccountCacheWindowMinutes => {
+  try {
+    const raw = Number(localStorage.getItem(CACHE_WINDOW_STORAGE_KEY))
+    if (raw === 5 || raw === 15 || raw === 60) return raw
+  } catch {
+    // Ignore storage read errors.
+  }
+  return 5
+}
+const cacheWindowMinutes = ref<AccountCacheWindowMinutes>(loadSavedCacheWindow())
+const cacheWindowShortLabel = computed(() => (cacheWindowMinutes.value === 60 ? '1h' : `${cacheWindowMinutes.value}m`))
+const cacheStatsByAccountId = ref<Record<string, AccountCacheStats>>({})
+const cacheStatsLoading = ref(false)
+const cacheStatsError = ref<string | null>(null)
+const cacheStatsReqSeq = ref(0)
+let cacheStatsETag: string | null = null
+let cacheStatsETagContext = ''
+let cacheStatsAbortController: AbortController | null = null
+const groupCacheSummary = ref<GroupCacheSummaryResponse | null>(null)
+const groupCacheLoading = ref(false)
+const groupCacheError = ref<string | null>(null)
+let groupCacheETag: string | null = null
+let groupCacheETagContext = ''
 const timerSummariesByAccountId = ref<Record<string, TimerSummary>>({})
 const timerSummariesReqSeq = ref(0)
 const timerSummaryRevisionByAccountId = new Map<number, number>()
@@ -1316,6 +1385,224 @@ const refreshTodayStatsBatch = async () => {
   }
 }
 
+const selectedNumericGroupId = computed<number>(() => {
+  const raw = String(params.group ?? '').trim()
+  if (!raw || raw === ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE) return 0
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+})
+
+const selectedGroupMeta = computed<AdminGroup | null>(() => {
+  if (selectedNumericGroupId.value <= 0) return null
+  return groupsByID.value.get(selectedNumericGroupId.value) ?? null
+})
+
+const selectedGroupLabel = computed<string | null>(() => {
+  if (selectedNumericGroupId.value <= 0) return null
+  const meta = selectedGroupMeta.value
+  return meta ? `#${meta.id} ${meta.name}` : `#${selectedNumericGroupId.value}`
+})
+
+const buildEmptyCacheStats = (): AccountCacheStats => ({
+  requests: 0,
+  cache_hit_requests: 0,
+  input_tokens: 0,
+  cache_read_tokens: 0,
+  cache_creation_tokens: 0,
+  cache_rate: null,
+  request_hit_rate: null
+})
+
+const resetCacheStatsEtags = () => {
+  cacheStatsETag = null
+  cacheStatsETagContext = ''
+  groupCacheETag = null
+  groupCacheETagContext = ''
+}
+
+const refreshCacheStats = async (options: { force?: boolean } = {}) => {
+  const groupId = selectedNumericGroupId.value
+  const windowMinutes = cacheWindowMinutes.value
+  const columnHidden = hiddenColumns.has('cache_rate')
+
+  if (groupId <= 0) {
+    groupCacheSummary.value = null
+    groupCacheError.value = null
+    groupCacheLoading.value = false
+    groupCacheETag = null
+    groupCacheETagContext = ''
+    if (columnHidden) {
+      cacheStatsLoading.value = false
+      cacheStatsError.value = null
+      return
+    }
+  }
+
+  const accountIDs = accounts.value.map(account => account.id)
+  if (groupId <= 0 && accountIDs.length === 0) {
+    cacheStatsByAccountId.value = {}
+    cacheStatsLoading.value = false
+    cacheStatsError.value = null
+    return
+  }
+
+  cacheStatsAbortController?.abort()
+  const controller = new AbortController()
+  cacheStatsAbortController = controller
+  const reqSeq = ++cacheStatsReqSeq.value
+
+  if (groupId > 0) {
+    if (typeof adminAPI.accounts.getGroupCacheSummary !== 'function') {
+      groupCacheLoading.value = false
+      cacheStatsLoading.value = false
+      return
+    }
+    const ctxKey = `${groupId}:${windowMinutes}`
+    if (groupCacheETagContext !== ctxKey) {
+      groupCacheETag = null
+      groupCacheETagContext = ctxKey
+      if (groupCacheSummary.value && groupCacheSummary.value.group.id !== groupId) {
+        groupCacheSummary.value = null
+      }
+    }
+    groupCacheLoading.value = true
+    groupCacheError.value = null
+    cacheStatsLoading.value = true
+    cacheStatsError.value = null
+
+    try {
+      const result = await adminAPI.accounts.getGroupCacheSummary(groupId, {
+        windowMinutes,
+        etag: options.force ? null : groupCacheETag,
+        signal: controller.signal
+      })
+      if (reqSeq !== cacheStatsReqSeq.value) return
+      if (result.etag) groupCacheETag = result.etag
+      if (!result.notModified && result.data) {
+        groupCacheSummary.value = result.data
+        const nextStats: Record<string, AccountCacheStats> = {}
+        for (const item of result.data.accounts ?? []) {
+          nextStats[String(item.account_id)] = {
+            requests: item.requests,
+            cache_hit_requests: item.cache_hit_requests,
+            input_tokens: item.input_tokens,
+            cache_read_tokens: item.cache_read_tokens,
+            cache_creation_tokens: item.cache_creation_tokens,
+            cache_rate: item.cache_rate,
+            request_hit_rate: item.request_hit_rate
+          }
+        }
+        for (const id of accountIDs) {
+          const key = String(id)
+          if (!nextStats[key]) {
+            nextStats[key] = buildEmptyCacheStats()
+          }
+        }
+        cacheStatsByAccountId.value = nextStats
+      }
+    } catch (error) {
+      const errObj = error as { name?: string; code?: string }
+      if (errObj.name === 'AbortError' || errObj.name === 'CanceledError' || errObj.code === 'ERR_CANCELED') {
+        return
+      }
+      if (reqSeq !== cacheStatsReqSeq.value) return
+      if (isSilentStepUpReadError(error)) {
+        groupCacheError.value = t('stepUp.silentReadBlocked')
+        cacheStatsError.value = t('stepUp.silentReadBlocked')
+      } else {
+        groupCacheError.value = 'Failed'
+        cacheStatsError.value = 'Failed'
+        console.error('Failed to load group upstream cache summary:', error)
+      }
+    } finally {
+      if (cacheStatsAbortController === controller) cacheStatsAbortController = null
+      if (reqSeq === cacheStatsReqSeq.value) {
+        groupCacheLoading.value = false
+        cacheStatsLoading.value = false
+      }
+    }
+    return
+  }
+
+  if (typeof adminAPI.accounts.getBatchCacheStats !== 'function') {
+    cacheStatsLoading.value = false
+    return
+  }
+
+  const batchCtxKey = `${[...accountIDs].sort((a, b) => a - b).join(',')}:${windowMinutes}`
+  if (cacheStatsETagContext !== batchCtxKey) {
+    cacheStatsETag = null
+    cacheStatsETagContext = batchCtxKey
+  }
+  cacheStatsLoading.value = true
+  cacheStatsError.value = null
+
+  try {
+    const result = await adminAPI.accounts.getBatchCacheStats(accountIDs, {
+      groupId: 0,
+      windowMinutes,
+      etag: options.force ? null : cacheStatsETag,
+      signal: controller.signal
+    })
+    if (reqSeq !== cacheStatsReqSeq.value) return
+    if (result.etag) cacheStatsETag = result.etag
+    if (!result.notModified && result.data) {
+      const serverStats = result.data.stats ?? {}
+      const nextStats: Record<string, AccountCacheStats> = {}
+      for (const accountID of accountIDs) {
+        const key = String(accountID)
+        nextStats[key] = serverStats[key] ?? buildEmptyCacheStats()
+      }
+      cacheStatsByAccountId.value = nextStats
+    }
+  } catch (error) {
+    const errObj = error as { name?: string; code?: string }
+    if (errObj.name === 'AbortError' || errObj.name === 'CanceledError' || errObj.code === 'ERR_CANCELED') {
+      return
+    }
+    if (reqSeq !== cacheStatsReqSeq.value) return
+    if (isSilentStepUpReadError(error)) {
+      cacheStatsError.value = t('stepUp.silentReadBlocked')
+    } else {
+      cacheStatsError.value = 'Failed'
+      console.error('Failed to load account cache stats:', error)
+    }
+  } finally {
+    if (cacheStatsAbortController === controller) cacheStatsAbortController = null
+    if (reqSeq === cacheStatsReqSeq.value) {
+      cacheStatsLoading.value = false
+    }
+  }
+}
+
+const handleCacheWindowChange = (nextWindow: AccountCacheWindowMinutes) => {
+  if (cacheWindowMinutes.value === nextWindow) return
+  cacheWindowMinutes.value = nextWindow
+  try {
+    localStorage.setItem(CACHE_WINDOW_STORAGE_KEY, String(nextWindow))
+  } catch {
+    // Ignore storage write errors.
+  }
+  resetCacheStatsEtags()
+  void refreshCacheStats({ force: true })
+}
+
+const cycleCacheWindow = () => {
+  const order: AccountCacheWindowMinutes[] = [5, 15, 60]
+  const next = order[(order.indexOf(cacheWindowMinutes.value) + 1) % order.length]
+  handleCacheWindowChange(next)
+}
+
+const handleSelectCacheSummaryAccount = (accountId: number) => {
+  const existing = accounts.value.find(item => item.id === accountId)
+  if (existing) {
+    detailAccountId.value = existing.id
+    return
+  }
+  params.search = `#${accountId}`
+  handleImmediateSearch(`#${accountId}`)
+}
+
 const autoRefreshIntervalLabel = (sec: number) => {
   if (sec === 5) return t('admin.accounts.refreshInterval5s')
   if (sec === 10) return t('admin.accounts.refreshInterval10s')
@@ -1456,6 +1743,11 @@ const toggleColumn = (key: string) => {
   if ((key === 'today_stats' || key === 'usage') && wasHidden) {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to load account today stats after showing column:', error)
+    })
+  }
+  if (key === 'cache_rate' && wasHidden) {
+    refreshCacheStats({ force: true }).catch((error) => {
+      console.error('Failed to load account cache stats after showing column:', error)
     })
   }
   if (key === 'scheduler_score') {
@@ -1720,6 +2012,7 @@ const load = async (options: AccountLoadOptions = {}) => {
   persistAccountsCache(cacheGen)
   await Promise.all([
     options.refreshTodayStats !== false ? refreshTodayStatsBatch() : Promise.resolve(),
+    refreshCacheStats(),
     refreshTimerSummariesBatch()
   ])
 }
@@ -1738,7 +2031,7 @@ const reload = async () => {
   if (!isViewCacheGenerationCurrent(cacheGen)) return
   hasLoadedOnce.value = true
   persistAccountsCache(cacheGen)
-  await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
+  await Promise.all([refreshTodayStatsBatch(), refreshCacheStats({ force: true }), refreshTimerSummariesBatch()])
 }
 
 const buildUpstreamBillingRateFilters = () => {
@@ -2007,6 +2300,9 @@ watch(loading, (isLoading, wasLoading) => {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to refresh account today stats after table load:', error)
     })
+    refreshCacheStats().catch((error) => {
+      console.error('Failed to refresh account cache stats after table load:', error)
+    })
     refreshTimerSummariesBatch().catch((error) => {
       console.error('Failed to refresh account schedulable timer summaries after table load:', error)
     })
@@ -2154,7 +2450,7 @@ const refreshAccountsIncrementally = async () => {
     }
     upstreamBillingNow.value = Date.now()
 
-    await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
+    await Promise.all([refreshTodayStatsBatch(), refreshCacheStats(), refreshTimerSummariesBatch()])
   } catch (error) {
     console.error('Auto refresh failed:', error)
   } finally {
@@ -2502,6 +2798,7 @@ const allColumns = computed(() => {
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
+    { key: 'cache_rate', label: t('admin.accounts.columns.cacheRate'), sortable: false },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false }
   ]
   if (!authStore.isSimpleMode) {
@@ -2701,6 +2998,36 @@ const consumeAccountEditQuery = () => {
 }
 
 watch(() => route?.query?.account, consumeAccountEditQuery, { immediate: true })
+
+const parseGroupFilterQuery = (query: Record<string, unknown> | undefined): string => {
+  if (!query) return ''
+  const raw = query.group ?? query.group_id
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string' && typeof val !== 'number') return ''
+  const normalized = String(val).trim()
+  if (normalized === ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE) return normalized
+  const parsed = Number(normalized)
+  return Number.isInteger(parsed) && parsed > 0 ? String(parsed) : ''
+}
+
+const syncGroupFilterFromRoute = (shouldReload: boolean) => {
+  if (!route) return
+  const queryGroup = parseGroupFilterQuery(route.query as Record<string, unknown>)
+  if (!queryGroup || params.group === queryGroup) return
+  params.group = queryGroup
+  resetCacheStatsEtags()
+  if (shouldReload && hasLoadedOnce.value) {
+    void reload()
+  }
+}
+
+syncGroupFilterFromRoute(false)
+watch(
+  () => [route?.query?.group, route?.query?.group_id],
+  () => {
+    syncGroupFilterFromRoute(true)
+  }
+)
 const handleRowMoreIntent = (account: Pick<AccountListItem, 'id'>) => {
   scheduleAccountDetailPrefetch(account)
   void accountTestModal.preload()
@@ -3148,12 +3475,16 @@ const getUpstreamGroupActionItems = (group: UpstreamAccountGroup<AccountListItem
 ]
 
 const handleFiltersUpdate = (newFilters: Record<string, unknown>) => {
+  const prevGroup = params.group
   Object.assign(params, newFilters)
   if (!(params as Record<string, unknown>).upstream_host) {
     delete (params as Record<string, unknown>).upstream_host
   }
   if (!(params as Record<string, unknown>).has_upstream_balance) {
     delete (params as Record<string, unknown>).has_upstream_balance
+  }
+  if (params.group !== prevGroup) {
+    resetCacheStatsEtags()
   }
 }
 
@@ -3881,6 +4212,7 @@ onUnmounted(() => {
   }
   idleAccountModalsPrewarm.cancel()
   upstreamBillingRateAbortController?.abort()
+  cacheStatsAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)
     usageBatchFlushTimer = null

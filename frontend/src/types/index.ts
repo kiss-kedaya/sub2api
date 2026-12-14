@@ -1877,6 +1877,50 @@ export interface WindowStats {
   user_cost?: number
 }
 
+export type AccountCacheWindowMinutes = 5 | 15 | 60
+
+export interface AccountCacheStats {
+  requests: number
+  cache_hit_requests: number
+  input_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  /** Canonical token-weighted ratio in [0, 1], null when input denominator is 0. */
+  cache_rate: number | null
+  /** Fraction of requests with cache_read_tokens > 0 in [0, 1], null when requests is 0. */
+  request_hit_rate: number | null
+}
+
+export interface GroupCacheSummaryAccount extends AccountCacheStats {
+  account_id: number
+  name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  priority: number
+  low_cache: boolean
+}
+
+export interface GroupCacheSummaryAggregate extends AccountCacheStats {
+  total_accounts: number
+  active_accounts: number
+  low_cache_accounts: number
+  idle_accounts: number
+}
+
+export interface GroupCacheSummaryResponse {
+  window_minutes: AccountCacheWindowMinutes
+  group: {
+    id: number
+    name: string
+    platform: string
+  }
+  summary: GroupCacheSummaryAggregate
+  accounts: GroupCacheSummaryAccount[]
+  computed_at: string
+}
+
 export interface UsageProgress {
   utilization: number // Percentage (0-100+, 100 = 100%)
   utilization_unknown?: boolean

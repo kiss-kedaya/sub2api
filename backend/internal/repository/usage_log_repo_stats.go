@@ -748,6 +748,92 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 	return result, nil
 }
 
+// GetAccountRecentCacheStatsBatch queries recent rolling-window prompt-cache
+// hit stats for a batch of accounts, optionally scoped to a single groupID.
+//
+// Index utilization on PostgreSQL:
+//   - groupID > 0: uses idx_usage_group_account_recent_rank (group_id, account_id, created_at DESC)
+//   - groupID <= 0: uses idx_usage_logs_account_created_at (account_id, created_at)
+func (r *usageLogRepository) GetAccountRecentCacheStatsBatch(
+	ctx context.Context,
+	accountIDs []int64,
+	groupID int64,
+	startTime time.Time,
+) (map[int64]*usagestats.AccountCacheStats, error) {
+	result := make(map[int64]*usagestats.AccountCacheStats, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if groupID > 0 {
+		const groupScopedQuery = `
+			SELECT
+				account_id,
+				COUNT(*)::bigint AS requests,
+				COUNT(*) FILTER (WHERE cache_read_tokens > 0)::bigint AS cache_hit_requests,
+				COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens
+			FROM usage_logs
+			WHERE group_id = $1
+				AND account_id = ANY($2)
+				AND created_at >= $3
+			GROUP BY account_id
+		`
+		rows, err = r.sql.QueryContext(ctx, groupScopedQuery, groupID, pq.Array(accountIDs), startTime)
+	} else {
+		const globalQuery = `
+			SELECT
+				account_id,
+				COUNT(*)::bigint AS requests,
+				COUNT(*) FILTER (WHERE cache_read_tokens > 0)::bigint AS cache_hit_requests,
+				COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens
+			FROM usage_logs
+			WHERE account_id = ANY($1)
+				AND created_at >= $2
+			GROUP BY account_id
+		`
+		rows, err = r.sql.QueryContext(ctx, globalQuery, pq.Array(accountIDs), startTime)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var accountID int64
+		stats := &usagestats.AccountCacheStats{}
+		if err := rows.Scan(
+			&accountID,
+			&stats.Requests,
+			&stats.CacheHitRequests,
+			&stats.InputTokens,
+			&stats.CacheReadTokens,
+			&stats.CacheCreationTokens,
+		); err != nil {
+			return nil, err
+		}
+		stats.Finalize()
+		result[accountID] = stats
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, accountID := range accountIDs {
+		if _, ok := result[accountID]; !ok {
+			result[accountID] = &usagestats.AccountCacheStats{}
+		}
+	}
+	return result, nil
+}
+
 func (r *usageLogRepository) getAccountWindowStatsBatchWithRollups(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil

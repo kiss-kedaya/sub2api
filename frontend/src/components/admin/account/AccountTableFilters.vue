@@ -36,6 +36,16 @@
             @change="$emit('change')"
           />
         </div>
+        <div class="account-filter-inline account-filter-inline--group">
+          <Select
+            :model-value="filters.group"
+            :options="gOpts"
+            :searchable="true"
+            :aria-label="t('admin.accounts.columns.groups')"
+            @update:model-value="updateGroup"
+            @change="$emit('change')"
+          />
+        </div>
         <UButton
           :color="hiddenFilterCount > 0 ? 'primary' : 'neutral'"
           :variant="filtersExpanded || hiddenFilterCount > 0 ? 'soft' : 'outline'"
@@ -89,6 +99,16 @@
             :options="sOpts"
             :aria-label="t('admin.accounts.columns.status')"
             @update:model-value="updateStatus"
+            @change="$emit('change')"
+          />
+        </div>
+        <div class="account-filter-inline account-filter-inline--group">
+          <Select
+            :model-value="filters.group"
+            :options="gOpts"
+            :searchable="true"
+            :aria-label="t('admin.accounts.columns.groups')"
+            @update:model-value="updateGroup"
             @change="$emit('change')"
           />
         </div>
@@ -157,15 +177,6 @@
             :options="privacyOpts"
             :aria-label="t('admin.accounts.setPrivacy')"
             @update:model-value="updatePrivacyMode"
-            @change="$emit('change')"
-          />
-        </div>
-        <div class="account-filter-field account-filter-field--group">
-          <Select
-            :model-value="filters.group"
-            :options="gOpts"
-            :aria-label="t('admin.accounts.columns.groups')"
-            @update:model-value="updateGroup"
             @change="$emit('change')"
           />
         </div>
@@ -242,8 +253,8 @@ import { UPSTREAM_DEFAULT_GROUP_KEY } from '@/utils/accountUpstreamGroup'
 const MANAGED_FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group'] as const
 const FILTER_KEYS = [...MANAGED_FILTER_KEYS, 'upstream_host', 'has_upstream_balance'] as const
 type FilterKey = (typeof FILTER_KEYS)[number]
-// Filters that live in the collapsible row (platform and status sit in the toolbar).
-const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'group', 'has_upstream_balance']
+// Filters that live in the collapsible row (platform, status, and group sit in the toolbar).
+const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'has_upstream_balance']
 
 const props = withDefaults(defineProps<{
   searchQuery: string
@@ -297,7 +308,7 @@ const privacyOpts = computed(() => [
 const gOpts = computed(() => [
   { value: '', label: t('admin.accounts.allGroups'), icon: 'i-lucide-layers' },
   { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup'), icon: 'i-lucide-folder-x' },
-  ...(props.groups || []).map((group) => ({ value: String(group.id), label: group.name, platformIcon: group.platform }))
+  ...(props.groups || []).map((group) => ({ value: String(group.id), label: `#${group.id} ${group.name}`, platformIcon: group.platform }))
 ])
 
 const filterDefinitions = computed(() => ({
@@ -422,6 +433,10 @@ const resetFilters = () => {
 .account-filter-inline {
   width: 148px;
   flex: 0 0 auto;
+}
+
+.account-filter-inline--group {
+  width: 196px;
 }
 
 .account-filter-actions {
@@ -590,6 +605,10 @@ const resetFilters = () => {
     width: auto;
     min-width: 0;
     flex: 1 1 110px;
+  }
+
+  .account-filter-inline--group {
+    flex: 1 1 100%;
   }
 
   .account-filter-toggle {

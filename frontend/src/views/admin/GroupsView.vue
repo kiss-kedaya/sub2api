@@ -305,6 +305,16 @@
                 <span class="font-mono font-medium text-highlighted">{{ row.account_count || 0 }}</span>
                 <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
               </div>
+              <button
+                v-if="row.platform !== 'composite' && (row.account_count || 0) > 0"
+                type="button"
+                class="mt-0.5 inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary transition-colors hover:underline"
+                :data-testid="`group-view-cache-rate-${row.id}`"
+                @click.stop="handleViewGroupCacheRate(row)"
+              >
+                <UIcon name="i-lucide-gauge" class="size-3 shrink-0" aria-hidden="true" />
+                <span>{{ t("admin.groups.viewUpstreamCacheRate") }}</span>
+              </button>
             </div>
           </template>
 
@@ -885,6 +895,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, reactive, computed, nextTick, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
@@ -1127,9 +1138,17 @@ const validateGroupModelPricing = (entries: PricingFormEntry[]): boolean => {
 };
 
 const { t } = useI18n();
+const router = useRouter();
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const onboardingStore = useOnboardingStore();
+
+const handleViewGroupCacheRate = (group: Pick<AdminGroup, "id">) => {
+  void router?.push({
+    path: "/admin/accounts",
+    query: { group: String(group.id) },
+  });
+};
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
 // Default hidden columns, applied to fresh layouts only (no saved setting yet). Capacity
@@ -1209,6 +1228,12 @@ const rowMenuItems = (row: AdminGroup): DropdownMenuItem[][] => {
         },
         ...(row.platform !== "composite"
           ? [{
+              label: t("admin.groups.viewUpstreamCacheRate"),
+              icon: "i-lucide-gauge",
+              class: "groups-row-cache-rate",
+              onSelect: () => handleViewGroupCacheRate(row),
+            },
+            {
               label: t("admin.accounts.groupAutoPriority.action"),
               icon: "i-lucide-list-ordered",
               class: "groups-row-auto-priority",
