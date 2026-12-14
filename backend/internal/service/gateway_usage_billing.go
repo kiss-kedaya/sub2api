@@ -2599,20 +2599,8 @@ func resolveClaudeUsageBillingTokens(usage ClaudeUsage, ttlHint string) UsageTok
 	}
 }
 
-// calculateTokenCost 计算 Token 计费：路径选择（分组/渠道定价 → 内置定价）
+// calculateTokenCostWithErr 计算 Token 计费：路径选择（分组/渠道定价 → 内置定价）
 // 统一交给 BillingService.CalculateTokenCostForRequest，与模型广场的阶梯表查询同源。
-func (s *GatewayService) calculateTokenCost(
-	ctx context.Context,
-	result *ForwardResult,
-	apiKey *APIKey,
-	billingModel string,
-	multiplier float64,
-	pricingAt time.Time,
-) *CostBreakdown {
-	cost, _ := s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
-	return cost
-}
-
 func (s *GatewayService) calculateTokenCostWithErr(
 	ctx context.Context,
 	result *ForwardResult,
