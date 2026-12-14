@@ -90,7 +90,7 @@ func TestSubsiteWaveA_Handler_ModelMappingAndBatchUpdateAllowlist(t *testing.T) 
 	require.Equal(t, "gpt-4o", mm["gpt-4o"])
 
 	// 2. Batch update MUST reject forbidden fields (top-level or nested under updates) with 400 FORBIDDEN_BATCH_UPDATE_FIELD.
-	for _, forbidden := range []string{"subsite_id", "proxy_id", "parent_account_id", "type"} {
+	for _, forbidden := range []string{"subsite_id", "parent_account_id", "type"} {
 		c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
 			"ids":    []int64{10},
 			"action": "batch_update",
@@ -116,7 +116,7 @@ func TestSubsiteWaveA_Handler_ModelMappingAndBatchUpdateAllowlist(t *testing.T) 
 	require.Contains(t, w.Body.String(), "FORBIDDEN_BATCH_UPDATE_FIELD")
 
 	// Unknown or sensitive top-level fields (e.g. credentials, extra, subsite_id, status) MUST also be rejected.
-	for _, topForbidden := range []string{"credentials", "extra", "subsite_id", "proxy_id", "parent_account_id", "type", "status", "unknown_top_field"} {
+	for _, topForbidden := range []string{"credentials", "extra", "subsite_id", "parent_account_id", "type", "status", "unknown_top_field"} {
 		c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
 			"ids":        []int64{10},
 			"action":     "batch_update",

@@ -275,4 +275,14 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfMonitorV2.GET("/users", h.SubsiteAdmin.GetSelfOperatedChannelMonitorUsers)
 	selfMonitorV2.GET("/quality-events", h.SubsiteAdmin.GetSelfOperatedChannelMonitorQualityEvents)
 	selfMonitorV2.GET("/quality-events/:id/artwork", h.SubsiteAdmin.GetSelfOperatedChannelMonitorQualityArtwork)
+
+	// Self-Operated Static Proxy Pool (HTTP/HTTPS/SOCKS5/SOCKS5H only)
+	selfProxies := group.Group("/self-operated/proxies")
+	selfProxies.GET("", h.SubsiteAdmin.ListSelfOperatedProxies)
+	selfProxies.GET("/all", h.SubsiteAdmin.ListAllActiveSelfOperatedProxies)
+	selfProxies.POST("", stepUp, h.SubsiteAdmin.CreateSelfOperatedProxy)
+	selfProxies.POST("/test-preview", stepUp, heavy, h.SubsiteAdmin.TestSelfOperatedProxyPreview)
+	selfProxies.PUT("/:id", stepUp, h.SubsiteAdmin.UpdateSelfOperatedProxy)
+	selfProxies.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedProxy)
+	selfProxies.POST("/:id/test", stepUp, heavy, h.SubsiteAdmin.TestSelfOperatedProxy)
 }

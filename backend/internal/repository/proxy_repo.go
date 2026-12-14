@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -20,8 +21,9 @@ import (
 // sqlQuerier 已替换为 sqlExecutor（定义在 group_repo.go），
 // proxyRepository 使用同一接口以支持 ExecContext。
 type proxyRepository struct {
-	client *dbent.Client
-	sql    sqlExecutor
+	client      *dbent.Client
+	sql         sqlExecutor
+	subsiteTxMu sync.Mutex
 }
 
 const (
@@ -31,7 +33,7 @@ const (
 	proxyColumns = `
 		id, name, protocol, host, port, username, password, password_cipher,
 		status, expires_at, fallback_mode, backup_proxy_id, expiry_warn_days,
-		created_at, updated_at`
+		subsite_id, created_at, updated_at`
 )
 
 func NewProxyRepository(client *dbent.Client, sqlDB *sql.DB) service.ProxyRepository {
@@ -54,6 +56,7 @@ func scanProxyRow(rows *sql.Rows) (*service.Proxy, error) {
 		passwordCipher sql.NullString
 		expiresAt      sql.NullTime
 		backupProxyID  sql.NullInt64
+		subsiteID      sql.NullInt64
 	)
 	if err := rows.Scan(
 		&p.ID,
@@ -69,6 +72,7 @@ func scanProxyRow(rows *sql.Rows) (*service.Proxy, error) {
 		&p.FallbackMode,
 		&backupProxyID,
 		&p.ExpiryWarnDays,
+		&subsiteID,
 		&p.CreatedAt,
 		&p.UpdatedAt,
 	); err != nil {
@@ -84,6 +88,10 @@ func scanProxyRow(rows *sql.Rows) (*service.Proxy, error) {
 	if backupProxyID.Valid {
 		v := backupProxyID.Int64
 		p.BackupProxyID = &v
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		p.SubsiteID = &v
 	}
 	var passwordPtr, cipherPtr *string
 	if password.Valid {
@@ -208,20 +216,23 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 	if passwordCipher != "" {
 		cipherArg = passwordCipher
 	}
-	var expiresAt, backupProxyID any
+	var expiresAt, backupProxyID, subsiteID any
 	if proxyIn.ExpiresAt != nil {
 		expiresAt = *proxyIn.ExpiresAt
 	}
 	if proxyIn.BackupProxyID != nil {
 		backupProxyID = *proxyIn.BackupProxyID
 	}
+	if proxyIn.SubsiteID != nil {
+		subsiteID = *proxyIn.SubsiteID
+	}
 	now := time.Now().UTC()
 	const query = `
 		INSERT INTO proxies (
 			name, protocol, host, port, username, password, password_cipher,
 			status, expires_at, fallback_mode, backup_proxy_id, expiry_warn_days,
-			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			subsite_id, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		RETURNING id, created_at, updated_at`
 	return scanSingleRow(
 		ctx,
@@ -240,6 +251,7 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 			proxyIn.FallbackMode,
 			backupProxyID,
 			proxyIn.ExpiryWarnDays,
+			subsiteID,
 			now,
 			now,
 		},
@@ -250,7 +262,7 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 func (r *proxyRepository) GetByID(ctx context.Context, id int64) (out *service.Proxy, err error) {
 	rows, err := clientFromContext(ctx, r.client).QueryContext(
 		ctx,
-		`SELECT `+proxyColumns+` FROM proxies WHERE id = $1 AND deleted_at IS NULL`,
+		`SELECT `+proxyColumns+` FROM proxies WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		id,
 	)
 	if err != nil {
@@ -288,12 +300,16 @@ func (r *proxyRepository) ListByIDs(ctx context.Context, ids []int64) ([]service
 	return queryProxyRows(
 		ctx,
 		clientFromContext(ctx, r.client),
-		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND id IN (`+sqlPlaceholders(1, len(ids))+`)`,
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND subsite_id IS NULL AND id IN (`+sqlPlaceholders(1, len(ids))+`)`,
 		args...,
 	)
 }
 
 func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) error {
+	return r.updateProxyForScope(ctx, proxyIn, nil)
+}
+
+func (r *proxyRepository) updateProxyForScope(ctx context.Context, proxyIn *service.Proxy, expectedSubsiteID *int64) error {
 	client := r.client
 	var tx *dbent.Tx
 	if contextTx := dbent.TxFromContext(ctx); contextTx != nil {
@@ -311,7 +327,7 @@ func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) er
 		}
 	}
 
-	createdAt, updatedAt, err := updateProxyAndInvalidateProbeSnapshots(ctx, client, proxyIn)
+	createdAt, updatedAt, err := updateProxyAndInvalidateProbeSnapshots(ctx, client, proxyIn, expectedSubsiteID)
 	if err != nil {
 		return err
 	}
@@ -377,8 +393,8 @@ func proxyPasswordCipherEncrypted(ciphertext string) bool {
 	return strings.TrimSpace(ciphertext) != ""
 }
 
-func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.Client, proxyIn *service.Proxy) (time.Time, time.Time, error) {
-	currentIdentity, sealed, err := lockProxyProbeIdentity(ctx, client, proxyIn.ID)
+func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.Client, proxyIn *service.Proxy, expectedSubsiteID *int64) (time.Time, time.Time, error) {
+	currentIdentity, sealed, err := lockProxyProbeIdentity(ctx, client, proxyIn.ID, expectedSubsiteID)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -399,8 +415,9 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 				return time.Time{}, time.Time{}, encErr
 			}
 			cipherArg = ciphertext
-			// 已封存行保持封存；未封存行双写明文，旧二进制仍可回滚读取。
-			if sealed {
+			// 已封存行、分站代理行或原本无明文密码的行在 at-rest 开启时直接封存（明文列置空）；
+			// 仅历史未封存主站行保留双写明文。
+			if sealed || expectedSubsiteID != nil || strings.TrimSpace(currentIdentity.password) == "" {
 				passwordArg = ""
 			} else {
 				passwordArg = proxyIn.Password
@@ -419,7 +436,28 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	}
 
 	now := time.Now().UTC()
-	const query = `
+	whereScope := `subsite_id IS NULL`
+	updateArgs := []any{
+		proxyIn.ID,
+		proxyIn.Name,
+		proxyIn.Protocol,
+		proxyIn.Host,
+		proxyIn.Port,
+		usernameArg,
+		passwordArg,
+		cipherArg,
+		proxyIn.Status,
+		expiresAtArg,
+		proxyIn.FallbackMode,
+		backupProxyIDArg,
+		proxyIn.ExpiryWarnDays,
+		now,
+	}
+	if expectedSubsiteID != nil {
+		whereScope = `subsite_id = $15`
+		updateArgs = append(updateArgs, *expectedSubsiteID)
+	}
+	query := `
 		UPDATE proxies
 		SET name = $2,
 		    protocol = $3,
@@ -434,29 +472,14 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 		    backup_proxy_id = $12,
 		    expiry_warn_days = $13,
 		    updated_at = $14
-		WHERE id = $1 AND deleted_at IS NULL
+		WHERE id = $1 AND ` + whereScope + ` AND deleted_at IS NULL
 		RETURNING created_at, updated_at`
 	var createdAt, updatedAt time.Time
 	err = scanSingleRow(
 		ctx,
 		client,
 		query,
-		[]any{
-			proxyIn.ID,
-			proxyIn.Name,
-			proxyIn.Protocol,
-			proxyIn.Host,
-			proxyIn.Port,
-			usernameArg,
-			passwordArg,
-			cipherArg,
-			proxyIn.Status,
-			expiresAtArg,
-			proxyIn.FallbackMode,
-			backupProxyIDArg,
-			proxyIn.ExpiryWarnDays,
-			now,
-		},
+		updateArgs,
 		&createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -465,10 +488,11 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if currentIdentity == proxyProbeIdentityFromService(proxyIn) {
+	identityUnchanged := currentIdentity == proxyProbeIdentityFromService(proxyIn) && (!sealed || proxyIn.Password != "")
+	if identityUnchanged || isSQLiteClient(client) {
 		return createdAt, updatedAt, nil
 	}
-	accountIDs, err := invalidateProxyProbeSnapshots(ctx, client, proxyIn.ID)
+	accountIDs, err := invalidateProxyProbeSnapshotsForScope(ctx, client, proxyIn.ID, expectedSubsiteID)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -478,15 +502,23 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	return createdAt, updatedAt, nil
 }
 
-func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID int64) (proxyProbeIdentity, bool, error) {
+func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID int64, expectedSubsiteID *int64) (proxyProbeIdentity, bool, error) {
 	query := `
 		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), COALESCE(password_cipher, ''), status
 		FROM proxies
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`
+	args := []any{proxyID}
+	if expectedSubsiteID != nil {
+		query = `
+		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), COALESCE(password_cipher, ''), status
+		FROM proxies
+		WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL`
+		args = append(args, *expectedSubsiteID)
+	}
 	if !isSQLiteClient(client) {
 		query += ` FOR NO KEY UPDATE`
 	}
-	rows, err := client.QueryContext(ctx, query, proxyID)
+	rows, err := client.QueryContext(ctx, query, args...)
 	if err != nil {
 		return proxyProbeIdentity{}, false, err
 	}
@@ -516,7 +548,13 @@ func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID i
 	return identity, proxyPasswordCipherEncrypted(ciphertext), rows.Err()
 }
 
-func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyID int64) ([]int64, error) {
+func invalidateProxyProbeSnapshotsForScope(ctx context.Context, exec sqlExecutor, proxyID int64, expectedSubsiteID *int64) ([]int64, error) {
+	scopeClause := `AND subsite_id IS NULL`
+	args := []any{proxyID}
+	if expectedSubsiteID != nil {
+		scopeClause = `AND subsite_id = $2`
+		args = append(args, *expectedSubsiteID)
+	}
 	rows, err := exec.QueryContext(ctx, `
 		UPDATE accounts
 		SET extra = COALESCE(extra, '{}'::jsonb)
@@ -524,6 +562,7 @@ func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyI
 				- 'ollama_cloud_usage_snapshot',
 			updated_at = NOW()
 		WHERE proxy_id = $1
+			`+scopeClause+`
 			AND type = 'apikey'
 			AND (
 				(extra ? 'upstream_billing_probe'
@@ -534,7 +573,7 @@ func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyI
 			)
 			AND deleted_at IS NULL
 		RETURNING id
-	`, proxyID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -569,12 +608,18 @@ func enqueueProxyProbeAccountChanges(ctx context.Context, exec sqlExecutor, acco
 }
 
 func (r *proxyRepository) Delete(ctx context.Context, id int64) error {
-	_, err := clientFromContext(ctx, r.client).ExecContext(
+	res, err := clientFromContext(ctx, r.client).ExecContext(
 		ctx,
-		`UPDATE proxies SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
+		`UPDATE proxies SET deleted_at = $1 WHERE id = $2 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		time.Now().UTC(), id,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, affErr := res.RowsAffected(); affErr == nil && affected == 0 {
+		return service.ErrProxyNotFound
+	}
+	return nil
 }
 
 func (r *proxyRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.Proxy, *pagination.PaginationResult, error) {
@@ -582,8 +627,18 @@ func (r *proxyRepository) List(ctx context.Context, params pagination.Pagination
 }
 
 func buildProxyFilterWhere(protocol, status, search string) (string, []any) {
+	return buildProxyFilterWhereForScope(nil, protocol, status, search)
+}
+
+func buildProxyFilterWhereForScope(subsiteID *int64, protocol, status, search string) (string, []any) {
 	whereParts := []string{`deleted_at IS NULL`}
-	args := make([]any, 0, 3)
+	args := make([]any, 0, 4)
+	if subsiteID == nil {
+		whereParts = append(whereParts, `subsite_id IS NULL`)
+	} else {
+		args = append(args, *subsiteID)
+		whereParts = append(whereParts, fmt.Sprintf(`subsite_id = $%d`, len(args)))
+	}
 	if protocol != "" {
 		args = append(args, protocol)
 		whereParts = append(whereParts, fmt.Sprintf(`protocol = $%d`, len(args)))
@@ -807,12 +862,12 @@ func (r *proxyRepository) ListActive(ctx context.Context) ([]service.Proxy, erro
 	return queryProxyRows(
 		ctx,
 		clientFromContext(ctx, r.client),
-		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND status = $1`,
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND subsite_id IS NULL AND status = $1`,
 		service.StatusActive,
 	)
 }
 
-// ExistsByHostPortAuth checks if a proxy with the same host, port, username, and password exists
+// ExistsByHostPortAuth checks if a main-site proxy with the same host, port, username, and password exists
 func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string, port int, username, password string) (bool, error) {
 	client := clientFromContext(ctx, r.client)
 	// 有密钥时库内可能有 at-rest 密文（含总开关关闭但历史行仍是密文的情况），
@@ -822,7 +877,7 @@ func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string,
 		candidates, err := queryProxyRows(
 			ctx,
 			client,
-			`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND host = $1 AND port = $2`,
+			`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND subsite_id IS NULL AND host = $1 AND port = $2`,
 			host, port,
 		)
 		if err != nil {
@@ -836,7 +891,7 @@ func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string,
 		return false, nil
 	}
 
-	whereParts := []string{`deleted_at IS NULL`, `host = $1`, `port = $2`}
+	whereParts := []string{`deleted_at IS NULL`, `subsite_id IS NULL`, `host = $1`, `port = $2`}
 	args := []any{host, port}
 	if username == "" {
 		whereParts = append(whereParts, `(username IS NULL OR username = '')`)
@@ -857,10 +912,10 @@ func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string,
 	return count > 0, nil
 }
 
-// CountAccountsByProxyID returns the number of accounts using a specific proxy
+// CountAccountsByProxyID returns the number of main-site accounts using a specific main-site proxy
 func (r *proxyRepository) CountAccountsByProxyID(ctx context.Context, proxyID int64) (int64, error) {
 	var count int64
-	if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND deleted_at IS NULL", []any{proxyID}, &count); err != nil {
+	if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND subsite_id IS NULL AND deleted_at IS NULL", []any{proxyID}, &count); err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -870,7 +925,7 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT id, name, platform, type, status, notes
 		FROM accounts
-		WHERE proxy_id = $1 AND deleted_at IS NULL
+		WHERE proxy_id = $1 AND subsite_id IS NULL AND deleted_at IS NULL
 		ORDER BY id DESC
 	`, proxyID)
 	if err != nil {
@@ -910,9 +965,9 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 	return out, nil
 }
 
-// GetAccountCountsForProxies returns a map of proxy ID to account count for all proxies
+// GetAccountCountsForProxies returns a map of proxy ID to account count for main-site accounts
 func (r *proxyRepository) GetAccountCountsForProxies(ctx context.Context) (counts map[int64]int64, err error) {
-	rows, err := r.sql.QueryContext(ctx, "SELECT proxy_id, COUNT(*) AS count FROM accounts WHERE proxy_id IS NOT NULL AND deleted_at IS NULL GROUP BY proxy_id")
+	rows, err := r.sql.QueryContext(ctx, "SELECT proxy_id, COUNT(*) AS count FROM accounts WHERE proxy_id IS NOT NULL AND subsite_id IS NULL AND deleted_at IS NULL GROUP BY proxy_id")
 	if err != nil {
 		return nil, err
 	}
@@ -937,12 +992,12 @@ func (r *proxyRepository) GetAccountCountsForProxies(ctx context.Context) (count
 	return counts, nil
 }
 
-// ListActiveWithAccountCount returns all active proxies with account count, sorted by creation time descending
+// ListActiveWithAccountCount returns all active main-site proxies with account count, sorted by creation time descending
 func (r *proxyRepository) ListActiveWithAccountCount(ctx context.Context) ([]service.ProxyWithAccountCount, error) {
 	proxies, err := queryProxyRows(
 		ctx,
 		clientFromContext(ctx, r.client),
-		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND status = $1 ORDER BY created_at DESC`,
+		`SELECT `+proxyColumns+` FROM proxies WHERE deleted_at IS NULL AND subsite_id IS NULL AND status = $1 ORDER BY created_at DESC`,
 		service.StatusActive,
 	)
 	if err != nil {
@@ -1005,7 +1060,7 @@ func (r *proxyRepository) SweepExpiredProxies(ctx context.Context, now time.Time
 			logger.LegacyPrintf("repository.proxy", "[ProxyExpiry] proxy %d expired but fallback chain unresolved (cycle/all-expired); accounts kept", p.ID)
 		}
 
-		changedAccountIDs, sweepErr := r.sweepOneExpiredProxy(ctx, p.ID, target, change)
+		changedAccountIDs, sweepErr := r.sweepOneExpiredProxy(ctx, p.ID, p.SubsiteID, target, change)
 		if sweepErr != nil {
 			return totalChanged, sweepErr
 		}
@@ -1043,7 +1098,7 @@ func sortedUniqueAccountIDs(accountIDs []int64) []int64 {
 
 // sweepOneExpiredProxy 在单事务内原子执行：标记代理 expired + 改投绑定账号。
 // 若 r.client 已绑定事务（测试注入场景），直接在 r.sql 上执行，由外层事务保证原子性。
-func (r *proxyRepository) sweepOneExpiredProxy(ctx context.Context, proxyID int64, target *int64, change bool) ([]int64, error) {
+func (r *proxyRepository) sweepOneExpiredProxy(ctx context.Context, proxyID int64, subsiteID *int64, target *int64, change bool) ([]int64, error) {
 	// 尝试开启子事务；若 r.client 已是事务 client，则返回 ErrTxStarted，退回使用 r.sql。
 	tx, txErr := r.client.Tx(ctx)
 	if txErr != nil {
@@ -1051,13 +1106,13 @@ func (r *proxyRepository) sweepOneExpiredProxy(ctx context.Context, proxyID int6
 			return nil, txErr
 		}
 		// 已在外层事务中（集成测试场景），直接用 r.sql 执行
-		return r.sweepOneExpiredProxyOnExec(ctx, r.sql, proxyID, target, change)
+		return r.sweepOneExpiredProxyOnExec(ctx, r.sql, proxyID, subsiteID, target, change)
 	}
 
 	// 使用新事务执行
 	var accountIDs []int64
 	var err error
-	accountIDs, err = r.sweepOneExpiredProxyOnExec(ctx, tx, proxyID, target, change)
+	accountIDs, err = r.sweepOneExpiredProxyOnExec(ctx, tx, proxyID, subsiteID, target, change)
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, err
@@ -1069,14 +1124,19 @@ func (r *proxyRepository) sweepOneExpiredProxy(ctx context.Context, proxyID int6
 }
 
 // sweepOneExpiredProxyOnExec 在给定的 sqlExecutor 上执行：标记 expired + 改投账号。
-func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec sqlExecutor, proxyID int64, target *int64, change bool) ([]int64, error) {
+func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec sqlExecutor, proxyID int64, subsiteID *int64, target *int64, change bool) ([]int64, error) {
+	subsiteEqOp := "IS NOT DISTINCT FROM"
+	if isSQLiteClient(r.client) {
+		subsiteEqOp = "IS"
+	}
+	subsiteArg := sqlNullInt64Arg(subsiteID)
 	if _, err := exec.ExecContext(ctx,
-		`UPDATE proxies SET status=$1, updated_at=NOW() WHERE id=$2 AND deleted_at IS NULL`,
-		service.StatusExpired, proxyID); err != nil {
+		`UPDATE proxies SET status=$1, updated_at=NOW() WHERE id=$2 AND subsite_id `+subsiteEqOp+` $3 AND deleted_at IS NULL`,
+		service.StatusExpired, proxyID, subsiteArg); err != nil {
 		return nil, err
 	}
 	if !change {
-		accountIDs, err := invalidateProxyProbeSnapshots(ctx, exec, proxyID)
+		accountIDs, err := invalidateProxyProbeSnapshotsForScope(ctx, exec, proxyID, subsiteID)
 		if err != nil {
 			return nil, err
 		}
@@ -1089,7 +1149,8 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 		rows *sql.Rows
 		err  error
 	)
-	// Match the current proxy even after an earlier fallback. Keep the first
+	// Match the current proxy even after an earlier fallback, strictly within
+	// the same tenant (subsite_id IS NOT DISTINCT FROM $N). Keep the first
 	// origin so manual revert still restores the originally assigned proxy.
 	if target == nil {
 		rows, err = exec.QueryContext(ctx, `
@@ -1100,8 +1161,8 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 					ELSE extra
 				END,
 				updated_at=NOW()
-			WHERE proxy_id=$1 AND deleted_at IS NULL
-			RETURNING id`, proxyID)
+			WHERE proxy_id=$1 AND subsite_id `+subsiteEqOp+` $2 AND deleted_at IS NULL
+			RETURNING id`, proxyID, subsiteArg)
 	} else {
 		rows, err = exec.QueryContext(ctx, `
 			UPDATE accounts SET proxy_id=$2, proxy_fallback_origin_id=COALESCE(proxy_fallback_origin_id,$1),
@@ -1111,8 +1172,8 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 					ELSE extra
 				END,
 				updated_at=NOW()
-			WHERE proxy_id=$1 AND deleted_at IS NULL
-			RETURNING id`, proxyID, *target)
+			WHERE proxy_id=$1 AND subsite_id `+subsiteEqOp+` $3 AND deleted_at IS NULL
+			RETURNING id`, proxyID, *target, subsiteArg)
 	}
 	if err != nil {
 		return nil, err
@@ -1138,20 +1199,286 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 	return accountIDs, nil
 }
 
-// CountExpired 返回已过期（status=expired）的代理数量。
+// CountExpired 返回已过期（status=expired）的主站代理数量。
 func (r *proxyRepository) CountExpired(ctx context.Context) (int64, error) {
 	var c int64
-	err := scanSingleRow(ctx, r.sql, `SELECT COUNT(*) FROM proxies WHERE status=$1 AND deleted_at IS NULL`, []any{service.StatusExpired}, &c)
+	err := scanSingleRow(ctx, r.sql, `SELECT COUNT(*) FROM proxies WHERE status=$1 AND subsite_id IS NULL AND deleted_at IS NULL`, []any{service.StatusExpired}, &c)
 	return c, err
 }
 
-// CountExpiringSoon 返回即将到期（在 expiry_warn_days 天内）的活跃代理数量。
+// CountExpiringSoon 返回即将到期（在 expiry_warn_days 天内）的主站活跃代理数量。
 func (r *proxyRepository) CountExpiringSoon(ctx context.Context, now time.Time) (int64, error) {
 	var c int64
 	err := scanSingleRow(ctx, r.sql, `
 		SELECT COUNT(*) FROM proxies
-		WHERE deleted_at IS NULL AND status=$1 AND expires_at IS NOT NULL
+		WHERE deleted_at IS NULL AND subsite_id IS NULL AND status=$1 AND expires_at IS NOT NULL
 		  AND expires_at > $2 AND expires_at <= $2 + (expiry_warn_days || ' days')::interval`,
 		[]any{service.StatusActive, now}, &c)
 	return c, err
+}
+
+// --- SubsiteProxyRepository implementation (strict tenant isolation by subsite_id) ---
+
+func (r *proxyRepository) CreateForSubsite(ctx context.Context, subsiteID int64, proxyIn *service.Proxy) error {
+	if subsiteID <= 0 || proxyIn == nil {
+		return service.ErrProxyNotFound
+	}
+	sid := subsiteID
+	proxyIn.SubsiteID = &sid
+	return r.Create(ctx, proxyIn)
+}
+
+func (r *proxyRepository) GetByIDForSubsite(ctx context.Context, subsiteID, id int64) (out *service.Proxy, err error) {
+	if subsiteID <= 0 || id <= 0 {
+		return nil, service.ErrProxyNotFound
+	}
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+proxyColumns+` FROM proxies WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL`,
+		id, subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrProxyNotFound
+	}
+	out, err = scanProxyRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *proxyRepository) UpdateForSubsite(ctx context.Context, subsiteID int64, proxyIn *service.Proxy) error {
+	if subsiteID <= 0 || proxyIn == nil || proxyIn.ID <= 0 {
+		return service.ErrProxyNotFound
+	}
+	sid := subsiteID
+	proxyIn.SubsiteID = &sid
+	return r.updateProxyForScope(ctx, proxyIn, &sid)
+}
+
+func (r *proxyRepository) DeleteForSubsite(ctx context.Context, subsiteID, id int64) error {
+	if subsiteID <= 0 || id <= 0 {
+		return service.ErrProxyNotFound
+	}
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE proxies SET deleted_at = $1 WHERE id = $2 AND subsite_id = $3 AND deleted_at IS NULL`,
+		time.Now().UTC(), id, subsiteID,
+	)
+	if err != nil {
+		return err
+	}
+	if affected, affErr := res.RowsAffected(); affErr == nil && affected == 0 {
+		return service.ErrProxyNotFound
+	}
+	return nil
+}
+
+func (r *proxyRepository) getAccountCountsForSubsiteProxies(ctx context.Context, subsiteID int64) (counts map[int64]int64, err error) {
+	rows, err := r.sql.QueryContext(
+		ctx,
+		`SELECT proxy_id, COUNT(*) AS count FROM accounts WHERE subsite_id = $1 AND proxy_id IS NOT NULL AND deleted_at IS NULL GROUP BY proxy_id`,
+		subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			counts = nil
+		}
+	}()
+	counts = make(map[int64]int64)
+	for rows.Next() {
+		var proxyID, count int64
+		if err = rows.Scan(&proxyID, &count); err != nil {
+			return nil, err
+		}
+		counts[proxyID] = count
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
+func (r *proxyRepository) ListBySubsiteWithFiltersAndAccountCount(
+	ctx context.Context,
+	subsiteID int64,
+	params pagination.PaginationParams,
+	protocol, status, search string,
+) ([]service.ProxyWithAccountCount, *pagination.PaginationResult, error) {
+	if r == nil || r.client == nil || r.sql == nil {
+		return nil, nil, errors.New("proxy repository is not initialized")
+	}
+	sid := subsiteID
+	whereSQL, baseArgs := buildProxyFilterWhereForScope(&sid, protocol, status, search)
+
+	if strings.EqualFold(strings.TrimSpace(params.SortBy), "account_count") {
+		listQuery := `SELECT ` + proxyColumns + ` FROM proxies WHERE ` + whereSQL + ` ORDER BY id DESC`
+		client := clientFromContext(ctx, r.client)
+		proxies, err := queryProxyRows(ctx, client, listQuery, baseArgs...)
+		if err != nil {
+			return nil, nil, err
+		}
+		counts, err := r.getAccountCountsForSubsiteProxies(ctx, subsiteID)
+		if err != nil {
+			return nil, nil, err
+		}
+		total := int64(len(proxies))
+		result := buildProxyWithAccountCountRows(proxies, counts, params, total)
+		sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
+		sort.SliceStable(result, func(i, j int) bool {
+			if result[i].AccountCount == result[j].AccountCount {
+				return result[i].ID > result[j].ID
+			}
+			if sortOrder == pagination.SortOrderAsc {
+				return result[i].AccountCount < result[j].AccountCount
+			}
+			return result[i].AccountCount > result[j].AccountCount
+		})
+		return paginateSlice(result, params), paginationResultFromTotal(total, params), nil
+	}
+
+	countQuery := `SELECT COUNT(*) FROM proxies WHERE ` + whereSQL
+	listArgs := append(append([]any(nil), baseArgs...), params.Limit(), params.Offset())
+	listQuery := fmt.Sprintf(
+		`SELECT %s FROM proxies WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+		proxyColumns, whereSQL, proxyListOrderSQL(params), len(baseArgs)+1, len(baseArgs)+2,
+	)
+
+	client := clientFromContext(ctx, r.client)
+	var total int64
+	if err := scanSingleRow(ctx, client, countQuery, baseArgs, &total); err != nil {
+		return nil, nil, err
+	}
+	proxies, err := queryProxyRows(ctx, client, listQuery, listArgs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	counts, err := r.getAccountCountsForSubsiteProxies(ctx, subsiteID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return buildProxyWithAccountCountRows(proxies, counts, params, total), paginationResultFromTotal(total, params), nil
+}
+
+func (r *proxyRepository) ListActiveBySubsite(ctx context.Context, subsiteID int64) ([]service.Proxy, error) {
+	return queryProxyRows(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+proxyColumns+` FROM proxies WHERE subsite_id = $1 AND status = $2 AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`,
+		subsiteID, service.StatusActive,
+	)
+}
+
+func (r *proxyRepository) ListActiveBySubsiteWithAccountCount(ctx context.Context, subsiteID int64) ([]service.ProxyWithAccountCount, error) {
+	proxies, err := r.ListActiveBySubsite(ctx, subsiteID)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := r.getAccountCountsForSubsiteProxies(ctx, subsiteID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]service.ProxyWithAccountCount, 0, len(proxies))
+	for i := range proxies {
+		result = append(result, service.ProxyWithAccountCount{
+			Proxy:        proxies[i],
+			AccountCount: counts[proxies[i].ID],
+		})
+	}
+	return result, nil
+}
+
+func (r *proxyRepository) CountBySubsite(ctx context.Context, subsiteID int64) (int64, error) {
+	var count int64
+	if err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM proxies WHERE subsite_id = $1 AND deleted_at IS NULL`,
+		[]any{subsiteID},
+		&count,
+	); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *proxyRepository) CountAccountsByProxyIDForSubsite(ctx context.Context, subsiteID, proxyID int64) (int64, error) {
+	var count int64
+	if err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND subsite_id = $2 AND deleted_at IS NULL`,
+		[]any{proxyID, subsiteID},
+		&count,
+	); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+const subsiteProxyPoolAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('subsite_proxy_pool:' || $1::text, 0))`
+
+// WithSubsiteProxyTx executes fn inside a transaction holding a per-subsite
+// advisory lock (on PostgreSQL; serialized via mutex on SQLite unit DBs) so
+// concurrent proxy create (20-cap), delete (409 in-use), and account proxy
+// binding operations are strictly linearizable.
+func (r *proxyRepository) WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error {
+	if r == nil || r.client == nil {
+		return fn(ctx)
+	}
+	if subsiteID <= 0 {
+		return service.ErrProxyNotFound
+	}
+	if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
+		if !isSQLiteClient(r.client) {
+			if _, err := existingTx.Client().ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); err != nil {
+				return err
+			}
+		}
+		return fn(ctx)
+	}
+	if isSQLiteClient(r.client) {
+		r.subsiteTxMu.Lock()
+		defer r.subsiteTxMu.Unlock()
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		if errors.Is(err, dbent.ErrTxStarted) {
+			if !isSQLiteClient(r.client) {
+				if _, lockErr := r.client.ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); lockErr != nil {
+					return lockErr
+				}
+			}
+			return fn(ctx)
+		}
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if !isSQLiteClient(r.client) {
+		if _, lockErr := tx.Client().ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); lockErr != nil {
+			return lockErr
+		}
+	}
+	if err := fn(dbent.NewTxContext(ctx, tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

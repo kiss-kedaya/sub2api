@@ -1836,8 +1836,17 @@ func newUpstreamDialer() *net.Dialer {
 // urlvalidator.NewSafeDialContext——解析一次、要求全部地址为公网、再直接对已校验的 IP 拨号，
 // 不存在「校验一个地址、连接另一个地址」的窗口，失败只返回固定的 ErrOutboundTargetNotAllowed。
 // 未标记的请求原样走 base，行为不变。
+var upstreamPublicSafeDialFactory atomic.Pointer[func() func(ctx context.Context, network, addr string) (net.Conn, error)]
+
+func newUpstreamPublicSafeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if fn := upstreamPublicSafeDialFactory.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+}
+
 func publicHostsOnlyDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	guarded := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+	guarded := newUpstreamPublicSafeDialContext()
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if service.HTTPUpstreamPublicHostsOnly(ctx) {
 			return guarded(ctx, network, addr)
@@ -1848,7 +1857,7 @@ func publicHostsOnlyDialContext(base func(ctx context.Context, network, addr str
 
 func upstreamDirectDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error), enforcePublicHosts bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if enforcePublicHosts {
-		return urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+		return newUpstreamPublicSafeDialContext()
 	}
 	return publicHostsOnlyDialContext(base)
 }
@@ -1881,12 +1890,11 @@ func buildUpstreamTransport(settings poolSettings, proxyURL *url.URL, protocolMo
 var sharedUpstreamTLSSessionCache = tls.NewLRUClientSessionCache(4096)
 
 func buildUpstreamTransportWithPolicy(settings poolSettings, proxyURL *url.URL, protocolMode string, enforcePublicHosts bool) (*http.Transport, error) {
-	dial := newUpstreamDialer().DialContext
-	if proxyURL == nil {
-		// 直连时拨号目标就是请求目的地，可以在拨号期校验；经代理时拨号目标是代理本身、
-		// 目的地由代理解析，本地无从校验（仍保留请求前与重定向逐跳的主机校验）。
-		dial = upstreamDirectDialContext(dial, enforcePublicHosts)
-	}
+	// 无论直连还是经代理，拨号期均统一挂载 upstreamDirectDialContext：
+	//   - enforcePublicHosts=true：强制走 SafeDialContext（封堵代理跳与直连的私网/回环/DNS rebinding）；
+	//   - enforcePublicHosts=false：按请求 ctx 上的 HTTPUpstreamPublicHostsOnly 标记动态拦截，
+	//     未标记的主站允许私网代理维持原样，分站自营账号始终强制校验证明公网代理跳。
+	dial := upstreamDirectDialContext(newUpstreamDialer().DialContext, enforcePublicHosts)
 	transport := &http.Transport{
 		DialContext:           dial,
 		TLSHandshakeTimeout:   defaultUpstreamTLSHandshakeTimeout,
@@ -1934,7 +1942,7 @@ func buildUpstreamTransportWithPolicy(settings poolSettings, proxyURL *url.URL, 
 		transport.ForceAttemptHTTP2 = false
 		transport.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
 	}
-	if err := proxyutil.ConfigureTransportProxy(transport, proxyURL); err != nil {
+	if err := proxyutil.ConfigureTransportProxyWithDialer(transport, proxyURL, dial); err != nil {
 		return nil, err
 	}
 	return transport, nil
@@ -2049,13 +2057,14 @@ func buildUpstreamTransportWithTLSFingerprintTimeoutPolicy(settings poolSettings
 		scheme := strings.ToLower(proxyURL.Scheme)
 		switch scheme {
 		case "socks5", "socks5h":
-			// SOCKS5 代理：HTTPS 走 SOCKS5ProxyDialer，非 HTTPS 通过 ConfigureTransportProxy
-			// 写入的 SOCKS5 DialContext 转发，绝不逃逸代理直连目标。
+			// SOCKS5 代理：HTTPS 走 SOCKS5ProxyDialer，非 HTTPS 通过 ConfigureTransportProxyWithDialer
+			// 写入的 SOCKS5 DialContext 转发；两路均通过 baseDirectDial 建连到代理本身，
+			// 绝不逃逸代理直连目标，也阻断代理跳私网/DNS rebinding。
 			slog.Debug("tls_fingerprint_transport_socks5", "proxy", proxyURL.Host)
-			if err := proxyutil.ConfigureTransportProxy(transport, proxyURL); err != nil {
+			if err := proxyutil.ConfigureTransportProxyWithDialer(transport, proxyURL, baseDirectDial); err != nil {
 				return nil, err
 			}
-			socks5Dialer := tlsfingerprint.NewSOCKS5ProxyDialer(profile, proxyURL)
+			socks5Dialer := tlsfingerprint.NewSOCKS5ProxyDialerWithDialer(profile, proxyURL, baseDirectDial)
 			transport.DialTLSContext = wrapDialTLSWithHandshakeTimeout(socks5Dialer.DialTLSContext, tlsHandshakeTimeout)
 		case "https":
 			// The fingerprint dialer emits a plaintext CONNECT preface and cannot
@@ -2064,11 +2073,12 @@ func buildUpstreamTransportWithTLSFingerprintTimeoutPolicy(settings poolSettings
 		case "http":
 			// HTTP 代理：HTTPS 走 HTTPProxyDialer（CONNECT 隧道 + utls 握手），
 			// 因此 Proxy 函数仅对非 HTTPS 返回代理地址（对 https 返回 nil 以避免 net/http
-			// 跳过 DialTLSContext 破坏 TLS 指纹），同时保证明文 http 请求绝不逃逸代理。
+			// 跳过 DialTLSContext 破坏 TLS 指纹），同时保证明文 http 请求与 CONNECT 代理跳
+			// 均经过 baseDirectDial 安全拨号，绝不逃逸代理或绕过公网校验。
 			slog.Debug("tls_fingerprint_transport_http_connect", "proxy", proxyURL.Host)
-			httpDialer := tlsfingerprint.NewHTTPProxyDialer(profile, proxyURL)
+			httpDialer := tlsfingerprint.NewHTTPProxyDialerWithDialer(profile, proxyURL, baseDirectDial)
 			transport.DialTLSContext = wrapDialTLSWithHandshakeTimeout(httpDialer.DialTLSContext, tlsHandshakeTimeout)
-			transport.DialContext = newUpstreamDialer().DialContext
+			transport.DialContext = baseDirectDial
 			proxyCopy := *proxyURL
 			transport.Proxy = func(req *http.Request) (*url.URL, error) {
 				if req != nil && req.URL != nil && strings.EqualFold(req.URL.Scheme, "https") {
@@ -2079,7 +2089,7 @@ func buildUpstreamTransportWithTLSFingerprintTimeoutPolicy(settings poolSettings
 		default:
 			// 未知代理类型，回退到普通代理配置（无 TLS 指纹）
 			slog.Debug("tls_fingerprint_transport_unknown_scheme_fallback", "scheme", scheme)
-			if err := proxyutil.ConfigureTransportProxy(transport, proxyURL); err != nil {
+			if err := proxyutil.ConfigureTransportProxyWithDialer(transport, proxyURL, baseDirectDial); err != nil {
 				return nil, err
 			}
 		}

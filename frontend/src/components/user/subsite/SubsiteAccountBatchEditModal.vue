@@ -106,6 +106,25 @@
             {{ t('subsiteAdmin.selfOperated.accounts.batchEditGroupsHint') }}
           </p>
         </div>
+
+        <div class="space-y-2 rounded-xl border border-default p-3">
+          <UCheckbox
+            v-model="form.applyProxy"
+            :label="t('subsiteAdmin.selfOperated.accounts.batchEditProxyLabel')"
+            data-testid="batch-edit-toggle-proxy"
+          />
+          <div :class="{ 'pointer-events-none opacity-55': !form.applyProxy || submitting }" data-testid="batch-edit-proxy-select">
+            <ProxySelector
+              v-model="form.proxy_id"
+              :proxies="proxies"
+              :disabled="!form.applyProxy || submitting"
+              :test-proxy-fn="testProxyFn"
+            />
+          </div>
+          <p class="text-xs text-muted">
+            {{ t('subsiteAdmin.selfOperated.accounts.batchEditProxyHint') }}
+          </p>
+        </div>
       </div>
     </form>
 
@@ -131,9 +150,10 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import ProxySelector from '@/components/common/ProxySelector.vue'
 import Select from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores'
-import type { Group, GroupPlatform } from '@/types'
+import type { Group, GroupPlatform, Proxy } from '@/types'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage } from '@/utils/subsiteFormat'
@@ -149,10 +169,22 @@ const props = withDefaults(
     accountIds: number[]
     selectedPlatforms?: string[]
     groups: (Group & { account_count?: number })[]
+    proxies?: Proxy[]
+    testProxyFn?: (id: number) => Promise<{
+      success: boolean
+      message: string
+      latency_ms?: number
+      ip_address?: string
+      city?: string
+      region?: string
+      country?: string
+    }>
     readOnly?: boolean
   }>(),
   {
     selectedPlatforms: () => [],
+    proxies: () => [],
+    testProxyFn: undefined,
     readOnly: false,
   },
 )
@@ -177,6 +209,8 @@ const form = reactive({
   schedulable: true,
   applyGroupIds: false,
   group_ids: [] as number[],
+  applyProxy: false,
+  proxy_id: null as number | null,
 })
 
 function resetForm() {
@@ -190,6 +224,8 @@ function resetForm() {
   form.schedulable = true
   form.applyGroupIds = false
   form.group_ids = []
+  form.applyProxy = false
+  form.proxy_id = null
 }
 
 watch(
@@ -224,7 +260,8 @@ const hasAnyFieldSelected = computed(
     form.applyConcurrency ||
     form.applyPriority ||
     form.applySchedulable ||
-    form.applyGroupIds,
+    form.applyGroupIds ||
+    form.applyProxy,
 )
 
 const parsedRateMultiplier = computed<number | null>(() => {
@@ -280,6 +317,14 @@ async function handleSubmit() {
     updates.group_ids = Array.from(
       new Set(form.group_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)),
     )
+  }
+  if (form.applyProxy) {
+    if (form.proxy_id === null) {
+      updates.proxy_id = null
+      updates.clear_proxy = true
+    } else {
+      updates.proxy_id = form.proxy_id
+    }
   }
 
   const CHUNK_SIZE = 100

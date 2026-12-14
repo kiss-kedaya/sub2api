@@ -14,7 +14,7 @@ import (
 
 // ListOptions 为受限管理密钥在数据库内分页并只投影公开字段。
 func (r *proxyRepository) ListOptions(ctx context.Context, params pagination.PaginationParams, search string) ([]service.Proxy, *pagination.PaginationResult, error) {
-	whereParts := []string{`deleted_at IS NULL`, `status = $1`}
+	whereParts := []string{`deleted_at IS NULL`, `subsite_id IS NULL`, `status = $1`}
 	args := []any{service.StatusActive}
 	if search = strings.TrimSpace(search); search != "" {
 		cond, searchArgs := proxyOptionSearchCondition(search, len(args)+1)
@@ -46,6 +46,7 @@ func (r *proxyRepository) SampleOptions(ctx context.Context, search string) ([]s
 	now := time.Now().UTC()
 	whereParts := []string{
 		`deleted_at IS NULL`,
+		`subsite_id IS NULL`,
 		`status = $1`,
 		`(expires_at IS NULL OR expires_at > $2)`,
 	}

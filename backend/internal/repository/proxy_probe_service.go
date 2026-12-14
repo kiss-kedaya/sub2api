@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 func NewProxyExitInfoProber(cfg *config.Config) service.ProxyExitInfoProber {
@@ -116,6 +119,55 @@ func (s *proxyProbeService) ProbeProxy(ctx context.Context, proxyURL string) (*s
 	}
 
 	return nil, 0, fmt.Errorf("all probe URLs failed, last error: %w", lastErr)
+}
+
+// ProbeProxyPublicOnly probes a proxy strictly under public-hosts-only SSRF
+// policy: ValidateResolvedIP=true, AllowPrivateHosts=false,
+// InsecureSkipVerify=false, fixed built-in HTTPS probe URLs only, strict
+// redirect guard (no HTTPS->HTTP downgrade or cross-origin redirects), and
+// sanitized errors that never disclose internal IPs, hostnames, or DNS details.
+func (s *proxyProbeService) ProbeProxyPublicOnly(ctx context.Context, proxyURL string) (*service.ProxyExitInfo, int64, error) {
+	client, err := httpclient.GetClient(httpclient.Options{
+		ProxyURL:           proxyURL,
+		Timeout:            defaultProxyProbeTimeout,
+		InsecureSkipVerify: false,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
+	})
+	if err != nil {
+		return nil, 0, sanitizePublicProxyProbeError(err)
+	}
+	probeClient := wrapProxyProbeClient(client)
+
+	var lastErr error
+	for _, probe := range probeURLs {
+		exitInfo, latencyMs, probeErr := s.probeWithURL(ctx, probeClient, probe.url, probe.parser)
+		if probeErr == nil {
+			return exitInfo, latencyMs, nil
+		}
+		lastErr = probeErr
+		if errors.Is(probeErr, urlvalidator.ErrOutboundTargetNotAllowed) {
+			return nil, 0, sanitizePublicProxyProbeError(probeErr)
+		}
+	}
+	return nil, 0, sanitizePublicProxyProbeError(lastErr)
+}
+
+func sanitizePublicProxyProbeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, urlvalidator.ErrOutboundTargetNotAllowed) {
+		return fmt.Errorf("%w", urlvalidator.ErrOutboundTargetNotAllowed)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("proxy connection timed out")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.New("proxy connection timed out")
+	}
+	return errors.New("proxy connectivity test failed")
 }
 
 func wrapProxyProbeClient(base *http.Client) *http.Client {

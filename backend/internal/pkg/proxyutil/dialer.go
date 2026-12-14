@@ -39,6 +39,26 @@ var socks5ForwardDialer = &net.Dialer{
 	KeepAlive: socks5DialKeepAlive,
 }
 
+type contextDialerFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (f contextDialerFunc) Dial(network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), socks5DialTimeout)
+	defer cancel()
+	return f(ctx, network, addr)
+}
+
+func (f contextDialerFunc) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, socks5DialTimeout)
+		defer cancel()
+	}
+	return f(ctx, network, addr)
+}
+
 // ConfigureTransportProxy 根据代理 URL 配置 Transport
 //
 // 支持的协议：
@@ -53,6 +73,18 @@ var socks5ForwardDialer = &net.Dialer{
 // 返回：
 //   - error: 代理配置错误（协议不支持或 dialer 创建失败）
 func ConfigureTransportProxy(transport *http.Transport, proxyURL *url.URL) error {
+	return ConfigureTransportProxyWithDialer(transport, proxyURL, nil)
+}
+
+// ConfigureTransportProxyWithDialer configures transport for proxyURL while
+// routing the TCP connection to the proxy server itself through proxyDialer
+// when non-nil (for example urlvalidator.NewSafeDialContext to prevent
+// proxy-hop SSRF and DNS rebinding across both HTTP(S) and SOCKS5 proxies).
+func ConfigureTransportProxyWithDialer(
+	transport *http.Transport,
+	proxyURL *url.URL,
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error),
+) error {
 	if proxyURL == nil {
 		return nil
 	}
@@ -60,11 +92,18 @@ func ConfigureTransportProxy(transport *http.Transport, proxyURL *url.URL) error
 	scheme := strings.ToLower(proxyURL.Scheme)
 	switch scheme {
 	case "http", "https":
+		if proxyDialer != nil {
+			transport.DialContext = proxyDialer
+		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 		return nil
 
 	case "socks5", "socks5h":
-		dialer, err := proxy.FromURL(proxyURL, socks5ForwardDialer)
+		var forward proxy.Dialer = socks5ForwardDialer
+		if proxyDialer != nil {
+			forward = contextDialerFunc(proxyDialer)
+		}
+		dialer, err := proxy.FromURL(proxyURL, forward)
 		if err != nil {
 			return fmt.Errorf("create socks5 dialer: %w", err)
 		}

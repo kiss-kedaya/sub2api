@@ -27,6 +27,10 @@ func ResolveProxyFallbackTarget(start Proxy, byID map[int64]Proxy, now time.Time
 			if !ok {
 				return nil, false
 			}
+			// 严格租户隔离：禁止跨主站/分站或跨分站链式改投。
+			if !ProxySubsiteIDEqual(start.SubsiteID, p.SubsiteID) {
+				return nil, false
+			}
 			if !(&p).IsExpired(now) && p.Status != StatusExpired {
 				id := p.ID
 				return &id, true

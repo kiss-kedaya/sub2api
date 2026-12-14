@@ -178,9 +178,128 @@ func (r *encryptedManagedProxyRepository) ExistsByHostPortAuth(ctx context.Conte
 		return false, err
 	}
 	for _, p := range rows {
+		if p.SubsiteID != nil {
+			continue
+		}
 		if p.Host == host && p.Port == port && p.Username == user && p.Password == password {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (r *encryptedManagedProxyRepository) subsiteRepo() (SubsiteProxyRepository, error) {
+	if r == nil || r.ProxyRepository == nil {
+		return nil, ErrServiceUnavailable
+	}
+	sr, ok := r.ProxyRepository.(SubsiteProxyRepository)
+	if !ok || sr == nil {
+		return nil, ErrServiceUnavailable
+	}
+	return sr, nil
+}
+
+func rejectManagedPrefixOnSubsiteProxy(p *Proxy) error {
+	if p == nil {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Username)), "mh_") {
+		return infraerrors.BadRequest("INVALID_PROXY_USERNAME", "proxy username prefix is not allowed")
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Password)), "enc:") {
+		return infraerrors.BadRequest("INVALID_PROXY_PASSWORD", "proxy password prefix is not allowed")
+	}
+	return nil
+}
+
+func (r *encryptedManagedProxyRepository) CreateForSubsite(ctx context.Context, subsiteID int64, proxy *Proxy) error {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return err
+	}
+	if err := rejectManagedPrefixOnSubsiteProxy(proxy); err != nil {
+		return err
+	}
+	return sr.CreateForSubsite(ctx, subsiteID, proxy)
+}
+
+func (r *encryptedManagedProxyRepository) GetByIDForSubsite(ctx context.Context, subsiteID, id int64) (*Proxy, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return nil, err
+	}
+	return sr.GetByIDForSubsite(ctx, subsiteID, id)
+}
+
+func (r *encryptedManagedProxyRepository) UpdateForSubsite(ctx context.Context, subsiteID int64, proxy *Proxy) error {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return err
+	}
+	if err := rejectManagedPrefixOnSubsiteProxy(proxy); err != nil {
+		return err
+	}
+	return sr.UpdateForSubsite(ctx, subsiteID, proxy)
+}
+
+func (r *encryptedManagedProxyRepository) DeleteForSubsite(ctx context.Context, subsiteID, id int64) error {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return err
+	}
+	return sr.DeleteForSubsite(ctx, subsiteID, id)
+}
+
+func (r *encryptedManagedProxyRepository) ListBySubsiteWithFiltersAndAccountCount(
+	ctx context.Context,
+	subsiteID int64,
+	params pagination.PaginationParams,
+	protocol, status, search string,
+) ([]ProxyWithAccountCount, *pagination.PaginationResult, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return nil, nil, err
+	}
+	return sr.ListBySubsiteWithFiltersAndAccountCount(ctx, subsiteID, params, protocol, status, search)
+}
+
+func (r *encryptedManagedProxyRepository) ListActiveBySubsite(ctx context.Context, subsiteID int64) ([]Proxy, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return nil, err
+	}
+	return sr.ListActiveBySubsite(ctx, subsiteID)
+}
+
+func (r *encryptedManagedProxyRepository) ListActiveBySubsiteWithAccountCount(ctx context.Context, subsiteID int64) ([]ProxyWithAccountCount, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return nil, err
+	}
+	return sr.ListActiveBySubsiteWithAccountCount(ctx, subsiteID)
+}
+
+func (r *encryptedManagedProxyRepository) WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error {
+	if r != nil && r.ProxyRepository != nil {
+		if runner, ok := r.ProxyRepository.(SubsiteProxyTxRunner); ok && runner != nil {
+			return runner.WithSubsiteProxyTx(ctx, subsiteID, fn)
+		}
+	}
+	return fn(ctx)
+}
+
+func (r *encryptedManagedProxyRepository) CountBySubsite(ctx context.Context, subsiteID int64) (int64, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return 0, err
+	}
+	return sr.CountBySubsite(ctx, subsiteID)
+}
+
+func (r *encryptedManagedProxyRepository) CountAccountsByProxyIDForSubsite(ctx context.Context, subsiteID, proxyID int64) (int64, error) {
+	sr, err := r.subsiteRepo()
+	if err != nil {
+		return 0, err
+	}
+	return sr.CountAccountsByProxyIDForSubsite(ctx, subsiteID, proxyID)
 }

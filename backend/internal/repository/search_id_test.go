@@ -114,6 +114,7 @@ func newSQLiteEntClientForSearchIDTest(t *testing.T) (*dbent.Client, *sql.DB) {
 			fallback_mode TEXT NOT NULL DEFAULT 'none',
 			backup_proxy_id INTEGER NULL,
 			expiry_warn_days INTEGER NOT NULL DEFAULT 7,
+			subsite_id INTEGER NULL,
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL,
 			deleted_at DATETIME NULL

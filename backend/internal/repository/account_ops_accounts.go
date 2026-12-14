@@ -28,7 +28,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 	client := clientFromContext(ctx, r.client)
 	rows, err := client.QueryContext(
 		ctx,
-		`SELECT id, name, platform, type, credentials, credentials_cipher, proxy_id, extra, session_window_end, status, schedulable FROM accounts`+wb.whereSQL(),
+		`SELECT id, name, platform, type, credentials, credentials_cipher, proxy_id, subsite_id, extra, session_window_end, status, schedulable FROM accounts`+wb.whereSQL(),
 		wb.args...,
 	)
 	if err != nil {
@@ -51,6 +51,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 			credentialsRaw    []byte
 			credentialsCipher sql.NullString
 			proxyID           sql.NullInt64
+			subsiteID         sql.NullInt64
 			extraRaw          []byte
 			sessionWindowEnd  sql.NullTime
 			status            string
@@ -58,7 +59,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 		)
 		if scanErr := rows.Scan(
 			&id, &name, &platform, &accType,
-			&credentialsRaw, &credentialsCipher, &proxyID,
+			&credentialsRaw, &credentialsCipher, &proxyID, &subsiteID,
 			&extraRaw, &sessionWindowEnd, &status, &schedulable,
 		); scanErr != nil {
 			return nil, scanErr
@@ -82,6 +83,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 			Credentials:      creds,
 			Extra:            extra,
 			ProxyID:          sqlNullInt64Ptr(proxyID),
+			SubsiteID:        sqlNullInt64Ptr(subsiteID),
 			RateMultiplier:   &zero,
 			Status:           status,
 			Schedulable:      schedulable,
@@ -102,7 +104,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 	}
 	for i := range accounts {
 		if accounts[i].ProxyID != nil {
-			if proxyModel, ok := proxyMap[*accounts[i].ProxyID]; ok && proxyModel != nil {
+			if proxyModel, ok := proxyMap[*accounts[i].ProxyID]; ok && proxyModel != nil && service.ProxySubsiteIDEqual(accounts[i].SubsiteID, proxyModel.SubsiteID) {
 				copied := *proxyModel
 				accounts[i].Proxy = &copied
 				if err := service.DecodeManagedProxyCredential(accounts[i].Proxy, r.proxySecretEncryptor); err != nil {

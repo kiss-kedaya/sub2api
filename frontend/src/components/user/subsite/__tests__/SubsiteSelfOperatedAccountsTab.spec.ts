@@ -353,7 +353,7 @@ describe('subsiteAccountsAdapter', () => {
     expect(adapter.capabilities.strictGroupPlatformMatch).toBe(true)
     expect(adapter.capabilities.disabledStatusValue).toBe('disabled')
     expect(adapter.capabilities.allowInteractiveOAuth).toBe(false)
-    expect(adapter.capabilities.allowProxy).toBe(false)
+    expect(adapter.capabilities.allowProxy).toBe(true)
     expect(adapter.capabilities.allowTLSFingerprint).toBe(false)
     expect(adapter.capabilities.allowWebSearchEmulation).toBe(false)
     expect(adapter.capabilities.allowQuotaNotify).toBe(false)
@@ -407,7 +407,7 @@ describe('subsiteAccountsAdapter', () => {
     const createPayload = apiMock.createSelfOperatedAccount.mock.calls[0][0]
     expect(createPayload.probe_enabled).toBe(true)
     expect(createPayload.rate_sync_enabled).toBe(true)
-    expect(createPayload.proxy_id).toBeUndefined()
+    expect(createPayload.proxy_id).toBe(99)
     expect(createPayload.confirm_mixed_channel_risk).toBeUndefined()
     expect(createPayload.extra).toEqual({ pool_mode: 'session' })
 
@@ -441,7 +441,7 @@ describe('subsiteAccountsAdapter', () => {
     expect(updatePayload.status).toBe('disabled')
     expect(updatePayload.probe_enabled).toBe(false)
     expect(updatePayload.rate_sync_enabled).toBe(false)
-    expect(updatePayload.proxy_id).toBeUndefined()
+    expect(updatePayload.proxy_id).toBe(42)
     expect(updatePayload.confirm_mixed_channel_risk).toBeUndefined()
     expect(updatePayload.extra).toEqual({ pool_mode: 'sticky' })
     expect(updated.status).toBe('inactive')
@@ -654,7 +654,7 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     // Admin-only columns omitted
     const table = wrapper.findComponent({ name: 'DataTable' })
     const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
-    expect(columnKeys).not.toContain('proxy')
+    expect(columnKeys).toContain('proxy')
     expect(columnKeys).not.toContain('usage')
     expect(columnKeys).not.toContain('today_stats')
     expect(columnKeys).not.toContain('scheduler_score')

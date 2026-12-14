@@ -1539,6 +1539,8 @@ func ProvideSubsiteConsoleService(
 	rateLimitSvc *RateLimitService,
 	paymentService *PaymentService,
 	concurrencyService *ConcurrencyService,
+	proxyRepo ProxyRepository,
+	proxyProber ProxyExitInfoProber,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
@@ -1555,6 +1557,7 @@ func ProvideSubsiteConsoleService(
 	svc.SetSelfOperatedR4Deps(accountTestSvc, upstreamBillingProbeSvc, rateLimitSvc)
 	svc.SetPaymentService(paymentService)
 	svc.SetConcurrencyService(concurrencyService)
+	svc.SetSelfOperatedProxyDeps(proxyRepo, proxyProber)
 	return svc
 }
 

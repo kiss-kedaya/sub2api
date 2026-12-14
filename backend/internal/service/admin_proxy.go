@@ -48,7 +48,14 @@ func (s *adminServiceImpl) GetAllProxiesWithAccountCount(ctx context.Context) ([
 }
 
 func (s *adminServiceImpl) GetProxy(ctx context.Context, id int64) (*Proxy, error) {
-	return s.proxyRepo.GetByID(ctx, id)
+	proxy, err := s.proxyRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil && proxy.SubsiteID != nil {
+		return nil, ErrProxyNotFound
+	}
+	return proxy, nil
 }
 
 func (s *adminServiceImpl) GetProxiesByIDs(ctx context.Context, ids []int64) ([]Proxy, error) {
@@ -105,6 +112,9 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
+	if proxy == nil || proxy.SubsiteID != nil {
+		return nil, ErrProxyNotFound
+	}
 
 	// Merge only supplied fields, then validate the resulting fallback configuration.
 	mode := proxy.FallbackMode
@@ -122,6 +132,7 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
 	}
 
+	oldProtocol, oldHost, oldPort := proxy.Protocol, proxy.Host, proxy.Port
 	if input.Name != "" {
 		proxy.Name = input.Name
 	}
@@ -137,8 +148,14 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if input.Username != "" {
 		proxy.Username = input.Username
 	}
+	originChanged := ProxyOriginChanged(oldProtocol, oldHost, oldPort, proxy.Protocol, proxy.Host, proxy.Port)
 	if input.Password != "" {
 		proxy.Password = input.Password
+	} else if input.ClearPassword || originChanged {
+		// Credential-Origin Binding: when protocol/host/port changes without an
+		// explicitly supplied new password (or when clear_password is requested),
+		// wipe the stored password so credentials are never replayed to a new target.
+		proxy.Password = ""
 	}
 	if input.Status != "" {
 		proxy.Status = input.Status
@@ -159,6 +176,13 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 }
 
 func (s *adminServiceImpl) DeleteProxy(ctx context.Context, id int64) error {
+	proxy, err := s.proxyRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if proxy == nil || proxy.SubsiteID != nil {
+		return ErrProxyNotFound
+	}
 	count, err := s.proxyRepo.CountAccountsByProxyID(ctx, id)
 	if err != nil {
 		return err
@@ -176,6 +200,21 @@ func (s *adminServiceImpl) BatchDeleteProxies(ctx context.Context, ids []int64) 
 	}
 
 	for _, id := range ids {
+		proxy, err := s.proxyRepo.GetByID(ctx, id)
+		if err != nil {
+			result.Skipped = append(result.Skipped, ProxyBatchDeleteSkipped{
+				ID:     id,
+				Reason: err.Error(),
+			})
+			continue
+		}
+		if proxy == nil || proxy.SubsiteID != nil {
+			result.Skipped = append(result.Skipped, ProxyBatchDeleteSkipped{
+				ID:     id,
+				Reason: ErrProxyNotFound.Error(),
+			})
+			continue
+		}
 		count, err := s.proxyRepo.CountAccountsByProxyID(ctx, id)
 		if err != nil {
 			result.Skipped = append(result.Skipped, ProxyBatchDeleteSkipped{
@@ -205,6 +244,13 @@ func (s *adminServiceImpl) BatchDeleteProxies(ctx context.Context, ids []int64) 
 }
 
 func (s *adminServiceImpl) GetProxyAccounts(ctx context.Context, proxyID int64) ([]ProxyAccountSummary, error) {
+	proxy, err := s.proxyRepo.GetByID(ctx, proxyID)
+	if err != nil {
+		return nil, err
+	}
+	if proxy == nil || proxy.SubsiteID != nil {
+		return nil, ErrProxyNotFound
+	}
 	return s.proxyRepo.ListAccountSummariesByProxyID(ctx, proxyID)
 }
 
@@ -227,6 +273,9 @@ func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestR
 	proxy, err := s.proxyRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if proxy == nil || proxy.SubsiteID != nil {
+		return nil, ErrProxyNotFound
 	}
 	result := s.testProxyURL(ctx, proxy.URL())
 	s.saveProxyLatency(ctx, id, proxyTestLatencyInfo(result))
@@ -257,6 +306,9 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 	proxy, err := s.proxyRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if proxy == nil || proxy.SubsiteID != nil {
+		return nil, ErrProxyNotFound
 	}
 	result, exitInfo := s.checkProxyURLQuality(ctx, proxy.URL())
 	result.ProxyID = id

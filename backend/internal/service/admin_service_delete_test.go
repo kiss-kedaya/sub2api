@@ -336,6 +336,8 @@ func (s *deleteGroupAPIKeyRepoStub) ListKeyHashesByGroupID(ctx context.Context, 
 }
 
 type proxyRepoStub struct {
+	proxy        *Proxy
+	getErr       error
 	deleteErr    error
 	countErr     error
 	accountCount int64
@@ -347,7 +349,13 @@ func (s *proxyRepoStub) Create(ctx context.Context, proxy *Proxy) error {
 }
 
 func (s *proxyRepoStub) GetByID(ctx context.Context, id int64) (*Proxy, error) {
-	panic("unexpected GetByID call")
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	if s.proxy != nil {
+		return s.proxy, nil
+	}
+	return &Proxy{ID: id}, nil
 }
 
 func (s *proxyRepoStub) ListByIDs(ctx context.Context, ids []int64) ([]Proxy, error) {
@@ -749,13 +757,33 @@ func TestAdminService_DeleteProxy_Success(t *testing.T) {
 	require.Equal(t, []int64{7}, repo.deletedIDs)
 }
 
-func TestAdminService_DeleteProxy_Idempotent(t *testing.T) {
-	repo := &proxyRepoStub{}
+func TestAdminService_DeleteProxy_NotFound(t *testing.T) {
+	repo := &proxyRepoStub{getErr: ErrProxyNotFound}
 	svc := &adminServiceImpl{proxyRepo: repo}
 
 	err := svc.DeleteProxy(context.Background(), 404)
+	require.ErrorIs(t, err, ErrProxyNotFound)
+	require.Empty(t, repo.deletedIDs)
+}
+
+func TestAdminService_ProxyIsolation_RejectsSubsiteProxy(t *testing.T) {
+	subID := int64(88)
+	repo := &proxyRepoStub{proxy: &Proxy{ID: 99, SubsiteID: &subID}}
+	svc := &adminServiceImpl{proxyRepo: repo}
+
+	_, err := svc.GetProxyAccounts(context.Background(), 99)
+	require.ErrorIs(t, err, ErrProxyNotFound)
+
+	err = svc.DeleteProxy(context.Background(), 99)
+	require.ErrorIs(t, err, ErrProxyNotFound)
+	require.Empty(t, repo.deletedIDs)
+
+	batchRes, err := svc.BatchDeleteProxies(context.Background(), []int64{99})
 	require.NoError(t, err)
-	require.Equal(t, []int64{404}, repo.deletedIDs)
+	require.Empty(t, batchRes.DeletedIDs)
+	require.Len(t, batchRes.Skipped, 1)
+	require.Equal(t, int64(99), batchRes.Skipped[0].ID)
+	require.Empty(t, repo.deletedIDs)
 }
 
 func TestAdminService_DeleteProxy_InUse(t *testing.T) {

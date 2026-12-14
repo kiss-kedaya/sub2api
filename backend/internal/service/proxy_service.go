@@ -37,6 +37,28 @@ type ProxyRepository interface {
 	CountExpiringSoon(ctx context.Context, now time.Time) (int64, error)
 }
 
+// SubsiteProxyRepository provides strictly tenant-scoped proxy persistence for
+// subsite self-operated static proxy pools. Every query filters by subsite_id.
+type SubsiteProxyRepository interface {
+	CreateForSubsite(ctx context.Context, subsiteID int64, proxy *Proxy) error
+	GetByIDForSubsite(ctx context.Context, subsiteID, id int64) (*Proxy, error)
+	UpdateForSubsite(ctx context.Context, subsiteID int64, proxy *Proxy) error
+	DeleteForSubsite(ctx context.Context, subsiteID, id int64) error
+	ListBySubsiteWithFiltersAndAccountCount(ctx context.Context, subsiteID int64, params pagination.PaginationParams, protocol, status, search string) ([]ProxyWithAccountCount, *pagination.PaginationResult, error)
+	ListActiveBySubsite(ctx context.Context, subsiteID int64) ([]Proxy, error)
+	ListActiveBySubsiteWithAccountCount(ctx context.Context, subsiteID int64) ([]ProxyWithAccountCount, error)
+	CountBySubsite(ctx context.Context, subsiteID int64) (int64, error)
+	CountAccountsByProxyIDForSubsite(ctx context.Context, subsiteID, proxyID int64) (int64, error)
+}
+
+// SubsiteProxyTxRunner serializes subsite proxy pool quota, delete, and
+// account proxy-binding writes inside a single DB transaction under a
+// per-subsite advisory lock so concurrent requests cannot race on the
+// 20-proxy cap or soft-delete a proxy being bound to an account.
+type SubsiteProxyTxRunner interface {
+	WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error
+}
+
 // CreateProxyRequest 创建代理请求
 type CreateProxyRequest struct {
 	Name     string `json:"name"`
@@ -125,6 +147,7 @@ func (s *ProxyService) Update(ctx context.Context, id int64, req UpdateProxyRequ
 	}
 
 	// 更新字段
+	oldProtocol, oldHost, oldPort := proxy.Protocol, proxy.Host, proxy.Port
 	if req.Name != nil {
 		proxy.Name = *req.Name
 	}
@@ -145,8 +168,11 @@ func (s *ProxyService) Update(ctx context.Context, id int64, req UpdateProxyRequ
 		proxy.Username = *req.Username
 	}
 
-	if req.Password != nil {
+	originChanged := ProxyOriginChanged(oldProtocol, oldHost, oldPort, proxy.Protocol, proxy.Host, proxy.Port)
+	if req.Password != nil && *req.Password != "" {
 		proxy.Password = *req.Password
+	} else if (req.Password != nil && *req.Password == "") || originChanged {
+		proxy.Password = ""
 	}
 
 	if req.Status != nil {

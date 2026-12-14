@@ -16,6 +16,7 @@
 package httpclient
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -58,8 +59,8 @@ type Options struct {
 // sharedClients 存储按配置参数缓存的 http.Client 实例
 var sharedClients sync.Map
 
-// 允许测试替换校验函数，生产默认指向真实实现。
-var validateResolvedIP = urlvalidator.ValidateResolvedIP
+// 允许测试替换校验函数；为 nil 时使用带 context 解析器的 ValidateOutboundHost。
+var validateResolvedIP func(host string) error
 
 // GetClient 返回共享的 HTTP 客户端实例
 // 性能优化：相同配置复用同一客户端，避免重复创建 Transport
@@ -159,11 +160,13 @@ func buildTransport(opts Options) (*http.Transport, error) {
 	dialContext := (&net.Dialer{
 		Timeout: defaultDialTimeout,
 	}).DialContext
-	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts && strings.TrimSpace(opts.ProxyURL) == "" {
+	var proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
+	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
 		dialContext = urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
 			AllowPrivate:      false,
 			AllowInsecureHTTP: true,
 		})
+		proxyDialer = dialContext
 	}
 
 	transport := &http.Transport{
@@ -189,7 +192,7 @@ func buildTransport(opts Options) (*http.Transport, error) {
 		return transport, nil
 	}
 
-	if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
+	if err := proxyutil.ConfigureTransportProxyWithDialer(transport, parsed, proxyDialer); err != nil {
 		return nil, err
 	}
 
@@ -252,7 +255,13 @@ func (t *validatedTransport) RoundTrip(req *http.Request) (*http.Response, error
 				now = t.now()
 			}
 			if !t.isValidatedHost(host, now) {
-				if err := validateResolvedIP(host); err != nil {
+				var err error
+				if validateResolvedIP != nil {
+					err = validateResolvedIP(host)
+				} else {
+					err = urlvalidator.ValidateOutboundHost(req.Context(), host, false)
+				}
+				if err != nil {
 					return nil, err
 				}
 				t.validatedHosts.Store(host, now.Add(validatedHostTTL))

@@ -141,7 +141,7 @@ export const DEFAULT_ADMIN_ACCOUNT_CAPABILITIES: Readonly<AccountCapabilities> =
 
 export const DEFAULT_SUBSITE_FORM_CAPABILITIES: Readonly<AccountFormCapabilities> = Object.freeze({
   allowInteractiveOAuth: false,
-  allowProxy: false,
+  allowProxy: true,
   allowTLSFingerprint: false,
   allowWebSearchEmulation: false,
   allowMixedScheduling: false,
@@ -161,7 +161,7 @@ export const DEFAULT_SUBSITE_TABLE_CAPABILITIES: Readonly<AccountTableCapabiliti
   allowPrivacyFilter: false,
   allowUsageColumn: false,
   allowTodayStatsColumn: false,
-  allowProxyColumn: false,
+  allowProxyColumn: true,
   allowSchedulerScoreColumn: false,
   allowInlineStatusToggle: true,
   allowSchedulableTimer: false,
@@ -199,6 +199,15 @@ export interface AccountFormAdapter {
   detectUpstreamRequestIdHeaderPreview?: (
     params: DetectUpstreamRequestIdHeaderPreviewParams,
   ) => Promise<DetectUpstreamRequestIdHeaderResult>
+  testProxy?: (proxyId: number) => Promise<{
+    success: boolean
+    message: string
+    latency_ms?: number
+    ip_address?: string
+    city?: string
+    region?: string
+    country?: string
+  }>
   getZeroOutputProfile?: (accountId: number, hours?: number) => Promise<AccountZeroOutputProfile>
   probeUpstreamBilling?: (accountId: number) => Promise<UpstreamBillingProbeResult | void>
   probeOpenAIMultimodal?: (accountId: number) => Promise<OpenAIMultimodalProbeResult>

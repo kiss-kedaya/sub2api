@@ -50,6 +50,7 @@ func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
 			fallback_mode TEXT NOT NULL DEFAULT 'none',
 			backup_proxy_id INTEGER NULL,
 			expiry_warn_days INTEGER NOT NULL DEFAULT 7,
+			subsite_id INTEGER NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			deleted_at DATETIME NULL
@@ -216,6 +217,7 @@ func TestPrepareNonTransactionalMigration_SubsiteSelfOperatedIndexes(t *testing.
 		{migration: groupsSubsiteIDIndexMigration, indexNames: []string{groupsSubsiteIDIndex}},
 		{migration: accountsSubsiteIDIndexMigration, indexNames: []string{accountsSubsiteIDIndex}},
 		{migration: channelsSubsiteIDIndexesMigration, indexNames: []string{channelsMainNameUniqueIndex, channelsSubsiteNameUniqueIndex, channelsSubsiteIDIndex}},
+		{migration: proxiesSubsiteIDIndexMigration, indexNames: []string{proxiesSubsiteActiveIndex}},
 	} {
 		for _, idxName := range tc.indexNames {
 			mock.ExpectQuery(regexp.QuoteMeta(`FROM pg_class idx`)).
@@ -236,6 +238,8 @@ func TestPrepareNonTransactionalMigration_SubsiteSelfOperatedIndexes(t *testing.
 		{file: channelsSubsiteIDIndexesMigration, wantNonTx: true},
 		{file: "404_channels_subsite_id_validate_fk.sql", wantNonTx: false},
 		{file: "405_channels_subsite_id_reconcile.sql", wantNonTx: false},
+		{file: "482_proxies_subsite_id.sql", wantNonTx: false},
+		{file: proxiesSubsiteIDIndexMigration, wantNonTx: true},
 	} {
 		raw, readErr := migrations.FS.ReadFile(tc.file)
 		require.NoError(t, readErr, "read %s", tc.file)

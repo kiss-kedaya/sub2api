@@ -7,7 +7,7 @@
     value-key="value"
     ignore-filter
     :disabled="disabled"
-    :search-input="{ placeholder: t('admin.proxies.searchProxies'), icon: 'i-lucide-search' }"
+    :search-input="{ placeholder: labelSearchProxies, icon: 'i-lucide-search' }"
     class="w-full"
     :ui="{ content: 'min-w-80' }"
     data-test="proxy-selector"
@@ -19,15 +19,15 @@
 
     <template #content-top>
       <div v-if="proxies.length > 0" class="flex items-center justify-between gap-2 px-2.5 pt-1.5">
-        <span class="text-xs text-muted">{{ t('admin.proxies.batchTest') }}</span>
+        <span class="text-xs text-muted">{{ labelBatchTest }}</span>
         <UButton
           color="neutral"
           variant="ghost"
           size="xs"
           icon="i-lucide-play"
           :loading="batchTesting"
-          :title="t('admin.proxies.batchTest')"
-          :aria-label="t('admin.proxies.batchTest')"
+          :title="labelBatchTest"
+          :aria-label="labelBatchTest"
           data-test="proxy-batch-test"
           @click.stop="handleBatchTest"
         />
@@ -59,7 +59,7 @@
               <span v-if="testResults[(item as ProxyItem).proxy!.id].country">{{ testResults[(item as ProxyItem).proxy!.id].country }}</span>
               <span v-if="testResults[(item as ProxyItem).proxy!.id].latency_ms">{{ testResults[(item as ProxyItem).proxy!.id].latency_ms }}ms</span>
             </UBadge>
-            <UBadge v-else color="error" variant="subtle" size="sm" :label="t('admin.proxies.testFailed')" />
+            <UBadge v-else color="error" variant="subtle" size="sm" :label="labelTestFailed" />
           </template>
         </span>
         <span class="block truncate text-xs text-muted">
@@ -77,8 +77,8 @@
         size="xs"
         icon="i-lucide-play"
         :loading="testingProxyIds.has((item as ProxyItem).proxy!.id)"
-        :title="t('admin.proxies.testConnection')"
-        :aria-label="t('admin.proxies.testConnection')"
+        :title="labelTestConnection"
+        :aria-label="labelTestConnection"
         data-test="proxy-test"
         @click.stop="handleTestProxy((item as ProxyItem).proxy!)"
         @keydown.enter.stop
@@ -97,7 +97,29 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { Proxy } from '@/types'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
+const hasKey = (key: string) => (typeof te === 'function' ? te(key) : true)
+
+const labelSearchProxies = computed(() =>
+  hasKey('admin.proxies.searchProxies')
+    ? t('admin.proxies.searchProxies')
+    : t('subsiteAdmin.selfOperated.proxies.searchPlaceholder'),
+)
+const labelBatchTest = computed(() =>
+  hasKey('admin.proxies.batchTest')
+    ? t('admin.proxies.batchTest')
+    : t('subsiteAdmin.selfOperated.proxies.testButton'),
+)
+const labelTestFailed = computed(() =>
+  hasKey('admin.proxies.testFailed')
+    ? t('admin.proxies.testFailed')
+    : t('subsiteAdmin.selfOperated.proxies.testFailed'),
+)
+const labelTestConnection = computed(() =>
+  hasKey('admin.proxies.testConnection')
+    ? t('admin.proxies.testConnection')
+    : t('subsiteAdmin.selfOperated.proxies.testButton'),
+)
 
 interface ProxyTestResult {
   success: boolean
@@ -113,6 +135,7 @@ interface Props {
   modelValue: number | null
   proxies: Proxy[]
   disabled?: boolean
+  testProxyFn?: (id: number) => Promise<ProxyTestResult>
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -182,7 +205,8 @@ const handleTestProxy = async (proxy: Proxy) => {
 
   testingProxyIds.add(proxy.id)
   try {
-    const result = await adminAPI.proxies.testProxy(proxy.id)
+    const tester = props.testProxyFn ?? adminAPI.proxies.testProxy
+    const result = await tester(proxy.id)
     testResults[proxy.id] = result
   } catch (error: any) {
     testResults[proxy.id] = {

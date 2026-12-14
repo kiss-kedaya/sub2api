@@ -253,6 +253,9 @@ func createAccountRecord(ctx context.Context, client sqlExecutor, account *servi
 // CreateWithAccountGroups atomically persists an account, its exact per-group priorities,
 // and the scheduler outbox event used to publish the new routing snapshot.
 func (r *accountRepository) CreateWithAccountGroups(ctx context.Context, account *service.Account, groups []service.AccountGroup) error {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.CreateWithAccountGroups(ctx, account, groups)
+	}
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
@@ -5222,14 +5225,14 @@ func (r *accountRepository) accountsToServiceWithoutGroups(ctx context.Context, 
 		}
 		out := *acc
 		if acc.ProxyID != nil {
-			if proxy, ok := proxyMap[*acc.ProxyID]; ok && proxy != nil {
+			if proxy, ok := proxyMap[*acc.ProxyID]; ok && proxy != nil && service.ProxySubsiteIDEqual(acc.SubsiteID, proxy.SubsiteID) {
 				copied := *proxy
 				out.Proxy = &copied
 			}
 		}
 		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
 		if acc.ProxyFallbackOriginID != nil {
-			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil {
+			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil && service.ProxySubsiteIDEqual(acc.SubsiteID, op.SubsiteID) {
 				n := op.Name
 				out.ProxyFallbackOriginName = &n
 			}
@@ -5282,13 +5285,13 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*s
 		}
 		out := *acc
 		if acc.ProxyID != nil {
-			if proxy, ok := proxyMap[*acc.ProxyID]; ok {
+			if proxy, ok := proxyMap[*acc.ProxyID]; ok && proxy != nil && service.ProxySubsiteIDEqual(acc.SubsiteID, proxy.SubsiteID) {
 				out.Proxy = proxy
 			}
 		}
 		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
 		if acc.ProxyFallbackOriginID != nil {
-			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil {
+			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil && service.ProxySubsiteIDEqual(acc.SubsiteID, op.SubsiteID) {
 				n := op.Name
 				out.ProxyFallbackOriginName = &n
 			}

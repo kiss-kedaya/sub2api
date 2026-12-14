@@ -57,6 +57,21 @@ type SubsiteConsoleService struct {
 	rateLimitSvc             *RateLimitService
 	concurrencySvc           SubsiteAccountLoadReader
 	paymentSvc               SubsitePaymentRefundService
+	proxyRepo                ProxyRepository
+	proxyProber              ProxyExitInfoProber
+}
+
+// SetSelfOperatedProxyDeps attaches the proxy repository and exit-info prober
+// used by subsite self-operated static proxy pool endpoints and account binding.
+func (s *SubsiteConsoleService) SetSelfOperatedProxyDeps(
+	proxyRepo ProxyRepository,
+	proxyProber ProxyExitInfoProber,
+) {
+	if s == nil {
+		return
+	}
+	s.proxyRepo = proxyRepo
+	s.proxyProber = proxyProber
 }
 
 // SetConcurrencyService attaches the live concurrency reader used to enrich

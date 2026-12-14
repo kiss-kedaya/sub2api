@@ -254,6 +254,7 @@
       v-if="createModalOpen"
       :show="createModalOpen"
       :groups="normalizedGroups"
+      :proxies="normalizedProxies"
       :adapter="adapter"
       @close="createModalOpen = false"
       @created="handleAccountCreated"
@@ -265,6 +266,7 @@
       :show="editModalOpen"
       :account="editingAccount"
       :groups="normalizedGroups"
+      :proxies="normalizedProxies"
       :adapter="adapter"
       :loading="editLoading"
       @close="closeEditModal"
@@ -277,6 +279,8 @@
       :account-ids="batchEditIds"
       :selected-platforms="batchEditPlatforms"
       :groups="normalizedGroups"
+      :proxies="normalizedProxies"
+      :test-proxy-fn="adapter.testProxy"
       :read-only="readOnly"
       @close="closeBatchEditDialog"
       @updated="handleBatchEditCompleted"
@@ -384,7 +388,7 @@ import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncMod
 import { useAccountUpstreamBilling } from '@/composables/useAccountUpstreamBilling'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
-import type { Account, AccountListItem, Group } from '@/types'
+import type { Account, AccountListItem, Group, Proxy } from '@/types'
 import type { BatchTestAccount } from '@/utils/accountModelTest'
 import { formatDateTime } from '@/utils/format'
 import { formatMultiplier } from '@/utils/formatters'
@@ -399,12 +403,14 @@ import {
   type SubsiteSelfOperatedAccountBatchAction,
   type SubsiteSelfOperatedAccountType,
   type SubsiteSelfOperatedGroup,
+  type SubsiteSelfOperatedProxy,
 } from '@/api/subsiteAdmin'
 import {
   buildSubsiteAccountListQuery,
   createSubsiteAccountsAdapter,
   normalizeSubsiteAccountToAccount,
   normalizeSubsiteGroupToGroup,
+  normalizeSubsiteProxyToProxy,
 } from './subsiteAccountsAdapter'
 
 type AccountRow = Account | AccountListItem
@@ -545,6 +551,24 @@ async function loadSubsiteGroupsPool() {
     groupsLoaded.value = true
   } catch {
     // Keep provisional props.groups until an unfiltered fetch succeeds.
+  }
+}
+
+// Subsite static proxies pool (active proxies owned by this subsite for ProxySelector)
+const allSubsiteProxies = ref<SubsiteSelfOperatedProxy[]>([])
+const proxiesLoaded = ref(false)
+const normalizedProxies = computed<Proxy[]>(() =>
+  allSubsiteProxies.value.map(normalizeSubsiteProxyToProxy),
+)
+
+async function loadSubsiteProxiesPool() {
+  if (typeof subsiteAdminAPI.listAllSelfOperatedProxies !== 'function') return
+  try {
+    const items = await subsiteAdminAPI.listAllSelfOperatedProxies()
+    allSubsiteProxies.value = Array.isArray(items) ? items : []
+    proxiesLoaded.value = true
+  } catch {
+    // Non-blocking: proxy selector falls back to "No proxy"
   }
 }
 
@@ -984,6 +1008,7 @@ function openCreateAccountDialog() {
   if (!groupsLoaded.value) {
     void loadSubsiteGroupsPool()
   }
+  void loadSubsiteProxiesPool()
 }
 
 async function handleAccountCreated(account?: Account) {
@@ -1012,6 +1037,7 @@ function openEditAccountDialog(row: AccountRow) {
   if (!groupsLoaded.value) {
     void loadSubsiteGroupsPool()
   }
+  void loadSubsiteProxiesPool()
 }
 
 function closeEditModal() {
@@ -1037,6 +1063,7 @@ function openBatchEditDialog() {
   batchEditPlatforms.value = [...selectedAccountPlatforms.value]
   batchEditModalOpen.value = true
   void loadSubsiteGroupsPool()
+  void loadSubsiteProxiesPool()
 }
 
 function closeBatchEditDialog() {
@@ -1465,12 +1492,16 @@ async function confirmBatchOperation() {
 
 async function ensureLoaded() {
   if (!loaded.value) {
-    await Promise.all([loadAccounts(), groupsLoaded.value ? Promise.resolve() : loadSubsiteGroupsPool()])
+    await Promise.all([
+      loadAccounts(),
+      groupsLoaded.value ? Promise.resolve() : loadSubsiteGroupsPool(),
+      proxiesLoaded.value ? Promise.resolve() : loadSubsiteProxiesPool(),
+    ])
   }
 }
 
 async function refresh() {
-  await Promise.all([loadAccounts(), loadSubsiteGroupsPool()])
+  await Promise.all([loadAccounts(), loadSubsiteGroupsPool(), loadSubsiteProxiesPool()])
 }
 
 onMounted(() => {
@@ -1493,6 +1524,7 @@ onUnmounted(() => {
 defineExpose({
   ensureLoaded,
   refresh,
+  refreshProxies: loadSubsiteProxiesPool,
   loadAccounts,
   openCreateAccountDialog,
   openEditAccountDialog,
