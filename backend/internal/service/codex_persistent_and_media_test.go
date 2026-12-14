@@ -220,6 +220,38 @@ func TestReasoningEffortPolicyAndTelemetryForPersistentMode(t *testing.T) {
 		require.Equal(t, "persistent", denied2.Requested)
 	})
 
+	t.Run("GPT-6.3 CLI disabled stays persistent and is not hijacked by disabled or unknown fallback mappings", func(t *testing.T) {
+		mappings := []ReasoningEffortMapping{
+			{From: "disabled", To: "low"},
+			{From: ReasoningEffortSourceUnknown, To: "low"},
+		}
+		// GPT-6.3 reasoning.effort="disabled" maps via canonical "persistent", so neither
+		// "disabled" nor "*" should hijack it.
+		out, changed, err := ApplyReasoningEffortPolicy(cliBody, "", mappings, "")
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, "disabled", gjson.GetBytes(out, "reasoning.effort").String())
+
+		// Non-GPT-6.3 reasoning.effort="disabled" still hits the explicit "disabled" mapping.
+		nonGPT63 := []byte(`{"model":"gpt-5.4","reasoning":{"effort":"disabled"},"input":"hi"}`)
+		out2, changed2, err := ApplyReasoningEffortPolicy(nonGPT63, "", mappings, "")
+		require.NoError(t, err)
+		require.True(t, changed2)
+		require.Equal(t, "low", gjson.GetBytes(out2, "reasoning.effort").String())
+
+		// Explicit persistent -> remove cleans both experimental.persistent and CLI disabled shapes.
+		removeMappings := []ReasoningEffortMapping{{From: "persistent", To: ReasoningEffortMappingRemove}}
+		out3, changed3, err := ApplyReasoningEffortPolicy(expBody, "", removeMappings, "")
+		require.NoError(t, err)
+		require.True(t, changed3)
+		require.False(t, gjson.GetBytes(out3, "reasoning").Exists())
+
+		out4, changed4, err := ApplyReasoningEffortPolicy(cliBody, "", removeMappings, "")
+		require.NoError(t, err)
+		require.True(t, changed4)
+		require.False(t, gjson.GetBytes(out4, "reasoning").Exists())
+	})
+
 	t.Run("mapping target persistent is rejected and never emitted on wire", func(t *testing.T) {
 		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{
 			{From: "high", To: "persistent"},

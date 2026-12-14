@@ -40,6 +40,14 @@
           <p class="text-sm text-muted">
             {{ t("admin.groups.form.reasoningEffortMappingsHint") }}
           </p>
+          <p class="mt-1 flex items-start gap-1.5 text-xs text-muted">
+            <UIcon
+              name="i-lucide-info"
+              class="mt-0.5 size-3.5 shrink-0 text-dimmed"
+              aria-hidden="true"
+            />
+            <span>{{ t("admin.groups.form.reasoningEffortOffToOnHint") }}</span>
+          </p>
         </div>
         <UButton
           icon="i-lucide-plus"
@@ -132,9 +140,12 @@
                 :model-value="pair.from"
                 :options="reasoningEffortSourceOptions"
                 :placeholder="t('admin.groups.form.reasoningEffortFromPlaceholder')"
+                :search-placeholder="t('admin.groups.form.reasoningEffortFromSearchPlaceholder')"
+                :creatable-prefix="t('admin.groups.form.reasoningEffortFromCustomPrefix')"
                 :error="showValidation && !!pairErrors(pair.id).from"
                 :aria-label="t('admin.groups.form.reasoningEffortFrom')"
-                :searchable="false"
+                searchable
+                creatable
                 clearable
                 @update:model-value="updatePair(group.id, pair.id, 'from', $event)"
               />
@@ -208,10 +219,13 @@ import {
   createReasoningEffortMappingPair,
   createReasoningEffortMappingRow,
   normalizeReasoningEffortMatchType,
+  normalizeReasoningEffortSourceForPlatform,
   reasoningEffortOptionsForPlatform,
   reasoningEffortSourceOptionsForPlatform,
+  reasoningEffortSourceUnknown,
   reasoningEffortTargetOptionsForPlatform,
   reasoningEffortMappingDeny,
+  reasoningEffortMappingRemove,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   validateReasoningEffortMappings,
@@ -239,17 +253,32 @@ const reasoningEffortOptions = computed(() =>
   reasoningEffortOptionsForPlatform(props.platform),
 );
 const reasoningEffortSourceOptions = computed(() =>
-  reasoningEffortSourceOptionsForPlatform(props.platform),
-);
-const reasoningEffortTargetOptions = computed(() =>
-  reasoningEffortTargetOptionsForPlatform(props.platform).map((option) =>
-    option.value === reasoningEffortMappingDeny
+  reasoningEffortSourceOptionsForPlatform(props.platform).map((option) =>
+    option.value === reasoningEffortSourceUnknown
       ? {
           ...option,
-          label: t("admin.groups.form.reasoningEffortToDeny"),
+          label: t("admin.groups.form.reasoningEffortFromUnknown"),
+          description: "unknown *",
         }
       : option,
   ),
+);
+const reasoningEffortTargetOptions = computed(() =>
+  reasoningEffortTargetOptionsForPlatform(props.platform).map((option) => {
+    if (option.value === reasoningEffortMappingRemove) {
+      return {
+        ...option,
+        label: t("admin.groups.form.reasoningEffortToRemove"),
+      };
+    }
+    if (option.value === reasoningEffortMappingDeny) {
+      return {
+        ...option,
+        label: t("admin.groups.form.reasoningEffortToDeny"),
+      };
+    }
+    return option;
+  }),
 );
 const matchTypeOptions = computed(() => [
   {
@@ -319,6 +348,15 @@ const updatePair = (
   field: "from" | "to",
   value: string | number | boolean | null,
 ) => {
+  const raw = asString(value);
+  let nextValue = raw;
+  if (field === "from") {
+    const trimmed = raw.trim();
+    nextValue = trimmed
+      ? normalizeReasoningEffortSourceForPlatform(props.platform, trimmed) ||
+        trimmed
+      : "";
+  }
   emit(
     "update:mappings",
     props.mappings.map((group) =>
@@ -326,7 +364,7 @@ const updatePair = (
         ? {
             ...group,
             pairs: group.pairs.map((pair) =>
-              pair.id === pairId ? { ...pair, [field]: asString(value) } : pair,
+              pair.id === pairId ? { ...pair, [field]: nextValue } : pair,
             ),
           }
         : group,

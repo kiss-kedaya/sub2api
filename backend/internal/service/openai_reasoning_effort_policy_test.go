@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -146,14 +147,59 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 		require.ErrorContains(t, err, "gpt")
 	})
 
-	t.Run("rejects mappings for non OpenAI platforms", func(t *testing.T) {
+	t.Run("rejects mappings for non supported platforms and invalid source values", func(t *testing.T) {
 		for _, platform := range []string{PlatformGemini, PlatformAntigravity, PlatformGrok} {
 			_, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: "low", To: "high"}})
 			require.ErrorContains(t, err, "only supported for platforms")
 		}
 
-		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: "ultra", To: "high"}})
-		require.ErrorContains(t, err, "empty or unknown")
+		for _, invalidFrom := range []string{"bad value", "bad/value", "bad*value", "超高", "a@b"} {
+			_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: invalidFrom, To: "high"}})
+			require.ErrorContains(t, err, "empty or unknown")
+		}
+
+		tooLong := strings.Repeat("a", maxReasoningEffortValueLen+1)
+		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: tooLong, To: "high"}})
+		require.ErrorContains(t, err, "cannot exceed 64 characters")
+	})
+
+	t.Run("allows custom source values, unknown fallback, and remove target", func(t *testing.T) {
+		for _, platform := range []string{PlatformOpenAI, PlatformComposite, PlatformAnthropic} {
+			got, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{
+				{From: " ULTRA ", To: "max"},
+				{From: "DISABLED", To: "low"},
+				{From: " off ", To: " REMOVE "},
+				{From: "custom_level-2.0", To: "high"},
+				{From: " UNKNOWN ", To: "low"},
+				{From: " * ", To: "remove", MatchType: "prefix", Model: "gpt-5"},
+			})
+			require.NoError(t, err)
+			require.Equal(t, []ReasoningEffortMapping{
+				{From: "ultra", To: "max"},
+				{From: "disabled", To: "low"},
+				{From: "off", To: ReasoningEffortMappingRemove},
+				{From: "custom_level-2.0", To: "high"},
+				{From: ReasoningEffortSourceUnknown, To: "low"},
+				{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove, MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt-5"},
+			}, got)
+		}
+
+		// unknown and * in the same scope collide as duplicate "*"
+		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{
+			{From: "unknown", To: "low"},
+			{From: "*", To: "remove"},
+		})
+		require.ErrorContains(t, err, "duplicate")
+
+		// custom max-length boundary (64 chars) is accepted
+		exactLen := strings.Repeat("a", maxReasoningEffortValueLen)
+		got, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: exactLen, To: "low"}})
+		require.NoError(t, err)
+		require.Equal(t, []ReasoningEffortMapping{{From: exactLen, To: "low"}}, got)
+
+		// unsupported platform still rejects custom source / remove target
+		_, err = NormalizeReasoningEffortMappings(PlatformGemini, []ReasoningEffortMapping{{From: "ultra", To: "remove"}})
+		require.ErrorContains(t, err, "only supported for platforms")
 	})
 
 	t.Run("allows none only as a source for OpenAI routes", func(t *testing.T) {
@@ -188,12 +234,24 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 		require.ErrorContains(t, err, "only supported for platforms")
 	})
 
-	t.Run("supports Anthropic values except minimal", func(t *testing.T) {
-		got, err := NormalizeReasoningEffortMappings(PlatformAnthropic, []ReasoningEffortMapping{{From: " MAX ", To: " x-high "}})
+	t.Run("supports Anthropic values and allows non-Anthropic sources while rejecting minimal target", func(t *testing.T) {
+		got, err := NormalizeReasoningEffortMappings(PlatformAnthropic, []ReasoningEffortMapping{
+			{From: " MAX ", To: " x-high "},
+			{From: "minimal", To: "low"},
+			{From: "none", To: "low"},
+			{From: "ultra", To: "max"},
+			{From: "unknown", To: "remove"},
+		})
 		require.NoError(t, err)
-		require.Equal(t, []ReasoningEffortMapping{{From: "max", To: "xhigh"}}, got)
+		require.Equal(t, []ReasoningEffortMapping{
+			{From: "max", To: "xhigh"},
+			{From: "minimal", To: "low"},
+			{From: "none", To: "low"},
+			{From: "ultra", To: "max"},
+			{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove},
+		}, got)
 
-		_, err = NormalizeReasoningEffortMappings(PlatformAnthropic, []ReasoningEffortMapping{{From: "minimal", To: "low"}})
+		_, err = NormalizeReasoningEffortMappings(PlatformAnthropic, []ReasoningEffortMapping{{From: "high", To: "minimal"}})
 		require.ErrorContains(t, err, "not supported for platform \"anthropic\"")
 	})
 }
@@ -476,6 +534,156 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 			want:        "xhigh",
 			mappingDeny: true,
 		},
+		{
+			name:     "maps custom ultra source to max",
+			body:     `{"reasoning_effort":"ultra"}`,
+			mappings: []ReasoningEffortMapping{{From: "ultra", To: "max"}},
+			path:     "reasoning_effort",
+			want:     "max",
+			changed:  true,
+		},
+		{
+			name:     "maps uppercase custom ULTRA source case insensitively",
+			body:     `{"reasoning":{"effort":" ULTRA "}}`,
+			mappings: []ReasoningEffortMapping{{From: "ultra", To: "max"}},
+			path:     "reasoning.effort",
+			want:     "max",
+			changed:  true,
+		},
+		{
+			name:     "maps custom disabled and off sources on non-GPT63 model",
+			body:     `{"model":"gpt-5.4","reasoning":{"effort":"disabled"}}`,
+			mappings: []ReasoningEffortMapping{{From: "disabled", To: "low"}},
+			path:     "reasoning.effort",
+			want:     "low",
+			changed:  true,
+		},
+		{
+			name:     "maps custom off source on flat reasoning_effort",
+			body:     `{"model":"gpt-5.4","reasoning_effort":"OFF"}`,
+			mappings: []ReasoningEffortMapping{{From: "off", To: "low"}},
+			path:     "reasoning_effort",
+			want:     "low",
+			changed:  true,
+		},
+		{
+			name:     "custom source mapping still passes max_reasoning_effort downgrade ceiling",
+			body:     `{"reasoning_effort":"ultra"}`,
+			max:      "high",
+			mappings: []ReasoningEffortMapping{{From: "ultra", To: "max"}},
+			path:     "reasoning_effort",
+			want:     "high",
+			changed:  true,
+		},
+		{
+			name:      "custom source mapping still passes max_reasoning_effort deny ceiling",
+			body:      `{"reasoning_effort":"ultra"}`,
+			max:       "high",
+			overLimit: ReasoningEffortOverLimitDeny,
+			mappings:  []ReasoningEffortMapping{{From: "ultra", To: "max"}},
+			path:      "reasoning_effort",
+			want:      "ultra",
+			deny:      true,
+		},
+		{
+			name:     "unknown fallback maps unrecognized effort value",
+			body:     `{"reasoning_effort":"unknown-effort"}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}},
+			path:     "reasoning_effort",
+			want:     "low",
+			changed:  true,
+		},
+		{
+			name:     "unknown fallback catches unrecognized value with non-identifier characters",
+			body:     `{"reasoning_effort":"super high/v2"}`,
+			mappings: []ReasoningEffortMapping{{From: "unknown", To: "medium"}},
+			path:     "reasoning_effort",
+			want:     "medium",
+			changed:  true,
+		},
+		{
+			name:     "unknown fallback does not override recognized enum without explicit mapping",
+			body:     `{"reasoning_effort":"high"}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}},
+			path:     "reasoning_effort",
+			want:     "high",
+			changed:  false,
+		},
+		{
+			name:     "unknown fallback does not override recognized none without explicit mapping",
+			body:     `{"reasoning_effort":"none"}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}},
+			path:     "reasoning_effort",
+			want:     "none",
+			changed:  false,
+		},
+		{
+			name: "explicit custom mapping beats unknown fallback even with more specific fallback scope",
+			body: `{"model":"gpt-5.4","reasoning_effort":"ultra"}`,
+			mappings: []ReasoningEffortMapping{
+				{From: "ultra", To: "max"},
+				{From: ReasoningEffortSourceUnknown, To: "low", MatchType: domain.ReasoningEffortMatchExact, Model: "gpt-5.4"},
+			},
+			path:    "reasoning_effort",
+			want:    "max",
+			changed: true,
+		},
+		{
+			name: "unknown fallback applies when explicit mapping scope does not match model",
+			body: `{"model":"gpt-5.4","reasoning_effort":"ultra"}`,
+			mappings: []ReasoningEffortMapping{
+				{From: "ultra", To: "max", MatchType: domain.ReasoningEffortMatchExact, Model: "o3"},
+				{From: ReasoningEffortSourceUnknown, To: "low", MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt-5"},
+			},
+			path:    "reasoning_effort",
+			want:    "low",
+			changed: true,
+		},
+		{
+			name: "unknown fallback preserves exact over prefix over global scope priority",
+			body: `{"model":"gpt-5.4","reasoning_effort":"mystery"}`,
+			mappings: []ReasoningEffortMapping{
+				{From: ReasoningEffortSourceUnknown, To: "low"},
+				{From: ReasoningEffortSourceUnknown, To: "medium", MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt-5"},
+				{From: ReasoningEffortSourceUnknown, To: "high", MatchType: domain.ReasoningEffortMatchExact, Model: "gpt-5.4"},
+			},
+			path:    "reasoning_effort",
+			want:    "high",
+			changed: true,
+		},
+		{
+			name:     "unknown fallback result still respects max_reasoning_effort ceiling",
+			body:     `{"reasoning_effort":"mystery"}`,
+			max:      "medium",
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "max"}},
+			path:     "reasoning_effort",
+			want:     "medium",
+			changed:  true,
+		},
+		{
+			name:        "unknown fallback deny rejects unrecognized effort",
+			body:        `{"reasoning_effort":"mystery"}`,
+			mappings:    []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingDeny}},
+			path:        "reasoning_effort",
+			want:        "mystery",
+			mappingDeny: true,
+		},
+		{
+			name:     "unknown fallback does not inject when effort is omitted",
+			body:     `{"model":"gpt-5.4"}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}},
+			path:     "reasoning_effort",
+			want:     "",
+			changed:  false,
+		},
+		{
+			name:     "unknown fallback ignores non-string effort values",
+			body:     `{"reasoning_effort":123}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove}},
+			path:     "reasoning_effort",
+			want:     "123",
+			changed:  false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -512,6 +720,76 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyReasoningEffortPolicyRemoveAndCleanup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("removes flat reasoning_effort", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","reasoning_effort":"unknown-effort"}`)
+		got, changed, err := ApplyReasoningEffortPolicy(body, "low", []ReasoningEffortMapping{
+			{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove},
+		}, ReasoningEffortOverLimitDeny)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.JSONEq(t, `{"model":"gpt-5.4"}`, string(got))
+	})
+
+	t.Run("removes nested reasoning.effort and prunes empty reasoning object", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","reasoning":{"effort":"ultra"}}`)
+		got, changed, err := ApplyReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "ultra", To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "reasoning").Exists())
+		require.JSONEq(t, `{"model":"gpt-5.4"}`, string(got))
+	})
+
+	t.Run("removes nested reasoning.effort while preserving sibling keys", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","reasoning":{"effort":"ultra","summary":"concise"}}`)
+		got, changed, err := ApplyReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "ultra", To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "reasoning.effort").Exists())
+		require.JSONEq(t, `{"model":"gpt-5.4","reasoning":{"summary":"concise"}}`, string(got))
+	})
+
+	t.Run("removes Anthropic output_config.effort and prunes empty output_config", func(t *testing.T) {
+		body := []byte(`{"model":"claude-sonnet-4","output_config":{"effort":"unknown-level"}}`)
+		got, changed, err := ApplyReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "output_config").Exists())
+		require.JSONEq(t, `{"model":"claude-sonnet-4"}`, string(got))
+	})
+
+	t.Run("removes Anthropic output_config.effort while preserving sibling format", func(t *testing.T) {
+		body := []byte(`{"model":"claude-sonnet-4","output_config":{"effort":"off","format":{"type":"json_schema"}}}`)
+		got, changed, err := ApplyReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "off", To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "output_config.effort").Exists())
+		require.JSONEq(t, `{"model":"claude-sonnet-4","output_config":{"format":{"type":"json_schema"}}}`, string(got))
+	})
+
+	t.Run("unknown literal denied reports unknown instead of asterisk", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","reasoning_effort":"unknown"}`)
+		_, changed, err := ApplyReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingDeny},
+		}, "")
+		require.Error(t, err)
+		require.False(t, changed)
+		var denied *ReasoningEffortMappingDeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, "unknown", denied.Requested)
+	})
 }
 
 func TestReasoningEffortMappingDeniedError(t *testing.T) {
