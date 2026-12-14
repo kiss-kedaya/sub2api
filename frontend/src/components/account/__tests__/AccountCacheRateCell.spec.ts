@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import AccountCacheRateCell from '../AccountCacheRateCell.vue'
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -14,6 +14,10 @@ vi.mock('vue-i18n', async (importOriginal) => {
 })
 
 describe('AccountCacheRateCell', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
   it('renders idle state when account has zero requests in window', () => {
     const wrapper = mount(AccountCacheRateCell, {
       props: {
@@ -93,5 +97,77 @@ describe('AccountCacheRateCell', () => {
     expect(valueEl.text()).toContain('0.0%')
     expect(valueEl.classes().join(' ')).not.toContain('text-rose-600')
     expect(wrapper.text()).toContain('admin.accounts.cacheRate.lowSampleTag')
+  })
+
+  it('renders non-empty readable breakdown inside HelpTooltip when triggered', async () => {
+    const wrapper = mount(AccountCacheRateCell, {
+      attachTo: document.body,
+      props: {
+        stats: {
+          requests: 89,
+          cache_hit_requests: 43,
+          input_tokens: 18_400_000,
+          cache_read_tokens: 5_900_000,
+          cache_creation_tokens: 480_000,
+          cache_rate: 0.238,
+          request_hit_rate: 0.483
+        },
+        windowMinutes: 5,
+        groupLabel: '#109 GPT'
+      }
+    })
+
+    const trigger = wrapper.get('.group')
+    await trigger.trigger('mouseenter')
+    await flushPromises()
+
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"]')
+    expect(tooltip).not.toBeNull()
+    const text = tooltip?.textContent?.trim() ?? ''
+    expect(text.length).toBeGreaterThan(0)
+    expect(text).toContain('admin.accounts.cacheRate.detailTitle:{"window":"5m"}')
+    expect(text).toContain('admin.accounts.cacheRate.scopeGroup:{"group":"#109 GPT"}')
+    expect(text).toContain('23.8%')
+    expect(text).toContain('48.3%')
+    expect(text).toContain('(43/89)')
+    expect(text).toContain('admin.accounts.cacheRate.cacheReadTokens')
+    expect(text).toContain('admin.accounts.cacheRate.uncachedInputTokens')
+    expect(text).toContain('admin.accounts.cacheRate.cacheCreationTokens')
+    expect(text).toContain('admin.accounts.cacheRate.formulaHint')
+
+    // Uses theme-aware foreground classes instead of invisible text on bg-default popover surface
+    expect(tooltip?.className).toContain('text-default')
+    expect(tooltip?.querySelector('.text-highlighted')?.textContent).toContain('detailTitle')
+
+    wrapper.unmount()
+  })
+
+  it('shows low-sample hint inside tooltip when requests < 5', async () => {
+    const wrapper = mount(AccountCacheRateCell, {
+      attachTo: document.body,
+      props: {
+        stats: {
+          requests: 3,
+          cache_hit_requests: 1,
+          input_tokens: 12_000,
+          cache_read_tokens: 2_000,
+          cache_creation_tokens: 0,
+          cache_rate: 0.143,
+          request_hit_rate: 0.333
+        },
+        windowMinutes: 15
+      }
+    })
+
+    await wrapper.get('button[data-hint-trigger]').trigger('click')
+    await flushPromises()
+
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"]')
+    expect(tooltip).not.toBeNull()
+    expect(tooltip?.textContent).toContain('admin.accounts.cacheRate.scopeAll')
+    expect(tooltip?.textContent).toContain('admin.accounts.cacheRate.lowSampleHint:{"count":3}')
+    expect(tooltip?.textContent).not.toContain('admin.accounts.cacheRate.cacheCreationTokens')
+
+    wrapper.unmount()
   })
 })

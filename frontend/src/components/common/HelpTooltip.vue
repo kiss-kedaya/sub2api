@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
             aria-label="Close"
             @click.stop="closeTooltip"
           />
-          <slot>{{ content }}</slot>
+          <slot><slot name="content">{{ content }}</slot></slot>
         </div>
       </template>
     </UPopover>
