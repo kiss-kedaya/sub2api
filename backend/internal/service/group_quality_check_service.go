@@ -119,6 +119,18 @@ func (s *GroupQualityCheckService) InvalidateStatusesCache() {
 // Disabling also clears quality-check pauses on the group's accounts so they
 // are not left permanently unschedulable with no checker to recover them.
 func (s *GroupQualityCheckService) SetGroupEnabled(ctx context.Context, groupID int64, enabled bool) (*GroupQualityCheckSettings, error) {
+	return s.setGroupEnabledWithScope(ctx, nil, groupID, enabled)
+}
+
+// SetSubsiteGroupEnabled enables/disables degradation detection for a
+// subsite-owned self-operated group. When disabling, quality pauses are cleared
+// ONLY on accounts owned by subsiteID (never main-site or cross-tenant accounts).
+func (s *GroupQualityCheckService) SetSubsiteGroupEnabled(ctx context.Context, subsiteID, groupID int64, enabled bool) (*GroupQualityCheckSettings, error) {
+	subID := subsiteID
+	return s.setGroupEnabledWithScope(ctx, &subID, groupID, enabled)
+}
+
+func (s *GroupQualityCheckService) setGroupEnabledWithScope(ctx context.Context, subsiteID *int64, groupID int64, enabled bool) (*GroupQualityCheckSettings, error) {
 	settings, err := s.repo.UpsertSettings(ctx, &GroupQualityCheckSettings{
 		GroupID:         groupID,
 		Enabled:         enabled,
@@ -129,13 +141,13 @@ func (s *GroupQualityCheckService) SetGroupEnabled(ctx context.Context, groupID 
 	}
 
 	if !enabled {
-		s.clearGroupQualityPauses(ctx, groupID)
+		s.clearGroupQualityPausesForSubsite(ctx, groupID, subsiteID)
 	}
 	s.InvalidateStatusesCache()
 	return settings, nil
 }
 
-func (s *GroupQualityCheckService) clearGroupQualityPauses(ctx context.Context, groupID int64) {
+func (s *GroupQualityCheckService) clearGroupQualityPausesForSubsite(ctx context.Context, groupID int64, subsiteID *int64) {
 	if s.accountRepo == nil {
 		return
 	}
@@ -146,6 +158,9 @@ func (s *GroupQualityCheckService) clearGroupQualityPauses(ctx context.Context, 
 	}
 	cleared := 0
 	for _, account := range accounts {
+		if subsiteID != nil && (account.SubsiteID == nil || *account.SubsiteID != *subsiteID) {
+			continue
+		}
 		if strings.HasPrefix(account.TempUnschedulableReason, scheduledQualityReasonPrefix) {
 			if err := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); err == nil {
 				cleared++

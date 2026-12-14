@@ -41,6 +41,11 @@ type ScheduledChanshuiRepository interface {
 	DeferChanshuiPlan(context.Context, int64, time.Time) error
 }
 
+// ScheduledSubsiteAuditGateRepository enforces per-subsite audit submission cooldowns.
+type ScheduledSubsiteAuditGateRepository interface {
+	ClaimSubsiteAuditGate(ctx context.Context, subsiteID int64, cooldown time.Duration) (bool, error)
+}
+
 // ScheduledChanshuiAccountState applies per-plan pause ownership on the account
 // row. Multiple failing plans must each pass before the account can resume.
 type ScheduledChanshuiAccountState interface {

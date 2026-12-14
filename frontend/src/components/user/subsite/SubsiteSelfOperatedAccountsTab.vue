@@ -226,6 +226,7 @@
       @close="closeActionMenu"
       @test="openTestAccount"
       @view-models="openModelsModal"
+      @schedule="openScheduledTestsModal"
       @duplicate="handleDuplicateAccount"
       @recover-state="handleRecoverAccountState"
       @delete="(acc) => { pendingDeleteAccount = acc }"
@@ -245,6 +246,7 @@
       @edit="(acc) => { detailOpen = false; openEditAccountDialog(acc) }"
       @test="openTestAccount"
       @view-models="openModelsModal"
+      @schedule="openScheduledTestsModal"
       @probe-upstream-billing="(acc) => handleProbeUpstreamBilling(acc)"
       @show-temp-unsched="openTempUnschedDialog"
     />
@@ -314,6 +316,14 @@
       :read-only="readOnly"
       @close="modelsAccount = null"
       @synced="() => loadAccounts()"
+    />
+
+    <SubsiteScheduledTestsModal
+      v-if="Boolean(scheduledTestsAccount)"
+      :show="Boolean(scheduledTestsAccount)"
+      :account="scheduledTestsAccount"
+      :read-only="readOnly"
+      @close="scheduledTestsAccount = null"
     />
 
     <!-- Confirmations -->
@@ -487,6 +497,14 @@ const accountModelsModal = defineAsyncModal(
     width: 'wide',
   },
 )
+const scheduledTestsModal = defineAsyncModal(
+  () => import('./SubsiteScheduledTestsModal.vue'),
+  {
+    name: 'SubsiteScheduledTestsModal',
+    titleKey: 'subsiteAdmin.selfOperated.scheduledTests.title',
+    width: 'wide',
+  },
+)
 
 const CreateAccountModal = createAccountModal.component
 const EditAccountModal = editAccountModal.component
@@ -494,6 +512,7 @@ const SubsiteAccountBatchEditModal = batchEditModal.component
 const AccountTestModal = accountTestModal.component
 const AccountBatchTestModal = accountBatchTestModal.component
 const SubsiteAccountModelsModal = accountModelsModal.component
+const SubsiteScheduledTestsModal = scheduledTestsModal.component
 
 const idlePrewarm = useIdleModalPrewarm([createAccountModal, editAccountModal, batchEditModal])
 
@@ -790,6 +809,7 @@ const testingAccount = ref<BatchTestAccount | null>(null)
 const batchTestModalOpen = ref(false)
 const batchTestAccounts = ref<BatchTestAccount[]>([])
 const modelsAccount = ref<SubsiteSelfOperatedAccount | null>(null)
+const scheduledTestsAccount = ref<Account | null>(null)
 const lastCreatedAccount = ref<Account | null>(null)
 
 const detailOpen = ref(false)
@@ -1132,6 +1152,10 @@ function openBatchTestModal() {
 
 function openModelsModal(account: AccountRow) {
   modelsAccount.value = account as unknown as SubsiteSelfOperatedAccount
+}
+
+function openScheduledTestsModal(account: AccountRow) {
+  scheduledTestsAccount.value = account as Account
 }
 
 async function handleFixTestedAccount(accountId: number) {

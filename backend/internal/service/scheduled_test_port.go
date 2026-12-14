@@ -9,6 +9,7 @@ import (
 type ScheduledTestPlan struct {
 	ID             int64  `json:"id"`
 	AccountID      int64  `json:"account_id"`
+	SubsiteID      *int64 `json:"subsite_id,omitempty"`
 	ModelID        string `json:"model_id"`
 	PromptText     string `json:"prompt_text"`
 	CronExpression string `json:"cron_expression"`
@@ -49,6 +50,31 @@ type ScheduledTestPlanRepository interface {
 	Update(ctx context.Context, plan *ScheduledTestPlan) (*ScheduledTestPlan, error)
 	Delete(ctx context.Context, id int64) error
 	UpdateAfterRun(ctx context.Context, id int64, lastRunAt time.Time, nextRunAt time.Time) error
+}
+
+// ScheduledTestPlanSubsiteRepository extends ScheduledTestPlanRepository with
+// subsite tenant quota counting and runner safety disable hooks.
+type ScheduledTestPlanSubsiteRepository interface {
+	CountBySubsite(ctx context.Context, subsiteID int64) (int, error)
+	CountEnabledQualityBySubsite(ctx context.Context, subsiteID int64) (int, error)
+	CountQualityByAccount(ctx context.Context, accountID int64) (int, error)
+	DisablePlan(ctx context.Context, id int64) error
+}
+
+// ScheduledTestSubsiteQuotaLimits defines the per-subsite quota caps enforced
+// atomically inside a serialized DB transaction.
+type ScheduledTestSubsiteQuotaLimits struct {
+	MaxPlans               int
+	MaxEnabledQualityPlans int
+	MaxQualityPerAccount   int
+}
+
+// ScheduledTestPlanSubsiteTxRepository serializes per-subsite quota checks and
+// writes inside a single DB transaction (pg_advisory_xact_lock per subsite) so
+// concurrent requests cannot bypass hard plan or quality-check quotas.
+type ScheduledTestPlanSubsiteTxRepository interface {
+	CreateSubsitePlanWithQuota(ctx context.Context, subsiteID int64, plan *ScheduledTestPlan, limits ScheduledTestSubsiteQuotaLimits) (*ScheduledTestPlan, error)
+	UpdateSubsitePlanWithQuota(ctx context.Context, subsiteID int64, updated *ScheduledTestPlan, limits ScheduledTestSubsiteQuotaLimits) (*ScheduledTestPlan, error)
 }
 
 // ScheduledTestResultRepository defines the data access interface for test results.

@@ -27,6 +27,10 @@ func (s *ScheduledTestRunnerService) runChanshuiPlan(ctx context.Context, plan *
 		client = newCustomUsageClient()
 	}
 	now := time.Now()
+	isSubsitePlan := plan.SubsiteID != nil
+	if isSubsitePlan {
+		ctx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx))
+	}
 	finish := func(status, message string, data map[string]any, secret string) (*ScheduledTestResult, time.Duration, error) {
 		started := now
 		report := map[string]any{"provider": QualityProviderChanshui}
@@ -74,7 +78,11 @@ func (s *ScheduledTestRunnerService) runChanshuiPlan(ctx context.Context, plan *
 		if now.Unix() >= state.ExpiresAt {
 			return finish("unknown", "掺水检测已超过结果有效期，未重新创建检测。", nil, "")
 		}
-		pollURL, urlErr := chanshui.PollURL(state.ServiceURL, state.PollURL, state.ID)
+		pollOrigin := state.ServiceURL
+		if isSubsitePlan {
+			pollOrigin = DefaultChanshuiBaseURL
+		}
+		pollURL, urlErr := chanshui.PollURL(pollOrigin, state.PollURL, state.ID)
 		if urlErr != nil {
 			return finish("unknown", "掺水轮询地址未通过同源校验。", nil, "")
 		}
@@ -118,19 +126,70 @@ func (s *ScheduledTestRunnerService) runChanshuiPlan(ctx context.Context, plan *
 	if err != nil {
 		return finish("unknown", "无法读取被测账号。", nil, "")
 	}
+	if account != nil && account.SubsiteID != nil {
+		isSubsitePlan = true
+		ctx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx))
+	}
 	copyPlan := *plan
+	if isSubsitePlan {
+		copyPlan.QualityConfig.BaseURL = DefaultChanshuiBaseURL
+	}
 	if err := normalizeScheduledQualityProvider(&copyPlan); err != nil {
 		return finish("unknown", err.Error(), nil, "")
 	}
-	upstream, key, protocol, err := chanshuiUpstream(account, copyPlan.QualityConfig)
+	if isSubsitePlan {
+		copyPlan.QualityConfig.BaseURL = DefaultChanshuiBaseURL
+	}
+	upstream, key, protocol, err := chanshuiUpstreamForContext(ctx, account, copyPlan.QualityConfig)
 	if err != nil {
 		return finish("unknown", err.Error(), nil, "")
 	}
+	var claimedSubsiteID int64
+	if isSubsitePlan {
+		if isSubsiteAuditCreateDeferred(ctx) {
+			return nil, SubsiteScheduledTestDeferDelay, nil
+		}
+		var subID int64
+		if plan.SubsiteID != nil {
+			subID = *plan.SubsiteID
+		} else if account != nil && account.SubsiteID != nil {
+			subID = *account.SubsiteID
+		}
+		if subID > 0 {
+			gateRepo, hasGate := s.planRepo.(ScheduledSubsiteAuditGateRepository)
+			if !hasGate {
+				return nil, 0, fmt.Errorf("subsite audit rate limiter unavailable")
+			}
+			claimed, gateErr := gateRepo.ClaimSubsiteAuditGate(ctx, subID, SubsiteScheduledTestAuditCooldown)
+			if gateErr != nil {
+				return nil, 0, fmt.Errorf("subsite audit rate limiter unavailable")
+			}
+			if !claimed {
+				return nil, SubsiteScheduledTestDeferDelay, nil
+			}
+			claimedSubsiteID = subID
+		}
+	}
 	allowed, err := repo.ReserveChanshuiCreate(ctx)
 	if err != nil {
+		if claimedSubsiteID > 0 {
+			if releaser, ok := s.planRepo.(interface {
+				ReleaseSubsiteAuditGate(context.Context, int64) error
+			}); ok {
+				_ = releaser.ReleaseSubsiteAuditGate(ctx, claimedSubsiteID)
+			}
+		}
 		return nil, 0, fmt.Errorf("audit submission rate limiter unavailable")
 	}
 	if !allowed {
+		if claimedSubsiteID > 0 {
+			if releaser, ok := s.planRepo.(interface {
+				ReleaseSubsiteAuditGate(context.Context, int64) error
+			}); ok {
+				_ = releaser.ReleaseSubsiteAuditGate(ctx, claimedSubsiteID)
+			}
+			return nil, SubsiteScheduledTestDeferDelay, nil
+		}
 		return nil, time.Minute, nil
 	}
 	sections := any("all")

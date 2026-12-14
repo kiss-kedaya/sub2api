@@ -216,7 +216,7 @@
             <div class="flex flex-wrap gap-2">
               <UButton color="neutral" variant="outline" icon="i-lucide-play" :disabled="readOnly" :label="t('admin.accounts.testConnection')" @click="emit('test', account)" />
               <UButton v-if="caps.allowViewModels" color="neutral" variant="outline" icon="i-lucide-cpu" :label="t('admin.accounts.viewModels')" @click="emit('view-models', account)" />
-              <UButton v-if="caps.allowSchedule" color="neutral" variant="outline" icon="i-lucide-calendar-clock" :label="t('admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
+              <UButton v-if="caps.allowSchedule && (mode !== 'subsite' || (account.type === 'apikey' && account.parent_account_id == null))" color="neutral" variant="outline" icon="i-lucide-calendar-clock" :label="t(mode === 'subsite' ? 'subsiteAdmin.selfOperated.scheduledTests.schedule' : 'admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
             </div>
           </div>
         </template>

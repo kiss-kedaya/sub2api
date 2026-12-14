@@ -274,12 +274,15 @@ func ProvideSubsiteAdminHandlerWithDeps(
 	pricingSvc *service.PricingService,
 	channelMonitorV2Svc *service.ChannelMonitorV2Service,
 	settingSvc *service.SettingService,
+	scheduledTestSvc *service.ScheduledTestService,
+	groupQualityCheckSvc *service.GroupQualityCheckService,
 ) *SubsiteAdminHandler {
 	h := NewSubsiteAdminHandler(consoleSvc)
 	h.SetUsageService(usageSvc)
 	h.SetOpsService(opsSvc)
 	h.SetChannelDeps(channelSvc, billingSvc, pricingSvc)
 	h.SetChannelMonitorV2Deps(channelMonitorV2Svc, settingSvc)
+	h.SetScheduledQualityDeps(scheduledTestSvc, groupQualityCheckSvc)
 	return h
 }
 

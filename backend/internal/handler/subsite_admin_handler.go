@@ -21,14 +21,16 @@ import (
 
 // SubsiteAdminHandler serves the Subsite Owner Console (`/api/v1/subsite-admin/*`).
 type SubsiteAdminHandler struct {
-	consoleSvc          *service.SubsiteConsoleService
-	usageSvc            *service.UsageService
-	opsSvc              *service.OpsService
-	channelSvc          *service.ChannelService
-	billingSvc          *service.BillingService
-	pricingSvc          *service.PricingService
-	channelMonitorV2Svc *service.ChannelMonitorV2Service
-	settingSvc          *service.SettingService
+	consoleSvc           *service.SubsiteConsoleService
+	usageSvc             *service.UsageService
+	opsSvc               *service.OpsService
+	channelSvc           *service.ChannelService
+	billingSvc           *service.BillingService
+	pricingSvc           *service.PricingService
+	channelMonitorV2Svc  *service.ChannelMonitorV2Service
+	settingSvc           *service.SettingService
+	scheduledTestSvc     *service.ScheduledTestService
+	groupQualityCheckSvc *service.GroupQualityCheckService
 }
 
 func NewSubsiteAdminHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteAdminHandler {
@@ -66,6 +68,16 @@ func (h *SubsiteAdminHandler) SetChannelMonitorV2Deps(
 	if h != nil {
 		h.channelMonitorV2Svc = channelMonitorV2Svc
 		h.settingSvc = settingSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetScheduledQualityDeps(
+	scheduledTestSvc *service.ScheduledTestService,
+	groupQualityCheckSvc *service.GroupQualityCheckService,
+) {
+	if h != nil {
+		h.scheduledTestSvc = scheduledTestSvc
+		h.groupQualityCheckSvc = groupQualityCheckSvc
 	}
 }
 

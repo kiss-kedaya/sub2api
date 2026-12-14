@@ -391,7 +391,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	ipWhitelistAssistService := service.NewIPWhitelistAssistService(ipWhitelistAssistRepository)
 	ipWhitelistAssistHandler := handler.NewIPWhitelistAssistHandler(ipWhitelistAssistService)
 	handlerSubsiteHandler := handler.ProvideSubsiteHandler(subsiteService, configConfig, subsiteConsoleService)
-	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, opsService, channelService, billingService, pricingService, channelMonitorV2Service, settingService)
+	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, opsService, channelService, billingService, pricingService, channelMonitorV2Service, settingService, scheduledTestService, groupQualityCheckService)
 	handlerTeamHandler := handler.ProvideTeamHandler(teamService, usageService, subsiteService, apiKeyVerificationService, totpService, userService)
 	teamAPIKeyHandler := handler.ProvideTeamAPIKeyHandler(apiKeyService, apiKeySecretService, apiKeyVerificationService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
@@ -420,7 +420,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, apiKeyRepository, teamRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, subsiteService, configConfig)
 	balancePreauthorizationRecoveryWorker := service.NewBalancePreauthorizationRecoveryWorker(usageBillingRepository, balancePreauthorizationService)
-	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig, leaderLockCache, db)
+	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, subsiteRepository, configConfig, leaderLockCache, db)
 	paymentOrderExpiryService := provideLocalPaymentOrderExpiry(configConfig, paymentService, leaderLockCache, db)
 	cryptopayService := mainLocalCryptoRuntime.CryptoService
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService, leaderLockCache, groupWatchService)

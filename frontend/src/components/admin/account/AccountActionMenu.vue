@@ -122,8 +122,12 @@ const items = computed<DropdownMenuItem[][]>(() => {
   if (c.allowStats) {
     general.push({ label: t('admin.accounts.viewStats'), icon: 'i-lucide-chart-column', onSelect: fire('stats') })
   }
-  if (c.allowSchedule) {
-    general.push({ label: t('admin.scheduledTests.schedule'), icon: 'i-lucide-calendar-clock', onSelect: fire('schedule') })
+  if (c.allowSchedule && (props.mode !== 'subsite' || (account.type === 'apikey' && !isShadow.value))) {
+    general.push({
+      label: t(props.mode === 'subsite' ? 'subsiteAdmin.selfOperated.scheduledTests.schedule' : 'admin.scheduledTests.schedule'),
+      icon: 'i-lucide-calendar-clock',
+      onSelect: fire('schedule'),
+    })
   }
   if (canDuplicate.value) {
     general.push({ label: t('admin.accounts.duplicateAccount'), icon: 'i-lucide-copy', onSelect: fire('duplicate') })
