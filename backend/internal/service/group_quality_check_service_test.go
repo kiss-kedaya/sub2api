@@ -17,6 +17,7 @@ type stubGroupQualityCheckRepo struct {
 	buckets  map[int64][]GroupQualityBucketRow
 	events   map[int64][]*GroupQualityEvent
 	artworks map[int64]string
+	getErr   error
 }
 
 func newStubGroupQualityCheckRepo() *stubGroupQualityCheckRepo {
@@ -47,10 +48,13 @@ func (r *stubGroupQualityCheckRepo) UpsertSettings(ctx context.Context, s *Group
 }
 
 func (r *stubGroupQualityCheckRepo) GetSettings(ctx context.Context, groupID int64) (*GroupQualityCheckSettings, error) {
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
 	if s, ok := r.settings[groupID]; ok {
 		return s, nil
 	}
-	return nil, errors.New("not found")
+	return nil, ErrGroupQualitySettingsNotFound
 }
 
 func (r *stubGroupQualityCheckRepo) ListAllSettings(ctx context.Context) ([]*GroupQualityCheckSettings, error) {
@@ -114,6 +118,15 @@ func TestGroupQualityCheckService_GetGroupStatus_NeverConfigured(t *testing.T) {
 	if status.Enabled || status.Status != "unknown" {
 		t.Fatalf("never-configured group must report disabled/unknown, got %+v", status)
 	}
+}
+
+func TestGroupQualityCheckService_GetGroupStatus_PropagatesDBErrors(t *testing.T) {
+	repo := newStubGroupQualityCheckRepo()
+	repo.getErr = errors.New("db connection lost")
+	svc := NewGroupQualityCheckService(repo, nil)
+	status, err := svc.GetGroupStatus(context.Background(), 7)
+	require.Error(t, err)
+	require.Nil(t, status)
 }
 
 func TestGroupQualityCheckService_GetGroupStatus_Healthy(t *testing.T) {

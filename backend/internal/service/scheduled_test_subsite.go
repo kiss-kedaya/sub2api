@@ -82,6 +82,10 @@ func ValidateSubsiteScheduledTestCron(cronExpr string, qualityCheckEnabled bool,
 	if cronExpr == "" {
 		return time.Time{}, infraerrors.BadRequest("INVALID_CRON_EXPRESSION", "cron expression is required")
 	}
+	upperExpr := strings.ToUpper(cronExpr)
+	if strings.HasPrefix(upperExpr, "CRON_TZ=") || strings.HasPrefix(upperExpr, "TZ=") {
+		return time.Time{}, infraerrors.BadRequest("INVALID_CRON_EXPRESSION", "timezone prefixes are not allowed in cron expressions")
+	}
 	sched, err := scheduledTestCronParser.Parse(cronExpr)
 	if err != nil {
 		return time.Time{}, infraerrors.BadRequest("INVALID_CRON_EXPRESSION", "invalid cron expression")
@@ -95,7 +99,11 @@ func ValidateSubsiteScheduledTestCron(cronExpr string, qualityCheckEnabled bool,
 		fmt.Sprintf("minimum interval is %d minutes", int(minInterval/time.Minute)),
 	)
 
-	first := sched.Next(now)
+	nowUTC := now.UTC()
+	if spec, ok := sched.(*cron.SpecSchedule); ok {
+		spec.Location = time.UTC
+	}
+	first := sched.Next(nowUTC)
 	if first.IsZero() {
 		return time.Time{}, infraerrors.BadRequest("INVALID_CRON_EXPRESSION", "cron expression never fires")
 	}
@@ -381,7 +389,7 @@ func (s *ScheduledTestService) UpdateSubsitePlan(
 	}
 	updated.ID = existing.ID
 	updated.AccountID = existing.AccountID
-	if updated.Enabled || updated.QualityCheckEnabled {
+	if updated.Enabled {
 		if err := ValidateSubsiteScheduledTestAccountEligibility(account); err != nil {
 			return nil, err
 		}
@@ -389,36 +397,63 @@ func (s *ScheduledTestService) UpdateSubsitePlan(
 	if err := NormalizeSubsiteScheduledTestPlan(subsiteID, updated, time.Now()); err != nil {
 		return nil, err
 	}
+	var (
+		saved *ScheduledTestPlan
+		err   error
+	)
 	if txRepo, ok := s.planRepo.(ScheduledTestPlanSubsiteTxRepository); ok {
-		return txRepo.UpdateSubsitePlanWithQuota(ctx, subsiteID, updated, ScheduledTestSubsiteQuotaLimits{
+		saved, err = txRepo.UpdateSubsitePlanWithQuota(ctx, subsiteID, updated, ScheduledTestSubsiteQuotaLimits{
 			MaxPlans:               SubsiteScheduledTestMaxPlans,
 			MaxEnabledQualityPlans: SubsiteScheduledTestMaxEnabledQualityPlans,
 			MaxQualityPerAccount:   SubsiteScheduledTestMaxQualityPerAccount,
 		})
-	}
-	subRepo, ok := s.planRepo.(ScheduledTestPlanSubsiteRepository)
-	if !ok {
-		return nil, ErrServiceUnavailable
-	}
-	if !existing.QualityCheckEnabled && updated.QualityCheckEnabled {
-		acctQuality, err := subRepo.CountQualityByAccount(ctx, existing.AccountID)
-		if err != nil {
-			return nil, err
+	} else {
+		subRepo, ok := s.planRepo.(ScheduledTestPlanSubsiteRepository)
+		if !ok {
+			return nil, ErrServiceUnavailable
 		}
-		if acctQuality >= SubsiteScheduledTestMaxQualityPerAccount {
-			return nil, ErrSubsiteAccountQualityPlanLimit
+		if !existing.QualityCheckEnabled && updated.QualityCheckEnabled {
+			acctQuality, countErr := subRepo.CountQualityByAccount(ctx, existing.AccountID)
+			if countErr != nil {
+				return nil, countErr
+			}
+			if acctQuality >= SubsiteScheduledTestMaxQualityPerAccount {
+				return nil, ErrSubsiteAccountQualityPlanLimit
+			}
 		}
+		if updated.Enabled && updated.QualityCheckEnabled && (!existing.Enabled || !existing.QualityCheckEnabled) {
+			enabledQuality, countErr := subRepo.CountEnabledQualityBySubsite(ctx, subsiteID)
+			if countErr != nil {
+				return nil, countErr
+			}
+			if enabledQuality >= SubsiteScheduledTestMaxEnabledQualityPlans {
+				return nil, ErrSubsiteQualityPlanQuotaExceeded
+			}
+		}
+		saved, err = s.planRepo.Update(ctx, updated)
 	}
-	if updated.Enabled && updated.QualityCheckEnabled && (!existing.Enabled || !existing.QualityCheckEnabled) {
-		enabledQuality, err := subRepo.CountEnabledQualityBySubsite(ctx, subsiteID)
-		if err != nil {
-			return nil, err
-		}
-		if enabledQuality >= SubsiteScheduledTestMaxEnabledQualityPlans {
-			return nil, ErrSubsiteQualityPlanQuotaExceeded
-		}
+	if err != nil {
+		return nil, err
 	}
-	return s.planRepo.Update(ctx, updated)
+	if existing.QualityCheckEnabled && (!saved.Enabled || !saved.QualityCheckEnabled) {
+		s.releasePlanQualityPause(ctx, existing.AccountID, existing.ID)
+	}
+	return saved, nil
+}
+
+// DeleteSubsitePlan deletes a tenant-owned plan and releases any quality-pause
+// ownership marker held by the plan so its account is never left permanently unschedulable.
+func (s *ScheduledTestService) DeleteSubsitePlan(ctx context.Context, subsiteID int64, existing *ScheduledTestPlan) error {
+	if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsiteID {
+		return ErrSubsiteScheduledTestPlanNotFound
+	}
+	if err := s.planRepo.Delete(ctx, existing.ID); err != nil {
+		return err
+	}
+	if existing.QualityCheckEnabled {
+		s.releasePlanQualityPause(ctx, existing.AccountID, existing.ID)
+	}
+	return nil
 }
 
 // ListSubsiteResults returns bounded results (limit 1..50) for a tenant-owned plan.

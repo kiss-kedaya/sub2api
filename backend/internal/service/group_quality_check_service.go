@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,22 +159,36 @@ func (s *GroupQualityCheckService) clearGroupQualityPausesForSubsite(ctx context
 		return
 	}
 	cleared := 0
+	releaser, hasReleaser := s.accountRepo.(ScheduledChanshuiPauseReleaser)
 	for _, account := range accounts {
 		if subsiteID != nil && (account.SubsiteID == nil || *account.SubsiteID != *subsiteID) {
 			continue
 		}
+		accountCleared := false
+		hasQualityPause := HasChanshuiQualityPause(&account)
 		if strings.HasPrefix(account.TempUnschedulableReason, scheduledQualityReasonPrefix) {
 			if err := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); err == nil {
-				cleared++
-				// The quality pause also flipped the persistent schedulable
-				// switch; hand the account back to the scheduler so disabling
-				// detection cannot leave it parked forever.
-				if !account.Schedulable {
+				accountCleared = true
+				// The legacy quality pause also flipped the persistent schedulable
+				// switch; hand the account back to the scheduler unless current
+				// quality-pause ownership cleanup below will recompute it safely.
+				if !account.Schedulable && (!hasQualityPause || !hasReleaser) {
 					if err := s.accountRepo.SetSchedulable(ctx, account.ID, true); err != nil {
 						logger.LegacyPrintf("service.group_quality_check", "[GroupQualityCheck] group=%d account=%d re-enable failed: %v", groupID, account.ID, err)
 					}
 				}
 			}
+		}
+		if hasQualityPause && hasReleaser {
+			changed, err := releaser.ClearChanshuiQualityPausesForAccount(ctx, account.ID, subsiteID)
+			if err != nil {
+				logger.LegacyPrintf("service.group_quality_check", "[GroupQualityCheck] group=%d account=%d quality pause clear failed: %v", groupID, account.ID, err)
+			} else if changed {
+				accountCleared = true
+			}
+		}
+		if accountCleared {
+			cleared++
 		}
 	}
 	if cleared > 0 {
@@ -230,7 +246,13 @@ func computeGroupQualityStatus(settings *GroupQualityCheckSettings, results []*G
 func (s *GroupQualityCheckService) GetGroupStatus(ctx context.Context, groupID int64) (*GroupQualityStatus, error) {
 	settings, err := s.repo.GetSettings(ctx, groupID)
 	if err != nil {
-		// No row: detection was never enabled for this group.
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrGroupQualitySettingsNotFound) {
+			// No row: detection was never enabled for this group.
+			return &GroupQualityStatus{GroupID: groupID, Enabled: false, Status: "unknown"}, nil
+		}
+		return nil, err
+	}
+	if settings == nil {
 		return &GroupQualityStatus{GroupID: groupID, Enabled: false, Status: "unknown"}, nil
 	}
 	if !settings.Enabled {

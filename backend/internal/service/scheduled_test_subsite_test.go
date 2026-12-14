@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -326,9 +328,12 @@ func (r *subsiteRunnerSubsiteRepoStub) GetSubsiteByID(_ context.Context, id int6
 
 type subsiteGroupPauseAccountRepo struct {
 	AccountRepository
-	accounts       []Account
-	clearedTempIDs []int64
-	schedulableIDs []int64
+	accounts                []Account
+	clearedTempIDs          []int64
+	schedulableIDs          []int64
+	clearedChanshuiIDs      []int64
+	clearedChanshuiSubsites []*int64
+	releasedPlanCalls       [][2]int64
 }
 
 func (r *subsiteGroupPauseAccountRepo) ListByGroup(_ context.Context, _ int64) ([]Account, error) {
@@ -345,6 +350,17 @@ func (r *subsiteGroupPauseAccountRepo) SetSchedulable(_ context.Context, id int6
 		r.schedulableIDs = append(r.schedulableIDs, id)
 	}
 	return nil
+}
+
+func (r *subsiteGroupPauseAccountRepo) ReleaseChanshuiQualityPauseForPlan(_ context.Context, accountID, planID int64) (bool, error) {
+	r.releasedPlanCalls = append(r.releasedPlanCalls, [2]int64{accountID, planID})
+	return true, nil
+}
+
+func (r *subsiteGroupPauseAccountRepo) ClearChanshuiQualityPausesForAccount(_ context.Context, accountID int64, subsiteID *int64) (bool, error) {
+	r.clearedChanshuiIDs = append(r.clearedChanshuiIDs, accountID)
+	r.clearedChanshuiSubsites = append(r.clearedChanshuiSubsites, subsiteID)
+	return true, nil
 }
 
 func TestValidateSubsiteScheduledTestCron_RejectsTrickyBypasses(t *testing.T) {
@@ -683,7 +699,7 @@ func TestRunnerMainSitePriorityPerSubsiteGateAndTwoWorkerCap(t *testing.T) {
 		}
 	})
 
-	t.Run("inactive subsite or reassigned account auto-disables plan", func(t *testing.T) {
+	t.Run("suspended subsite defers plan while closed subsite or reassigned account auto-disables", func(t *testing.T) {
 		repo := newSubsiteScheduledPlanRepoMem()
 		results := &scheduledQualityResultRepo{}
 		subAcc := &Account{ID: 50, SubsiteID: &subA, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Credentials: map[string]any{"api_key": "k", "base_url": "https://93.184.216.34/v1"}}
@@ -696,9 +712,22 @@ func TestRunnerMainSitePriorityPerSubsiteGateAndTwoWorkerCap(t *testing.T) {
 
 		plan := &ScheduledTestPlan{ID: 501, AccountID: 50, SubsiteID: &subA, ModelID: "gpt-5", Enabled: true, CronExpression: "*/30 * * * *", QualityCheckEnabled: true}
 		repo.plans[501] = plan
+		before := time.Now()
 		runner.runOnePlan(context.Background(), plan)
-		require.Contains(t, repo.disabledIDs, int64(501))
-		require.False(t, repo.plans[501].Enabled)
+		require.NotContains(t, repo.disabledIDs, int64(501), "temporarily suspended subsite must preserve enabled plan")
+		require.True(t, repo.plans[501].Enabled)
+		require.Len(t, repo.deferred[501], 1, "suspended subsite plan must advance next_run_at")
+		require.True(t, repo.deferred[501][0].After(before.Add(14*time.Minute)))
+
+		// Permanently closed subsite -> auto-disable.
+		runner.SetSubsiteRepo(&subsiteRunnerSubsiteRepoStub{subsites: map[int64]*Subsite{
+			subA: {ID: subA, Status: SubsiteStatusClosed},
+		}})
+		planClosed := &ScheduledTestPlan{ID: 503, AccountID: 50, SubsiteID: &subA, ModelID: "gpt-5", Enabled: true, CronExpression: "*/30 * * * *", QualityCheckEnabled: true}
+		repo.plans[503] = planClosed
+		runner.runOnePlan(context.Background(), planClosed)
+		require.Contains(t, repo.disabledIDs, int64(503))
+		require.False(t, repo.plans[503].Enabled)
 
 		// Now active subsite, but account moved to another subsite -> auto-disable.
 		runner.SetSubsiteRepo(&subsiteRunnerSubsiteRepoStub{subsites: map[int64]*Subsite{
@@ -764,17 +793,150 @@ func TestGroupQualityCheckService_SetSubsiteGroupEnabledTenantPauseScope(t *test
 	subB := int64(99)
 	accRepo := &subsiteGroupPauseAccountRepo{
 		accounts: []Account{
-			{ID: 1, SubsiteID: nil, Schedulable: false, TempUnschedulableReason: scheduledQualityReasonPrefix + "degraded"},
+			{ID: 1, SubsiteID: nil, Schedulable: false, TempUnschedulableReason: scheduledQualityReasonPrefix + "degraded", Extra: map[string]any{ChanshuiQualityPausesExtraKey: map[string]any{"10": true}}},
 			{ID: 2, SubsiteID: &subA, Schedulable: false, TempUnschedulableReason: scheduledQualityReasonPrefix + "degraded"},
-			{ID: 3, SubsiteID: &subB, Schedulable: false, TempUnschedulableReason: scheduledQualityReasonPrefix + "degraded"},
+			{ID: 3, SubsiteID: &subB, Schedulable: false, TempUnschedulableReason: scheduledQualityReasonPrefix + "degraded", Extra: map[string]any{ChanshuiQualityPausesExtraKey: map[string]any{"30": true}}},
+			{ID: 4, SubsiteID: &subA, Schedulable: false, Extra: map[string]any{ChanshuiQualityPausesExtraKey: map[string]any{"40": true}}},
 		},
 	}
 	svc := NewGroupQualityCheckService(newStubGroupQualityCheckRepo(), accRepo)
 
 	_, err := svc.SetSubsiteGroupEnabled(context.Background(), subA, 777, false)
 	require.NoError(t, err)
-	require.Equal(t, []int64{2}, accRepo.clearedTempIDs, "must clear quality pauses ONLY on subsite A accounts")
-	require.Equal(t, []int64{2}, accRepo.schedulableIDs, "must re-enable schedulable ONLY on subsite A accounts")
+	require.Equal(t, []int64{2}, accRepo.clearedTempIDs, "must clear legacy quality pauses ONLY on subsite A accounts")
+	require.Equal(t, []int64{2}, accRepo.schedulableIDs, "must re-enable legacy schedulable ONLY on subsite A accounts")
+	require.Equal(t, []int64{4}, accRepo.clearedChanshuiIDs, "must clear current chanshui_quality_pauses ONLY on subsite A accounts")
+	require.Len(t, accRepo.clearedChanshuiSubsites, 1)
+	require.NotNil(t, accRepo.clearedChanshuiSubsites[0])
+	require.Equal(t, subA, *accRepo.clearedChanshuiSubsites[0])
+}
+
+func TestSubsiteScheduledPlan_DeleteAndDisableReleaseQualityPauseAndAllowInactivePause(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(42)
+	repo := newSubsiteScheduledPlanRepoMem()
+	releaser := &subsiteGroupPauseAccountRepo{}
+	svc := NewScheduledTestService(repo, &scheduledQualityResultRepo{})
+	svc.SetChanshuiPauseReleaser(releaser)
+
+	activeAcc := &Account{ID: 201, SubsiteID: &subID, Status: StatusActive, Type: AccountTypeAPIKey}
+	created, err := svc.CreateSubsitePlan(ctx, subID, activeAcc, &ScheduledTestPlan{
+		ModelID:             "gpt-5",
+		CronExpression:      "*/30 * * * *",
+		Enabled:             true,
+		QualityCheckEnabled: true,
+	})
+	require.NoError(t, err)
+
+	// Keep enabled + quality on -> must NOT release pause.
+	keepOn := *created
+	keepOn.CronExpression = "0 * * * *"
+	updated, err := svc.UpdateSubsitePlan(ctx, subID, activeAcc, created, &keepOn)
+	require.NoError(t, err)
+	require.Empty(t, releaser.releasedPlanCalls)
+
+	// Account later enters error state: owner MUST still be allowed to pause/disable the plan, and pause must be released.
+	errorAcc := &Account{ID: 201, SubsiteID: &subID, Status: StatusError, Type: AccountTypeAPIKey}
+	reEnableOnError := *updated
+	reEnableOnError.Enabled = true
+	_, err = svc.UpdateSubsitePlan(ctx, subID, errorAcc, updated, &reEnableOnError)
+	require.Error(t, err, "enabling plan on error account must still be rejected")
+
+	pausePlan := *updated
+	pausePlan.Enabled = false
+	paused, err := svc.UpdateSubsitePlan(ctx, subID, errorAcc, updated, &pausePlan)
+	require.NoError(t, err, "pausing quality plan on error/inactive account must succeed")
+	require.False(t, paused.Enabled)
+	require.Equal(t, [][2]int64{{201, created.ID}}, releaser.releasedPlanCalls)
+
+	// Turning off quality_check_enabled on an active plan also releases its pause.
+	releaser.releasedPlanCalls = nil
+	qualityOff := *updated
+	qualityOff.QualityCheckEnabled = false
+	turnedOff, err := svc.UpdateSubsitePlan(ctx, subID, activeAcc, updated, &qualityOff)
+	require.NoError(t, err)
+	require.False(t, turnedOff.QualityCheckEnabled)
+	require.Equal(t, [][2]int64{{201, created.ID}}, releaser.releasedPlanCalls)
+
+	// Deleting a quality plan releases its pause.
+	releaser.releasedPlanCalls = nil
+	require.NoError(t, svc.DeleteSubsitePlan(ctx, subID, updated))
+	require.Equal(t, [][2]int64{{201, created.ID}}, releaser.releasedPlanCalls)
+}
+
+func TestValidateSubsiteScheduledTestCron_RejectsTimezonePrefixesAndUsesUTC(t *testing.T) {
+	nowPlus8 := time.Date(2026, 12, 14, 18, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
+	for _, expr := range []string{
+		"CRON_TZ=Europe/Berlin 0,59 0,23 * * *",
+		"cron_tz=UTC */30 * * * *",
+		"TZ=Asia/Shanghai */30 * * * *",
+		"tz=America/New_York 0 * * * *",
+	} {
+		_, err := ValidateSubsiteScheduledTestCron(expr, true, nowPlus8)
+		require.Error(t, err, "quality cron must reject timezone prefix %q", expr)
+		_, err = ValidateSubsiteScheduledTestCron(expr, false, nowPlus8)
+		require.Error(t, err, "plain cron must reject timezone prefix %q", expr)
+	}
+
+	first, err := ValidateSubsiteScheduledTestCron("0 * * * *", true, nowPlus8)
+	require.NoError(t, err)
+	require.Equal(t, time.UTC, first.Location())
+}
+
+func TestRunnerMainPollingAuditDoesNotStarveSubsiteAuditCreate(t *testing.T) {
+	subA := int64(42)
+	repo := newSubsiteScheduledPlanRepoMem()
+	results := &scheduledQualityResultRepo{}
+	mainAcc := &Account{ID: 1, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Credentials: map[string]any{"api_key": "main-k", "base_url": "https://93.184.216.34/v1"}}
+	subAcc := &Account{ID: 2, SubsiteID: &subA, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Credentials: map[string]any{"api_key": "sub-k", "base_url": "https://93.184.216.34/v1"}}
+
+	runner := NewScheduledTestRunnerService(repo, NewScheduledTestService(repo, results), &AccountTestService{
+		accountRepo: &multiAccountRepoFake{accounts: map[int64]*Account{1: mainAcc, 2: subAcc}},
+	}, nil, nil)
+	runner.SetSubsiteRepo(&subsiteRunnerSubsiteRepoStub{subsites: map[int64]*Subsite{
+		subA: {ID: subA, Status: SubsiteStatusActive},
+	}})
+
+	// Main-site plan 801 already has an active running audit (needs GET poll only, NOT new creation).
+	repo.states[801] = &ChanshuiAuditState{
+		ID:         "aud-main-running",
+		Status:     "running",
+		ServiceURL: DefaultChanshuiBaseURL,
+		PollURL:    DefaultChanshuiBaseURL + "/api/v1/audits/aud-main-running",
+		StartedAt:  time.Now().Add(-time.Minute),
+		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+	}
+
+	var postCreateCount atomic.Int32
+	var getPollCount atomic.Int32
+	runner.chanshuiClient = newCustomUsageClient()
+	runner.chanshuiClient.Transport = chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			getPollCount.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"id":"aud-main-running","status":"running"}`)),
+			}, nil
+		}
+		postCreateCount.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusCreated,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"id":"aud-sub-new","status":"queued","poll_url":"/api/v1/audits/aud-sub-new","expires_at":4102444800}`)),
+		}, nil
+	})
+
+	mainPlan := &ScheduledTestPlan{ID: 801, AccountID: 1, SubsiteID: nil, ModelID: "gpt-5", Enabled: true, CronExpression: "*/30 * * * *", QualityCheckEnabled: true, QualityProvider: QualityProviderChanshui, QualityConfig: ChanshuiConfig{BaseURL: DefaultChanshuiBaseURL, Protocol: "auto", Timeout: 180}}
+	subPlan := &ScheduledTestPlan{ID: 802, AccountID: 2, SubsiteID: &subA, ModelID: "gpt-5", Enabled: true, CronExpression: "*/30 * * * *", QualityCheckEnabled: true, QualityProvider: QualityProviderChanshui, QualityConfig: ChanshuiConfig{BaseURL: DefaultChanshuiBaseURL, Protocol: "auto", Timeout: 180}}
+	repo.plans[801] = mainPlan
+	repo.plans[802] = subPlan
+
+	runner.executeDuePlans(context.Background(), []*ScheduledTestPlan{mainPlan, subPlan})
+
+	require.Equal(t, int32(1), getPollCount.Load(), "main-site active audit must poll")
+	require.Equal(t, int32(1), postCreateCount.Load(), "main-site poll must NOT starve subsite audit submission")
+	require.Empty(t, repo.deferred[802], "subsite plan must not be deferred when main-site is only polling")
 }
 
 func TestSanitizeSubsiteQualityMessageAndResponseText(t *testing.T) {

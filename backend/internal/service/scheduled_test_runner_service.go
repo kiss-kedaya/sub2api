@@ -189,14 +189,21 @@ func (s *ScheduledTestRunnerService) executeDuePlans(ctx context.Context, plans 
 		subsitePlans          []*ScheduledTestPlan
 		hasMainQualityPending bool
 	)
+	chanshuiRepo, hasChanshuiRepo := s.planRepo.(ScheduledChanshuiRepository)
 	for _, plan := range plans {
 		if plan == nil {
 			continue
 		}
 		if plan.SubsiteID == nil {
 			mainPlans = append(mainPlans, plan)
-			if plan.QualityCheckEnabled {
-				hasMainQualityPending = true
+			if plan.QualityCheckEnabled && !hasMainQualityPending {
+				if !hasChanshuiRepo {
+					hasMainQualityPending = true
+				} else if state, err := chanshuiRepo.GetChanshuiAudit(ctx, plan.ID); err != nil || state == nil {
+					// Only defer subsite audit creation when a due main-site quality plan
+					// needs to submit a new audit (no active in-progress poll state).
+					hasMainQualityPending = true
+				}
 			}
 		} else {
 			subsitePlans = append(subsitePlans, plan)
@@ -319,7 +326,17 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 				}
 				return
 			}
-			if sub == nil || sub.Status != SubsiteStatusActive {
+			if sub == nil {
+				s.disablePlanSafely(ctx, plan.ID)
+				return
+			}
+			if sub.Status == SubsiteStatusSuspended {
+				// Preserve enabled plans across temporary subsite suspension so
+				// reactivating the subsite automatically resumes monitoring.
+				s.advanceSkippedPlanNextRun(ctx, plan, SubsiteScheduledTestMinPlainInterval)
+				return
+			}
+			if sub.Status != SubsiteStatusActive {
 				s.disablePlanSafely(ctx, plan.ID)
 				return
 			}

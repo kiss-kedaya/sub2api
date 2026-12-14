@@ -5,6 +5,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -170,6 +171,7 @@ func (r *handlerScheduledResultRepoMem) PruneOldResults(_ context.Context, _ int
 type handlerGroupQualityRepoMem struct {
 	mu       sync.Mutex
 	settings map[int64]*service.GroupQualityCheckSettings
+	getErr   error
 }
 
 func newHandlerGroupQualityRepoMem() *handlerGroupQualityRepoMem {
@@ -189,9 +191,12 @@ func (r *handlerGroupQualityRepoMem) UpsertSettings(_ context.Context, s *servic
 func (r *handlerGroupQualityRepoMem) GetSettings(_ context.Context, groupID int64) (*service.GroupQualityCheckSettings, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
 	s, ok := r.settings[groupID]
 	if !ok {
-		return nil, service.ErrGroupNotFound
+		return nil, service.ErrGroupQualitySettingsNotFound
 	}
 	cp := *s
 	return &cp, nil
@@ -384,4 +389,17 @@ func TestSubsiteAdminScheduledTestHandler_IDORWhiteLabelAndGroupQualityCheck(t *
 	require.Contains(t, w.Body.String(), "invalid scheduled test plan payload")
 	require.NotContains(t, w.Body.String(), "Field validation")
 	require.NotContains(t, w.Body.String(), "createSubsiteScheduledTestPlanRequest")
+
+	// 7. Real DB read errors on GetGroupStatus return 500 (not fake enabled=false) and omit quality_check_enabled on group detail.
+	gqcRepo.getErr = errors.New("database temporarily unavailable")
+	c, w = makeSubsiteGinCtx(http.MethodGet, "/subsite-admin/self-operated/groups/101/quality-check", nil, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "101"}}
+	h.GetSelfOperatedGroupQualityCheck(c)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+
+	c, w = makeSubsiteGinCtx(http.MethodGet, "/subsite-admin/self-operated/groups/101", nil, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "101"}}
+	h.GetSelfOperatedGroup(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), `"quality_check_enabled"`)
 }

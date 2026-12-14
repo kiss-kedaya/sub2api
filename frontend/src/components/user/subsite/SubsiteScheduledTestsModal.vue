@@ -228,20 +228,31 @@
           class="rounded-xl border border-default bg-default"
           :data-testid="`subsite-scheduled-plan-${plan.id}`"
         >
-          <div
-            class="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3"
-            @click="toggleExpand(plan.id)"
-          >
+          <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
-              <div class="min-w-0">
-                <div class="truncate text-sm font-medium text-highlighted">{{ plan.model_id }}</div>
-                <div class="mt-0.5 flex items-center gap-2 text-xs text-muted">
-                  <span>{{ formatIntervalLabel(plan.cron_expression) }}</span>
-                  <span class="font-mono text-[11px] opacity-75">{{ plan.cron_expression }}</span>
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                :aria-expanded="expandedPlanId === plan.id"
+                :aria-controls="`subsite-scheduled-plan-results-${plan.id}`"
+                :data-testid="`subsite-scheduled-plan-toggle-${plan.id}`"
+                @click="toggleExpand(plan.id)"
+              >
+                <UIcon
+                  name="i-lucide-chevron-down"
+                  class="size-4 shrink-0 text-muted transition-transform duration-200"
+                  :class="expandedPlanId === plan.id ? 'rotate-180' : ''"
+                />
+                <div class="min-w-0">
+                  <div class="truncate text-sm font-medium text-highlighted">{{ plan.model_id }}</div>
+                  <div class="mt-0.5 flex items-center gap-2 text-xs text-muted">
+                    <span>{{ formatIntervalLabel(plan.cron_expression) }}</span>
+                    <span class="font-mono text-[11px] opacity-75">{{ plan.cron_expression }}</span>
+                  </div>
                 </div>
-              </div>
+              </button>
 
-              <div class="flex items-center gap-1.5" @click.stop>
+              <div class="flex items-center gap-1.5">
                 <Toggle
                   :model-value="plan.enabled"
                   :disabled="readOnly || togglingPlanId === plan.id"
@@ -276,7 +287,7 @@
                 <div>{{ formatDateTime(plan.next_run_at) }}</div>
               </div>
 
-              <div v-if="!readOnly" class="flex items-center gap-1" @click.stop>
+              <div v-if="!readOnly" class="flex items-center gap-1">
                 <UButton
                   color="neutral"
                   variant="ghost"
@@ -298,12 +309,6 @@
                   @click="pendingDeletePlan = plan"
                 />
               </div>
-
-              <UIcon
-                name="i-lucide-chevron-down"
-                class="size-4 text-muted transition-transform duration-200"
-                :class="expandedPlanId === plan.id ? 'rotate-180' : ''"
-              />
             </div>
           </div>
 
@@ -426,7 +431,11 @@
           </div>
 
           <!-- Expanded Results -->
-          <div v-if="expandedPlanId === plan.id" class="border-t border-default px-4 py-3">
+          <div
+            v-if="expandedPlanId === plan.id"
+            :id="`subsite-scheduled-plan-results-${plan.id}`"
+            class="border-t border-default px-4 py-3"
+          >
             <div class="mb-2 flex items-center justify-between text-xs font-medium text-muted">
               <span>{{ t('subsiteAdmin.selfOperated.scheduledTests.results') }}</span>
               <span v-if="plan.quality_check_enabled" class="text-[11px] font-normal">
@@ -467,6 +476,16 @@
               </div>
 
               <div v-if="selectedResult" class="space-y-3 rounded-lg border border-default bg-elevated/30 p-3.5 text-xs">
+                <div
+                  v-if="selectedResult.error_message && selectedResult.error_message !== selectedParsedAudit?.decision?.reason"
+                  class="space-y-1"
+                  data-testid="subsite-scheduled-result-error"
+                >
+                  <div class="font-medium text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.errorMessage') }}</div>
+                  <p class="whitespace-pre-wrap break-words rounded-lg bg-red-50 p-2.5 text-red-700 dark:bg-red-900/20 dark:text-red-300">
+                    {{ selectedResult.error_message }}
+                  </p>
+                </div>
                 <template v-if="selectedParsedAudit">
                   <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2">
                     <div>
@@ -494,12 +513,6 @@
                   </details>
                 </template>
                 <template v-else>
-                  <div v-if="selectedResult.error_message" class="space-y-1">
-                    <div class="font-medium text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.errorMessage') }}</div>
-                    <p class="whitespace-pre-wrap break-words rounded-lg bg-red-50 p-2.5 text-red-700 dark:bg-red-900/20 dark:text-red-300">
-                      {{ selectedResult.error_message }}
-                    </p>
-                  </div>
                   <div v-if="selectedResult.response_text" class="space-y-1">
                     <div class="font-medium text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.responseText') }}</div>
                     <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-default p-2.5 font-mono text-[11px] text-toned">{{ selectedResult.response_text }}</pre>
@@ -590,6 +603,8 @@ const loadingResults = ref(false)
 const results = ref<SubsiteScheduledTestResult[]>([])
 const selectedResultId = ref<number | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let resultsReqGen = 0
+let pollReqGen = 0
 
 interface PlanFormState {
   model_id: string
@@ -899,8 +914,10 @@ async function confirmDeletePlan() {
     await subsiteAdminAPI.deleteSelfOperatedScheduledTestPlan(target.id)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.scheduledTests.deleteSuccess'))
     if (expandedPlanId.value === target.id) {
+      resultsReqGen++
       expandedPlanId.value = null
       results.value = []
+      selectedResultId.value = null
       stopPolling()
     }
     await loadPlansAndModels()
@@ -911,6 +928,7 @@ async function confirmDeletePlan() {
 }
 
 function stopPolling() {
+  pollReqGen++
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
@@ -918,6 +936,7 @@ function stopPolling() {
 }
 
 async function loadPlanResults(planId: number, silent = false) {
+  const reqGen = ++resultsReqGen
   if (!silent) loadingResults.value = true
   try {
     const afterId = silent && results.value.length > 0 ? results.value[0].id : undefined
@@ -925,6 +944,9 @@ async function loadPlanResults(planId: number, silent = false) {
       limit: 20,
       after_id: afterId,
     })
+    if (reqGen !== resultsReqGen || expandedPlanId.value !== planId) {
+      return
+    }
     if (silent && afterId) {
       if (fetched.length > 0) {
         const merged = [...fetched, ...results.value]
@@ -935,20 +957,58 @@ async function loadPlanResults(planId: number, silent = false) {
       selectedResultId.value = fetched[0]?.id ?? null
     }
   } catch (error) {
+    if (reqGen !== resultsReqGen || expandedPlanId.value !== planId) {
+      return
+    }
     if (!silent) {
       appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
     }
   } finally {
-    if (!silent) loadingResults.value = false
+    if (!silent && reqGen === resultsReqGen) {
+      loadingResults.value = false
+    }
+  }
+}
+
+async function pollActiveAuditPlan(planId: number) {
+  const accountId = props.account?.id
+  if (!accountId || expandedPlanId.value !== planId) {
+    stopPolling()
+    return
+  }
+  const currentPollGen = pollReqGen
+  try {
+    const planResp = await subsiteAdminAPI.listSelfOperatedScheduledTestPlans(accountId)
+    if (currentPollGen !== pollReqGen || props.account?.id !== accountId || expandedPlanId.value !== planId) {
+      return
+    }
+    if (planResp?.plans) {
+      plans.value = planResp.plans
+    }
+    if (planResp?.quota) {
+      quota.value = planResp.quota
+    }
+    await loadPlanResults(planId, true)
+    if (currentPollGen !== pollReqGen || expandedPlanId.value !== planId) {
+      return
+    }
+    const refreshed = (planResp?.plans ?? []).find((p) => p.id === planId)
+    if (!refreshed || !refreshed.active_audit) {
+      stopPolling()
+    }
+  } catch {
+    // Silent background poll; keep timer until next tick or collapse.
   }
 }
 
 function toggleExpand(planId: number) {
   stopPolling()
+  resultsReqGen++
+  results.value = []
+  selectedResultId.value = null
   if (expandedPlanId.value === planId) {
     expandedPlanId.value = null
-    results.value = []
-    selectedResultId.value = null
+    loadingResults.value = false
     return
   }
   expandedPlanId.value = planId
@@ -957,7 +1017,9 @@ function toggleExpand(planId: number) {
   if (target?.active_audit) {
     pollTimer = setInterval(() => {
       if (expandedPlanId.value === planId) {
-        void loadPlanResults(planId, true)
+        void pollActiveAuditPlan(planId)
+      } else {
+        stopPolling()
       }
     }, 15000)
   }
@@ -1068,6 +1130,8 @@ watch(
   () => [props.show, props.account?.id] as const,
   ([visible, accountId]) => {
     stopPolling()
+    resultsReqGen++
+    loadingResults.value = false
     if (visible && accountId) {
       showAddForm.value = false
       editingPlanId.value = null

@@ -395,7 +395,7 @@ func (h *SubsiteAdminHandler) DeleteSelfOperatedScheduledTestPlan(c *gin.Context
 	if !ok {
 		return
 	}
-	if err := h.scheduledTestSvc.DeletePlan(c.Request.Context(), existing.ID); err != nil {
+	if err := h.scheduledTestSvc.DeleteSubsitePlan(c.Request.Context(), subsite.ID, existing); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

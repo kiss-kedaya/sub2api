@@ -51,3 +51,12 @@ type ScheduledSubsiteAuditGateRepository interface {
 type ScheduledChanshuiAccountState interface {
 	ApplyChanshuiQualityState(context.Context, int64, int64, time.Time, bool) (bool, error)
 }
+
+// ScheduledChanshuiPauseReleaser removes quality-pause ownership markers when a
+// quality plan is deleted/disabled/turned off or when a group's quality check is
+// disabled, recomputing schedulable only when no other pause owners or unrelated
+// suspension guards remain.
+type ScheduledChanshuiPauseReleaser interface {
+	ReleaseChanshuiQualityPauseForPlan(ctx context.Context, accountID, planID int64) (bool, error)
+	ClearChanshuiQualityPausesForAccount(ctx context.Context, accountID int64, subsiteID *int64) (bool, error)
+}

@@ -316,9 +316,22 @@
           </template>
 
           <template #cell-quality_check="{ row }">
-            <div class="flex items-center gap-2" :title="t('subsiteAdmin.selfOperated.groups.qualityCheckHint')">
+            <div
+              v-if="row.quality_check_enabled === undefined"
+              class="flex items-center gap-2"
+              :title="t('subsiteAdmin.selfOperated.groups.qualityCheckHint')"
+            >
               <USwitch
-                :model-value="Boolean(row.quality_check_enabled)"
+                :model-value="false"
+                size="sm"
+                disabled
+                :data-testid="`toggle-self-operated-group-quality-${row.id}`"
+              />
+              <span class="text-xs text-dimmed">--</span>
+            </div>
+            <div v-else class="flex items-center gap-2" :title="t('subsiteAdmin.selfOperated.groups.qualityCheckHint')">
+              <USwitch
+                :model-value="row.quality_check_enabled"
                 size="sm"
                 :disabled="readOnly || togglingQualityGroupIds.has(row.id)"
                 :data-testid="`toggle-self-operated-group-quality-${row.id}`"
@@ -1573,19 +1586,29 @@ async function handleToggleGroupStatus(group: SubsiteSelfOperatedGroup, nextActi
 }
 
 async function handleToggleGroupQualityCheck(group: SubsiteSelfOperatedGroup, nextEnabled: boolean) {
-  if (props.readOnly || togglingQualityGroupIds.has(group.id)) return
-  const prev = Boolean(group.quality_check_enabled)
-  group.quality_check_enabled = nextEnabled
+  if (props.readOnly || group.quality_check_enabled === undefined || togglingQualityGroupIds.has(group.id)) return
+  const prev = group.quality_check_enabled
+  const applyQualityState = (value: boolean) => {
+    const current = groups.value.find((item) => item.id === group.id)
+    if (current) {
+      current.quality_check_enabled = value
+    } else {
+      group.quality_check_enabled = value
+    }
+  }
+  applyQualityState(nextEnabled)
   togglingQualityGroupIds.add(group.id)
   try {
-    await subsiteAdminAPI.setSelfOperatedGroupQualityCheck(group.id, nextEnabled)
+    const saved = await subsiteAdminAPI.setSelfOperatedGroupQualityCheck(group.id, nextEnabled)
+    const resolvedEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : nextEnabled
+    applyQualityState(resolvedEnabled)
     appStore.showSuccess(
-      nextEnabled
+      resolvedEnabled
         ? t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOn')
         : t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOff'),
     )
   } catch (error) {
-    group.quality_check_enabled = prev
+    applyQualityState(prev)
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {

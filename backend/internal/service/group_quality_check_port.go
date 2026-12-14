@@ -10,6 +10,10 @@ import (
 // not belong to the group's verdict-bearing history.
 var ErrGroupQualityEventNotFound = errors.New("group quality event not found")
 
+// ErrGroupQualitySettingsNotFound is returned when a group has no persisted
+// quality-check settings row yet.
+var ErrGroupQualitySettingsNotFound = errors.New("group quality check settings not found")
+
 // GroupQualityCheckSettings is the per-group degradation (降智) detection config.
 // Enabling a group only makes its aggregated status visible to admins and end
 // users; the probes themselves come from the group accounts' scheduled test
