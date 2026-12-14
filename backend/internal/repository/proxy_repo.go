@@ -488,7 +488,7 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	identityUnchanged := currentIdentity == proxyProbeIdentityFromService(proxyIn) && !(sealed && proxyIn.Password == "")
+	identityUnchanged := currentIdentity == proxyProbeIdentityFromService(proxyIn) && (!sealed || proxyIn.Password != "")
 	if identityUnchanged || isSQLiteClient(client) {
 		return createdAt, updatedAt, nil
 	}

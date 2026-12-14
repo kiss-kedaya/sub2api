@@ -343,6 +343,7 @@ func TestSubsiteSelfOperatedProxy_OriginBinding_Quota_IDOR_And_Delete409(t *test
 		Password: &newPass,
 	})
 	require.NoError(t, err)
+	require.Equal(t, "second-password", updated.Password)
 	newProto := "http"
 	updated, err = svc.UpdateOwnerSelfOperatedProxy(ctx, subA, created.ID, SubsiteSelfOperatedProxyUpdateInput{
 		Protocol: &newProto,
@@ -355,6 +356,7 @@ func TestSubsiteSelfOperatedProxy_OriginBinding_Quota_IDOR_And_Delete409(t *test
 		Password: &newPass,
 	})
 	require.NoError(t, err)
+	require.Equal(t, "second-password", updated.Password)
 	updated, err = svc.UpdateOwnerSelfOperatedProxy(ctx, subA, created.ID, SubsiteSelfOperatedProxyUpdateInput{
 		ClearPassword: true,
 	})

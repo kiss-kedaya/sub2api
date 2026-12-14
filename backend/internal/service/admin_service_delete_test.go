@@ -341,7 +341,6 @@ type proxyRepoStub struct {
 	deleteErr    error
 	countErr     error
 	accountCount int64
-	summaries    []ProxyAccountSummary
 	deletedIDs   []int64
 }
 
