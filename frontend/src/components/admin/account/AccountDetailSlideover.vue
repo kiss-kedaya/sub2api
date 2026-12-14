@@ -77,6 +77,18 @@
             </template>
             <template v-if="caps.allowTodayStatsColumn">
               <section class="space-y-2">
+                <h4 class="text-xs font-medium text-muted">
+                  {{ t('admin.accounts.cacheRate.sectionTitle', { window: cacheWindowMinutes === 60 ? '1h' : `${cacheWindowMinutes}m` }) }}
+                </h4>
+                <AccountCacheRateCell
+                  :stats="cacheStats"
+                  :window-minutes="cacheWindowMinutes"
+                  :group-label="cacheGroupLabel"
+                  compact
+                />
+              </section>
+              <USeparator />
+              <section class="space-y-2">
                 <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.todayStats') }}</h4>
                 <AccountTodayStatsCell :stats="todayStats" />
               </section>
@@ -223,12 +235,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { Account, AdminGroup, WindowStats } from '@/types'
+import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AdminGroup, WindowStats } from '@/types'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
+import AccountCacheRateCell from '@/components/account/AccountCacheRateCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import UpstreamBalanceCell from '@/components/account/UpstreamBalanceCell.vue'
 import UpstreamKindBadge from '@/components/account/UpstreamKindBadge.vue'
@@ -249,6 +262,9 @@ const props = withDefaults(defineProps<{
   account: Account | null
   groups?: (AdminGroup | Pick<AdminGroup, 'id' | 'name' | 'platform' | 'subscription_type' | 'rate_multiplier'>)[]
   todayStats?: WindowStats | null
+  cacheStats?: AccountCacheStats | null
+  cacheWindowMinutes?: AccountCacheWindowMinutes
+  cacheGroupLabel?: string | null
   showTimer?: boolean
   timerRefreshKey?: number
   timerSummary?: TimerSummary | null
@@ -261,6 +277,9 @@ const props = withDefaults(defineProps<{
 }>(), {
   groups: () => [],
   todayStats: null,
+  cacheStats: null,
+  cacheWindowMinutes: 5,
+  cacheGroupLabel: null,
   showTimer: false,
   timerRefreshKey: 0,
   usageRefreshKey: 0,

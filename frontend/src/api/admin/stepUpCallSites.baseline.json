@@ -31,6 +31,7 @@
     "POST /admin/accounts/usage/batch :: src/api/admin/accounts.ts#getBatchUsage",
     "GET /admin/accounts/data :: src/api/admin/accounts.ts#if",
     "POST /admin/accounts/${id}/duplicate :: src/api/admin/accounts.ts#if",
+    "POST /admin/accounts/cache-stats/batch :: src/api/admin/accounts.ts#if",
     "POST /admin/accounts/import/codex-session :: src/api/admin/accounts.ts#importCodexSession",
     "POST /admin/accounts/data :: src/api/admin/accounts.ts#importData",
     "POST /admin/accounts/sync/crs/preview :: src/api/admin/accounts.ts#previewFromCrs",

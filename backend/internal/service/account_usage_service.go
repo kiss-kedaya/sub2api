@@ -90,6 +90,10 @@ type accountWindowStatsBatchReader interface {
 	GetAccountWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error)
 }
 
+type accountRecentCacheStatsBatchReader interface {
+	GetAccountRecentCacheStatsBatch(ctx context.Context, accountIDs []int64, groupID int64, startTime time.Time) (map[int64]*usagestats.AccountCacheStats, error)
+}
+
 // apiUsageCache 缓存从 Anthropic API 获取的使用率数据（utilization, resets_at）
 // 同时支持缓存错误响应（负缓存），防止 429 等错误导致的重试风暴
 type apiUsageCache struct {
@@ -1615,6 +1619,78 @@ func windowStatsFromAccountStats(stats *usagestats.AccountStats) *WindowStats {
 		StandardCost: stats.StandardCost,
 		UserCost:     stats.UserCost,
 	}
+}
+
+// NormalizeAccountCacheWindowMinutes constrains the rolling cache-rate window
+// to the supported fast indexed intervals {5, 15, 60} minutes (default 5).
+func NormalizeAccountCacheWindowMinutes(minutes int) int {
+	switch minutes {
+	case 5, 15, 60:
+		return minutes
+	default:
+		return 5
+	}
+}
+
+// GetRecentCacheStatsBatch returns rolling-window prompt-cache statistics for a
+// batch of accounts, optionally restricted to a specific groupID (> 0).
+func (s *AccountUsageService) GetRecentCacheStatsBatch(
+	ctx context.Context,
+	accountIDs []int64,
+	groupID int64,
+	windowMinutes int,
+) (map[int64]*usagestats.AccountCacheStats, error) {
+	uniqueIDs := make([]int64, 0, len(accountIDs))
+	seen := make(map[int64]struct{}, len(accountIDs))
+	for _, accountID := range accountIDs {
+		if accountID <= 0 {
+			continue
+		}
+		if _, exists := seen[accountID]; exists {
+			continue
+		}
+		seen[accountID] = struct{}{}
+		uniqueIDs = append(uniqueIDs, accountID)
+	}
+
+	result := make(map[int64]*usagestats.AccountCacheStats, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+
+	windowMinutes = NormalizeAccountCacheWindowMinutes(windowMinutes)
+	startTime := time.Now().UTC().Add(-time.Duration(windowMinutes) * time.Minute)
+	if groupID < 0 {
+		groupID = 0
+	}
+
+	if s == nil || s.usageLogRepo == nil {
+		for _, id := range uniqueIDs {
+			result[id] = &usagestats.AccountCacheStats{}
+		}
+		return result, nil
+	}
+
+	batchReader, ok := s.usageLogRepo.(accountRecentCacheStatsBatchReader)
+	if !ok {
+		for _, id := range uniqueIDs {
+			result[id] = &usagestats.AccountCacheStats{}
+		}
+		return result, nil
+	}
+
+	loaded, err := batchReader.GetAccountRecentCacheStatsBatch(ctx, uniqueIDs, groupID, startTime)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range uniqueIDs {
+		if stats := loaded[id]; stats != nil {
+			result[id] = stats
+		} else {
+			result[id] = &usagestats.AccountCacheStats{}
+		}
+	}
+	return result, nil
 }
 
 func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now time.Time) *UsageProgress {

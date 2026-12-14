@@ -820,6 +820,7 @@ export default {
       accountsRateLimited: '限流:',
       accountsTotal: '总量:',
       accountsUnit: '个账号',
+      viewUpstreamCacheRate: '查看上游缓存率',
       form: {
         name: '名称',
         description: '描述',
