@@ -700,32 +700,46 @@ func injectIdentityPatchToGeminiRequest(body []byte) ([]byte, error) {
 
 // wrapV1InternalRequest 包装请求为 v1internal 格式
 func (s *AntigravityGatewayService) wrapV1InternalRequest(projectID, model string, originalBody []byte) ([]byte, error) {
-	var request any
-	if err := json.Unmarshal(originalBody, &request); err != nil {
-		return nil, fmt.Errorf("解析请求体失败: %w", err)
+	if !json.Valid(originalBody) {
+		var request any
+		if err := json.Unmarshal(originalBody, &request); err != nil {
+			return nil, fmt.Errorf("解析请求体失败: %w", err)
+		}
 	}
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errAntigravityProjectIDRequired
 	}
 
-	wrapped := map[string]any{
-		"project":     projectID,
-		"requestId":   "agent-" + uuid.New().String(),
-		"userAgent":   "antigravity", // 固定值，与官方客户端一致
-		"requestType": "agent",
-		"model":       model,
-		"request":     request,
+	wrapped := struct {
+		Project     string          `json:"project"`
+		RequestID   string          `json:"requestId"`
+		UserAgent   string          `json:"userAgent"`
+		RequestType string          `json:"requestType"`
+		Model       string          `json:"model"`
+		Request     json.RawMessage `json:"request"`
+	}{
+		Project:     projectID,
+		RequestID:   "agent-" + uuid.New().String(),
+		UserAgent:   "antigravity", // 固定值，与官方客户端一致
+		RequestType: "agent",
+		Model:       model,
+		Request:     json.RawMessage(originalBody),
 	}
 
 	return json.Marshal(wrapped)
 }
 
 // unwrapV1InternalResponse 解包 v1internal 响应
-// 使用 gjson 零拷贝提取 response 字段，避免 Unmarshal+Marshal 双重开销
+// 使用 gjson 零拷贝提取 response 字段，避免 Unmarshal+Marshal 和整段字节复制开销。
 func (s *AntigravityGatewayService) unwrapV1InternalResponse(body []byte) ([]byte, error) {
-	result := gjson.GetBytes(body, "response")
+	result := gjson.Get(jsonView(body), "response")
 	if result.Exists() {
+		if result.Index > 0 && result.Index+len(result.Raw) <= len(body) &&
+			string(body[result.Index:result.Index+len(result.Raw)]) == result.Raw {
+			end := result.Index + len(result.Raw)
+			return body[result.Index:end:end], nil
+		}
 		return []byte(result.Raw), nil
 	}
 	return body, nil

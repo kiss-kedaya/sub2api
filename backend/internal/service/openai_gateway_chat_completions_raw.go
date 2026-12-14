@@ -861,6 +861,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		var lineOutcome rawCCLineOutcome
 		bufferLine := false
 		isDoneLine := false
+		fastHandled := false
+		var fastFrame rawCCFastFrame
 		if lineView == "" {
 			if isGrokAccount && eventDataLines > 1 && !eventDataOverflowed && len(eventDataBuf) > 0 {
 				if refusalErr := grokModerationRefusalProtocolError(account, eventDataBuf); refusalErr != nil {
@@ -932,7 +934,68 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					expectsTerminal: true,
 					sawCompleted:    true,
 				}
-			} else {
+			} else if pendingSSEEventType == "" {
+				fastFrame, fastHandled = scanRawCCFastFrame(trimmedPayload)
+			}
+			if fastHandled {
+				completeDataLine = true
+				terminal.sawDataLine = true
+				if fastFrame.hasUsageObj {
+					terminal.sawUsage = true
+				}
+				if fastFrame.hasFinishReasonNonNull {
+					terminal.sawFinishReason = true
+				}
+				if terminal.Terminated() && !refusalDetector.IsSilentRefusal() {
+					rawCCTerminalReady = true
+				}
+				if fastFrame.hasFinishReasonError {
+					nonBillableUpstreamError = true
+					upstreamErrorPending = true
+				} else if nonBillableUpstreamError && fastFrame.hasFinishReasonNonError {
+					nonBillableUpstreamError = false
+				}
+				if model := strings.TrimSpace(fastFrame.model); model != "" {
+					observer.Observe(model, false)
+					if fastFrame.serviceTier != "" {
+						observer.ObserveServiceTier(normalizeObservedOpenAIServiceTier(fastFrame.serviceTier), false)
+					}
+				}
+				if fastFrame.hasPolicyRefusal {
+					policyRefusal = true
+				}
+				observedBytes = tally.AddPayload(payload)
+				var lazyRoot gjson.Result
+				parsedRoot := false
+				getRoot := func() gjson.Result {
+					if !parsedRoot {
+						lazyRoot = gjson.Parse(payload)
+						parsedRoot = true
+					}
+					return lazyRoot
+				}
+				if fastFrame.hasUsageObj {
+					if u := extractCCStreamUsageFromRootWithBuckets(getRoot(), streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK); u != nil {
+						usage = *u
+						if terminal.sawFinishReason && u.OutputTokens > 0 {
+							sawFinalOutput = true
+						}
+					}
+				}
+				if firstContentChunkMs == nil && fastFrame.choiceCount > 0 {
+					elapsed := int(time.Since(startTime).Milliseconds())
+					firstContentChunkMs = &elapsed
+				}
+				if !rawCCOutputReady || !ttftTracker.Recorded() {
+					startsOutput, startsTTFT := classifyRawCCStreamRoot(getRoot(), trimmedPayload, pendingSSEEventType)
+					if startsOutput {
+						rawCCOutputReady = true
+					}
+					if startsTTFT {
+						ttftTracker.Mark()
+					}
+				}
+			} else if !isDoneLine {
 				root := gjson.Parse(payload)
 				terminal.ObserveRoot(root, trimmedPayload)
 				if terminal.Terminated() && !refusalDetector.IsSilentRefusal() {
@@ -1032,14 +1095,14 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if isOllamaCloud && outLine != "" {
 			outLine = normalizeOllamaCloudChatCompletionsSSELine(outLine)
 		}
-		if strings.Contains(outLine, "tool_calls") {
+		if (!fastHandled || fastFrame.hasToolCalls || isOllamaCloud) && strings.Contains(outLine, "tool_calls") {
 			outLine = stripEmptyChatToolCallIdentityFromSSELine(outLine)
 		}
 		// Preserve the client rewrite order; billing enriches its own usage copy.
 		if streamCacheBucketsOK {
 			outLine = InjectChatCompletionCacheCreationIntoSSELine(outLine, streamCacheFiveMinute, streamCacheOneHour)
 		}
-		if strings.Contains(outLine, `"usage"`) {
+		if (!fastHandled || fastFrame.hasUsageObj || streamCacheBucketsOK || isOllamaCloud) && strings.Contains(outLine, `"usage"`) {
 			outLine = sanitizeChatCompletionUsageSSELine(outLine)
 		}
 
@@ -1703,6 +1766,259 @@ type rawCCLineOutcome struct {
 type rawCCPendingLine struct {
 	line    string
 	outcome rawCCLineOutcome
+}
+
+type rawCCFastFrame struct {
+	model                   string
+	serviceTier             string
+	choiceCount             int
+	hasUsageObj             bool
+	hasFinishReasonNonNull  bool
+	hasFinishReasonError    bool
+	hasFinishReasonNonError bool
+	hasPolicyRefusal        bool
+	hasToolCalls            bool
+}
+
+// scanRawCCFastFrame inspects and validates a standard Chat Completions SSE
+// chunk JSON object in one zero-allocation pass. Any non-standard envelope
+// (type/error/status/response keys, escaped/duplicate keys, or malformed JSON)
+// returns handled=false so the caller falls back to full gjson handling.
+func scanRawCCFastFrame(trimmedPayload string) (rawCCFastFrame, bool) {
+	var out rawCCFastFrame
+	n := len(trimmedPayload)
+	if n < 2 || trimmedPayload[0] != '{' || trimmedPayload[n-1] != '}' {
+		return out, false
+	}
+	b := unsafe.Slice(unsafe.StringData(trimmedPayload), n)
+	var seenModel, seenTier, seenUsage, seenChoices bool
+	i := skipJSONWhitespace(b, 1)
+	if i < n-1 {
+		for {
+			if i >= n-1 || b[i] != '"' {
+				return out, false
+			}
+			keyStart := i
+			keyEnd, ok := validJSONString(b, i+1)
+			if !ok || keyEnd >= n {
+				return out, false
+			}
+			key := trimmedPayload[keyStart+1 : keyEnd-1]
+			if strings.IndexByte(key, '\\') >= 0 {
+				return out, false
+			}
+			i = skipJSONWhitespace(b, keyEnd)
+			if i >= n-1 || b[i] != ':' {
+				return out, false
+			}
+			valStart := skipJSONWhitespace(b, i+1)
+			if valStart >= n-1 {
+				return out, false
+			}
+			var valEnd int
+			switch key {
+			case "type", "error", "status", "response":
+				return out, false
+			case "model":
+				if seenModel {
+					return out, false
+				}
+				seenModel = true
+				valEnd, ok = validJSONValue(b, valStart)
+				if !ok || valEnd >= n {
+					return out, false
+				}
+				if b[valStart] == '"' {
+					m, plain := jsonPlainString(trimmedPayload[valStart:valEnd])
+					if !plain {
+						return out, false
+					}
+					out.model = m
+				}
+			case "service_tier":
+				if seenTier {
+					return out, false
+				}
+				seenTier = true
+				valEnd, ok = validJSONValue(b, valStart)
+				if !ok || valEnd >= n {
+					return out, false
+				}
+				if b[valStart] == '"' {
+					t, plain := jsonPlainString(trimmedPayload[valStart:valEnd])
+					if !plain {
+						return out, false
+					}
+					out.serviceTier = t
+				}
+			case "usage":
+				if seenUsage {
+					return out, false
+				}
+				seenUsage = true
+				valEnd, ok = validJSONValue(b, valStart)
+				if !ok || valEnd >= n {
+					return out, false
+				}
+				if b[valStart] == '{' {
+					out.hasUsageObj = true
+				}
+			case "choices":
+				if seenChoices {
+					return out, false
+				}
+				seenChoices = true
+				if b[valStart] != '[' {
+					return out, false
+				}
+				valEnd, ok = scanRawCCFastChoices(b, trimmedPayload, valStart, &out)
+				if !ok || valEnd >= n {
+					return out, false
+				}
+			default:
+				valEnd, ok = validJSONValue(b, valStart)
+				if !ok || valEnd >= n {
+					return out, false
+				}
+			}
+			i = skipJSONWhitespace(b, valEnd)
+			if i == n-1 {
+				break
+			}
+			if i >= n-1 || b[i] != ',' {
+				return out, false
+			}
+			i = skipJSONWhitespace(b, i+1)
+		}
+	}
+	return out, true
+}
+
+func scanRawCCFastChoices(b []byte, s string, arrStart int, out *rawCCFastFrame) (int, bool) {
+	n := len(b)
+	i := skipJSONWhitespace(b, arrStart+1)
+	if i >= n {
+		return i, false
+	}
+	if b[i] == ']' {
+		return i + 1, true
+	}
+	for {
+		if i >= n || b[i] != '{' {
+			return i, false
+		}
+		out.choiceCount++
+		var seenFR, seenDelta, seenMsg bool
+		j := skipJSONWhitespace(b, i+1)
+		if j >= n {
+			return j, false
+		}
+		if b[j] == '}' {
+			j++
+		} else {
+			for {
+				if j >= n || b[j] != '"' {
+					return j, false
+				}
+				kStart := j
+				kEnd, ok := validJSONString(b, j+1)
+				if !ok || kEnd >= n {
+					return j, false
+				}
+				ckey := s[kStart+1 : kEnd-1]
+				if strings.IndexByte(ckey, '\\') >= 0 {
+					return j, false
+				}
+				j = skipJSONWhitespace(b, kEnd)
+				if j >= n || b[j] != ':' {
+					return j, false
+				}
+				vStart := skipJSONWhitespace(b, j+1)
+				if vStart >= n {
+					return j, false
+				}
+				var vEnd int
+				switch ckey {
+				case "finish_reason":
+					if seenFR {
+						return j, false
+					}
+					seenFR = true
+					vEnd, ok = validJSONValue(b, vStart)
+					if !ok || vEnd >= n {
+						return j, false
+					}
+					if b[vStart] == '"' {
+						fr, plain := jsonPlainString(s[vStart:vEnd])
+						if !plain {
+							return j, false
+						}
+						if strings.TrimSpace(fr) != "" {
+							out.hasFinishReasonNonNull = true
+						}
+						if fr == "error" {
+							out.hasFinishReasonError = true
+						} else if fr != "" {
+							out.hasFinishReasonNonError = true
+						}
+						if isOpenAIPolicyRefusalFinishReason(fr) {
+							out.hasPolicyRefusal = true
+						}
+					} else if b[vStart] != 'n' {
+						// Non-string, non-null finish_reason falls back to gjson.
+						return j, false
+					}
+				case "delta", "message":
+					if ckey == "delta" {
+						if seenDelta {
+							return j, false
+						}
+						seenDelta = true
+					} else {
+						if seenMsg {
+							return j, false
+						}
+						seenMsg = true
+					}
+					vEnd, ok = validJSONValue(b, vStart)
+					if !ok || vEnd >= n {
+						return j, false
+					}
+					if !out.hasToolCalls && strings.Contains(s[vStart:vEnd], "tool_calls") {
+						out.hasToolCalls = true
+					}
+				default:
+					vEnd, ok = validJSONValue(b, vStart)
+					if !ok || vEnd >= n {
+						return j, false
+					}
+				}
+				j = skipJSONWhitespace(b, vEnd)
+				if j >= n {
+					return j, false
+				}
+				if b[j] == '}' {
+					j++
+					break
+				}
+				if b[j] != ',' {
+					return j, false
+				}
+				j = skipJSONWhitespace(b, j+1)
+			}
+		}
+		i = skipJSONWhitespace(b, j)
+		if i >= n {
+			return i, false
+		}
+		if b[i] == ']' {
+			return i + 1, true
+		}
+		if b[i] != ',' {
+			return i, false
+		}
+		i = skipJSONWhitespace(b, i+1)
+	}
 }
 
 // observeRawCCDirectOutcome mirrors requestcapture.OutcomeObserver's SSE JSON

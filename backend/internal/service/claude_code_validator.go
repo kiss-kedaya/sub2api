@@ -4,8 +4,11 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
@@ -280,26 +283,280 @@ func hasAllClaudeCodeSecurityMonitorMarkers(text string) bool {
 	return true
 }
 
+type precomputedPromptTemplate struct {
+	normalized string
+	bigrams    []uint64
+}
+
+const (
+	maxPooledPromptBigramsCap = 32 * 1024
+	maxPooledPromptBytesCap   = 64 * 1024
+)
+
+var (
+	precomputedClaudeCodeSystemPrompts []precomputedPromptTemplate
+
+	// bodytop-ok: scratch uint64 slice for prompt similarity scoring only, never passed to RequestBodyTop
+	promptBigramsPool = sync.Pool{
+		New: func() any {
+			s := make([]uint64, 0, 256)
+			return &s
+		},
+	}
+
+	// bodytop-ok: scratch normalized-prompt buffer for similarity scoring only, never passed to RequestBodyTop
+	promptNormBytesPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 256)
+			return &b
+		},
+	}
+)
+
+func init() {
+	precomputedClaudeCodeSystemPrompts = make([]precomputedPromptTemplate, len(claudeCodeSystemPrompts))
+	for i, template := range claudeCodeSystemPrompts {
+		normalized := normalizePrompt(template)
+		precomputedClaudeCodeSystemPrompts[i] = precomputedPromptTemplate{
+			normalized: normalized,
+			bigrams:    appendSortedPackedBigrams(nil, normalized),
+		}
+	}
+}
+
+func getPromptBigramsBuf(minCap int) *[]uint64 {
+	if v, ok := promptBigramsPool.Get().(*[]uint64); ok && v != nil {
+		if cap(*v) >= minCap {
+			*v = (*v)[:0]
+			return v
+		}
+		if cap(*v) <= maxPooledPromptBigramsCap {
+			*v = (*v)[:0]
+			promptBigramsPool.Put(v)
+		}
+	}
+	s := make([]uint64, 0, minCap)
+	return &s
+}
+
+func putPromptBigramsBuf(p *[]uint64) {
+	if p == nil {
+		return
+	}
+	if cap(*p) <= maxPooledPromptBigramsCap {
+		*p = (*p)[:0]
+		promptBigramsPool.Put(p)
+	}
+}
+
+func getPromptNormBytesBuf(minCap int) *[]byte {
+	if v, ok := promptNormBytesPool.Get().(*[]byte); ok && v != nil {
+		if cap(*v) >= minCap {
+			*v = (*v)[:0]
+			return v
+		}
+		if cap(*v) <= maxPooledPromptBytesCap {
+			*v = (*v)[:0]
+			promptNormBytesPool.Put(v)
+		}
+	}
+	b := make([]byte, 0, minCap)
+	return &b
+}
+
+func putPromptNormBytesBuf(p *[]byte) {
+	if p == nil {
+		return
+	}
+	if cap(*p) <= maxPooledPromptBytesCap {
+		*p = (*p)[:0]
+		promptNormBytesPool.Put(p)
+	}
+}
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
 // bestSimilarityScore 计算文本与所有 Claude Code 模板的最佳相似度
 func (v *ClaudeCodeValidator) bestSimilarityScore(text string) float64 {
-	normalizedText := normalizePrompt(text)
-	bestScore := 0.0
+	if text == "" {
+		return 0.0
+	}
 
-	for _, template := range claudeCodeSystemPrompts {
-		normalizedTemplate := normalizePrompt(template)
-		score := diceCoefficient(normalizedText, normalizedTemplate)
+	// ASCII fast path: inspect normalization state once; reuse pooled bytes if
+	// whitespace normalization is needed, avoiding strings.Fields []string allocs.
+	allASCII := true
+	needNorm := false
+	inSpace := true
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b >= utf8.RuneSelf {
+			allASCII = false
+			break
+		}
+		switch b {
+		case ' ':
+			if inSpace {
+				needNorm = true
+			}
+			inSpace = true
+		case '\t', '\n', '\v', '\f', '\r':
+			needNorm = true
+			inSpace = true
+		default:
+			inSpace = false
+		}
+	}
+	if allASCII && inSpace {
+		needNorm = true
+	}
+
+	if allASCII {
+		if !needNorm {
+			for i := range precomputedClaudeCodeSystemPrompts {
+				if text == precomputedClaudeCodeSystemPrompts[i].normalized {
+					return 1.0
+				}
+			}
+			if len(text) < 2 {
+				return 0.0
+			}
+			bufPtr := getPromptBigramsBuf(len(text) - 1)
+			defer putPromptBigramsBuf(bufPtr)
+			inputBigrams := appendSortedPackedBigramsASCII(*bufPtr, text)
+			*bufPtr = inputBigrams
+			return bestSimilarityFromSortedBigrams(inputBigrams)
+		}
+
+		normPtr := getPromptNormBytesBuf(len(text))
+		defer putPromptNormBytesBuf(normPtr)
+		normBytes := appendNormalizedASCII(*normPtr, text)
+		*normPtr = normBytes
+		for i := range precomputedClaudeCodeSystemPrompts {
+			if string(normBytes) == precomputedClaudeCodeSystemPrompts[i].normalized {
+				return 1.0
+			}
+		}
+		if len(normBytes) < 2 {
+			return 0.0
+		}
+		bufPtr := getPromptBigramsBuf(len(normBytes) - 1)
+		defer putPromptBigramsBuf(bufPtr)
+		inputBigrams := appendSortedPackedBigramsASCIIBytes(*bufPtr, normBytes)
+		*bufPtr = inputBigrams
+		return bestSimilarityFromSortedBigrams(inputBigrams)
+	}
+
+	normalizedText := normalizePrompt(text)
+	for i := range precomputedClaudeCodeSystemPrompts {
+		if normalizedText == precomputedClaudeCodeSystemPrompts[i].normalized {
+			return 1.0
+		}
+	}
+	if len(normalizedText) < 2 {
+		return 0.0
+	}
+	bufPtr := getPromptBigramsBuf(len(normalizedText))
+	defer putPromptBigramsBuf(bufPtr)
+	inputBigrams := appendSortedPackedBigrams(*bufPtr, normalizedText)
+	*bufPtr = inputBigrams
+	if len(inputBigrams) == 0 {
+		return 0.0
+	}
+	return bestSimilarityFromSortedBigrams(inputBigrams)
+}
+
+func bestSimilarityFromSortedBigrams(inputBigrams []uint64) float64 {
+	if len(inputBigrams) == 0 {
+		return 0.0
+	}
+	bestScore := 0.0
+	for i := range precomputedClaudeCodeSystemPrompts {
+		score := diceCoefficientSortedBigrams(inputBigrams, precomputedClaudeCodeSystemPrompts[i].bigrams)
 		if score > bestScore {
 			bestScore = score
 		}
 	}
-
 	return bestScore
+}
+
+func appendNormalizedASCII(dst []byte, text string) []byte {
+	dst = dst[:0]
+	wroteWord := false
+	pendingSpace := false
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			if wroteWord {
+				pendingSpace = true
+			}
+			continue
+		}
+		if pendingSpace {
+			dst = append(dst, ' ')
+			pendingSpace = false
+		}
+		dst = append(dst, b)
+		wroteWord = true
+	}
+	return dst
 }
 
 // normalizePrompt 标准化提示词文本（去除多余空白）
 func normalizePrompt(text string) string {
-	// 将所有空白字符替换为单个空格，并去除首尾空白
-	return strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return ""
+	}
+	needNorm := false
+	inSpace := true
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b >= utf8.RuneSelf {
+			return strings.Join(strings.Fields(text), " ")
+		}
+		switch b {
+		case ' ':
+			if inSpace {
+				needNorm = true
+			}
+			inSpace = true
+		case '\t', '\n', '\v', '\f', '\r':
+			needNorm = true
+			inSpace = true
+		default:
+			inSpace = false
+		}
+	}
+	if inSpace {
+		needNorm = true
+	}
+	if !needNorm {
+		return text
+	}
+	var sb strings.Builder
+	sb.Grow(len(text))
+	wroteWord := false
+	pendingSpace := false
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			if wroteWord {
+				pendingSpace = true
+			}
+			continue
+		}
+		if pendingSpace {
+			_ = sb.WriteByte(' ')
+			pendingSpace = false
+		}
+		_ = sb.WriteByte(b)
+		wroteWord = true
+	}
+	return sb.String()
 }
 
 // diceCoefficient 计算两个字符串的 Dice 系数（Sørensen–Dice coefficient）
@@ -314,50 +571,115 @@ func diceCoefficient(a, b string) float64 {
 		return 0.0
 	}
 
-	// 生成 bigrams
-	bigramsA := getBigrams(a)
-	bigramsB := getBigrams(b)
-
-	if len(bigramsA) == 0 || len(bigramsB) == 0 {
+	bufA := getPromptBigramsBuf(len(a))
+	defer putPromptBigramsBuf(bufA)
+	bigramsA := appendSortedPackedBigrams(*bufA, a)
+	*bufA = bigramsA
+	if len(bigramsA) == 0 {
 		return 0.0
 	}
 
-	// 计算交集大小
-	intersection := 0
-	for bigram, countA := range bigramsA {
-		if countB, exists := bigramsB[bigram]; exists {
-			if countA < countB {
-				intersection += countA
-			} else {
-				intersection += countB
-			}
-		}
+	bufB := getPromptBigramsBuf(len(b))
+	defer putPromptBigramsBuf(bufB)
+	bigramsB := appendSortedPackedBigrams(*bufB, b)
+	*bufB = bigramsB
+	if len(bigramsB) == 0 {
+		return 0.0
 	}
 
-	// 计算总 bigram 数量
-	totalA := 0
-	for _, count := range bigramsA {
-		totalA += count
-	}
-	totalB := 0
-	for _, count := range bigramsB {
-		totalB += count
-	}
-
-	return float64(2*intersection) / float64(totalA+totalB)
+	return diceCoefficientSortedBigrams(bigramsA, bigramsB)
 }
 
-// getBigrams 获取字符串的所有 bigrams（相邻字符对）
-func getBigrams(s string) map[string]int {
-	bigrams := make(map[string]int)
-	runes := []rune(strings.ToLower(s))
-
-	for i := 0; i < len(runes)-1; i++ {
-		bigram := string(runes[i : i+2])
-		bigrams[bigram]++
+func diceCoefficientSortedBigrams(a, b []uint64) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0.0
 	}
+	intersection := 0
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		av, bv := a[i], b[j]
+		if av == bv {
+			intersection++
+			i++
+			j++
+		} else if av < bv {
+			i++
+		} else {
+			j++
+		}
+	}
+	return float64(2*intersection) / float64(len(a)+len(b))
+}
 
-	return bigrams
+func appendSortedPackedBigramsASCII(dst []uint64, s string) []uint64 {
+	n := len(s) - 1
+	if n <= 0 {
+		return dst[:0]
+	}
+	if cap(dst) < n {
+		dst = make([]uint64, n)
+	} else {
+		dst = dst[:n]
+	}
+	prev := asciiLowerByte(s[0])
+	for i := 1; i < len(s); i++ {
+		cur := asciiLowerByte(s[i])
+		dst[i-1] = (uint64(prev) << 32) | uint64(cur)
+		prev = cur
+	}
+	slices.Sort(dst)
+	return dst
+}
+
+func appendSortedPackedBigramsASCIIBytes(dst []uint64, b []byte) []uint64 {
+	n := len(b) - 1
+	if n <= 0 {
+		return dst[:0]
+	}
+	if cap(dst) < n {
+		dst = make([]uint64, n)
+	} else {
+		dst = dst[:n]
+	}
+	prev := asciiLowerByte(b[0])
+	for i := 1; i < len(b); i++ {
+		cur := asciiLowerByte(b[i])
+		dst[i-1] = (uint64(prev) << 32) | uint64(cur)
+		prev = cur
+	}
+	slices.Sort(dst)
+	return dst
+}
+
+func appendSortedPackedBigrams(dst []uint64, s string) []uint64 {
+	if len(s) < 2 {
+		return dst[:0]
+	}
+	allASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			allASCII = false
+			break
+		}
+	}
+	if allASCII {
+		return appendSortedPackedBigramsASCII(dst, s)
+	}
+	// Preserve exact strings.ToLower rune-level semantics (including multi-rune
+	// expansions such as U+0130 'İ' -> 'i' + U+0307).
+	lower := strings.ToLower(s)
+	dst = dst[:0]
+	var prev rune
+	hasPrev := false
+	for _, r := range lower {
+		if hasPrev {
+			dst = append(dst, (uint64(uint32(prev))<<32)|uint64(uint32(r)))
+		}
+		prev = r
+		hasPrev = true
+	}
+	slices.Sort(dst)
+	return dst
 }
 
 // ValidateUserAgent 仅验证 User-Agent（用于不需要解析请求体的场景）

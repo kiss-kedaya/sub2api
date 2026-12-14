@@ -1724,7 +1724,254 @@ func filterThinkingBlocksInternal(body []byte, _ bool) []byte {
 	if !thinkingFilterMayChange(body) {
 		return body
 	}
+	// Byte-span rewrite removes only invalid thinking blocks and their commas,
+	// preserving kept blocks, redacted_thinking data, cache_control, and all
+	// untouched bytes verbatim without decoding the full body into map[string]any.
+	if out, handled := filterThinkingBlocksFast(body); handled {
+		return out
+	}
+	return filterThinkingBlocksDecoded(body)
+}
 
+type thinkingKeptBlockSpan struct {
+	origIdx int
+	start   int
+	end     int
+}
+
+func filterThinkingBlocksFast(body []byte) ([]byte, bool) {
+	if !validJSON(body) {
+		return nil, false
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objEnd-objStart < 2 || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return nil, false
+	}
+
+	var (
+		msgArrStart, msgArrEnd int
+		hasMessages            bool
+		rootDup                bool
+	)
+	if !jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == "messages" {
+			if hasMessages {
+				rootDup = true
+				return false
+			}
+			hasMessages = true
+			msgArrStart = valStart
+			msgArrEnd = valEnd
+		}
+		return true
+	}) || rootDup {
+		return nil, false
+	}
+	if !hasMessages || msgArrEnd-msgArrStart < 2 || body[msgArrStart] != '[' {
+		return body, true
+	}
+
+	patcher := newJSONSpanPatcher(body)
+	var keptBuf [16]thinkingKeptBlockSpan
+	kept := keptBuf[:0]
+	fallback := false
+	thinkingNeedle := []byte("thinking")
+
+	walkOK := jsonForEachElementSpan(body, msgArrStart, msgArrEnd, func(mStart, mEnd int) bool {
+		if mEnd-mStart < 2 || body[mStart] != '{' {
+			return true
+		}
+		var (
+			roleStart, roleEnd       int
+			contentStart, contentEnd int
+			hasRole, hasContent      bool
+			msgDup                   bool
+		)
+		if !jsonForEachMemberSpan(body, mStart, mEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "role":
+				if hasRole {
+					msgDup = true
+					return false
+				}
+				hasRole = true
+				roleStart, roleEnd = valStart, valEnd
+			case "content":
+				if hasContent {
+					msgDup = true
+					return false
+				}
+				hasContent = true
+				contentStart, contentEnd = valStart, valEnd
+			}
+			return true
+		}) || msgDup {
+			fallback = true
+			return false
+		}
+		if !hasContent || contentEnd-contentStart < 2 || body[contentStart] != '[' {
+			return true
+		}
+		// Messages without any "thinking" substring or backslash escape cannot hold
+		// thinking, redacted_thinking, or untyped {"thinking":...} blocks.
+		contentSlice := body[contentStart:contentEnd]
+		if !bytes.Contains(contentSlice, thinkingNeedle) && bytes.IndexByte(contentSlice, '\\') < 0 {
+			return true
+		}
+
+		assistant := false
+		if hasRole && roleStart < roleEnd && body[roleStart] == '"' {
+			role, plain := jsonPlainString(jsonView(body[roleStart:roleEnd]))
+			if !plain {
+				fallback = true
+				return false
+			}
+			assistant = role == "assistant"
+		}
+
+		kept = kept[:0]
+		totalBlocks := 0
+		droppedAny := false
+		contentOK := jsonForEachElementSpan(body, contentStart, contentEnd, func(bStart, bEnd int) bool {
+			idx := totalBlocks
+			totalBlocks++
+			if bEnd-bStart < 2 || body[bStart] != '{' {
+				kept = append(kept, thinkingKeptBlockSpan{origIdx: idx, start: bStart, end: bEnd})
+				return true
+			}
+			var (
+				typeStart, typeEnd int
+				sigStart, sigEnd   int
+				dataStart, dataEnd int
+				seenType           bool
+				seenSig            bool
+				seenData           bool
+				seenThinking       bool
+				blockDup           bool
+			)
+			if !jsonForEachMemberSpan(body, bStart, bEnd, func(key string, valStart, valEnd, _, _ int) bool {
+				switch key {
+				case "type":
+					if seenType {
+						blockDup = true
+						return false
+					}
+					seenType = true
+					typeStart, typeEnd = valStart, valEnd
+				case "signature":
+					if seenSig {
+						blockDup = true
+						return false
+					}
+					seenSig = true
+					sigStart, sigEnd = valStart, valEnd
+				case "data":
+					if seenData {
+						blockDup = true
+						return false
+					}
+					seenData = true
+					dataStart, dataEnd = valStart, valEnd
+				case "thinking":
+					if seenThinking {
+						blockDup = true
+						return false
+					}
+					seenThinking = true
+				}
+				return true
+			}) || blockDup {
+				fallback = true
+				return false
+			}
+
+			blockType := ""
+			if seenType && typeStart < typeEnd && body[typeStart] == '"' {
+				bt, plain := jsonPlainString(jsonView(body[typeStart:typeEnd]))
+				if !plain {
+					fallback = true
+					return false
+				}
+				blockType = bt
+			}
+
+			keep := true
+			switch blockType {
+			case "thinking":
+				keep = false
+				if assistant && seenSig && sigStart < sigEnd && body[sigStart] == '"' {
+					sigRaw := jsonView(body[sigStart:sigEnd])
+					if sig, plain := jsonPlainString(sigRaw); plain {
+						keep = sig != "" && sig != antigravity.DummyThoughtSignature
+					} else {
+						sig := gjson.Parse(sigRaw).String()
+						keep = sig != "" && sig != antigravity.DummyThoughtSignature
+					}
+				}
+			case "redacted_thinking":
+				keep = false
+				if assistant && seenData && dataStart < dataEnd && body[dataStart] == '"' {
+					dataRaw := jsonView(body[dataStart:dataEnd])
+					if d, plain := jsonPlainString(dataRaw); plain {
+						keep = d != ""
+					} else {
+						d := gjson.Parse(dataRaw).String()
+						keep = d != ""
+					}
+				}
+			case "":
+				if seenThinking {
+					keep = false
+				}
+			}
+			if keep {
+				kept = append(kept, thinkingKeptBlockSpan{origIdx: idx, start: bStart, end: bEnd})
+			} else {
+				droppedAny = true
+			}
+			return true
+		})
+		if !contentOK || fallback {
+			fallback = true
+			return false
+		}
+		if droppedAny {
+			if len(kept) == 0 {
+				patcher.add(contentStart, contentEnd, false, "[]")
+			} else {
+				if kept[0].origIdx > 0 {
+					patcher.add(contentStart+1, kept[0].start, false, "")
+				}
+				for j := 0; j+1 < len(kept); j++ {
+					if kept[j+1].origIdx != kept[j].origIdx+1 {
+						patcher.add(kept[j].end, kept[j+1].start, false, ",")
+					}
+				}
+				if kept[len(kept)-1].origIdx != totalBlocks-1 {
+					patcher.add(kept[len(kept)-1].end, contentEnd-1, false, "")
+				}
+			}
+		}
+		return true
+	})
+	if !walkOK || fallback {
+		return nil, false
+	}
+	if !patcher.dirty() {
+		return body, true
+	}
+	out, ok := patcher.apply()
+	if !ok {
+		return nil, false
+	}
+	return out, true
+}
+
+func filterThinkingBlocksDecoded(body []byte) []byte {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return body

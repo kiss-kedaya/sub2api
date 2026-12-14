@@ -27,9 +27,12 @@ func RewriteRequestedModelResponse(payload []byte, protocol, model string) []byt
 	if model == "" || len(payload) == 0 {
 		return payload
 	}
+	if requestedModelCannotAppear(payload) {
+		return payload
+	}
 	spans, nSpans, handled := scanRequestedModelSpans(payload, protocol, model)
 	if handled {
-		if nSpans == 0 || (!validJSON(payload) && !gjson.ValidBytes(payload)) {
+		if nSpans == 0 {
 			return payload
 		}
 		return applyRequestedModelSpans(payload, spans[:nSpans], encodeRequestedModelJSON(model))
@@ -132,21 +135,21 @@ func applyRequestedModelSpans(payload []byte, spans []modelSpanPatch, quotedMode
 	return append(out, payload[pos:]...)
 }
 
+// scanRequestedModelSpans locates model field byte spans while strictly
+// validating RFC 8259 JSON in the same single pass, eliminating a duplicate
+// full-payload validJSON pass on every rewritten Chat Completions SSE chunk.
 func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]modelSpanPatch, n int, handled bool) {
 	switch protocol {
 	case "openai", "anthropic", "realtime", "gemini":
 	default:
 		return spans, 0, true
 	}
-	if requestedModelCannotAppear(payload) {
-		return spans, 0, true
-	}
 	s := jsonView(payload)
-	i := jsonSkipSpace(s, 0)
-	if i >= len(s) || s[i] != '{' {
+	i := skipJSONWhitespace(payload, 0)
+	if i >= len(payload) || payload[i] != '{' {
 		return spans, 0, false
 	}
-	i++
+	i = skipJSONWhitespace(payload, i+1)
 
 	var (
 		seenError, seenResponse, seenMessage, seenSession, seenType, seenModel, seenModelVersion bool
@@ -156,46 +159,45 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 		msgModelFallback, sessModelFallback                                                      bool
 	)
 
+	if i < len(payload) && payload[i] == '}' {
+		if skipJSONWhitespace(payload, i+1) != len(payload) {
+			return spans, 0, false
+		}
+		goto done
+	}
+
 	for {
-		i = jsonSkipSpace(s, i)
-		if i >= len(s) {
+		if i >= len(payload) || payload[i] != '"' {
 			return spans, 0, false
 		}
-		switch s[i] {
-		case '}':
-			if jsonSkipSpace(s, i+1) != len(s) {
-				return spans, 0, false
-			}
-			goto done
-		case ',':
-			i++
-			continue
-		case '"':
-		default:
-			return spans, 0, false
-		}
-		end, esc, ok := jsonSkipString(s, i)
-		if !ok || esc {
-			return spans, 0, false
-		}
-		key := s[i+1 : end-1]
-		i = jsonSkipSpace(s, end)
-		if i >= len(s) || s[i] != ':' {
-			return spans, 0, false
-		}
-		valStart := jsonSkipSpace(s, i+1)
-		valEnd, ok := jsonSkipValue(s, valStart)
+		end, ok := validJSONString(payload, i+1)
 		if !ok {
 			return spans, 0, false
 		}
-		val := s[valStart:valEnd]
+		key := s[i+1 : end-1]
+		if strings.IndexByte(key, '\\') >= 0 {
+			return spans, 0, false
+		}
+		i = skipJSONWhitespace(payload, end)
+		if i >= len(payload) || payload[i] != ':' {
+			return spans, 0, false
+		}
+		valStart := skipJSONWhitespace(payload, i+1)
+		if valStart >= len(payload) {
+			return spans, 0, false
+		}
+		var valEnd int
 		switch key {
 		case "error":
 			if seenError {
 				return spans, 0, false
 			}
 			seenError = true
-			if val != "null" {
+			valEnd, ok = validJSONValue(payload, valStart)
+			if !ok {
+				return spans, 0, false
+			}
+			if s[valStart:valEnd] != "null" {
 				return spans, 0, true
 			}
 		case "type":
@@ -203,8 +205,12 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 				return spans, 0, false
 			}
 			seenType = true
-			if len(val) > 0 && val[0] == '"' {
-				ev, plainOK := jsonPlainString(val)
+			valEnd, ok = validJSONValue(payload, valStart)
+			if !ok {
+				return spans, 0, false
+			}
+			if payload[valStart] == '"' {
+				ev, plainOK := jsonPlainString(s[valStart:valEnd])
 				if !plainOK {
 					return spans, 0, false
 				}
@@ -214,13 +220,17 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 				eventType = ev
 			}
 		case "model":
+			valEnd, ok = validJSONValue(payload, valStart)
+			if !ok {
+				return spans, 0, false
+			}
 			if protocol == "openai" || protocol == "anthropic" || protocol == "realtime" {
 				if seenModel {
 					return spans, 0, false
 				}
 				seenModel = true
-				if len(val) > 0 && val[0] == '"' {
-					cur, plainOK := jsonPlainString(val)
+				if payload[valStart] == '"' {
+					cur, plainOK := jsonPlainString(s[valStart:valEnd])
 					if !plainOK {
 						return spans, 0, false
 					}
@@ -231,13 +241,17 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 				}
 			}
 		case "modelVersion":
+			valEnd, ok = validJSONValue(payload, valStart)
+			if !ok {
+				return spans, 0, false
+			}
 			if protocol == "gemini" {
 				if seenModelVersion {
 					return spans, 0, false
 				}
 				seenModelVersion = true
-				if len(val) > 0 && val[0] == '"' {
-					cur, plainOK := jsonPlainString(val)
+				if payload[valStart] == '"' {
+					cur, plainOK := jsonPlainString(s[valStart:valEnd])
 					if !plainOK {
 						return spans, 0, false
 					}
@@ -252,9 +266,9 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 				return spans, 0, false
 			}
 			seenResponse = true
-			if len(val) > 0 && val[0] == '{' {
-				respErr, respModel, hasRespModel, nestedOK := scanNestedModelObject(
-					s, valStart, valEnd, model,
+			if payload[valStart] == '{' {
+				respErr, respModel, hasRespModel, objEnd, nestedOK := scanNestedModelObject(
+					payload, s, valStart, model,
 					protocol == "openai" || protocol == "realtime",
 					true,
 				)
@@ -264,9 +278,15 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 				if respErr {
 					return spans, 0, true
 				}
+				valEnd = objEnd
 				if hasRespModel {
 					hasNestedRespSpan = true
 					nestedRespSpan = respModel
+				}
+			} else {
+				valEnd, ok = validJSONValue(payload, valStart)
+				if !ok {
+					return spans, 0, false
 				}
 			}
 		case "message":
@@ -275,14 +295,31 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 					return spans, 0, false
 				}
 				seenMessage = true
-				if len(val) > 0 && val[0] == '{' {
-					_, msgModel, hasMsgModel, nestedOK := scanNestedModelObject(s, valStart, valEnd, model, true, false)
+				if payload[valStart] == '{' {
+					_, msgModel, hasMsgModel, objEnd, nestedOK := scanNestedModelObject(payload, s, valStart, model, true, false)
 					if !nestedOK {
 						msgModelFallback = true
-					} else if hasMsgModel {
-						hasNestedMsgSpan = true
-						nestedMsgSpan = msgModel
+						valEnd, ok = validJSONValue(payload, valStart)
+						if !ok {
+							return spans, 0, false
+						}
+					} else {
+						valEnd = objEnd
+						if hasMsgModel {
+							hasNestedMsgSpan = true
+							nestedMsgSpan = msgModel
+						}
 					}
+				} else {
+					valEnd, ok = validJSONValue(payload, valStart)
+					if !ok {
+						return spans, 0, false
+					}
+				}
+			} else {
+				valEnd, ok = validJSONValue(payload, valStart)
+				if !ok {
+					return spans, 0, false
 				}
 			}
 		case "session":
@@ -291,18 +328,53 @@ func scanRequestedModelSpans(payload []byte, protocol, model string) (spans [3]m
 					return spans, 0, false
 				}
 				seenSession = true
-				if len(val) > 0 && val[0] == '{' {
-					_, sessModel, hasSessModel, nestedOK := scanNestedModelObject(s, valStart, valEnd, model, true, false)
+				if payload[valStart] == '{' {
+					_, sessModel, hasSessModel, objEnd, nestedOK := scanNestedModelObject(payload, s, valStart, model, true, false)
 					if !nestedOK {
 						sessModelFallback = true
-					} else if hasSessModel {
-						hasNestedSessSpan = true
-						nestedSessSpan = sessModel
+						valEnd, ok = validJSONValue(payload, valStart)
+						if !ok {
+							return spans, 0, false
+						}
+					} else {
+						valEnd = objEnd
+						if hasSessModel {
+							hasNestedSessSpan = true
+							nestedSessSpan = sessModel
+						}
+					}
+				} else {
+					valEnd, ok = validJSONValue(payload, valStart)
+					if !ok {
+						return spans, 0, false
 					}
 				}
+			} else {
+				valEnd, ok = validJSONValue(payload, valStart)
+				if !ok {
+					return spans, 0, false
+				}
+			}
+		default:
+			valEnd, ok = validJSONValue(payload, valStart)
+			if !ok {
+				return spans, 0, false
 			}
 		}
-		i = valEnd
+		i = skipJSONWhitespace(payload, valEnd)
+		if i >= len(payload) {
+			return spans, 0, false
+		}
+		if payload[i] == '}' {
+			if skipJSONWhitespace(payload, i+1) != len(payload) {
+				return spans, 0, false
+			}
+			goto done
+		}
+		if payload[i] != ',' {
+			return spans, 0, false
+		}
+		i = skipJSONWhitespace(payload, i+1)
 	}
 
 done:
@@ -340,63 +412,61 @@ done:
 	return spans, n, true
 }
 
-func scanNestedModelObject(s string, objStart, objEnd int, model string, checkModel, checkError bool) (hasError bool, modelSpan modelSpanPatch, hasModel bool, ok bool) {
-	if objEnd-objStart < 2 || s[objStart] != '{' || s[objEnd-1] != '}' {
-		return false, modelSpan, false, false
+func scanNestedModelObject(payload []byte, s string, objStart int, model string, checkModel, checkError bool) (hasError bool, modelSpan modelSpanPatch, hasModel bool, objEnd int, ok bool) {
+	n := len(payload)
+	if objStart >= n || payload[objStart] != '{' {
+		return false, modelSpan, false, 0, false
 	}
-	i := objStart + 1
+	i := skipJSONWhitespace(payload, objStart+1)
+	if i >= n {
+		return false, modelSpan, false, 0, false
+	}
+	if payload[i] == '}' {
+		return false, modelSpan, false, i + 1, true
+	}
 	var seenError, seenModel bool
 	for {
-		i = jsonSkipSpace(s, i)
-		if i >= objEnd {
-			return false, modelSpan, false, false
+		if i >= n || payload[i] != '"' {
+			return false, modelSpan, false, 0, false
 		}
-		switch s[i] {
-		case '}':
-			return false, modelSpan, hasModel, i == objEnd-1
-		case ',':
-			i++
-			continue
-		case '"':
-		default:
-			return false, modelSpan, false, false
-		}
-		end, esc, strOK := jsonSkipString(s, i)
-		if !strOK || esc || end >= objEnd {
-			return false, modelSpan, false, false
+		end, strOK := validJSONString(payload, i+1)
+		if !strOK || end >= n {
+			return false, modelSpan, false, 0, false
 		}
 		key := s[i+1 : end-1]
-		i = jsonSkipSpace(s, end)
-		if i >= objEnd || s[i] != ':' {
-			return false, modelSpan, false, false
+		if strings.IndexByte(key, '\\') >= 0 {
+			return false, modelSpan, false, 0, false
 		}
-		valStart := jsonSkipSpace(s, i+1)
-		valEnd, valOK := jsonSkipValue(s, valStart)
-		if !valOK || valEnd > objEnd {
-			return false, modelSpan, false, false
+		i = skipJSONWhitespace(payload, end)
+		if i >= n || payload[i] != ':' {
+			return false, modelSpan, false, 0, false
 		}
-		val := s[valStart:valEnd]
+		valStart := skipJSONWhitespace(payload, i+1)
+		valEnd, valOK := validJSONValue(payload, valStart)
+		if !valOK || valEnd >= n {
+			return false, modelSpan, false, 0, false
+		}
 		switch key {
 		case "error":
 			if checkError {
 				if seenError {
-					return false, modelSpan, false, false
+					return false, modelSpan, false, 0, false
 				}
 				seenError = true
-				if val != "null" {
-					return true, modelSpan, false, true
+				if s[valStart:valEnd] != "null" {
+					return true, modelSpan, false, valEnd, true
 				}
 			}
 		case "model":
 			if checkModel {
 				if seenModel {
-					return false, modelSpan, false, false
+					return false, modelSpan, false, 0, false
 				}
 				seenModel = true
-				if len(val) > 0 && val[0] == '"' {
-					cur, plainOK := jsonPlainString(val)
+				if payload[valStart] == '"' {
+					cur, plainOK := jsonPlainString(s[valStart:valEnd])
 					if !plainOK {
-						return false, modelSpan, false, false
+						return false, modelSpan, false, 0, false
 					}
 					if cur != model {
 						hasModel = true
@@ -405,7 +475,17 @@ func scanNestedModelObject(s string, objStart, objEnd int, model string, checkMo
 				}
 			}
 		}
-		i = valEnd
+		i = skipJSONWhitespace(payload, valEnd)
+		if i >= n {
+			return false, modelSpan, false, 0, false
+		}
+		if payload[i] == '}' {
+			return false, modelSpan, hasModel, i + 1, true
+		}
+		if payload[i] != ',' {
+			return false, modelSpan, false, 0, false
+		}
+		i = skipJSONWhitespace(payload, i+1)
 	}
 }
 
@@ -1213,6 +1293,25 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 		dataCount    int
 		payload      []byte
 	)
+	// Fast path for standard single-line Chat Completions SSE frames:
+	// `data: {...}\n\n` (no `event:` header, single data line).
+	if len(frame) >= 7 && string(frame[:5]) == "data:" {
+		if nl := bytes.IndexByte(frame, '\n'); nl >= 5 && (nl == len(frame)-2 && frame[len(frame)-1] == '\n' ||
+			nl == len(frame)-3 && frame[nl+1] == '\r' && frame[nl+2] == '\n') {
+			contentEnd := nl
+			if contentEnd > 0 && frame[contentEnd-1] == '\r' {
+				contentEnd--
+			}
+			firstStart = 5
+			if firstStart < contentEnd && frame[firstStart] == ' ' {
+				firstStart++
+			}
+			firstEnd = contentEnd
+			payload = frame[firstStart:firstEnd:firstEnd]
+			dataCount = 1
+			goto dispatchData
+		}
+	}
 	for pos := 0; pos < len(frame); {
 		nl := bytes.IndexByte(frame[pos:], '\n')
 		lineEnd := len(frame)
@@ -1255,13 +1354,14 @@ func (w *requestedModelResponseWriter) rewriteSSEFrame(frame []byte) []byte {
 		}
 		pos = lineEnd
 	}
+dispatchData:
 	if dataCount == 0 {
 		return frame
 	}
 	if dataCount == 1 {
 		spans, nSpans, handled := scanRequestedModelSpans(payload, w.protocol, w.model)
 		if handled {
-			if nSpans == 0 || (!validJSON(payload) && !gjson.ValidBytes(payload)) {
+			if nSpans == 0 {
 				return frame
 			}
 			quotedModel := w.cachedQuotedModel()

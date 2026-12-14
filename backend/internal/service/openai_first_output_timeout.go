@@ -29,8 +29,36 @@ const (
 )
 
 func isOpenAIPersistentExperimentalField(top BodyTop) bool {
-	p := top.Get("reasoning.experimental.persistent")
-	return p.Exists() && p.Type != gjson.Null
+	if !top.Get("reasoning").Exists() {
+		return false
+	}
+	if exp := top.Get("reasoning.experimental"); exp.Exists() && exp.IsObject() {
+		p := exp.Get("persistent")
+		return p.Exists() && p.Type != gjson.Null
+	}
+	return false
+}
+
+func isOpenAIPersistentRequestWithTop(top BodyTop, body []byte, model string) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if top.idx == nil && !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	if isOpenAIPersistentExperimentalField(top) {
+		return true
+	}
+	targetModel := strings.TrimSpace(model)
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(top.Get("model").String())
+	}
+	if openai.GPT63ModelID(targetModel) != "" {
+		if strings.EqualFold(strings.TrimSpace(top.Get("reasoning.effort").String()), "disabled") {
+			return true
+		}
+	}
+	return false
 }
 
 // isOpenAIPersistentRequest reports whether an OpenAI Responses request uses
@@ -40,15 +68,62 @@ func isOpenAIPersistentRequest(body []byte, model string) bool {
 	if len(body) == 0 {
 		return false
 	}
-	if p := gjson.GetBytes(body, "reasoning.experimental.persistent"); p.Exists() && p.Type != gjson.Null {
+	if !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	var (
+		reasoningRaw string
+		modelRaw     string
+		seenReason   bool
+		seenModel    bool
+		dup          bool
+	)
+	if jsonForEachMember(jsonView(body), func(k, v string) bool {
+		switch k {
+		case "reasoning":
+			if seenReason {
+				dup = true
+				return false
+			}
+			seenReason = true
+			reasoningRaw = v
+		case "model":
+			if seenModel {
+				dup = true
+				return false
+			}
+			seenModel = true
+			modelRaw = v
+		}
+		return true
+	}) && !dup {
+		if !seenReason || len(reasoningRaw) == 0 || reasoningRaw[0] != '{' {
+			return false
+		}
+		if p := gjson.Get(reasoningRaw, "experimental.persistent"); p.Exists() && p.Type != gjson.Null {
+			return true
+		}
+		targetModel := strings.TrimSpace(model)
+		if targetModel == "" && seenModel {
+			targetModel = strings.TrimSpace(gjson.Parse(modelRaw).String())
+		}
+		if openai.GPT63ModelID(targetModel) != "" {
+			if strings.EqualFold(strings.TrimSpace(gjson.Get(reasoningRaw, "effort").String()), "disabled") {
+				return true
+			}
+		}
+		return false
+	}
+	view := jsonView(body)
+	if p := gjson.Get(view, "reasoning.experimental.persistent"); p.Exists() && p.Type != gjson.Null {
 		return true
 	}
 	targetModel := strings.TrimSpace(model)
 	if targetModel == "" {
-		targetModel = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		targetModel = strings.TrimSpace(gjson.Get(view, "model").String())
 	}
 	if openai.GPT63ModelID(targetModel) != "" {
-		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String()), "disabled") {
+		if strings.EqualFold(strings.TrimSpace(gjson.Get(view, "reasoning.effort").String()), "disabled") {
 			return true
 		}
 	}
@@ -56,9 +131,22 @@ func isOpenAIPersistentRequest(body []byte, model string) bool {
 }
 
 func markOpenAIPersistentContext(c *gin.Context, body []byte, model string) bool {
-	persistent := isOpenAIPersistentRequest(body, model)
+	top := RequestBodyTop(c, body)
+	var persistent bool
+	if top.idx != nil {
+		persistent = isOpenAIPersistentRequestWithTop(top, body, model)
+	} else {
+		persistent = isOpenAIPersistentRequest(body, model)
+	}
 	if c != nil {
-		extendedSticky := persistent || (len(body) > 0 && gjson.GetBytes(body, "background").Bool())
+		extendedSticky := persistent
+		if !extendedSticky && len(body) > 0 {
+			if top.idx != nil {
+				extendedSticky = top.Get("background").Bool()
+			} else if bytes.Contains(body, []byte("background")) || bytes.Contains(body, []byte(`\u`)) {
+				extendedSticky = gjson.Get(jsonView(body), "background").Bool()
+			}
+		}
 		c.Set(openAIPersistentRequestContextKey, persistent)
 		c.Set(openAIExtendedResponseStickyContextKey, extendedSticky)
 	}

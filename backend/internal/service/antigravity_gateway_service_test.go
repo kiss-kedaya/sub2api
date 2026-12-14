@@ -1932,6 +1932,21 @@ func BenchmarkUnwrapV1Internal_New_Small(b *testing.B) {
 	}
 }
 
+func TestAntigravityGatewayService_UnwrapV1InternalResponse_CapsSliceCapacity(t *testing.T) {
+	body := []byte(`{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]},"traceId":"keep-me-intact"}`)
+	orig := append([]byte(nil), body...)
+
+	svc := &AntigravityGatewayService{}
+	got, err := svc.unwrapV1InternalResponse(body)
+	require.NoError(t, err)
+	require.Equal(t, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`, string(got))
+	require.Equal(t, len(got), cap(got), "unwrapped zero-copy slice must cap capacity to prevent mutating trailing bytes")
+
+	// Appending to unwrapped slice must allocate a fresh backing array instead of overwriting body's tail.
+	_ = append(got, []byte("OVERWRITE")...)
+	require.Equal(t, string(orig), string(body))
+}
+
 func BenchmarkUnwrapV1Internal_Old_Large(b *testing.B) {
 	body := generateLargeUnwrapJSON(10 * 1024) // ~10KB
 	b.ResetTimer()

@@ -1610,14 +1610,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	maxEventBytes := resolveOpenAIResponsesEventMaxBytes(maxLineSize)
 	dispatch := func(queueDrained bool) {
 		defer event.reset()
-		data, valid := event.payload()
+		data, valid := event.payloadBytes()
 		if invalidDelta {
-			if strings.TrimSpace(data) == "[DONE]" {
+			if bytes.Equal(bytes.TrimSpace(data), openAISSEDoneBytes) {
 				sawTerminalEvent = true
-			} else if valid && gjson.Valid(data) {
-				kind := effectiveOpenAISSEEventType([]byte(data), event.name)
+			} else if valid && (validJSON(data) || gjson.ValidBytes(data)) {
+				kind := effectiveOpenAISSEEventType(data, jsonView(event.nameBytes()))
 				if openAIStreamEventTypeIsTerminal(kind) {
-					s.parseSSEUsageBytesWithType([]byte(data), kind, usage)
+					s.parseSSEUsageBytesWithType(data, kind, usage)
 					sawTerminalEvent = true
 				}
 			}
@@ -1630,8 +1630,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			emitErrorEvent("invalid_upstream_delta", "Invalid upstream Responses delta", true)
 			return
 		}
-		for _, line := range event.lines {
-			processSSELine([]byte(line), queueDrained)
+		for i := 0; i < event.lineCount(); i++ {
+			processSSELine(event.lineBytes(i), queueDrained)
 			if streamEarlyErr != nil {
 				return
 			}
@@ -1651,9 +1651,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// safe failover instead of bypassing firstOutputStage.limit.
 			if firstOutputStage != nil && !firstOutputStage.closed {
 				buffered := firstOutputStage.size + event.bytes
-				if buffered+incoming > firstOutputStage.limit || len(event.lines) >= openAIResponsesEventMaxLines {
+				if buffered+incoming > firstOutputStage.limit || event.lineCount() >= openAIResponsesEventMaxLines {
+					lines := event.lineCount()
 					event.reset()
-					handlePendingWriteError(fmt.Errorf("%w: buffered=%d incoming=%d limit=%d lines=%d", errOpenAIFirstOutputStageLimit, buffered, incoming, firstOutputStage.limit, len(event.lines)))
+					handlePendingWriteError(fmt.Errorf("%w: buffered=%d incoming=%d limit=%d lines=%d", errOpenAIFirstOutputStageLimit, buffered, incoming, firstOutputStage.limit, lines))
 					pump.Release(ev)
 					return
 				}
@@ -1670,7 +1671,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				pump.Release(ev)
 				return
 			}
-			event.add(string(ev.Line))
+			event.addBytes(ev.Line)
 		} else {
 			dispatch(queueDrained)
 		}
@@ -1683,7 +1684,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	finish := func(scanErr error) (*openaiStreamingResult, error) {
 		// Preserve legacy EOF handling for ordinary streams, but never bill a
 		// pending terminal after a rejected delta without its SSE delimiter.
-		if !invalidDelta && len(event.lines) > 0 && !errors.Is(scanErr, bufio.ErrTooLong) && !errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) {
+		if !invalidDelta && event.lineCount() > 0 && !errors.Is(scanErr, bufio.ErrTooLong) && !errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) {
 			dispatch(true)
 		}
 		if invalidDelta {
@@ -1806,7 +1807,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			)
 
 		case <-keepalive.C():
-			if clientDisconnected || failureDelivered || invalidDelta || len(event.lines) > 0 {
+			if clientDisconnected || failureDelivered || invalidDelta || event.lineCount() > 0 {
 				continue
 			}
 			if eventInProgress {

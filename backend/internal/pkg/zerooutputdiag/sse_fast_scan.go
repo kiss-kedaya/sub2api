@@ -729,3 +729,112 @@ func extractChatDeltaToolCallBytesFast(toolCallsRaw []byte) (int64, bool) {
 	}
 	return total, true
 }
+
+// extractUsageObjectFast locates the highest-priority non-empty usage JSON
+// object across response.usage, message.usage, usage, usageMetadata, and
+// response.usageMetadata in a single zero-allocation walk. Returns ok=false on
+// escaped/duplicate keys or malformed JSON so the caller falls back to gjson.
+func extractUsageObjectFast(payload []byte) ([]byte, bool) {
+	var responseRaw, messageRaw, usageRaw, usageMetaRaw []byte
+	var seenResponse, seenMessage, seenUsage, seenUsageMeta bool
+	ambiguous := false
+	walked := forEachJSONObjectMember(payload, func(key, rawVal []byte) bool {
+		switch string(key) {
+		case "response":
+			if seenResponse {
+				ambiguous = true
+				return false
+			}
+			seenResponse = true
+			responseRaw = rawVal
+		case "message":
+			if seenMessage {
+				ambiguous = true
+				return false
+			}
+			seenMessage = true
+			messageRaw = rawVal
+		case "usage":
+			if seenUsage {
+				ambiguous = true
+				return false
+			}
+			seenUsage = true
+			usageRaw = rawVal
+		case "usageMetadata":
+			if seenUsageMeta {
+				ambiguous = true
+				return false
+			}
+			seenUsageMeta = true
+			usageMetaRaw = rawVal
+		}
+		return true
+	})
+	if !walked || ambiguous {
+		return nil, false
+	}
+
+	var respUsageRaw, respUsageMetaRaw []byte
+	if len(responseRaw) >= 2 && responseRaw[0] == '{' {
+		var seenRU, seenRM bool
+		ok := forEachJSONObjectMember(responseRaw, func(key, rawVal []byte) bool {
+			switch string(key) {
+			case "usage":
+				if seenRU {
+					ambiguous = true
+					return false
+				}
+				seenRU = true
+				respUsageRaw = rawVal
+			case "usageMetadata":
+				if seenRM {
+					ambiguous = true
+					return false
+				}
+				seenRM = true
+				respUsageMetaRaw = rawVal
+			}
+			return true
+		})
+		if !ok || ambiguous {
+			return nil, false
+		}
+	}
+	if len(respUsageRaw) > 2 && respUsageRaw[0] == '{' {
+		return respUsageRaw, true
+	}
+
+	if len(messageRaw) >= 2 && messageRaw[0] == '{' {
+		var msgUsageRaw []byte
+		seenMU := false
+		ok := forEachJSONObjectMember(messageRaw, func(key, rawVal []byte) bool {
+			if len(key) == 5 && string(key) == "usage" {
+				if seenMU {
+					ambiguous = true
+					return false
+				}
+				seenMU = true
+				msgUsageRaw = rawVal
+			}
+			return true
+		})
+		if !ok || ambiguous {
+			return nil, false
+		}
+		if len(msgUsageRaw) > 2 && msgUsageRaw[0] == '{' {
+			return msgUsageRaw, true
+		}
+	}
+
+	if len(usageRaw) > 2 && usageRaw[0] == '{' {
+		return usageRaw, true
+	}
+	if len(usageMetaRaw) > 2 && usageMetaRaw[0] == '{' {
+		return usageMetaRaw, true
+	}
+	if len(respUsageMetaRaw) > 2 && respUsageMetaRaw[0] == '{' {
+		return respUsageMetaRaw, true
+	}
+	return nil, true
+}

@@ -1151,11 +1151,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		// Fast path for 98%+ high-frequency SSE frames (content_block_delta, ping,
 		// content_block_stop, message_stop, content_block_start) without map[string]any
-		// unmarshaling or redundant gjson rescans.
+		// unmarshaling or redundant gjson/validJSON rescans (RFC 8259 validated in-pass).
 		if fast, handled := scanAnthropicFastSSEFrame(dataLine, dataBytes); handled {
-			if !validJSON(dataBytes) {
-				return formatSSEBlock(eventName, dataLine), true, false, nil, nil
-			}
 			eventType := fast.eventType
 			if eventName == "" {
 				eventName = eventType
@@ -2167,60 +2164,153 @@ type anthropicFastSSEFrame struct {
 // (content_block_delta, content_block_start, content_block_stop, ping,
 // message_stop) in a single zero-allocation pass without map[string]any.
 // Any frame carrying error/message/model/usage/status/response fields, escaped
-// keys, duplicate keys, or unknown event types returns handled=false so the
-// caller defers to the lifecycle/map path.
+// scanAnthropicFastSSEFrame extracts fields from hot Anthropic SSE frames
+// (content_block_delta, content_block_start, content_block_stop, ping,
+// message_stop) while validating RFC 8259 JSON in the same single pass so the
+// caller does not run a second validJSON scan. Any invalid JSON, escaped keys,
+// duplicate keys, special keys, or unknown event types returns handled=false so
+// the caller defers to the lifecycle/map path.
 func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFastSSEFrame, bool) {
 	var out anthropicFastSSEFrame
-	if len(dataBytes) < 2 {
+	i := skipJSONWhitespace(dataBytes, 0)
+	if i >= len(dataBytes) || dataBytes[i] != '{' {
 		return out, false
 	}
+	i = skipJSONWhitespace(dataBytes, i+1)
+	if i >= len(dataBytes) || dataBytes[i] == '}' {
+		return out, false
+	}
+
 	var (
 		seenType, seenIndex, seenDelta, seenBlock bool
-		hasSpecial                                bool
+		deltaIsObj, blockIsObj                    bool
 		deltaRaw, blockRaw, indexRaw              string
+		deltaTextRaw, deltaThinkingRaw            string
+		deltaPartialRaw, deltaContentRaw          string
+		blockTextRaw, blockThinkingRaw            string
+		blockNameRaw, blockContentRaw             string
+		blockDataRaw                              string
 	)
-	ok := jsonForEachMember(dataLine, func(key, val string) bool {
+	for {
+		if i >= len(dataBytes) || dataBytes[i] != '"' {
+			return out, false
+		}
+		keyEnd, ok := validJSONString(dataBytes, i+1)
+		if !ok || bytes.IndexByte(dataBytes[i+1:keyEnd-1], '\\') >= 0 {
+			return out, false
+		}
+		key := dataLine[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(dataBytes, keyEnd)
+		if i >= len(dataBytes) || dataBytes[i] != ':' {
+			return out, false
+		}
+		i = skipJSONWhitespace(dataBytes, i+1)
+		if i >= len(dataBytes) {
+			return out, false
+		}
+		valStart := i
 		switch key {
 		case "type":
 			if seenType {
-				hasSpecial = true
-				return false
+				return out, false
 			}
 			seenType = true
-			evType, plain := jsonPlainString(val)
+			valEnd, ok := validJSONValue(dataBytes, valStart)
+			if !ok {
+				return out, false
+			}
+			evType, plain := jsonPlainString(dataLine[valStart:valEnd])
 			if !plain || evType == "" {
-				hasSpecial = true
-				return false
+				return out, false
 			}
 			out.eventType = evType
+			i = valEnd
 		case "index":
 			if seenIndex {
-				hasSpecial = true
-				return false
+				return out, false
 			}
 			seenIndex = true
-			indexRaw = val
+			valEnd, ok := validJSONValue(dataBytes, valStart)
+			if !ok {
+				return out, false
+			}
+			indexRaw = dataLine[valStart:valEnd]
+			i = valEnd
 		case "delta":
 			if seenDelta {
-				hasSpecial = true
-				return false
+				return out, false
 			}
 			seenDelta = true
-			deltaRaw = val
+			if dataBytes[valStart] == '{' {
+				deltaIsObj = true
+				valEnd, dt, textR, thinkR, partR, contR, ok := scanAnthropicFastDeltaObject(dataLine, dataBytes, valStart)
+				if !ok {
+					return out, false
+				}
+				out.deltaType = dt
+				deltaTextRaw = textR
+				deltaThinkingRaw = thinkR
+				deltaPartialRaw = partR
+				deltaContentRaw = contR
+				i = valEnd
+			} else {
+				valEnd, ok := validJSONValue(dataBytes, valStart)
+				if !ok {
+					return out, false
+				}
+				deltaRaw = dataLine[valStart:valEnd]
+				i = valEnd
+			}
 		case "content_block":
 			if seenBlock {
-				hasSpecial = true
-				return false
+				return out, false
 			}
 			seenBlock = true
-			blockRaw = val
+			if dataBytes[valStart] == '{' {
+				blockIsObj = true
+				valEnd, bt, textR, thinkR, nameR, contR, dataR, ok := scanAnthropicFastBlockObject(dataLine, dataBytes, valStart)
+				if !ok {
+					return out, false
+				}
+				out.blockType = bt
+				blockTextRaw = textR
+				blockThinkingRaw = thinkR
+				blockNameRaw = nameR
+				blockContentRaw = contR
+				blockDataRaw = dataR
+				i = valEnd
+			} else {
+				valEnd, ok := validJSONValue(dataBytes, valStart)
+				if !ok {
+					return out, false
+				}
+				blockRaw = dataLine[valStart:valEnd]
+				i = valEnd
+			}
 		case "error", "errors", "response", "status", "message", "model", "usage":
-			hasSpecial = true
-			return false
+			return out, false
+		default:
+			valEnd, ok := validJSONValue(dataBytes, valStart)
+			if !ok {
+				return out, false
+			}
+			i = valEnd
 		}
-		return true
-	})
-	if !ok || hasSpecial || !seenType {
+		i = skipJSONWhitespace(dataBytes, i)
+		if i >= len(dataBytes) {
+			return out, false
+		}
+		if dataBytes[i] == ',' {
+			i = skipJSONWhitespace(dataBytes, i+1)
+			continue
+		}
+		if dataBytes[i] == '}' {
+			i = skipJSONWhitespace(dataBytes, i+1)
+			break
+		}
+		return out, false
+	}
+	if i != len(dataBytes) || !seenType {
 		return out, false
 	}
 	switch out.eventType {
@@ -2245,71 +2335,21 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				return out, false
 			}
 		}
-		if seenDelta && len(deltaRaw) > 0 && deltaRaw[0] == '{' {
-			var (
-				seenDeltaType    bool
-				deltaScanInvalid bool
-				textRaw          string
-				thinkingRaw      string
-				partialRaw       string
-				contentRaw       string
-			)
-			deltaOK := jsonForEachMember(deltaRaw, func(key, val string) bool {
-				switch key {
-				case "type":
-					if seenDeltaType {
-						deltaScanInvalid = true
-						return false
-					}
-					seenDeltaType = true
-					dt, plain := jsonPlainString(val)
-					if !plain {
-						deltaScanInvalid = true
-						return false
-					}
-					out.deltaType = dt
-				case "text":
-					if textRaw != "" {
-						deltaScanInvalid = true
-						return false
-					}
-					textRaw = val
-				case "thinking":
-					if thinkingRaw != "" {
-						deltaScanInvalid = true
-						return false
-					}
-					thinkingRaw = val
-				case "partial_json":
-					if partialRaw != "" {
-						deltaScanInvalid = true
-						return false
-					}
-					partialRaw = val
-				case "content":
-					if contentRaw != "" {
-						deltaScanInvalid = true
-						return false
-					}
-					contentRaw = val
+		if seenDelta {
+			if deltaIsObj {
+				switch out.deltaType {
+				case "text_delta":
+					out.deltaPayloadRaw = deltaTextRaw
+				case "thinking_delta":
+					out.deltaPayloadRaw = deltaThinkingRaw
+				case "input_json_delta":
+					out.deltaPayloadRaw = deltaPartialRaw
+				case "compaction_delta":
+					out.deltaPayloadRaw = deltaContentRaw
 				}
-				return true
-			})
-			if !deltaOK || deltaScanInvalid {
+			} else if deltaRaw != "null" {
 				return out, false
 			}
-			switch out.deltaType {
-			case "text_delta":
-				out.deltaPayloadRaw = textRaw
-			case "thinking_delta":
-				out.deltaPayloadRaw = thinkingRaw
-			case "input_json_delta":
-				out.deltaPayloadRaw = partialRaw
-			case "compaction_delta":
-				out.deltaPayloadRaw = contentRaw
-			}
-		} else if seenDelta && deltaRaw != "null" {
-			return out, false
 		}
 		return out, true
 	case "content_block_start":
@@ -2321,84 +2361,190 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				return out, false
 			}
 		}
-		if seenBlock && len(blockRaw) > 0 && blockRaw[0] == '{' {
-			var (
-				seenBlockType    bool
-				blockScanInvalid bool
-				textRaw          string
-				thinkingRaw      string
-				nameRaw          string
-				contentRaw       string
-				dataRaw          string
-			)
-			blockOK := jsonForEachMember(blockRaw, func(key, val string) bool {
-				switch key {
-				case "type":
-					if seenBlockType {
-						blockScanInvalid = true
-						return false
-					}
-					seenBlockType = true
-					bt, plain := jsonPlainString(val)
-					if !plain {
-						blockScanInvalid = true
-						return false
-					}
-					out.blockType = bt
+		if seenBlock {
+			if blockIsObj {
+				switch out.blockType {
 				case "text":
-					if textRaw != "" {
-						blockScanInvalid = true
-						return false
-					}
-					textRaw = val
+					out.blockPayloadRaw = blockTextRaw
 				case "thinking":
-					if thinkingRaw != "" {
-						blockScanInvalid = true
-						return false
-					}
-					thinkingRaw = val
-				case "name":
-					if nameRaw != "" {
-						blockScanInvalid = true
-						return false
-					}
-					nameRaw = val
-				case "content":
-					if contentRaw != "" {
-						blockScanInvalid = true
-						return false
-					}
-					contentRaw = val
-				case "data":
-					if dataRaw != "" {
-						blockScanInvalid = true
-						return false
-					}
-					dataRaw = val
+					out.blockPayloadRaw = blockThinkingRaw
+				case "tool_use", "server_tool_use", "mcp_tool_use":
+					out.blockPayloadRaw = blockNameRaw
+				case "compaction":
+					out.blockPayloadRaw = blockContentRaw
+				case "redacted_thinking":
+					out.blockPayloadRaw = blockDataRaw
 				}
-				return true
-			})
-			if !blockOK || blockScanInvalid {
+			} else if blockRaw != "null" {
 				return out, false
 			}
-			switch out.blockType {
-			case "text":
-				out.blockPayloadRaw = textRaw
-			case "thinking":
-				out.blockPayloadRaw = thinkingRaw
-			case "tool_use", "server_tool_use", "mcp_tool_use":
-				out.blockPayloadRaw = nameRaw
-			case "compaction":
-				out.blockPayloadRaw = contentRaw
-			case "redacted_thinking":
-				out.blockPayloadRaw = dataRaw
-			}
-		} else if seenBlock && blockRaw != "null" {
-			return out, false
 		}
 		return out, true
 	default:
 		return out, false
+	}
+}
+
+func scanAnthropicFastDeltaObject(dataLine string, dataBytes []byte, start int) (end int, deltaType, textRaw, thinkingRaw, partialRaw, contentRaw string, ok bool) {
+	i := skipJSONWhitespace(dataBytes, start+1)
+	if i >= len(dataBytes) {
+		return 0, "", "", "", "", "", false
+	}
+	if dataBytes[i] == '}' {
+		return i + 1, "", "", "", "", "", true
+	}
+	seenType := false
+	for {
+		if i >= len(dataBytes) || dataBytes[i] != '"' {
+			return 0, "", "", "", "", "", false
+		}
+		keyEnd, keyOK := validJSONString(dataBytes, i+1)
+		if !keyOK || bytes.IndexByte(dataBytes[i+1:keyEnd-1], '\\') >= 0 {
+			return 0, "", "", "", "", "", false
+		}
+		key := dataLine[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(dataBytes, keyEnd)
+		if i >= len(dataBytes) || dataBytes[i] != ':' {
+			return 0, "", "", "", "", "", false
+		}
+		i = skipJSONWhitespace(dataBytes, i+1)
+		if i >= len(dataBytes) {
+			return 0, "", "", "", "", "", false
+		}
+		valStart := i
+		valEnd, valOK := validJSONValue(dataBytes, valStart)
+		if !valOK {
+			return 0, "", "", "", "", "", false
+		}
+		val := dataLine[valStart:valEnd]
+		switch key {
+		case "type":
+			if seenType {
+				return 0, "", "", "", "", "", false
+			}
+			seenType = true
+			dt, plain := jsonPlainString(val)
+			if !plain {
+				return 0, "", "", "", "", "", false
+			}
+			deltaType = dt
+		case "text":
+			if textRaw != "" {
+				return 0, "", "", "", "", "", false
+			}
+			textRaw = val
+		case "thinking":
+			if thinkingRaw != "" {
+				return 0, "", "", "", "", "", false
+			}
+			thinkingRaw = val
+		case "partial_json":
+			if partialRaw != "" {
+				return 0, "", "", "", "", "", false
+			}
+			partialRaw = val
+		case "content":
+			if contentRaw != "" {
+				return 0, "", "", "", "", "", false
+			}
+			contentRaw = val
+		}
+		i = skipJSONWhitespace(dataBytes, valEnd)
+		if i >= len(dataBytes) {
+			return 0, "", "", "", "", "", false
+		}
+		if dataBytes[i] == ',' {
+			i = skipJSONWhitespace(dataBytes, i+1)
+			continue
+		}
+		if dataBytes[i] == '}' {
+			return i + 1, deltaType, textRaw, thinkingRaw, partialRaw, contentRaw, true
+		}
+		return 0, "", "", "", "", "", false
+	}
+}
+
+func scanAnthropicFastBlockObject(dataLine string, dataBytes []byte, start int) (end int, blockType, textRaw, thinkingRaw, nameRaw, contentRaw, dataRaw string, ok bool) {
+	i := skipJSONWhitespace(dataBytes, start+1)
+	if i >= len(dataBytes) {
+		return 0, "", "", "", "", "", "", false
+	}
+	if dataBytes[i] == '}' {
+		return i + 1, "", "", "", "", "", "", true
+	}
+	seenType := false
+	for {
+		if i >= len(dataBytes) || dataBytes[i] != '"' {
+			return 0, "", "", "", "", "", "", false
+		}
+		keyEnd, keyOK := validJSONString(dataBytes, i+1)
+		if !keyOK || bytes.IndexByte(dataBytes[i+1:keyEnd-1], '\\') >= 0 {
+			return 0, "", "", "", "", "", "", false
+		}
+		key := dataLine[i+1 : keyEnd-1]
+		i = skipJSONWhitespace(dataBytes, keyEnd)
+		if i >= len(dataBytes) || dataBytes[i] != ':' {
+			return 0, "", "", "", "", "", "", false
+		}
+		i = skipJSONWhitespace(dataBytes, i+1)
+		if i >= len(dataBytes) {
+			return 0, "", "", "", "", "", "", false
+		}
+		valStart := i
+		valEnd, valOK := validJSONValue(dataBytes, valStart)
+		if !valOK {
+			return 0, "", "", "", "", "", "", false
+		}
+		val := dataLine[valStart:valEnd]
+		switch key {
+		case "type":
+			if seenType {
+				return 0, "", "", "", "", "", "", false
+			}
+			seenType = true
+			bt, plain := jsonPlainString(val)
+			if !plain {
+				return 0, "", "", "", "", "", "", false
+			}
+			blockType = bt
+		case "text":
+			if textRaw != "" {
+				return 0, "", "", "", "", "", "", false
+			}
+			textRaw = val
+		case "thinking":
+			if thinkingRaw != "" {
+				return 0, "", "", "", "", "", "", false
+			}
+			thinkingRaw = val
+		case "name":
+			if nameRaw != "" {
+				return 0, "", "", "", "", "", "", false
+			}
+			nameRaw = val
+		case "content":
+			if contentRaw != "" {
+				return 0, "", "", "", "", "", "", false
+			}
+			contentRaw = val
+		case "data":
+			if dataRaw != "" {
+				return 0, "", "", "", "", "", "", false
+			}
+			dataRaw = val
+		}
+		i = skipJSONWhitespace(dataBytes, valEnd)
+		if i >= len(dataBytes) {
+			return 0, "", "", "", "", "", "", false
+		}
+		if dataBytes[i] == ',' {
+			i = skipJSONWhitespace(dataBytes, i+1)
+			continue
+		}
+		if dataBytes[i] == '}' {
+			return i + 1, blockType, textRaw, thinkingRaw, nameRaw, contentRaw, dataRaw, true
+		}
+		return 0, "", "", "", "", "", "", false
 	}
 }
 

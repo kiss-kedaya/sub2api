@@ -1045,7 +1045,11 @@ func TestFilterThinkingBlocksMatchesLegacy(t *testing.T) {
 			original := append([]byte(nil), body...)
 			want := legacyFilterThinkingBlocksInternal(body)
 			got := filterThinkingBlocksInternal(body, false)
-			require.Equalf(t, string(want), string(got), "body %s", doc)
+			if sameBytes(want, body) {
+				require.Equalf(t, string(want), string(got), "body %s", doc)
+			} else {
+				require.JSONEqf(t, string(want), string(got), "body %s", doc)
+			}
 			require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, body %s", doc)
 			require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
 			if !bytes.Equal(want, body) {
@@ -1625,8 +1629,18 @@ func FuzzFilterThinkingBlocksBody(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte) {
 		want := legacyFilterThinkingBlocksInternal(body)
 		got := filterThinkingBlocksInternal(body, false)
-		if !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
+		if sameBytes(want, body) != sameBytes(got, body) {
 			t.Fatalf("body %q: legacy %q, got %q", body, want, got)
+		}
+		if sameBytes(want, body) {
+			if !bytes.Equal(want, got) {
+				t.Fatalf("body %q: legacy %q, got %q", body, want, got)
+			}
+			return
+		}
+		eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+		if eqErr != nil || !eq {
+			t.Fatalf("body %q: legacy %q, got %q (err=%v)", body, want, got, eqErr)
 		}
 	})
 }

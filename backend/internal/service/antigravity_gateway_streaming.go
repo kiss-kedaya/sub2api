@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -63,11 +64,74 @@ func resolveAntigravityClaudeErrorSignal(sig geminiResponseSignal, raw []byte) (
 	return status, errType, errMsg
 }
 
-func (s *AntigravityGatewayService) observeAntigravityGeminiSSELine(c *gin.Context, line string) {
-	observer := upstreamResponseModelObserverFromContext(c)
-	if observer == nil {
-		observer = beginUpstreamResponseModelObservation(c)
+var (
+	antigravityModelVersionKeyBytes = []byte(`"modelVersion"`)
+	antigravityUnicodeEscapeBytes   = []byte(`\u`)
+)
+
+// antigravityGeminiModelObserver caches the gin context observer and short-circuits
+// repeated identical modelVersion chunks in a single SIMD pass while strictly
+// preserving conflict detection whenever a different modelVersion appears.
+type antigravityGeminiModelObserver struct {
+	observer       *upstreamResponseModelObserver
+	lastModel      string
+	sameCompactPat []byte
+	sameSpacedPat  []byte
+}
+
+func newAntigravityGeminiModelObserver(c *gin.Context) antigravityGeminiModelObserver {
+	obs := upstreamResponseModelObserverFromContext(c)
+	if obs == nil {
+		obs = beginUpstreamResponseModelObservation(c)
 	}
+	o := antigravityGeminiModelObserver{observer: obs}
+	o.syncCache()
+	return o
+}
+
+func (o *antigravityGeminiModelObserver) syncCache() {
+	if o.observer == nil {
+		return
+	}
+	m := o.observer.Model()
+	if m == "" || m == o.lastModel {
+		return
+	}
+	o.lastModel = m
+	o.sameCompactPat = make([]byte, 0, len(antigravityModelVersionKeyBytes)+len(m)+3)
+	o.sameCompactPat = append(o.sameCompactPat, `"modelVersion":"`...)
+	o.sameCompactPat = append(o.sameCompactPat, m...)
+	o.sameCompactPat = append(o.sameCompactPat, '"')
+	o.sameSpacedPat = make([]byte, 0, len(antigravityModelVersionKeyBytes)+len(m)+4)
+	o.sameSpacedPat = append(o.sameSpacedPat, `"modelVersion": "`...)
+	o.sameSpacedPat = append(o.sameSpacedPat, m...)
+	o.sameSpacedPat = append(o.sameSpacedPat, '"')
+}
+
+func (o *antigravityGeminiModelObserver) observePayloadBytes(payload []byte) {
+	if o.observer == nil || len(payload) == 0 {
+		return
+	}
+	idx := bytes.Index(payload, antigravityModelVersionKeyBytes)
+	if idx < 0 {
+		if !bytes.Contains(payload, antigravityUnicodeEscapeBytes) {
+			return
+		}
+		o.observer.ObserveGemini(payload)
+		o.syncCache()
+		return
+	}
+	if o.lastModel != "" &&
+		(bytes.HasPrefix(payload[idx:], o.sameCompactPat) || bytes.HasPrefix(payload[idx:], o.sameSpacedPat)) &&
+		!bytes.Contains(payload[idx+len(antigravityModelVersionKeyBytes):], antigravityModelVersionKeyBytes) &&
+		!bytes.Contains(payload, antigravityUnicodeEscapeBytes) {
+		return
+	}
+	o.observer.ObserveGemini(payload)
+	o.syncCache()
+}
+
+func (o *antigravityGeminiModelObserver) observeLine(line string) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "data:") {
 		return
@@ -76,11 +140,12 @@ func (s *AntigravityGatewayService) observeAntigravityGeminiSSELine(c *gin.Conte
 	if payload == "" || payload == "[DONE]" {
 		return
 	}
-	// Observe the original payload: ObserveGemini supports both the v1internal
-	// wrapper and direct Gemini response shapes. The main stream handler will
-	// unwrap the same line for business processing, so unwrapping here would be
-	// duplicate work on every SSE event.
-	observer.ObserveGemini([]byte(payload))
+	o.observePayloadBytes(unsafe.Slice(unsafe.StringData(payload), len(payload)))
+}
+
+func (s *AntigravityGatewayService) observeAntigravityGeminiSSELine(c *gin.Context, line string) {
+	o := newAntigravityGeminiModelObserver(c)
+	o.observeLine(line)
 }
 
 // antigravityClientWriter 封装流式响应的客户端写入，自动检测断开并标记。
@@ -91,13 +156,17 @@ type antigravityClientWriter struct {
 	disconnected     bool
 	prefix           string // 日志前缀，标识来源方法
 	beforeFirstWrite func()
+	hasPendingEvents func() bool
+	firstFlushed     bool
+	pendingFlush     bool
 }
 
 func newAntigravityClientWriter(w gin.ResponseWriter, flusher http.Flusher, prefix string) *antigravityClientWriter {
 	return &antigravityClientWriter{w: w, flusher: flusher, prefix: prefix}
 }
 
-// Write 写入数据到客户端，写入失败时标记断开并返回 false
+// Write 写入数据到客户端，写入失败时标记断开并返回 false。
+// 首帧立即 Flush 保证 TTFT，随后当 pump 缓冲队列还有待消费帧时合并 Flush。
 func (cw *antigravityClientWriter) Write(p []byte) bool {
 	if cw.disconnected {
 		return false
@@ -107,8 +176,24 @@ func (cw *antigravityClientWriter) Write(p []byte) bool {
 		cw.markDisconnected()
 		return false
 	}
-	cw.flusher.Flush()
+	if !cw.firstFlushed || cw.hasPendingEvents == nil || !cw.hasPendingEvents() {
+		cw.flusher.Flush()
+		cw.firstFlushed = true
+		cw.pendingFlush = false
+	} else {
+		cw.pendingFlush = true
+	}
 	return true
+}
+
+// Flush 刷出已合并但尚未 Flush 的下游数据。
+func (cw *antigravityClientWriter) Flush() {
+	if cw.disconnected || !cw.pendingFlush {
+		return
+	}
+	cw.flusher.Flush()
+	cw.firstFlushed = true
+	cw.pendingFlush = false
 }
 
 // Fprintf 格式化写入数据到客户端，写入失败时标记断开并返回 false
@@ -122,6 +207,8 @@ func (cw *antigravityClientWriter) Fprintf(format string, args ...any) bool {
 		return false
 	}
 	cw.flusher.Flush()
+	cw.firstFlushed = true
+	cw.pendingFlush = false
 	return true
 }
 
@@ -336,7 +423,7 @@ func parseAntigravityCollectSSELine(line string, upstreamEventType *string) (str
 }
 
 func (s *AntigravityGatewayService) unwrapAntigravityPayload(payload string) (origBytes, inner, rawBytes []byte, parseErr error) {
-	origBytes = []byte(payload)
+	origBytes = unsafe.Slice(unsafe.StringData(payload), len(payload))
 	inner, parseErr = s.unwrapV1InternalResponse(origBytes)
 	rawBytes = origBytes
 	if parseErr == nil && inner != nil {
@@ -485,14 +572,17 @@ type antigravityStreamLoopSpec struct {
 func runAntigravityStreamLoop(spec antigravityStreamLoopSpec) (*antigravityStreamResult, error) {
 	for {
 		if spec.cw.Disconnected() || geminiClientGone(spec.c) {
+			spec.cw.Flush()
 			return spec.disconnectResult(), nil
 		}
 		select {
 		case ev, ok := <-spec.pump.events:
 			if !ok {
+				spec.cw.Flush()
 				return spec.onEOF()
 			}
 			if ev.err != nil {
+				spec.cw.Flush()
 				if errors.Is(ev.err, errAntigravitySSEPanic) {
 					if spec.sendErrorEventOnPanic {
 						spec.errSender.send("stream_read_error")
@@ -520,12 +610,17 @@ func runAntigravityStreamLoop(spec antigravityStreamLoopSpec) (*antigravityStrea
 				return spec.buildErrorResult(false), readErr
 			}
 			if r, e, stop := spec.onLine(ev.line); stop {
+				spec.cw.Flush()
 				return r, e
+			}
+			if len(spec.pump.events) == 0 {
+				spec.cw.Flush()
 			}
 		case <-spec.pump.intervalCh:
 			if !spec.pump.isIntervalExpired() {
 				continue
 			}
+			spec.cw.Flush()
 			if spec.cw.Disconnected() || geminiClientGone(spec.c) {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (%s), returning collected usage", spec.prefix)
 				return spec.disconnectResult(), nil
@@ -539,6 +634,7 @@ func runAntigravityStreamLoop(spec antigravityStreamLoopSpec) (*antigravityStrea
 			spec.errSender.send("stream_timeout")
 			return spec.buildTimeoutResult(), fmt.Errorf("stream data interval timeout")
 		case <-spec.keepaliveCh:
+			spec.cw.Flush()
 			if r, e, stop := spec.onKeepalive(); stop {
 				return r, e
 			}
@@ -589,7 +685,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 		keepaliveCh = keepaliveTimer.C
 	}
 
+	modelObserver := newAntigravityGeminiModelObserver(c)
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity gemini")
+	cw.hasPendingEvents = func() bool { return len(pump.events) > 0 }
 	errSender := &antigravityStreamErrorSender{c: c, flusher: flusher, cw: cw, directOutcome: directOutcome}
 	framer := geminiNativeSSEFramer{appendNewline: true, translateCommentToPing: keepaliveInterval == 0}
 	nonBillableUpstreamError := false
@@ -621,19 +719,22 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			return buildAntigravityStreamResult(usage, firstTokenMs, cw.Disconnected() || geminiClientGone(c), &meter, sawFinishReason, nonBillableUpstreamError), nil
 		},
 		onLine: func(line string) (*antigravityStreamResult, error, bool) {
-			s.observeAntigravityGeminiSSELine(c, line)
 			kind, payload, framed := framer.Classify(line)
 			switch kind {
 			case geminiSSELineSkip:
 				return nil, nil, false
 			case geminiSSELineEmit, geminiSSELineOther:
+				if kind == geminiSSELineOther {
+					modelObserver.observeLine(line)
+				}
 				cw.Write(framed)
 				lastDataAt = time.Now()
 				return nil, nil, false
 			}
 
-			// 解包 v1internal 响应
+			// 解包 v1internal 响应（零拷贝切片）
 			origBytes, _, rawBytes, _ := s.unwrapAntigravityPayload(payload)
+			modelObserver.observePayloadBytes(origBytes)
 
 			isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
 			if isKeepaliveObj && framer.SuppressKeepalive() {
@@ -756,6 +857,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	nonBillableUpstreamError := false
 	var lastError map[string]any
 	lastErrorStatus := 0
+	modelObserver := newAntigravityGeminiModelObserver(c)
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 
 	if earlyRes, earlyErr, stopped := runAntigravityCollectLoop(antigravityCollectLoopSpec{
@@ -771,13 +873,13 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			return nonBillableUpstreamError && lastError != nil
 		},
 		onLine: func(line string) (*antigravityStreamResult, error, bool) {
-			s.observeAntigravityGeminiSSELine(c, line)
 			payload, ok := parseAntigravityCollectSSELine(line, &upstreamEventType)
 			if !ok {
 				return nil, nil, false
 			}
 
 			origBytes, inner, rawBytes, parseErr := s.unwrapAntigravityPayload(payload)
+			modelObserver.observePayloadBytes(origBytes)
 			sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 			if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
@@ -1200,6 +1302,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	nonBillableUpstreamError := false
 	var errorSignal geminiResponseSignal
 	var errorRaw []byte
+	modelObserver := newAntigravityGeminiModelObserver(c)
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 
 	if earlyRes, earlyErr, stopped := runAntigravityCollectLoop(antigravityCollectLoopSpec{
@@ -1272,7 +1375,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 					return res, wrapStreamOutputHoldTopUpFailure(topUpErr), true
 				}
 			}
-			upstreamResponseModelObserverFromContext(c).ObserveGemini(inner)
+			modelObserver.observePayloadBytes(inner)
 
 			var parsed map[string]any
 			if err := json.Unmarshal(inner, &parsed); err != nil {
@@ -1446,7 +1549,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	}
 	lastDataAt := time.Now()
 
+	modelObserver := newAntigravityGeminiModelObserver(c)
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
+	cw.hasPendingEvents = func() bool { return len(pump.events) > 0 }
 	errSender := &antigravityStreamErrorSender{c: c, flusher: flusher, cw: cw, directOutcome: directOutcome}
 
 	finishUsage := func() *ClaudeUsage {
@@ -1575,7 +1680,8 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				if payload != "" && payload != "[DONE]" {
-					payloadBytes := []byte(payload)
+					payloadBytes := unsafe.Slice(unsafe.StringData(payload), len(payload))
+					modelObserver.observePayloadBytes(payloadBytes)
 					if upstreamEventType == "error" || geminiPayloadMayCarrySignal(payloadBytes) || bytes.Contains(payloadBytes, []byte(`"failed"`)) || bytes.Contains(payloadBytes, []byte(`"response.failed"`)) {
 						_, _, rawBytes, _ := s.unwrapAntigravityPayload(payload)
 						sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
@@ -1607,8 +1713,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 						}
 					}
 				}
+			} else {
+				modelObserver.observeLine(line)
 			}
-			s.observeAntigravityGeminiSSELine(c, line)
 			if geminiSSELineHasFinishReason(line) {
 				sawFinishReason = true
 			}
@@ -1617,10 +1724,20 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			claudeEvents := processor.ProcessLine(trimmed)
 			if len(claudeEvents) > 0 {
 				if !msgIDObserved {
-					if obs := upstreamResponseModelObserverFromContext(c); obs != nil {
-						for _, claudeLine := range strings.Split(string(claudeEvents), "\n") {
-							if data, ok := extractAnthropicSSEDataLine(claudeLine); ok {
-								if id := firstValidTrimmedGJSONString([]byte(strings.TrimSpace(data)), "message.id", "id"); id != "" {
+					if obs := modelObserver.observer; obs != nil {
+						rem := claudeEvents
+						for len(rem) > 0 {
+							var claudeLineBytes []byte
+							if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+								claudeLineBytes = rem[:nl]
+								rem = rem[nl+1:]
+							} else {
+								claudeLineBytes = rem
+								rem = nil
+							}
+							if data, ok := extractAnthropicSSEDataLine(jsonView(claudeLineBytes)); ok {
+								trimmedData := strings.TrimSpace(data)
+								if id := firstValidTrimmedGJSONString(unsafe.Slice(unsafe.StringData(trimmedData), len(trimmedData)), "message.id", "id"); id != "" {
 									obs.ObserveMessageID(id)
 									msgIDObserved = true
 									break

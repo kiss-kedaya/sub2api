@@ -125,11 +125,8 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		finalBetaHeader, finalBetaShouldSet = beta, true
 	}
 
-	// 能力维度 body sanitize：与最终 anthropic-beta header 对称
+	// 能力维度 body sanitize：与最终 anthropic-beta header 对称（已含 fallbacks / fallback_credit_token）
 	if sanitized, changed := sanitizeAnthropicBodyForBetaTokens(body, finalBetaHeader); changed {
-		body = sanitized
-	}
-	if sanitized, changed := sanitizeAnthropicFallbackFields(body, finalBetaHeader); changed {
 		body = sanitized
 	}
 

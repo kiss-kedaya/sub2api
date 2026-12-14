@@ -1047,6 +1047,7 @@ func newCompatClientWatch(c *gin.Context, body io.Closer) *compatClientWatch {
 	if w.ctx == nil || w.ctx.Done() == nil {
 		return w
 	}
+	grace := compatPostTerminalEOFDrainGrace
 	go func() {
 		select {
 		case <-w.ctx.Done():
@@ -1069,7 +1070,7 @@ func newCompatClientWatch(c *gin.Context, body io.Closer) *compatClientWatch {
 			// Keep resp.Body open briefly so healthy upstreams send trailing EOF
 			// and recycle keep-alive connections, then close it so synchronous
 			// readers cannot hang on an open socket — without marking gone.
-			timer := time.NewTimer(compatPostTerminalEOFDrainGrace)
+			timer := time.NewTimer(grace)
 			defer timer.Stop()
 			select {
 			case <-w.stop:

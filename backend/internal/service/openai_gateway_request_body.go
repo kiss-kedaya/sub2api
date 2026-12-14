@@ -1650,13 +1650,15 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(c *gin.Context, body []byte,
 		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse)
 	}
 
-	// Only reasoning metadata needs decoding. Keep items slice nil while nothing
+	// Only reasoning metadata needs rewriting. Keep items slice nil while nothing
 	// changes so no-op requests incur zero heap allocations.
-	var items []string
-	unchangedCount := 0
-	changed := false
-	fallback := false
-	var itemErr error
+	var (
+		items          []string
+		itemBuf        []byte
+		unchangedCount int
+		changed        bool
+		fallback       bool
+	)
 
 	ensureItems := func() {
 		if items != nil {
@@ -1772,38 +1774,52 @@ func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(c *gin.Context, body []byte,
 			return true
 		}
 
-		var decoded map[string]any
-		if err := decodeOpenAIJSONUseNumber(unsafe.Slice(unsafe.StringData(elem), len(elem)), &decoded); err != nil {
-			itemErr = err
+		// Rewrite the reasoning/call item via byte-spans so large encrypted_content
+		// payloads are copied verbatim without decoding into map[string]any.
+		elemBytes := unsafe.Slice(unsafe.StringData(elem), len(elem))
+		itemBuf = append(itemBuf[:0], '{')
+		firstMember := true
+		summaryWritten := false
+		rewroteOK := jsonForEachMemberSpan(elemBytes, 0, len(elemBytes), func(k string, _, _, memberStart, memberEnd int) bool {
+			if stripID && k == "id" {
+				return true
+			}
+			if stripCallID && k == "call_id" {
+				return true
+			}
+			if !firstMember {
+				itemBuf = append(itemBuf, ',')
+			}
+			firstMember = false
+			if addSummary && k == "summary" {
+				itemBuf = append(itemBuf, `"summary":[]`...)
+				summaryWritten = true
+				return true
+			}
+			itemBuf = append(itemBuf, elemBytes[memberStart:memberEnd]...)
+			return true
+		})
+		if !rewroteOK {
+			fallback = true
 			return false
 		}
-		if stripID {
-			delete(decoded, "id")
+		if addSummary && !summaryWritten {
+			if !firstMember {
+				itemBuf = append(itemBuf, ',')
+			}
+			itemBuf = append(itemBuf, `"summary":[]`...)
 		}
-		if addSummary {
-			decoded["summary"] = []any{}
-		}
-		if stripCallID {
-			delete(decoded, "call_id")
-		}
-		encoded, err := marshalOpenAIUpstreamJSON(decoded)
-		if err != nil {
-			itemErr = err
-			return false
-		}
+		itemBuf = append(itemBuf, '}')
 		if !changed {
 			ensureItems()
 			changed = true
 		}
-		items = append(items, string(encoded))
+		items = append(items, string(itemBuf))
 		return true
 	})
 
 	if !walkOK || fallback {
 		return normalizeOpenAIAPIKeyStoreFalseReasoningReplayDecoded(body, knownStoreFalse)
-	}
-	if itemErr != nil {
-		return body, false, fmt.Errorf("normalize API-key store=false reasoning replay: %w", itemErr)
 	}
 	if !changed {
 		return body, false, nil
@@ -4065,18 +4081,105 @@ func validateGPT61SolCompatRequest(body []byte, model string) error {
 }
 
 func validateGPT61RawEffort(body []byte, model string) error {
+	if len(body) == 0 {
+		return nil
+	}
 	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
 		return nil
 	}
+	var (
+		reasoningRaw       string
+		reasoningEffortRaw string
+		outputConfigRaw    string
+		thinkingRaw        string
+		modelRaw           string
+		seenReasoning      bool
+		seenReasonEffort   bool
+		seenOutputConfig   bool
+		seenThinking       bool
+		seenModel          bool
+		dup                bool
+	)
+	if jsonForEachMember(jsonView(body), func(k, v string) bool {
+		switch k {
+		case "reasoning":
+			if seenReasoning {
+				dup = true
+				return false
+			}
+			seenReasoning = true
+			reasoningRaw = v
+		case "reasoning_effort":
+			if seenReasonEffort {
+				dup = true
+				return false
+			}
+			seenReasonEffort = true
+			reasoningEffortRaw = v
+		case "output_config":
+			if seenOutputConfig {
+				dup = true
+				return false
+			}
+			seenOutputConfig = true
+			outputConfigRaw = v
+		case "thinking":
+			if seenThinking {
+				dup = true
+				return false
+			}
+			seenThinking = true
+			thinkingRaw = v
+		case "model":
+			if seenModel {
+				dup = true
+				return false
+			}
+			seenModel = true
+			modelRaw = v
+		}
+		return true
+	}) && !dup {
+		if seenReasoning && len(reasoningRaw) > 0 && reasoningRaw[0] == '{' {
+			if err := openai.ValidateGPT61ReasoningEffort(model, gjson.Get(reasoningRaw, "effort").String()); err != nil {
+				return err
+			}
+		}
+		if seenReasonEffort {
+			val := gjson.Parse(reasoningEffortRaw).String()
+			if err := openai.ValidateGPT61ReasoningEffort(model, val); err != nil {
+				return err
+			}
+		}
+		if seenOutputConfig && len(outputConfigRaw) > 0 && outputConfigRaw[0] == '{' {
+			if err := openai.ValidateGPT61ReasoningEffort(model, gjson.Get(outputConfigRaw, "effort").String()); err != nil {
+				return err
+			}
+		}
+		if seenThinking && len(thinkingRaw) > 0 && thinkingRaw[0] == '{' && gjson.Get(thinkingRaw, "type").String() == "disabled" {
+			return openai.ValidateGPT61ReasoningEffort(model, "none")
+		}
+		if seenModel {
+			requestedModel := gjson.Parse(modelRaw).String()
+			lower := strings.ToLower(requestedModel)
+			for _, effort := range []string{"none", "minimal"} {
+				if strings.HasSuffix(lower, "-"+effort) {
+					return openai.ValidateGPT61ReasoningEffort(model, effort)
+				}
+			}
+		}
+		return nil
+	}
+	view := jsonView(body)
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-		if err := openai.ValidateGPT61ReasoningEffort(model, gjson.GetBytes(body, path).String()); err != nil {
+		if err := openai.ValidateGPT61ReasoningEffort(model, gjson.Get(view, path).String()); err != nil {
 			return err
 		}
 	}
-	if gjson.GetBytes(body, "thinking.type").String() == "disabled" {
+	if gjson.Get(view, "thinking.type").String() == "disabled" {
 		return openai.ValidateGPT61ReasoningEffort(model, "none")
 	}
-	requestedModel := gjson.GetBytes(body, "model").String()
+	requestedModel := gjson.Get(view, "model").String()
 	for _, effort := range []string{"none", "minimal"} {
 		if strings.HasSuffix(strings.ToLower(requestedModel), "-"+effort) {
 			return openai.ValidateGPT61ReasoningEffort(model, effort)
