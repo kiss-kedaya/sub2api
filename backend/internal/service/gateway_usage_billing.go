@@ -90,6 +90,16 @@ func (s *GatewayService) resolveAPIKeyRateMultiplier(ctx context.Context, apiKey
 	return rate
 }
 
+// ResolveSelfOperatedSnapshot captures the request-start self-operated snapshot
+// for apiKey/group, honoring L2 per-user subsite_user_group_rates overrides.
+func (s *GatewayService) ResolveSelfOperatedSnapshot(ctx context.Context, apiKey *APIKey, group *Group) *SubsiteSelfOperatedSnapshot {
+	var subsiteSvc *SubsiteService
+	if s != nil {
+		subsiteSvc = s.subsiteService
+	}
+	return ResolveSubsiteSelfOperatedSnapshotForAPIKey(ctx, subsiteSvc, apiKey, group)
+}
+
 // getUserGroupRateMultiplierSnapshotOnly is used by request admission code
 // that has opted into the immutable scheduler snapshot contract. It reuses a
 // warm local override but never falls through to PostgreSQL. Usage billing
@@ -1550,10 +1560,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	subsiteSnap := input.SubsiteSnapshot
 	if subsiteSnap == nil || !subsiteSnap.IsSelfOperated {
-		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil)
+		var resolvedSelfOpRate *float64
+		if subsiteRes.Applied {
+			r := multiplier
+			resolvedSelfOpRate = &r
+		}
+		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, resolvedSelfOpRate)
 	}
 	if subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
 		multiplier = *subsiteSnap.EffectiveRate
+		if subsiteRes.Applied {
+			subsiteRes.EffectiveRate = multiplier
+			subsiteRes.FloorRate = multiplier
+		}
 	}
 	if claudeFallback {
 		var replaced bool

@@ -203,7 +203,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				abortWithGoogleError(c, http.StatusForbidden, "Team API keys are not supported on this group")
 				return
 			}
-			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
+			selfOperatedSnap = apiKeyService.ResolveSelfOperatedSnapshot(c.Request.Context(), apiKey)
 			c.Request = c.Request.WithContext(service.WithSubsiteSelfOperatedSnapshot(c.Request.Context(), selfOperatedSnap))
 		}
 

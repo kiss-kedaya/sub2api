@@ -587,6 +587,20 @@ func (s *APIKeyService) ApplySubsiteRuntimeGroupConstraints(ctx context.Context,
 	applySubsiteRuntimeGroupConstraints(ctx, s.subsiteService, apiKey)
 }
 
+// ResolveSelfOperatedSnapshot captures the request-start self-operated snapshot
+// for apiKey, honoring L2 per-user subsite_user_group_rates overrides.
+func (s *APIKeyService) ResolveSelfOperatedSnapshot(ctx context.Context, apiKey *APIKey) *SubsiteSelfOperatedSnapshot {
+	var subsiteSvc *SubsiteService
+	if s != nil {
+		subsiteSvc = s.subsiteService
+	}
+	var group *Group
+	if apiKey != nil {
+		group = apiKey.Group
+	}
+	return ResolveSubsiteSelfOperatedSnapshotForAPIKey(ctx, subsiteSvc, apiKey, group)
+}
+
 // OverlaySubsiteGroupForAPIKey overlays subsite DisplayName, Description, and
 // L1 retail RateMultiplier on a cloned Group copy attached to a user-facing APIKey.
 func (s *APIKeyService) OverlaySubsiteGroupForAPIKey(ctx context.Context, key *APIKey) {

@@ -2524,11 +2524,24 @@ func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, lookup openAIWSA
 }
 
 func resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx context.Context, turnKey *service.APIKey) (context.Context, context.Context, error) {
+	return resolveOpenAIWSTurnSelfOperatedContextWithResolver(ctx, turnBillingCtx, turnKey, nil)
+}
+
+func resolveOpenAIWSTurnSelfOperatedContextWithResolver(
+	ctx, turnBillingCtx context.Context,
+	turnKey *service.APIKey,
+	resolveSnap func(context.Context, *service.APIKey) *service.SubsiteSelfOperatedSnapshot,
+) (context.Context, context.Context, error) {
 	if turnKey != nil && turnKey.Group != nil && turnKey.Group.IsSelfOperated() {
 		if turnKey.TeamID != nil && *turnKey.TeamID > 0 {
 			return ctx, turnBillingCtx, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "team api keys are not supported on this group", service.ErrTeamSelfOperatedNotSupported)
 		}
-		snap := service.ResolveSubsiteSelfOperatedSnapshot(turnKey.Group, nil)
+		var snap *service.SubsiteSelfOperatedSnapshot
+		if resolveSnap != nil {
+			snap = resolveSnap(ctx, turnKey)
+		} else {
+			snap = service.ResolveSubsiteSelfOperatedSnapshot(turnKey.Group, nil)
+		}
 		ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, snap)
 		turnBillingCtx = service.WithSubsiteSelfOperatedSnapshot(turnBillingCtx, snap)
 		return ctx, turnBillingCtx, nil
@@ -4023,7 +4036,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if turn > 1 {
 						var soErr error
-						ctx, turnBillingCtx, soErr = resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx, turnKey)
+						var resolveSnap func(context.Context, *service.APIKey) *service.SubsiteSelfOperatedSnapshot
+						if h.apiKeyService != nil {
+							resolveSnap = h.apiKeyService.ResolveSelfOperatedSnapshot
+						} else if h.gatewayService != nil {
+							resolveSnap = func(c context.Context, k *service.APIKey) *service.SubsiteSelfOperatedSnapshot {
+								if k == nil {
+									return nil
+								}
+								return h.gatewayService.ResolveSelfOperatedSnapshot(c, k, k.Group)
+							}
+						}
+						ctx, turnBillingCtx, soErr = resolveOpenAIWSTurnSelfOperatedContextWithResolver(ctx, turnBillingCtx, turnKey, resolveSnap)
 						if soErr != nil {
 							return soErr
 						}

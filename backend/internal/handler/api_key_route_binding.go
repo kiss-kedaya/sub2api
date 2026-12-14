@@ -93,7 +93,15 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 			if selected.TeamID != nil && *selected.TeamID > 0 {
 				return service.ErrTeamSelfOperatedNotSupported
 			}
-			ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, service.ResolveSubsiteSelfOperatedSnapshot(selected.Group, nil))
+			var selfOpSnap *service.SubsiteSelfOperatedSnapshot
+			if resolver, ok := gateway.(interface {
+				ResolveSelfOperatedSnapshot(context.Context, *service.APIKey, *service.Group) *service.SubsiteSelfOperatedSnapshot
+			}); ok && resolver != nil {
+				selfOpSnap = resolver.ResolveSelfOperatedSnapshot(ctx, selected, selected.Group)
+			} else {
+				selfOpSnap = service.ResolveSubsiteSelfOperatedSnapshot(selected.Group, nil)
+			}
+			ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, selfOpSnap)
 		} else {
 			ctx = service.ClearSubsiteSelfOperatedSnapshot(ctx)
 		}
