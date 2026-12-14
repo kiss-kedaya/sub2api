@@ -33,7 +33,11 @@ func (r *groupQualityCheckRepository) GetSettings(ctx context.Context, groupID i
 		SELECT group_id, enabled, interval_minutes, last_run_at, created_at, updated_at
 		FROM group_quality_check_settings WHERE group_id = $1
 	`, groupID)
-	return scanGroupQualityCheckSettings(row)
+	settings, err := scanGroupQualityCheckSettings(row)
+	if err == sql.ErrNoRows {
+		return nil, service.ErrGroupQualitySettingsNotFound
+	}
+	return settings, err
 }
 
 func (r *groupQualityCheckRepository) ListAllSettings(ctx context.Context) ([]*service.GroupQualityCheckSettings, error) {

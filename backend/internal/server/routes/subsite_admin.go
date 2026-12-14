@@ -228,6 +228,13 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfAccounts.POST("/:id/upstream-request-id-header/detect", stepUp, heavy, h.SubsiteAdmin.DetectSelfOperatedAccountUpstreamRequestIDHeader)
 	selfAccounts.POST("/:id/upstream-billing-probe", heavy, h.SubsiteAdmin.ProbeSelfOperatedAccountUpstreamBilling)
 	selfAccounts.PUT("/:id/upstream-billing-probe", stepUp, h.SubsiteAdmin.SetSelfOperatedAccountUpstreamBillingProbeEnabled)
+	selfAccounts.GET("/:id/scheduled-test-plans", h.SubsiteAdmin.ListSelfOperatedScheduledTestPlans)
+
+	selfScheduled := group.Group("/self-operated/scheduled-test-plans")
+	selfScheduled.POST("", stepUp, heavy, h.SubsiteAdmin.CreateSelfOperatedScheduledTestPlan)
+	selfScheduled.PUT("/:id", stepUp, heavy, h.SubsiteAdmin.UpdateSelfOperatedScheduledTestPlan)
+	selfScheduled.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedScheduledTestPlan)
+	selfScheduled.GET("/:id/results", heavy, h.SubsiteAdmin.ListSelfOperatedScheduledTestResults)
 
 	selfGroups := group.Group("/self-operated/groups")
 	selfGroups.GET("", h.SubsiteAdmin.ListSelfOperatedGroups)
@@ -243,6 +250,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfGroups.PUT("/:id/accounts", stepUp, h.SubsiteAdmin.BindSelfOperatedGroupAccounts)
 	selfGroups.GET("/:id/auto-priority/preview", h.SubsiteAdmin.PreviewSelfOperatedGroupAutoPriority)
 	selfGroups.POST("/:id/auto-priority", stepUp, h.SubsiteAdmin.AutoConfigureSelfOperatedGroupPriority)
+	selfGroups.GET("/:id/quality-check", h.SubsiteAdmin.GetSelfOperatedGroupQualityCheck)
+	selfGroups.PUT("/:id/quality-check", stepUp, h.SubsiteAdmin.SetSelfOperatedGroupQualityCheck)
 	selfGroups.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedGroup)
 
 	// Self-Operated Channel Pricing + Peak/Valley (R5 Part A)

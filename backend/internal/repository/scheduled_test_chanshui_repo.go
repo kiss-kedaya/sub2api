@@ -54,3 +54,37 @@ func (r *scheduledTestPlanRepository) DeferChanshuiPlan(ctx context.Context, id 
 	_, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, id, next)
 	return err
 }
+
+func (r *scheduledTestPlanRepository) ClaimSubsiteAuditGate(ctx context.Context, subsiteID int64, cooldown time.Duration) (bool, error) {
+	if subsiteID <= 0 {
+		return false, nil
+	}
+	secs := int64(cooldown / time.Second)
+	if secs <= 0 {
+		secs = int64((5 * time.Minute) / time.Second)
+	}
+	result, err := r.db.ExecContext(ctx, `
+		INSERT INTO subsite_scheduled_test_audit_gates (subsite_id, next_allowed_at)
+		VALUES ($1, NOW() + ($2 * INTERVAL '1 second'))
+		ON CONFLICT (subsite_id) DO UPDATE
+		SET next_allowed_at = NOW() + ($2 * INTERVAL '1 second')
+		WHERE subsite_scheduled_test_audit_gates.next_allowed_at <= NOW()
+	`, subsiteID, secs)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (r *scheduledTestPlanRepository) ReleaseSubsiteAuditGate(ctx context.Context, subsiteID int64) error {
+	if subsiteID <= 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE subsite_scheduled_test_audit_gates
+		SET next_allowed_at = NOW()
+		WHERE subsite_id = $1
+	`, subsiteID)
+	return err
+}

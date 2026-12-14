@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/robfig/cron/v3"
 )
 
@@ -19,8 +20,9 @@ var scheduledTestCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom 
 
 // ScheduledTestService provides CRUD operations for scheduled test plans and results.
 type ScheduledTestService struct {
-	planRepo   ScheduledTestPlanRepository
-	resultRepo ScheduledTestResultRepository
+	planRepo      ScheduledTestPlanRepository
+	resultRepo    ScheduledTestResultRepository
+	pauseReleaser ScheduledChanshuiPauseReleaser
 }
 
 // NewScheduledTestService creates a new ScheduledTestService.
@@ -31,6 +33,23 @@ func NewScheduledTestService(
 	return &ScheduledTestService{
 		planRepo:   planRepo,
 		resultRepo: resultRepo,
+	}
+}
+
+// SetChanshuiPauseReleaser wires the account pause releaser used to clean up
+// per-plan quality pauses when a quality plan is deleted, disabled, or switched off.
+func (s *ScheduledTestService) SetChanshuiPauseReleaser(r ScheduledChanshuiPauseReleaser) {
+	if s != nil {
+		s.pauseReleaser = r
+	}
+}
+
+func (s *ScheduledTestService) releasePlanQualityPause(ctx context.Context, accountID, planID int64) {
+	if s == nil || s.pauseReleaser == nil || accountID <= 0 || planID <= 0 {
+		return
+	}
+	if _, err := s.pauseReleaser.ReleaseChanshuiQualityPauseForPlan(ctx, accountID, planID); err != nil {
+		logger.LegacyPrintf("service.scheduled_test", "[ScheduledTest] plan=%d account=%d quality pause release failed: %v", planID, accountID, err)
 	}
 }
 

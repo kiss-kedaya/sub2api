@@ -168,7 +168,7 @@ export const DEFAULT_SUBSITE_TABLE_CAPABILITIES: Readonly<AccountTableCapabiliti
   allowRateSyncAnomalyOverride: true,
   allowBalanceAlertBadges: true,
   allowStats: false,
-  allowSchedule: false,
+  allowSchedule: true,
   allowCustomUsage: false,
   allowOAuthCredActions: false,
   allowSparkShadow: false,

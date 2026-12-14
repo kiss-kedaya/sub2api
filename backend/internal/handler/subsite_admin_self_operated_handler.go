@@ -34,12 +34,13 @@ type subsiteSelfOperatedBoundAccountDTO struct {
 
 type subsiteSelfOperatedGroupDTO struct {
 	*dto.Group
-	SubsiteID          *int64                                `json:"subsite_id,omitempty"`
-	AccountCount       int64                                 `json:"account_count"`
-	ActiveAccountCount int64                                 `json:"active_account_count"`
-	CurrentConcurrency *int                                  `json:"current_concurrency,omitempty"`
-	MaxConcurrency     *int                                  `json:"max_concurrency,omitempty"`
-	BoundAccounts      *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
+	SubsiteID           *int64                                `json:"subsite_id,omitempty"`
+	AccountCount        int64                                 `json:"account_count"`
+	ActiveAccountCount  int64                                 `json:"active_account_count"`
+	CurrentConcurrency  *int                                  `json:"current_concurrency,omitempty"`
+	MaxConcurrency      *int                                  `json:"max_concurrency,omitempty"`
+	QualityCheckEnabled *bool                                 `json:"quality_check_enabled,omitempty"`
+	BoundAccounts       *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
 }
 
 func toSubsiteSelfOperatedGroupDTO(
@@ -400,13 +401,28 @@ func (h *SubsiteAdminHandler) ListSelfOperatedGroups(c *gin.Context) {
 		return
 	}
 	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedGroupsConcurrency(c.Request.Context(), subsite, items)
+	var qualityStatuses map[int64]*service.GroupQualityStatus
+	if h.groupQualityCheckSvc != nil {
+		if statuses, statusErr := h.groupQualityCheckSvc.ListGroupStatusesReadOnly(c.Request.Context()); statusErr == nil {
+			qualityStatuses = statuses
+		}
+	}
 	out := make([]subsiteSelfOperatedGroupDTO, 0, len(items))
 	for i := range items {
+		var row subsiteSelfOperatedGroupDTO
 		if hasConcurrency {
-			out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false, concurrencyMap))
+			row = toSubsiteSelfOperatedGroupDTO(&items[i], false, concurrencyMap)
 		} else {
-			out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false))
+			row = toSubsiteSelfOperatedGroupDTO(&items[i], false)
 		}
+		if qualityStatuses != nil {
+			enabled := false
+			if st, ok := qualityStatuses[items[i].ID]; ok && st != nil {
+				enabled = st.Enabled
+			}
+			row.QualityCheckEnabled = &enabled
+		}
+		out = append(out, row)
 	}
 	var total int64
 	if pageRes != nil {
@@ -431,11 +447,19 @@ func (h *SubsiteAdminHandler) GetSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedGroupsConcurrency(c.Request.Context(), subsite, []service.Group{*grp})
+	var row subsiteSelfOperatedGroupDTO
 	if hasConcurrency {
-		response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true, concurrencyMap))
-		return
+		row = toSubsiteSelfOperatedGroupDTO(grp, true, concurrencyMap)
+	} else {
+		row = toSubsiteSelfOperatedGroupDTO(grp, true)
 	}
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
+	if h.groupQualityCheckSvc != nil {
+		if st, statusErr := h.groupQualityCheckSvc.GetGroupStatus(c.Request.Context(), grp.ID); statusErr == nil && st != nil {
+			enabled := st.Enabled
+			row.QualityCheckEnabled = &enabled
+		}
+	}
+	response.Success(c, row)
 }
 
 // CreateSelfOperatedGroup POST /api/v1/subsite-admin/self-operated/groups

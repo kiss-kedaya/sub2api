@@ -1610,6 +1610,7 @@ export interface SubsiteSelfOperatedGroup {
   active_account_count: number
   current_concurrency?: number
   max_concurrency?: number
+  quality_check_enabled?: boolean
   bound_accounts?: SubsiteSelfOperatedGroupBoundAccount[]
   account_groups?: SubsiteSelfOperatedGroupBoundAccount[]
   created_at: string
@@ -2940,6 +2941,190 @@ export async function testSelfOperatedProxyPreview(
   return data
 }
 
+// --- Self-Operated Scheduled Quality/Degradation Probes (#1071) ---
+
+export interface SubsiteScheduledTestStopRule {
+  type: 'fingerprint_mismatch' | 'total_score_below' | 'section_status'
+  threshold?: number | null
+  section?: string
+  status?: string
+}
+
+export interface SubsiteScheduledTestStopCondition {
+  match: 'any' | 'all'
+  expected_model: string
+  rules: SubsiteScheduledTestStopRule[]
+}
+
+export interface SubsiteScheduledTestQualityConfig {
+  protocol: 'auto' | 'chat' | 'anthropic' | 'openai'
+  timeout: number
+  sections: string[]
+  stop_condition?: SubsiteScheduledTestStopCondition
+}
+
+export interface SubsiteScheduledTestActiveAudit {
+  id: string
+  status: string
+  started_at: string
+  expires_at: number
+}
+
+export interface SubsiteScheduledTestPlan {
+  id: number
+  account_id: number
+  model_id: string
+  cron_expression: string
+  enabled: boolean
+  max_results: number
+  auto_recover: boolean
+  quality_check_enabled: boolean
+  quality_provider: 'quality_audit' | string
+  quality_config: SubsiteScheduledTestQualityConfig
+  active_audit?: SubsiteScheduledTestActiveAudit
+  last_run_at: string | null
+  next_run_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SubsiteScheduledTestQuota {
+  total_plans: number
+  max_plans: number
+  enabled_quality_plans: number
+  max_enabled_quality_plans: number
+  account_quality_plans: number
+  max_account_quality_plans: number
+}
+
+export interface SubsiteScheduledTestPlanListResponse {
+  plans: SubsiteScheduledTestPlan[]
+  quota: SubsiteScheduledTestQuota
+}
+
+export interface SubsiteScheduledTestResult {
+  id: number
+  plan_id: number
+  status: string
+  response_text: string
+  error_message: string
+  latency_ms: number
+  started_at: string
+  finished_at: string
+  created_at: string
+}
+
+export interface CreateSubsiteScheduledTestPlanRequest {
+  account_id: number
+  model_id: string
+  cron_expression: string
+  enabled?: boolean
+  max_results?: number
+  auto_recover?: boolean
+  quality_check_enabled?: boolean
+  quality_provider?: 'quality_audit'
+  quality_config?: SubsiteScheduledTestQualityConfig
+}
+
+export interface UpdateSubsiteScheduledTestPlanRequest {
+  model_id?: string
+  cron_expression?: string
+  enabled?: boolean
+  max_results?: number
+  auto_recover?: boolean
+  quality_check_enabled?: boolean
+  quality_provider?: 'quality_audit'
+  quality_config?: SubsiteScheduledTestQualityConfig
+}
+
+export interface SubsiteGroupQualityStatus {
+  group_id: number
+  enabled: boolean
+  status: 'unknown' | 'healthy' | 'suspect' | string
+  checked_accounts: number
+  degraded_accounts: number
+  last_run_at: string | null
+}
+
+export interface SubsiteGroupQualityCheckSettings {
+  group_id: number
+  enabled: boolean
+  interval_minutes: number
+  last_run_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export async function listSelfOperatedScheduledTestPlans(
+  accountId: number,
+): Promise<SubsiteScheduledTestPlanListResponse> {
+  const { data } = await apiClient.get<SubsiteScheduledTestPlanListResponse>(
+    `/subsite-admin/self-operated/accounts/${accountId}/scheduled-test-plans`,
+  )
+  return data
+}
+
+export async function createSelfOperatedScheduledTestPlan(
+  payload: CreateSubsiteScheduledTestPlanRequest,
+): Promise<SubsiteScheduledTestPlan> {
+  const { data } = await apiClient.post<SubsiteScheduledTestPlan>(
+    '/subsite-admin/self-operated/scheduled-test-plans',
+    payload,
+  )
+  return data
+}
+
+export async function updateSelfOperatedScheduledTestPlan(
+  id: number,
+  payload: UpdateSubsiteScheduledTestPlanRequest,
+): Promise<SubsiteScheduledTestPlan> {
+  const { data } = await apiClient.put<SubsiteScheduledTestPlan>(
+    `/subsite-admin/self-operated/scheduled-test-plans/${id}`,
+    payload,
+  )
+  return data
+}
+
+export async function deleteSelfOperatedScheduledTestPlan(id: number): Promise<void> {
+  await apiClient.delete(`/subsite-admin/self-operated/scheduled-test-plans/${id}`)
+}
+
+export async function listSelfOperatedScheduledTestResults(
+  planId: number,
+  params?: { limit?: number; after_id?: number },
+): Promise<SubsiteScheduledTestResult[]> {
+  const { data } = await apiClient.get<SubsiteScheduledTestResult[]>(
+    `/subsite-admin/self-operated/scheduled-test-plans/${planId}/results`,
+    {
+      params: {
+        ...(params?.limit ? { limit: params.limit } : {}),
+        ...(params?.after_id && params.after_id > 0 ? { after_id: params.after_id } : {}),
+      },
+    },
+  )
+  return data ?? []
+}
+
+export async function getSelfOperatedGroupQualityCheck(
+  groupId: number,
+): Promise<SubsiteGroupQualityStatus> {
+  const { data } = await apiClient.get<SubsiteGroupQualityStatus>(
+    `/subsite-admin/self-operated/groups/${groupId}/quality-check`,
+  )
+  return data
+}
+
+export async function setSelfOperatedGroupQualityCheck(
+  groupId: number,
+  enabled: boolean,
+): Promise<SubsiteGroupQualityCheckSettings> {
+  const { data } = await apiClient.put<SubsiteGroupQualityCheckSettings>(
+    `/subsite-admin/self-operated/groups/${groupId}/quality-check`,
+    { enabled },
+  )
+  return data
+}
+
 export const subsiteAdminAPI = {
   getOverview,
   getBrand,
@@ -3067,6 +3252,13 @@ export const subsiteAdminAPI = {
   updateSecurityOAuth,
   updateSecuritySMTP,
   testSecuritySMTP,
+  listSelfOperatedScheduledTestPlans,
+  createSelfOperatedScheduledTestPlan,
+  updateSelfOperatedScheduledTestPlan,
+  deleteSelfOperatedScheduledTestPlan,
+  listSelfOperatedScheduledTestResults,
+  getSelfOperatedGroupQualityCheck,
+  setSelfOperatedGroupQualityCheck,
   getSubsitePayoutAccount,
   sendSubsitePayoutVerifyCode,
   updateSubsitePayoutAccount,

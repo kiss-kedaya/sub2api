@@ -1,10 +1,13 @@
 package service
 
 import (
+	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/chanshui"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // ChanshuiQualityPausesExtraKey marks per-plan ownership of an account pause;
@@ -52,9 +55,9 @@ func chanshuiDecisionConfigHash(plan *ScheduledTestPlan) string {
 	return chanshui.DecisionConfigHash(copyPlan.ModelID, copyPlan.QualityConfig)
 }
 
-// chanshuiUpstream resolves the audit target from the pinned account: the
+// chanshuiUpstreamForContext resolves the audit target from the pinned account: the
 // account's own upstream base URL and key are sent to the audit service.
-func chanshuiUpstream(account *Account, config ChanshuiConfig) (string, string, string, error) {
+func chanshuiUpstreamForContext(ctx context.Context, account *Account, config ChanshuiConfig) (string, string, string, error) {
 	if account == nil || account.Type != AccountTypeAPIKey || account.IsCredentialShadow() {
 		return "", "", "", fmt.Errorf("chanshui requires a directly configured API-key account")
 	}
@@ -63,6 +66,25 @@ func chanshuiUpstream(account *Account, config ChanshuiConfig) (string, string, 
 		return "", "", "", fmt.Errorf("account has no upstream API key")
 	}
 	protocol := config.Protocol
+	base := resolveScheduledAccountUpstreamBaseURL(account, protocol)
+	if account.SubsiteID != nil {
+		validated, err := validateSubsiteScheduledUpstreamURL(ctx, base)
+		if err != nil {
+			return "", "", "", err
+		}
+		return validated, key, protocol, nil
+	}
+	u, err := customUsageValidateURL(base)
+	if err != nil || u.RawQuery != "" {
+		return "", "", "", fmt.Errorf("account needs a public upstream base URL")
+	}
+	return base, key, protocol, nil
+}
+
+func resolveScheduledAccountUpstreamBaseURL(account *Account, protocol string) string {
+	if account == nil {
+		return ""
+	}
 	base := strings.TrimSpace(account.GetCredential("base_url"))
 	switch {
 	case account.IsAdaptiveAPIProtocol():
@@ -83,9 +105,23 @@ func chanshuiUpstream(account *Account, config ChanshuiConfig) (string, string, 
 	case base == "":
 		base = account.GetOpenAIBaseURL()
 	}
-	u, err := customUsageValidateURL(base)
-	if err != nil || u.RawQuery != "" {
-		return "", "", "", fmt.Errorf("account needs a public upstream base URL")
+	return strings.TrimSpace(base)
+}
+
+func validateSubsiteScheduledUpstreamURL(ctx context.Context, raw string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return base, key, protocol, nil
+	validated, err := urlvalidator.ValidateOutboundURL(ctx, raw, urlvalidator.OutboundPolicy{
+		AllowPrivate:      false,
+		AllowInsecureHTTP: false,
+	})
+	if err != nil {
+		return "", fmt.Errorf("account needs a public HTTPS upstream base URL")
+	}
+	u, parseErr := url.Parse(validated)
+	if parseErr != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("account needs a public HTTPS upstream base URL")
+	}
+	return validated, nil
 }
