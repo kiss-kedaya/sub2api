@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"sync"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 // RPM 计数器缓存常量定义
@@ -34,7 +36,16 @@ const (
 
 	// RPM 计数器 TTL（120 秒，覆盖当前分钟窗口 + 冗余）
 	rpmKeyTTL = 120 * time.Second
+
+	rpmTimeRefreshTTL = time.Second
+	rpmTimeTimeout    = 2 * time.Second
 )
+
+type rpmMinuteCache struct {
+	minute    int64
+	suffix    string
+	expiresAt int64 // unix nanos
+}
 
 // RPMCacheImpl RPM 计数器缓存 Redis 实现
 type RPMCacheImpl struct {
@@ -42,16 +53,31 @@ type RPMCacheImpl struct {
 
 	// Redis TIME is authoritative, but asking for it for every RPM increment
 	// adds one network round trip to the /v1 hot path. Cache only the minute
-	// suffix for a short interval; the one-second bound keeps minute rollover
-	// drift below the existing scheduling granularity while coalescing bursts.
-	timeMu             sync.Mutex
-	cachedMinuteSuffix string
-	cachedUntil        time.Time
+	// suffix for a short interval using a lock-free atomic snapshot and
+	// singleflight refresh so concurrent callers never stall behind a mutex.
+	minuteCache atomic.Pointer[rpmMinuteCache]
+	timeGroup   singleflight.Group
+
+	// disableMGet falls back to per-key Pipeline GET when talking to a Redis
+	// Cluster proxy where multi-key MGET raises CROSSSLOT.
+	disableMGet atomic.Bool
+
+	// timeFn overrides rdb.Time in unit tests.
+	timeFn func(ctx context.Context) (time.Time, error)
 }
 
 // NewRPMCache 创建 RPM 计数器缓存
 func NewRPMCache(rdb *redis.Client) service.RPMCache {
 	return &RPMCacheImpl{rdb: rdb}
+}
+
+func formatRPMKey(accountID int64, minuteSuffix string) string {
+	var buf [64]byte
+	b := append(buf[:0], rpmKeyPrefix...)
+	b = strconv.AppendInt(b, accountID, 10)
+	b = append(b, ':')
+	b = append(b, minuteSuffix...)
+	return string(b)
 }
 
 // currentMinuteKey 获取当前分钟的完整 Redis key
@@ -61,37 +87,87 @@ func (c *RPMCacheImpl) currentMinuteKey(ctx context.Context, accountID int64) (s
 	if err != nil {
 		return "", fmt.Errorf("redis TIME: %w", err)
 	}
-	return fmt.Sprintf("%s%d:%s", rpmKeyPrefix, accountID, minuteSuffix), nil
+	return formatRPMKey(accountID, minuteSuffix), nil
 }
 
 // currentMinuteSuffix 获取当前分钟时间戳后缀（供批量操作使用）
 // 使用 rdb.Time() 获取 Redis 服务端时间
 func (c *RPMCacheImpl) currentMinuteSuffix(ctx context.Context) (string, error) {
-	now := time.Now()
-	c.timeMu.Lock()
-	defer c.timeMu.Unlock()
-	if c.cachedMinuteSuffix != "" && now.Before(c.cachedUntil) {
-		suffix := c.cachedMinuteSuffix
-		return suffix, nil
+	nowNano := time.Now().UnixNano()
+	if cached := c.minuteCache.Load(); cached != nil && nowNano < cached.expiresAt {
+		return cached.suffix, nil
 	}
-
-	serverTime, err := c.rdb.Time(ctx).Result()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("redis TIME: %w", err)
 	}
-	suffix := strconv.FormatInt(serverTime.Unix()/60, 10)
-	// A concurrent refresh may have populated a newer value while this call
-	// was waiting on Redis; keep the latest value and avoid moving the cache
-	// backwards across a minute boundary.
-	if c.cachedMinuteSuffix == "" || suffix >= c.cachedMinuteSuffix {
-		c.cachedMinuteSuffix = suffix
+
+	ch := c.timeGroup.DoChan("rpm-time", func() (any, error) {
+		// Re-check cache in case a refresh just completed before entering DoChan.
+		if cached := c.minuteCache.Load(); cached != nil && time.Now().UnixNano() < cached.expiresAt {
+			return cached.suffix, nil
+		}
+
+		// Detached bounded timeout so one canceled caller never aborts the shared
+		// singleflight refresh for other concurrent waiters.
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rpmTimeTimeout)
+		defer cancel()
+
+		var (
+			serverTime time.Time
+			err        error
+		)
+		if c.timeFn != nil {
+			serverTime, err = c.timeFn(refreshCtx)
+		} else {
+			serverTime, err = c.rdb.Time(refreshCtx).Result()
+		}
+		if err != nil {
+			return "", fmt.Errorf("redis TIME: %w", err)
+		}
+
+		minute := serverTime.Unix() / 60
+		suffix := strconv.FormatInt(minute, 10)
 		// Start the short cache window after the Redis round trip. Using the
 		// timestamp captured before TIME could make a slow refresh expire
 		// immediately and turn one miss into a serialized burst of refreshes.
-		c.cachedUntil = time.Now().Add(time.Second)
+		expiresAt := time.Now().Add(rpmTimeRefreshTTL).UnixNano()
+
+		for {
+			prev := c.minuteCache.Load()
+			// Keep monotonic int64 minute progression so a skewed Redis clock or
+			// racing refresh never moves the cache backwards across a boundary.
+			if prev != nil && minute < prev.minute {
+				next := &rpmMinuteCache{
+					minute:    prev.minute,
+					suffix:    prev.suffix,
+					expiresAt: expiresAt,
+				}
+				if c.minuteCache.CompareAndSwap(prev, next) {
+					return next.suffix, nil
+				}
+				continue
+			}
+			next := &rpmMinuteCache{
+				minute:    minute,
+				suffix:    suffix,
+				expiresAt: expiresAt,
+			}
+			if c.minuteCache.CompareAndSwap(prev, next) {
+				return next.suffix, nil
+			}
+		}
+	})
+
+	select {
+	case <-ctx.Done():
+		return "", fmt.Errorf("redis TIME: %w", ctx.Err())
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		suffix, _ := res.Val.(string)
+		return suffix, nil
 	}
-	result := c.cachedMinuteSuffix
-	return result, nil
 }
 
 // IncrementRPM 原子递增并返回当前分钟的计数
@@ -132,7 +208,7 @@ func (c *RPMCacheImpl) GetRPM(ctx context.Context, accountID int64) (int, error)
 	return val, nil
 }
 
-// GetRPMBatch 批量获取多个账号的 RPM 计数（使用 Pipeline）
+// GetRPMBatch 批量获取多个账号的 RPM 计数（单机优先 MGET，Cluster CROSSSLOT 自动回退 Pipeline）
 func (c *RPMCacheImpl) GetRPMBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
 	if len(accountIDs) == 0 {
 		return map[int64]int{}, nil
@@ -144,11 +220,37 @@ func (c *RPMCacheImpl) GetRPMBatch(ctx context.Context, accountIDs []int64) (map
 		return nil, fmt.Errorf("rpm batch get: %w", err)
 	}
 
-	// 使用 Pipeline 批量 GET
+	if !c.disableMGet.Load() {
+		keys := make([]string, len(accountIDs))
+		for i, id := range accountIDs {
+			keys[i] = formatRPMKey(id, minuteSuffix)
+		}
+		vals, err := c.rdb.MGet(ctx, keys...).Result()
+		if err == nil {
+			result := make(map[int64]int, len(accountIDs))
+			for i, id := range accountIDs {
+				if i < len(vals) {
+					result[id] = parseRPMBatchValue(vals[i])
+				} else {
+					result[id] = 0
+				}
+			}
+			return result, nil
+		}
+		if !isRedisCrossSlotErr(err) {
+			return nil, fmt.Errorf("rpm batch get: %w", err)
+		}
+		c.disableMGet.Store(true)
+	}
+
+	return c.getRPMBatchPipeline(ctx, accountIDs, minuteSuffix)
+}
+
+func (c *RPMCacheImpl) getRPMBatchPipeline(ctx context.Context, accountIDs []int64, minuteSuffix string) (map[int64]int, error) {
 	pipe := c.rdb.Pipeline()
 	cmds := make(map[int64]*redis.StringCmd, len(accountIDs))
 	for _, id := range accountIDs {
-		key := fmt.Sprintf("%s%d:%s", rpmKeyPrefix, id, minuteSuffix)
+		key := formatRPMKey(id, minuteSuffix)
 		cmds[id] = pipe.Get(ctx, key)
 	}
 
@@ -165,4 +267,24 @@ func (c *RPMCacheImpl) GetRPMBatch(ctx context.Context, accountIDs []int64) (map
 		}
 	}
 	return result, nil
+}
+
+func parseRPMBatchValue(raw any) int {
+	switch v := raw.(type) {
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	case []byte:
+		if n, err := strconv.Atoi(string(v)); err == nil {
+			return n
+		}
+	case int64:
+		return int(v)
+	}
+	return 0
+}
+
+func isRedisCrossSlotErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToUpper(err.Error()), "CROSSSLOT")
 }

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -322,6 +323,71 @@ func jsonSubvalueEqual(left, right any) bool {
 	leftJSON, leftErr := json.Marshal(left)
 	rightJSON, rightErr := json.Marshal(right)
 	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
+}
+
+var (
+	jsonNullBytes            = []byte("null")
+	jsonEmptyObjBytes        = []byte("{}")
+	jsonTrueBytes            = []byte("true")
+	sealedMarkerJSONKeyBytes = []byte(`"` + sealedCredentialsMarker + `"`)
+)
+
+// accountCredentialsFromRawBytes decodes accounts.credentials with a zero-map fast
+// path for sealed production rows ("_sealed": true) when credentials_cipher is valid,
+// while strictly preserving plaintext-override semantics when "_sealed" is absent.
+func accountCredentialsFromRawBytes(accountID int64, credentialsRaw []byte, credentialsCipher *string) (map[string]any, error) {
+	ciphertext := strings.TrimSpace(derefString(credentialsCipher))
+	trimmed := bytes.TrimSpace(credentialsRaw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, jsonNullBytes) || bytes.Equal(trimmed, jsonEmptyObjBytes) {
+		if ciphertext == "" {
+			return map[string]any{}, nil
+		}
+		credentials, err := decryptCredentialsCipher(ciphertext)
+		if err != nil {
+			logger.LegacyPrintf("repository.account",
+				"[AtRest] credentials_cipher decrypt failed: account=%d err=%v", accountID, err)
+			return nil, fmt.Errorf("account %d credentials cannot be decrypted: %w", accountID, err)
+		}
+		return credentials, nil
+	}
+	if ciphertext != "" && bytes.Contains(trimmed, sealedMarkerJSONKeyBytes) {
+		var probe struct {
+			Sealed json.RawMessage `json:"_sealed"`
+		}
+		if err := json.Unmarshal(trimmed, &probe); err != nil {
+			return nil, fmt.Errorf("unmarshal accounts.credentials (id=%d): %w", accountID, err)
+		}
+		if bytes.Equal(bytes.TrimSpace(probe.Sealed), jsonTrueBytes) {
+			credentials, err := decryptCredentialsCipher(ciphertext)
+			if err != nil {
+				logger.LegacyPrintf("repository.account",
+					"[AtRest] credentials_cipher decrypt failed: account=%d err=%v", accountID, err)
+				return nil, fmt.Errorf("account %d credentials cannot be decrypted: %w", accountID, err)
+			}
+			return credentials, nil
+		}
+	}
+
+	var rawCreds map[string]any
+	if err := json.Unmarshal(trimmed, &rawCreds); err != nil {
+		return nil, fmt.Errorf("unmarshal accounts.credentials (id=%d): %w", accountID, err)
+	}
+	if rawCreds == nil {
+		rawCreds = map[string]any{}
+	}
+	if len(rawCreds) > 0 && !IsSealedCredentials(rawCreds) {
+		return rawCreds, nil
+	}
+	if ciphertext == "" {
+		return rawCreds, nil
+	}
+	credentials, err := decryptCredentialsCipher(ciphertext)
+	if err != nil {
+		logger.LegacyPrintf("repository.account",
+			"[AtRest] credentials_cipher decrypt failed: account=%d err=%v", accountID, err)
+		return nil, fmt.Errorf("account %d credentials cannot be decrypted: %w", accountID, err)
+	}
+	return credentials, nil
 }
 
 // accountCredentialsFromStored 返回账号的权威凭据：明文优先，封存行才用密文。

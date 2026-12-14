@@ -301,7 +301,20 @@ func (r *apiKeyRepository) findByCredential(ctx context.Context, key string) (*s
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	if key == "" {
+		return nil, service.ErrAPIKeyNotFound
+	}
 	client := clientFromContext(ctx, r.client)
+	if isEntPostgresClient(client) {
+		out, err := r.getByKeyForAuthPostgres(ctx, client, key)
+		if err == nil || !isMissingRelationError(err) {
+			return out, err
+		}
+	}
+	return r.getByKeyForAuthMultiQuery(ctx, client, key)
+}
+
+func (r *apiKeyRepository) getByKeyForAuthMultiQuery(ctx context.Context, client *dbent.Client, key string) (*service.APIKey, error) {
 	out, err := r.findByCredential(ctx, key)
 	if err != nil {
 		return nil, err
@@ -323,6 +336,235 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		if err := r.attachTeamAuthContext(ctx, out); err != nil {
 			return nil, err
 		}
+	}
+	return out, nil
+}
+
+const apiKeyAuthPostgresSelectPrefix = `
+	SELECT ` + apiKeySQLColumnsAliased + `,
+		(u.id IS NOT NULL) AS has_user,
+		COALESCE(u.id, 0), COALESCE(u.email, ''), COALESCE(u.username, ''), COALESCE(u.status, ''), COALESCE(u.role, ''),
+		COALESCE(u.balance, 0), COALESCE(u.concurrency, 0),
+		COALESCE(u.balance_notify_enabled, false), COALESCE(u.restrict_public_groups, false),
+		COALESCE(u.balance_notify_threshold_type, ''), u.balance_notify_threshold,
+		u.balance_notify_extra_emails, COALESCE(u.balance_notify_primary_email_disabled, false),
+		COALESCE(u.total_recharged, 0), COALESCE(u.signup_source, ''), u.last_login_at, u.last_active_at,
+		COALESCE(u.rpm_limit, 0), u.subsite_id, COALESCE(u.balance_disabled, false),
+		(g.id IS NOT NULL) AS has_group,
+		` + groupAuthLeftJoinColumns + `,
+		t.id, t.name, t.status, t.owner_user_id, t.subsite_id,
+		t.balance::double precision,
+		t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
+		t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
+		tm.id, tm.role, tm.status,
+		tm.quota_limit::double precision, tm.quota_used::double precision,
+		COALESCE(ARRAY(SELECT r.group_id FROM api_key_group_routes r WHERE r.api_key_id = ak.id ORDER BY r.position ASC), ARRAY[]::bigint[]),
+		COALESCE(ARRAY(SELECT uag.group_id FROM user_allowed_groups uag JOIN groups ag ON ag.id = uag.group_id WHERE uag.user_id = u.id AND ag.deleted_at IS NULL), ARRAY[]::bigint[]),
+		(SELECT ugr.rpm_override FROM user_group_rate_multipliers ugr WHERE ugr.user_id = u.id AND ugr.group_id = ak.group_id LIMIT 1)
+	FROM api_keys ak`
+
+func buildAPIKeyAuthPostgresQuery(ctx context.Context, whereClause string) string {
+	userJoin := ` LEFT JOIN users u ON u.id = ak.user_id`
+	if sd := softDeleteClause(ctx, "u."); sd != "" {
+		userJoin += ` AND ` + sd
+	}
+	groupJoin := ` LEFT JOIN groups g ON g.id = ak.group_id`
+	if sd := softDeleteClause(ctx, "g."); sd != "" {
+		groupJoin += ` AND ` + sd
+	}
+	teamJoins := `
+		LEFT JOIN teams t ON ak.team_id IS NOT NULL AND ak.team_id > 0 AND t.id = ak.team_id AND t.deleted_at IS NULL
+		LEFT JOIN team_members tm ON t.id IS NOT NULL AND tm.team_id = t.id AND tm.user_id = ak.user_id AND tm.deleted_at IS NULL`
+	return apiKeyAuthPostgresSelectPrefix + userJoin + groupJoin + teamJoins + ` WHERE ` + whereClause
+}
+
+func queryAPIKeyAuthPostgresOnly(ctx context.Context, q sqlQueryer, query string, args ...any) (out *service.APIKey, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if !rows.Next() {
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, sql.ErrNoRows
+	}
+	out, err = scanAPIKeyAuthPostgresRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if rows.Next() {
+		return nil, ErrSQLNotSingular
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func scanAPIKeyAuthPostgresRow(rows *sql.Rows) (*service.APIKey, error) {
+	var (
+		akScanner    apiKeyRowScanner
+		hasUser      bool
+		u            service.User
+		uThresh      sql.NullFloat64
+		uExtraEmails sql.NullString
+		uLastLogin   sql.NullTime
+		uLastActive  sql.NullTime
+		uSubsiteID   sql.NullInt64
+
+		hasGroup     bool
+		groupScanner groupRowScanner
+
+		teamID          sql.NullInt64
+		teamName        sql.NullString
+		teamStatus      sql.NullString
+		teamOwnerUserID sql.NullInt64
+		teamSubsiteID   sql.NullInt64
+		teamBalance     sql.NullFloat64
+		teamDailyLimit  sql.NullFloat64
+		teamDailyUsage  sql.NullFloat64
+		teamDailyStart  sql.NullTime
+		teamMonthLimit  sql.NullFloat64
+		teamMonthUsage  sql.NullFloat64
+		teamMonthStart  sql.NullTime
+
+		memberID         sql.NullInt64
+		memberRole       sql.NullString
+		memberStatus     sql.NullString
+		memberQuotaLimit sql.NullFloat64
+		memberQuotaUsed  sql.NullFloat64
+
+		routeGroupIDs   pq.Int64Array
+		allowedGroupIDs pq.Int64Array
+		rpmOverride     sql.NullInt32
+	)
+
+	akDests := akScanner.dests()
+	grpDests := groupScanner.dests()
+	dests := make([]any, 0, len(akDests)+21+1+len(grpDests)+20)
+	dests = append(dests, akDests...)
+	dests = append(dests,
+		&hasUser,
+		&u.ID, &u.Email, &u.Username, &u.Status, &u.Role,
+		&u.Balance, &u.Concurrency,
+		&u.BalanceNotifyEnabled, &u.RestrictPublicGroups,
+		&u.BalanceNotifyThresholdType, &uThresh,
+		&uExtraEmails, &u.BalanceNotifyPrimaryEmailDisabled,
+		&u.TotalRecharged, &u.SignupSource, &uLastLogin, &uLastActive,
+		&u.RPMLimit, &uSubsiteID, &u.BalanceDisabled,
+		&hasGroup,
+	)
+	dests = append(dests, grpDests...)
+	dests = append(dests,
+		&teamID, &teamName, &teamStatus, &teamOwnerUserID, &teamSubsiteID,
+		&teamBalance,
+		&teamDailyLimit, &teamDailyUsage, &teamDailyStart,
+		&teamMonthLimit, &teamMonthUsage, &teamMonthStart,
+		&memberID, &memberRole, &memberStatus,
+		&memberQuotaLimit, &memberQuotaUsed,
+		&routeGroupIDs, &allowedGroupIDs, &rpmOverride,
+	)
+
+	if err := rows.Scan(dests...); err != nil {
+		return nil, err
+	}
+
+	out, err := akScanner.build()
+	if err != nil {
+		return nil, err
+	}
+	if len(routeGroupIDs) > 0 {
+		out.RouteGroupIDs = []int64(routeGroupIDs)
+	}
+	if hasUser {
+		u.BalanceNotifyThreshold = sqlNullFloat64Ptr(uThresh)
+		if uExtraEmails.Valid && uExtraEmails.String != "" && uExtraEmails.String != "[]" {
+			u.BalanceNotifyExtraEmails = service.ParseNotifyEmails(uExtraEmails.String)
+		}
+		u.LastLoginAt = sqlNullTimePtr(uLastLogin)
+		u.LastActiveAt = sqlNullTimePtr(uLastActive)
+		u.SubsiteID = sqlNullInt64Ptr(uSubsiteID)
+		if len(allowedGroupIDs) > 0 {
+			u.AllowedGroups = []int64(allowedGroupIDs)
+		}
+		if out.GroupID != nil && *out.GroupID > 0 {
+			u.UserGroupRPMOverrideGroupID = *out.GroupID
+			if rpmOverride.Valid {
+				v := int(rpmOverride.Int32)
+				u.UserGroupRPMOverride = &v
+			}
+		}
+		out.User = &u
+	}
+	if hasGroup {
+		g, grpErr := groupScanner.build()
+		if grpErr != nil {
+			return nil, grpErr
+		}
+		out.Group = g
+	}
+	if out.TeamID != nil && *out.TeamID > 0 && teamID.Valid {
+		out.Team = &service.APIKeyTeamContext{
+			ID:                 teamID.Int64,
+			Name:               teamName.String,
+			Status:             teamStatus.String,
+			OwnerUserID:        teamOwnerUserID.Int64,
+			SubsiteID:          sqlNullInt64Ptr(teamSubsiteID),
+			Balance:            teamBalance.Float64,
+			DailyLimitUSD:      sqlNullFloat64Ptr(teamDailyLimit),
+			DailyUsageUSD:      teamDailyUsage.Float64,
+			DailyWindowStart:   sqlNullTimePtr(teamDailyStart),
+			MonthlyLimitUSD:    sqlNullFloat64Ptr(teamMonthLimit),
+			MonthlyUsageUSD:    teamMonthUsage.Float64,
+			MonthlyWindowStart: sqlNullTimePtr(teamMonthStart),
+		}
+		if memberID.Valid {
+			out.TeamMember = &service.APIKeyTeamMemberContext{
+				ID:         memberID.Int64,
+				Role:       memberRole.String,
+				Status:     memberStatus.String,
+				QuotaLimit: memberQuotaLimit.Float64,
+				QuotaUsed:  memberQuotaUsed.Float64,
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *apiKeyRepository) getByKeyForAuthPostgres(ctx context.Context, q sqlQueryer, key string) (*service.APIKey, error) {
+	personalHash := service.HashAPIKey(key)
+	teamHash := service.HashTeamAPIKey(key)
+	hashQuery := buildAPIKeyAuthPostgresQuery(
+		ctx,
+		`ak.deleted_at IS NULL AND ak.key_hash IN ($1, $2) AND ((ak.team_id IS NOT NULL AND ak.team_id > 0 AND ak.key_hash = $2) OR ((ak.team_id IS NULL OR ak.team_id <= 0) AND ak.key_hash = $1))`,
+	)
+	out, err := queryAPIKeyAuthPostgresOnly(ctx, q, hashQuery, personalHash, teamHash)
+	if err == nil {
+		if out.TeamID != nil && *out.TeamID > 0 {
+			if out.KeyHash != teamHash {
+				return nil, service.ErrAPIKeyNotFound
+			}
+		} else if out.KeyHash != personalHash {
+			return nil, service.ErrAPIKeyNotFound
+		}
+		return out, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	legacyQuery := buildAPIKeyAuthPostgresQuery(ctx, `ak.deleted_at IS NULL AND ak.key = $1 AND ak.team_id IS NULL`)
+	out, err = queryAPIKeyAuthPostgresOnly(ctx, q, legacyQuery, key)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAPIKeyNotFound
+		}
+		return nil, err
 	}
 	return out, nil
 }
@@ -522,7 +764,7 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 		args...,
 	)
 	if err != nil {
-		return err
+		return translatePersistenceError(err, service.ErrAPIKeyNotFound, service.ErrAPIKeyExists)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
@@ -543,36 +785,37 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 
 func (r *apiKeyRepository) Delete(ctx context.Context, id int64) error {
 	// 显式软删除：确保 deleted_at 一定被设置。
-	// 同时清掉 key_hash 并删掉 api_key_hashes 行：唯一索引只为「活着的 key」
-	// 保留，删除后同一个凭据（自定义 key）可以重新创建。
-	client := clientFromContext(ctx, r.client)
-	now := time.Now()
-	res, err := client.ExecContext(
-		ctx,
-		`UPDATE api_keys SET key = NULL, key_hash = NULL, deleted_at = $1, updated_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
-		now, id,
-	)
-	if err != nil {
-		return err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		exists, err := sqlQueryExists(ctx, client, `SELECT 1 FROM api_keys WHERE id = $1 LIMIT 1`, id)
+	// 同时清掉 key_hash 并删掉 api_key_hashes / api_key_secrets 行，全部落在同一事务中：
+	// 唯一索引只为「活着的 key」保留，删除后同一个凭据（自定义 key）可以重新创建。
+	return r.withTx(ctx, func(exec *dbent.Client) error {
+		now := time.Now()
+		res, err := exec.ExecContext(
+			ctx,
+			`UPDATE api_keys SET key = NULL, key_hash = NULL, deleted_at = $1, updated_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
+			now, id,
+		)
 		if err != nil {
 			return err
 		}
-		if exists {
-			return nil
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
 		}
-		return service.ErrAPIKeyNotFound
-	}
-	if err := r.deleteAPIKeyHash(ctx, client, id); err != nil {
-		return err
-	}
-	return deleteAPIKeySecretRow(ctx, client, id)
+		if affected == 0 {
+			exists, err := sqlQueryExists(ctx, exec, `SELECT 1 FROM api_keys WHERE id = $1 LIMIT 1`, id)
+			if err != nil {
+				return err
+			}
+			if exists {
+				return nil
+			}
+			return service.ErrAPIKeyNotFound
+		}
+		if err := r.deleteAPIKeyHash(ctx, exec, id); err != nil {
+			return err
+		}
+		return deleteAPIKeySecretRow(ctx, exec, id)
+	})
 }
 
 // DeleteWithAudit keeps the legacy method name for rolling-upgrade compatibility.
@@ -1144,12 +1387,11 @@ func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyw
 
 // ClearGroupIDByGroupID 将指定分组的所有 API Key 的 group_id 设为 nil
 func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
-	if r.sql != nil {
-		if _, err := r.sql.ExecContext(ctx, "DELETE FROM api_key_group_routes WHERE group_id = $1", groupID); err != nil {
-			return 0, err
-		}
+	client := clientFromContext(ctx, r.client)
+	if _, err := client.ExecContext(ctx, "DELETE FROM api_key_group_routes WHERE group_id = $1", groupID); err != nil && !isMissingRelationError(err) {
+		return 0, err
 	}
-	res, err := clientFromContext(ctx, r.client).ExecContext(
+	res, err := client.ExecContext(
 		ctx,
 		`UPDATE api_keys SET group_id = NULL, updated_at = $1 WHERE group_id = $2 AND deleted_at IS NULL`,
 		time.Now(), groupID,

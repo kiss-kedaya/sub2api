@@ -1578,19 +1578,34 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		type authLookupResult struct {
+			entry       *APIKeyAuthCacheEntry
+			resolvedKey string
+		}
 		resultCh := s.authGroup.DoChan(cacheKey, func() (any, error) {
-			if entry, _, ok := s.getAuthCacheEntryL1ForPlaintext(key, cacheKey); ok {
-				return entry, nil
+			if entry, resolvedKey, ok := s.getAuthCacheEntryL1ForPlaintext(key, cacheKey); ok {
+				return authLookupResult{entry: entry, resolvedKey: resolvedKey}, nil
 			}
 			// No caller owns the shared lookup; bound its lifetime independently.
 			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiKeyAuthSharedLookupTimeout)
 			defer cancel()
-			if entry, _, ok := s.getAuthCacheEntryL2ForPlaintext(lookupCtx, key, cacheKey); ok {
-				return entry, nil
+			if entry, resolvedKey, ok := s.getAuthCacheEntryL2ForPlaintext(lookupCtx, key, cacheKey); ok {
+				return authLookupResult{entry: entry, resolvedKey: resolvedKey}, nil
 			}
-			return s.loadAuthCacheEntry(lookupCtx, key, cacheKey)
+			entry, err := s.loadAuthCacheEntry(lookupCtx, key, cacheKey)
+			if err != nil {
+				return nil, err
+			}
+			resolvedKey := cacheKey
+			if entry != nil && entry.Snapshot != nil && entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 {
+				resolvedKey = s.authTeamCacheKey(key)
+			}
+			return authLookupResult{entry: entry, resolvedKey: resolvedKey}, nil
 		})
-		var entry *APIKeyAuthCacheEntry
+		var (
+			entry       *APIKeyAuthCacheEntry
+			resolvedKey string
+		)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -1598,11 +1613,15 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 			if result.Err != nil {
 				return nil, result.Err
 			}
-			entry, _ = result.Val.(*APIKeyAuthCacheEntry)
-		}
-		var resolvedKey string
-		if entry != nil && entry.Snapshot != nil && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
-			resolvedKey = cacheKey
+			if res, ok := result.Val.(authLookupResult); ok {
+				entry = res.entry
+				resolvedKey = res.resolvedKey
+			} else if rawEntry, ok := result.Val.(*APIKeyAuthCacheEntry); ok {
+				entry = rawEntry
+				if entry != nil && entry.Snapshot != nil && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
+					resolvedKey = cacheKey
+				}
+			}
 		}
 		if apiKey, used, err := s.applyAuthCacheEntry(key, entry, resolvedKey); used {
 			if err != nil {

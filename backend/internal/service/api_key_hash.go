@@ -37,15 +37,35 @@ const (
 // 16 位以上的字母数字），哈希后可被字典攻击还原。这一点和「明文落库」
 // 相比仍是净收益，且轮换即可解决。
 func HashAPIKey(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
+	var sum [sha256.Size]byte
+	if len(key) <= 256 {
+		var buf [256]byte
+		n := copy(buf[:], key)
+		sum = sha256.Sum256(buf[:n])
+	} else {
+		sum = sha256.Sum256([]byte(key))
+	}
+	var hexBuf [APIKeyHashHexLen]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:])
 }
 
 // HashTeamAPIKey returns the domain-separated 64-hex SHA-256 digest used to
 // store and cache team-scoped API keys so pre-team gateways cannot match them.
 func HashTeamAPIKey(key string) string {
-	sum := sha256.Sum256([]byte(teamAPIKeyHashDomainPrefix + key))
-	return hex.EncodeToString(sum[:])
+	var sum [sha256.Size]byte
+	const prefixLen = len(teamAPIKeyHashDomainPrefix)
+	if prefixLen+len(key) <= 384 {
+		var buf [384]byte
+		n := copy(buf[:], teamAPIKeyHashDomainPrefix)
+		n += copy(buf[n:], key)
+		sum = sha256.Sum256(buf[:n])
+	} else {
+		sum = sha256.Sum256([]byte(teamAPIKeyHashDomainPrefix + key))
+	}
+	var hexBuf [APIKeyHashHexLen]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:])
 }
 
 // HashAPIKeyForScope returns the storage/cache digest for either a personal key

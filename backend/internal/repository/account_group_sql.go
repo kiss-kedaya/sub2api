@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const accountGroupInsertBatchSize = 500
@@ -116,6 +118,186 @@ func listAccountGroupsByAccountIDs(ctx context.Context, q sqlQueryer, accountIDs
 		return nil, err
 	}
 	return out, nil
+}
+
+// listLiveAccountGroupsByAccountIDs fetches account_groups rows whose target
+// group is not soft-deleted without loading the 83-column groups payload.
+func listLiveAccountGroupsByAccountIDs(ctx context.Context, client *dbent.Client, accountIDs []int64) (out []service.AccountGroup, err error) {
+	uniqueIDs := uniquePositiveInt64s(accountIDs)
+	if len(uniqueIDs) == 0 {
+		return []service.AccountGroup{}, nil
+	}
+	sd := softDeleteClause(ctx, "g.")
+	out = make([]service.AccountGroup, 0, len(uniqueIDs))
+
+	if isEntPostgresClient(client) {
+		query := `SELECT ag.account_id, ag.group_id, ag.priority, ag.created_at
+			FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id`
+		if sd != "" {
+			query += ` AND ` + sd
+		}
+		query += ` WHERE ag.account_id = ANY($1) ORDER BY ag.account_id ASC, ag.priority ASC`
+		rows, qErr := client.QueryContext(ctx, query, pq.Array(uniqueIDs))
+		if qErr != nil {
+			return nil, qErr
+		}
+		defer func() {
+			if closeErr := rows.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+		for rows.Next() {
+			var ag service.AccountGroup
+			if scanErr := rows.Scan(&ag.AccountID, &ag.GroupID, &ag.Priority, &ag.CreatedAt); scanErr != nil {
+				return nil, scanErr
+			}
+			out = append(out, ag)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return nil, rowsErr
+		}
+		return out, nil
+	}
+
+	for start := 0; start < len(uniqueIDs); start += postgresParameterBatchSize {
+		end := start + postgresParameterBatchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		query := `SELECT ag.account_id, ag.group_id, ag.priority, ag.created_at
+			FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id`
+		if sd != "" {
+			query += ` AND ` + sd
+		}
+		query += ` WHERE ag.account_id IN (` + sqlPlaceholders(1, len(chunk)) + `) ORDER BY ag.account_id ASC, ag.priority ASC`
+		rows, qErr := client.QueryContext(ctx, query, args...)
+		if qErr != nil {
+			return nil, qErr
+		}
+		for rows.Next() {
+			var ag service.AccountGroup
+			if scanErr := rows.Scan(&ag.AccountID, &ag.GroupID, &ag.Priority, &ag.CreatedAt); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			out = append(out, ag)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return nil, rowsErr
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+	}
+	return out, nil
+}
+
+// listOpsAccountGroupsBriefByAccountIDs fetches account_groups joined with only
+// (g.id, g.name, g.platform) for non-deleted groups, serving Ops concurrency stats
+// without decoding the 83-column/8-JSONB groups schema or loading proxies.
+func listOpsAccountGroupsBriefByAccountIDs(
+	ctx context.Context,
+	client *dbent.Client,
+	accountIDs []int64,
+) (map[int64][]*service.Group, map[int64][]int64, map[int64][]service.AccountGroup, error) {
+	groupsByAccount := make(map[int64][]*service.Group)
+	groupIDsByAccount := make(map[int64][]int64)
+	accountGroupsByAccount := make(map[int64][]service.AccountGroup)
+
+	uniqueIDs := uniquePositiveInt64s(accountIDs)
+	if len(uniqueIDs) == 0 {
+		return groupsByAccount, groupIDsByAccount, accountGroupsByAccount, nil
+	}
+	sd := softDeleteClause(ctx, "g.")
+	sharedGroups := make(map[int64]*service.Group)
+
+	scanRows := func(rows interface {
+		Next() bool
+		Scan(dest ...any) error
+		Err() error
+		Close() error
+	}) error {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				ag            service.AccountGroup
+				groupName     string
+				groupPlatform string
+			)
+			if scanErr := rows.Scan(&ag.AccountID, &ag.GroupID, &ag.Priority, &ag.CreatedAt, &groupName, &groupPlatform); scanErr != nil {
+				return scanErr
+			}
+			grp, ok := sharedGroups[ag.GroupID]
+			if !ok {
+				grp = &service.Group{
+					ID:             ag.GroupID,
+					Name:           groupName,
+					Platform:       groupPlatform,
+					Hydrated:       true,
+					DailyResetMode: service.DailyResetModeCalendar,
+				}
+				sharedGroups[ag.GroupID] = grp
+			}
+			ag.Group = grp
+			accountGroupsByAccount[ag.AccountID] = append(accountGroupsByAccount[ag.AccountID], ag)
+			groupIDsByAccount[ag.AccountID] = append(groupIDsByAccount[ag.AccountID], ag.GroupID)
+			groupsByAccount[ag.AccountID] = append(groupsByAccount[ag.AccountID], grp)
+		}
+		return rows.Err()
+	}
+
+	if isEntPostgresClient(client) {
+		query := `SELECT ag.account_id, ag.group_id, ag.priority, ag.created_at, g.name, g.platform
+			FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id`
+		if sd != "" {
+			query += ` AND ` + sd
+		}
+		query += ` WHERE ag.account_id = ANY($1) ORDER BY ag.account_id ASC, ag.priority ASC`
+		rows, err := client.QueryContext(ctx, query, pq.Array(uniqueIDs))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if err := scanRows(rows); err != nil {
+			return nil, nil, nil, err
+		}
+		return groupsByAccount, groupIDsByAccount, accountGroupsByAccount, nil
+	}
+
+	for start := 0; start < len(uniqueIDs); start += postgresParameterBatchSize {
+		end := start + postgresParameterBatchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		query := `SELECT ag.account_id, ag.group_id, ag.priority, ag.created_at, g.name, g.platform
+			FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id`
+		if sd != "" {
+			query += ` AND ` + sd
+		}
+		query += ` WHERE ag.account_id IN (` + sqlPlaceholders(1, len(chunk)) + `) ORDER BY ag.account_id ASC, ag.priority ASC`
+		rows, err := client.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if err := scanRows(rows); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return groupsByAccount, groupIDsByAccount, accountGroupsByAccount, nil
 }
 
 func accountHasAnyGroupSQL(accountIDCol string) string {

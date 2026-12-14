@@ -122,6 +122,25 @@ func filterGrokModelQuotaBlockedAccounts(accounts []Account, model string, now t
 	return out
 }
 
+func filterGrokModelQuotaBlockedAccountPtrs(accounts []*Account, model string, now time.Time) []*Account {
+	if len(accounts) == 0 || strings.TrimSpace(model) == "" {
+		return accounts
+	}
+	out := accounts[:0]
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
+		upstreamModel := canonicalOpenAIAccountSchedulingModel(acc, model)
+		if isGrokModelQuotaBlocked(acc.ID, upstreamModel, now) {
+			continue
+		}
+		out = append(out, acc)
+	}
+	clear(accounts[len(out):])
+	return out
+}
+
 // isGrokModelSpecificFreeUsage is true when free-usage exhaustion is scoped to
 // a named model (account may still serve other models).
 func isGrokModelSpecificFreeUsage(low, model string) bool {

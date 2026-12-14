@@ -609,16 +609,131 @@ func grokQuotaSnapshotStaleForPause(snapshot *xai.QuotaSnapshot, now time.Time) 
 	return now.Sub(updatedAt) >= openAICodexAutoPauseStaleAfter
 }
 
+type openAIQuotaWindowKeys struct {
+	usedPercent       string
+	resetAt           string
+	resetAfterSeconds string
+}
+
+var (
+	openAIQuota5hKeys = openAIQuotaWindowKeys{
+		usedPercent:       "codex_5h_used_percent",
+		resetAt:           "codex_5h_reset_at",
+		resetAfterSeconds: "codex_5h_reset_after_seconds",
+	}
+	openAIQuota7dKeys = openAIQuotaWindowKeys{
+		usedPercent:       "codex_7d_used_percent",
+		resetAt:           "codex_7d_reset_at",
+		resetAfterSeconds: "codex_7d_reset_after_seconds",
+	}
+)
+
+const extraKeyCodexUsageUpdatedAt = "codex_usage_updated_at"
+
+func openAIQuotaKeysForWindow(window string) openAIQuotaWindowKeys {
+	switch window {
+	case "5h":
+		return openAIQuota5hKeys
+	case "7d":
+		return openAIQuota7dKeys
+	default:
+		return openAIQuotaWindowKeys{
+			usedPercent:       "codex_" + window + "_used_percent",
+			resetAt:           "codex_" + window + "_reset_at",
+			resetAfterSeconds: "codex_" + window + "_reset_after_seconds",
+		}
+	}
+}
+
+func extraTimeString(raw any) string {
+	if s, ok := raw.(string); ok {
+		return s
+	}
+	return fmt.Sprint(raw)
+}
+
+type openAICodexUpdatedState struct {
+	parsed bool
+	hasAt  bool
+	at     time.Time
+	stale  bool
+}
+
+func (st *openAICodexUpdatedState) ensure(extra map[string]any, now time.Time) {
+	if st.parsed {
+		return
+	}
+	st.parsed = true
+	if len(extra) == 0 {
+		return
+	}
+	updatedRaw, ok := extra[extraKeyCodexUsageUpdatedAt]
+	if !ok || updatedRaw == nil {
+		return
+	}
+	updatedAt, err := parseTime(extraTimeString(updatedRaw))
+	if err != nil {
+		return
+	}
+	st.hasAt = true
+	st.at = updatedAt
+	st.stale = now.Sub(updatedAt) >= openAICodexAutoPauseStaleAfter
+}
+
+func resolveOpenAIQuotaUtilizationWithState(extra map[string]any, keys openAIQuotaWindowKeys, now time.Time, updated *openAICodexUpdatedState) (float64, bool) {
+	if len(extra) == 0 {
+		return 0, false
+	}
+	usedPercent, ok := resolveAccountExtraNumber(extra, keys.usedPercent)
+	if !ok || usedPercent <= 0 {
+		return 0, false
+	}
+	if openAIQuotaWindowResetWithState(extra, keys, now, updated) {
+		return 0, false
+	}
+	updated.ensure(extra, now)
+	if updated.stale {
+		return 0, false
+	}
+	return usedPercent / 100, true
+}
+
+func openAIQuotaWindowResetWithState(extra map[string]any, keys openAIQuotaWindowKeys, now time.Time, updated *openAICodexUpdatedState) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	if resetAtRaw, ok := extra[keys.resetAt]; ok && resetAtRaw != nil {
+		if resetAt, err := parseTime(extraTimeString(resetAtRaw)); err == nil {
+			return !now.Before(resetAt)
+		}
+	}
+	resetAfter := parseExtraInt(extra[keys.resetAfterSeconds])
+	if resetAfter <= 0 {
+		return false
+	}
+	base := now
+	updated.ensure(extra, now)
+	if updated.hasAt {
+		base = updated.at
+	}
+	resetAt := base.Add(time.Duration(resetAfter) * time.Second)
+	return !now.Before(resetAt)
+}
+
 func shouldAutoPauseOpenAIAccountByQuota(ctx context.Context, account *Account) (bool, openAIQuotaAutoPauseDecision) {
+	return shouldAutoPauseOpenAIAccountByQuotaAt(ctx, account, time.Now())
+}
+
+func shouldAutoPauseOpenAIAccountByQuotaAt(ctx context.Context, account *Account, now time.Time) (bool, openAIQuotaAutoPauseDecision) {
 	if account == nil || !account.IsOpenAI() {
 		return false, openAIQuotaAutoPauseDecision{}
 	}
+	var updated openAICodexUpdatedState
 	// 自动用卡有独立阈值：达到消费阈值时必须先退出调度；仅达到普通暂停阈值时，
 	// 只有新鲜状态明确存在可用卡才继续放行到消费阈值。
 	if config := ResolveOpenAIAutoResetCreditConfig(account); config.Enabled {
-		now := time.Now()
-		utilization5h, has5h := resolveOpenAIQuotaUtilization(account.Extra, "5h", now)
-		utilization7d, has7d := resolveOpenAIQuotaUtilization(account.Extra, "7d", now)
+		utilization5h, has5h := resolveOpenAIQuotaUtilizationWithState(account.Extra, openAIQuota5hKeys, now, &updated)
+		utilization7d, has7d := resolveOpenAIQuotaUtilizationWithState(account.Extra, openAIQuota7dKeys, now, &updated)
 		if !config.Disabled5h && has5h && utilization5h >= config.Threshold5h {
 			notifyOpenAIAutoReset(account.ID)
 			return true, openAIQuotaAutoPauseDecision{window: "5h", threshold: config.Threshold5h, utilization: utilization5h, reason: "quota_auto_reset_pending_5h"}
@@ -662,14 +777,13 @@ func shouldAutoPauseOpenAIAccountByQuota(ctx context.Context, account *Account) 
 	disabled5h := resolveAccountExtraBool(account.Extra, "auto_pause_5h_disabled")
 	disabled7d := resolveAccountExtraBool(account.Extra, "auto_pause_7d_disabled")
 	threshold5h, threshold7d := resolveOpenAIQuotaAutoPauseThresholds(ctx, account)
-	now := time.Now()
 	if !disabled5h && threshold5h > 0 {
-		if utilization, ok := resolveOpenAIQuotaUtilization(account.Extra, "5h", now); ok && utilization >= threshold5h {
+		if utilization, ok := resolveOpenAIQuotaUtilizationWithState(account.Extra, openAIQuota5hKeys, now, &updated); ok && utilization >= threshold5h {
 			return true, openAIQuotaAutoPauseDecision{window: "5h", threshold: threshold5h, utilization: utilization}
 		}
 	}
 	if !disabled7d && threshold7d > 0 {
-		if utilization, ok := resolveOpenAIQuotaUtilization(account.Extra, "7d", now); ok && utilization >= threshold7d {
+		if utilization, ok := resolveOpenAIQuotaUtilizationWithState(account.Extra, openAIQuota7dKeys, now, &updated); ok && utilization >= threshold7d {
 			return true, openAIQuotaAutoPauseDecision{window: "7d", threshold: threshold7d, utilization: utilization}
 		}
 	}
@@ -768,75 +882,26 @@ func resolveAccountExtraNumber(extra map[string]any, keys ...string) (float64, b
 // without this check an old used_percent would keep the account paused forever even
 // after the real window reset.
 func resolveOpenAIQuotaUtilization(extra map[string]any, window string, now time.Time) (float64, bool) {
-	usedPercent := readOpenAIQuotaUsedPercent(extra, window)
-	if usedPercent <= 0 {
-		return 0, false
-	}
-	if openAIQuotaWindowReset(extra, window, now) {
-		return 0, false
-	}
-	// 快照过于陈旧（账号长期未收到流量刷新）时，不再据此暂停。放行后下一次响应头
-	// 会刷新快照实现自愈，避免账号在错误/过期的 used% 上被永久跳过（issue #2994）。
-	if openAICodexSnapshotStaleForPause(extra, now) {
-		return 0, false
-	}
-	return usedPercent / 100, true
+	var updated openAICodexUpdatedState
+	return resolveOpenAIQuotaUtilizationWithState(extra, openAIQuotaKeysForWindow(window), now, &updated)
 }
 
-// openAICodexSnapshotStaleForPause reports whether the Codex usage snapshot is stale
-// enough that it should no longer keep an account auto-paused. It anchors on
-// codex_usage_updated_at (always written by buildCodexUsageExtraUpdates). A missing or
-// unparseable timestamp returns false (treated as fresh, so the account stays paused) —
-// this is deliberate: it prevents any snapshot without a write time from silently escaping
-// auto-pause, and a genuinely-exhausted account that is actively served refreshes the
-// timestamp on every response so it never crosses the staleness bound.
 func openAICodexSnapshotStaleForPause(extra map[string]any, now time.Time) bool {
-	if len(extra) == 0 {
-		return false
-	}
-	updatedRaw, ok := extra["codex_usage_updated_at"]
-	if !ok {
-		return false
-	}
-	updatedAt, err := parseTime(fmt.Sprint(updatedRaw))
-	if err != nil {
-		return false
-	}
-	return now.Sub(updatedAt) >= openAICodexAutoPauseStaleAfter
+	var updated openAICodexUpdatedState
+	updated.ensure(extra, now)
+	return updated.stale
 }
 
-// openAIQuotaWindowReset reports whether the Codex usage window's reset time has
-// already passed relative to now. It prefers the absolute codex_<window>_reset_at
-// timestamp and falls back to codex_<window>_reset_after_seconds anchored at
-// codex_usage_updated_at, mirroring AccountUsageService's window-progress logic.
 func openAIQuotaWindowReset(extra map[string]any, window string, now time.Time) bool {
-	if len(extra) == 0 {
-		return false
-	}
-	if resetAtRaw, ok := extra["codex_"+window+"_reset_at"]; ok {
-		if resetAt, err := parseTime(fmt.Sprint(resetAtRaw)); err == nil {
-			return !now.Before(resetAt)
-		}
-	}
-	resetAfter := parseExtraInt(extra["codex_"+window+"_reset_after_seconds"])
-	if resetAfter <= 0 {
-		return false
-	}
-	base := now
-	if updatedRaw, ok := extra["codex_usage_updated_at"]; ok {
-		if updatedAt, err := parseTime(fmt.Sprint(updatedRaw)); err == nil {
-			base = updatedAt
-		}
-	}
-	resetAt := base.Add(time.Duration(resetAfter) * time.Second)
-	return !now.Before(resetAt)
+	var updated openAICodexUpdatedState
+	return openAIQuotaWindowResetWithState(extra, openAIQuotaKeysForWindow(window), now, &updated)
 }
 
 func readOpenAIQuotaUsedPercent(extra map[string]any, window string) float64 {
 	if len(extra) == 0 {
 		return 0
 	}
-	if value, ok := resolveAccountExtraNumber(extra, "codex_"+window+"_used_percent"); ok {
+	if value, ok := resolveAccountExtraNumber(extra, openAIQuotaKeysForWindow(window).usedPercent); ok {
 		return value
 	}
 	return 0
@@ -1035,15 +1100,15 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 		return account, nil
 	}
 
-	// 2. 获取可调度的 OpenAI 账号
+	// 2. 获取可调度的 OpenAI 账号（零值拷贝只读指针路径）
 	// Get schedulable OpenAI accounts
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
+	accounts, err := s.listSchedulableAccountPtrs(ctx, groupID, platform)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
 	// 3. 按优先级 + LRU 选择最佳账号
 	// Select by priority + LRU
-	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
+	selected, compactBlocked, filterStats := s.selectBestAccountPtrs(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
 	// A normal scheduler snapshot may contain accounts, but all of them can be
 	// incompatible with this model/capability.  Only then consult the isolated
 	// Codex overdraft candidate query; this keeps the hot path unchanged while
@@ -1053,17 +1118,19 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 			return nil, fallbackErr
 		} else if handled && len(overdraft) > 0 {
 			seen := make(map[int64]struct{}, len(accounts)+len(overdraft))
-			for i := range accounts {
-				seen[accounts[i].ID] = struct{}{}
+			for _, acc := range accounts {
+				if acc != nil {
+					seen[acc.ID] = struct{}{}
+				}
 			}
 			for i := range overdraft {
 				if _, exists := seen[overdraft[i].ID]; exists {
 					continue
 				}
 				seen[overdraft[i].ID] = struct{}{}
-				accounts = append(accounts, overdraft[i])
+				accounts = append(accounts, &overdraft[i])
 			}
-			selected, compactBlocked, filterStats = s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
+			selected, compactBlocked, filterStats = s.selectBestAccountPtrs(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
 		}
 	}
 
@@ -1152,16 +1219,16 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	return s.isolateSelectedAccount(account)
 }
 
-// selectBestAccount 从候选账号中选择最佳账号（优先级 + LRU）。
+// selectBestAccountPtrs 从候选账号指针中选择最佳账号（优先级 + LRU）。
 // 返回 nil 表示无可用账号。
 //
-// selectBestAccount selects the best account from candidates (priority + LRU).
-// Returns nil if no available account. The second return reports whether at
-// least one candidate was filtered out solely because it lacks compact support
-// (only meaningful when the legacy /responses/compact requireCompact flag is
-// true); the third contains deterministic
-// exclusion diagnostics for the evaluated snapshot.
-func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
+// selectBestAccountPtrs selects the best account from read-only candidate pointers
+// (priority + LRU). Returns nil if no available account. The second return reports
+// whether at least one candidate was filtered out solely because it lacks compact
+// support (only meaningful when the legacy /responses/compact requireCompact flag
+// is true); the third contains deterministic exclusion diagnostics for the
+// evaluated snapshot.
+func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupID *int64, platform string, accounts []*Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	compactBlocked := false
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
@@ -1169,8 +1236,10 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 	eligible := make([]*Account, 0, len(accounts))
 	compactTiers := make(map[int64]int, len(accounts))
 
-	for i := range accounts {
-		acc := &accounts[i]
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
 
 		// 跳过被排除的账号
 		// Skip excluded accounts
@@ -1351,19 +1420,6 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		})
 	}
 
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
-	if err != nil {
-		return nil, err
-	}
-	accounts, unsupported := filterAccountsSupportingRequestedModel(accounts, requestedModel)
-	if len(accounts) == 0 {
-		return nil, noAvailableAccountsDueToModelSupport(requestedModel, unsupported)
-	}
-	accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
-	if len(accounts) == 0 {
-		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}, "freshness_unavailable")
-	}
-
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
 			return false
@@ -1372,7 +1428,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return excluded
 	}
 
-	// ============ Layer 1: Sticky session ============
+	// ============ Layer 1: Sticky session (evaluated BEFORE loading full pool) ============
 	// A healthy sticky account whose bounded wait queue is full may be used as a
 	// one-request capacity spillover in Layer 2. Keep that spillover temporary:
 	// rewriting the durable binding here would make a short burst migrate the
@@ -1381,6 +1437,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if sessionHash != "" {
 		accountID := stickyAccountID
 		if accountID > 0 && !isExcluded(accountID) {
+			// getSchedulableAccount enforces single-account freshness (state.apply),
+			// scheduling threshold, and Grok free-quota soft gate before eligibility checks.
 			account, err := s.getSchedulableAccount(ctx, accountID)
 			if err != nil || account == nil || shouldClearStickySession(account, requestedModel) {
 				_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
@@ -1427,7 +1485,20 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 	}
 
-	// ============ Layer 2: Load-aware selection ============
+	// ============ Layer 2: Load-aware selection (pointer-only pool) ============
+	accounts, err := s.listSchedulableAccountPtrs(ctx, groupID, platform)
+	if err != nil {
+		return nil, err
+	}
+	accounts, unsupported := filterAccountPtrsSupportingRequestedModel(accounts, requestedModel)
+	if len(accounts) == 0 {
+		return nil, noAvailableAccountsDueToModelSupport(requestedModel, unsupported)
+	}
+	accounts = applySchedulerFreshnessForRequestPtrs(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
+	if len(accounts) == 0 {
+		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}, "freshness_unavailable")
+	}
+
 	// Per-pass parent-health cache to avoid repeated DB calls when multiple shadow
 	// accounts share the same parent.
 	parentCacheL2 := make(map[int64]*Account)
@@ -1462,8 +1533,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		filterStats.reasons["model_not_supported"] = unsupported
 	}
 	candidates := make([]*Account, 0, len(accounts))
-	for i := range accounts {
-		acc := &accounts[i]
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
 		if isExcluded(acc.ID) {
 			filterStats.exclude("excluded")
 			continue
@@ -1715,6 +1788,42 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	return nil, ErrNoAvailableAccounts
 }
 
+func (s *OpenAIGatewayService) listSchedulableAccountPtrs(ctx context.Context, groupID *int64, platform string) ([]*Account, error) {
+	platform = NormalizeOpenAICompatiblePlatform(platform)
+	if s.schedulerSnapshot != nil {
+		accounts, _, err := s.schedulerSnapshot.listSchedulableAccountPtrsForRequest(ctx, groupID, platform, false)
+		if err != nil {
+			return accounts, err
+		}
+		accounts = s.filterOpenAIAccountPtrsBySchedulingThreshold(ctx, accounts)
+		if platform == PlatformGrok {
+			accounts = s.filterGrokFreeQuotaAccountPtrsForOpenAI(ctx, accounts)
+		}
+		if len(accounts) == 0 {
+			if overdraft, handled, fallbackErr := s.listCodexQuotaOverdraftSchedulableAccounts(ctx, groupID, platform); handled {
+				if fallbackErr != nil {
+					return nil, fallbackErr
+				}
+				ptrs := make([]*Account, len(overdraft))
+				for i := range overdraft {
+					ptrs[i] = &overdraft[i]
+				}
+				return ptrs, nil
+			}
+		}
+		return accounts, nil
+	}
+	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
+	if err != nil {
+		return nil, err
+	}
+	ptrs := make([]*Account, len(accounts))
+	for i := range accounts {
+		ptrs[i] = &accounts[i]
+	}
+	return ptrs, nil
+}
+
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot != nil {
@@ -1948,7 +2057,7 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 			return nil, nil
 		}
 		if account.IsGrok() {
-			if gated := s.filterGrokFreeQuotaAccountsForOpenAI(ctx, []Account{*account}); len(gated) == 0 {
+			if gated := s.filterGrokFreeQuotaAccountPtrsForOpenAI(ctx, []*Account{account}); len(gated) == 0 {
 				return nil, nil
 			}
 		}
@@ -1978,7 +2087,7 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 	}
 	// Legacy sticky (advanced scheduler off) must still free-gate Grok OAuth.
 	if account.IsGrok() {
-		if gated := s.filterGrokFreeQuotaAccountsForOpenAI(ctx, []Account{*account}); len(gated) == 0 {
+		if gated := s.filterGrokFreeQuotaAccountPtrsForOpenAI(ctx, []*Account{account}); len(gated) == 0 {
 			return nil, nil
 		}
 	}
@@ -1993,6 +2102,28 @@ func (s *OpenAIGatewayService) filterGrokFreeQuotaAccountsForOpenAI(ctx context.
 		return accounts
 	}
 	return filterGrokFreeQuotaAccountsCore(ctx, s.cfg, s.usageLogRepo, &openaiGrokFreeQuotaGateCache, accounts)
+}
+
+func (s *OpenAIGatewayService) filterGrokFreeQuotaAccountPtrsForOpenAI(ctx context.Context, accounts []*Account) []*Account {
+	if s == nil {
+		return accounts
+	}
+	return filterGrokFreeQuotaAccountPtrsCore(ctx, s.cfg, s.usageLogRepo, &openaiGrokFreeQuotaGateCache, accounts)
+}
+
+func (s *OpenAIGatewayService) filterOpenAIAccountPtrsBySchedulingThreshold(ctx context.Context, accounts []*Account) []*Account {
+	if len(accounts) == 0 {
+		return accounts
+	}
+	filtered := accounts[:0]
+	for _, acc := range accounts {
+		if acc == nil || s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, acc) {
+			continue
+		}
+		filtered = append(filtered, acc)
+	}
+	clear(accounts[len(filtered):])
+	return filtered
 }
 
 func (s *OpenAIGatewayService) filterOpenAIAccountsBySchedulingThreshold(ctx context.Context, accounts []Account) []Account {
@@ -2017,7 +2148,8 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 	if codexQuotaOverdraftBypassesSchedulingThreshold(ctx, account) {
 		return false
 	}
-	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
+	blocked, _ := s.rateLimitService.ApplyAccountSchedulingThresholdReadOnly(ctx, account)
+	return blocked
 }
 
 func (s *OpenAIGatewayService) isolateSelectedAccount(account *Account) *Account {

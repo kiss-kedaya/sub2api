@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -27,8 +28,9 @@ const (
 )
 
 var (
-	_ service.TeamAuthEpochCache = (*apiKeyCache)(nil)
-	_ service.UserAuthEpochCache = (*apiKeyCache)(nil)
+	_ service.TeamAuthEpochCache   = (*apiKeyCache)(nil)
+	_ service.UserAuthEpochCache   = (*apiKeyCache)(nil)
+	_ service.AuthCacheBatchReader = (*apiKeyCache)(nil)
 )
 
 var bumpTeamAuthEpochScript = redis.NewScript(`
@@ -52,7 +54,8 @@ func apiKeyAuthCacheKey(key string) string {
 }
 
 type apiKeyCache struct {
-	rdb *redis.Client
+	rdb         *redis.Client
+	disableMGet atomic.Bool
 }
 
 func NewAPIKeyCache(rdb *redis.Client) service.APIKeyCache {
@@ -109,6 +112,67 @@ func (c *apiKeyCache) GetAuthCache(ctx context.Context, key string) (*service.AP
 		return nil, err
 	}
 	return &entry, nil
+}
+
+func decodeAuthCacheMGetValue(raw any) *service.APIKeyAuthCacheEntry {
+	var data []byte
+	switch v := raw.(type) {
+	case string:
+		data = []byte(v)
+	case []byte:
+		data = v
+	default:
+		return nil
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	var entry service.APIKeyAuthCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return nil
+	}
+	return &entry
+}
+
+// MGetAuthCache fetches the personal and team L2 auth cache entries in a single
+// Redis round trip (falling back to pipelined GETs if a Redis Cluster proxy
+// rejects multi-key MGET with CROSSSLOT).
+func (c *apiKeyCache) MGetAuthCache(ctx context.Context, personalKey, teamKey string) (*service.APIKeyAuthCacheEntry, *service.APIKeyAuthCacheEntry, error) {
+	pKey := apiKeyAuthCacheKey(personalKey)
+	tKey := apiKeyAuthCacheKey(teamKey)
+
+	if !c.disableMGet.Load() {
+		vals, err := c.rdb.MGet(ctx, pKey, tKey).Result()
+		if err == nil {
+			var personalEntry, teamEntry *service.APIKeyAuthCacheEntry
+			if len(vals) > 0 {
+				personalEntry = decodeAuthCacheMGetValue(vals[0])
+			}
+			if len(vals) > 1 {
+				teamEntry = decodeAuthCacheMGetValue(vals[1])
+			}
+			return personalEntry, teamEntry, nil
+		}
+		if !isRedisCrossSlotErr(err) {
+			return nil, nil, err
+		}
+		c.disableMGet.Store(true)
+	}
+
+	pipe := c.rdb.Pipeline()
+	pCmd := pipe.Get(ctx, pKey)
+	tCmd := pipe.Get(ctx, tKey)
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, nil, err
+	}
+	var personalEntry, teamEntry *service.APIKeyAuthCacheEntry
+	if b, err := pCmd.Bytes(); err == nil {
+		personalEntry = decodeAuthCacheMGetValue(b)
+	}
+	if b, err := tCmd.Bytes(); err == nil {
+		teamEntry = decodeAuthCacheMGetValue(b)
+	}
+	return personalEntry, teamEntry, nil
 }
 
 func (c *apiKeyCache) SetAuthCache(ctx context.Context, key string, entry *service.APIKeyAuthCacheEntry, ttl time.Duration) error {

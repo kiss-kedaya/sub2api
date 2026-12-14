@@ -2017,7 +2017,36 @@ func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platfor
 	if err = rows.Close(); err != nil {
 		return nil, err
 	}
-	return r.accountsToService(ctx, accounts)
+	if len(accounts) == 0 {
+		return []service.Account{}, nil
+	}
+	accountIDs := make([]int64, 0, len(accounts))
+	for _, acc := range accounts {
+		accountIDs = append(accountIDs, acc.ID)
+	}
+	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := listOpsAccountGroupsBriefByAccountIDs(
+		ctx,
+		clientFromContext(ctx, r.client),
+		accountIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	outAccounts := make([]service.Account, 0, len(accounts))
+	for _, acc := range accounts {
+		out := *acc
+		if groups, ok := groupsByAccount[acc.ID]; ok {
+			out.Groups = groups
+		}
+		if groupIDs, ok := groupIDsByAccount[acc.ID]; ok {
+			out.GroupIDs = groupIDs
+		}
+		if ags, ok := accountGroupsByAccount[acc.ID]; ok {
+			out.AccountGroups = ags
+		}
+		outAccounts = append(outAccounts, out)
+	}
+	return outAccounts, nil
 }
 
 func accountListOrderSQL(params pagination.PaginationParams) string {
@@ -2720,7 +2749,7 @@ func (r *accountRepository) syncSchedulerAccountSnapshot(ctx context.Context, ac
 	if r == nil || r.schedulerCache == nil || accountID <= 0 {
 		return
 	}
-	account, err := r.GetByID(ctx, accountID)
+	account, err := r.getByIDForSchedulerSync(ctx, accountID)
 	if err != nil {
 		logger.LegacyPrintf("repository.account", "[Scheduler] sync account snapshot read failed: id=%d err=%v", accountID, err)
 		return
@@ -2770,7 +2799,7 @@ func (r *accountRepository) syncSchedulerAccountSnapshots(ctx context.Context, a
 		return
 	}
 
-	accounts, err := r.GetByIDs(ctx, uniqueIDs)
+	accounts, err := r.getByIDsForSchedulerSync(ctx, uniqueIDs)
 	if err != nil {
 		logger.LegacyPrintf("repository.account", "[Scheduler] batch sync account snapshot read failed: count=%d err=%v", len(uniqueIDs), err)
 		return
@@ -3327,7 +3356,44 @@ func (r *accountRepository) ListSchedulerSnapshotPoolAccounts(
 	if len(platforms) == 0 {
 		return []service.Account{}, nil
 	}
-	return r.listModelAvailabilityCandidatesEnt(ctx, groupID, platforms, includeAllGroups)
+	return r.listSchedulerSnapshotPoolAccountsSQL(ctx, groupID, platforms, includeAllGroups)
+}
+
+func (r *accountRepository) listSchedulerSnapshotPoolAccountsSQL(
+	ctx context.Context,
+	groupID *int64,
+	platforms []string,
+	includeGrouped bool,
+) ([]service.Account, error) {
+	if groupID != nil {
+		return r.queryAccountsByGroup(ctx, *groupID, accountGroupQueryOptions{
+			status:               service.StatusActive,
+			schedulable:          true,
+			ignoreTransientState: true,
+			platforms:            platforms,
+			skipGroups:           true,
+		})
+	}
+
+	wb := &sqlCondBuilder{}
+	wb.add(softDeleteClause(ctx, ""))
+	wb.eq("status", service.StatusActive)
+	wb.eq("schedulable", true)
+	wb.add("subsite_id IS NULL")
+	wb.inString("platform", platforms)
+	if !includeGrouped {
+		wb.add("NOT " + accountHasAnyGroupSQL("accounts.id"))
+	}
+	accounts, err := queryAccountsList(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+accountSQLColumns+` FROM accounts`+wb.whereSQL()+` ORDER BY priority ASC`,
+		wb.args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return r.accountsToServiceWithoutGroups(ctx, accounts)
 }
 
 // ListModelAvailabilityCandidates returns the persistently configured account
@@ -4979,6 +5045,7 @@ type accountGroupQueryOptions struct {
 	schedulable          bool
 	ignoreTransientState bool
 	platforms            []string // 允许的多个平台，空切片表示不进行平台过滤
+	skipGroups           bool     // 调度快照场景跳过 83 列 groups 负载，仅保留未软删分组的 AccountGroups/GroupIDs
 }
 
 func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID int64, opts accountGroupQueryOptions) ([]service.Account, error) {
@@ -5035,7 +5102,148 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		return accounts[i].Priority < accounts[j].Priority
 	})
 
+	if opts.skipGroups {
+		return r.accountsToServiceWithoutGroups(ctx, accounts)
+	}
 	return r.accountsToService(ctx, accounts)
+}
+
+func (r *accountRepository) getByIDForSchedulerSync(ctx context.Context, id int64) (*service.Account, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.getByIDForSchedulerSync(ctx, id)
+	}
+	wb := &sqlCondBuilder{}
+	wb.eq("id", id)
+	wb.add(softDeleteClause(ctx, ""))
+	m, err := queryAccountOnly(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+accountSQLColumns+` FROM accounts`+wb.whereSQL(),
+		wb.args...,
+	)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+
+	accounts, err := r.accountsToServiceWithoutGroups(ctx, []*service.Account{m})
+	if err != nil {
+		return nil, err
+	}
+	if len(accounts) == 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	if err := r.ensureAccountOwnerVisible(ctx, id); err != nil {
+		return nil, err
+	}
+	return &accounts[0], nil
+}
+
+func (r *accountRepository) getByIDsForSchedulerSync(ctx context.Context, ids []int64) ([]*service.Account, error) {
+	uniqueIDs := uniquePositiveInt64s(ids)
+	if len(uniqueIDs) == 0 {
+		return []*service.Account{}, nil
+	}
+	wb := &sqlCondBuilder{}
+	wb.inInt64("id", uniqueIDs)
+	wb.add(softDeleteClause(ctx, ""))
+	applyAccountOwnerScopeSQL(ctx, wb)
+	rawAccounts, err := queryAccountsList(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+accountSQLColumns+` FROM accounts`+wb.whereSQL(),
+		wb.args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(rawAccounts) == 0 {
+		return []*service.Account{}, nil
+	}
+	hydrated, err := r.accountsToServiceWithoutGroups(ctx, rawAccounts)
+	if err != nil {
+		return nil, err
+	}
+	outByID := make(map[int64]*service.Account, len(hydrated))
+	for i := range hydrated {
+		acc := hydrated[i]
+		outByID[acc.ID] = &acc
+	}
+	result := make([]*service.Account, 0, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		if acc, ok := outByID[id]; ok {
+			result = append(result, acc)
+		}
+	}
+	return result, nil
+}
+
+// accountsToServiceWithoutGroups hydrates full Account + Proxy + live GroupIDs/AccountGroups
+// (filtering out soft-deleted groups via JOIN) while skipping 83-column groups hydration,
+// because marshalSchedulerCacheAccount explicitly discards Account.Groups.
+func (r *accountRepository) accountsToServiceWithoutGroups(ctx context.Context, accounts []*service.Account) ([]service.Account, error) {
+	if len(accounts) == 0 {
+		return []service.Account{}, nil
+	}
+
+	accountIDs := make([]int64, 0, len(accounts))
+	proxyIDs := make([]int64, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
+		accountIDs = append(accountIDs, acc.ID)
+		if acc.ProxyID != nil {
+			proxyIDs = append(proxyIDs, *acc.ProxyID)
+		}
+		if acc.ProxyFallbackOriginID != nil {
+			proxyIDs = append(proxyIDs, *acc.ProxyFallbackOriginID)
+		}
+	}
+
+	proxyMap, err := r.loadProxies(ctx, proxyIDs)
+	if err != nil {
+		return nil, err
+	}
+	agRows, err := listLiveAccountGroupsByAccountIDs(ctx, clientFromContext(ctx, r.client), accountIDs)
+	if err != nil {
+		return nil, err
+	}
+	groupIDsByAccount := make(map[int64][]int64, len(accountIDs))
+	accountGroupsByAccount := make(map[int64][]service.AccountGroup, len(accountIDs))
+	for _, ag := range agRows {
+		accountGroupsByAccount[ag.AccountID] = append(accountGroupsByAccount[ag.AccountID], ag)
+		groupIDsByAccount[ag.AccountID] = append(groupIDsByAccount[ag.AccountID], ag.GroupID)
+	}
+
+	outAccounts := make([]service.Account, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc == nil {
+			continue
+		}
+		out := *acc
+		if acc.ProxyID != nil {
+			if proxy, ok := proxyMap[*acc.ProxyID]; ok && proxy != nil {
+				copied := *proxy
+				out.Proxy = &copied
+			}
+		}
+		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
+		if acc.ProxyFallbackOriginID != nil {
+			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil {
+				n := op.Name
+				out.ProxyFallbackOriginName = &n
+			}
+		}
+		if groupIDs, ok := groupIDsByAccount[acc.ID]; ok {
+			out.GroupIDs = groupIDs
+		}
+		if ags, ok := accountGroupsByAccount[acc.ID]; ok {
+			out.AccountGroups = ags
+		}
+		outAccounts = append(outAccounts, out)
+	}
+
+	return outAccounts, nil
 }
 
 func (r *accountRepository) accountsToService(ctx context.Context, accounts []*service.Account) ([]service.Account, error) {

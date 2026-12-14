@@ -146,16 +146,19 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		return nil, err
 	}
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
+	debugEnabled := slog.Default().Enabled(ctx, slog.LevelDebug)
 	// 调试日志：记录调度入口参数
-	excludedIDsList := make([]int64, 0, len(excludedIDs))
-	for id := range excludedIDs {
-		excludedIDsList = append(excludedIDsList, id)
+	if debugEnabled {
+		excludedIDsList := make([]int64, 0, len(excludedIDs))
+		for id := range excludedIDs {
+			excludedIDsList = append(excludedIDsList, id)
+		}
+		slog.Debug("account_scheduling_starting",
+			"group_id", derefGroupID(groupID),
+			"model", requestedModel,
+			"session", shortSessionHash(sessionHash),
+			"excluded_ids", excludedIDsList)
 	}
-	slog.Debug("account_scheduling_starting",
-		"group_id", derefGroupID(groupID),
-		"model", requestedModel,
-		"session", shortSessionHash(sessionHash),
-		"excluded_ids", excludedIDsList)
 
 	cfg := s.schedulingConfig()
 
@@ -281,8 +284,15 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		return nil, noAvailableAccountsDetail(requestedModel,
 			fmt.Sprintf("group=%v platform=%s schedulable_accounts=0", derefGroupID(groupID), platform))
 	}
-	ctx = s.withWindowCostPrefetchPtrs(ctx, accounts)
-	ctx = s.withRPMPrefetchPtrs(ctx, accounts)
+	prefetchedGroup := false
+	ensureGroupPrefetch := func() {
+		if prefetchedGroup {
+			return
+		}
+		prefetchedGroup = true
+		ctx = s.withWindowCostPrefetchPtrs(ctx, accounts)
+		ctx = s.withRPMPrefetchPtrs(ctx, accounts)
+	}
 
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
@@ -324,6 +334,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	// ============ Layer 1: 模型路由优先选择（优先级高于粘性会话） ============
 	if len(routingAccountIDs) > 0 && s.concurrencyService != nil {
+		ensureGroupPrefetch()
 		// Lazily build accountByID only when model routing needs indexed lookups.
 		accountByID := make(map[int64]*Account, len(accounts))
 		for _, acc := range accounts {
@@ -398,13 +409,15 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		if len(routingCandidates) > 0 {
 			// 1.5. 在路由账号范围内检查粘性会话
 			if sessionHash != "" && stickyAccountID > 0 {
-				slog.Debug("sticky.layer1_5_checking",
-					"sticky_account_id", stickyAccountID,
-					"in_routing_list", containsInt64(routingAccountIDs, stickyAccountID),
-					"is_excluded", isExcluded(stickyAccountID),
-					"in_account_map", func() bool { _, ok := accountByID[stickyAccountID]; return ok }(),
-					"session", shortSessionHash(sessionHash),
-				)
+				if debugEnabled {
+					slog.Debug("sticky.layer1_5_checking",
+						"sticky_account_id", stickyAccountID,
+						"in_routing_list", containsInt64(routingAccountIDs, stickyAccountID),
+						"is_excluded", isExcluded(stickyAccountID),
+						"in_account_map", func() bool { _, ok := accountByID[stickyAccountID]; return ok }(),
+						"session", shortSessionHash(sessionHash),
+					)
+				}
 				if containsInt64(routingAccountIDs, stickyAccountID) && !isExcluded(stickyAccountID) {
 					// 粘性账号在路由列表中，优先使用
 					if stickyAccount, ok := accountByID[stickyAccountID]; ok {
@@ -430,11 +443,13 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 									stickyCacheMissReason = "session_limit"
 									// 继续到负载感知选择
 								} else {
-									slog.Debug("sticky.layer1_5_hit",
-										"account_id", stickyAccountID,
-										"session", shortSessionHash(sessionHash),
-										"result", "slot_acquired",
-									)
+									if debugEnabled {
+										slog.Debug("sticky.layer1_5_hit",
+											"account_id", stickyAccountID,
+											"session", shortSessionHash(sessionHash),
+											"result", "slot_acquired",
+										)
+									}
 									if s.debugModelRoutingEnabled() {
 										logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), stickyAccountID)
 									}
@@ -585,11 +600,13 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 				// 检查账户是否需要清理粘性会话绑定
 				clearSticky := shouldClearStickySession(account, requestedModel)
 				if clearSticky {
-					slog.Debug("sticky.layer1_5_no_routing_clear",
-						"account_id", accountID,
-						"reason", "should_clear_sticky_session",
-						"session", shortSessionHash(sessionHash),
-					)
+					if debugEnabled {
+						slog.Debug("sticky.layer1_5_no_routing_clear",
+							"account_id", accountID,
+							"reason", "should_clear_sticky_session",
+							"session", shortSessionHash(sessionHash),
+						)
+					}
 					s.deleteStickySession(ctx, groupID, sessionHash)
 				}
 
@@ -602,24 +619,34 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 				channelOK := !isChannelRestricted(account)
 				modelSchedulable := platformOK && profitOK && modelSupported && channelOK && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel)
 				quotaOK := s.isAccountSchedulableForQuota(account)
-				windowCostOK := s.isAccountSchedulableForWindowCost(ctx, account, true)
-				rpmOK := s.isAccountSchedulableForRPM(ctx, account, true)
 				schedulable := s.isAccountSchedulableForSelection(account)
+				var windowCostOK, rpmOK bool
+				if debugEnabled || (!clearSticky && platformOK && profitOK && modelSupported && channelOK && modelSchedulable && quotaOK && schedulable) {
+					// Prefetch WindowCost & RPM ONLY for the single sticky account when needed,
+					// avoiding full-group Redis batch lookups on ~80%+ sticky hits.
+					stickyAccounts := []*Account{account}
+					stickyCtx := s.withWindowCostPrefetchPtrs(ctx, stickyAccounts)
+					stickyCtx = s.withRPMPrefetchPtrs(stickyCtx, stickyAccounts)
+					windowCostOK = s.isAccountSchedulableForWindowCost(stickyCtx, account, true)
+					rpmOK = s.isAccountSchedulableForRPM(stickyCtx, account, true)
+				}
 
-				slog.Debug("sticky.layer1_5_no_routing_checks",
-					"account_id", accountID,
-					"session", shortSessionHash(sessionHash),
-					"clear_sticky", clearSticky,
-					"schedulable", schedulable,
-					"platform_ok", platformOK,
-					"profit_ok", profitOK,
-					"model_supported", modelSupported,
-					"channel_ok", channelOK,
-					"model_schedulable", modelSchedulable,
-					"quota_ok", quotaOK,
-					"window_cost_ok", windowCostOK,
-					"rpm_ok", rpmOK,
-				)
+				if debugEnabled {
+					slog.Debug("sticky.layer1_5_no_routing_checks",
+						"account_id", accountID,
+						"session", shortSessionHash(sessionHash),
+						"clear_sticky", clearSticky,
+						"schedulable", schedulable,
+						"platform_ok", platformOK,
+						"profit_ok", profitOK,
+						"model_supported", modelSupported,
+						"channel_ok", channelOK,
+						"model_schedulable", modelSchedulable,
+						"quota_ok", quotaOK,
+						"window_cost_ok", windowCostOK,
+						"rpm_ok", rpmOK,
+					)
+				}
 
 				if !clearSticky && platformOK && profitOK && modelSupported && channelOK && modelSchedulable && quotaOK && windowCostOK && rpmOK && schedulable {
 					result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
@@ -627,17 +654,21 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 						// 会话数量限制检查
 						if !s.checkAndRegisterSession(ctx, account, sessionHash) {
 							result.ReleaseFunc() // 释放槽位，继续到 Layer 2
-							slog.Debug("sticky.layer1_5_no_routing_miss",
-								"account_id", accountID,
-								"reason", "session_limit",
-								"session", shortSessionHash(sessionHash),
-							)
+							if debugEnabled {
+								slog.Debug("sticky.layer1_5_no_routing_miss",
+									"account_id", accountID,
+									"reason", "session_limit",
+									"session", shortSessionHash(sessionHash),
+								)
+							}
 						} else {
-							slog.Debug("sticky.layer1_5_no_routing_hit",
-								"account_id", accountID,
-								"session", shortSessionHash(sessionHash),
-								"result", "slot_acquired",
-							)
+							if debugEnabled {
+								slog.Debug("sticky.layer1_5_no_routing_hit",
+									"account_id", accountID,
+									"session", shortSessionHash(sessionHash),
+									"result", "slot_acquired",
+								)
+							}
 							if s.cache != nil {
 								gid := derefGroupID(groupID)
 								_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "refresh_sticky_session_ttl", func(writeCtx context.Context) error {
@@ -646,7 +677,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 							}
 							return s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
 						}
-					} else {
+					} else if debugEnabled {
 						slog.Debug("sticky.layer1_5_no_routing_slot_busy",
 							"account_id", accountID,
 							"session", shortSessionHash(sessionHash),
@@ -659,11 +690,13 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 						if !s.checkAndRegisterSession(ctx, account, sessionHash) {
 							// 会话限制已满，继续到 Layer 2
 						} else {
-							slog.Debug("sticky.layer1_5_no_routing_hit",
-								"account_id", accountID,
-								"session", shortSessionHash(sessionHash),
-								"result", "wait_plan",
-							)
+							if debugEnabled {
+								slog.Debug("sticky.layer1_5_no_routing_hit",
+									"account_id", accountID,
+									"session", shortSessionHash(sessionHash),
+									"result", "wait_plan",
+								)
+							}
 							return s.newSelectionResult(ctx, account, false, nil, &AccountWaitPlan{
 								AccountID:      accountID,
 								MaxConcurrency: account.Concurrency,
@@ -672,14 +705,14 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 							})
 						}
 					}
-				} else if !clearSticky {
+				} else if !clearSticky && debugEnabled {
 					slog.Debug("sticky.layer1_5_no_routing_miss",
 						"account_id", accountID,
 						"reason", "gate_check_failed",
 						"session", shortSessionHash(sessionHash),
 					)
 				}
-			} else {
+			} else if debugEnabled {
 				slog.Debug("sticky.layer1_5_no_routing_miss",
 					"account_id", accountID,
 					"reason", "account_not_in_map",
@@ -687,10 +720,10 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 				)
 			}
 		}
-	} else if len(routingAccountIDs) == 0 && sessionHash != "" {
+	} else if len(routingAccountIDs) == 0 && sessionHash != "" && debugEnabled {
 		slog.Debug("sticky.layer1_5_no_routing_skip",
 			"sticky_account_id", stickyAccountID,
-			"is_excluded", func() bool { return stickyAccountID > 0 && isExcluded(stickyAccountID) }(),
+			"is_excluded", stickyAccountID > 0 && isExcluded(stickyAccountID),
 			"session", shortSessionHash(sessionHash),
 			"reason", func() string {
 				if stickyAccountID == 0 {
@@ -702,12 +735,15 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	}
 
 	// ============ Layer 2: 负载感知选择 ============
-	slog.Debug("sticky.layer2_fallback",
-		"session", shortSessionHash(sessionHash),
-		"sticky_account_id", stickyAccountID,
-		"reason", "sticky_not_used_falling_back_to_load_balance",
-		"total_accounts", len(accounts),
-	)
+	ensureGroupPrefetch()
+	if debugEnabled {
+		slog.Debug("sticky.layer2_fallback",
+			"session", shortSessionHash(sessionHash),
+			"sticky_account_id", stickyAccountID,
+			"reason", "sticky_not_used_falling_back_to_load_balance",
+			"total_accounts", len(accounts),
+		)
+	}
 	candidates := make([]*Account, 0, len(accounts))
 	channelRestrictedCount := 0
 	for _, acc := range accounts {

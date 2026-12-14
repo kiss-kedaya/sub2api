@@ -3933,21 +3933,29 @@ func TestOpenAISelectionRNG_SeedZeroStillWorks(t *testing.T) {
 	require.Less(t, rng.nextFloat64(), 1.0)
 }
 
-func TestOpenAIAccountCandidateHeap_PushPopAndInvalidType(t *testing.T) {
-	h := openAIAccountCandidateHeap{}
-	h.Push(openAIAccountCandidateScore{
-		account:  &Account{ID: 7001},
-		loadInfo: &AccountLoadInfo{LoadRate: 0, WaitingCount: 0},
-		score:    1.0,
-	})
-	require.Equal(t, 1, h.Len())
-	popped, ok := h.Pop().(openAIAccountCandidateScore)
-	require.True(t, ok)
-	require.Equal(t, int64(7001), popped.account.ID)
-	require.Equal(t, 0, h.Len())
+func TestSelectTopKOpenAICandidates_InlineMinHeapAndTieBreak(t *testing.T) {
+	candidates := []openAIAccountCandidateScore{
+		{account: &Account{ID: 7004, Priority: 2}, loadInfo: &AccountLoadInfo{LoadRate: 50, WaitingCount: 1}, score: 0.50},
+		{account: &Account{ID: 7002, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 10, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7001, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 10, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7005, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 20, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7003, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 5, WaitingCount: 0}, score: 0.95},
+		{account: &Account{ID: 7006, Priority: 3}, loadInfo: &AccountLoadInfo{LoadRate: 0, WaitingCount: 0}, score: 0.70},
+	}
 
-	require.Panics(t, func() {
-		h.Push("bad_element_type")
+	top1 := selectTopKOpenAICandidates(candidates, 1)
+	require.Len(t, top1, 1)
+	require.Equal(t, int64(7003), top1[0].account.ID)
+
+	top3 := selectTopKOpenAICandidates(candidates, 3)
+	require.Len(t, top3, 3)
+	require.Equal(t, []int64{7003, 7001, 7002}, []int64{top3[0].account.ID, top3[1].account.ID, top3[2].account.ID})
+
+	all := selectTopKOpenAICandidates(candidates, 10)
+	require.Len(t, all, len(candidates))
+	require.Equal(t, []int64{7003, 7001, 7002, 7005, 7006, 7004}, []int64{
+		all[0].account.ID, all[1].account.ID, all[2].account.ID,
+		all[3].account.ID, all[4].account.ID, all[5].account.ID,
 	})
 }
 

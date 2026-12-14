@@ -293,6 +293,22 @@ func hasContextResolver(ctx context.Context) (Resolver, bool) {
 }
 
 func normalizeOutboundHost(host string) string {
+	// Zero-alloc fast path for already-normalized lowercase ASCII domain hosts (e.g. "api.openai.com").
+	// Non-ASCII bytes (>= 0x7f, e.g. NBSP \u00a0 or fullwidth space \u3000) and ASCII space/control/uppercase
+	// fall through to strings.TrimSpace + strings.ToLower so unicode whitespace never bypasses IsBlockedHost.
+	if len(host) > 0 && host[len(host)-1] != '.' {
+		fast := true
+		for i := 0; i < len(host); i++ {
+			b := host[i]
+			if b <= ' ' || b >= 0x7f || (b >= 'A' && b <= 'Z') {
+				fast = false
+				break
+			}
+		}
+		if fast {
+			return host
+		}
+	}
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
@@ -420,16 +436,29 @@ func ValidateOutboundHost(ctx context.Context, host string, allowPrivate bool) e
 	if allowPrivate {
 		return nil
 	}
+	// Fast path: only domain hosts that already passed isBlockedHost + non-IP check
+	// + allPublicResolvedIPs ever enter defaultOutboundHostCache. Checking the cache
+	// before IP literal parsing eliminates repeated netip/strconv error allocations
+	// while preserving all non-canonical IPv4 and DNS-rebinding invariants.
+	// Only use the cached DNS shortcut when ctx is live so canceled contexts still
+	// evaluate blocked hosts and literal IPs deterministically before DNS failure.
+	if _, hasCustom := hasContextResolver(ctx); !hasCustom && (ctx == nil || ctx.Err() == nil) {
+		if defaultOutboundHostCache.getValidated(host) {
+			return nil
+		}
+	}
 	if isBlockedHost(host) {
 		return ErrOutboundTargetNotAllowed
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		// 字面量 IP 也走全量封禁清单（CGNAT / 保留段 / 文档段等），
-		// 不能只看标准库的 IsPrivate/IsLoopback。
-		if !IsPublicResolvedIP(ip) {
-			return ErrOutboundTargetNotAllowed
+	if looksLikeIPLiteral(host) {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			// 字面量 IP 也走全量封禁清单（CGNAT / 保留段 / 文档段等），
+			// 不能只看标准库的 IsPrivate/IsLoopback。
+			if !IsPublicResolvedIP(ip) {
+				return ErrOutboundTargetNotAllowed
+			}
+			return nil
 		}
-		return nil
 	}
 	return validateResolvedHostAllowed(ctx, host)
 }

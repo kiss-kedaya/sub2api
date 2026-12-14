@@ -63,13 +63,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 		); scanErr != nil {
 			return nil, scanErr
 		}
-		var rawCreds map[string]any
-		if len(credentialsRaw) > 0 && string(credentialsRaw) != "null" {
-			if unmarshalErr := json.Unmarshal(credentialsRaw, &rawCreds); unmarshalErr != nil {
-				return nil, fmt.Errorf("unmarshal accounts.credentials (id=%d): %w", id, unmarshalErr)
-			}
-		}
-		creds, credErr := accountCredentialsFromStored(id, rawCreds, sqlNullStringPtr(credentialsCipher))
+		creds, credErr := accountCredentialsFromRawBytes(id, credentialsRaw, sqlNullStringPtr(credentialsCipher))
 		if credErr != nil {
 			return nil, credErr
 		}
@@ -86,7 +80,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 			Platform:         platform,
 			Type:             accType,
 			Credentials:      creds,
-			Extra:            copyJSONMap(extra),
+			Extra:            extra,
 			ProxyID:          sqlNullInt64Ptr(proxyID),
 			RateMultiplier:   &zero,
 			Status:           status,

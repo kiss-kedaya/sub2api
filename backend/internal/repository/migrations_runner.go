@@ -105,6 +105,11 @@ const usageLogsAccountCreatedIndexMigration = "433_usage_logs_account_created_in
 const usageLogsAccountCreatedIndex = "idx_usage_logs_account_created_at"
 const cmv2HistRollupUserBucketSlimIndexMigration = "471_cmv2_hist_rollup_user_bucket_slim_index_notx.sql"
 const cmv2HistRollupUserBucketSlimIndex = "idx_cmv2_hist_rollup_user_bucket_slim"
+const cmv2HistRollupGlobalBucketCoveringIndexMigration = "473_cmv2_hist_rollup_global_bucket_covering_index_notx.sql"
+const billingSettlementsUserUnsettledV2IndexMigration = "475_billing_settlements_user_unsettled_v2_index_notx.sql"
+const billingSettlementsUserUnsettledV2Index = "idx_billing_balance_settlements_user_unsettled_v2"
+const mediaBillingJobsRecoveryIndexMigration = "477_media_billing_jobs_recovery_index_notx.sql"
+const mediaBillingJobsRecoveryIndex = "idx_media_billing_jobs_recovery_available_at"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -557,7 +562,7 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return nil
 	case billingSettlementsUserUnsettledIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsUserUnsettledIndex)
-	case cmv2HistRollupGlobalBucketIndexMigration:
+	case cmv2HistRollupGlobalBucketIndexMigration, cmv2HistRollupGlobalBucketCoveringIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, cmv2HistRollupGlobalBucketIndex)
 	case apiKeysTeamIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, apiKeysTeamIDIndex)
@@ -597,6 +602,10 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsAccountCreatedIndex)
 	case cmv2HistRollupUserBucketSlimIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, cmv2HistRollupUserBucketSlimIndex)
+	case billingSettlementsUserUnsettledV2IndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsUserUnsettledV2Index)
+	case mediaBillingJobsRecoveryIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, mediaBillingJobsRecoveryIndex)
 	default:
 		return nil
 	}
