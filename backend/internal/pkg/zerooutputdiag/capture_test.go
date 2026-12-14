@@ -731,3 +731,137 @@ func TestCapture_ResetNonHTTPAttempt_ClearsStaleHTTPStatusPreservesFailover(t *t
 	require.Empty(t, snap.UpstreamRequestID)
 	require.Equal(t, 1, snap.FailoverAttempts, "cumulative failoverAttempts must be preserved")
 }
+
+func TestCaptureGeminiPromptFeedbackBlockReasonAndPresetFiller(t *testing.T) {
+	t.Run("sse promptFeedback.blockReason sets stopReason and terminal", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:streamGenerateContent", nil)
+		_, attempt := StartAttempt(req)
+		sse := `data: {"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":0,"totalTokenCount":120}}` + "\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(sse)), true)
+		require.NotNil(t, snap)
+		require.Equal(t, "PROHIBITED_CONTENT", snap.StopReason)
+		require.True(t, snap.SawTerminalEvent)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+	})
+
+	t.Run("sse BLOCKED_REASON_UNSPECIFIED does not set stopReason or terminal", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:streamGenerateContent", nil)
+		_, attempt := StartAttempt(req)
+		sse := `data: {"promptFeedback":{"blockReason":"BLOCKED_REASON_UNSPECIFIED"},"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":0}}` + "\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(sse)), true)
+		require.NotNil(t, snap)
+		require.Empty(t, snap.StopReason)
+		require.False(t, snap.SawTerminalEvent)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+	})
+
+	t.Run("non-stream wrapped response.promptFeedback.blockReason sets stopReason", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:generateContent", nil)
+		_, attempt := StartAttempt(req)
+		body := `{"response":{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":42}}}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(body)), true)
+		require.NotNil(t, snap)
+		require.Equal(t, "SAFETY", snap.StopReason)
+		require.True(t, snap.SawTerminalEvent)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+	})
+
+	t.Run("synthetic origin=preset filler does not advance to delivered", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:streamGenerateContent", nil)
+		_, attempt := StartAttempt(req)
+		presetSSE := `data: {"candidates":[{"content":{"parts":[{"text":"**Order and Understanding**\n\nAnalyzing request","thought":true}],"role":"model"},"index":0}],"modelVersion":"gemini-4-neon","origin":"preset","responseId":"interaction_1"}` + "\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(presetSSE)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(presetSSE)), true)
+		require.NotNil(t, snap)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+		require.Contains(t, snap.AcceptedEventTypes, "gemini.preset_filler")
+	})
+
+	t.Run("preset filler followed by real chunk counts only real delivered bytes", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:streamGenerateContent", nil)
+		_, attempt := StartAttempt(req)
+		sse := strings.Join([]string{
+			`data: {"response":{"candidates":[{"content":{"parts":[{"text":"synthetic filler thought","thought":true}],"role":"model"}}],"origin":"preset"}}`,
+			``,
+			`data: {"candidates":[{"content":{"parts":[{"text":"real answer"}],"role":"model"},"finishReason":"STOP"}]}`,
+			``,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(sse)), true)
+		require.NotNil(t, snap)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Equal(t, int64(len("real answer")), snap.DeliveredContentBytes)
+		require.Equal(t, "STOP", snap.StopReason)
+	})
+
+	t.Run("non-stream preset filler stays accepted with zero delivered bytes", func(t *testing.T) {
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1beta/models/gemini:generateContent", nil)
+		_, attempt := StartAttempt(req)
+		body := `{"candidates":[{"content":{"parts":[{"text":"filler","thought":true}],"role":"model"}}],"origin":"preset"}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(int64(len(body)), true)
+		require.NotNil(t, snap)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+	})
+}

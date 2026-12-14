@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/gin-gonic/gin"
 )
@@ -740,6 +741,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			if isKeepaliveObj && framer.SuppressKeepalive() {
 				return nil, nil, false
 			}
+			isPresetFiller := !framer.IsErrorEvent() && !isKeepaliveObj && zerooutputdiag.IsGeminiPresetFillerPayload(rawBytes)
 			sig, _ := detectGeminiResponseSignal(rawBytes, framer.EventType())
 			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 
@@ -751,7 +753,10 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			if u := extractGeminiUsage(rawBytes); u != nil {
 				usage = u
 			}
-			observedBytes := meter.observe(rawBytes)
+			var observedBytes int
+			if !isPresetFiller {
+				observedBytes = meter.observe(rawBytes)
+			}
 			if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
 				directOutcome.MarkFailed()
 				if !cw.Disconnected() {
@@ -777,7 +782,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}
 			}
 
-			if firstTokenMs == nil && !isKeepaliveObj {
+			if firstTokenMs == nil && !isKeepaliveObj && !isPresetFiller {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}

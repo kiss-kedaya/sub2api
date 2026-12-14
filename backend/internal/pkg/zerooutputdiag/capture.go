@@ -1019,7 +1019,11 @@ func (a *Attempt) analyzeSSEPayloadLocked(eventType string, eventLowerKnown bool
 	}
 
 	// Gemini SSE chunks ("candidates":[...] or "response":{"candidates":[...]}).
-	if bytes.Contains(payload, []byte(`"candidates"`)) || bytes.Contains(payload, []byte(`"usageMetadata"`)) {
+	if bytes.Contains(payload, []byte(`"candidates"`)) || bytes.Contains(payload, []byte(`"usageMetadata"`)) || bytes.Contains(payload, keyBlockReason) {
+		if IsGeminiPresetFillerPayload(payload) {
+			a.markAcceptedLocked("gemini.preset_filler")
+			return
+		}
 		cands := gjson.GetBytes(payload, "candidates")
 		if !cands.Exists() {
 			cands = gjson.GetBytes(payload, "response.candidates")
@@ -1037,7 +1041,10 @@ func (a *Attempt) analyzeSSEPayloadLocked(eventType string, eventLowerKnown bool
 			a.markAcceptedLocked("gemini.shell_chunk")
 			return
 		}
-		if gjson.GetBytes(payload, "usageMetadata").Exists() || gjson.GetBytes(payload, "response.usageMetadata").Exists() {
+		if gjson.GetBytes(payload, "usageMetadata").Exists() ||
+			gjson.GetBytes(payload, "response.usageMetadata").Exists() ||
+			gjson.GetBytes(payload, "promptFeedback").Exists() ||
+			gjson.GetBytes(payload, "response.promptFeedback").Exists() {
 			a.markAcceptedLocked("gemini.shell_chunk")
 			return
 		}
@@ -1073,7 +1080,26 @@ func (a *Attempt) addDeliveredLocked(n int64) {
 var (
 	keyUsagePrefix = []byte(`"usage`)
 	keyUsage       = []byte(`"usage"`)
+	keyOrigin      = []byte(`"origin"`)
+	keyBlockReason = []byte(`"blockReason"`)
 )
+
+// IsGeminiPresetFillerPayload reports whether payload is a synthetic
+// relay-injected Gemini preset filler frame (top-level or wrapped
+// "origin":"preset"). Such frames are relayed downstream untouched, but must
+// not count as delivered model output or first-token latency.
+func IsGeminiPresetFillerPayload(payload []byte) bool {
+	if len(payload) < 2 || !bytes.Contains(payload, keyOrigin) {
+		return false
+	}
+	if res := gjson.GetBytes(payload, "origin"); res.Type == gjson.String && strings.EqualFold(strings.TrimSpace(res.String()), "preset") {
+		return true
+	}
+	if res := gjson.GetBytes(payload, "response.origin"); res.Type == gjson.String && strings.EqualFold(strings.TrimSpace(res.String()), "preset") {
+		return true
+	}
+	return false
+}
 
 func (a *Attempt) recordRawUsageCandidateLocked(raw []byte) {
 	if len(raw) <= 2 || raw[0] != '{' {
@@ -1203,6 +1229,18 @@ func (a *Attempt) extractStopReasonFromSSELocked(eventLower string, payload []by
 			}
 		}
 	}
+	if bytes.Contains(payload, keyBlockReason) {
+		for _, path := range []string{"promptFeedback.blockReason", "response.promptFeedback.blockReason"} {
+			if res := gjson.GetBytes(payload, path); res.Type == gjson.String {
+				sr := strings.TrimSpace(res.String())
+				if sr != "" && !strings.EqualFold(sr, "BLOCKED_REASON_UNSPECIFIED") && !strings.EqualFold(sr, "BLOCK_REASON_UNSPECIFIED") {
+					a.stopReason = sr
+					a.sawTerminalEvent = true
+					return
+				}
+			}
+		}
+	}
 	if eventLower == "response.incomplete" || bytes.Contains(payload, []byte(`"incomplete"`)) {
 		isIncomplete := eventLower == "response.incomplete" ||
 			strings.EqualFold(gjson.GetBytes(payload, "response.status").String(), "incomplete") ||
@@ -1286,15 +1324,17 @@ func (a *Attempt) analyzeNonStreamJSONLocked() {
 	if output := gjson.GetBytes(payload, "output"); output.IsArray() {
 		delivered += deliveredBytesFromResponsesOutput(output)
 	}
-	cands := gjson.GetBytes(payload, "candidates")
-	if !cands.Exists() {
-		cands = gjson.GetBytes(payload, "response.candidates")
-	}
-	if cands.IsArray() {
-		cands.ForEach(func(_, cand gjson.Result) bool {
-			delivered += deliveredBytesFromGeminiCandidate(cand)
-			return true
-		})
+	if !IsGeminiPresetFillerPayload(payload) {
+		cands := gjson.GetBytes(payload, "candidates")
+		if !cands.Exists() {
+			cands = gjson.GetBytes(payload, "response.candidates")
+		}
+		if cands.IsArray() {
+			cands.ForEach(func(_, cand gjson.Result) bool {
+				delivered += deliveredBytesFromGeminiCandidate(cand)
+				return true
+			})
+		}
 	}
 
 	if delivered > 0 {
@@ -1309,6 +1349,8 @@ func (a *Attempt) analyzeNonStreamJSONLocked() {
 		gjson.GetBytes(payload, "output").Exists() ||
 		gjson.GetBytes(payload, "candidates").Exists() ||
 		gjson.GetBytes(payload, "response.candidates").Exists() ||
+		gjson.GetBytes(payload, "promptFeedback").Exists() ||
+		gjson.GetBytes(payload, "response.promptFeedback").Exists() ||
 		gjson.GetBytes(payload, "usage").Exists() ||
 		gjson.GetBytes(payload, "usageMetadata").Exists() {
 		a.markAcceptedLocked("json.response")

@@ -88,6 +88,28 @@ func TestResolveUsageLogRequestType_PriorityAndGuards(t *testing.T) {
 			want: RequestTypeClaudeRefusal,
 		},
 		{
+			name: "policy_refusal_billed_promotes_to_6_over_7",
+			in: usageLogRequestTypeInput{
+				CurrentType:         RequestTypeStream,
+				Stream:              true,
+				PolicyRefusalBilled: true,
+				OutputTokens:        0,
+				UpstreamRequestID:   "gemini-block-1",
+			},
+			want: RequestTypeClaudeRefusal,
+		},
+		{
+			name: "cyber_blocked_beats_policy_refusal_billed",
+			in: usageLogRequestTypeInput{
+				CurrentType:         RequestTypeCyberBlocked,
+				Stream:              false,
+				PolicyRefusalBilled: true,
+				OutputTokens:        0,
+				UpstreamRequestID:   "cyber-block-1",
+			},
+			want: RequestTypeCyberBlocked,
+		},
+		{
 			name: "existing_claude_refusal_never_overwritten_by_7",
 			in: usageLogRequestTypeInput{
 				CurrentType:       RequestTypeClaudeRefusal,
