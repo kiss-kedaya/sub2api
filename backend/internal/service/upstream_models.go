@@ -1162,7 +1162,7 @@ const (
 	// first-party values, so the built-in entry is authoritative.
 	deepSeekV4MaxOutput int64 = 393_216
 	// Flash-family aliases (including the old deepseek-v4-flash* IDs) are served
-	// by DeepSeek-V4.1-Flash-1017; Pro keeps its own family for client grouping.
+	// by DeepSeek-V4.1-Flash-1214; Pro keeps its own family for client grouping.
 	deepSeekV4FlashFamily = "deepseek-v4.1"
 	deepSeekV4ProFamily   = "deepseek-v4-pro"
 )
@@ -1207,6 +1207,8 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 		display = "DeepSeek V4.1 Flash 0910"
 	case id == "deepseek-v4.1-flash-1017":
 		display = "DeepSeek V4.1 Flash 1017"
+	case id == "deepseek-v4.1-flash-1214":
+		display = "DeepSeek V4.1 Flash 1214"
 	case id == "deepseek-v4.1-flash-expires-on-0910":
 		// Alias with a registry expiry marker: the readable name stays the model name.
 		display = "DeepSeek V4.1 Flash"
@@ -1236,6 +1238,32 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 	if !vision {
 		family = deepSeekV4ProFamily
 	}
+
+	var releaseDate string
+	var refPricing *ModelCatalogPricing
+	switch id {
+	case "deepseek-v4.1-flash-1214", "deepseek-flash":
+		releaseDate = "2026-12-14"
+		inP, outP, cacheP := 0.15, 0.6, 0.003
+		refPricing = &ModelCatalogPricing{
+			Input:     &inP,
+			Output:    &outP,
+			CacheRead: &cacheP,
+			Unit:      modelCatalogPricingUnit,
+		}
+	case "deepseek-v4.1-flash-1017":
+		releaseDate = "2026-10-17"
+	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
+		releaseDate = "2026-08-13"
+		inP, outP, cacheP := 0.66, 1.98, 0.022
+		refPricing = &ModelCatalogPricing{
+			Input:     &inP,
+			Output:    &outP,
+			CacheRead: &cacheP,
+			Unit:      modelCatalogPricingUnit,
+		}
+	}
+
 	return UpstreamModelMetadata{
 		ID:                       strings.TrimSpace(modelID),
 		DisplayName:              display,
@@ -1249,6 +1277,8 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 		MaxOutputTokens:          deepSeekV4MaxOutput,
 		ToolCall:                 &toolCall,
 		Family:                   family,
+		ReleaseDate:              releaseDate,
+		ReferencePricing:         refPricing,
 		// First-party values verified against api-docs.deepseek.com; a models.dev
 		// reseller copy (1050K context / output) must not shadow them.
 		Authoritative: true,

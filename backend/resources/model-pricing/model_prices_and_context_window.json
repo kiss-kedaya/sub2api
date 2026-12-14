@@ -960,11 +960,36 @@
     "supports_system_messages": true,
     "supports_tool_choice": true
   },
+  "deepseek-flash": {
+    "cache_creation_input_token_cost": 4e-08,
+    "cache_read_input_token_cost": 4e-08,
+    "input_cost_per_token": 2e-06,
+    "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 8e-06
+  },
+  "deepseek-v4-pro": {
+    "cache_creation_input_token_cost": 4e-08,
+    "cache_read_input_token_cost": 4e-08,
+    "input_cost_per_token": 2e-06,
+    "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 8e-06
+  },
   "deepseek-v4-pro-0813": {
     "cache_creation_input_token_cost": 4e-08,
     "cache_read_input_token_cost": 4e-08,
     "input_cost_per_token": 2e-06,
     "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
     "mode": "chat",
     "output_cost_per_token": 8e-06
   },
@@ -973,6 +998,9 @@
     "cache_read_input_token_cost": 4e-08,
     "input_cost_per_token": 2e-06,
     "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
     "mode": "chat",
     "output_cost_per_token": 8e-06
   },
@@ -981,6 +1009,31 @@
     "cache_read_input_token_cost": 4e-08,
     "input_cost_per_token": 2e-06,
     "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 8e-06
+  },
+  "deepseek-v4.1-flash-1017": {
+    "cache_creation_input_token_cost": 4e-08,
+    "cache_read_input_token_cost": 4e-08,
+    "input_cost_per_token": 2e-06,
+    "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 8e-06
+  },
+  "deepseek-v4.1-flash-1214": {
+    "cache_creation_input_token_cost": 4e-08,
+    "cache_read_input_token_cost": 4e-08,
+    "input_cost_per_token": 2e-06,
+    "litellm_provider": "deepseek",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "max_tokens": 393216,
     "mode": "chat",
     "output_cost_per_token": 8e-06
   },

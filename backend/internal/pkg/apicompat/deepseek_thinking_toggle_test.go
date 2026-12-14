@@ -31,11 +31,36 @@ func TestDeepSeekChatToResponsesThinkingTogglePrecedesEffort(t *testing.T) {
 }
 
 func TestDeepSeekAnthropicToResponsesKeepsMaximumEffort(t *testing.T) {
-	req := &AnthropicRequest{Model: "deepseek-flash", MaxTokens: 4096, OutputConfig: &AnthropicOutputConfig{Effort: "max"}, Messages: []AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
-	out, err := AnthropicToResponsesWithOptions(req, &AnthropicToResponsesOptions{PreserveThinkingContent: true})
-	require.NoError(t, err)
-	require.Equal(t, "max", out.Reasoning.Effort)
-	legacy, err := AnthropicToResponses(req)
+	for _, effort := range []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "custom_future"} {
+		req := &AnthropicRequest{Model: "deepseek-flash", MaxTokens: 4096, OutputConfig: &AnthropicOutputConfig{Effort: effort}, Messages: []AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+		out, err := AnthropicToResponsesWithOptions(req, &AnthropicToResponsesOptions{PreserveThinkingContent: true})
+		require.NoError(t, err)
+		require.Equal(t, effort, out.Reasoning.Effort, "DeepSeek Responses bridge must pass effort %q verbatim", effort)
+	}
+	maxReq := &AnthropicRequest{Model: "deepseek-flash", MaxTokens: 4096, OutputConfig: &AnthropicOutputConfig{Effort: "max"}, Messages: []AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+	legacy, err := AnthropicToResponses(maxReq)
 	require.NoError(t, err)
 	require.Equal(t, "xhigh", legacy.Reasoning.Effort)
+}
+
+func TestDeepSeekAnthropicToChatCompletionsPreservesEffortAndDisabledToggle(t *testing.T) {
+	for _, effort := range []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "custom_future"} {
+		req := &AnthropicRequest{Model: "deepseek-v4.1-flash-1214", MaxTokens: 4096, OutputConfig: &AnthropicOutputConfig{Effort: effort}, Messages: []AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+		out, err := AnthropicToChatCompletionsRequestWithOptions(req, &AnthropicToChatCompletionsOptions{PreserveThinking: true})
+		require.NoError(t, err)
+		require.Equal(t, effort, out.ReasoningEffort, "DeepSeek Chat Completions bridge must pass effort %q verbatim", effort)
+		require.Nil(t, out.Thinking)
+	}
+	disabledReq := &AnthropicRequest{
+		Model:        "deepseek-v4.1-flash-1214",
+		MaxTokens:    4096,
+		Thinking:     &AnthropicThinking{Type: "disabled"},
+		OutputConfig: &AnthropicOutputConfig{Effort: "max"},
+		Messages:     []AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}},
+	}
+	disabledOut, err := AnthropicToChatCompletionsRequestWithOptions(disabledReq, &AnthropicToChatCompletionsOptions{PreserveThinking: true})
+	require.NoError(t, err)
+	require.NotNil(t, disabledOut.Thinking)
+	require.Equal(t, "disabled", disabledOut.Thinking.Type)
+	require.Empty(t, disabledOut.ReasoningEffort)
 }

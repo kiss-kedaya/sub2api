@@ -87,9 +87,10 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToRes
 	out.Reasoning = &ResponsesReasoning{
 		Effort: mappedEffort,
 	}
-	if opts != nil && opts.PreserveThinkingContent && effort == "max" {
-		// DeepSeek max is not OpenAI xhigh (which DeepSeek maps to high).
-		out.Reasoning.Effort = "max"
+	if opts != nil && opts.PreserveThinkingContent && effort != "" && effort != "none" {
+		// DeepSeek natively accepts minimal/low/medium/high/xhigh/max/ultra and
+		// maps them server-side; forward client effort verbatim without max->xhigh.
+		out.Reasoning.Effort = effort
 	}
 	if effort != "none" {
 		out.Reasoning.Summary = "auto"
