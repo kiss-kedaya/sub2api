@@ -24,28 +24,116 @@ const (
 	// ReasoningEffortMappingDeny is a mapping target that rejects the request
 	// when the matching source reasoning effort is present.
 	ReasoningEffortMappingDeny = "deny"
+	// ReasoningEffortMappingRemove is a mapping target that deletes the
+	// reasoning effort parameter from the forwarded request payload.
+	ReasoningEffortMappingRemove = domain.ReasoningEffortTargetRemove
+	// ReasoningEffortSourceUnknown is a mapping source that matches any
+	// unrecognized incoming value when no explicit mapping applies.
+	ReasoningEffortSourceUnknown = domain.ReasoningEffortSourceUnknown
 )
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max", "persistent"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
 var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
 
-func normalizeReasoningEffortMappingSource(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "none") {
-		return "none"
+func isRecognizedReasoningEffortEnum(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
 	}
-	return NormalizeMaxReasoningEffort(raw)
+	if strings.EqualFold(trimmed, "none") {
+		return "none", true
+	}
+	if canonical := NormalizeMaxReasoningEffort(trimmed); canonical != "" {
+		return canonical, true
+	}
+	return "", false
+}
+
+func isValidCustomReasoningEffortSource(value string) bool {
+	if len(value) == 0 || len(value) > maxReasoningEffortValueLen {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		isLower := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isLower && !isDigit && ch != '.' && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeReasoningEffortMappingSource(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == ReasoningEffortSourceUnknown || lower == "unknown" {
+		return ReasoningEffortSourceUnknown
+	}
+	if canonical, ok := isRecognizedReasoningEffortEnum(trimmed); ok {
+		return canonical
+	}
+	if isValidCustomReasoningEffortSource(lower) {
+		return lower
+	}
+	return ""
 }
 
 func normalizeReasoningEffortMappingTarget(raw string) string {
 	if isReasoningEffortMappingDeny(raw) {
 		return ReasoningEffortMappingDeny
 	}
+	if isReasoningEffortMappingRemove(raw) {
+		return ReasoningEffortMappingRemove
+	}
 	return NormalizeMaxReasoningEffort(raw)
 }
 
 func isReasoningEffortMappingDeny(raw string) bool {
 	return strings.EqualFold(strings.TrimSpace(raw), ReasoningEffortMappingDeny)
+}
+
+func isReasoningEffortMappingRemove(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), ReasoningEffortMappingRemove)
+}
+
+func requestedReasoningEffortForError(lookupSource string) string {
+	if canonical, ok := isRecognizedReasoningEffortEnum(lookupSource); ok {
+		return canonical
+	}
+	trimmed := strings.TrimSpace(lookupSource)
+	if lower := strings.ToLower(trimmed); isValidCustomReasoningEffortSource(lower) {
+		return lower
+	}
+	return trimmed
+}
+
+func deleteReasoningEffortField(body []byte, path string) ([]byte, error) {
+	updated, err := sjson.DeleteBytes(body, path)
+	if err != nil {
+		return body, err
+	}
+	for {
+		dot := strings.LastIndexByte(path, '.')
+		if dot <= 0 {
+			break
+		}
+		path = path[:dot]
+		parent := gjson.GetBytes(updated, path)
+		if !parent.Exists() || !parent.IsObject() || len(parent.Map()) != 0 {
+			break
+		}
+		pruned, delErr := sjson.DeleteBytes(updated, path)
+		if delErr != nil {
+			break
+		}
+		updated = pruned
+	}
+	return updated, nil
 }
 
 type openAIReasoningEffortPolicyContextKey struct{}
@@ -337,51 +425,49 @@ func selectReasoningEffortMapping(mappings []ReasoningEffortMapping, from, reque
 	return best.mapping, true
 }
 
-// NormalizeReasoningEffortMappings validates group mapping rules against the
-// fixed effort values supported by the selected platform. Optional model scopes are
-// canonicalized to exact/prefix/suffix match; empty type and model keep the
-// global all-models rule.
+// NormalizeReasoningEffortMappings validates group mapping rules for the
+// selected platform. Sources accept recognized effort levels, custom
+// [a-z0-9._-] strings (up to 64 chars), or "*" ("unknown") as an unknown-value
+// fallback. Targets accept platform-supported effort levels, "remove", or
+// "deny". Optional model scopes are canonicalized to exact/prefix/suffix match;
+// empty type and model keep the global all-models rule.
 func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapping) ([]ReasoningEffortMapping, error) {
 	if len(raw) > maxReasoningEffortMappings {
 		return nil, fmt.Errorf("reasoning effort mappings cannot exceed %d entries", maxReasoningEffortMappings)
 	}
 
 	normalized := make([]ReasoningEffortMapping, 0, len(raw))
+	if len(raw) == 0 {
+		return normalized, nil
+	}
+	if len(reasoningEffortValuesForPlatform(platform)) == 0 {
+		return nil, fmt.Errorf(
+			"reasoning effort policy is only supported for platforms %q, %q, and %q",
+			PlatformAnthropic,
+			PlatformOpenAI,
+			PlatformComposite,
+		)
+	}
+
 	seen := make(map[string]struct{}, len(raw))
 	for i, mapping := range raw {
-		from := normalizeReasoningEffortMappingSource(mapping.From)
-		to := normalizeReasoningEffortMappingTarget(mapping.To)
-		if from == "" || to == "" {
-			return nil, fmt.Errorf("reasoning effort mapping %d contains an empty or unknown value", i+1)
-		}
-		if len(from) > maxReasoningEffortValueLen || len(to) > maxReasoningEffortValueLen {
+		rawFrom := strings.TrimSpace(mapping.From)
+		rawTo := strings.TrimSpace(mapping.To)
+		if len(rawFrom) > maxReasoningEffortValueLen || len(rawTo) > maxReasoningEffortValueLen {
 			return nil, fmt.Errorf("reasoning effort mapping %d values cannot exceed %d characters", i+1, maxReasoningEffortValueLen)
 		}
-		if from != "none" {
-			if _, err := normalizeMaxReasoningEffortForPlatform(platform, from); err != nil {
-				return nil, fmt.Errorf("reasoning effort mapping %d source: %w", i+1, err)
-			}
-		} else if len(reasoningEffortValuesForPlatform(platform)) == 0 {
-			return nil, fmt.Errorf(
-				"reasoning effort mapping %d source: reasoning effort policy is only supported for platforms %q and %q",
-				i+1, PlatformOpenAI, PlatformComposite,
-			)
+		from := normalizeReasoningEffortMappingSource(rawFrom)
+		to := normalizeReasoningEffortMappingTarget(rawTo)
+		if from == "" || to == "" {
+			return nil, fmt.Errorf("reasoning effort mapping %d contains an empty or unknown value", i+1)
 		}
 		if to == "persistent" {
 			return nil, fmt.Errorf("reasoning effort mapping %d target: %q cannot be used as a mapping target", i+1, to)
 		}
-		if to != ReasoningEffortMappingDeny {
+		if to != ReasoningEffortMappingDeny && to != ReasoningEffortMappingRemove {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, to); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d target: %w", i+1, err)
 			}
-		} else if len(reasoningEffortValuesForPlatform(platform)) == 0 {
-			return nil, fmt.Errorf(
-				"reasoning effort mapping %d target: reasoning effort policy is only supported for platforms %q, %q, and %q",
-				i+1,
-				PlatformAnthropic,
-				PlatformOpenAI,
-				PlatformComposite,
-			)
 		}
 		model := strings.TrimSpace(mapping.Model)
 		if len(model) > maxReasoningEffortModelLen {
@@ -469,15 +555,26 @@ func ApplyOpenAIReasoningEffortPolicyFromContext(ctx context.Context, body []byt
 
 func mapReasoningEffort(raw string, mappings []ReasoningEffortMapping, requestModel string) (string, bool) {
 	value := strings.TrimSpace(raw)
-	canonical := normalizeReasoningEffortMappingSource(value)
-	if canonical == "" {
+	if value == "" {
 		return value, false
 	}
-	mapping, ok := selectReasoningEffortMapping(mappings, canonical, requestModel)
-	if !ok {
+	if canonical, recognized := isRecognizedReasoningEffortEnum(value); recognized {
+		if mapping, ok := selectReasoningEffortMapping(mappings, canonical, requestModel); ok {
+			return strings.TrimSpace(mapping.To), true
+		}
 		return value, false
 	}
-	return strings.TrimSpace(mapping.To), true
+
+	lower := strings.ToLower(value)
+	if lower != ReasoningEffortSourceUnknown && lower != "unknown" && isValidCustomReasoningEffortSource(lower) {
+		if mapping, ok := selectReasoningEffortMapping(mappings, lower, requestModel); ok {
+			return strings.TrimSpace(mapping.To), true
+		}
+	}
+	if mapping, ok := selectReasoningEffortMapping(mappings, ReasoningEffortSourceUnknown, requestModel); ok {
+		return strings.TrimSpace(mapping.To), true
+	}
+	return value, false
 }
 
 func sanitizeGroupReasoningEffortPolicy(group *Group) {
@@ -529,6 +626,14 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 		if mapped && isReasoningEffortMappingDeny(effective) {
 			return body, false, &ReasoningEffortMappingDeniedError{Requested: "persistent"}
 		}
+		if mapped && isReasoningEffortMappingRemove(effective) {
+			updated, err := deleteReasoningEffortField(result, "reasoning.experimental.persistent")
+			if err == nil {
+				result = updated
+				changed = true
+			}
+			return result, changed, nil
+		}
 		if currentRank, recognized := reasoningEffortRank(effective); recognized {
 			effective = NormalizeMaxReasoningEffort(effective)
 			if hasMax && currentRank > maxRank {
@@ -578,11 +683,16 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 
 		effective, mapped := mapReasoningEffort(lookupSource, mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
-			requested := normalizeReasoningEffortMappingSource(lookupSource)
-			if requested == "" {
-				requested = lookupSource
+			return body, false, &ReasoningEffortMappingDeniedError{Requested: requestedReasoningEffortForError(lookupSource)}
+		}
+		if mapped && isReasoningEffortMappingRemove(effective) {
+			updated, err := deleteReasoningEffortField(result, path)
+			if err != nil {
+				continue
 			}
-			return body, false, &ReasoningEffortMappingDeniedError{Requested: requested}
+			result = updated
+			changed = true
+			continue
 		}
 		if currentRank, recognized := reasoningEffortRank(effective); recognized {
 			effective = NormalizeMaxReasoningEffort(effective)

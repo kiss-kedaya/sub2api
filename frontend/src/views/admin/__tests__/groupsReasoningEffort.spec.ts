@@ -11,8 +11,10 @@ import {
   reasoningEffortMappingsToRows,
   reasoningEffortOptionsForPlatform,
   reasoningEffortSourceOptionsForPlatform,
+  reasoningEffortSourceUnknown,
   reasoningEffortTargetOptionsForPlatform,
   reasoningEffortMappingDeny,
+  reasoningEffortMappingRemove,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   normalizeReasoningEffortTargetForPlatform,
@@ -21,7 +23,7 @@ import {
 } from "../groupsReasoningEffort";
 
 describe("groupsReasoningEffort", () => {
-  it("provides fixed OpenAI choices to OpenAI and Composite groups", () => {
+  it("provides fixed effort choices plus presets, unknown fallback, and remove/deny targets", () => {
     const expected = [
       "minimal",
       "low",
@@ -29,6 +31,14 @@ describe("groupsReasoningEffort", () => {
       "high",
       "xhigh",
       "max",
+    ];
+    const expectedSources = [
+      "none",
+      "disabled",
+      "off",
+      ...expected,
+      "ultra",
+      reasoningEffortSourceUnknown,
     ];
     for (const platform of ["openai", "composite"] as const) {
       expect(
@@ -40,12 +50,16 @@ describe("groupsReasoningEffort", () => {
         reasoningEffortSourceOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual(["none", ...expected]);
+      ).toEqual(expectedSources);
       expect(
         reasoningEffortTargetOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual([...expected, reasoningEffortMappingDeny]);
+      ).toEqual([
+        ...expected,
+        reasoningEffortMappingRemove,
+        reasoningEffortMappingDeny,
+      ]);
       expect(supportsReasoningEffortPolicyPlatform(platform)).toBe(true);
     }
     expect(
@@ -54,10 +68,23 @@ describe("groupsReasoningEffort", () => {
       ),
     ).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(
+      reasoningEffortSourceOptionsForPlatform("anthropic").map(
+        (option) => option.value,
+      ),
+    ).toEqual(expectedSources);
+    expect(
       reasoningEffortTargetOptionsForPlatform("anthropic").map(
         (option) => option.value,
       ),
-    ).toEqual(["low", "medium", "high", "xhigh", "max", reasoningEffortMappingDeny]);
+    ).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      reasoningEffortMappingRemove,
+      reasoningEffortMappingDeny,
+    ]);
     expect(supportsReasoningEffortPolicyPlatform("anthropic")).toBe(true);
 
     for (const platform of ["gemini", "antigravity", "grok"] as const) {
@@ -68,11 +95,15 @@ describe("groupsReasoningEffort", () => {
     }
   });
 
-  it("hydrates supported rows and drops stale custom values", () => {
+  it("hydrates custom sources, unknown fallback, and remove targets while dropping invalid entries", () => {
     const rows = reasoningEffortMappingsToRows(
       [
         { from: " max ", to: " xhigh " },
-        { from: "ultra", to: "high" },
+        { from: " ULTRA ", to: "high" },
+        { from: "disabled", to: "low" },
+        { from: "UNKNOWN", to: " REMOVE " },
+        { from: "bad/value", to: "high" },
+        { from: "high", to: "invalid-target" },
       ],
       "openai",
     );
@@ -80,6 +111,9 @@ describe("groupsReasoningEffort", () => {
     expect(rows).toHaveLength(1);
     expect(reasoningEffortMappingsToAPI(rows)).toEqual([
       { from: "max", to: "xhigh" },
+      { from: "ultra", to: "high" },
+      { from: "disabled", to: "low" },
+      { from: reasoningEffortSourceUnknown, to: reasoningEffortMappingRemove },
     ]);
   });
 
@@ -104,28 +138,30 @@ describe("groupsReasoningEffort", () => {
     expect(normalizeReasoningEffortForPlatform("openai", "none")).toBe("");
   });
 
-  it("hydrates and validates deny only as a mapping target", () => {
+  it("hydrates and validates deny and remove as mapping targets", () => {
     const rows = reasoningEffortMappingsToRows(
-      [{ from: " xhigh ", to: " DENY " }],
+      [
+        { from: " xhigh ", to: " DENY " },
+        { from: " unknown ", to: " REMOVE " },
+      ],
       "openai",
     );
     expect(reasoningEffortMappingsToAPI(rows)).toEqual([
       { from: "xhigh", to: reasoningEffortMappingDeny },
+      { from: reasoningEffortSourceUnknown, to: reasoningEffortMappingRemove },
     ]);
     expect(validateReasoningEffortMappings(rows, "openai")).toEqual({});
     expect(normalizeReasoningEffortTargetForPlatform("openai", " Deny ")).toBe(
       reasoningEffortMappingDeny,
     );
+    expect(
+      normalizeReasoningEffortTargetForPlatform("openai", " Remove "),
+    ).toBe(reasoningEffortMappingRemove);
+    expect(
+      normalizeReasoningEffortTargetForPlatform("anthropic", "remove"),
+    ).toBe(reasoningEffortMappingRemove);
     expect(normalizeReasoningEffortForPlatform("openai", "deny")).toBe("");
-    expect(normalizeReasoningEffortSourceForPlatform("openai", "deny")).toBe("");
-
-    const invalidSource = createReasoningEffortMappingRow({
-      from: "deny",
-      to: "low",
-    });
-    expect(validateReasoningEffortMappings([invalidSource], "openai")).toEqual({
-      [invalidSource.pairs[0].id]: { from: "unsupportedFrom" },
-    });
+    expect(normalizeReasoningEffortForPlatform("openai", "remove")).toBe("");
   });
 
   it("hydrates model scoped mappings", () => {
@@ -320,10 +356,51 @@ describe("groupsReasoningEffort", () => {
     ]);
   });
 
-  it("rejects custom mappings", () => {
-    const row = createReasoningEffortMappingRow({ from: "ultra", to: "high" });
-    expect(validateReasoningEffortMappings([row], "openai")).toEqual({
-      [row.pairs[0].id]: { from: "unsupportedFrom" },
+  it("accepts valid custom sources and unknown fallback, rejects invalid chars or overlong sources", () => {
+    const validRow = createReasoningEffortMappingRow({
+      from: " ULTRA ",
+      to: "max",
+    });
+    validRow.pairs.push(
+      createReasoningEffortMappingPair({ from: "custom_v2.1-x", to: "high" }),
+      createReasoningEffortMappingPair({ from: "unknown", to: "remove" }),
+    );
+    expect(validateReasoningEffortMappings([validRow], "openai")).toEqual({});
+    expect(validateReasoningEffortMappings([validRow], "anthropic")).toEqual(
+      {},
+    );
+    expect(reasoningEffortMappingsToAPI([validRow])).toEqual([
+      { from: "ultra", to: "max" },
+      { from: "custom_v2.1-x", to: "high" },
+      { from: reasoningEffortSourceUnknown, to: reasoningEffortMappingRemove },
+    ]);
+
+    const invalidChars = createReasoningEffortMappingRow({
+      from: "ultra/high",
+      to: "high",
+    });
+    expect(validateReasoningEffortMappings([invalidChars], "openai")).toEqual({
+      [invalidChars.pairs[0].id]: { from: "unsupportedFrom" },
+    });
+
+    const tooLong = createReasoningEffortMappingRow({
+      from: "a".repeat(65),
+      to: "high",
+    });
+    expect(validateReasoningEffortMappings([tooLong], "openai")).toEqual({
+      [tooLong.pairs[0].id]: { from: "unsupportedFrom" },
+    });
+
+    const dupUnknown = createReasoningEffortMappingRow({
+      from: "*",
+      to: "low",
+    });
+    dupUnknown.pairs.push(
+      createReasoningEffortMappingPair({ from: "unknown", to: "remove" }),
+    );
+    expect(validateReasoningEffortMappings([dupUnknown], "openai")).toEqual({
+      [dupUnknown.pairs[0].id]: { from: "duplicateFrom" },
+      [dupUnknown.pairs[1].id]: { from: "duplicateFrom" },
     });
   });
 

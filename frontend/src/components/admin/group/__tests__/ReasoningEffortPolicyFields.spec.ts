@@ -50,18 +50,84 @@ describe("ReasoningEffortPolicyFields", () => {
     expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
       "deny",
     );
-    expect(
-      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`),
-    ).toContain("none");
-    expect(
-      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`),
-    ).not.toContain("deny");
-    expect(
-      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`),
-    ).not.toContain("none");
-    expect(
-      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`),
-    ).toContain("deny");
+    expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
+      "remove",
+    );
+    const fromValues = optionValues(
+      `edit-group-reasoning-${mapping.pairs[0].id}-from`,
+    );
+    expect(fromValues).toEqual(
+      expect.arrayContaining(["none", "disabled", "off", "ultra", "*"]),
+    );
+    expect(fromValues).not.toContain("deny");
+    expect(fromValues).not.toContain("remove");
+    const toValues = optionValues(
+      `edit-group-reasoning-${mapping.pairs[0].id}-to`,
+    );
+    expect(toValues).not.toContain("none");
+    expect(toValues).toContain("remove");
+    expect(toValues).toContain("deny");
+  });
+
+  it("enables searchable creatable custom source entry and normalizes unknown to *", async () => {
+    const mapping = createReasoningEffortMappingRow({
+      from: "ultra",
+      to: "remove",
+    });
+    const wrapper = mount(ReasoningEffortPolicyFields, {
+      props: {
+        idPrefix: "edit-group-reasoning",
+        platform: "openai",
+        maxEffort: "",
+        overLimit: "downgrade",
+        mappings: [mapping],
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          UIcon: true,
+          Select: {
+            props: {
+              id: String,
+              modelValue: [String, Number, Boolean],
+              options: Array,
+              searchable: [Boolean, String],
+              creatable: Boolean,
+              creatablePrefix: String,
+            },
+            emits: ["update:modelValue"],
+            template:
+              '<input :id="id" :data-creatable="String(Boolean(creatable))" :data-searchable="String(Boolean(searchable))" :value="modelValue ?? \'\'" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+          },
+        },
+      },
+    });
+
+    expect(wrapper.text()).toContain(
+      "admin.groups.form.reasoningEffortOffToOnHint",
+    );
+
+    const fromInput = wrapper.get(
+      `#edit-group-reasoning-${mapping.pairs[0].id}-from`,
+    );
+    expect(fromInput.attributes("data-creatable")).toBe("true");
+    expect(fromInput.attributes("data-searchable")).toBe("true");
+
+    await fromInput.setValue(" UNKNOWN ");
+    const emitted = wrapper.emitted("update:mappings");
+    expect(emitted).toHaveLength(1);
+    expect(emitted?.[0]?.[0]).toEqual([
+      expect.objectContaining({
+        pairs: [expect.objectContaining({ from: "*", to: "remove" })],
+      }),
+    ]);
+
+    await fromInput.setValue(" CUSTOM_V2 ");
+    expect(wrapper.emitted("update:mappings")?.[1]?.[0]).toEqual([
+      expect.objectContaining({
+        pairs: [expect.objectContaining({ from: "custom_v2", to: "remove" })],
+      }),
+    ]);
   });
 
   it("renders model scope fields for each mapping", () => {

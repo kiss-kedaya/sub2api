@@ -98,6 +98,9 @@ func anthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.AP
 	return maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit, true
 }
 
+// anthropicCompatibleReasoningEffortPolicy clamps Anthropic-unsupported
+// "minimal" ceiling/targets to "low" while preserving custom sources, "*",
+// "remove", and "deny" targets intact.
 func anthropicCompatibleReasoningEffortPolicy(maxEffort string, mappings []service.ReasoningEffortMapping) (string, []service.ReasoningEffortMapping) {
 	if service.NormalizeMaxReasoningEffort(maxEffort) == "minimal" {
 		maxEffort = "low"
