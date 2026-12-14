@@ -122,7 +122,6 @@ const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/settings/ip-risk/events',
   '/api/v1/admin/redeem-codes',
   '/api/v1/admin/promo-codes',
-  '/api/v1/admin/announcements',
   '/api/v1/admin/audit-logs',
   '/api/v1/admin/risk-control/logs',
   '/api/v1/admin/upstream-monitor/accounts',
@@ -1670,6 +1669,155 @@ export function createMockApi(now = new Date()) {
       if (method === 'POST' && path === '/api/v1/admin/accounts/model-whitelist-auto-sync/run') {
         const ids = Array.isArray(body.account_ids) ? body.account_ids.map(Number).filter(id => Number.isInteger(id) && id > 0) : []
         return { results: ids.map(id => ({ account_id: id, applied: true, models: ['gpt-5', 'claude-sonnet-4-5'], model_count: 2 })) }
+      }
+  const demoAdminAnnouncements: Array<{
+    id: number
+    title: string
+    content: string
+    status: 'draft' | 'active' | 'archived'
+    notify_mode: 'silent' | 'popup'
+    show_on_subsites: boolean
+    subsite_id?: number | null
+    subsite_name?: string
+    subsite_domain?: string
+    targeting: { any_of: unknown[] }
+    starts_at?: string
+    ends_at?: string
+    created_at: string
+    updated_at: string
+  }> = [
+    {
+      id: 101,
+      title: '主站 GPT / Claude 缓存节点升级完成',
+      content: '主站已完成新一轮上游路由优化，默认仅向主站用户展示，不会向分站透出。',
+      status: 'active',
+      notify_mode: 'popup',
+      show_on_subsites: false,
+      targeting: { any_of: [] },
+      created_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+    },
+    {
+      id: 100,
+      title: '主站维护计划（仅主站可见）',
+      content: '本周日凌晨 03:00 进行例行数据库索引巡检，期间网关零中断。',
+      status: 'active',
+      notify_mode: 'silent',
+      show_on_subsites: false,
+      targeting: { any_of: [] },
+      created_at: new Date(now.getTime() - 26 * 3_600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 26 * 3_600_000).toISOString(),
+    },
+    {
+      id: 99,
+      title: '主站草稿：新模型限时特惠',
+      content: '内部草稿示例，用于本地演示主站公告列表筛选。',
+      status: 'draft',
+      notify_mode: 'silent',
+      show_on_subsites: false,
+      targeting: { any_of: [] },
+      created_at: new Date(now.getTime() - 50 * 3_600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 50 * 3_600_000).toISOString(),
+    },
+    {
+      id: 73,
+      title: '客服通知 @DemoSupport',
+      content: '分站自定义公告示例 1：仅在该分站内展示。',
+      status: 'active',
+      notify_mode: 'silent',
+      show_on_subsites: false,
+      subsite_id: 101,
+      subsite_name: '星辰云演示站',
+      subsite_domain: 'star.demo.test',
+      targeting: { any_of: [] },
+      created_at: new Date(now.getTime() - 4 * 3_600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 4 * 3_600_000).toISOString(),
+    },
+    {
+      id: 72,
+      title: '分站充值返利活动说明',
+      content: '分站自定义公告示例 2：归属 102 号分站。',
+      status: 'active',
+      notify_mode: 'popup',
+      show_on_subsites: false,
+      subsite_id: 102,
+      subsite_name: '极光节点演示站',
+      subsite_domain: 'aurora.demo.test',
+      targeting: { any_of: [] },
+      created_at: new Date(now.getTime() - 18 * 3_600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 18 * 3_600_000).toISOString(),
+    },
+  ]
+  let nextAdminAnnouncementId = 102
+
+  if (method === 'GET' && path === '/api/v1/admin/announcements') {
+        const rawScope = (query.get('scope') || query.get('source') || '').trim().toLowerCase()
+        const rawSubsiteId = (query.get('subsite_id') || '').trim()
+        const subsiteId = rawSubsiteId ? Number(rawSubsiteId) : 0
+        if (rawSubsiteId && (!Number.isInteger(subsiteId) || subsiteId <= 0)) {
+          throw new PreviewError(400, 'Invalid subsite_id parameter')
+        }
+        if (rawScope && !['main', 'subsite', 'all'].includes(rawScope)) {
+          throw new PreviewError(400, 'Invalid scope parameter')
+        }
+        if (rawScope === 'main' && subsiteId > 0) {
+          throw new PreviewError(400, 'subsite_id cannot be combined with scope=main')
+        }
+        const statusFilter = (query.get('status') || '').trim()
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const filtered = demoAdminAnnouncements.filter((item) => {
+          const isSubsite = Boolean(item.subsite_id && item.subsite_id > 0)
+          if (subsiteId > 0) {
+            if (item.subsite_id !== subsiteId) return false
+          } else if (rawScope === 'subsite') {
+            if (!isSubsite) return false
+          } else if (rawScope === '' || rawScope === 'main') {
+            if (isSubsite) return false
+          }
+          if (statusFilter && item.status !== statusFilter) return false
+          if (search && !`${item.title} ${item.content}`.toLowerCase().includes(search)) return false
+          return true
+        })
+        return page(copy(filtered), query)
+      }
+      if (method === 'POST' && path === '/api/v1/admin/announcements') {
+        const nowIso = new Date().toISOString()
+        const created = {
+          id: nextAdminAnnouncementId++,
+          title: String(body.title || '').trim(),
+          content: String(body.content || '').trim(),
+          status: (body.status === 'active' || body.status === 'archived' ? body.status : 'draft') as 'draft' | 'active' | 'archived',
+          notify_mode: (body.notify_mode === 'popup' ? 'popup' : 'silent') as 'silent' | 'popup',
+          show_on_subsites: false,
+          targeting: (body.targeting as { any_of: unknown[] }) || { any_of: [] },
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
+        demoAdminAnnouncements.unshift(created)
+        return copy(created)
+      }
+      const adminAnnMatch = path.match(/^\/api\/v1\/admin\/announcements\/(\d+)$/)
+      if (adminAnnMatch && (method === 'PUT' || method === 'DELETE' || method === 'GET')) {
+        const id = Number(adminAnnMatch[1])
+        const idx = demoAdminAnnouncements.findIndex(item => item.id === id)
+        if (idx < 0) throw new PreviewError(404, 'Announcement not found')
+        if (method === 'GET') return copy(demoAdminAnnouncements[idx])
+        if (method === 'DELETE') {
+          demoAdminAnnouncements.splice(idx, 1)
+          return { message: 'Announcement deleted successfully' }
+        }
+        const cur = demoAdminAnnouncements[idx]
+        const updated = {
+          ...cur,
+          title: body.title !== undefined ? String(body.title) : cur.title,
+          content: body.content !== undefined ? String(body.content) : cur.content,
+          status: body.status !== undefined ? (body.status as 'draft' | 'active' | 'archived') : cur.status,
+          notify_mode: body.notify_mode !== undefined ? (body.notify_mode as 'silent' | 'popup') : cur.notify_mode,
+          show_on_subsites: false,
+          updated_at: new Date().toISOString(),
+        }
+        demoAdminAnnouncements[idx] = updated
+        return copy(updated)
       }
       if (method === 'GET' && path === '/api/v1/user/bonus-wallet') {
         const bonusSummary = subsiteMock.handle('GET', '/api/v1/user/subsite-bonus', query, body, headers)

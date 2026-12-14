@@ -63,10 +63,11 @@ type AnnouncementCondition = domain.AnnouncementCondition
 type Announcement = domain.Announcement
 
 type AnnouncementListFilters struct {
-	Status    string
-	Search    string
-	SubsiteID *int64
-	MainOnly  bool
+	Status       string
+	Search       string
+	SubsiteID    *int64
+	MainOnly     bool
+	SubsitesOnly bool
 }
 
 type AnnouncementActiveScope struct {

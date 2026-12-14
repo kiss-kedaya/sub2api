@@ -11,10 +11,14 @@ import type {
   UpdateAnnouncementRequest
 } from '@/types'
 
+export type AdminAnnouncementScope = 'main' | 'subsite' | 'all'
+
 export async function list(
   page: number = 1,
   pageSize: number = 20,
   filters?: {
+    scope?: AdminAnnouncementScope
+    subsite_id?: number
     status?: string
     search?: string
     sort_by?: string

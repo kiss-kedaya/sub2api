@@ -850,16 +850,16 @@ func TestAnnouncementVisibleForUser_SubsiteIsolation(t *testing.T) {
 	require.False(t, announcementVisibleForUserSubsite(ctx, mainUser, subAAnn))
 	require.False(t, announcementVisibleForUserSubsite(ctx, mainUser, subBAnn))
 
-	// Subsite A user sees subsite A + main broadcast, never main-only or subsite B
+	// Subsite A user ONLY sees subsite A announcements, never any main-site announcements (even with legacy ShowOnSubsites=true) or subsite B
 	require.False(t, announcementVisibleForUserSubsite(ctx, subAUser, mainOnly))
-	require.True(t, announcementVisibleForUserSubsite(ctx, subAUser, mainBroadcast))
+	require.False(t, announcementVisibleForUserSubsite(ctx, subAUser, mainBroadcast))
 	require.True(t, announcementVisibleForUserSubsite(ctx, subAUser, subAAnn))
 	require.False(t, announcementVisibleForUserSubsite(ctx, subAUser, subBAnn))
 
-	// Request arriving under Subsite B tenant context enforces Subsite B isolation
+	// Request arriving under Subsite B tenant context strictly isolates to Subsite B (never main-site announcements)
 	ctxSubB := WithSubsiteTenant(ctx, &SubsiteTenant{ID: subB, Status: SubsiteStatusActive, Domain: "b.example.com", DomainStatus: SubsiteDomainStatusActive})
 	require.False(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, mainOnly))
-	require.True(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, mainBroadcast))
+	require.False(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, mainBroadcast))
 	require.False(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, subAAnn))
 	require.True(t, announcementVisibleForUserSubsite(ctxSubB, mainUser, subBAnn))
 }

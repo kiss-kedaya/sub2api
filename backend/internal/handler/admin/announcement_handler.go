@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// announcementSubsiteMetaResolver resolves subsite names & primary domains for admin announcement views.
+type announcementSubsiteMetaResolver interface {
+	AdminResolveSubsiteDisplayMeta(ctx context.Context, subsiteIDs []int64) map[int64]service.AdminSubsiteDisplayMeta
+}
+
 // AnnouncementHandler handles admin announcement management
 type AnnouncementHandler struct {
 	announcementService *announcement.AnnouncementService
@@ -25,6 +31,8 @@ type AnnouncementHandler struct {
 	totpService    *service.TotpService
 	userService    *service.UserService
 	settingService *service.SettingService
+
+	subsiteMetaResolver announcementSubsiteMetaResolver
 }
 
 // NewAnnouncementHandler creates a new admin announcement handler
@@ -32,6 +40,54 @@ func NewAnnouncementHandler(announcementService *announcement.AnnouncementServic
 	return &AnnouncementHandler{
 		announcementService: announcementService,
 	}
+}
+
+// SetSubsiteMetaResolver attaches an optional subsite metadata lookup for admin views.
+func (h *AnnouncementHandler) SetSubsiteMetaResolver(resolver announcementSubsiteMetaResolver) {
+	if h == nil {
+		return
+	}
+	h.subsiteMetaResolver = resolver
+}
+
+func (h *AnnouncementHandler) enrichAnnouncementDTOs(ctx context.Context, items []dto.Announcement) {
+	if h == nil || h.subsiteMetaResolver == nil || len(items) == 0 {
+		return
+	}
+	subsiteIDs := make([]int64, 0, len(items))
+	for i := range items {
+		if items[i].SubsiteID != nil && *items[i].SubsiteID > 0 {
+			subsiteIDs = append(subsiteIDs, *items[i].SubsiteID)
+		}
+	}
+	if len(subsiteIDs) == 0 {
+		return
+	}
+	meta := h.subsiteMetaResolver.AdminResolveSubsiteDisplayMeta(ctx, subsiteIDs)
+	if len(meta) == 0 {
+		return
+	}
+	for i := range items {
+		if items[i].SubsiteID == nil {
+			continue
+		}
+		if info, ok := meta[*items[i].SubsiteID]; ok {
+			items[i].SubsiteName = info.Name
+			items[i].SubsiteDomain = info.Domain
+		}
+	}
+}
+
+func (h *AnnouncementHandler) enrichSingleAnnouncementDTO(ctx context.Context, item *dto.Announcement) *dto.Announcement {
+	if item == nil || item.SubsiteID == nil || *item.SubsiteID <= 0 || h == nil || h.subsiteMetaResolver == nil {
+		return item
+	}
+	meta := h.subsiteMetaResolver.AdminResolveSubsiteDisplayMeta(ctx, []int64{*item.SubsiteID})
+	if info, ok := meta[*item.SubsiteID]; ok {
+		item.SubsiteName = info.Name
+		item.SubsiteDomain = info.Domain
+	}
+	return item
 }
 
 // SetStepUpDependencies 注入 step-up 2FA 门控依赖。
@@ -86,6 +142,9 @@ type UpdateAnnouncementRequest struct {
 
 // List handles listing announcements with filters
 // GET /api/v1/admin/announcements
+// Query params:
+//   - scope (or source alias): "main" (default when subsite_id omitted) | "subsite" | "all"
+//   - subsite_id: optional positive integer to inspect one specific subsite
 func (h *AnnouncementHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
@@ -94,6 +153,52 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 	sortOrder := c.DefaultQuery("sort_order", "desc")
 	if len(search) > 200 {
 		search = search[:200]
+	}
+
+	rawScope := strings.ToLower(strings.TrimSpace(c.Query("scope")))
+	if rawScope == "" {
+		rawScope = strings.ToLower(strings.TrimSpace(c.Query("source")))
+	}
+
+	var subsiteID *int64
+	if rawSubsiteID := strings.TrimSpace(c.Query("subsite_id")); rawSubsiteID != "" {
+		parsedID, parseErr := strconv.ParseInt(rawSubsiteID, 10, 64)
+		if parseErr != nil || parsedID <= 0 {
+			response.BadRequest(c, "Invalid subsite_id parameter")
+			return
+		}
+		subsiteID = &parsedID
+	}
+
+	listFilters := announcement.AnnouncementListFilters{
+		Status: status,
+		Search: search,
+	}
+	switch rawScope {
+	case "":
+		if subsiteID != nil {
+			listFilters.SubsiteID = subsiteID
+		} else {
+			// Default to main-site announcements so subsite notices never clutter main-site management.
+			listFilters.MainOnly = true
+		}
+	case "main":
+		if subsiteID != nil {
+			response.BadRequest(c, "subsite_id cannot be combined with scope=main")
+			return
+		}
+		listFilters.MainOnly = true
+	case "subsite":
+		if subsiteID != nil {
+			listFilters.SubsiteID = subsiteID
+		} else {
+			listFilters.SubsitesOnly = true
+		}
+	case "all":
+		listFilters.SubsiteID = subsiteID
+	default:
+		response.BadRequest(c, "Invalid scope parameter")
+		return
 	}
 
 	params := pagination.PaginationParams{
@@ -106,7 +211,7 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 	items, paginationResult, err := h.announcementService.List(
 		c.Request.Context(),
 		params,
-		announcement.AnnouncementListFilters{Status: status, Search: search},
+		listFilters,
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -117,6 +222,7 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 	for i := range items {
 		out = append(out, *dto.AnnouncementFromService(&items[i]))
 	}
+	h.enrichAnnouncementDTOs(c.Request.Context(), out)
 	response.Paginated(c, out, paginationResult.Total, page, pageSize)
 }
 
@@ -135,7 +241,7 @@ func (h *AnnouncementHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.AnnouncementFromService(item))
+	response.Success(c, h.enrichSingleAnnouncementDTO(c.Request.Context(), dto.AnnouncementFromService(item)))
 }
 
 // Create handles creating a new announcement
@@ -166,7 +272,7 @@ func (h *AnnouncementHandler) Create(c *gin.Context) {
 		Content:        req.Content,
 		Status:         req.Status,
 		NotifyMode:     req.NotifyMode,
-		ShowOnSubsites: req.ShowOnSubsites != nil && *req.ShowOnSubsites,
+		ShowOnSubsites: false,
 		Targeting:      req.Targeting,
 		ActorID:        &subject.UserID,
 	}
@@ -228,12 +334,13 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 		return
 	}
 
+	showOnSubsites := false
 	input := &announcement.UpdateAnnouncementInput{
 		Title:          req.Title,
 		Content:        req.Content,
 		Status:         req.Status,
 		NotifyMode:     req.NotifyMode,
-		ShowOnSubsites: req.ShowOnSubsites,
+		ShowOnSubsites: &showOnSubsites,
 		Targeting:      req.Targeting,
 		ActorID:        &subject.UserID,
 	}
@@ -266,7 +373,7 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.AnnouncementFromService(updated))
+	response.Success(c, h.enrichSingleAnnouncementDTO(c.Request.Context(), dto.AnnouncementFromService(updated)))
 }
 
 // Delete handles deleting an announcement

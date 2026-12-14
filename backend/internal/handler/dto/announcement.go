@@ -15,6 +15,9 @@ type Announcement struct {
 	Status         string `json:"status"`
 	NotifyMode     string `json:"notify_mode"`
 	ShowOnSubsites bool   `json:"show_on_subsites"`
+	SubsiteID      *int64 `json:"subsite_id,omitempty"`
+	SubsiteName    string `json:"subsite_name,omitempty"`
+	SubsiteDomain  string `json:"subsite_domain,omitempty"`
 
 	Targeting announcement.AnnouncementTargeting `json:"targeting"`
 
@@ -57,6 +60,7 @@ func AnnouncementFromService(a *announcement.Announcement) *Announcement {
 		Status:         a.Status,
 		NotifyMode:     a.NotifyMode,
 		ShowOnSubsites: a.ShowOnSubsites,
+		SubsiteID:      a.SubsiteID,
 		Targeting:      a.Targeting,
 		StartsAt:       a.StartsAt,
 		EndsAt:         a.EndsAt,
