@@ -269,50 +269,50 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name               *string            `json:"name"`
-		Notes              *string            `json:"notes"`
-		Type               *string            `json:"type"`
-		Credentials        map[string]any     `json:"credentials"`
-		ModelMapping       *map[string]string `json:"model_mapping"`
-		Extra              map[string]any     `json:"extra"`
-		Concurrency        *int               `json:"concurrency"`
-		Priority           *int               `json:"priority"`
-		RateMultiplier     *float64           `json:"rate_multiplier"`
-		LoadFactor         *int               `json:"load_factor"`
-		Status             *string               `json:"status"`
-		Schedulable        *bool                 `json:"schedulable"`
+		Name               *string                `json:"name"`
+		Notes              *string                `json:"notes"`
+		Type               *string                `json:"type"`
+		Credentials        map[string]any         `json:"credentials"`
+		ModelMapping       *map[string]string     `json:"model_mapping"`
+		Extra              map[string]any         `json:"extra"`
+		Concurrency        *int                   `json:"concurrency"`
+		Priority           *int                   `json:"priority"`
+		RateMultiplier     *float64               `json:"rate_multiplier"`
+		LoadFactor         *int                   `json:"load_factor"`
+		Status             *string                `json:"status"`
+		Schedulable        *bool                  `json:"schedulable"`
 		ProxyID            dto.NullableInt64Field `json:"proxy_id"`
-		ClearProxy         bool                  `json:"clear_proxy"`
-		GroupIDs           *[]int64              `json:"group_ids"`
-		ExpiresAt          *int64             `json:"expires_at"`
-		AutoPauseOnExpired *bool              `json:"auto_pause_on_expired"`
-		ProbeEnabled       *bool              `json:"probe_enabled"`
-		RateSyncEnabled    *bool              `json:"rate_sync_enabled"`
+		ClearProxy         bool                   `json:"clear_proxy"`
+		GroupIDs           *[]int64               `json:"group_ids"`
+		ExpiresAt          *int64                 `json:"expires_at"`
+		AutoPauseOnExpired *bool                  `json:"auto_pause_on_expired"`
+		ProbeEnabled       *bool                  `json:"probe_enabled"`
+		RateSyncEnabled    *bool                  `json:"rate_sync_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	acc, err := h.consoleSvc.UpdateOwnerSelfOperatedAccount(c.Request.Context(), subsite, accountID, service.SubsiteSelfOperatedAccountUpdateInput{
-		Name:               req.Name,
-		Notes:              req.Notes,
-		Type:               req.Type,
-		Credentials:        req.Credentials,
-		ModelMapping:       req.ModelMapping,
-		Extra:              req.Extra,
-		Concurrency:        req.Concurrency,
-		Priority:           req.Priority,
-		RateMultiplier:     req.RateMultiplier,
-		LoadFactor:         req.LoadFactor,
-		Status:             req.Status,
-		Schedulable:        req.Schedulable,
+		Name:           req.Name,
+		Notes:          req.Notes,
+		Type:           req.Type,
+		Credentials:    req.Credentials,
+		ModelMapping:   req.ModelMapping,
+		Extra:          req.Extra,
+		Concurrency:    req.Concurrency,
+		Priority:       req.Priority,
+		RateMultiplier: req.RateMultiplier,
+		LoadFactor:     req.LoadFactor,
+		Status:         req.Status,
+		Schedulable:    req.Schedulable,
 		ProxyID: func() *int64 {
 			if req.ClearProxy || (req.ProxyID.Set && (req.ProxyID.Value == nil || *req.ProxyID.Value == 0)) {
 				return nil
 			}
 			return req.ProxyID.Value
 		}(),
-		ClearProxy: req.ClearProxy || (req.ProxyID.Set && (req.ProxyID.Value == nil || *req.ProxyID.Value == 0)),
+		ClearProxy:         req.ClearProxy || (req.ProxyID.Set && (req.ProxyID.Value == nil || *req.ProxyID.Value == 0)),
 		GroupIDs:           req.GroupIDs,
 		ExpiresAt:          req.ExpiresAt,
 		AutoPauseOnExpired: req.AutoPauseOnExpired,
