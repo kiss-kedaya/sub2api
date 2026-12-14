@@ -95,16 +95,16 @@ func TestGetBatchCacheStats_SkipsAuditCachesAndSupportsETag304(t *testing.T) {
 	repoStub := &cacheStatsUsageRepoStub{
 		data: map[int64]*usagestats.AccountCacheStats{
 			34763: {
-				Requests:        100,
+				Requests:         100,
 				CacheHitRequests: 80,
-				InputTokens:     2500,
-				CacheReadTokens: 7500,
+				InputTokens:      2500,
+				CacheReadTokens:  7500,
 			},
 			34764: {
-				Requests:        50,
+				Requests:         50,
 				CacheHitRequests: 20,
-				InputTokens:     8000,
-				CacheReadTokens: 2000,
+				InputTokens:      8000,
+				CacheReadTokens:  2000,
 			},
 		},
 	}
@@ -132,8 +132,8 @@ func TestGetBatchCacheStats_SkipsAuditCachesAndSupportsETag304(t *testing.T) {
 
 	var resp struct {
 		Data struct {
-			WindowMinutes int                                    `json:"window_minutes"`
-			GroupID       int64                                  `json:"group_id"`
+			WindowMinutes int                                     `json:"window_minutes"`
+			GroupID       int64                                   `json:"group_id"`
 			Stats         map[string]usagestats.AccountCacheStats `json:"stats"`
 		} `json:"data"`
 	}
@@ -190,28 +190,19 @@ func TestGetBatchCacheStats_RejectsOverMaxIDs(t *testing.T) {
 	router := gin.New()
 	router.POST("/cache-stats/batch", h.GetBatchCacheStats)
 
-	var sb strings.Builder
-	sb.WriteString(`{"account_ids":[`)
-	for i := 1; i <= 201; i++ {
-		if i > 1 {
-			sb.WriteByte(',')
-		}
-		sb.WriteString(strings.Repeat("", 0))
-		sb.WriteString(jsonInt(i))
+	ids := make([]int64, 201)
+	for i := range ids {
+		ids[i] = int64(i + 1)
 	}
-	sb.WriteString(`]}`)
+	payload, err := json.Marshal(map[string]any{"account_ids": ids})
+	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/cache-stats/batch", strings.NewReader(sb.String()))
+	req := httptest.NewRequest(http.MethodPost, "/cache-stats/batch", strings.NewReader(string(payload)))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func jsonInt(v int) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }
 
 func TestGetGroupCacheSummary_WeightedAggregationOwnerScopeAndAnomalies(t *testing.T) {

@@ -180,7 +180,7 @@
           v-for="item in visibleAccounts"
           :key="item.account_id"
           type="button"
-          class="upstream-cache-tile group flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          class="upstream-cache-tile group flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
           :class="tileCardClass(item)"
           :data-testid="`group-cache-tile-${item.account_id}`"
           @click="emit('select-account', item.account_id)"
