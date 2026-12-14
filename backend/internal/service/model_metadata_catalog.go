@@ -1142,8 +1142,24 @@ func overrideModelMetadataWithBuiltin(metadata *ModelMetadata, builtin UpstreamM
 		}
 		metadata.Capabilities = &capabilities
 	}
-	if metadata.ReleaseDate == "" {
-		metadata.ReleaseDate = strings.TrimSpace(builtin.ReleaseDate)
+	if rel := strings.TrimSpace(builtin.ReleaseDate); rel != "" {
+		metadata.ReleaseDate = rel
+	}
+	if builtin.ReferencePricing != nil {
+		metadata.ReferencePricing = cloneModelCatalogPricing(builtin.ReferencePricing)
+	}
+}
+
+func cloneModelCatalogPricing(src *ModelCatalogPricing) *ModelCatalogPricing {
+	if src == nil {
+		return nil
+	}
+	return &ModelCatalogPricing{
+		Input:      copyFloatPointer(src.Input),
+		Output:     copyFloatPointer(src.Output),
+		CacheRead:  copyFloatPointer(src.CacheRead),
+		CacheWrite: copyFloatPointer(src.CacheWrite),
+		Unit:       src.Unit,
 	}
 }
 

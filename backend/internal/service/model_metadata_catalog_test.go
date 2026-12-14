@@ -674,3 +674,50 @@ func TestModelMetadataCatalogAuthoritativeKimiOverridesReseller(t *testing.T) {
 		})
 	}
 }
+
+func TestModelMetadataCatalogDeepSeekV41Flash1214OverridesStaleFamilyFallback(t *testing.T) {
+	registry := map[string]modelsDevProvider{
+		"deepseek": {
+			ID:   "deepseek",
+			Name: "DeepSeek",
+			API:  "https://api.deepseek.com",
+			Models: map[string]modelsDevModel{
+				"deepseek-v4.1-flash-0910": {
+					ID:          "deepseek-v4.1-flash-0910",
+					Name:        "DeepSeek V4.1 Flash",
+					Description: "Legacy 0910 snapshot.",
+					Reasoning:   testBoolPointer(true),
+					ToolCall:    testBoolPointer(true),
+					Modalities:  modelsDevModalities{Input: []string{"text", "image"}, Output: []string{"text"}},
+					Limit:       modelsDevLimit{Context: 1_048_576, Output: 384_000},
+					Cost: modelsDevCost{
+						Input:     testFloatPointer(0.375),
+						Output:    testFloatPointer(1.5),
+						CacheRead: testFloatPointer(0.008),
+					},
+					Family:      "deepseek-flash",
+					ReleaseDate: "2026-09-10",
+				},
+			},
+		},
+	}
+	catalog := newTestModelMetadataCatalog(registry)
+	ctx := context.Background()
+
+	meta := catalog.Resolve(ctx, "deepseek-v4.1-flash-1214", PlatformOpenAI, nil)
+	require.Equal(t, "DeepSeek V4.1 Flash 1214", meta.DisplayName)
+	require.Equal(t, "2026-12-14", meta.ReleaseDate)
+	require.Equal(t, int64(1_048_576), meta.ContextWindow)
+	require.Equal(t, int64(393_216), meta.MaxOutputTokens)
+	require.NotNil(t, meta.ReferencePricing)
+	require.InDelta(t, 0.15, *meta.ReferencePricing.Input, 1e-9)
+	require.InDelta(t, 0.60, *meta.ReferencePricing.Output, 1e-9)
+	require.InDelta(t, 0.003, *meta.ReferencePricing.CacheRead, 1e-9)
+
+	alias := catalog.Resolve(ctx, "deepseek-flash", PlatformOpenAI, nil)
+	require.Equal(t, "DeepSeek V4.1 Flash", alias.DisplayName)
+	require.Equal(t, "2026-12-14", alias.ReleaseDate)
+	require.Equal(t, int64(393_216), alias.MaxOutputTokens)
+	require.NotNil(t, alias.ReferencePricing)
+	require.InDelta(t, 0.15, *alias.ReferencePricing.Input, 1e-9)
+}

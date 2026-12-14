@@ -539,6 +539,12 @@ func resolveModelMaxOutputTokens(billing *BillingService, account *Account, mode
 				}
 			}
 		}
+		if meta, ok := builtinModelCatalogMetadata(m); ok && meta.MaxOutputTokens > 0 {
+			if meta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
+				return maxIncompleteOutputTokensHardCap
+			}
+			return int(meta.MaxOutputTokens)
+		}
 	}
 	return 0
 }

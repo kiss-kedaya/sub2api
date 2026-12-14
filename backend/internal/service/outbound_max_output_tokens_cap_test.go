@@ -224,6 +224,15 @@ func TestResolveEffectiveMaxOutputTokensCap_PrecedenceAndSettings(t *testing.T) 
 	require.Equal(t, DefaultMaxOutputTokensGlobalCap, capVal)
 	require.Equal(t, "global", src)
 
+	// Built-in catalog metadata supplies model max_output_tokens (384K = 393,216) for DeepSeek V4.1 Flash 1214
+	// even when neither PricingService nor account upstream_model_metadata has an entry yet.
+	capVal, src = resolveEffectiveMaxOutputTokensCap(context.Background(), settingSvc, billingSvc, nil, "deepseek-v4.1-flash-1214")
+	require.Equal(t, 393_216, capVal)
+	require.Equal(t, "model", src)
+	out, res := clampOutboundMaxOutputTokens([]byte(`{"model":"deepseek-v4.1-flash-1214","max_tokens":9999999,"messages":[]}`), incompleteProtocolOpenAIChat, capVal)
+	require.True(t, res.Clamped)
+	require.Equal(t, int64(393_216), gjson.GetBytes(out, "max_tokens").Int())
+
 	// Account-level upstream_model_metadata applies when PricingService doesn't know the model.
 	accWithMeta := &Account{
 		ID: 42,

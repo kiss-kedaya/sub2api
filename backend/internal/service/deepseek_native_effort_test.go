@@ -24,7 +24,7 @@ func TestDeepSeekNativeReasoningReplayPreservesNativeEffort(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, protocol := range []string{APIProtocolAdaptive, APIProtocolResponses} {
 		for _, stream := range []bool{false, true} {
-			for _, effort := range []string{"", "none", "minimal", "high"} {
+			for _, effort := range []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"} {
 				for _, flat := range []bool{false, true} {
 					if effort == "" && flat {
 						continue
