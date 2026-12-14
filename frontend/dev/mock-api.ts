@@ -296,6 +296,10 @@ export function createMockApi(now = new Date()) {
     zero_output_cancel_guard_hourly_threshold: 100,
     zero_output_cancel_guard_ratio_threshold: 0.6,
   }
+  const demoMaxOutputTokensCapSettings = {
+    max_output_tokens_cap_enabled: true,
+    max_output_tokens_global_cap: 1100000,
+  }
   const adminSettings = () => ({
     ...settings, ops_monitoring_enabled: true, ops_realtime_monitoring_enabled: false,
     ops_query_mode_default: 'auto', custom_menu_items: [],
@@ -303,6 +307,7 @@ export function createMockApi(now = new Date()) {
     payment_enabled_types: data.paymentConfig.enabled_payment_types,
     ...demoInvoiceConfig,
     ...demoZeroOutputSettings,
+    ...demoMaxOutputTokensCapSettings,
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
   const demoInvoiceTaxRates: Record<string, string[]> = {
@@ -3635,7 +3640,14 @@ export function createMockApi(now = new Date()) {
         ] as const
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
         const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (typeof body.max_output_tokens_cap_enabled === 'boolean') {
+          demoMaxOutputTokensCapSettings.max_output_tokens_cap_enabled = body.max_output_tokens_cap_enabled
+        }
+        if (typeof body.max_output_tokens_global_cap === 'number' && Number.isFinite(body.max_output_tokens_global_cap)) {
+          demoMaxOutputTokensCapSettings.max_output_tokens_global_cap = Math.min(10000000, Math.max(1024, Math.trunc(body.max_output_tokens_global_cap)))
+        }
         if (typeof body.zero_output_client_cancel_default_policy === 'string') {
           const nextPolicy = body.zero_output_client_cancel_default_policy.trim().toLowerCase()
           if (nextPolicy === 'waive_always' || nextPolicy === 'bill_after_accepted' || nextPolicy === 'bill_always') {

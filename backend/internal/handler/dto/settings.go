@@ -464,6 +464,10 @@ type SystemSettings struct {
 	ZeroOutputCancelGuardEnabled         bool    `json:"zero_output_cancel_guard_enabled"`
 	ZeroOutputCancelGuardHourlyThreshold int     `json:"zero_output_cancel_guard_hourly_threshold"`
 	ZeroOutputCancelGuardRatioThreshold  float64 `json:"zero_output_cancel_guard_ratio_threshold"`
+
+	// 出站 max_output_tokens 自动钳制保护
+	MaxOutputTokensCapEnabled bool `json:"max_output_tokens_cap_enabled"`
+	MaxOutputTokensGlobalCap  int  `json:"max_output_tokens_global_cap"`
 }
 
 type DefaultSubscriptionSetting struct {

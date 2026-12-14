@@ -834,3 +834,9 @@ const (
 	SettingKeyZeroOutputCancelGuardHourlyThreshold = "zero_output_cancel_guard_hourly_threshold"
 	SettingKeyZeroOutputCancelGuardRatioThreshold  = "zero_output_cancel_guard_ratio_threshold"
 )
+
+// Outbound max-output-tokens auto-clamping protection settings.
+const (
+	SettingKeyMaxOutputTokensCapEnabled = "max_output_tokens_cap_enabled"
+	SettingKeyMaxOutputTokensGlobalCap  = "max_output_tokens_global_cap"
+)

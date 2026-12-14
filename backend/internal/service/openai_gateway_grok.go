@@ -1806,6 +1806,11 @@ func buildGrokResponsesRequest(ctx context.Context, c *gin.Context, account *Acc
 	if err != nil {
 		return nil, err
 	}
+	var settingSvc *SettingService
+	if len(settings) > 0 {
+		settingSvc = settings[0]
+	}
+	body = applyOutboundMaxOutputTokensCap(ctx, c, settingSvc, nil, account, body, incompleteProtocolOpenAIResponses)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

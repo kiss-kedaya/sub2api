@@ -91,6 +91,7 @@ func (s *GatewayService) forwardBedrock(
 	if err != nil {
 		return nil, fmt.Errorf("prepare bedrock request body: %w", err)
 	}
+	bedrockBody = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, s.billingService, account, bedrockBody, incompleteProtocolAnthropic, mappedModel, reqModel)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

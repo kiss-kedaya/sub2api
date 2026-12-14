@@ -309,6 +309,7 @@ func (s *AntigravityGatewayService) prepareAntigravityCompatCall(
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "Invalid request")
 	}
+	geminiBody = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, nil, account, geminiBody, incompleteProtocolGemini, mappedModel, request.originalModel)
 
 	request.reasoningEffort = ApplyThinkingEnabledFallback(request.reasoningEffort, request.originalBody, mappedModel)
 	return &antigravityCompatUpstreamCall{

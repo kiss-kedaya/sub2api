@@ -419,6 +419,9 @@ type UpdateSettingsRequest struct {
 	ZeroOutputCancelGuardEnabled         *bool    `json:"zero_output_cancel_guard_enabled"`
 	ZeroOutputCancelGuardHourlyThreshold *int     `json:"zero_output_cancel_guard_hourly_threshold"`
 	ZeroOutputCancelGuardRatioThreshold  *float64 `json:"zero_output_cancel_guard_ratio_threshold"`
+
+	MaxOutputTokensCapEnabled *bool `json:"max_output_tokens_cap_enabled"`
+	MaxOutputTokensGlobalCap  *int  `json:"max_output_tokens_global_cap"`
 }
 
 // UpdateSettings 更新系统设置
@@ -759,6 +762,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		omitted[service.SettingKeyZeroOutputCancelGuardRatioThreshold] = struct{}{}
 	} else if math.IsNaN(*req.ZeroOutputCancelGuardRatioThreshold) || math.IsInf(*req.ZeroOutputCancelGuardRatioThreshold, 0) || *req.ZeroOutputCancelGuardRatioThreshold <= 0 || *req.ZeroOutputCancelGuardRatioThreshold > 1.0 {
 		response.BadRequest(c, "zero_output_cancel_guard_ratio_threshold must be > 0 and <= 1")
+		return
+	}
+	if req.MaxOutputTokensCapEnabled == nil {
+		omitted[service.SettingKeyMaxOutputTokensCapEnabled] = struct{}{}
+	}
+	if req.MaxOutputTokensGlobalCap == nil {
+		omitted[service.SettingKeyMaxOutputTokensGlobalCap] = struct{}{}
+	} else if *req.MaxOutputTokensGlobalCap < service.MinMaxOutputTokensGlobalCap || *req.MaxOutputTokensGlobalCap > service.MaxMaxOutputTokensGlobalCap {
+		response.BadRequest(c, fmt.Sprintf("max_output_tokens_global_cap must be between %d and %d", service.MinMaxOutputTokensGlobalCap, service.MaxMaxOutputTokensGlobalCap))
 		return
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
@@ -2123,6 +2135,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ZeroOutputCancelGuardRatioThreshold
 		}(),
+		MaxOutputTokensCapEnabled: func() bool {
+			if req.MaxOutputTokensCapEnabled != nil {
+				return *req.MaxOutputTokensCapEnabled
+			}
+			return previousSettings.MaxOutputTokensCapEnabled
+		}(),
+		MaxOutputTokensGlobalCap: func() int {
+			if req.MaxOutputTokensGlobalCap != nil {
+				return *req.MaxOutputTokensGlobalCap
+			}
+			return previousSettings.MaxOutputTokensGlobalCap
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -2969,6 +2993,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ZeroOutputCancelGuardEnabled:         updatedSettings.ZeroOutputCancelGuardEnabled,
 		ZeroOutputCancelGuardHourlyThreshold: updatedSettings.ZeroOutputCancelGuardHourlyThreshold,
 		ZeroOutputCancelGuardRatioThreshold:  updatedSettings.ZeroOutputCancelGuardRatioThreshold,
+
+		MaxOutputTokensCapEnabled: updatedSettings.MaxOutputTokensCapEnabled,
+		MaxOutputTokensGlobalCap:  updatedSettings.MaxOutputTokensGlobalCap,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

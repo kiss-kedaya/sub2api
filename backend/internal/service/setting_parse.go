@@ -781,6 +781,10 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	result.ZeroOutputCancelGuardHourlyThreshold = zoBilling.CancelGuardHourlyLimit
 	result.ZeroOutputCancelGuardRatioThreshold = zoBilling.CancelGuardRatio
 
+	maxOutCap := parseMaxOutputTokensCapSettings(settings)
+	result.MaxOutputTokensCapEnabled = maxOutCap.Enabled
+	result.MaxOutputTokensGlobalCap = maxOutCap.GlobalCap
+
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{
 		DefaultText:          result.GrokDefaultTextModel,

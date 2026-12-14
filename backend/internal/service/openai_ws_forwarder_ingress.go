@@ -492,6 +492,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		normalized = policyApplied
 		normalized = s.prepareDeepSeekNativeReasoningReplay(c, account, normalized)
+		normalized = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, s.billingService, account, normalized, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 		ingressSessionOriginalModel = originalModel
 
 		return openAIWSClientPayload{
