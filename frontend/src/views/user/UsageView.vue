@@ -1622,8 +1622,8 @@ watch(endpointDistributionSource, () => {
 .usage-stats-strip :deep(.signal-usage-metrics) { border: 0; }
 .usage-stats-strip :deep(.signal-usage-metrics > .card) { border-radius: 0; box-shadow: none; background: transparent; }
 /* Usage / error records switch: neutral track with a raised pill. */
-.usage-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--ui-bg-elevated); }
-.usage-tab { min-height: 32px; padding: 4px 14px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--ui-text-muted); transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.usage-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--ui-bg-elevated); }
+.usage-tab { min-height: 32px; padding: 4px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--ui-text-muted); transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 @media (max-width: 639px) { .usage-tab { min-height: 44px; } }
 @media (hover: hover) and (pointer: fine) {
   .usage-tab:hover { color: var(--ui-text-highlighted); }

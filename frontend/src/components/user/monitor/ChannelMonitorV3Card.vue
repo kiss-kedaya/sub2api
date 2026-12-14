@@ -1,5 +1,5 @@
 <template>
-  <article class="channel-signal-card group relative z-0 flex flex-col overflow-visible rounded-[20px] p-5 text-left transition-[border-color,box-shadow] duration-150 hover:z-20">
+  <article class="channel-signal-card group relative z-0 flex flex-col overflow-visible rounded-[20px] p-5 text-left transition-[border-color,box-shadow] duration-150">
     <header class="channel-signal-card__header flex items-start gap-3">
       <span
         class="channel-signal-card__provider grid h-10 w-10 shrink-0 place-items-center rounded-[12px] ring-1 ring-black/6 dark:ring-white/[0.08]"

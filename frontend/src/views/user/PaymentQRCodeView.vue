@@ -343,9 +343,9 @@ onUnmounted(() => cleanup())
 
 <style scoped>
 .signal-payment-qr { display: grid; width: min(100%, 480px); gap: 16px; margin-inline: auto; padding-block: 8px 24px; color: var(--ui-text-highlighted); letter-spacing: 0; }
-.signal-payment-qr__panel { display: grid; gap: 16px; padding: 20px; border-radius: 8px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
+.signal-payment-qr__panel { display: grid; gap: 16px; padding: 20px; border-radius: 16px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .dark .signal-payment-qr__panel { box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card); }
-.signal-payment-qr__code { display: grid; place-items: center; width: fit-content; max-width: 100%; margin-inline: auto; padding: 12px; border: 1px solid var(--ui-border); border-radius: 8px; background: #ffffff; }
+.signal-payment-qr__code { display: grid; place-items: center; width: fit-content; max-width: 100%; margin-inline: auto; padding: 12px; border: 1px solid var(--ui-border); border-radius: 12px; background: #ffffff; }
 .signal-payment-qr__code canvas { display: block; max-width: 100%; height: auto !important; }
 .signal-payment-qr__hint { margin: 0; color: var(--ui-text-muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; text-align: center; }
 .signal-payment-qr__status { display: grid; gap: 4px; padding: 14px 0; border-block: 1px solid var(--ui-border); overflow-wrap: anywhere; text-align: center; }

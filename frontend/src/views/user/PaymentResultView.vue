@@ -610,14 +610,14 @@ onBeforeUnmount(() => {
 .dark .signal-payment-result { background: transparent; }
 .signal-payment-result__main { display: grid; width: min(100%, 480px); gap: 16px; }
 .signal-payment-result__status { display: grid; justify-items: center; padding-bottom: 4px; text-align: center; }
-.signal-payment-result__status-icon { display: grid; width: 56px; height: 56px; place-items: center; margin-bottom: 14px; border-radius: 8px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
+.signal-payment-result__status-icon { display: grid; width: 56px; height: 56px; place-items: center; margin-bottom: 14px; border-radius: 14px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .signal-payment-result__status-icon--success { color: var(--ui-success); }
 .signal-payment-result__status-icon--pending { color: var(--ui-warning, #b45309); }
 .dark .signal-payment-result__status-icon--pending { color: var(--ui-warning); }
 .signal-payment-result__status-icon--failed { color: var(--ui-error); }
 .signal-payment-result__status h1 { margin: 0; color: var(--ui-text-highlighted); font-size: 22px; font-weight: 600; line-height: 1.3; }
 .signal-payment-result__hint { margin: 6px 0 0; color: var(--ui-text-muted); font-size: 13px; line-height: 1.55; }
-.signal-payment-result__details { padding: 4px 18px; border-radius: 8px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
+.signal-payment-result__details { padding: 4px 18px; border-radius: 16px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .dark .signal-payment-result__details, .dark .signal-payment-result__status-icon { box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card); }
 .signal-payment-result__details > div { display: grid; gap: 0; }
 .signal-payment-result__details > div > div { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 11px 0; border-bottom: 1px solid var(--ui-border); font-size: 13px; }

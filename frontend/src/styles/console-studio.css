@@ -139,13 +139,14 @@ body:has(.console-signal) > .select-dropdown-portal {
 .console-signal .signal-payment :is(.payment-method-selector__option, .payment-amount-input__option)[aria-pressed='true'] {
   color: var(--signal-text);
   border-color: var(--signal-accent);
-  background: var(--signal-accent-soft);
-  box-shadow: inset 0 -2px var(--signal-accent);
+  background: color-mix(in oklab, var(--signal-accent) 7%, var(--signal-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal-accent) 45%, transparent), 0 2px 8px -4px color-mix(in oklab, var(--signal-accent) 22%, transparent);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .console-signal .signal-payment :is(.payment-method-selector__option, .payment-amount-input__option):hover:not(:disabled):not([aria-pressed='true']) {
     border-color: var(--signal-control-line);
+    background: var(--signal-hover);
   }
 }
 
@@ -157,8 +158,8 @@ body:has(.console-signal) > .select-dropdown-portal {
 .console-signal .signal-payment [data-testid='payment-method-label'] {
   overflow: visible;
   white-space: normal;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .console-signal.signal-admin .table-page-layout {
@@ -168,7 +169,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 /* Admin tables sit in a crisp matte-carbon hairline box (user pages keep them flush). */
 .console-signal.signal-admin .signal-main .table-page-layout .table-scroll-container {
   border: 1px solid var(--signal-line);
-  border-radius: calc(var(--ui-radius) * 2);
+  border-radius: calc(var(--ui-radius) * 3.5);
   background: var(--signal-surface);
   box-shadow: var(--app-shadow-card);
 }
@@ -240,7 +241,7 @@ body:has(.console-signal) > .select-dropdown-portal {
   min-height: 36px;
   margin-left: 0;
   border: 1px solid var(--signal-line);
-  border-radius: calc(var(--ui-radius) * 1.5);
+  border-radius: calc(var(--ui-radius) * 2.5);
   background: var(--signal-surface);
   color: var(--signal-muted);
 }
@@ -356,7 +357,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 .console-signal .custom-page-layout > .card,
 .console-signal .canvas-page-layout > .card {
   border: 1px solid var(--signal-line);
-  border-radius: calc(var(--ui-radius) * 2);
+  border-radius: calc(var(--ui-radius) * 3.5);
   background: var(--signal-surface);
   box-shadow: none;
 }

@@ -15,7 +15,7 @@
         :disabled="!method.available"
         :aria-pressed="selected === method.type"
         :class="[
-          'payment-method-selector__option relative flex h-[60px] min-w-0 flex-col items-center justify-center rounded-lg border px-3 transition-colors',
+          'payment-method-selector__option relative flex h-[60px] min-w-0 flex-col items-center justify-center rounded-xl border px-3 transition-[border-color,background-color,box-shadow,color] duration-150',
           !method.available
             ? 'cursor-not-allowed border-default bg-muted opacity-50'
             : selected === method.type
@@ -24,15 +24,15 @@
         ]"
         @click="method.available && emit('select', method.type)"
       >
-        <span class="flex w-full min-w-0 items-center justify-center gap-2">
+        <span class="flex w-full min-w-0 items-center justify-center gap-3">
           <img :src="methodIcon(method.type)" :alt="methodLabel(method)" class="h-7 w-7 shrink-0 object-contain" />
-          <span class="flex min-w-0 flex-col items-start leading-none">
+          <span class="flex min-w-0 flex-col items-start gap-0.5 leading-snug">
             <span data-testid="payment-method-label" class="block w-full truncate text-base font-semibold">
               {{ methodLabel(method) }}
             </span>
             <span
               v-if="method.fee_rate > 0"
-              class="text-[10px] tracking-wide tabular-nums text-muted"
+              class="text-[11px] leading-tight tabular-nums text-muted"
             >
               {{ t('payment.fee') }} {{ method.fee_rate }}%
             </span>
