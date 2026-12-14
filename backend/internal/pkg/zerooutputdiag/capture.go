@@ -1079,10 +1079,12 @@ func (a *Attempt) recordRawUsageCandidateLocked(raw []byte) {
 	if len(raw) <= 2 || raw[0] != '{' {
 		return
 	}
-	// Keep pending raw usage strictly bounded <= MaxRawUsageJSONBytes*2.
-	// Oversized or non-clean-JSON candidates fall back to immediate scrub/compact
-	// so valid earlier usage is never clobbered by malformed or >2KB payloads.
-	if len(raw) <= MaxRawUsageJSONBytes*2 && bytes.IndexByte(raw, 0) < 0 && utf8.Valid(raw) && json.Valid(raw) {
+	// Only defer scrubbing/compaction for bounded <= MaxRawUsageJSONBytes-128 clean
+	// JSON candidates guaranteed to remain valid when materialized. Larger or
+	// non-clean candidates scrub/compact immediately and only overwrite previous
+	// usage when compactAndScrubUsageJSON produces a non-empty result, so an
+	// oversized later frame (>2KB) never clobbers an earlier valid pending usage.
+	if len(raw) <= MaxRawUsageJSONBytes-128 && bytes.IndexByte(raw, 0) < 0 && utf8.Valid(raw) && json.Valid(raw) {
 		a.rawUsagePending = append(a.rawUsagePending[:0], raw...)
 		a.rawUsageResolved = false
 		return
@@ -1255,7 +1257,7 @@ func (a *Attempt) analyzeNonStreamJSONLocked() {
 
 	// Extract usage & stop_reason even on truncated/error JSON when visible.
 	a.extractUsageFromJSONLocked(payload)
-	if len(a.rawUsageJSON) == 0 && len(a.rawUsagePending) == 0 && a.bodyTruncated {
+	if len(a.rawUsageJSON) == 0 && !a.pendingRawUsageValidLocked() && a.bodyTruncated {
 		if tailBytes := a.linearTailLocked(); len(tailBytes) > 0 {
 			a.extractUsageFromTailSnippetLocked(tailBytes)
 		}

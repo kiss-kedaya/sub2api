@@ -955,8 +955,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				} else if nonBillableUpstreamError && fastFrame.hasFinishReasonNonError {
 					nonBillableUpstreamError = false
 				}
-				if fastFrame.model != "" {
-					observer.Observe(fastFrame.model, false)
+				if model := strings.TrimSpace(fastFrame.model); model != "" {
+					observer.Observe(model, false)
 					if fastFrame.serviceTier != "" {
 						observer.ObserveServiceTier(normalizeObservedOpenAIServiceTier(fastFrame.serviceTier), false)
 					}

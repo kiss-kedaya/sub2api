@@ -735,8 +735,10 @@ func (s *AntigravityGatewayService) wrapV1InternalRequest(projectID, model strin
 func (s *AntigravityGatewayService) unwrapV1InternalResponse(body []byte) ([]byte, error) {
 	result := gjson.Get(jsonView(body), "response")
 	if result.Exists() {
-		if result.Index >= 0 && result.Index+len(result.Raw) <= len(body) {
-			return body[result.Index : result.Index+len(result.Raw)], nil
+		if result.Index > 0 && result.Index+len(result.Raw) <= len(body) &&
+			string(body[result.Index:result.Index+len(result.Raw)]) == result.Raw {
+			end := result.Index + len(result.Raw)
+			return body[result.Index:end:end], nil
 		}
 		return []byte(result.Raw), nil
 	}

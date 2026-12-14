@@ -242,6 +242,40 @@ func TestZeroOutputDiag_LazyUsageScrubAndNullUsageFastSkip(t *testing.T) {
 	require.Equal(t, string(gotRaw), string(snap.RawUsageJSON))
 }
 
+func TestZeroOutputDiag_OversizedLaterUsageDoesNotClobberPriorValidPending(t *testing.T) {
+	cap := NewCapture()
+	ctx := WithCapture(context.Background(), cap)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.test/v1/chat/completions", nil)
+	_, attempt := StartAttempt(req)
+
+	// First frame carries a valid small usage object (deferred into rawUsagePending);
+	// second frame carries an oversized >2KB usage object (2500B <= 4096B) that
+	// fails MaxRawUsageJSONBytes compaction and must NOT clobber the earlier valid usage.
+	oversizedPad := strings.Repeat("x", 2400)
+	raw := strings.Join([]string{
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
+		``,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":99,"completion_tokens":99,"blob":"` + oversizedPad + `"}}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(raw)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	snap := cap.Snapshot(int64(len(raw)), true)
+	require.NotNil(t, snap)
+	require.True(t, snap.HasRawUsage, "oversized later usage frame must not clobber earlier valid pending usage")
+	require.Contains(t, string(snap.RawUsageJSON), `"prompt_tokens":10`)
+	require.Contains(t, string(snap.RawUsageJSON), `"completion_tokens":5`)
+}
+
 func BenchmarkZeroOutputDiag_SSE1000(b *testing.B) {
 	streams := []struct {
 		name string
