@@ -262,4 +262,34 @@ describe('ModelWhitelistSelector', () => {
     expect(syncUpstreamModelsPreview).not.toHaveBeenCalled()
     expect(showWarning).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
   })
+
+  it('bounds selected model chips in an internal scroll container and removes without toggling dropdown', async () => {
+    const wrapper = mountSelector({
+      modelValue: ['gpt-5.6-sol', 'gpt-6-astra', 'gpt-image-2'],
+    })
+
+    const scrollBox = wrapper.get('[data-testid="selected-models-grid-scroll"]')
+    expect(scrollBox.classes()).toContain('max-h-52')
+    expect(scrollBox.classes()).toContain('overflow-y-auto')
+    expect(scrollBox.classes()).toContain('[scrollbar-gutter:stable]')
+
+    await scrollBox.trigger('click')
+    expect(wrapper.find('[data-testid="model-option"]').exists()).toBe(false)
+
+    const removeButtons = wrapper.findAll('[data-testid="remove-selected-model"]')
+    expect(removeButtons).toHaveLength(3)
+    await removeButtons[1].trigger('click')
+
+    expect(wrapper.emitted('update:modelValue')).toEqual([[['gpt-5.6-sol', 'gpt-image-2']]])
+    expect(wrapper.find('[data-testid="model-option"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="model-dropdown-trigger"]').trigger('click')
+    expect(wrapper.find('[data-testid="model-option"]').exists()).toBe(true)
+  })
+
+  it('omits the chip scroll container when no models are selected', () => {
+    const wrapper = mountSelector({ modelValue: [] })
+    expect(wrapper.find('[data-testid="selected-models-grid-scroll"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="model-dropdown-trigger"]').attributes('aria-expanded')).toBe('false')
+  })
 })

@@ -2,26 +2,56 @@
   <div>
     <!-- Multi-select Dropdown -->
     <div v-if="!syncOnly" class="relative mb-3">
-      <div
-        @click="toggleDropdown"
-        class="cursor-pointer rounded-md bg-default px-3 py-2 ring ring-inset ring-accented"
-      >
-        <div class="grid grid-cols-2 gap-1.5">
-          <span
-            v-for="model in modelValue"
-            :key="model"
-            class="inline-flex items-center justify-between gap-1 rounded-md bg-elevated px-2 py-1 text-xs text-default"
-          >
-            <span class="flex items-center gap-1 truncate">
-              <ModelIcon :model="model" size="14px" />
-              <span class="truncate">{{ model }}</span>
+      <div class="overflow-hidden rounded-md bg-default ring ring-inset ring-accented">
+        <div
+          v-if="modelValue.length > 0"
+          data-testid="selected-models-grid-scroll"
+          class="max-h-52 overflow-y-auto py-2 ps-3 pe-2 [scrollbar-gutter:stable]"
+        >
+          <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <span
+              v-for="model in modelValue"
+              :key="model"
+              class="inline-flex min-w-0 items-center justify-between gap-1 rounded-md bg-elevated px-2 py-1 text-xs text-default"
+            >
+              <span class="flex min-w-0 items-center gap-1 truncate">
+                <ModelIcon :model="model" size="14px" class="shrink-0" />
+                <span class="truncate">{{ model }}</span>
+              </span>
+              <UButton
+                type="button"
+                data-testid="remove-selected-model"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-x"
+                square
+                class="-me-1 size-4 shrink-0 rounded-full p-0"
+                :aria-label="t('common.remove')"
+                @click.stop="removeModel(model)"
+              />
             </span>
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-x" square class="-me-1 size-4 rounded-full p-0" :aria-label="t('common.remove')" @click.stop="removeModel(model)" />
-          </span>
+          </div>
         </div>
-        <div class="mt-2 flex items-center justify-between border-t border-default pt-2">
+        <div
+          role="button"
+          tabindex="0"
+          data-testid="model-dropdown-trigger"
+          :aria-expanded="showDropdown"
+          class="flex cursor-pointer items-center justify-between px-3 py-2 select-none transition-colors hover:bg-elevated/50"
+          :class="modelValue.length > 0 ? 'rounded-b-md border-t border-default' : 'rounded-md'"
+          @click="toggleDropdown"
+          @keydown.enter.prevent="toggleDropdown"
+          @keydown.space.prevent="toggleDropdown"
+        >
           <span class="text-xs text-dimmed">{{ t('admin.accounts.modelCount', { count: modelValue.length }) }}</span>
-          <svg class="h-5 w-5 text-dimmed" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg
+            class="h-5 w-5 text-dimmed transition-transform"
+            :class="{ 'rotate-180': showDropdown }"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
           </svg>
         </div>

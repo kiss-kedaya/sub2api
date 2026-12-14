@@ -12,6 +12,7 @@
       @submit.prevent="handleSubmit"
       @invalid.capture="onEditInvalid"
       class="space-y-6"
+      :class="!editShowsAll ? 'min-h-[min(680px,calc(95dvh_-_11rem))] sm:min-h-[min(680px,calc(90dvh_-_9.75rem))]' : undefined"
     >
       <!-- Section nav: jump between the parts of the form instead of one long scroll -->
       <UTabs
