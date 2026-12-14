@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserAllowedGroupsModal from '../UserAllowedGroupsModal.vue'
 import type { AdminUser } from '@/types'
 
-const { listGroups, updateUser, showSuccess, showError, showInfo } = vi.hoisted(() => ({
+const { listGroups, getUserById, updateUser, showSuccess, showError, showInfo } = vi.hoisted(() => ({
   listGroups: vi.fn(),
+  getUserById: vi.fn(),
   updateUser: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
@@ -14,7 +15,7 @@ const { listGroups, updateUser, showSuccess, showError, showInfo } = vi.hoisted(
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     groups: { list: listGroups },
-    users: { update: updateUser },
+    users: { getById: getUserById, update: updateUser },
   },
 }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess, showError, showInfo }) }))
@@ -50,17 +51,26 @@ function groupsPage() {
         subscription_type: 'standard',
         rate_multiplier: 1,
       },
+      {
+        id: 10,
+        name: 'Public Group',
+        platform: 'anthropic',
+        status: 'active',
+        is_exclusive: false,
+        subscription_type: 'standard',
+        rate_multiplier: 0.8,
+      },
     ],
-    total: 1,
+    total: 2,
     page: 1,
     page_size: 1000,
     pages: 1,
   }
 }
 
-async function mountModal() {
+async function mountModal(user: AdminUser = targetUser) {
   const wrapper = mount(UserAllowedGroupsModal, {
-    props: { show: false, user: targetUser },
+    props: { show: false, user },
     global: {
       stubs: {
         BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
@@ -95,6 +105,8 @@ function stepUpError(code: string) {
 beforeEach(() => {
   listGroups.mockReset()
   listGroups.mockResolvedValue(groupsPage())
+  getUserById.mockReset()
+  getUserById.mockResolvedValue({ ...targetUser })
   updateUser.mockReset()
   showSuccess.mockReset()
   showError.mockReset()
@@ -156,5 +168,76 @@ describe('user group config step-up gate', () => {
 
     expect(showError).toHaveBeenCalledWith('stepUp.notEnabled')
     expect(showSuccess).not.toHaveBeenCalled()
+  })
+})
+
+describe('user group config authoritative hydration & fail-closed safety', () => {
+  it('hydrates allowed_groups via getById when list-row prop omits allowed_groups (prevents silent wipe)', async () => {
+    const partialListRow = {
+      id: 11694,
+      email: 'vip@example.com',
+      // Simulates UsersView list with include_allowed_groups=false
+      allowed_groups: undefined,
+      group_rates: {},
+      restrict_public_groups: false,
+    } as unknown as AdminUser
+
+    getUserById.mockResolvedValueOnce({
+      id: 11694,
+      email: 'vip@example.com',
+      allowed_groups: [2],
+      group_rates: { 2: 1.25 },
+      restrict_public_groups: false,
+    })
+    updateUser.mockResolvedValueOnce({ id: 11694 })
+
+    const wrapper = await mountModal(partialListRow)
+    expect(getUserById).toHaveBeenCalledWith(11694)
+    expect((wrapper.vm as any).groupConfigs.find((c: any) => c.groupId === 2).isSelected).toBe(true)
+
+    // Admin edits only a public group rate and clicks Save
+    ;(wrapper.vm as any).updateCustomRate(10, '0.75')
+    await (wrapper.vm as any).handleSave()
+    await flushPromises()
+
+    expect(updateUser).toHaveBeenCalledTimes(1)
+    expect(updateUser).toHaveBeenCalledWith(11694, {
+      allowed_groups: [2],
+      restrict_public_groups: false,
+      group_rates: { 2: 1.25, 10: 0.75 },
+    })
+  })
+
+  it('preserves non-displayed (inactive/subscription) allowed_groups IDs on save', async () => {
+    getUserById.mockResolvedValueOnce({
+      id: 7,
+      email: 'user@example.com',
+      allowed_groups: [2, 999],
+      group_rates: {},
+      restrict_public_groups: false,
+    })
+    updateUser.mockResolvedValueOnce({ id: 7 })
+
+    const wrapper = await mountModal()
+    await (wrapper.vm as any).handleSave()
+    await flushPromises()
+
+    expect(updateUser).toHaveBeenCalledWith(7, {
+      allowed_groups: [2, 999],
+      restrict_public_groups: false,
+      group_rates: undefined,
+    })
+  })
+
+  it('fails closed and blocks save when getById fails', async () => {
+    getUserById.mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = await mountModal()
+    expect(showError).toHaveBeenCalledWith('admin.users.failedToLoadGroups')
+
+    await (wrapper.vm as any).handleSave()
+    await flushPromises()
+
+    expect(updateUser).not.toHaveBeenCalled()
   })
 })

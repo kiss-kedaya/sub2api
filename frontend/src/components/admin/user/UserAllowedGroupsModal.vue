@@ -13,6 +13,12 @@
         <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-dimmed" />
       </div>
 
+      <div v-else-if="loadFailed" class="flex flex-col items-center justify-center gap-3 py-12 text-center" role="alert">
+        <UIcon name="i-lucide-alert-circle" class="size-10 text-error" />
+        <p class="text-sm text-muted">{{ t('admin.users.failedToLoadGroups') }}</p>
+        <UButton color="neutral" variant="outline" size="sm" :label="t('common.refresh')" @click="() => load()" />
+      </div>
+
       <div v-else class="space-y-6">
         <!-- Exclusive groups -->
         <section v-if="exclusiveGroups.length > 0">
@@ -117,7 +123,7 @@
     <template #footer>
       <div class="flex justify-end gap-2">
         <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="$emit('close')" />
-        <UButton :loading="submitting" :label="submitting ? t('common.saving') : t('common.save')" @click="handleSave" />
+        <UButton :loading="submitting" :disabled="loading || loadFailed || submitting" :label="submitting ? t('common.saving') : t('common.save')" @click="handleSave" />
       </div>
     </template>
   </BaseDialog>
@@ -163,9 +169,12 @@ const stepUp = useStepUp()
 const groups = ref<Group[]>([])
 const groupConfigs = ref<GroupRateConfig[]>([])
 const originalGroupRates = ref<Record<number, number>>({}) // 记录原始专属倍率，用于检测删除
+const hiddenAllowedGroupIds = ref<number[]>([]) // 保留弹窗未展示（如暂停/订阅型）的既有 allowed_groups
 const loading = ref(false)
+const loadFailed = ref(false)
 const submitting = ref(false)
 const restrictPublicGroups = ref(false)
+let loadSeq = 0
 
 // 分离专属分组和公开分组
 const exclusiveGroups = computed(() => groups.value.filter((g) => g.is_exclusive))
@@ -175,18 +184,33 @@ const exclusiveGroupConfigs = computed(() => groupConfigs.value.filter((c) => c.
 const publicGroupConfigs = computed(() => groupConfigs.value.filter((c) => !c.isExclusive))
 
 const load = async () => {
+  const targetUser = props.user
+  if (!targetUser) return
+
+  const seq = ++loadSeq
   loading.value = true
+  loadFailed.value = false
+  groupConfigs.value = []
+  hiddenAllowedGroupIds.value = []
   try {
-    const allGroups = await fetchPaginatedItems(
-      (page, size) => adminAPI.groups.list(page, size), 1000, 1000
-    )
+    // 列表页在隐藏「分组」列时会传 include_allowed_groups=false，props.user.allowed_groups 可能缺失；
+    // 必须实时拉取完整用户详情作为真源，避免改倍率时把既有专属分组白名单静默覆盖为空。
+    const [allGroups, freshUser] = await Promise.all([
+      fetchPaginatedItems((page, size) => adminAPI.groups.list(page, size), 1000, 1000),
+      adminAPI.users.getById(targetUser.id),
+    ])
+    if (seq !== loadSeq || !props.show || props.user?.id !== targetUser.id) return
+
     // 只显示标准类型且活跃的分组
     groups.value = allGroups.filter((g) => g.subscription_type === 'standard' && g.status === 'active')
 
     // 初始化配置
-    const userAllowedGroups = props.user?.allowed_groups || []
-    const userGroupRates = props.user?.group_rates || {}
-    restrictPublicGroups.value = props.user?.restrict_public_groups ?? false
+    const userAllowedGroups = Array.isArray(freshUser.allowed_groups) ? freshUser.allowed_groups : []
+    const userGroupRates = freshUser.group_rates || {}
+    restrictPublicGroups.value = freshUser.restrict_public_groups ?? false
+
+    const visibleGroupIds = new Set(groups.value.map((g) => g.id))
+    hiddenAllowedGroupIds.value = userAllowedGroups.filter((id) => !visibleGroupIds.has(id))
 
     // 保存原始专属倍率，用于检测删除操作
     originalGroupRates.value = { ...userGroupRates }
@@ -209,18 +233,26 @@ const load = async () => {
       toolRateIndependent: g.platform === 'deepseek' && g.tool_rate_independent === true,
       toolRateMultiplier: g.tool_rate_multiplier ?? 1,
     }))
-  } catch (error) {
-    console.error('Failed to load groups:', error)
+  } catch (error: any) {
+    if (seq !== loadSeq) return
+    loadFailed.value = true
+    console.error('Failed to load user group config:', error)
+    appStore.showError(error?.response?.data?.detail || t('admin.users.failedToLoadGroups'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
 watch(
-  () => props.show,
-  (v) => {
-    if (v && props.user) {
+  [() => props.show, () => props.user?.id],
+  ([show, userId]) => {
+    if (show && userId) {
       load()
+    } else if (!show) {
+      ++loadSeq
+      loadFailed.value = false
     }
   },
   { immediate: true }
@@ -282,15 +314,16 @@ const updateCustomRate = (groupId: number, value: string) => {
 
 const handleSave = async () => {
   const targetUser = props.user
-  if (!targetUser) return
+  if (!targetUser || loading.value || loadFailed.value || submitting.value) return
   submitting.value = true
 
   try {
-    // 构建 allowed_groups：专属分组中被勾选的，以及开启限制后被勾选的公开分组。
-    // 未开启限制时不写入公开分组，保持该表"额外授予"的原有语义。
-    const allowedGroups = groupConfigs.value
+    // 构建 allowed_groups：专属分组中被勾选的，以及开启限制后被勾选的公开分组，
+    // 同时保留未在弹窗展示（如暂停/订阅型）的既有授权 ID，防止误清空。
+    const visibleAllowedGroups = groupConfigs.value
       .filter((c) => c.isSelected && (c.isExclusive || restrictPublicGroups.value))
       .map((c) => c.groupId)
+    const allowedGroups = Array.from(new Set([...visibleAllowedGroups, ...hiddenAllowedGroupIds.value]))
 
     // 构建 group_rates
     // - 有新专属倍率: 设置为该值
