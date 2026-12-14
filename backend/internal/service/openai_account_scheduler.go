@@ -3015,17 +3015,6 @@ func accountSupportsOpenAICapabilities(account *Account, requiredCapability Open
 		account.SupportsOpenAIImageCapability(requiredImageCapability)
 }
 
-func cloneExcludedAccountIDs(excludedIDs map[int64]struct{}) map[int64]struct{} {
-	if len(excludedIDs) == 0 {
-		return nil
-	}
-	cloned := make(map[int64]struct{}, len(excludedIDs))
-	for id := range excludedIDs {
-		cloned[id] = struct{}{}
-	}
-	return cloned
-}
-
 func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Account, requiredTransport OpenAIUpstreamTransport) bool {
 	if requiredTransport == OpenAIUpstreamTransportAny || requiredTransport == OpenAIUpstreamTransportHTTPSSE {
 		return true
