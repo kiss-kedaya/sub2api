@@ -296,6 +296,9 @@ func CloudflareEmailPublicTestMessage(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, ErrEmailRecipientUnroutable) {
+		return "Cloudflare Email Service test failed: recipient email domain cannot receive mail"
+	}
 	var apiErr *cloudflareEmailAPIError
 	if errors.As(err, &apiErr) && apiErr != nil {
 		switch apiErr.Code {
@@ -353,6 +356,9 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 	}
 	recipientAddress, err := ParseSMTPAddress(to, "recipient")
 	if err != nil {
+		return err
+	}
+	if err := CheckRecipientDeliverability(ctx, recipientAddress.Address, nil); err != nil {
 		return err
 	}
 
