@@ -109,3 +109,97 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 		require.Equal(t, tc.want, ShouldStripDeepSeekImages(tc.platform, tc.model), "%s/%s", tc.platform, tc.model)
 	}
 }
+
+func TestStripDeepSeekUnsupportedImageInputsPreservesPromptCachePrefixBytes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("chat_completions_preserves_unsorted_tools_and_earlier_messages", func(t *testing.T) {
+		toolsRaw := `[{"type":"function","function":{"name":"read_file","description":"Read a workspace file","parameters":{"type":"object","properties":{"z_path":{"type":"string"},"a_mode":{"type":"string"}},"required":["z_path","a_mode"]}}}]`
+		sysMsg := `{"role":"system","content":"Deterministic system prefix"}`
+		priorUser := `{"role":"user","content":"Turn 1 text"}`
+		priorAssistant := `{"role":"assistant","content":"OK T1."}`
+		survivingTextPart := `{"type":"text","text":"Look at this screenshot"}`
+		body := []byte(`{"model":"deepseek-v4-pro","tools":` + toolsRaw + `,"messages":[` +
+			sysMsg + `,` + priorUser + `,` + priorAssistant + `,` +
+			`{"role":"user","content":[` + survivingTextPart + `,{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}]}`)
+
+		filtered, removed, changed, err := StripDeepSeekUnsupportedImageInputs(body, "chat_completions")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+
+		got := string(filtered)
+		require.NotContains(t, got, "data:image/png")
+		// Top-level key order, unsorted tools schema, earlier messages, and the
+		// surviving text part must all remain byte-for-byte identical so
+		// DeepSeek's prefix KV cache is not invalidated on the first image turn.
+		expected := `{"model":"deepseek-v4-pro","tools":` + toolsRaw + `,"messages":[` +
+			sysMsg + `,` + priorUser + `,` + priorAssistant + `,` +
+			`{"role":"user","content":[` + survivingTextPart + `]}]}`
+		require.Equal(t, expected, got)
+	})
+
+	t.Run("chat_completions_image_only_message_becomes_empty_string_preserving_prefix", func(t *testing.T) {
+		toolsRaw := `[{"type":"function","function":{"name":"t1","parameters":{"type":"object","properties":{"z_key":{"type":"string"},"a_key":{"type":"string"}}}}}]`
+		body := []byte(`{"model":"deepseek-v4-pro","tools":` + toolsRaw + `,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}]}`)
+
+		filtered, removed, changed, err := StripDeepSeekUnsupportedImageInputs(body, "chat_completions")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+		require.Equal(t, `{"model":"deepseek-v4-pro","tools":`+toolsRaw+`,"messages":[{"role":"user","content":""}]}`, string(filtered))
+	})
+
+	t.Run("messages_endpoint_preserves_unsorted_system_and_tools", func(t *testing.T) {
+		sysRaw := `[{"type":"text","text":"Static prefix","cache_control":{"type":"ephemeral"}}]`
+		toolsRaw := `[{"name":"read_file","description":"Read file","input_schema":{"type":"object","properties":{"z_path":{"type":"string"},"a_mode":{"type":"string"}}}}]`
+		body := []byte(`{"model":"deepseek-v4-pro","system":` + sysRaw + `,"tools":` + toolsRaw + `,"messages":[{"role":"user","content":[{"type":"text","text":"hello"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]}]}`)
+
+		filtered, removed, changed, err := StripDeepSeekUnsupportedImageInputs(body, "messages")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+		require.Equal(t, `{"model":"deepseek-v4-pro","system":`+sysRaw+`,"tools":`+toolsRaw+`,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`, string(filtered))
+	})
+
+	t.Run("responses_preserves_unsorted_tools_instructions_and_untouched_items", func(t *testing.T) {
+		toolsRaw := `[{"type":"function","name":"view_image","description":"View","parameters":{"type":"object","properties":{"z_path":{"type":"string"},"a_mode":{"type":"string"}}}}]`
+		priorItem := `{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn 1"}]}`
+		body := []byte(`{"model":"deepseek-v4-pro","instructions":"Static instructions","tools":` + toolsRaw + `,"input":[` +
+			priorItem + `,` +
+			`{"type":"input_image","image_url":"data:image/png;base64,TOP"},` +
+			`{"type":"message","role":"user","content":[{"type":"input_text","text":"keep"},{"type":"input_image","image_url":"data:image/png;base64,MSG"}]},` +
+			`{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"tool"},{"type":"input_image","image_url":"data:image/png;base64,TOOL"}]}]}`)
+
+		filtered, removed, changed, err := StripDeepSeekUnsupportedImageInputs(body, "responses")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 3, removed)
+		expected := `{"model":"deepseek-v4-pro","instructions":"Static instructions","tools":` + toolsRaw + `,"input":[` +
+			priorItem + `,` +
+			`{"type":"message","role":"user","content":[{"type":"input_text","text":"keep"}]},` +
+			`{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"tool"}]}]}`
+		require.Equal(t, expected, string(filtered))
+	})
+
+	t.Run("escaped_and_invalid_json_contracts_preserved", func(t *testing.T) {
+		escaped := []byte(`{"model":"deepseek-v4-pro","tools":[{"type":"function","name":"t"}],"messages":[{"role":"user","content":[{"type":"text","text":"ok"},{"type":"image_\u0075rl","image_url":{"url":"data:image/png;base64,AQID"}}]}]}`)
+		filtered, removed, changed, err := StripDeepSeekUnsupportedImageInputs(escaped, "chat_completions")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+		require.Contains(t, string(filtered), `"tools":[{"type":"function","name":"t"}]`)
+		require.NotContains(t, string(filtered), "AQID")
+
+		_, _, _, err = StripDeepSeekUnsupportedImageInputs([]byte(`{"messages":[`), "chat_completions")
+		require.Error(t, err)
+
+		// Invalid raw UTF-8 falls back cleanly without breaking valid JSON output.
+		invalidUTF8 := []byte("{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\xff\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}}]}]}")
+		filtered, removed, changed, err = StripDeepSeekUnsupportedImageInputs(invalidUTF8, "chat_completions")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+		require.NotContains(t, string(filtered), "AQID")
+	})
+}

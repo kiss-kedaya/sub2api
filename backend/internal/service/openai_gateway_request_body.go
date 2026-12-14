@@ -437,9 +437,399 @@ func legacyStripDeepSeekReasoningSummarySwitches(body []byte) []byte {
 	return body
 }
 
+type responsesInputSpanKind uint8
+
+const (
+	responsesInputSpanOther responsesInputSpanKind = iota
+	responsesInputSpanToolOutput
+	responsesInputSpanBatchInstruction
+)
+
+func classifyResponsesInputItemSpan(body []byte, objStart, objEnd int) (responsesInputSpanKind, bool) {
+	if objStart < 0 || objEnd > len(body) || objStart >= objEnd || body[objStart] != '{' {
+		return responsesInputSpanOther, true
+	}
+	var tStart, tEnd, rStart, rEnd int
+	var hasType, hasRole, dup bool
+	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		switch key {
+		case "type":
+			if hasType {
+				dup = true
+				return false
+			}
+			hasType = true
+			tStart, tEnd = valStart, valEnd
+		case "role":
+			if hasRole {
+				dup = true
+				return false
+			}
+			hasRole = true
+			rStart, rEnd = valStart, valEnd
+		}
+		return true
+	})
+	if !walkOK || dup {
+		return responsesInputSpanOther, false
+	}
+	itemType := ""
+	if hasType && body[tStart] == '"' {
+		decoded, ok := decodeJSONStringSpan(body, tStart, tEnd)
+		if !ok {
+			return responsesInputSpanOther, false
+		}
+		itemType = strings.TrimSpace(decoded)
+	}
+	if isResponsesToolOutputType(itemType) {
+		return responsesInputSpanToolOutput, true
+	}
+	if itemType == "" || itemType == "message" {
+		if hasRole && body[rStart] == '"' {
+			role, ok := decodeJSONStringSpan(body, rStart, rEnd)
+			if !ok {
+				return responsesInputSpanOther, false
+			}
+			role = strings.TrimSpace(role)
+			if role == "developer" || role == "system" {
+				return responsesInputSpanBatchInstruction, true
+			}
+		}
+	}
+	return responsesInputSpanOther, true
+}
+
+// spliceTopLevelJSONInputMessages replaces only the top-level "input" and/or
+// "messages" value spans in body when root is a valid JSON object without
+// escaped or duplicate target keys, preserving all sibling root fields (such as
+// `tools` and `instructions`) and top-level key ordering byte-for-byte.
+func spliceTopLevelJSONInputMessages(body, inputRaw, messagesRaw []byte) ([]byte, bool) {
+	if len(inputRaw) == 0 && len(messagesRaw) == 0 {
+		return body, true
+	}
+	if !validJSON(body) || !utf8.Valid(body) {
+		return nil, false
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objStart >= objEnd || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return nil, false
+	}
+	var inStart, inEnd, msgStart, msgEnd int
+	var hasIn, hasMsg, dup bool
+	rootOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		switch key {
+		case "input":
+			if len(inputRaw) > 0 {
+				if hasIn {
+					dup = true
+					return false
+				}
+				hasIn = true
+				inStart, inEnd = valStart, valEnd
+			}
+		case "messages":
+			if len(messagesRaw) > 0 {
+				if hasMsg {
+					dup = true
+					return false
+				}
+				hasMsg = true
+				msgStart, msgEnd = valStart, valEnd
+			}
+		}
+		return true
+	})
+	if !rootOK || dup {
+		return nil, false
+	}
+	var edits [2]jsonEdit
+	nEdits := 0
+	if len(inputRaw) > 0 {
+		if !hasIn {
+			return nil, false
+		}
+		edits[nEdits] = jsonEdit{start: inStart, end: inEnd, replacement: string(inputRaw)}
+		nEdits++
+	}
+	if len(messagesRaw) > 0 {
+		if !hasMsg {
+			return nil, false
+		}
+		edits[nEdits] = jsonEdit{start: msgStart, end: msgEnd, replacement: string(messagesRaw)}
+		nEdits++
+	}
+	if nEdits == 2 && edits[1].start < edits[0].start {
+		edits[0], edits[1] = edits[1], edits[0]
+	}
+	out, err := applyJSONEdits(body, edits[:nEdits])
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// liftResponsesInputToolOutputMediaPreservingUntouched lifts media out of
+// tool-output batches inside body[arrStart:arrEnd] while keeping every
+// untouched input element (including all earlier conversation turns)
+// byte-for-byte identical.
+func liftResponsesInputToolOutputMediaPreservingUntouched(body []byte, arrStart, arrEnd int) ([]byte, bool, bool) {
+	type elemEntry struct {
+		start int
+		end   int
+		kind  responsesInputSpanKind
+	}
+	var elems []elemEntry
+	failed := false
+	walkOK := jsonForEachElementSpan(body, arrStart, arrEnd, func(eStart, eEnd int) bool {
+		kind, ok := classifyResponsesInputItemSpan(body, eStart, eEnd)
+		if !ok {
+			failed = true
+			return false
+		}
+		elems = append(elems, elemEntry{start: eStart, end: eEnd, kind: kind})
+		return true
+	})
+	if !walkOK || failed {
+		return nil, false, false
+	}
+	if len(elems) == 0 {
+		return nil, false, true
+	}
+
+	bodyStr := jsonView(body)
+	var out bytes.Buffer
+	changed := false
+	needComma := false
+	appendRawElem := func(raw []byte) {
+		if needComma {
+			_ = out.WriteByte(',')
+		}
+		_, _ = out.Write(raw)
+		needComma = true
+	}
+
+	// Copy the exact original prefix bytes (including any pretty-printed
+	// whitespace/indentation and the separator before elems[copyUpTo]) so
+	// every byte before the first rewritten item stays identical.
+	ensureOutStarted := func(copyUpTo int) {
+		if changed {
+			return
+		}
+		changed = true
+		out.Grow((arrEnd - arrStart) + 256)
+		_, _ = out.Write(body[arrStart:elems[copyUpTo].start])
+		needComma = false
+	}
+
+	for i := 0; i < len(elems); {
+		if elems[i].kind != responsesInputSpanToolOutput {
+			if changed {
+				appendRawElem(body[elems[i].start:elems[i].end])
+			}
+			i++
+			continue
+		}
+
+		batchStart := i
+		batchMayHaveMedia := false
+		for i < len(elems) && (elems[i].kind == responsesInputSpanToolOutput || elems[i].kind == responsesInputSpanBatchInstruction) {
+			if elems[i].kind == responsesInputSpanToolOutput && !batchMayHaveMedia {
+				if responsesItemMayHaveToolOutputMedia(bodyStr[elems[i].start:elems[i].end]) {
+					batchMayHaveMedia = true
+				}
+			}
+			i++
+		}
+
+		if !batchMayHaveMedia {
+			if changed {
+				for k := batchStart; k < i; k++ {
+					appendRawElem(body[elems[k].start:elems[k].end])
+				}
+			}
+			continue
+		}
+
+		// Preserve unchanged tool outputs and trailing developer/system
+		// notices inside the lifted batch as exact raw spans; decode only
+		// candidate media-bearing tool outputs.
+		outputsRaw := make([][]byte, 0, i-batchStart)
+		trailingRaw := make([][]byte, 0)
+		var changedOrigSpans []int
+		var singleMediaMsg any
+		batchChanged := false
+		for k := batchStart; k < i; k++ {
+			rawSpan := body[elems[k].start:elems[k].end]
+			if elems[k].kind == responsesInputSpanBatchInstruction {
+				trailingRaw = append(trailingRaw, rawSpan)
+				continue
+			}
+			if !responsesItemMayHaveToolOutputMedia(bodyStr[elems[k].start:elems[k].end]) {
+				outputsRaw = append(outputsRaw, rawSpan)
+				continue
+			}
+			var decodedItem any
+			if err := decodeOpenAIJSONUseNumber(rawSpan, &decodedItem); err != nil {
+				return nil, false, false
+			}
+			liftedSingle, did := apicompat.LiftResponsesToolOutputMedia([]any{decodedItem})
+			if !did {
+				outputsRaw = append(outputsRaw, rawSpan)
+				continue
+			}
+			liftedSlice, ok := liftedSingle.([]any)
+			if !ok || len(liftedSlice) == 0 {
+				return nil, false, false
+			}
+			rewrittenOutput, err := marshalOpenAIUpstreamJSON(liftedSlice[0])
+			if err != nil {
+				return nil, false, false
+			}
+			outputsRaw = append(outputsRaw, rewrittenOutput)
+			changedOrigSpans = append(changedOrigSpans, k)
+			if len(liftedSlice) > 1 {
+				singleMediaMsg = liftedSlice[1]
+			}
+			batchChanged = true
+		}
+
+		if !batchChanged {
+			if changed {
+				for k := batchStart; k < i; k++ {
+					appendRawElem(body[elems[k].start:elems[k].end])
+				}
+			}
+			continue
+		}
+
+		var mediaMsgRaw []byte
+		if len(changedOrigSpans) == 1 {
+			if singleMediaMsg != nil {
+				encoded, err := marshalOpenAIUpstreamJSON(singleMediaMsg)
+				if err != nil {
+					return nil, false, false
+				}
+				mediaMsgRaw = encoded
+			}
+		} else {
+			// Multiple media-bearing tool outputs in one parallel batch share a
+			// single combined user media message with deduplicated call_id headers.
+			combinedItems := make([]any, 0, len(changedOrigSpans))
+			for _, idx := range changedOrigSpans {
+				var item any
+				if err := decodeOpenAIJSONUseNumber(body[elems[idx].start:elems[idx].end], &item); err != nil {
+					return nil, false, false
+				}
+				combinedItems = append(combinedItems, item)
+			}
+			liftedCombined, did := apicompat.LiftResponsesToolOutputMedia(combinedItems)
+			if !did {
+				return nil, false, false
+			}
+			liftedSlice, ok := liftedCombined.([]any)
+			if !ok || len(liftedSlice) < len(changedOrigSpans) {
+				return nil, false, false
+			}
+			if len(liftedSlice) > len(changedOrigSpans) {
+				encoded, err := marshalOpenAIUpstreamJSON(liftedSlice[len(changedOrigSpans)])
+				if err != nil {
+					return nil, false, false
+				}
+				mediaMsgRaw = encoded
+			}
+		}
+
+		ensureOutStarted(batchStart)
+		for _, raw := range outputsRaw {
+			appendRawElem(raw)
+		}
+		if len(mediaMsgRaw) > 0 {
+			appendRawElem(mediaMsgRaw)
+		}
+		for _, raw := range trailingRaw {
+			appendRawElem(raw)
+		}
+	}
+
+	if !changed {
+		return nil, false, true
+	}
+	_, _ = out.Write(body[elems[len(elems)-1].end:arrEnd])
+	return out.Bytes(), true, true
+}
+
+func tryLiftDeepSeekResponsesToolOutputMediaSpan(body []byte) ([]byte, bool) {
+	if !validJSON(body) || !utf8.Valid(body) {
+		return nil, false
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objStart >= objEnd || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return nil, false
+	}
+	var inStart, inEnd int
+	var hasIn, dupIn bool
+	rootOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == "input" {
+			if hasIn {
+				dupIn = true
+				return false
+			}
+			hasIn = true
+			inStart, inEnd = valStart, valEnd
+		}
+		return true
+	})
+	if !rootOK || dupIn {
+		return nil, false
+	}
+	if !hasIn || body[inStart] != '[' {
+		return body, true
+	}
+
+	rebuiltInput, changed, handled := liftResponsesInputToolOutputMediaPreservingUntouched(body, inStart, inEnd)
+	if !handled {
+		// An element inside input had escaped/duplicate type or role keys:
+		// decode only the input array and splice it back into body so tools,
+		// instructions, and all sibling root keys still stay byte-identical.
+		var input any
+		if err := decodeOpenAIJSONUseNumber(body[inStart:inEnd], &input); err != nil {
+			return nil, false
+		}
+		lifted, did := apicompat.LiftResponsesToolOutputMedia(input)
+		if !did {
+			return body, true
+		}
+		encoded, err := marshalOpenAIUpstreamJSON(lifted)
+		if err != nil {
+			return nil, false
+		}
+		rebuiltInput = encoded
+		changed = true
+	}
+	if !changed {
+		return body, true
+	}
+	out, err := applyJSONEdits(body, []jsonEdit{{start: inStart, end: inEnd, replacement: string(rebuiltInput)}})
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
 func liftDeepSeekResponsesToolOutputMedia(body []byte) []byte {
 	if len(body) == 0 || !responsesBodyMayHaveToolOutputMedia(body) {
 		return body
+	}
+	if out, handled := tryLiftDeepSeekResponsesToolOutputMediaSpan(body); handled {
+		return out
 	}
 	var requestBody map[string]any
 	if err := decodeOpenAIJSONUseNumber(body, &requestBody); err != nil {
@@ -522,12 +912,14 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 	if err := decodeOpenAIJSONUseNumber(normalized, &requestBody); err != nil {
 		return normalized
 	}
-	changed := false
+	mediaLiftChanged := false
+	otherInputChanged := false
+	messagesChanged := false
 	if input, exists := requestBody["input"]; exists {
 		if native {
 			if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
 				input = lifted
-				changed = true
+				mediaLiftChanged = true
 			}
 		}
 		if dedupe {
@@ -537,11 +929,11 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 				// upstream validation, exactly as before this guard existed.
 				if !responsesCallPairsIntact(input) || responsesCallPairsIntact(deduped) {
 					input = deduped
-					changed = true
+					otherInputChanged = true
 				}
 			}
 		}
-		if changed {
+		if mediaLiftChanged || otherInputChanged {
 			requestBody["input"] = input
 		}
 	}
@@ -555,29 +947,61 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 			if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
 				input = lifted
 				requestBody["input"] = input
-				changed = true
+				mediaLiftChanged = true
 			}
 		}
 		if fixed, did := apicompat.NormalizeResponsesReasoningForDeepSeek(input); did {
 			input = fixed
 			requestBody["input"] = input
-			changed = true
+			otherInputChanged = true
 		}
 		if injected, did := apicompat.InjectResponsesReasoningPlaceholders(input); did {
 			requestBody["input"] = injected
-			changed = true
+			otherInputChanged = true
 		}
 	}
 	if dedupe {
 		if messages, ok := requestBody["messages"]; ok {
 			if deduped, did := apicompat.DedupeChatToolCallIDs(messages); did {
 				requestBody["messages"] = deduped
-				changed = true
+				messagesChanged = true
 			}
 		}
 	}
-	if !changed {
+	inputChanged := mediaLiftChanged || otherInputChanged
+	if !inputChanged && !messagesChanged {
 		return normalized
+	}
+	// When tool-output media lifting is the only input mutation (e.g. non-native
+	// OpenAI relays serving DeepSeek), use the item-level span-preserving lifter
+	// so earlier input turns stay byte-for-byte identical in addition to tools.
+	if mediaLiftChanged && !otherInputChanged && !messagesChanged {
+		if lifted, handled := tryLiftDeepSeekResponsesToolOutputMediaSpan(normalized); handled {
+			return lifted
+		}
+	}
+	var inputRaw, messagesRaw []byte
+	spliceOK := true
+	if inputChanged {
+		encoded, err := marshalOpenAIUpstreamJSON(requestBody["input"])
+		if err != nil {
+			spliceOK = false
+		} else {
+			inputRaw = encoded
+		}
+	}
+	if spliceOK && messagesChanged {
+		encoded, err := marshalOpenAIUpstreamJSON(requestBody["messages"])
+		if err != nil {
+			spliceOK = false
+		} else {
+			messagesRaw = encoded
+		}
+	}
+	if spliceOK {
+		if spliced, ok := spliceTopLevelJSONInputMessages(normalized, inputRaw, messagesRaw); ok {
+			return spliced
+		}
 	}
 	rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
 	if err != nil {

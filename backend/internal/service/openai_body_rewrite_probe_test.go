@@ -3,7 +3,9 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -786,8 +788,14 @@ func TestNormalizeDeepSeekResponsesRequestBodyMatchesLegacy(t *testing.T) {
 			for name, account := range accounts {
 				want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
 				got := normalizeDeepSeekResponsesRequestBody(account, body)
-				require.Equalf(t, string(want), string(got), "account %s body %s", name, doc)
 				require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, account %s body %s", name, doc)
+				if sameBytes(want, body) {
+					require.Equalf(t, string(want), string(got), "account %s body %s", name, doc)
+				} else {
+					eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+					require.NoErrorf(t, eqErr, "account %s body %s", name, doc)
+					require.Truef(t, eq, "semantic mismatch, account %s body %s\nwant=%s\ngot=%s", name, doc, want, got)
+				}
 				require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
 				if name == "openai-oauth" {
 					if !bytes.Equal(want, body) {
@@ -944,8 +952,14 @@ func TestNormalizeDeepSeekResponsesToolOutputMediaMatchesLegacy(t *testing.T) {
 			for name, account := range accounts {
 				want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
 				got := normalizeDeepSeekResponsesRequestBody(account, body)
-				require.Equalf(t, string(want), string(got), "hostile=%v account %s body %s", hostile, name, doc)
 				require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, hostile=%v account %s body %s", hostile, name, doc)
+				if sameBytes(want, body) {
+					require.Equalf(t, string(want), string(got), "hostile=%v account %s body %s", hostile, name, doc)
+				} else {
+					eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+					require.NoErrorf(t, eqErr, "hostile=%v account %s body %s", hostile, name, doc)
+					require.Truef(t, eq, "semantic mismatch, hostile=%v account %s body %s\nwant=%s\ngot=%s", hostile, name, doc, want, got)
+				}
 				require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
 				if name == "deepseek-native" {
 					if !bytes.Equal(want, body) {
@@ -981,6 +995,13 @@ func jsonSemanticallyEqualBytes(want, got []byte) (bool, error) {
 		dec.UseNumber()
 		var v any
 		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return nil, fmt.Errorf("unexpected trailing JSON data")
+			}
 			return nil, err
 		}
 		return v, nil
@@ -1231,7 +1252,16 @@ func TestProbesHandOverUnusualBodies(t *testing.T) {
 	} {
 		b := []byte(body)
 		require.Equalf(t, string(legacyRewriteInboundDeepSeekCallIDs(PlatformOpenAI, "alias", b)), string(RewriteInboundDeepSeekCallIDs(PlatformOpenAI, "alias", b)), name)
-		require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(relay, b)), string(normalizeDeepSeekResponsesRequestBody(relay, b)), name)
+		wantRelay := legacyNormalizeDeepSeekResponsesRequestBody(relay, b)
+		gotRelay := normalizeDeepSeekResponsesRequestBody(relay, b)
+		require.Equalf(t, sameBytes(wantRelay, b), sameBytes(gotRelay, b), name)
+		if sameBytes(wantRelay, b) {
+			require.Equalf(t, string(wantRelay), string(gotRelay), name)
+		} else {
+			eq, eqErr := jsonSemanticallyEqualBytes(wantRelay, gotRelay)
+			require.NoErrorf(t, eqErr, name)
+			require.Truef(t, eq, "%s\nwant=%s\ngot=%s", name, wantRelay, gotRelay)
+		}
 		require.Truef(t, responsesBodyMayRewrite(b, responsesRewriteScope{dedupe: true, reasoning: true}), name)
 	}
 	// With nothing else to rewrite, the escaped model name alone must force the decoder.
@@ -1253,8 +1283,14 @@ func TestProbesHandOverUnusualBodies(t *testing.T) {
 		b := []byte(doc)
 		require.Truef(t, responsesBodyMayHaveToolOutputMedia(b), name)
 		require.Truef(t, responsesBodyMayRewrite(b, responsesRewriteScope{reasoning: true, toolOutputMedia: true}), name)
-		require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(nativeDS, b)), string(normalizeDeepSeekResponsesRequestBody(nativeDS, b)), name)
-		require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(relay, b)), string(normalizeDeepSeekResponsesRequestBody(relay, b)), name)
+		for _, acc := range []*Account{nativeDS, relay} {
+			want := legacyNormalizeDeepSeekResponsesRequestBody(acc, b)
+			got := normalizeDeepSeekResponsesRequestBody(acc, b)
+			require.Equalf(t, sameBytes(want, b), sameBytes(got, b), name)
+			eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+			require.NoErrorf(t, eqErr, name)
+			require.Truef(t, eq, "%s\nwant=%s\ngot=%s", name, want, got)
+		}
 	}
 }
 
@@ -1268,7 +1304,16 @@ func TestNormalizeDeepSeekResponsesRequestBodySkipsMissingReasoningSwitches(t *t
 		for _, extra := range []string{``, `,"reasoning":{"summary":"later"}`} {
 			doc := `{"model":"deepseek-v4.1-flash","input":[{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"}],"reasoning":` + reasoning + extra + `}`
 			body := []byte(doc)
-			require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(account, body)), string(normalizeDeepSeekResponsesRequestBody(account, body)), doc)
+			want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
+			got := normalizeDeepSeekResponsesRequestBody(account, body)
+			require.Equalf(t, sameBytes(want, body), sameBytes(got, body), doc)
+			if sameBytes(want, body) {
+				require.Equalf(t, string(want), string(got), doc)
+			} else {
+				eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+				require.NoErrorf(t, eqErr, doc)
+				require.Truef(t, eq, "%s\nwant=%s\ngot=%s", doc, want, got)
+			}
 		}
 	}
 }
@@ -1585,8 +1630,18 @@ func FuzzNormalizeDeepSeekResponsesBody(f *testing.F) {
 		}
 		want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
 		got := normalizeDeepSeekResponsesRequestBody(account, body)
-		if !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
+		if sameBytes(want, body) != sameBytes(got, body) {
 			t.Fatalf("mode=%d body %q: legacy %q, got %q", mode, body, want, got)
+		}
+		if sameBytes(want, body) {
+			if !bytes.Equal(want, got) {
+				t.Fatalf("mode=%d body %q: legacy %q, got %q", mode, body, want, got)
+			}
+			return
+		}
+		eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+		if eqErr != nil || !eq {
+			t.Fatalf("mode=%d body %q: legacy %q, got %q (err=%v)", mode, body, want, got, eqErr)
 		}
 	})
 }

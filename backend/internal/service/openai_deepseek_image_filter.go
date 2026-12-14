@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // StripDeepSeekUnsupportedImageInputs removes image content parts from the
@@ -15,7 +16,19 @@ import (
 // Only known protocol content arrays are touched. Arbitrary fields named
 // "image" inside tool schemas, function arguments, or other user data are
 // deliberately left unchanged.
+//
+// Untouched root fields (notably `tools` and `system`), earlier messages, and
+// surviving content parts are preserved byte-for-byte via surgical span editing
+// so removing an image on a later turn never re-sorts JSON keys and invalidates
+// DeepSeek's prefix prompt cache.
 func StripDeepSeekUnsupportedImageInputs(body []byte, endpoint string) ([]byte, int, bool, error) {
+	if out, removed, changed, handled, err := tryStripDeepSeekUnsupportedImageInputsSpan(body, endpoint); handled {
+		return out, removed, changed, err
+	}
+	return stripDeepSeekUnsupportedImageInputsLegacy(body, endpoint)
+}
+
+func stripDeepSeekUnsupportedImageInputsLegacy(body []byte, endpoint string) ([]byte, int, bool, error) {
 	var document any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -81,6 +94,365 @@ func StripDeepSeekUnsupportedImageInputs(body []byte, endpoint string) ([]byte, 
 		return nil, removed, false, fmt.Errorf("encode request body: %w", err)
 	}
 	return encoded, removed, true, nil
+}
+
+type deepSeekJSONSpan struct {
+	start int
+	end   int
+}
+
+func decodeJSONStringSpan(body []byte, start, end int) (string, bool) {
+	if start < 0 || end > len(body) || end-start < 2 || body[start] != '"' || body[end-1] != '"' {
+		return "", false
+	}
+	inner := body[start+1 : end-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return string(inner), true
+	}
+	var decoded string
+	if err := json.Unmarshal(body[start:end], &decoded); err != nil {
+		return "", false
+	}
+	return decoded, true
+}
+
+func isImagePartType(typeName string) bool {
+	switch strings.ToLower(strings.TrimSpace(typeName)) {
+	case "image", "image_url", "input_image":
+		return true
+	default:
+		return false
+	}
+}
+
+func inspectJSONObjectImageType(body []byte, objStart, objEnd int) (isImage bool, ok bool) {
+	var typeStart, typeEnd int
+	var hasType, dupType bool
+	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == "type" {
+			if hasType {
+				dupType = true
+				return false
+			}
+			hasType = true
+			typeStart, typeEnd = valStart, valEnd
+		}
+		return true
+	})
+	if !walkOK || dupType {
+		return false, false
+	}
+	if !hasType || body[typeStart] != '"' {
+		return false, true
+	}
+	typeName, decodedOK := decodeJSONStringSpan(body, typeStart, typeEnd)
+	if !decodedOK {
+		return false, false
+	}
+	return isImagePartType(typeName), true
+}
+
+func stripImagePartsFromContentSpan(body []byte, valStart, valEnd int) (replacement string, removed int, ok bool) {
+	if valStart < 0 || valEnd > len(body) || valStart >= valEnd {
+		return "", 0, false
+	}
+	switch body[valStart] {
+	case '{':
+		isImg, checkOK := inspectJSONObjectImageType(body, valStart, valEnd)
+		if !checkOK {
+			return "", 0, false
+		}
+		if isImg {
+			return `""`, 1, true
+		}
+		return "", 0, true
+	case '[':
+		var kept []deepSeekJSONSpan
+		failed := false
+		walkOK := jsonForEachElementSpan(body, valStart, valEnd, func(eStart, eEnd int) bool {
+			if body[eStart] == '{' {
+				isImg, checkOK := inspectJSONObjectImageType(body, eStart, eEnd)
+				if !checkOK {
+					failed = true
+					return false
+				}
+				if isImg {
+					removed++
+					return true
+				}
+			}
+			kept = append(kept, deepSeekJSONSpan{start: eStart, end: eEnd})
+			return true
+		})
+		if !walkOK || failed {
+			return "", 0, false
+		}
+		if removed == 0 {
+			return "", 0, true
+		}
+		if len(kept) == 0 {
+			// Keep the message structurally valid when it contained only an
+			// image. The model is not told that it saw an image.
+			return `""`, removed, true
+		}
+		totalLen := 2 + len(kept) - 1
+		for _, sp := range kept {
+			totalLen += sp.end - sp.start
+		}
+		buf := make([]byte, 0, totalLen)
+		buf = append(buf, '[')
+		for i, sp := range kept {
+			if i > 0 {
+				buf = append(buf, ',')
+			}
+			buf = append(buf, body[sp.start:sp.end]...)
+		}
+		buf = append(buf, ']')
+		return string(buf), removed, true
+	default:
+		return "", 0, true
+	}
+}
+
+func tryStripDeepSeekUnsupportedImageInputsSpan(body []byte, endpoint string) (out []byte, removed int, changed bool, handled bool, err error) {
+	if !validJSON(body) || !utf8.Valid(body) {
+		return nil, 0, false, false, nil
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objStart >= objEnd {
+		return nil, 0, false, false, nil
+	}
+	if body[objStart] != '{' {
+		return body, 0, false, true, nil
+	}
+
+	ep := strings.ToLower(strings.TrimSpace(endpoint))
+	var targetKey string
+	switch ep {
+	case "chat_completions", "messages":
+		targetKey = "messages"
+	case "responses":
+		targetKey = "input"
+	default:
+		return body, 0, false, true, nil
+	}
+
+	var arrStart, arrEnd int
+	var hasArr, dupArr bool
+	rootOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == targetKey {
+			if hasArr {
+				dupArr = true
+				return false
+			}
+			hasArr = true
+			arrStart, arrEnd = valStart, valEnd
+		}
+		return true
+	})
+	if !rootOK || dupArr {
+		return nil, 0, false, false, nil
+	}
+	if !hasArr || body[arrStart] != '[' {
+		return body, 0, false, true, nil
+	}
+
+	if targetKey == "messages" {
+		var edits []jsonEdit
+		failed := false
+		walkOK := jsonForEachElementSpan(body, arrStart, arrEnd, func(mStart, mEnd int) bool {
+			if body[mStart] != '{' {
+				return true
+			}
+			var cStart, cEnd int
+			var hasContent, dupContent bool
+			mOK := jsonForEachMemberSpan(body, mStart, mEnd, func(key string, valStart, valEnd, _, _ int) bool {
+				if key == "content" {
+					if hasContent {
+						dupContent = true
+						return false
+					}
+					hasContent = true
+					cStart, cEnd = valStart, valEnd
+				}
+				return true
+			})
+			if !mOK || dupContent {
+				failed = true
+				return false
+			}
+			if !hasContent {
+				return true
+			}
+			repl, count, ok := stripImagePartsFromContentSpan(body, cStart, cEnd)
+			if !ok {
+				failed = true
+				return false
+			}
+			if count > 0 {
+				edits = append(edits, jsonEdit{start: cStart, end: cEnd, replacement: repl})
+				removed += count
+			}
+			return true
+		})
+		if !walkOK || failed {
+			return nil, 0, false, false, nil
+		}
+		if removed == 0 {
+			return body, 0, false, true, nil
+		}
+		patched, patchErr := applyJSONEdits(body, edits)
+		if patchErr != nil {
+			return nil, 0, false, false, nil
+		}
+		return patched, removed, true, true, nil
+	}
+
+	type keptResponsesElem struct {
+		start     int
+		end       int
+		hasEdit   bool
+		editStart int
+		editEnd   int
+		editRepl  string
+	}
+	var kept []keptResponsesElem
+	var edits []jsonEdit
+	droppedTopLevel := false
+	failed := false
+	walkOK := jsonForEachElementSpan(body, arrStart, arrEnd, func(eStart, eEnd int) bool {
+		if body[eStart] != '{' {
+			kept = append(kept, keptResponsesElem{start: eStart, end: eEnd})
+			return true
+		}
+		var tStart, tEnd, cStart, cEnd, oStart, oEnd int
+		var hasType, hasContent, hasOutput, dup bool
+		mOK := jsonForEachMemberSpan(body, eStart, eEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "type":
+				if hasType {
+					dup = true
+					return false
+				}
+				hasType = true
+				tStart, tEnd = valStart, valEnd
+			case "content":
+				if hasContent {
+					dup = true
+					return false
+				}
+				hasContent = true
+				cStart, cEnd = valStart, valEnd
+			case "output":
+				if hasOutput {
+					dup = true
+					return false
+				}
+				hasOutput = true
+				oStart, oEnd = valStart, valEnd
+			}
+			return true
+		})
+		if !mOK || dup {
+			failed = true
+			return false
+		}
+		typeName := ""
+		if hasType && body[tStart] == '"' {
+			decoded, ok := decodeJSONStringSpan(body, tStart, tEnd)
+			if !ok {
+				failed = true
+				return false
+			}
+			typeName = decoded
+		}
+		if isImagePartType(typeName) {
+			removed++
+			droppedTopLevel = true
+			return true
+		}
+		elem := keptResponsesElem{start: eStart, end: eEnd}
+		switch strings.ToLower(strings.TrimSpace(typeName)) {
+		case "message":
+			if hasContent {
+				repl, count, ok := stripImagePartsFromContentSpan(body, cStart, cEnd)
+				if !ok {
+					failed = true
+					return false
+				}
+				if count > 0 {
+					elem.hasEdit = true
+					elem.editStart, elem.editEnd, elem.editRepl = cStart, cEnd, repl
+					edits = append(edits, jsonEdit{start: cStart, end: cEnd, replacement: repl})
+					removed += count
+				}
+			}
+		case "function_call_output":
+			if hasOutput {
+				repl, count, ok := stripImagePartsFromContentSpan(body, oStart, oEnd)
+				if !ok {
+					failed = true
+					return false
+				}
+				if count > 0 {
+					elem.hasEdit = true
+					elem.editStart, elem.editEnd, elem.editRepl = oStart, oEnd, repl
+					edits = append(edits, jsonEdit{start: oStart, end: oEnd, replacement: repl})
+					removed += count
+				}
+			}
+		}
+		kept = append(kept, elem)
+		return true
+	})
+	if !walkOK || failed {
+		return nil, 0, false, false, nil
+	}
+	if removed == 0 {
+		return body, 0, false, true, nil
+	}
+	if !droppedTopLevel {
+		patched, patchErr := applyJSONEdits(body, edits)
+		if patchErr != nil {
+			return nil, 0, false, false, nil
+		}
+		return patched, removed, true, true, nil
+	}
+	totalLen := 2
+	if len(kept) > 1 {
+		totalLen += len(kept) - 1
+	}
+	for _, el := range kept {
+		if el.hasEdit {
+			totalLen += (el.end - el.start) - (el.editEnd - el.editStart) + len(el.editRepl)
+		} else {
+			totalLen += el.end - el.start
+		}
+	}
+	buf := make([]byte, 0, totalLen)
+	buf = append(buf, '[')
+	for i, el := range kept {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		if el.hasEdit {
+			buf = append(buf, body[el.start:el.editStart]...)
+			buf = append(buf, el.editRepl...)
+			buf = append(buf, body[el.editEnd:el.end]...)
+		} else {
+			buf = append(buf, body[el.start:el.end]...)
+		}
+	}
+	buf = append(buf, ']')
+	patched, patchErr := applyJSONEdits(body, []jsonEdit{{start: arrStart, end: arrEnd, replacement: string(buf)}})
+	if patchErr != nil {
+		return nil, 0, false, false, nil
+	}
+	return patched, removed, true, true, nil
 }
 
 func stripContentField(parent map[string]any, field string) (int, bool) {
