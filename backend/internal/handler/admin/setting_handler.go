@@ -335,6 +335,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		EnableAnthropicCacheTTL1hInjection:                     settings.EnableAnthropicCacheTTL1hInjection,
 		BalancePreauthorizationEnabled:                         settings.BalancePreauthorizationEnabled,
 		InflightReservationEnabled:                             settings.InflightReservationEnabled,
+		BillingPricingGuardSettings:                            settings.BillingPricingGuardSettings,
 		RewriteMessageCacheControl:                             settings.RewriteMessageCacheControl,
 		EnableClientDatelineNormalization:                      settings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                            settings.AntigravityUserAgentVersion,

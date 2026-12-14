@@ -377,25 +377,60 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	toolMultiplier := resolveToolRateMultiplier(apiKey, baseMultiplier)
 
 	var cost *CostBreakdown
-	billingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
-	if result.BillingModel != "" {
-		billingModel = strings.TrimSpace(result.BillingModel)
+	guardCfg := DefaultBillingPricingGuardSettings()
+	if s.settingService != nil {
+		guardCfg = s.settingService.GetBillingPricingGuardSettings(ctx)
 	}
-	if input.BillingModelSource == BillingModelSourceChannelMapped && input.ChannelMappedModel != "" && input.ChannelMappedModel != input.OriginalModel {
-		billingModel = input.ChannelMappedModel
+	effGroupID := int64(0)
+	if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		effGroupID = *apiKey.GroupID
+	} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+		effGroupID = apiKey.Group.ID
 	}
-	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
-		billingModel = input.OriginalModel
+	_, effFallbackPolicy := guardCfg.EffectiveForGroup(effGroupID)
+	openAIKind := BillingRequestKindToken
+	switch {
+	case result.WebSearchCalls > 0:
+		openAIKind = BillingRequestKindSearch
+	case result.VideoCount > 0:
+		openAIKind = BillingRequestKindVideo
+	case result.AudioUsage != nil:
+		openAIKind = BillingRequestKindAudio
+	case result.ImageCount > 0:
+		openAIKind = BillingRequestKindImage
+	case result.OCRPages > 0:
+		openAIKind = BillingRequestKindSearch
 	}
-	billingModels := usageBillingModelCandidates(
-		billingModel,
-		result.BillingModel,
-		input.ChannelMappedModel,
-		input.OriginalModel,
-		result.UpstreamModel,
-		result.Model,
-	)
-	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
+	rateForClassify := multiplier
+	accountPlatform := ""
+	if account != nil {
+		accountPlatform = account.Platform
+	}
+	billingRes := ResolveBillingModel(ctx, BillingModelResolverDeps{
+		PricingResolver: s.resolver,
+		BillingService:  s.billingService,
+		ChannelService:  s.channelService,
+	}, BillingModelResolutionInput{
+		RequestedModel:     input.OriginalModel,
+		ChannelMappedModel: input.ChannelMappedModel,
+		ChannelMapped:      input.ChannelMappedModel != "" && input.ChannelMappedModel != input.OriginalModel,
+		ForwardModel:       result.Model,
+		UpstreamModel:      result.UpstreamModel,
+		ResultBillingModel: result.BillingModel,
+		BillingModelSource: input.BillingModelSource,
+		Platform:           accountPlatform,
+		Group:              apiKey.Group,
+		Account:            account,
+		RequestKind:        openAIKind,
+		SizeTier:           result.ImageSize,
+		VideoResolution:    result.VideoResolution,
+		FallbackPolicy:     effFallbackPolicy,
+		FreeModels:         guardCfg.FreeModels,
+		RateMultiplier:     &rateForClassify,
+		ProtocolHint:       PlatformOpenAI,
+		IncludeTrace:       false,
+	})
+	billingModels := billingRes.CandidateList.Slice()
 	// Claude 模型跨目录错配校正（见 claude_pricing_anchor.go）：命中时把计费锚点
 	// 钉在 Claude 真价与实际计费分组，并改用承载 Claude 的上游分组倍率。
 	// 正常场景两个条件都不满足，以下分支全部跳过，计费结果逐位一致。
@@ -430,6 +465,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 	var isPerImageCharge bool
+	var pricingCalcErr error
 	cost, isPerImageCharge, err = s.calculateOpenAIRecordUsageCostWithBranch(
 		billingCtx,
 		result,
@@ -451,6 +487,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if !isUsagePricingUnavailableError(err) {
 			return err
 		}
+		pricingCalcErr = err
+		LogBillingPricingMissing("service.openai_gateway", effGroupID, account.ID, apiKey.ID, firstUsageBillingModel(billingModels), billingRes.PricingStatus, billingRes.FallbackReason)
 		logger.L().With(
 			zap.String("component", "service.openai_gateway"),
 			zap.Strings("billing_models", billingModels),
@@ -872,6 +910,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if cancelGuard != nil && !nonBillableUpstreamError {
 		cancelGuard.ObserveRequest(ctx, user.ID, zeroOutputBillingWaived && result.ClientDisconnect, time.Now())
 	}
+	var extraPricingFlags int16
+	if !nonBillableUpstreamError {
+		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
+	}
 	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
 		UsageLog:            usageLog,
 		Snapshot:            zoSnap,
@@ -883,6 +925,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ClaudeRefusal:       result.Usage.Refusal,
 		PolicyRefusalBilled: result.PolicyRefusalBilled,
 		CyberBlocked:        input.CyberBlocked,
+		ExtraDiagFlags:      extraPricingFlags,
 	})
 
 	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
@@ -1513,6 +1556,39 @@ func (s *OpenAIGatewayService) resolveOpenAIChannelPricing(ctx context.Context, 
 		return resolved
 	}
 	return nil
+}
+
+// CheckPreRequestPricingGuard evaluates the opt-in missing-price guard for
+// OpenAI / Grok / CN-provider gateway endpoints. Short-circuits in O(1) in legacy mode.
+func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
+	ctx context.Context,
+	apiKey *APIKey,
+	subscription *UserSubscription,
+	mapping ChannelMappingResult,
+	account *Account,
+	requestedModel string,
+	requestKind BillingRequestKind,
+	sizeTier string,
+	videoResolution string,
+) PreRequestPricingGuardDecision {
+	if s == nil {
+		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
+	}
+	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey:          apiKey,
+		Subscription:    subscription,
+		Mapping:         mapping,
+		Account:         account,
+		RequestedModel:  requestedModel,
+		RequestKind:     requestKind,
+		SizeTier:        sizeTier,
+		VideoResolution: videoResolution,
+		Protocol:        PlatformOpenAI,
+		SettingService:  s.settingService,
+		ChannelService:  s.channelService,
+		BillingService:  s.billingService,
+		PricingResolver: s.resolver,
+	})
 }
 
 // ParseCodexRateLimitHeaders extracts Codex usage limits from response headers.

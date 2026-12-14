@@ -836,6 +836,29 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
+// ListActiveChannels returns cloned snapshots of all active channels from the
+// channel cache (read-only, used by pricing integrity diagnostics).
+func (s *ChannelService) ListActiveChannels(ctx context.Context) ([]*Channel, error) {
+	if s == nil {
+		return nil, nil
+	}
+	cache, err := s.loadCache(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cache == nil || len(cache.byID) == 0 {
+		return nil, nil
+	}
+	out := make([]*Channel, 0, len(cache.byID))
+	for _, ch := range cache.byID {
+		if ch != nil && ch.IsActive() {
+			out = append(out, ch.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 const (
 	maxBillingInfoModelTimePricingEntries = 100
 	maxBillingInfoModelTimePricingBytes   = 48 * 1024

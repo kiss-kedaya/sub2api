@@ -552,6 +552,18 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, status, message)
 		return
 	}
+	geminiPricingKind := service.BillingRequestKindToken
+	if isGeminiImageReq(reqModel, modelName) {
+		geminiPricingKind = service.BillingRequestKindImage
+	}
+	geminiPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, geminiPricingKind, service.PlatformGemini,
+	)
+	if geminiPricingGuard.Reject {
+		writeGeminiPricingUnavailableError(c)
+		return
+	}
+	deferGeminiPricingGuard := geminiPricingGuard.DeferToPostSelection
 
 	// Reserve the user's live balance before selecting an account or forwarding
 	// to Gemini. This native entrypoint shares the same request-local hold guard
@@ -803,6 +815,16 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if deferGeminiPricingGuard && account != nil {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, geminiPricingKind, service.PlatformGemini,
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				writeGeminiPricingUnavailableError(c)
+				return
+			}
+		}
 		if boundCache != nil && (account == nil || account.ID != boundCache.AccountID || !service.IsGeminiExplicitCacheAccount(account) || account.GetMappedModel(modelName) != boundCache.UpstreamModelID()) {
 			releaseRejectedKeyRouteSelection(selection)
 			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)

@@ -70,6 +70,14 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		writeBillingErrorResponse(c, err, h.errorResponse)
 		return
 	}
+	embPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, service.BillingRequestKindToken, "", "",
+	)
+	if embPricingGuard.Reject {
+		writeOpenAIPricingUnavailableError(h, c, false)
+		return
+	}
+	deferEmbPricingGuard := embPricingGuard.DeferToPostSelection
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken})
@@ -185,6 +193,16 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if deferEmbPricingGuard {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, service.BillingRequestKindToken, "", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				writeOpenAIPricingUnavailableError(h, c, false)
+				return
+			}
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", selection, false, &streamStarted, reqLog, lastFailoverErr, nil)

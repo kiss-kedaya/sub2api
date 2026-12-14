@@ -98,6 +98,14 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}
+	if rtMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model); true {
+		if rtGuard := h.gatewayService.CheckPreRequestPricingGuard(
+			c.Request.Context(), apiKey, subscription, rtMapping, nil, model, service.BillingRequestKindAudio, "realtime", "",
+		); rtGuard.Reject {
+			writeOpenAIPricingUnavailableError(h, c, false)
+			return
+		}
+	}
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: model, Kind: service.InflightEstimateAudio, AudioMode: "realtime", AudioUnits: 1})
 	if inflightErr != nil {
@@ -418,6 +426,14 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, "grok-4.5", auditBody); decision != nil && !decision.AllowNextStage {
 			h.openAISecurityAuditError(c, decision)
+			return
+		}
+	}
+	if voiceMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, endpoint); true {
+		if voiceGuard := h.gatewayService.CheckPreRequestPricingGuard(
+			c.Request.Context(), apiKey, subscription, voiceMapping, nil, endpoint, service.BillingRequestKindAudio, endpoint, "",
+		); voiceGuard.Reject {
+			writeOpenAIPricingUnavailableError(h, c, false)
 			return
 		}
 	}

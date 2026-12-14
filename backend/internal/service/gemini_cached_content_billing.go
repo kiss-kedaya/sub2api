@@ -8,26 +8,42 @@ import (
 	"time"
 )
 
-// recordUsageBillingModel 按计费模型来源、composite 规则与无价兜底确定计费模型。
+// recordUsageBillingModel 按计费模型来源、composite 规则与无价兜底确定计费模型（委托统一解析器）。
 func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *APIKey, result *ForwardResult, fields ChannelUsageFields) string {
-	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
-	billingModel := concreteBillingModel
-	if fields.BillingModelSource == BillingModelSourceChannelMapped && fields.ChannelMappedModel != "" {
-		billingModel = fields.ChannelMappedModel
+	guardCfg := DefaultBillingPricingGuardSettings()
+	if s.settingService != nil {
+		guardCfg = s.settingService.GetBillingPricingGuardSettings(ctx)
 	}
-	if fields.BillingModelSource == BillingModelSourceRequested && fields.OriginalModel != "" {
-		billingModel = fields.OriginalModel
+	var group *Group
+	var effGroupID int64
+	if apiKey != nil {
+		group = apiKey.Group
+		if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+			effGroupID = *apiKey.GroupID
+		} else if group != nil && group.ID > 0 {
+			effGroupID = group.ID
+		}
 	}
-	// composite 分组的公开别名（如 all/claude）会经 OriginalModel/ChannelMappedModel
-	// 进入上面的来源覆盖：任意别名查无价会静默落 $0，含家族词的别名则被价格表的
-	// 家族模糊匹配错计（如 Opus 流量按 Sonnet 兜底价）。除非管理员为别名显式配置了
-	// 渠道定价（OpenRouter 式自定价），composite 请求一律按实际转发的具体模型计费。
-	if apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite {
-		billingModel = s.compositeBillableModel(ctx, apiKey, billingModel, concreteBillingModel)
-	}
-	// 通用兜底（与 OpenAI 路径的 usageBillingModelCandidates 语义对齐）：
-	// 选定模型查不到任何价格时回退到实际转发的具体模型。已定价流量不受影响。
-	return s.billableModelWithFallback(ctx, apiKey, billingModel, result.UpstreamModel, result.Model)
+	_, effFallbackPolicy := guardCfg.EffectiveForGroup(effGroupID)
+	res := ResolveBillingModel(ctx, BillingModelResolverDeps{
+		PricingResolver: s.resolver,
+		BillingService:  s.billingService,
+		ChannelService:  s.channelService,
+	}, BillingModelResolutionInput{
+		RequestedModel:     fields.OriginalModel,
+		ChannelMappedModel: fields.ChannelMappedModel,
+		ChannelMapped:      fields.ChannelMappedModel != "" && fields.ChannelMappedModel != fields.OriginalModel,
+		ForwardModel:       result.Model,
+		UpstreamModel:      result.UpstreamModel,
+		BillingModelSource: fields.BillingModelSource,
+		Group:              group,
+		RequestKind:        BillingRequestKindToken,
+		FallbackPolicy:     effFallbackPolicy,
+		FreeModels:         guardCfg.FreeModels,
+		ProtocolHint:       PlatformGemini,
+		IncludeTrace:       false,
+	})
+	return res.BillingModel
 }
 
 // cacheStoragePrice 返回计费模型的显式缓存存储单价；计费模型未配置时依次回退到实际转发模型与请求模型。

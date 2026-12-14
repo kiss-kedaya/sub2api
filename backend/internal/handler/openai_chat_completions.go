@@ -130,6 +130,18 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	ccPricingKind := service.BillingRequestKindToken
+	if isChatImageReq(reqModel, channelMapping.MappedModel) {
+		ccPricingKind = service.BillingRequestKindImage
+	}
+	ccPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, ccPricingKind, "", "",
+	)
+	if ccPricingGuard.Reject {
+		writeOpenAIPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferCCPricingGuard := ccPricingGuard.DeferToPostSelection
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
@@ -322,6 +334,17 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if deferCCPricingGuard {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, ccPricingKind, "", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
+				writeOpenAIPricingUnavailableError(h, c, streamStarted)
+				return
+			}
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_chat_completions.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision

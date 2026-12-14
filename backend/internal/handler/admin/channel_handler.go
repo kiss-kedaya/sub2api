@@ -23,6 +23,7 @@ type ChannelHandler struct {
 	billingService              *service.BillingService
 	pricingService              *service.PricingService
 	upstreamBillingProbeService *service.UpstreamBillingProbeService
+	pricingIntegrityService     *service.PricingIntegrityService
 }
 
 // NewChannelHandler creates a new admin channel handler
@@ -35,6 +36,14 @@ func NewChannelHandler(channelService *service.ChannelService, billingService *s
 func (h *ChannelHandler) SetUpstreamBillingProbeService(svc *service.UpstreamBillingProbeService) {
 	if h != nil {
 		h.upstreamBillingProbeService = svc
+	}
+}
+
+// SetPricingIntegrityService wires PricingIntegrityService for read-only
+// billing resolution preview and pricing integrity audits.
+func (h *ChannelHandler) SetPricingIntegrityService(svc *service.PricingIntegrityService) {
+	if h != nil {
+		h.pricingIntegrityService = svc
 	}
 }
 

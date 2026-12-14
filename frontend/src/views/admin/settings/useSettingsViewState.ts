@@ -967,6 +967,12 @@ export function useSettingsViewState() {
     zero_output_cancel_guard_ratio_threshold: number;
     max_output_tokens_cap_enabled: boolean;
     max_output_tokens_global_cap: number;
+    billing_pricing_guard_settings: {
+      mode: 'legacy' | 'allow_warn' | 'reject';
+      fallback_policy: 'default' | 'strict' | 'mapping_chain';
+      free_models: string[];
+      group_overrides: Record<string, { mode?: 'legacy' | 'allow_warn' | 'reject' | ''; fallback_policy?: 'default' | 'strict' | 'mapping_chain' | '' }>;
+    };
   };
 
   const schedulingThresholdPlatforms = SCHEDULING_THRESHOLD_PLATFORMS;
@@ -1241,6 +1247,12 @@ export function useSettingsViewState() {
     // 两套预扣费系统运行时开关，默认都关
     billing_balance_preauthorization_enabled: false,
     billing_inflight_reservation_enabled: false,
+    billing_pricing_guard_settings: {
+      mode: "legacy",
+      fallback_policy: "default",
+      free_models: [],
+      group_overrides: {},
+    },
     // 0 输出客户端撤单全局默认策略与防刷守卫
     zero_output_client_cancel_default_policy: "bill_after_accepted" as ZeroOutputEffectivePolicy,
     zero_output_cancel_guard_enabled: true,
@@ -2438,6 +2450,24 @@ export function useSettingsViewState() {
         : 0.6;
     form.max_output_tokens_cap_enabled =
       settings.max_output_tokens_cap_enabled !== false;
+    const rawPricingGuard = settings.billing_pricing_guard_settings;
+    form.billing_pricing_guard_settings = {
+      mode:
+        rawPricingGuard?.mode === "allow_warn" || rawPricingGuard?.mode === "reject"
+          ? rawPricingGuard.mode
+          : "legacy",
+      fallback_policy:
+        rawPricingGuard?.fallback_policy === "strict" || rawPricingGuard?.fallback_policy === "mapping_chain"
+          ? rawPricingGuard.fallback_policy
+          : "default",
+      free_models: Array.isArray(rawPricingGuard?.free_models)
+        ? rawPricingGuard.free_models.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : [],
+      group_overrides:
+        rawPricingGuard?.group_overrides && typeof rawPricingGuard.group_overrides === "object"
+          ? { ...rawPricingGuard.group_overrides }
+          : {},
+    };
     form.max_output_tokens_global_cap =
       typeof settings.max_output_tokens_global_cap === "number" &&
       Number.isFinite(settings.max_output_tokens_global_cap) &&
@@ -2908,6 +2938,12 @@ export function useSettingsViewState() {
           form.billing_balance_preauthorization_enabled,
         billing_inflight_reservation_enabled:
           form.billing_inflight_reservation_enabled,
+        billing_pricing_guard_settings: {
+          mode: form.billing_pricing_guard_settings.mode,
+          fallback_policy: form.billing_pricing_guard_settings.fallback_policy,
+          free_models: [...form.billing_pricing_guard_settings.free_models],
+          group_overrides: { ...form.billing_pricing_guard_settings.group_overrides },
+        },
         zero_output_client_cancel_default_policy: normalizeZeroOutputEffectivePolicy(
           form.zero_output_client_cancel_default_policy,
           "bill_after_accepted",

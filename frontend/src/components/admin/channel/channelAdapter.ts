@@ -1,10 +1,14 @@
 import { adminAPI } from '@/api/admin'
 import type {
+  BillingPreviewRequest,
+  BillingPreviewResult,
   Channel,
   CreateChannelRequest,
   DomesticPricingBatchRequest,
   DomesticPricingBatchResult,
   ModelDefaultPricing,
+  PricingIntegrityFilter,
+  PricingIntegrityReport,
   SyncPricingModelsResult,
   SyncUpstreamTimePricingRequest,
   SyncUpstreamTimePricingResult,
@@ -51,6 +55,8 @@ export interface ChannelsAdapter {
   syncPricingModels: (platform: string) => Promise<SyncPricingModelsResult>
   syncUpstreamTimePricing?: (req: SyncUpstreamTimePricingRequest) => Promise<SyncUpstreamTimePricingResult>
   getDomesticPricingBatch?: (req: DomesticPricingBatchRequest) => Promise<DomesticPricingBatchResult>
+  previewBillingResolution?: (req: BillingPreviewRequest) => Promise<BillingPreviewResult>
+  getPricingIntegrity?: (filters?: PricingIntegrityFilter) => Promise<PricingIntegrityReport>
   listGroups: () => Promise<ChannelGroupOption[]>
   searchAccounts?: (
     platform: string,
@@ -65,6 +71,9 @@ export interface ChannelsAdapter {
   allowPlatformFeatureToggles?: boolean
   allowAccountStatsRules?: boolean
   handleRouteDeepLink?: boolean
+  capabilities?: {
+    billingDiagnostics?: boolean
+  }
 }
 
 export function createAdminChannelsAdapter(): ChannelsAdapter {
@@ -80,6 +89,8 @@ export function createAdminChannelsAdapter(): ChannelsAdapter {
     syncPricingModels: (platform) => adminAPI.channels.syncPricingModels(platform),
     syncUpstreamTimePricing: (req) => adminAPI.channels.syncUpstreamTimePricing(req),
     getDomesticPricingBatch: (req) => adminAPI.channels.getDomesticPricingBatch(req),
+    previewBillingResolution: (req) => adminAPI.channels.previewBillingResolution(req),
+    getPricingIntegrity: (filters) => adminAPI.channels.getPricingIntegrity(filters),
     listGroups: async () => {
       const groups = await adminAPI.groups.getAll()
       return groups.map(g => ({
@@ -107,5 +118,8 @@ export function createAdminChannelsAdapter(): ChannelsAdapter {
     allowPlatformFeatureToggles: true,
     allowAccountStatsRules: true,
     handleRouteDeepLink: true,
+    capabilities: {
+      billingDiagnostics: true,
+    },
   }
 }

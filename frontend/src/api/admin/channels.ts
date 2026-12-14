@@ -326,6 +326,165 @@ export async function getDomesticPricingBatch(
   return data
 }
 
+export type BillingPricingStatus =
+  | 'ok'
+  | 'explicit_free'
+  | 'missing_price'
+  | 'mode_mismatch'
+  | 'incomplete_tier'
+  | 'runtime_resolved'
+  | 'config_warning'
+
+export type BillingPreviewRequestKind =
+  | 'token'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'per_request'
+  | 'search'
+
+export interface BillingResolutionStep {
+  stage: string
+  model?: string
+  action: string
+  detail?: string
+}
+
+export interface BillingPreviewRequest {
+  group_id: number
+  account_id?: number | null
+  requested_model: string
+  channel_mapped_model?: string
+  account_mapped_model?: string
+  response_model?: string
+  response_model_conflict?: boolean
+  request_kind?: BillingPreviewRequestKind
+  service_tier?: string
+  reasoning_effort?: string
+  image_size?: string
+  video_resolution?: string
+  video_duration_seconds?: number
+  rate_multiplier?: number | null
+}
+
+export interface BillingPreviewEffectiveRates {
+  input_price_per_token?: number | null
+  output_price_per_token?: number | null
+  cache_write_price_per_token?: number | null
+  cache_read_price_per_token?: number | null
+  per_request_price?: number | null
+  rate_multiplier: number
+}
+
+export interface BillingPreviewAccountStats {
+  upstream_model: string
+  apply_pricing_to_account_stats: boolean
+  source: string
+  priced: boolean
+}
+
+export interface BillingPreviewResult {
+  group_id: number
+  group_name?: string
+  platform?: string
+  channel_id?: number
+  channel_name?: string
+  account_id?: number
+  account_name?: string
+  requested_model: string
+  channel_mapped_model: string
+  account_mapped_model?: string
+  upstream_model: string
+  response_model?: string
+  billing_model_source: string
+  billing_model: string
+  pricing_model: string
+  pricing_source: string
+  billing_mode: string
+  fallback_policy: string
+  fallback_applied: boolean
+  fallback_reason?: string
+  pricing_status: BillingPricingStatus
+  explicit_free: boolean
+  guard_mode: string
+  guard_action: string
+  effective_rates?: BillingPreviewEffectiveRates | null
+  account_stats_preview?: BillingPreviewAccountStats | null
+  candidates?: string[]
+  trace?: BillingResolutionStep[]
+}
+
+export interface PricingIntegrityFilter {
+  group_id?: number
+  channel_id?: number
+  platform?: string
+  status?: string
+}
+
+export interface PricingIntegritySummary {
+  total: number
+  ok: number
+  explicit_free: number
+  missing_price: number
+  mode_mismatch: number
+  incomplete_tier: number
+  runtime_resolved: number
+  config_warning: number
+}
+
+export interface PricingIntegrityItem {
+  scope: string
+  status: BillingPricingStatus
+  channel_id?: number
+  channel_name?: string
+  group_id?: number
+  group_name?: string
+  account_id?: number
+  account_name?: string
+  platform?: string
+  model: string
+  mapped_model?: string
+  billing_model_source?: string
+  pricing_source?: string
+  billing_mode?: string
+  reason?: string
+  detail?: string
+}
+
+export interface PricingIntegrityReport {
+  catalog_degraded: boolean
+  guard_mode: string
+  fallback_policy: string
+  summary: PricingIntegritySummary
+  items: PricingIntegrityItem[]
+}
+
+/**
+ * Simulate the unified billing model & pricing resolution chain (read-only)
+ */
+export async function previewBillingResolution(
+  req: BillingPreviewRequest
+): Promise<BillingPreviewResult> {
+  const { data } = await apiClient.post<BillingPreviewResult>(
+    '/admin/channels/billing-preview',
+    req
+  )
+  return data
+}
+
+/**
+ * Audit active groups, channels, and account mappings for pricing integrity issues (read-only)
+ */
+export async function getPricingIntegrity(
+  filters?: PricingIntegrityFilter
+): Promise<PricingIntegrityReport> {
+  const { data } = await apiClient.get<PricingIntegrityReport>(
+    '/admin/channels/pricing/integrity',
+    { params: filters }
+  )
+  return data
+}
+
 const channelsAPI = {
   list,
   getById,
@@ -336,6 +495,8 @@ const channelsAPI = {
   getModelDefaultPricing,
   syncPricingModels,
   syncUpstreamTimePricing,
-  getDomesticPricingBatch
+  getDomesticPricingBatch,
+  previewBillingResolution,
+  getPricingIntegrity
 }
 export default channelsAPI

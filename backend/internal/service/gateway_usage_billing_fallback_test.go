@@ -4,12 +4,61 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 
 	"github.com/stretchr/testify/require"
 )
+
+func (s *GatewayService) compositeBillableModel(ctx context.Context, apiKey *APIKey, billingModel, concreteBillingModel string) string {
+	if concreteBillingModel == "" || billingModel == concreteBillingModel {
+		return billingModel
+	}
+	var group *Group
+	if apiKey != nil {
+		group = apiKey.Group
+	}
+	if hasExplicitGroupOrChannelPricing(ctx, s.resolver, group, billingModel) {
+		return billingModel
+	}
+	return concreteBillingModel
+}
+
+func (s *GatewayService) billableModelWithFallback(ctx context.Context, apiKey *APIKey, billingModel string, fallbacks ...string) string {
+	if s.hasResolvableTokenPricing(ctx, billingModel, apiKey) {
+		return billingModel
+	}
+	for _, fallback := range fallbacks {
+		fallback = strings.TrimSpace(fallback)
+		if fallback == "" || fallback == billingModel {
+			continue
+		}
+		if s.hasResolvableTokenPricing(ctx, fallback, apiKey) {
+			return fallback
+		}
+	}
+	return billingModel
+}
+
+func (s *GatewayService) hasResolvableTokenPricing(ctx context.Context, model string, apiKey *APIKey) bool {
+	if strings.TrimSpace(model) == "" {
+		return false
+	}
+	var group *Group
+	if apiKey != nil {
+		group = apiKey.Group
+	}
+	if hasExplicitGroupOrChannelPricing(ctx, s.resolver, group, model) {
+		return true
+	}
+	if s.billingService == nil {
+		return false
+	}
+	_, err := s.billingService.GetModelPricing(model)
+	return err == nil
+}
 
 // composite 分组的公开别名经 BillingModelSource 来源覆盖成为计费模型后有两类错计：
 // 任意别名（如 team/best）查无价静默落 $0；含家族词的别名（如 all/claude）被价格表

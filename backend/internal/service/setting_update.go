@@ -513,6 +513,16 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// 两套预扣费系统运行时开关：显式写入 true/false（管理员在设置页选定后立即生效）。
 	updates[SettingKeyBillingBalancePreauthorizationEnabled] = strconv.FormatBool(settings.BalancePreauthorizationEnabled)
 	updates[SettingKeyBillingInflightReservationEnabled] = strconv.FormatBool(settings.InflightReservationEnabled)
+	normalizedPricingGuard, err := NormalizeBillingPricingGuardSettings(settings.BillingPricingGuardSettings)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_BILLING_PRICING_GUARD_SETTINGS", err.Error())
+	}
+	settings.BillingPricingGuardSettings = normalizedPricingGuard
+	pricingGuardJSON, err := json.Marshal(normalizedPricingGuard)
+	if err != nil {
+		return nil, fmt.Errorf("marshal billing pricing guard settings: %w", err)
+	}
+	updates[SettingKeyBillingPricingGuardSettings] = string(pricingGuardJSON)
 	updates[SettingKeyRewriteMessageCacheControl] = strconv.FormatBool(settings.RewriteMessageCacheControl)
 	updates[SettingKeyEnableClientDatelineNormalization] = strconv.FormatBool(settings.EnableClientDatelineNormalization)
 	updates[SettingKeyAntigravityUserAgentVersion] = antigravity.NormalizeUserAgentVersion(settings.AntigravityUserAgentVersion)
@@ -811,6 +821,7 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 		CancelGuardHourlyLimit: settings.ZeroOutputCancelGuardHourlyThreshold,
 		CancelGuardRatio:       settings.ZeroOutputCancelGuardRatioThreshold,
 	})
+	s.publishBillingPricingGuardSettings(settings.BillingPricingGuardSettings)
 	s.publishMaxOutputTokensCapSettings(MaxOutputTokensCapSettings{
 		Enabled:   settings.MaxOutputTokensCapEnabled,
 		GlobalCap: settings.MaxOutputTokensGlobalCap,

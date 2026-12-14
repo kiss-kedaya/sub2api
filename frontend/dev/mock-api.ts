@@ -378,6 +378,17 @@ export function createMockApi(now = new Date()) {
     max_output_tokens_cap_enabled: true,
     max_output_tokens_global_cap: 1100000,
   }
+  const demoBillingPricingGuardSettings: {
+    mode: 'legacy' | 'allow_warn' | 'reject'
+    fallback_policy: 'default' | 'strict' | 'mapping_chain'
+    free_models: string[]
+    group_overrides: Record<string, { mode?: 'legacy' | 'allow_warn' | 'reject' | ''; fallback_policy?: 'default' | 'strict' | 'mapping_chain' | '' }>
+  } = {
+    mode: 'legacy',
+    fallback_policy: 'default',
+    free_models: [],
+    group_overrides: {},
+  }
   const adminSettings = () => ({
     ...settings, ops_monitoring_enabled: true, ops_realtime_monitoring_enabled: false,
     ops_query_mode_default: 'auto', custom_menu_items: [],
@@ -386,6 +397,7 @@ export function createMockApi(now = new Date()) {
     ...demoInvoiceConfig,
     ...demoZeroOutputSettings,
     ...demoMaxOutputTokensCapSettings,
+    billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
   const demoInvoiceTaxRates: Record<string, string[]> = {
@@ -1788,6 +1800,54 @@ export function createMockApi(now = new Date()) {
         })
         return page(copy(filtered), query)
       }
+      if (method === 'POST' && path === '/api/v1/admin/channels/billing-preview') {
+        const groupId = Number(body.group_id) || 1
+        const reqModel = typeof body.requested_model === 'string' && body.requested_model.trim() ? body.requested_model.trim() : 'claude-sonnet-4-5'
+        const channelMapped = typeof body.channel_mapped_model === 'string' && body.channel_mapped_model.trim() ? body.channel_mapped_model.trim() : reqModel
+        const accountMapped = typeof body.account_mapped_model === 'string' ? body.account_mapped_model.trim() : ''
+        const upstreamModel = accountMapped || channelMapped
+        const isUnpriced = reqModel.includes('unpriced')
+        return {
+          group_id: groupId,
+          group_name: `Demo Group #${groupId}`,
+          platform: 'anthropic',
+          channel_id: 1,
+          channel_name: 'Demo Channel',
+          requested_model: reqModel,
+          channel_mapped_model: channelMapped,
+          account_mapped_model: accountMapped || undefined,
+          upstream_model: upstreamModel,
+          billing_model_source: 'channel_mapped',
+          billing_model: channelMapped,
+          pricing_model: channelMapped,
+          pricing_source: isUnpriced ? 'none' : 'channel',
+          billing_mode: 'token',
+          fallback_policy: demoBillingPricingGuardSettings.fallback_policy,
+          fallback_applied: false,
+          pricing_status: isUnpriced ? 'missing_price' : 'ok',
+          explicit_free: false,
+          guard_mode: demoBillingPricingGuardSettings.mode,
+          guard_action: isUnpriced ? (demoBillingPricingGuardSettings.mode === 'reject' ? 'reject' : demoBillingPricingGuardSettings.mode === 'allow_warn' ? 'allow_warn' : 'legacy_noop') : 'allow',
+          effective_rates: isUnpriced ? { rate_multiplier: 1 } : {
+            input_price_per_token: 0.000003,
+            output_price_per_token: 0.000015,
+            cache_write_price_per_token: 0.00000375,
+            cache_read_price_per_token: 0.0000003,
+            rate_multiplier: 1,
+          },
+          account_stats_preview: {
+            upstream_model: upstreamModel,
+            apply_pricing_to_account_stats: false,
+            source: isUnpriced ? 'default_multiplier' : 'model_file',
+            priced: !isUnpriced,
+          },
+          candidates: [channelMapped],
+          trace: [
+            { stage: 'primary', model: channelMapped, action: 'selected', detail: 'channel_mapped' },
+            { stage: 'candidate_eval', model: channelMapped, action: isUnpriced ? 'unpriced' : 'matched', detail: isUnpriced ? 'missing_price' : 'ok' },
+          ],
+        }
+      }
       if (method === 'POST' && path === '/api/v1/admin/announcements') {
         const nowIso = new Date().toISOString()
         const startsAtNum = Number(body.starts_at || 0)
@@ -1919,6 +1979,61 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/admin/channel-monitor-v2/config') return data.monitorConfig
         if (path === '/api/v1/admin/settings') return adminSettings()
+        if (path === '/api/v1/admin/channels/pricing/integrity') {
+          return {
+            catalog_degraded: false,
+            guard_mode: demoBillingPricingGuardSettings.mode,
+            fallback_policy: demoBillingPricingGuardSettings.fallback_policy,
+            summary: {
+              total: 3,
+              ok: 1,
+              explicit_free: 0,
+              missing_price: 0,
+              mode_mismatch: 0,
+              incomplete_tier: 0,
+              runtime_resolved: 0,
+              config_warning: 2,
+            },
+            items: [
+              {
+                scope: 'channel_mapping',
+                status: 'config_warning',
+                channel_id: 32,
+                channel_name: 'Demo Relay Channel',
+                platform: 'openai',
+                model: 'model-1',
+                mapped_model: '',
+                billing_model_source: 'channel_mapped',
+                reason: 'dangling_empty_mapping_target',
+                detail: 'Mapping "model-1" has an empty target model',
+              },
+              {
+                scope: 'channel_pricing',
+                status: 'config_warning',
+                channel_id: 36,
+                channel_name: 'Demo DeepSeek Channel',
+                platform: 'deepseek',
+                model: 'deepseek-v4',
+                billing_model_source: 'channel_mapped',
+                pricing_source: 'channel',
+                billing_mode: 'token',
+                reason: 'empty_token_card',
+                detail: 'Token card has NULL prices, 0 intervals, and no time_pricing',
+              },
+              {
+                scope: 'channel_pricing',
+                status: 'ok',
+                channel_id: 1,
+                channel_name: 'Primary Anthropic',
+                platform: 'anthropic',
+                model: 'claude-sonnet-4-5',
+                billing_model_source: 'channel_mapped',
+                pricing_source: 'channel',
+                billing_mode: 'token',
+              },
+            ],
+          }
+        }
         if (path === '/api/v1/admin/backups/github-config') return copy(demoBackupGitHubConfig)
         if (path === '/api/v1/admin/backups/schedule') return copy(demoBackupSchedule)
         if (path === '/api/v1/admin/backups') return { items: copy(demoBackups) }
@@ -3956,7 +4071,23 @@ export function createMockApi(now = new Date()) {
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
         const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (hasPricingGuardPatch && body.billing_pricing_guard_settings && typeof body.billing_pricing_guard_settings === 'object') {
+          const next = body.billing_pricing_guard_settings as Record<string, unknown>
+          if (next.mode === 'legacy' || next.mode === 'allow_warn' || next.mode === 'reject') {
+            demoBillingPricingGuardSettings.mode = next.mode
+          }
+          if (next.fallback_policy === 'default' || next.fallback_policy === 'strict' || next.fallback_policy === 'mapping_chain') {
+            demoBillingPricingGuardSettings.fallback_policy = next.fallback_policy
+          }
+          if (Array.isArray(next.free_models)) {
+            demoBillingPricingGuardSettings.free_models = next.free_models.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          }
+          if (next.group_overrides && typeof next.group_overrides === 'object') {
+            demoBillingPricingGuardSettings.group_overrides = { ...(next.group_overrides as typeof demoBillingPricingGuardSettings.group_overrides) }
+          }
+        }
         if (typeof body.max_output_tokens_cap_enabled === 'boolean') {
           demoMaxOutputTokensCapSettings.max_output_tokens_cap_enabled = body.max_output_tokens_cap_enabled
         }

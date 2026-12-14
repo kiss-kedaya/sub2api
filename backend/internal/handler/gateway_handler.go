@@ -359,6 +359,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	pricingGuardKind := service.BillingRequestKindToken
+	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
+		pricingGuardKind = service.BillingRequestKindImage
+	}
+	pricingGuardDecision := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, pricingGuardKind, service.PlatformAnthropic,
+	)
+	if pricingGuardDecision.Reject {
+		writeAnthropicPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferPricingGuard := pricingGuardDecision.DeferToPostSelection
 	balanceGuard, err := func() (*service.BalancePreauthorizationGuard, error) {
 		preauthorizationBody := body
 		if channelMapping.Mapped {
@@ -577,6 +589,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, pricingGuardKind, service.PlatformGemini,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
@@ -1012,6 +1034,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// [DEBUG-STICKY] 打印账号选择结果

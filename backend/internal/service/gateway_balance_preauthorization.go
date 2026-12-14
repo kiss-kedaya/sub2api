@@ -26,25 +26,10 @@ func BalancePreauthorizationBillingType(apiKey *APIKey, subscription *UserSubscr
 }
 
 // BalancePreauthorizationBillingModel freezes the best model known before an
-// upstream account is selected, using the same requested/channel mapping
-// policy as post-usage billing. Upstream/response-model policies necessarily
-// settle their exact difference after the provider response.
+// upstream account is selected, delegating to the unified BillingModelResolver
+// primary precedence so preauth stays aligned with post-usage billing.
 func BalancePreauthorizationBillingModel(requestedModel string, mapping ChannelMappingResult) string {
-	requestedModel = strings.TrimSpace(requestedModel)
-	switch mapping.BillingModelSource {
-	case BillingModelSourceRequested:
-		return requestedModel
-	case BillingModelSourceChannelMapped:
-		if mapped := strings.TrimSpace(mapping.MappedModel); mapped != "" {
-			return mapped
-		}
-	}
-	if mapping.Mapped {
-		if mapped := strings.TrimSpace(mapping.MappedModel); mapped != "" {
-			return mapped
-		}
-	}
-	return requestedModel
+	return ResolveBillingModelForPreauth(requestedModel, mapping)
 }
 
 func resolveBalancePreauthorizationBaseMultiplier(

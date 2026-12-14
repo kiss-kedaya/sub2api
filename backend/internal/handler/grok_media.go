@@ -280,6 +280,19 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, status, code, message)
 		return
 	}
+	grokMediaChannelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
+	if !endpoint.IsVideoLookupRequest() {
+		grokMediaKind := service.BillingRequestKindVideo
+		if endpoint.IsImageGenerationRequest() {
+			grokMediaKind = service.BillingRequestKindImage
+		}
+		if gmGuard := h.gatewayService.CheckPreRequestPricingGuard(
+			c.Request.Context(), apiKey, subscription, grokMediaChannelMapping, nil, routingModel, grokMediaKind, requestInfo.SizeTier, requestInfo.Resolution,
+		); gmGuard.Reject {
+			writeOpenAIPricingUnavailableError(h, c, false)
+			return
+		}
+	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
@@ -334,7 +347,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		balanceGuard, err = preauthorizePerRequestGatewayRequest(
 			c.Request.Context(), h.balancePreauthorizer, h.gatewayService,
 			apiKey, subscription, body,
-			service.BalancePreauthorizationBillingModel(routingModel, service.ChannelMappingResult{}),
+			service.BalancePreauthorizationBillingModel(routingModel, grokMediaChannelMapping),
 			pricingAt,
 			service.PerRequestPreauthorizationEstimate{
 				RequestCount: requestInfo.N,

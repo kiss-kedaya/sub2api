@@ -63,9 +63,11 @@ func ProvideAdminHandlers(
 	userService *service.UserService,
 	admin2FAReset *service.Admin2FAResetService,
 	usageExportService *service.UsageExportService,
+	pricingIntegrityService *service.PricingIntegrityService,
 ) *AdminHandlers {
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	channelHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
+	channelHandler.SetPricingIntegrityService(pricingIntegrityService)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetCodexTicketSettings(settingService)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)

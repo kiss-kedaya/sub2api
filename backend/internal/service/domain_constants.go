@@ -696,6 +696,8 @@ const (
 	// SettingKeyBillingInflightReservationEnabled 余额模式「在途预留」运行时开关（默认 false）。
 	// 空值时回退到部署配置 billing.inflight_reservation.enabled。
 	SettingKeyBillingInflightReservationEnabled = "billing_inflight_reservation_enabled"
+	// SettingKeyBillingPricingGuardSettings 缺失定价守卫与回退策略配置（JSON，默认 legacy + default）。
+	SettingKeyBillingPricingGuardSettings = "billing_pricing_guard_settings"
 	// SettingKeyEnableClientDatelineNormalization 是否对 Anthropic OAuth/SetupToken 账号
 	// 的 /v1/messages 请求体做客户端 dateline 归一化（默认 true）。
 	// 归一化把 system prompt / <system-reminder> 块中 "Today's date is …" 语句里的

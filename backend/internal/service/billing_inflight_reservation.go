@@ -558,13 +558,17 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	}
 	if deps.resolveMapping != nil {
 		m := deps.resolveMapping(ctx, *apiKey.GroupID, model)
-		if mapped := m.MappedModel; mapped != "" && mapped != model {
+		resolvedPrimary := ResolveBillingModelForPreauth(model, m)
+		if mapped := strings.TrimSpace(m.MappedModel); mapped != "" && mapped != model {
 			upstreamInput = mapped
 			if m.BillingModelSource == BillingModelSourceRequested {
+				primary = []string{resolvedPrimary}
 				fallbacks = append(fallbacks, mapped)
 			} else {
 				primary = []string{mapped, model}
 			}
+		} else if resolvedPrimary != "" && resolvedPrimary != model {
+			primary = []string{resolvedPrimary, model}
 		}
 	}
 	return primary, fallbacks, upstreamInput

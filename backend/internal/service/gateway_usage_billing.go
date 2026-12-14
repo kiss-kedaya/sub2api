@@ -1598,25 +1598,55 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	toolMultiplier := resolveToolRateMultiplier(apiKey, baseMultiplier)
 
-	// 确定计费模型
+	// 确定计费模型（统一走 BillingModelResolver）
+	guardCfg := DefaultBillingPricingGuardSettings()
+	if s.settingService != nil {
+		guardCfg = s.settingService.GetBillingPricingGuardSettings(ctx)
+	}
+	effGroupID := int64(0)
+	if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		effGroupID = *apiKey.GroupID
+	} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+		effGroupID = apiKey.Group.ID
+	}
+	_, effFallbackPolicy := guardCfg.EffectiveForGroup(effGroupID)
+	reqKind := BillingRequestKindToken
+	switch {
+	case result.ImageCount > 0:
+		reqKind = BillingRequestKindImage
+	case result.AudioUsage != nil:
+		reqKind = BillingRequestKindAudio
+	case result.OCRPages > 0 || ((result.SearchCount > 0 || result.FetchCount > 0) && result.Usage.InputTokens == 0 && result.Usage.OutputTokens == 0):
+		reqKind = BillingRequestKindSearch
+	}
+	rateForClassify := multiplier
+	billingRes := ResolveBillingModel(ctx, BillingModelResolverDeps{
+		PricingResolver: s.resolver,
+		BillingService:  s.billingService,
+		ChannelService:  s.channelService,
+	}, BillingModelResolutionInput{
+		RequestedModel:     input.OriginalModel,
+		ChannelMappedModel: input.ChannelMappedModel,
+		ChannelMapped:      input.ChannelMappedModel != "" && input.ChannelMappedModel != input.OriginalModel,
+		ForwardModel:       result.Model,
+		UpstreamModel:      result.UpstreamModel,
+		BillingModelSource: input.BillingModelSource,
+		Platform:           account.Platform,
+		Group:              apiKey.Group,
+		Account:            account,
+		RequestKind:        reqKind,
+		SizeTier:           result.ImageSize,
+		FallbackPolicy:     effFallbackPolicy,
+		FreeModels:         guardCfg.FreeModels,
+		RateMultiplier:     &rateForClassify,
+		ProtocolHint:       PlatformAnthropic,
+		IncludeTrace:       false,
+	})
 	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
-	billingModel := concreteBillingModel
-	if input.BillingModelSource == BillingModelSourceChannelMapped && input.ChannelMappedModel != "" {
-		billingModel = input.ChannelMappedModel
+	billingModel := billingRes.BillingModel
+	if billingModel == "" {
+		billingModel = concreteBillingModel
 	}
-	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
-		billingModel = input.OriginalModel
-	}
-	// composite 分组的公开别名（如 all/claude）会经 OriginalModel/ChannelMappedModel
-	// 进入上面的来源覆盖：任意别名查无价会静默落 $0，含家族词的别名则被价格表的
-	// 家族模糊匹配错计（如 Opus 流量按 Sonnet 兜底价）。除非管理员为别名显式配置了
-	// 渠道定价（OpenRouter 式自定价），composite 请求一律按实际转发的具体模型计费。
-	if apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite {
-		billingModel = s.compositeBillableModel(ctx, apiKey, billingModel, concreteBillingModel)
-	}
-	// 通用兜底（与 OpenAI 路径的 usageBillingModelCandidates 语义对齐）：
-	// 选定模型查不到任何价格时回退到实际转发的具体模型。已定价流量不受影响。
-	billingModel = s.billableModelWithFallback(ctx, apiKey, billingModel, result.UpstreamModel, result.Model)
 	cacheStorageCost := s.cacheStorageCost(result, billingModel)
 
 	// Claude 模型被非 Claude 分组服务（跨协议转换）时，必须优先命中 Claude
@@ -1645,13 +1675,17 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 计算费用
-	cost := s.calculateRecordUsageCostWithToolMultiplier(billingCtx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
+	cost, pricingCalcErr := s.calculateRecordUsageCostWithToolMultiplierErr(billingCtx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
+	if pricingCalcErr != nil {
+		LogBillingPricingMissing("service.gateway", effGroupID, account.ID, apiKey.ID, billingModel, billingRes.PricingStatus, billingRes.FallbackReason)
+	}
 	if result.ForcedBillingCost > 0 {
 		cost = &CostBreakdown{
 			TotalCost:   result.ForcedBillingCost,
 			ActualCost:  result.ForcedBillingCost,
 			BillingMode: string(BillingModePerRequest),
 		}
+		pricingCalcErr = nil
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedResponseModelPricing
@@ -1840,6 +1874,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if cancelGuard != nil && !nonBillableUpstreamError {
 		cancelGuard.ObserveRequest(ctx, user.ID, zeroOutputBillingWaived && result.ClientDisconnect, time.Now())
 	}
+	var extraPricingFlags int16
+	if !nonBillableUpstreamError {
+		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
+	}
 	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
 		UsageLog:            usageLog,
 		Snapshot:            zoSnap,
@@ -1850,6 +1888,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || (!zoSnap.HasRawUsage && len(zoSnap.RawUsageJSON) == 0))),
 		ClaudeRefusal:       claudeRefusal,
 		PolicyRefusalBilled: result.PolicyRefusalBilled,
+		ExtraDiagFlags:      extraPricingFlags,
 	})
 
 	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
@@ -2323,21 +2362,37 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplier(
 	toolMultiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
+	cost, _ := s.calculateRecordUsageCostWithToolMultiplierErr(
+		ctx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt,
+	)
+	return cost
+}
+
+func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
+	ctx context.Context,
+	result *ForwardResult,
+	apiKey *APIKey,
+	billingModel string,
+	multiplier float64,
+	imageMultiplier float64,
+	toolMultiplier float64,
+	pricingAt time.Time,
+) (*CostBreakdown, error) {
 	// 图片生成：渠道定价为 token 计费时走 token 路径，否则走图片计费
 	if result.ImageCount > 0 {
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
-			return s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			return s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
 		}
-		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier)
+		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), nil
 	}
 
 	if result.OCRPages > 0 {
-		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier)
+		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier), nil
 	}
 	// Voice audio (TTS / STT / realtime) when present on the forward result.
 	if result.AudioUsage != nil {
 		if result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) {
-			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier)
+			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier), nil
 		}
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
 			resolved.Mode == BillingModePerRequest {
@@ -2348,19 +2403,20 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplier(
 				RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 			})
 			if err == nil {
-				return cost
+				return cost, nil
 			}
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier)
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier), nil
 	}
 
 	// Token 计费；SearchCount/FetchCount 为叠加 surcharge（不替代 token）。
 	var tokenCost *CostBreakdown
+	var tokenErr error
 	if isCacheStorageOnlyResult(result) {
 		tokenCost = &CostBreakdown{BillingMode: string(BillingModeToken)}
 	} else {
-		tokenCost = s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+		tokenCost, tokenErr = s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
 	}
 	searchCount := result.SearchCount
 	var searchPrice *float64
@@ -2406,7 +2462,7 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplier(
 					TotalCost:   surchargeTotal,
 					ActualCost:  surchargeActual,
 					BillingMode: string(BillingModePerRequest),
-				}
+				}, tokenErr
 			}
 			tokenCost.TotalCost += surchargeTotal
 			tokenCost.ActualCost += surchargeActual
@@ -2419,57 +2475,7 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplier(
 		tokenCost.TotalCost += storageCost
 		tokenCost.ActualCost += storageCost * multiplier
 	}
-	return tokenCost
-}
-
-// compositeBillableModel 决定 composite 分组请求的计费模型：来源覆盖把计费模型
-// 换成公开别名等非具体模型时，只有管理员为该名字显式配置了渠道定价才按其计费
-// （OpenRouter 式自定价），否则回退到实际转发的具体模型，避免别名落入价格表的
-// 家族模糊匹配（错价）或查无价（$0）。未发生来源覆盖时原样返回。
-func (s *GatewayService) compositeBillableModel(ctx context.Context, apiKey *APIKey, billingModel, concreteBillingModel string) string {
-	if concreteBillingModel == "" || billingModel == concreteBillingModel {
-		return billingModel
-	}
-	if s.resolveChannelPricing(ctx, billingModel, apiKey) != nil {
-		return billingModel
-	}
-	logger.LegacyPrintf("service.gateway", "[Billing] composite billing model %q has no explicit channel pricing, billing by concrete model %q", billingModel, concreteBillingModel)
-	return concreteBillingModel
-}
-
-// billableModelWithFallback 在选定计费模型（可能是 composite 公开别名或未定价的映射名）
-// 查不到任何价格（渠道价与全局价均无）时，按序回退到实际转发的具体模型，避免静默 $0 计费。
-// 所有候选都无价时保持原值，走既有的 warn + 零成本路径。
-func (s *GatewayService) billableModelWithFallback(ctx context.Context, apiKey *APIKey, billingModel string, fallbacks ...string) string {
-	if s.hasResolvableTokenPricing(ctx, billingModel, apiKey) {
-		return billingModel
-	}
-	for _, fallback := range fallbacks {
-		fallback = strings.TrimSpace(fallback)
-		if fallback == "" || fallback == billingModel {
-			continue
-		}
-		if s.hasResolvableTokenPricing(ctx, fallback, apiKey) {
-			logger.LegacyPrintf("service.gateway", "[Billing] billing model %q has no pricing, falling back to concrete model %q", billingModel, fallback)
-			return fallback
-		}
-	}
-	return billingModel
-}
-
-// hasResolvableTokenPricing 判断模型是否能在渠道定价或全局价格表中解析出 token 价格。
-func (s *GatewayService) hasResolvableTokenPricing(ctx context.Context, model string, apiKey *APIKey) bool {
-	if strings.TrimSpace(model) == "" {
-		return false
-	}
-	if s.resolveChannelPricing(ctx, model, apiKey) != nil {
-		return true
-	}
-	if s.billingService == nil {
-		return false
-	}
-	_, err := s.billingService.GetModelPricing(model)
-	return err == nil
+	return tokenCost, tokenErr
 }
 
 // hasIdentifiedResponseModelPricing 判断上游自报的响应模型是否可以作为计费基准，
@@ -2595,6 +2601,18 @@ func (s *GatewayService) calculateTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
+	cost, _ := s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+	return cost
+}
+
+func (s *GatewayService) calculateTokenCostWithErr(
+	ctx context.Context,
+	result *ForwardResult,
+	apiKey *APIKey,
+	billingModel string,
+	multiplier float64,
+	pricingAt time.Time,
+) (*CostBreakdown, error) {
 	ttlHint := cacheCreationTTLHintForAPIKey(apiKey)
 	tokens := resolveClaudeUsageBillingTokens(result.Usage, ttlHint)
 
@@ -2621,9 +2639,39 @@ func (s *GatewayService) calculateTokenCost(
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
-		return &CostBreakdown{ActualCost: 0}
+		return &CostBreakdown{ActualCost: 0}, err
 	}
-	return cost
+	return cost, nil
+}
+
+// CheckPreRequestPricingGuard evaluates the opt-in missing-price guard for
+// Anthropic/Gemini gateway requests. Short-circuits in O(1) under legacy mode.
+func (s *GatewayService) CheckPreRequestPricingGuard(
+	ctx context.Context,
+	apiKey *APIKey,
+	subscription *UserSubscription,
+	mapping ChannelMappingResult,
+	account *Account,
+	requestedModel string,
+	requestKind BillingRequestKind,
+	protocol string,
+) PreRequestPricingGuardDecision {
+	if s == nil {
+		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
+	}
+	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey:          apiKey,
+		Subscription:    subscription,
+		Mapping:         mapping,
+		Account:         account,
+		RequestedModel:  requestedModel,
+		RequestKind:     requestKind,
+		Protocol:        protocol,
+		SettingService:  s.settingService,
+		ChannelService:  s.channelService,
+		BillingService:  s.billingService,
+		PricingResolver: s.resolver,
+	})
 }
 
 // buildRecordUsageLog 构建使用日志并设置计费模式。

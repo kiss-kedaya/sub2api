@@ -622,6 +622,7 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	if v, ok := settings[SettingKeyBillingInflightReservationEnabled]; ok && v != "" {
 		result.InflightReservationEnabled = v == "true"
 	}
+	result.BillingPricingGuardSettings = ParseBillingPricingGuardSettings(settings[SettingKeyBillingPricingGuardSettings])
 	if v, ok := settings[SettingKeyRewriteMessageCacheControl]; ok && v != "" {
 		result.RewriteMessageCacheControl = v == "true"
 	} else {

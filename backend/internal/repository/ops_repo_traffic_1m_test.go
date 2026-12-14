@@ -163,6 +163,11 @@ func TestOpsTraffic1mUpsertSQLAndTransaction(t *testing.T) {
 		"COALESCE(e.is_count_tokens, FALSE) = FALSE",
 		"jsonb_typeof(e.upstream_errors) = 'array'",
 		"ON CONFLICT (scope, bucket_start, platform, group_id) DO UPDATE SET",
+		"ul.total_cost AS total_cost",
+		"ul.billing_type AS billing_type",
+		"ul.rate_multiplier AS rate_multiplier",
+		"ul.diag_flags AS diag_flags",
+		"WHERE tokens > 0 AND actual_cost = 0 AND total_cost = 0 AND billing_type = 0 AND COALESCE(rate_multiplier, 1) > 0 AND (COALESCE(diag_flags, 0) & 514) = 0",
 	} {
 		require.Contains(t, opsTraffic1mUpsertSQL, want)
 	}

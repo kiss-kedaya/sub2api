@@ -8,6 +8,24 @@
         >
           <template #actions>
             <UButton
+              v-if="adapter.capabilities?.billingDiagnostics"
+              icon="i-lucide-calculator"
+              color="neutral"
+              variant="outline"
+              data-testid="channel-billing-preview-btn"
+              :label="t('admin.channels.billingDiagnostics.previewBtn', 'Billing Preview')"
+              @click="openBillingPreviewModal"
+            />
+            <UButton
+              v-if="adapter.capabilities?.billingDiagnostics"
+              icon="i-lucide-shield-check"
+              color="neutral"
+              variant="outline"
+              data-testid="channel-pricing-integrity-btn"
+              :label="t('admin.channels.billingDiagnostics.integrityBtn', 'Pricing Integrity')"
+              @click="openPricingIntegrityModal"
+            />
+            <UButton
               icon="i-lucide-plus"
               :disabled="readOnly"
               data-testid="channel-create-btn"
@@ -415,6 +433,22 @@
       @saved="loadChannels"
     />
 
+    <BillingResolutionPreviewModal
+      v-if="adapter.capabilities?.billingDiagnostics && showBillingPreviewModal"
+      :show="showBillingPreviewModal"
+      :adapter="adapter"
+      :groups="allGroups"
+      @close="showBillingPreviewModal = false"
+    />
+
+    <PricingIntegrityModal
+      v-if="adapter.capabilities?.billingDiagnostics && showPricingIntegrityModal"
+      :show="showPricingIntegrityModal"
+      :adapter="adapter"
+      @close="showPricingIntegrityModal = false"
+      @edit-channel="handleEditChannelFromIntegrity"
+    />
+
     <ConfirmDialog
       :show="showDeleteDialog"
       :title="t('admin.channels.deleteChannel', 'Delete Channel')"
@@ -470,6 +504,16 @@ const channelFormDialog = defineAsyncModal(
   { name: 'ChannelFormDialog', titleKey: 'admin.channels.createChannel', width: 'extra-wide' },
 )
 const ChannelFormDialog = channelFormDialog.component
+const BillingResolutionPreviewModal = defineAsyncModal(
+  () => import('@/components/admin/channel/BillingResolutionPreviewModal.vue'),
+  { name: 'BillingResolutionPreviewModal', titleKey: 'admin.channels.billingDiagnostics.previewTitle', width: 'extra-wide' },
+).component
+const PricingIntegrityModal = defineAsyncModal(
+  () => import('@/components/admin/channel/PricingIntegrityModal.vue'),
+  { name: 'PricingIntegrityModal', titleKey: 'admin.channels.billingDiagnostics.integrityTitle', width: 'extra-wide' },
+).component
+const showBillingPreviewModal = ref(false)
+const showPricingIntegrityModal = ref(false)
 const idleChannelModalPrewarm = useIdleModalPrewarm([channelFormDialog])
 import type {
   ChannelBatchAction,
@@ -788,6 +832,33 @@ function closeDialog() {
   groupsReady.value = false
   showDialog.value = false
   editingChannel.value = null
+}
+
+async function openBillingPreviewModal() {
+  if (!props.adapter.capabilities?.billingDiagnostics) return
+  if (!groupsLoaded.value) {
+    await loadGroups({ notifyOnError: true })
+  }
+  showBillingPreviewModal.value = true
+}
+
+function openPricingIntegrityModal() {
+  if (!props.adapter.capabilities?.billingDiagnostics) return
+  showPricingIntegrityModal.value = true
+}
+
+async function handleEditChannelFromIntegrity(channelId: number) {
+  showPricingIntegrityModal.value = false
+  if (!channelId || channelId <= 0) return
+  try {
+    const known =
+      channels.value.find(item => item.id === channelId) ||
+      allChannelsForConflict.value.find(item => item.id === channelId)
+    const channel = known || (await props.adapter.getChannelById(channelId))
+    await openEditDialog(channel)
+  } catch (error) {
+    appStore.showError(formatAdapterError(error, t('admin.channels.loadError', 'Failed to load channels')))
+  }
 }
 
 const parseChannelQueryId = (value: unknown): number | null => {

@@ -141,3 +141,46 @@ func TestOpsRepositoryGetBillingAnomalySnapshotInteriorGapFallsBackWithSkipScanG
 	require.Equal(t, int64(4), snap.PreviousWindowZeroCostRequests)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestOpsRepositoryZeroCostFilterExcludesWaivedExplicitFreeSubscriptionAndQuantized(t *testing.T) {
+	// Verify raw SQL excludes:
+	// - DiagFlagZeroOutputWaived (2) | DiagFlagExplicitFree (512) => bitmask 514
+	// - subscription rows (billing_type != 0)
+	// - zero rate_multiplier (COALESCE(rate_multiplier, 1) > 0)
+	// - sub-cent quantized rows (total_cost > 0)
+	for _, snippet := range []string{
+		"AND actual_cost = 0",
+		"AND total_cost = 0",
+		"AND billing_type = 0",
+		"AND COALESCE(rate_multiplier, 1) > 0",
+		"AND (COALESCE(diag_flags, 0) & 514) = 0",
+	} {
+		require.Contains(t, opsBillingUsageWindowRawSQL, snippet)
+		require.Contains(t, opsBillingTopZeroCostModelsSQL, snippet)
+	}
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	start := time.Date(2026, 12, 14, 14, 0, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
+	mock.ExpectQuery(`(?s)GROUP BY model, COALESCE\(group_id, 0\)\s+ORDER BY cnt DESC, model ASC\s+LIMIT \$3`).
+		WithArgs(start, end, 3).
+		WillReturnRows(sqlmock.NewRows([]string{"model", "group_id", "cnt"}).
+			AddRow("unpriced-foo", int64(12), int64(25)).
+			AddRow("empty-bar", int64(36), int64(7)))
+	mock.ExpectRollback()
+
+	repo := &opsRepository{db: db}
+	items, err := repo.GetTopZeroCostModels(context.Background(), start, end, 3)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.Equal(t, "unpriced-foo", items[0].Model)
+	require.Equal(t, int64(12), items[0].GroupID)
+	require.Equal(t, int64(25), items[0].Count)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

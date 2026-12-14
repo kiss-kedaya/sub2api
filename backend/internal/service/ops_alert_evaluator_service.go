@@ -383,6 +383,12 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				}
 			}
 
+			// Firing-only enrichment: bounded top-3 unpriced (model, group) summary.
+			// Never executed on healthy ticks, active alerts, silenced rules, or cooldowns.
+			if isBillingZeroCostMetricType(rule.MetricType) {
+				s.enrichZeroCostFiringMetricDetail(ctx, rule.ID, windowStart, windowEnd)
+			}
+
 			firedEvent := &OpsAlertEvent{
 				RuleID:         rule.ID,
 				Severity:       strings.TrimSpace(rule.Severity),
@@ -1125,6 +1131,47 @@ func (s *OpsAlertEvaluatorService) computeBillingAnomalyMetricWithCache(
 		return s.negativeBalanceUserDelta(ctx, snapshot.NegativeBalanceUsers)
 	}
 	return 0, false
+}
+
+func isBillingZeroCostMetricType(metricType string) bool {
+	switch strings.TrimSpace(metricType) {
+	case OpsMetricBillingZeroCostRequests,
+		OpsMetricBillingZeroCostRatio,
+		OpsMetricBillingZeroCostRequestsDelta:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *OpsAlertEvaluatorService) enrichZeroCostFiringMetricDetail(ctx context.Context, ruleID int64, start, end time.Time) {
+	if s == nil || s.opsRepo == nil || ruleID <= 0 {
+		return
+	}
+	reader, ok := s.opsRepo.(OpsBillingZeroCostSummaryReader)
+	if !ok || reader == nil {
+		return
+	}
+	if end.Sub(start) > opsBillingMetricMaxWindow {
+		start = end.Add(-opsBillingMetricMaxWindow)
+	}
+	items, err := reader.GetTopZeroCostModels(ctx, start, end, 3)
+	if err != nil {
+		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] top zero-cost summary failed (rule=%d): %v", ruleID, err)
+		return
+	}
+	if len(items) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		model := strings.TrimSpace(it.Model)
+		if model == "" {
+			model = "(unknown)"
+		}
+		parts = append(parts, fmt.Sprintf("%s(group=%d):%d", model, it.GroupID, it.Count))
+	}
+	s.setMetricDetail(ruleID, "top_unpriced="+strings.Join(parts, ", "))
 }
 
 func (s *OpsAlertEvaluatorService) getBillingAnomalySnapshot(
