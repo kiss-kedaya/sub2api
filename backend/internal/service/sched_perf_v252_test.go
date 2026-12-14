@@ -67,9 +67,10 @@ func TestSchedPerfV252_AccountRuntimeQualityFastPathAndRace(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 50; i++ {
 				accID := int64((id+i)%4 + 1)
-				if i%3 == 0 {
+				switch i % 3 {
+				case 0:
 					q.ObserveFailure(accID)
-				} else if i%3 == 1 {
+				case 1:
 					q.ObserveSuccess(accID)
 				}
 				_ = q.ErrorRate(accID)

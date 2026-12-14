@@ -1219,23 +1219,15 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	return s.isolateSelectedAccount(account)
 }
 
-// selectBestAccount 从候选账号中选择最佳账号（优先级 + LRU）。
+// selectBestAccountPtrs 从候选账号指针中选择最佳账号（优先级 + LRU）。
 // 返回 nil 表示无可用账号。
 //
-// selectBestAccount selects the best account from candidates (priority + LRU).
-// Returns nil if no available account. The second return reports whether at
-// least one candidate was filtered out solely because it lacks compact support
-// (only meaningful when the legacy /responses/compact requireCompact flag is
-// true); the third contains deterministic
-// exclusion diagnostics for the evaluated snapshot.
-func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
-	ptrs := make([]*Account, len(accounts))
-	for i := range accounts {
-		ptrs[i] = &accounts[i]
-	}
-	return s.selectBestAccountPtrs(ctx, groupID, platform, ptrs, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
-}
-
+// selectBestAccountPtrs selects the best account from read-only candidate pointers
+// (priority + LRU). Returns nil if no available account. The second return reports
+// whether at least one candidate was filtered out solely because it lacks compact
+// support (only meaningful when the legacy /responses/compact requireCompact flag
+// is true); the third contains deterministic exclusion diagnostics for the
+// evaluated snapshot.
 func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupID *int64, platform string, accounts []*Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	compactBlocked := false

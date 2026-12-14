@@ -152,10 +152,6 @@ func TestAPIKeyRepo_GetByKeyForAuthPostgres_SingleQueryPersonalAndTeam(t *testin
 			now, 42, 7, personalHash, int64(9), nil,
 			true, true, "{9,12}", "{9,15}", int64(33),
 		)
-		driverVals := make([]driverValue, len(rowVals))
-		for i, v := range rowVals {
-			driverVals[i] = v
-		}
 		rows := sqlmock.NewRows(makeAuthPostgresMockColumns())
 		rows.AddRow(toDriverValues(rowVals)...)
 
@@ -269,8 +265,6 @@ func TestAPIKeyRepo_GetByKeyForAuthPostgres_SingleQueryPersonalAndTeam(t *testin
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
-
-type driverValue = any
 
 func toDriverValues(vals []any) []driver.Value {
 	out := make([]driver.Value, len(vals))
