@@ -937,6 +937,7 @@ export function useSettingsViewState() {
     openai_advanced_scheduler_enabled: boolean;
     openai_advanced_scheduler_sticky_weighted_enabled: boolean;
     openai_advanced_scheduler_subscription_priority_enabled: boolean;
+    openai_capability_auto_detect_enabled: boolean;
     openai_advanced_scheduler_lb_top_k: string;
     openai_advanced_scheduler_weight_priority: string;
     openai_advanced_scheduler_weight_load: string;
@@ -1216,6 +1217,7 @@ export function useSettingsViewState() {
     openai_advanced_scheduler_enabled: false,
     openai_advanced_scheduler_sticky_weighted_enabled: false,
     openai_advanced_scheduler_subscription_priority_enabled: false,
+    openai_capability_auto_detect_enabled: true,
     openai_advanced_scheduler_lb_top_k: "",
     openai_advanced_scheduler_weight_priority: "",
     openai_advanced_scheduler_weight_load: "",
@@ -3027,6 +3029,8 @@ export function useSettingsViewState() {
           form.openai_advanced_scheduler_sticky_weighted_enabled,
         openai_advanced_scheduler_subscription_priority_enabled:
           form.openai_advanced_scheduler_subscription_priority_enabled,
+        openai_capability_auto_detect_enabled:
+          form.openai_capability_auto_detect_enabled,
         openai_advanced_scheduler_lb_top_k:
           form.openai_advanced_scheduler_lb_top_k.trim(),
         openai_advanced_scheduler_weight_priority:

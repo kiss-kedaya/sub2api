@@ -815,7 +815,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 	}
 	defer stopStreamHeaderKeepalive()
-	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(c.Request.Context()))
+	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)))
 
 	var precomputedCyberPlan cyberSessionBlockWritePlan
 	var precomputedCyberLastUserTurn string
@@ -1285,6 +1285,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 			if openAIForwardSucceededForScheduling(result) {
 				h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, forwardModel)
+				h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(c.Request.Context(), account)
 			}
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
@@ -3600,7 +3601,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 并按最新门复核当前账号（准入与计费同源），峰前建连保活不能让后续 turn
 	// 继续按建连时刻的谷价计费。生图意图只影响能力路由与图片计费，不关门。
 	// 建连时刻只用于选号/准入，不作为任何 turn 的计费定价时刻。
-	ctx = service.WithOpenAIPreferNativeResponses(ctx)
+	ctx = service.WithOpenAIPreferNativeResponses(service.WithOpenAISIWCRequiredCapabilities(ctx, firstMessage))
 
 	for {
 		if ctx.Err() != nil {
@@ -4806,7 +4807,8 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, normalizedBody, upstreamMsg)
 			return
 		}
-		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "subscription_sharing_unsupported_capability", upstreamMsg, streamStarted, false)
+		errCode := service.ExtractOpenAISIWCUpstreamErrorCode(failoverErr.ResponseBody, "subscription_sharing_unsupported_capability")
+		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", errCode, upstreamMsg, streamStarted, false)
 		return
 	}
 	if failoverErr.Reason == service.OpenAISIWCSearchIncompleteReason {
@@ -4823,7 +4825,8 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, normalizedBody, upstreamMsg)
 			return
 		}
-		h.handleStreamingAwareErrorWithCode(c, http.StatusFailedDependency, "upstream_error", "siwc_search_incomplete", upstreamMsg, streamStarted, false)
+		errCode := service.ExtractOpenAISIWCUpstreamErrorCode(failoverErr.ResponseBody, "siwc_search_incomplete")
+		h.handleStreamingAwareErrorWithCode(c, http.StatusFailedDependency, "upstream_error", errCode, upstreamMsg, streamStarted, false)
 		return
 	}
 	if failoverErr.Reason == service.GrokImageQualityUnsupportedReason {

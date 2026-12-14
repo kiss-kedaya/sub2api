@@ -1411,3 +1411,39 @@ func (c *gatewayCache) MarkLiveCallClosed(ctx context.Context, callHash string, 
 	result, err := markLiveCallClosedScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, int64(ttl.Seconds())).Int()
 	return result == 1, err
 }
+
+const openAISIWCCapabilityKeyPrefix = "openai:siwc:unsup_cap:"
+
+func buildOpenAISIWCCapabilityKey(accountID int64) string {
+	return openAISIWCCapabilityKeyPrefix + strconv.FormatInt(accountID, 10)
+}
+
+func (c *gatewayCache) GetOpenAISIWCUnsupportedCapabilities(ctx context.Context, accountID int64) (uint32, bool, error) {
+	if c == nil || c.rdb == nil || accountID <= 0 {
+		return 0, false, nil
+	}
+	val, err := c.rdb.Get(ctx, buildOpenAISIWCCapabilityKey(accountID)).Uint64()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return uint32(val), true, nil
+}
+
+func (c *gatewayCache) SetOpenAISIWCUnsupportedCapabilities(ctx context.Context, accountID int64, mask uint32, ttl time.Duration) error {
+	if c == nil || c.rdb == nil || accountID <= 0 || mask == 0 || ttl <= 0 {
+		return nil
+	}
+	return c.rdb.Set(ctx, buildOpenAISIWCCapabilityKey(accountID), strconv.FormatUint(uint64(mask), 10), ttl).Err()
+}
+
+func (c *gatewayCache) DeleteOpenAISIWCUnsupportedCapabilities(ctx context.Context, accountID int64) error {
+	if c == nil || c.rdb == nil || accountID <= 0 {
+		return nil
+	}
+	return c.rdb.Del(ctx, buildOpenAISIWCCapabilityKey(accountID)).Err()
+}
+
+var _ service.OpenAISIWCCapabilityRedisCache = (*gatewayCache)(nil)

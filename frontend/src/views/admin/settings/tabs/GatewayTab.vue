@@ -857,6 +857,17 @@
                     </div>
                   </template>
                 </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.openaiExperimentalScheduler.capabilityAutoDetectTitle')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.capabilityAutoDetectDescription')"
+                  :on="form.openai_capability_auto_detect_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.openai_capability_auto_detect_enabled"
+                      data-testid="openai-capability-auto-detect-toggle"
+                    />
+                  </template>
+                </SettingRow>
               </SettingGroup>
             </SettingPanel>
           </SettingsSection>

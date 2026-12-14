@@ -119,6 +119,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMessage, retryableOnSameAccount)
 			}
 			if isOpenAISubscriptionSharingUnsupportedCapabilityError(resp.StatusCode, respBody) {
+				s.RecordOpenAISIWCUnsupportedCapability(ctx, account, resp.StatusCode, respBody)
 				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMessage, false)
 			}
 			if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) {
@@ -223,6 +224,7 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMessage, retryableOnSameAccount)
 			}
 			if isOpenAISubscriptionSharingUnsupportedCapabilityError(resp.StatusCode, respBody) {
+				s.RecordOpenAISIWCUnsupportedCapability(ctx, account, resp.StatusCode, respBody)
 				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMessage, false)
 			}
 			if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) {

@@ -592,20 +592,33 @@ func openAIStructuredUpstreamErrorCodeMatches(body []byte, expected string) bool
 }
 
 func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body []byte) bool {
-	return statusCode == http.StatusBadRequest &&
-		openAIStructuredUpstreamErrorCodeMatches(body, "subscription_sharing_unsupported_capability")
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	if openAIStructuredUpstreamErrorCodeMatches(body, "subscription_sharing_unsupported_capability") ||
+		openAIStructuredUpstreamErrorCodeMatches(body, "codex_unsupported_capability") {
+		return true
+	}
+	if openAIStructuredUpstreamErrorCodeMatches(body, "unsupported_parameter") {
+		msg := strings.ToLower(ExtractOpenAISIWCUpstreamErrorMessage(body))
+		if strings.Contains(msg, "codex oauth channel") || strings.Contains(msg, "subscription sharing") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsOpenAISubscriptionSharingUnsupportedCapabilityError reports whether an
-// OpenAI upstream 400 is a structured subscription-sharing (SIWC) capability
-// rejection eligible for account failover.
+// OpenAI upstream 400 is a structured subscription-sharing (SIWC) / Codex
+// capability rejection eligible for account failover.
 func IsOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body []byte) bool {
 	return isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, body)
 }
 
 func isOpenAISIWCSearchIncompleteError(statusCode int, body []byte) bool {
 	return statusCode == http.StatusFailedDependency &&
-		openAIStructuredUpstreamErrorCodeMatches(body, "siwc_search_incomplete")
+		(openAIStructuredUpstreamErrorCodeMatches(body, "siwc_search_incomplete") ||
+			openAIStructuredUpstreamErrorCodeMatches(body, "codex_search_incomplete"))
 }
 
 func openAISIWCFirstJSONString(body []byte, paths ...string) string {
@@ -631,6 +644,15 @@ func ExtractOpenAISIWCUpstreamErrorMessage(body []byte) string {
 		return msg
 	}
 	return strings.TrimSpace(extractUpstreamErrorMessage(body))
+}
+
+// ExtractOpenAISIWCUpstreamErrorCode extracts the structured error code from
+// any envelope accepted by the SIWC classifier, falling back to fallbackCode.
+func ExtractOpenAISIWCUpstreamErrorCode(body []byte, fallbackCode string) string {
+	if code := openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code"); code != "" {
+		return code
+	}
+	return strings.TrimSpace(fallbackCode)
 }
 
 // NormalizeOpenAISIWCClientErrorBody normalizes accepted SIWC envelopes

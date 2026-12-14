@@ -1492,6 +1492,8 @@ export default {
         description: '默认关闭。开启后仅影响本网关在 OpenAI 账号间的实验性调度选择逻辑，不代表上游 OpenAI 官方能力。',
         lowRatePriorityTitle: '低倍率优先',
         lowRatePriorityDescription: '开启后优先选择计费倍率较低的账号；倍率相同时，再比较账号优先级和当前负载等。启用实验调度策略后，此开关不生效。',
+        capabilityAutoDetectTitle: '上游能力自动探测与分流',
+        capabilityAutoDetectDescription: '默认开启。当上游返回 Codex/订阅共享能力不支持错误（如音频/视频内容、非 web_search 托管工具、item_reference、max_tool_calls）时，自动缓存该账号的受限能力（1 小时后自动重探，成功后自愈），后续匹配请求自动跳过该上游并切换用户会话粘性；同组无支持账号时自动放行回退。',
         oauthRateTitle: 'OAuth 调度参考倍率',
         oauthRatePriorityDescription: '同一分组同时包含 API Key 和 OAuth 账号时，OAuth 账号按此倍率与已探测的 API Key 计费倍率一起排序。',
         oauthRateWeightedDescription: '同一分组同时包含 API Key 和 OAuth 账号时，计算“计费倍率”得分时，OAuth 账号按此倍率参与计算。',

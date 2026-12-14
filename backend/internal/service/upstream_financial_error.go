@@ -74,6 +74,7 @@ func upstreamFinancialCode(code string) bool {
 		"billing_disabled", "billing_hard_limit_reached", "billing_limit_exceeded",
 		"billing_account_disabled", "billing_account_suspended", "billing_account_frozen",
 		"payment_required", "usage_limit_reached", "usage_limit_exceeded",
+		"codex_usage_limit_exceeded",
 		"daily_limit_exceeded", "weekly_limit_exceeded", "monthly_limit_exceeded",
 		"spend_limit_exceeded", "budget_exceeded", "quota_exhausted", "model_price_error",
 		"400901":
