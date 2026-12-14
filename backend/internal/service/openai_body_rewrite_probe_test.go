@@ -3,7 +3,9 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -993,6 +995,13 @@ func jsonSemanticallyEqualBytes(want, got []byte) (bool, error) {
 		dec.UseNumber()
 		var v any
 		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return nil, fmt.Errorf("unexpected trailing JSON data")
+			}
 			return nil, err
 		}
 		return v, nil

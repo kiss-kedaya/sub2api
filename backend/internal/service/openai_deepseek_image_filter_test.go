@@ -193,5 +193,13 @@ func TestStripDeepSeekUnsupportedImageInputsPreservesPromptCachePrefixBytes(t *t
 
 		_, _, _, err = StripDeepSeekUnsupportedImageInputs([]byte(`{"messages":[`), "chat_completions")
 		require.Error(t, err)
+
+		// Invalid raw UTF-8 falls back cleanly without breaking valid JSON output.
+		invalidUTF8 := []byte("{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\xff\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}}]}]}")
+		filtered, removed, changed, err = StripDeepSeekUnsupportedImageInputs(invalidUTF8, "chat_completions")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, 1, removed)
+		require.NotContains(t, string(filtered), "AQID")
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // StripDeepSeekUnsupportedImageInputs removes image content parts from the
@@ -194,28 +195,27 @@ func stripImagePartsFromContentSpan(body []byte, valStart, valEnd int) (replacem
 			// image. The model is not told that it saw an image.
 			return `""`, removed, true
 		}
-		var sb strings.Builder
 		totalLen := 2 + len(kept) - 1
 		for _, sp := range kept {
 			totalLen += sp.end - sp.start
 		}
-		sb.Grow(totalLen)
-		sb.WriteByte('[')
+		buf := make([]byte, 0, totalLen)
+		buf = append(buf, '[')
 		for i, sp := range kept {
 			if i > 0 {
-				sb.WriteByte(',')
+				buf = append(buf, ',')
 			}
-			sb.Write(body[sp.start:sp.end])
+			buf = append(buf, body[sp.start:sp.end]...)
 		}
-		sb.WriteByte(']')
-		return sb.String(), removed, true
+		buf = append(buf, ']')
+		return string(buf), removed, true
 	default:
 		return "", 0, true
 	}
 }
 
 func tryStripDeepSeekUnsupportedImageInputsSpan(body []byte, endpoint string) (out []byte, removed int, changed bool, handled bool, err error) {
-	if !validJSON(body) {
+	if !validJSON(body) || !utf8.Valid(body) {
 		return nil, 0, false, false, nil
 	}
 	objStart := skipJSONWhitespace(body, 0)
@@ -422,7 +422,6 @@ func tryStripDeepSeekUnsupportedImageInputsSpan(body []byte, endpoint string) (o
 		}
 		return patched, removed, true, true, nil
 	}
-	var sb strings.Builder
 	totalLen := 2
 	if len(kept) > 1 {
 		totalLen += len(kept) - 1
@@ -434,22 +433,22 @@ func tryStripDeepSeekUnsupportedImageInputsSpan(body []byte, endpoint string) (o
 			totalLen += el.end - el.start
 		}
 	}
-	sb.Grow(totalLen)
-	sb.WriteByte('[')
+	buf := make([]byte, 0, totalLen)
+	buf = append(buf, '[')
 	for i, el := range kept {
 		if i > 0 {
-			sb.WriteByte(',')
+			buf = append(buf, ',')
 		}
 		if el.hasEdit {
-			sb.Write(body[el.start:el.editStart])
-			sb.WriteString(el.editRepl)
-			sb.Write(body[el.editEnd:el.end])
+			buf = append(buf, body[el.start:el.editStart]...)
+			buf = append(buf, el.editRepl...)
+			buf = append(buf, body[el.editEnd:el.end]...)
 		} else {
-			sb.Write(body[el.start:el.end])
+			buf = append(buf, body[el.start:el.end]...)
 		}
 	}
-	sb.WriteByte(']')
-	patched, patchErr := applyJSONEdits(body, []jsonEdit{{start: arrStart, end: arrEnd, replacement: sb.String()}})
+	buf = append(buf, ']')
+	patched, patchErr := applyJSONEdits(body, []jsonEdit{{start: arrStart, end: arrEnd, replacement: string(buf)}})
 	if patchErr != nil {
 		return nil, 0, false, false, nil
 	}
