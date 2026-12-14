@@ -358,3 +358,55 @@ func TestResponsesCodexUnsupportedCapabilityAutoDetectsAndBypassesNextRequest(t 
 	require.Empty(t, repo.errorIDs())
 	require.Empty(t, repo.rateLimitedAccountIDs())
 }
+
+func TestResponsesMultimodalUnsupportedAutoDetectsAndBypassesNextRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := siwcTestAccounts(2)
+	mm400 := `{"error":{"message":"This upstream does not support image input","type":"invalid_request_error"}}`
+	upstream := newAstraProCapturedUpstream(
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(mm400)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+	)
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+
+	imageReq := `{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`
+	textReq := `{"model":"gpt-6.3-astra","stream":false,"input":"plain text works"}`
+
+	// Request 1: image hits account 1 -> 400 unsupported image input -> auto-detect + failover to account 2.
+	c1, rec1 := newAstraProFailoverContext(t, imageReq)
+	h.Responses(c1)
+	require.Equal(t, http.StatusOK, rec1.Code)
+
+	// Request 2: subsequent image request skips account 1 directly and hits account 2.
+	c2, rec2 := newAstraProFailoverContext(t, imageReq)
+	h.Responses(c2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+
+	// Request 3: ordinary text request still uses priority-1 account 1.
+	c3, rec3 := newAstraProFailoverContext(t, textReq)
+	h.Responses(c3)
+	require.Equal(t, http.StatusOK, rec3.Code)
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2, 2, 1}, accountIDs)
+	require.Empty(t, repo.errorIDs())
+	require.Empty(t, repo.rateLimitedAccountIDs())
+}

@@ -1922,6 +1922,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_force_http",
 		"openai_responses_mode",
 		"openai_responses_supported",
+		service.OpenAIMultimodalModeExtraKey,
+		service.OpenAIMultimodalSupportedExtraKey,
 		// Passthrough accounts intentionally accept models outside the cached
 		// model_mapping whitelist. These flags are consumed during scheduling,
 		// so omitting them makes a valid account look unsupported after a snapshot

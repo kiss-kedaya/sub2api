@@ -1189,6 +1189,10 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 
 	// 验证账号是否可用于当前请求
 	// Verify account is usable for current request
+	if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(ctx, account); vetoed {
+		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+		return nil
+	}
 	if !isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) {
 		return nil
 	}
@@ -1444,6 +1448,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			// scheduling threshold, and Grok free-quota soft gate before eligibility checks.
 			account, err := s.getSchedulableAccount(ctx, accountID)
 			if err != nil || account == nil || shouldClearStickySession(account, requestedModel) {
+				_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+			} else if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(ctx, account); vetoed {
 				_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 			} else if isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) {
 				account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)

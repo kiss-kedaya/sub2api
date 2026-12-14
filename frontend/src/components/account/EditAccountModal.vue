@@ -963,6 +963,7 @@
             :show-codex-request-compression="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-fingerprint-mode="account?.platform === 'openai' && account?.type === 'oauth'"
             :show-open-a-i-compact="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
+            :show-open-a-i-multimodal="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :has-extra-slots="(account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')) || (account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && codexTurnTickets.length > 0)"
             :open-a-i-endpoint-capabilities="openAIEndpointCapabilities"
             :open-a-i-endpoint-capability-options="openAIEndpointCapabilityOptions"
@@ -972,6 +973,13 @@
             :get-open-a-i-compact-model-mapping-key="getOpenAICompactModelMappingKey"
             :open-a-i-compact-status-key="openAICompactStatusKey"
             :open-a-i-compact-last-checked-text="account?.extra?.openai_compact_checked_at ? formatDateTime(new Date(String(account.extra.openai_compact_checked_at))) : undefined"
+            :open-a-i-multimodal-status-key="openAIMultimodalStatusKey"
+            :open-a-i-multimodal-supported-state="openAIMultimodalSupportedState"
+            :open-a-i-multimodal-last-checked-text="openAIMultimodalLastCheckedText"
+            :open-a-i-multimodal-next-probe-text="openAIMultimodalNextProbeText"
+            :open-a-i-multimodal-last-error="openAIMultimodalLastError"
+            :open-a-i-multimodal-probing="openAIMultimodalProbing"
+            :show-open-a-i-multimodal-probe-button="Boolean(activeAdapter.probeOpenAIMultimodal)"
             v-model:intercept-warmup-requests="interceptWarmupRequests"
             v-model:openai-passthrough-enabled="openaiPassthroughEnabled"
             v-model:openai-flatten-namespaces-enabled="openaiFlattenNamespacesEnabled"
@@ -987,9 +995,12 @@
             v-model:codex-request-compression-enabled="codexRequestCompressionEnabled"
             v-model:codex-fingerprint-mode="codexFingerprintMode"
             v-model:open-a-i-compact-mode="openAICompactMode"
+            v-model:open-a-i-multimodal-mode="openAIMultimodalMode"
+            v-model:open-a-i-multimodal-auto-probe-enabled="openAIMultimodalAutoProbeEnabled"
             @toggle-openai-endpoint-capability="toggleOpenAIEndpointCapability"
             @add-openai-compact-mapping="addOpenAICompactModelMapping"
             @remove-openai-compact-mapping="removeOpenAICompactModelMapping"
+            @probe-openai-multimodal="handleProbeOpenAIMultimodal"
           >
             <template #codex-image-tool>
               <!-- OpenAI Codex hosted image_generation bridge policy -->
@@ -1245,6 +1256,8 @@ import type {
   AdminGroup,
   Group,
   OpenAICompactMode,
+  OpenAIMultimodalMode,
+  OpenAIMultimodalProbeResult,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   OllamaCloudUsageState,
@@ -2062,6 +2075,10 @@ const schedulingFieldsRef = ref<InstanceType<typeof AccountSchedulingFields> | n
 // 存于 credentials.plan_type;'' 表示清空/自动识别
 const editPlanType = ref<string>('')
 const openAICompactMode = ref<OpenAICompactMode>('auto')
+const openAIMultimodalMode = ref<OpenAIMultimodalMode>('auto')
+const openAIMultimodalAutoProbeEnabled = ref(true)
+const openAIMultimodalProbing = ref(false)
+const openAIMultimodalProbeOverride = ref<OpenAIMultimodalProbeResult | null>(null)
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
@@ -2241,6 +2258,87 @@ const openAICompactStatusKey = computed(() => {
   }
   return 'admin.accounts.openai.compactAuto'
 })
+
+const openAIMultimodalSupportedState = computed<'supported' | 'unsupported' | 'unknown'>(() => {
+  if (!props.account || props.account.platform !== 'openai') return 'unknown'
+  if (openAIMultimodalMode.value === 'force_on') return 'supported'
+  if (openAIMultimodalMode.value === 'force_off') return 'unsupported'
+  const override = openAIMultimodalProbeOverride.value
+  if (override && typeof override.supported === 'boolean') {
+    return override.supported ? 'supported' : 'unsupported'
+  }
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  if (extra?.openai_multimodal_supported === true) return 'supported'
+  if (extra?.openai_multimodal_supported === false) return 'unsupported'
+  return 'unknown'
+})
+
+const openAIMultimodalStatusKey = computed(() => {
+  if (!props.account || props.account.platform !== 'openai') return ''
+  if (openAIMultimodalMode.value === 'force_on') return 'admin.accounts.openai.multimodalStatusForceOn'
+  if (openAIMultimodalMode.value === 'force_off') return 'admin.accounts.openai.multimodalStatusForceOff'
+  if (openAIMultimodalSupportedState.value === 'supported') {
+    return 'admin.accounts.openai.multimodalStatusSupported'
+  }
+  if (openAIMultimodalSupportedState.value === 'unsupported') {
+    return 'admin.accounts.openai.multimodalStatusUnsupported'
+  }
+  return 'admin.accounts.openai.multimodalStatusUnknown'
+})
+
+const openAIMultimodalLastCheckedText = computed(() => {
+  const raw =
+    openAIMultimodalProbeOverride.value?.checked_at ??
+    (props.account?.extra as Record<string, unknown> | undefined)?.openai_multimodal_checked_at
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  return formatDateTime(new Date(raw))
+})
+
+const openAIMultimodalNextProbeText = computed(() => {
+  if (openAIMultimodalMode.value !== 'auto' || !openAIMultimodalAutoProbeEnabled.value) {
+    return undefined
+  }
+  if (openAIMultimodalSupportedState.value !== 'unsupported') return undefined
+  const raw =
+    openAIMultimodalProbeOverride.value?.next_probe_at ??
+    (props.account?.extra as Record<string, unknown> | undefined)?.openai_multimodal_next_probe_at
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  return formatDateTime(new Date(raw))
+})
+
+const openAIMultimodalLastError = computed(() => {
+  const override = openAIMultimodalProbeOverride.value
+  if (override) {
+    return override.last_error?.trim() || undefined
+  }
+  const raw = (props.account?.extra as Record<string, unknown> | undefined)?.openai_multimodal_last_error
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+})
+
+const handleProbeOpenAIMultimodal = async () => {
+  if (!props.account || openAIMultimodalProbing.value || !activeAdapter.value.probeOpenAIMultimodal) {
+    return
+  }
+  openAIMultimodalProbing.value = true
+  try {
+    const res = await activeAdapter.value.probeOpenAIMultimodal(props.account.id)
+    openAIMultimodalProbeOverride.value = res
+    if (res.status === 'supported') {
+      appStore.showSuccess(t('admin.accounts.openai.multimodalProbeSuccessSupported'))
+    } else if (res.status === 'unsupported') {
+      appStore.showWarning(t('admin.accounts.openai.multimodalProbeSuccessUnsupported'))
+    } else {
+      appStore.showWarning(t('admin.accounts.openai.multimodalProbeInconclusive'))
+    }
+  } catch (err: unknown) {
+    const msg =
+      activeAdapter.value.extractError?.(err, t('admin.accounts.openai.multimodalProbeFailed')) ??
+      (err instanceof Error ? err.message : t('admin.accounts.openai.multimodalProbeFailed'))
+    appStore.showError(msg)
+  } finally {
+    openAIMultimodalProbing.value = false
+  }
+}
 
 // Computed: current preset mappings based on platform
 const presetMappings = computed(() => getPresetMappingsByPlatform(props.account?.platform || 'anthropic'))
@@ -2593,6 +2691,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
+  openAIMultimodalMode.value = 'auto'
+  openAIMultimodalAutoProbeEnabled.value = true
+  openAIMultimodalProbeOverride.value = null
   openAIResponsesMode.value = 'auto'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openAICompactModelMappings.value = []
@@ -2617,6 +2718,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
       : ''
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
+    openAIMultimodalMode.value =
+      extra?.openai_multimodal_mode === 'force_on' || extra?.openai_multimodal_mode === 'force_off'
+        ? extra.openai_multimodal_mode
+        : 'auto'
+    openAIMultimodalAutoProbeEnabled.value = extra?.openai_multimodal_auto_probe !== false
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
       openAIEndpointCapabilities.value = readOpenAIEndpointCapabilities(
@@ -3765,6 +3871,16 @@ const handleSubmit = async () => {
         delete newExtra.openai_compact_mode
       } else {
         newExtra.openai_compact_mode = openAICompactMode.value
+      }
+      if (openAIMultimodalMode.value === 'auto') {
+        delete newExtra.openai_multimodal_mode
+      } else {
+        newExtra.openai_multimodal_mode = openAIMultimodalMode.value
+      }
+      if (openAIMultimodalMode.value === 'auto' && !openAIMultimodalAutoProbeEnabled.value) {
+        newExtra.openai_multimodal_auto_probe = false
+      } else {
+        delete newExtra.openai_multimodal_auto_probe
       }
       applyOpenAIImageSizeTiersToExtra(newExtra, openAIImageSizeTiers.value)
 		if (props.account.type === 'apikey') {

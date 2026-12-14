@@ -511,7 +511,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
-	if isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, upstreamBody) ||
+	if isOpenAICapabilityMismatchUpstreamError(statusCode, upstreamBody) ||
 		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) {
 		// Mirror UpstreamFailureModelMissing: bare single-account callers
 		// without an account repository keep the direct upstream error, while
@@ -774,14 +774,18 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
-	} else if isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) {
+	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
 		failoverErr.Stage = GatewayFailureStageRequestCompatibility
 		failoverErr.Scope = GatewayFailureScopeRequest
 		failoverErr.Reason = OpenAISubscriptionSharingUnsupportedCapabilityReason
 		failoverErr.NextAccountAction = NextAccountRetry
-		failoverErr.ClientStatusCode = http.StatusBadRequest
+		if statusCode == http.StatusUnprocessableEntity {
+			failoverErr.ClientStatusCode = http.StatusUnprocessableEntity
+		} else {
+			failoverErr.ClientStatusCode = http.StatusBadRequest
+		}
 		msg := strings.TrimSpace(upstreamMsg)
 		if msg == "" {
 			msg = ExtractOpenAISIWCUpstreamErrorMessage(responseBody)

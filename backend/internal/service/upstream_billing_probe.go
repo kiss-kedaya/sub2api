@@ -592,6 +592,9 @@ func (s *UpstreamBillingProbeService) runLoop() {
 			if err := s.EvaluateDueRateGuards(s.parentCtx); err != nil {
 				logger.LegacyPrintf("service.upstream_billing_probe", "evaluate_rate_guards_failed: err=%v", err)
 			}
+			if err := s.RunDueMultimodalProbes(s.parentCtx); err != nil {
+				logger.LegacyPrintf("service.openai_multimodal_probe", "run_due_multimodal_probes_failed: err=%v", err)
+			}
 		}
 	}
 }

@@ -28,6 +28,7 @@ import type {
   CheckMixedChannelRequest,
   CheckMixedChannelResponse,
   UpstreamBillingProbeResult,
+  OpenAIMultimodalProbeResult,
   UpstreamBillingProbeSettings,
   UpstreamBillingRatesResponse,
   ModelWhitelistAutoSyncSettings,
@@ -1208,6 +1209,11 @@ export async function probeUpstreamBilling(id: number): Promise<UpstreamBillingP
   return data
 }
 
+export async function probeOpenAIMultimodal(id: number): Promise<OpenAIMultimodalProbeResult> {
+  const { data } = await apiClient.post<OpenAIMultimodalProbeResult>(`/admin/accounts/${id}/multimodal-probe`)
+  return data
+}
+
 export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<UpstreamBillingProbeResult[]> {
   const { data } = await apiClient.post<{ results: UpstreamBillingProbeResult[] }>(
     '/admin/accounts/upstream-billing-probe/batch',
@@ -1379,6 +1385,7 @@ export const accountsAPI = {
   updateUpstreamBillingProbeSettings,
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
+  probeOpenAIMultimodal,
   probeUpstreamBillingBatch,
   getModelWhitelistAutoSyncSettings,
   updateModelWhitelistAutoSyncSettings,

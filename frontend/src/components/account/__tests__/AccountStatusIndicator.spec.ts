@@ -222,4 +222,56 @@ describe('AccountStatusIndicator', () => {
     // AICredits 积分耗尽状态应显示
     expect(wrapper.text()).toContain('admin.accounts.status.creditsExhausted')
   })
+
+  it('OpenAI 账号多模态状态徽章：不支持显示警告、已支持显示支持、未探测隐藏', () => {
+    const unsupportedWrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          id: 10,
+          name: 'openai-no-mm',
+          platform: 'openai',
+          type: 'apikey',
+          extra: {
+            openai_multimodal_supported: false,
+            openai_multimodal_last_error: 'does not support image input'
+          }
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+    expect(unsupportedWrapper.find('[data-test="account-multimodal-unsupported"]').exists()).toBe(true)
+    expect(unsupportedWrapper.text()).toContain('admin.accounts.openai.multimodalBadgeUnsupported')
+
+    const supportedWrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          id: 11,
+          name: 'openai-mm-ok',
+          platform: 'openai',
+          type: 'apikey',
+          extra: {
+            openai_multimodal_supported: true
+          }
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+    expect(supportedWrapper.find('[data-test="account-multimodal-supported"]').exists()).toBe(true)
+    expect(supportedWrapper.text()).toContain('admin.accounts.openai.multimodalBadgeSupported')
+
+    const untouchedWrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          id: 12,
+          name: 'openai-unknown',
+          platform: 'openai',
+          type: 'apikey',
+          extra: {}
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+    expect(untouchedWrapper.find('[data-test="account-multimodal-supported"]').exists()).toBe(false)
+    expect(untouchedWrapper.find('[data-test="account-multimodal-unsupported"]').exists()).toBe(false)
+  })
 })

@@ -400,6 +400,101 @@
         </template>
       </SettingRow>
     </div>
+
+    <!-- OpenAI 多模态输入能力探测与分流 -->
+    <div v-if="showOpenAIMultimodal">
+      <SettingRow
+        :label="t('admin.accounts.openai.multimodalMode')"
+        :hint="t('admin.accounts.openai.multimodalModeDesc')"
+        :on="openAIMultimodalMode !== 'auto' || !openAIMultimodalAutoProbeEnabled"
+        :summary="
+          openAIMultimodalModeOptions.find((option) => option.value === openAIMultimodalMode)
+            ?.label ?? ''
+        "
+        :persistent-summary="true"
+      >
+        <template #control>
+          <div class="w-40">
+            <Select
+              v-model="openAIMultimodalMode"
+              :options="openAIMultimodalModeOptions"
+              :data-testid="`${mode}-openai-multimodal-mode-select`"
+            />
+          </div>
+        </template>
+        <template #fields>
+          <div class="space-y-3">
+            <HintFormField
+              v-if="openAIMultimodalMode === 'auto'"
+              :label="t('admin.accounts.openai.multimodalAutoProbe')"
+              :hint="t('admin.accounts.openai.multimodalAutoProbeDesc')"
+              class="flex items-center justify-between gap-4"
+            >
+              <Toggle
+                v-model="openAIMultimodalAutoProbeEnabled"
+                :data-testid="`${mode}-openai-multimodal-auto-probe-toggle`"
+              />
+            </HintFormField>
+
+            <div
+              v-if="mode === 'edit' && openAIMultimodalStatusKey"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-xs text-toned"
+              data-testid="edit-openai-multimodal-status"
+            >
+              <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span
+                    class="size-2 shrink-0 rounded-full"
+                    :class="
+                      openAIMultimodalSupportedState === 'supported'
+                        ? 'bg-emerald-500'
+                        : openAIMultimodalSupportedState === 'unsupported'
+                          ? 'bg-amber-500'
+                          : 'bg-zinc-400 dark:bg-zinc-500'
+                    "
+                    aria-hidden="true"
+                  />
+                  <span class="font-medium">{{ t(openAIMultimodalStatusKey) }}</span>
+                  <span v-if="openAIMultimodalLastCheckedText" class="text-muted">
+                    {{ t('admin.accounts.openai.multimodalLastChecked') }}:
+                    {{ openAIMultimodalLastCheckedText }}
+                  </span>
+                  <span v-if="openAIMultimodalNextProbeText" class="text-muted">
+                    {{ t('admin.accounts.openai.multimodalNextProbe') }}:
+                    {{ openAIMultimodalNextProbeText }}
+                  </span>
+                </div>
+                <p
+                  v-if="openAIMultimodalLastError"
+                  class="truncate text-[11px] text-amber-600 dark:text-amber-400"
+                  :title="openAIMultimodalLastError"
+                >
+                  {{ openAIMultimodalLastError }}
+                </p>
+              </div>
+              <UButton
+                v-if="showOpenAIMultimodalProbeButton"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                type="button"
+                icon="i-lucide-scan-search"
+                :loading="openAIMultimodalProbing"
+                :disabled="openAIMultimodalProbing"
+                data-testid="edit-openai-multimodal-probe-btn"
+                @click="emit('probe-openai-multimodal')"
+              >
+                {{
+                  openAIMultimodalProbing
+                    ? t('admin.accounts.openai.multimodalProbing')
+                    : t('admin.accounts.openai.multimodalProbeNow')
+                }}
+              </UButton>
+            </div>
+          </div>
+        </template>
+      </SettingRow>
+    </div>
   </SettingGroup>
 </template>
 
@@ -428,6 +523,7 @@ import {
 import type {
   OpenAICompactMode,
   OpenAIEndpointCapability,
+  OpenAIMultimodalMode,
   OpenAIResponsesMode
 } from '@/types'
 import type {
@@ -452,6 +548,7 @@ const props = withDefaults(
     showCodexRequestCompression?: boolean
     showCodexFingerprintMode?: boolean
     showOpenAICompact?: boolean
+    showOpenAIMultimodal?: boolean
     hasExtraSlots?: boolean
     openAIEndpointCapabilities: OpenAIEndpointCapability[]
     openAIEndpointCapabilityOptions: Array<{ value: OpenAIEndpointCapability; label: string }>
@@ -461,6 +558,13 @@ const props = withDefaults(
     getOpenAICompactModelMappingKey: (mapping: AccountModelMapping) => string
     openAICompactStatusKey?: string
     openAICompactLastCheckedText?: string
+    openAIMultimodalStatusKey?: string
+    openAIMultimodalSupportedState?: 'supported' | 'unsupported' | 'unknown'
+    openAIMultimodalLastCheckedText?: string
+    openAIMultimodalNextProbeText?: string
+    openAIMultimodalLastError?: string
+    openAIMultimodalProbing?: boolean
+    showOpenAIMultimodalProbeButton?: boolean
   }>(),
   {
     showInterceptWarmup: false,
@@ -476,7 +580,11 @@ const props = withDefaults(
     showCodexRequestCompression: false,
     showCodexFingerprintMode: false,
     showOpenAICompact: false,
-    hasExtraSlots: false
+    showOpenAIMultimodal: false,
+    hasExtraSlots: false,
+    openAIMultimodalSupportedState: 'unknown',
+    openAIMultimodalProbing: false,
+    showOpenAIMultimodalProbeButton: true
   }
 )
 
@@ -521,11 +629,18 @@ const codexFingerprintMode = defineModel<CodexFingerprintMode>('codexFingerprint
   default: 'off'
 })
 const openAICompactMode = defineModel<OpenAICompactMode>('openAICompactMode', { default: 'auto' })
+const openAIMultimodalMode = defineModel<OpenAIMultimodalMode>('openAIMultimodalMode', {
+  default: 'auto'
+})
+const openAIMultimodalAutoProbeEnabled = defineModel<boolean>('openAIMultimodalAutoProbeEnabled', {
+  default: true
+})
 
 const emit = defineEmits<{
   'toggle-openai-endpoint-capability': [capability: OpenAIEndpointCapability]
   'add-openai-compact-mapping': []
   'remove-openai-compact-mapping': [index: number]
+  'probe-openai-multimodal': []
 }>()
 
 const { t } = useI18n()
@@ -545,6 +660,7 @@ const hasAnyVisible = computed(() =>
     props.showCodexRequestCompression,
     props.showCodexFingerprintMode,
     props.showOpenAICompact,
+    props.showOpenAIMultimodal,
     props.hasExtraSlots
   ].some(Boolean)
 )
@@ -586,5 +702,11 @@ const openAICompactModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.compactModeAuto') },
   { value: 'force_on', label: t('admin.accounts.openai.compactModeForceOn') },
   { value: 'force_off', label: t('admin.accounts.openai.compactModeForceOff') }
+])
+
+const openAIMultimodalModeOptions = computed(() => [
+  { value: 'auto', label: t('admin.accounts.openai.multimodalModeAuto') },
+  { value: 'force_on', label: t('admin.accounts.openai.multimodalModeForceOn') },
+  { value: 'force_off', label: t('admin.accounts.openai.multimodalModeForceOff') }
 ])
 </script>

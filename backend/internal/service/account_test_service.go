@@ -193,6 +193,7 @@ type AccountTestService struct {
 	modelMetadataRegistryAt          time.Time
 	modelMetadataRegistryLastAttempt time.Time
 	modelMetadataRegistryFetchOnce   singleflight.Group
+	multimodalProbeGroup             singleflight.Group
 	openaiGatewayService             *OpenAIGatewayService
 	agentIdentityTaskMu              sync.Mutex
 	agentIdentityWS                  agentIdentityWSConnectionInvalidator

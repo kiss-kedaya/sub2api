@@ -1193,7 +1193,7 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 		return false
 	}
 	if (account == nil || account.Platform != PlatformGrok) &&
-		(isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) ||
+		(isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) ||
 			isOpenAISIWCSearchIncompleteError(statusCode, responseBody)) {
 		return true
 	}
