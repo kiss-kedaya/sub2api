@@ -1498,6 +1498,8 @@ export default {
         description: "Disabled by default. When enabled, this only changes the gateway's experimental account-selection policy for OpenAI traffic; it does not indicate an upstream OpenAI capability.",
         lowRatePriorityTitle: 'Prefer lower rates',
         lowRatePriorityDescription: 'When enabled, accounts with lower billing rates are preferred. If rates are equal, account priority, current load, and other scheduling factors are considered. This switch is ignored when the experimental scheduler is enabled.',
+        capabilityAutoDetectTitle: 'Auto-detect upstream capabilities & route',
+        capabilityAutoDetectDescription: 'Enabled by default. Automatically caches per-account Codex/subscription-sharing capability rejections (non-text/image/file content such as audio/video, unsupported hosted tools, item_reference, max_tool_calls) for 1 hour with auto-heal on success, routes matching requests away from unsupported upstreams, and switches user sticky sessions automatically (failing open if no capable account exists in the group).',
         oauthRateTitle: 'OAuth scheduling reference rate',
         oauthRatePriorityDescription: 'When a group contains both API Key and OAuth accounts, this rate is used to order OAuth accounts alongside probed API Key billing rates.',
         oauthRateWeightedDescription: 'When a group contains both API Key and OAuth accounts, this rate is used for OAuth accounts when calculating the billing-rate score.',

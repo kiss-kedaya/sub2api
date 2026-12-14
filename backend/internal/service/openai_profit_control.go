@@ -431,6 +431,9 @@ func (s *OpenAIGatewayService) stickySessionShouldYieldToFailover(ctx context.Co
 	if s.isOpenAIAccountRuntimeBlocked(&Account{ID: accountID, Platform: PlatformOpenAI}) {
 		return true
 	}
+	if vetoed, _ := s.openAISIWCCapabilityVetoReason(ctx, &Account{ID: accountID, Platform: PlatformOpenAI}); vetoed {
+		return true
+	}
 	if s.accountRepo == nil && s.schedulerSnapshot == nil {
 		return false
 	}

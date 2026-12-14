@@ -788,6 +788,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled":                                  "true",
 					service.SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled:       "false",
 					service.SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled: "false",
+					service.SettingKeyOpenAICapabilityAutoDetectEnabled:                  "true",
 				})
 			},
 			method:     http.MethodGet,
@@ -1021,6 +1022,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled": true,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
 					"openai_advanced_scheduler_subscription_priority_enabled": false,
+					"openai_capability_auto_detect_enabled": true,
 					"openai_advanced_scheduler_lb_top_k": "",
 					"openai_advanced_scheduler_weight_priority": "",
 					"openai_advanced_scheduler_weight_load": "",
@@ -1371,6 +1373,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled": false,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
 					"openai_advanced_scheduler_subscription_priority_enabled": false,
+					"openai_capability_auto_detect_enabled": true,
 					"openai_advanced_scheduler_lb_top_k": "",
 					"openai_advanced_scheduler_weight_priority": "",
 					"openai_advanced_scheduler_weight_load": "",

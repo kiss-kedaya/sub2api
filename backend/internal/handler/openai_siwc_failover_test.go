@@ -306,3 +306,55 @@ func TestHandleFailoverExhausted_SIWCResponseEnvelopePreserved(t *testing.T) {
 	require.Equal(t, "input", gjson.GetBytes(rec.Body.Bytes(), "error.param").String())
 	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "SIWC wrapped envelope")
 }
+
+func TestResponsesCodexUnsupportedCapabilityAutoDetectsAndBypassesNextRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := siwcTestAccounts(2)
+	codex400 := `{"error":{"code":"codex_unsupported_capability","message":"User codex supports text, image, and file input. Remove unsupported content or use an API key instead.","param":"input","type":"invalid_request_error"}}`
+	upstream := newAstraProCapturedUpstream(
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(codex400)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+		},
+	)
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+
+	audioReq := `{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}`
+	textReq := `{"model":"gpt-6.3-astra","stream":false,"input":"plain text works on codex"}`
+
+	// Request 1: audio hits account 1 -> codex_unsupported_capability -> auto-detect + failover to account 2.
+	c1, rec1 := newAstraProFailoverContext(t, audioReq)
+	h.Responses(c1)
+	require.Equal(t, http.StatusOK, rec1.Code)
+
+	// Request 2: subsequent audio request skips account 1 directly and hits account 2.
+	c2, rec2 := newAstraProFailoverContext(t, audioReq)
+	h.Responses(c2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+
+	// Request 3: ordinary text request still uses priority-1 account 1.
+	c3, rec3 := newAstraProFailoverContext(t, textReq)
+	h.Responses(c3)
+	require.Equal(t, http.StatusOK, rec3.Code)
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2, 2, 1}, accountIDs)
+	require.Empty(t, repo.errorIDs())
+	require.Empty(t, repo.rateLimitedAccountIDs())
+}
