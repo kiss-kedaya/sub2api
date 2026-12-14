@@ -206,6 +206,19 @@ func (s *SubsiteConsoleService) subsiteProxyRepo() (SubsiteProxyRepository, erro
 	return repo, nil
 }
 
+func (s *SubsiteConsoleService) withSubsiteProxyTx(
+	ctx context.Context,
+	subsiteID int64,
+	fn func(txCtx context.Context) error,
+) error {
+	if s != nil && s.proxyRepo != nil {
+		if runner, ok := s.proxyRepo.(SubsiteProxyTxRunner); ok && runner != nil {
+			return runner.WithSubsiteProxyTx(ctx, subsiteID, fn)
+		}
+	}
+	return fn(ctx)
+}
+
 func (s *SubsiteConsoleService) validateOwnedSubsiteBackupProxy(
 	ctx context.Context,
 	repo SubsiteProxyRepository,
@@ -340,18 +353,8 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedProxy(
 		warnDays = *input.ExpiryWarnDays
 	}
 
-	existingCount, err := repo.CountBySubsite(ctx, subsite.ID)
-	if err != nil {
-		return nil, err
-	}
-	if existingCount >= SubsiteMaxSelfOperatedProxies {
-		return nil, ErrSubsiteProxyQuotaExceeded
-	}
-
-	if err := s.validateOwnedSubsiteBackupProxy(ctx, repo, subsite.ID, 0, input.BackupProxyID); err != nil {
-		return nil, err
-	}
-
+	// Perform outbound host/DNS validation outside the DB transaction so external
+	// DNS resolution never holds a per-subsite advisory lock or DB connection.
 	normProtocol, normHost, normUser, normPass, err := ValidateSubsiteProxyTarget(
 		ctx, input.Protocol, input.Host, input.Port, input.Username, input.Password,
 	)
@@ -374,7 +377,19 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedProxy(
 		ExpiryWarnDays: warnDays,
 		SubsiteID:      &sid,
 	}
-	if err := repo.CreateForSubsite(ctx, subsite.ID, proxy); err != nil {
+	if err := s.withSubsiteProxyTx(ctx, subsite.ID, func(txCtx context.Context) error {
+		existingCount, cErr := repo.CountBySubsite(txCtx, subsite.ID)
+		if cErr != nil {
+			return cErr
+		}
+		if existingCount >= SubsiteMaxSelfOperatedProxies {
+			return ErrSubsiteProxyQuotaExceeded
+		}
+		if bErr := s.validateOwnedSubsiteBackupProxy(txCtx, repo, subsite.ID, 0, input.BackupProxyID); bErr != nil {
+			return bErr
+		}
+		return repo.CreateForSubsite(txCtx, subsite.ID, proxy)
+	}); err != nil {
 		return nil, err
 	}
 	return proxy, nil
@@ -518,21 +533,23 @@ func (s *SubsiteConsoleService) DeleteOwnerSelfOperatedProxy(
 	if err != nil {
 		return err
 	}
-	existing, err := repo.GetByIDForSubsite(ctx, subsite.ID, proxyID)
-	if err != nil {
-		return err
-	}
-	if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
-		return ErrProxyNotFound
-	}
-	boundCount, err := repo.CountAccountsByProxyIDForSubsite(ctx, subsite.ID, proxyID)
-	if err != nil {
-		return err
-	}
-	if boundCount > 0 {
-		return ErrProxyInUse
-	}
-	return repo.DeleteForSubsite(ctx, subsite.ID, proxyID)
+	return s.withSubsiteProxyTx(ctx, subsite.ID, func(txCtx context.Context) error {
+		existing, gErr := repo.GetByIDForSubsite(txCtx, subsite.ID, proxyID)
+		if gErr != nil {
+			return gErr
+		}
+		if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
+			return ErrProxyNotFound
+		}
+		boundCount, cErr := repo.CountAccountsByProxyIDForSubsite(txCtx, subsite.ID, proxyID)
+		if cErr != nil {
+			return cErr
+		}
+		if boundCount > 0 {
+			return ErrProxyInUse
+		}
+		return repo.DeleteForSubsite(txCtx, subsite.ID, proxyID)
+	})
 }
 
 func (s *SubsiteConsoleService) TestOwnerSelfOperatedProxy(

@@ -863,8 +863,21 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		}
 	}
 
-	if err := s.accountRepo.Create(ctx, account); err != nil {
-		return nil, err
+	if input.ProxyID != nil {
+		if err := s.withSubsiteProxyTx(ctx, subsite.ID, func(txCtx context.Context) error {
+			validID, pErr := s.validateOwnedActiveSubsiteProxyID(txCtx, subsite.ID, *input.ProxyID)
+			if pErr != nil {
+				return pErr
+			}
+			account.ProxyID = validID
+			return s.accountRepo.Create(txCtx, account)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.accountRepo.Create(ctx, account); err != nil {
+			return nil, err
+		}
 	}
 	if len(uniqueGroups) > 0 {
 		if err := s.accountRepo.BindGroups(ctx, account.ID, uniqueGroups); err != nil {
@@ -1159,23 +1172,32 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 
 	subID := subsite.ID
 	account.SubsiteID = &subID
-	billingSettingsAppliedAtomically := false
-	if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
-		if err := updater.UpdateWithAccountBillingSettings(
-			ctx,
-			account,
-			requestedProbeEnabledUpdate,
-			requestedRateSyncEnabledUpdate,
-			input.RateMultiplier,
-		); err != nil {
-			return nil, err
+	persistUpdate := func(runCtx context.Context) error {
+		if !input.ClearProxy && input.ProxyID != nil {
+			validID, pErr := s.validateOwnedActiveSubsiteProxyID(runCtx, subsite.ID, *input.ProxyID)
+			if pErr != nil {
+				return pErr
+			}
+			account.ProxyID = validID
+			account.Proxy = nil
 		}
-		billingSettingsAppliedAtomically = true
+		if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
+			return updater.UpdateWithAccountBillingSettings(
+				runCtx,
+				account,
+				requestedProbeEnabledUpdate,
+				requestedRateSyncEnabledUpdate,
+				input.RateMultiplier,
+			)
+		}
+		return s.accountRepo.Update(runCtx, account)
 	}
-	if !billingSettingsAppliedAtomically {
-		if err := s.accountRepo.Update(ctx, account); err != nil {
+	if !input.ClearProxy && input.ProxyID != nil {
+		if err := s.withSubsiteProxyTx(ctx, subsite.ID, persistUpdate); err != nil {
 			return nil, err
 		}
+	} else if err := persistUpdate(ctx); err != nil {
+		return nil, err
 	}
 	if input.GroupIDs != nil {
 		if err := s.accountRepo.BindGroups(ctx, account.ID, nextGroupIDs); err != nil {
@@ -1460,17 +1482,31 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 		CreatedBy:          createdBy,
 	}
 
-	if dupRepo, ok := s.accountRepo.(AccountDuplicateRepository); ok {
-		if err := dupRepo.CreateWithAccountGroups(ctx, duplicate, ownedGroups); err != nil {
-			return nil, fmt.Errorf("create duplicate self-operated account: %w", err)
+	persistDuplicate := func(runCtx context.Context) error {
+		if source.ProxyID != nil {
+			if validID, pErr := s.validateOwnedActiveSubsiteProxyID(runCtx, subsite.ID, *source.ProxyID); pErr == nil {
+				duplicate.ProxyID = validID
+			} else {
+				duplicate.ProxyID = nil
+			}
 		}
-	} else {
+		if dupRepo, ok := s.accountRepo.(AccountDuplicateRepository); ok {
+			if err := dupRepo.CreateWithAccountGroups(runCtx, duplicate, ownedGroups); err != nil {
+				return fmt.Errorf("create duplicate self-operated account: %w", err)
+			}
+			return nil
+		}
 		if len(ownedGroupIDs) > 0 {
-			return nil, ErrServiceUnavailable
+			return ErrServiceUnavailable
 		}
-		if err := s.accountRepo.Create(ctx, duplicate); err != nil {
+		return s.accountRepo.Create(runCtx, duplicate)
+	}
+	if source.ProxyID != nil {
+		if err := s.withSubsiteProxyTx(ctx, subsite.ID, persistDuplicate); err != nil {
 			return nil, err
 		}
+	} else if err := persistDuplicate(ctx); err != nil {
+		return nil, err
 	}
 	duplicate.AccountGroups = ownedGroups
 	duplicate.GroupIDs = ownedGroupIDs
@@ -1744,10 +1780,25 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			acc.SubsiteID = &subID
 
 			var updateErr error
-			if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
-				updateErr = updater.UpdateWithAccountBillingSettings(ctx, acc, nil, nil, fields.RateMultiplier)
+			persistBatchScalar := func(runCtx context.Context) error {
+				if !fields.ClearProxy && validatedProxyID != nil {
+					validID, pErr := s.validateOwnedActiveSubsiteProxyID(runCtx, subsite.ID, *validatedProxyID)
+					if pErr != nil {
+						return pErr
+					}
+					pid := *validID
+					acc.ProxyID = &pid
+					acc.Proxy = nil
+				}
+				if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
+					return updater.UpdateWithAccountBillingSettings(runCtx, acc, nil, nil, fields.RateMultiplier)
+				}
+				return s.accountRepo.Update(runCtx, acc)
+			}
+			if !fields.ClearProxy && validatedProxyID != nil {
+				updateErr = s.withSubsiteProxyTx(ctx, subsite.ID, persistBatchScalar)
 			} else {
-				updateErr = s.accountRepo.Update(ctx, acc)
+				updateErr = persistBatchScalar(ctx)
 			}
 			if updateErr != nil {
 				if fields.GroupIDs != nil {

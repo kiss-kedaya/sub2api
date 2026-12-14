@@ -51,6 +51,14 @@ type SubsiteProxyRepository interface {
 	CountAccountsByProxyIDForSubsite(ctx context.Context, subsiteID, proxyID int64) (int64, error)
 }
 
+// SubsiteProxyTxRunner serializes subsite proxy pool quota, delete, and
+// account proxy-binding writes inside a single DB transaction under a
+// per-subsite advisory lock so concurrent requests cannot race on the
+// 20-proxy cap or soft-delete a proxy being bound to an account.
+type SubsiteProxyTxRunner interface {
+	WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error
+}
+
 // CreateProxyRequest 创建代理请求
 type CreateProxyRequest struct {
 	Name     string `json:"name"`

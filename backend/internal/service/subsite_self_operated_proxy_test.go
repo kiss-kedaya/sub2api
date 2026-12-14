@@ -5,24 +5,48 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 )
 
 type memSubsiteProxyRepo struct {
 	ProxyRepository
+	txMu            sync.Mutex
 	mu              sync.Mutex
 	nextID          int64
 	proxies         map[int64]*Proxy
 	boundCounts     map[int64]map[int64]int64 // subsiteID -> proxyID -> count
 	lastUpdatedPass string
+}
+
+func (m *memSubsiteProxyRepo) WithSubsiteProxyTx(ctx context.Context, _ int64, fn func(txCtx context.Context) error) error {
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
+	return fn(ctx)
+}
+
+func (m *memSubsiteProxyRepo) GetByID(_ context.Context, id int64) (*Proxy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.proxies[id]
+	if !ok || p.SubsiteID != nil {
+		return nil, ErrProxyNotFound
+	}
+	cp := *p
+	return &cp, nil
 }
 
 func newMemSubsiteProxyRepo() *memSubsiteProxyRepo {
@@ -469,4 +493,286 @@ func TestOpenAIWSDialer_PublicHostsOnlyBlocksPrivateProxyHop(t *testing.T) {
 
 	_, _, _, err = dialer.Dial(ctx, "wss://api.openai.com/v1/realtime", nil, "socks5h://rebind-ws.example.com:1080")
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+}
+
+type subsiteProxyBoundAccountRepoStub struct {
+	AccountRepository
+	proxyRepo *memSubsiteProxyRepo
+	mu        sync.Mutex
+	nextID    int64
+	accounts  map[int64]*Account
+}
+
+func (r *subsiteProxyBoundAccountRepoStub) Create(_ context.Context, acc *Account) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextID++
+	acc.ID = r.nextID
+	cp := *acc
+	r.accounts[acc.ID] = &cp
+	if acc.SubsiteID != nil && acc.ProxyID != nil {
+		r.proxyRepo.mu.Lock()
+		if r.proxyRepo.boundCounts[*acc.SubsiteID] == nil {
+			r.proxyRepo.boundCounts[*acc.SubsiteID] = make(map[int64]int64)
+		}
+		r.proxyRepo.boundCounts[*acc.SubsiteID][*acc.ProxyID]++
+		r.proxyRepo.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *subsiteProxyBoundAccountRepoStub) GetByID(_ context.Context, id int64) (*Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	acc, ok := r.accounts[id]
+	if !ok {
+		return nil, ErrAccountNotFound
+	}
+	cp := *acc
+	return &cp, nil
+}
+
+func withPublicProxyResolver(ctx context.Context) context.Context {
+	return urlvalidator.WithResolver(ctx, func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "proxy.public.example" {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("10.254.0.10")}, nil
+	})
+}
+
+func TestSubsiteSelfOperatedProxy_ConcurrentQuotaAndDeleteBindLinearizability(t *testing.T) {
+	t.Run("concurrent_create_never_exceeds_20_quota", func(t *testing.T) {
+		repo := newMemSubsiteProxyRepo()
+		svc := NewSubsiteConsoleService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		svc.SetSelfOperatedProxyDeps(repo, nil)
+		sub := &Subsite{ID: 301, OwnerUserID: 701, Status: SubsiteStatusActive}
+		ctx := withPublicProxyResolver(context.Background())
+
+		const totalAttempts = 30
+		var (
+			wg        sync.WaitGroup
+			succeeded atomic.Int64
+			quotaErrs atomic.Int64
+			otherErrs atomic.Int64
+		)
+		start := make(chan struct{})
+		for i := 0; i < totalAttempts; i++ {
+			idx := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := svc.CreateOwnerSelfOperatedProxy(ctx, sub, SubsiteSelfOperatedProxyCreateInput{
+					Name:     fmt.Sprintf("concurrent-%d", idx),
+					Protocol: "socks5h",
+					Host:     "proxy.public.example",
+					Port:     1080 + idx,
+				})
+				switch {
+				case err == nil:
+					succeeded.Add(1)
+				case errors.Is(err, ErrSubsiteProxyQuotaExceeded):
+					quotaErrs.Add(1)
+				default:
+					otherErrs.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		require.Zero(t, otherErrs.Load())
+		require.Equal(t, int64(SubsiteMaxSelfOperatedProxies), succeeded.Load())
+		require.Equal(t, int64(totalAttempts-SubsiteMaxSelfOperatedProxies), quotaErrs.Load())
+		cnt, err := repo.CountBySubsite(ctx, sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(SubsiteMaxSelfOperatedProxies), cnt)
+	})
+
+	t.Run("concurrent_delete_and_account_bind_are_mutually_exclusive", func(t *testing.T) {
+		t.Cleanup(SetAdminOutboundAllowPrivateForTest(true))
+		for round := 0; round < 15; round++ {
+			repo := newMemSubsiteProxyRepo()
+			accRepo := &subsiteProxyBoundAccountRepoStub{
+				proxyRepo: repo,
+				accounts:  make(map[int64]*Account),
+			}
+			svc := NewSubsiteConsoleService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			svc.SetSelfOperatedDeps(accRepo, nil, nil)
+			svc.SetSelfOperatedProxyDeps(repo, nil)
+			sub := &Subsite{ID: 302, OwnerUserID: 702, Status: SubsiteStatusActive}
+			ctx := withPublicProxyResolver(context.Background())
+
+			created, err := svc.CreateOwnerSelfOperatedProxy(ctx, sub, SubsiteSelfOperatedProxyCreateInput{
+				Name:     "race-proxy",
+				Protocol: "http",
+				Host:     "proxy.public.example",
+				Port:     8080,
+			})
+			require.NoError(t, err)
+			pid := created.ID
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var delErr, bindErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				delErr = svc.DeleteOwnerSelfOperatedProxy(ctx, sub, pid)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, bindErr = svc.CreateOwnerSelfOperatedAccount(ctx, sub, sub.OwnerUserID, SubsiteSelfOperatedAccountCreateInput{
+					Name:     "race-acc",
+					Platform: PlatformOpenAI,
+					Type:     AccountTypeAPIKey,
+					Credentials: map[string]any{
+						"api_key":  "test-race-key",
+						"base_url": "https://api.openai.example",
+					},
+					ProxyID: &pid,
+				})
+			}()
+			close(start)
+			wg.Wait()
+
+			// Mutually exclusive invariant: NEVER both succeed (would leave dangling accounts.proxy_id).
+			require.False(t, delErr == nil && bindErr == nil, "round %d: delete and account bind must never both succeed", round)
+			if delErr == nil {
+				require.ErrorIs(t, bindErr, ErrProxyNotFound)
+			} else {
+				require.ErrorIs(t, delErr, ErrProxyInUse)
+				require.NoError(t, bindErr)
+			}
+		}
+	})
+}
+
+func TestQuotaAndObservedModelServices_SubsiteProxyResolutionAndFailClosed(t *testing.T) {
+	subA := int64(401)
+	subB := int64(402)
+
+	proxyRepo := newMemSubsiteProxyRepo()
+	subAProxy := &Proxy{
+		Name: "subA-static", Protocol: "socks5h", Host: "proxy.sub-a.example", Port: 1080,
+		Username: "u", Password: "p", Status: StatusActive,
+	}
+	require.NoError(t, proxyRepo.CreateForSubsite(context.Background(), subA, subAProxy))
+	subBProxy := &Proxy{
+		Name: "subB-static", Protocol: "http", Host: "proxy.sub-b.example", Port: 8080,
+		Status: StatusActive,
+	}
+	require.NoError(t, proxyRepo.CreateForSubsite(context.Background(), subB, subBProxy))
+	missingProxyID := int64(99999)
+
+	t.Run("grok_observed_models_resolves_subsite_proxy_and_fails_closed", func(t *testing.T) {
+		okAccount := healthyGrokQuotaOAuthAccount(501)
+		okAccount.SubsiteID = &subA
+		okAccount.ProxyID = &subAProxy.ID
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"grok-4"}]}`)),
+		}}
+		accRepo := &grokQuotaAccountRepo{
+			mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+				accountsByID: map[int64]*Account{501: okAccount},
+			},
+		}
+		svc := NewGrokQuotaService(accRepo, proxyRepo, NewGrokTokenProvider(accRepo, nil), upstream, nil)
+
+		require.NoError(t, svc.syncGrokObservedModels(context.Background(), okAccount))
+		require.Equal(t, "socks5h://u:p@proxy.sub-a.example:1080", upstream.lastProxyURL)
+
+		// Cross-tenant or missing proxy MUST fail closed with ZERO upstream requests (never degrade to direct IP).
+		for _, badPID := range []int64{subBProxy.ID, missingProxyID} {
+			pid := badPID
+			badAccount := healthyGrokQuotaOAuthAccount(502)
+			badAccount.SubsiteID = &subA
+			badAccount.ProxyID = &pid
+			upstreamFail := &httpUpstreamRecorder{}
+			svcFail := NewGrokQuotaService(accRepo, proxyRepo, NewGrokTokenProvider(accRepo, nil), upstreamFail, nil)
+			err := svcFail.syncGrokObservedModels(context.Background(), badAccount)
+			require.Error(t, err)
+			require.Nil(t, upstreamFail.lastReq, "must fail closed without making direct outbound request")
+		}
+	})
+
+	t.Run("grok_quota_service_resolves_subsite_proxy_and_fails_closed", func(t *testing.T) {
+		okAccount := healthyGrokQuotaOAuthAccount(601)
+		okAccount.SubsiteID = &subA
+		okAccount.ProxyID = &subAProxy.ID
+		badAccount := healthyGrokQuotaOAuthAccount(602)
+		badAccount.SubsiteID = &subA
+		badAccount.ProxyID = &subBProxy.ID // cross-tenant!
+
+		accRepo := &grokQuotaAccountRepo{
+			mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+				accountsByID: map[int64]*Account{601: okAccount, 602: badAccount},
+			},
+		}
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_subsite"}`)),
+		}}
+		svc := NewGrokQuotaService(accRepo, proxyRepo, NewGrokTokenProvider(accRepo, nil), upstream, nil)
+
+		_, err := svc.ProbeUsage(context.Background(), 601)
+		require.NoError(t, err)
+		require.Equal(t, "socks5h://u:p@proxy.sub-a.example:1080", upstream.lastProxyURL)
+
+		upstreamBad := &httpUpstreamRecorder{}
+		svcBad := NewGrokQuotaService(accRepo, proxyRepo, NewGrokTokenProvider(accRepo, nil), upstreamBad, nil)
+		_, err = svcBad.ProbeUsage(context.Background(), 602)
+		require.Error(t, err)
+		require.Equal(t, "GROK_QUOTA_PROXY_UNAVAILABLE", infraerrors.Reason(err))
+		require.Nil(t, upstreamBad.lastReq, "must fail closed without falling back to direct host IP")
+	})
+
+	t.Run("openai_quota_service_resolves_subsite_proxy_and_fails_closed", func(t *testing.T) {
+		expiresAt := time.Now().Add(time.Hour).Format(time.RFC3339)
+		makeOAIAccount := func(id int64, subID *int64, pid *int64) *Account {
+			return &Account{
+				ID:        id,
+				Name:      "oai-subsite",
+				Platform:  PlatformOpenAI,
+				Type:      AccountTypeOAuth,
+				Status:    StatusActive,
+				SubsiteID: subID,
+				ProxyID:   pid,
+				Credentials: map[string]any{
+					"access_token":       "oai-test-access",
+					"chatgpt_account_id": "acct-test-1",
+					"expires_at":         expiresAt,
+				},
+			}
+		}
+
+		okAcc := makeOAIAccount(701, &subA, &subAProxy.ID)
+		crossAcc := makeOAIAccount(702, &subA, &subBProxy.ID)
+		missingAcc := makeOAIAccount(703, &subA, &missingProxyID)
+
+		accRepo := &mockAccountRepoForPlatform{
+			accountsByID: map[int64]*Account{701: okAcc, 702: crossAcc, 703: missingAcc},
+		}
+		tokProvider := NewOpenAITokenProvider(accRepo, nil, nil)
+		dummyFactory := func(_ string) (*req.Client, error) { return req.C(), nil }
+		svc := NewOpenAIQuotaService(accRepo, proxyRepo, tokProvider, dummyFactory)
+
+		_, _, gotProxyURL, _, err := svc.prepareUpstreamCall(context.Background(), 701)
+		require.NoError(t, err)
+		require.Equal(t, "socks5h://u:p@proxy.sub-a.example:1080", gotProxyURL)
+
+		for _, badID := range []int64{702, 703} {
+			_, _, badURL, _, err := svc.prepareUpstreamCall(context.Background(), badID)
+			require.Error(t, err)
+			require.Equal(t, "OPENAI_QUOTA_PROXY_UNAVAILABLE", infraerrors.Reason(err))
+			require.Empty(t, badURL)
+		}
+	})
 }

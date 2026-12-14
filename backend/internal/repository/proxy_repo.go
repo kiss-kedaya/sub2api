@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -20,8 +21,9 @@ import (
 // sqlQuerier 已替换为 sqlExecutor（定义在 group_repo.go），
 // proxyRepository 使用同一接口以支持 ExecContext。
 type proxyRepository struct {
-	client *dbent.Client
-	sql    sqlExecutor
+	client      *dbent.Client
+	sql         sqlExecutor
+	subsiteTxMu sync.Mutex
 }
 
 const (
@@ -486,7 +488,8 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if currentIdentity == proxyProbeIdentityFromService(proxyIn) || isSQLiteClient(client) {
+	identityUnchanged := currentIdentity == proxyProbeIdentityFromService(proxyIn) && !(sealed && proxyIn.Password == "")
+	if identityUnchanged || isSQLiteClient(client) {
 		return createdAt, updatedAt, nil
 	}
 	accountIDs, err := invalidateProxyProbeSnapshotsForScope(ctx, client, proxyIn.ID, expectedSubsiteID)
@@ -605,12 +608,18 @@ func enqueueProxyProbeAccountChanges(ctx context.Context, exec sqlExecutor, acco
 }
 
 func (r *proxyRepository) Delete(ctx context.Context, id int64) error {
-	_, err := clientFromContext(ctx, r.client).ExecContext(
+	res, err := clientFromContext(ctx, r.client).ExecContext(
 		ctx,
 		`UPDATE proxies SET deleted_at = $1 WHERE id = $2 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		time.Now().UTC(), id,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, affErr := res.RowsAffected(); affErr == nil && affected == 0 {
+		return service.ErrProxyNotFound
+	}
+	return nil
 }
 
 func (r *proxyRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.Proxy, *pagination.PaginationResult, error) {
@@ -903,10 +912,10 @@ func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string,
 	return count > 0, nil
 }
 
-// CountAccountsByProxyID returns the number of accounts using a specific proxy
+// CountAccountsByProxyID returns the number of main-site accounts using a specific main-site proxy
 func (r *proxyRepository) CountAccountsByProxyID(ctx context.Context, proxyID int64) (int64, error) {
 	var count int64
-	if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND deleted_at IS NULL", []any{proxyID}, &count); err != nil {
+	if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND subsite_id IS NULL AND deleted_at IS NULL", []any{proxyID}, &count); err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -916,7 +925,7 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT id, name, platform, type, status, notes
 		FROM accounts
-		WHERE proxy_id = $1 AND deleted_at IS NULL
+		WHERE proxy_id = $1 AND subsite_id IS NULL AND deleted_at IS NULL
 		ORDER BY id DESC
 	`, proxyID)
 	if err != nil {
@@ -956,9 +965,9 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 	return out, nil
 }
 
-// GetAccountCountsForProxies returns a map of proxy ID to account count for all proxies
+// GetAccountCountsForProxies returns a map of proxy ID to account count for main-site accounts
 func (r *proxyRepository) GetAccountCountsForProxies(ctx context.Context) (counts map[int64]int64, err error) {
-	rows, err := r.sql.QueryContext(ctx, "SELECT proxy_id, COUNT(*) AS count FROM accounts WHERE proxy_id IS NOT NULL AND deleted_at IS NULL GROUP BY proxy_id")
+	rows, err := r.sql.QueryContext(ctx, "SELECT proxy_id, COUNT(*) AS count FROM accounts WHERE proxy_id IS NOT NULL AND subsite_id IS NULL AND deleted_at IS NULL GROUP BY proxy_id")
 	if err != nil {
 		return nil, err
 	}
@@ -1401,7 +1410,7 @@ func (r *proxyRepository) CountBySubsite(ctx context.Context, subsiteID int64) (
 	var count int64
 	if err := scanSingleRow(
 		ctx,
-		r.sql,
+		clientFromContext(ctx, r.client),
 		`SELECT COUNT(*) FROM proxies WHERE subsite_id = $1 AND deleted_at IS NULL`,
 		[]any{subsiteID},
 		&count,
@@ -1415,7 +1424,7 @@ func (r *proxyRepository) CountAccountsByProxyIDForSubsite(ctx context.Context, 
 	var count int64
 	if err := scanSingleRow(
 		ctx,
-		r.sql,
+		clientFromContext(ctx, r.client),
 		`SELECT COUNT(*) FROM accounts WHERE proxy_id = $1 AND subsite_id = $2 AND deleted_at IS NULL`,
 		[]any{proxyID, subsiteID},
 		&count,
@@ -1423,4 +1432,53 @@ func (r *proxyRepository) CountAccountsByProxyIDForSubsite(ctx context.Context, 
 		return 0, err
 	}
 	return count, nil
+}
+
+const subsiteProxyPoolAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('subsite_proxy_pool:' || $1::text, 0))`
+
+// WithSubsiteProxyTx executes fn inside a transaction holding a per-subsite
+// advisory lock (on PostgreSQL; serialized via mutex on SQLite unit DBs) so
+// concurrent proxy create (20-cap), delete (409 in-use), and account proxy
+// binding operations are strictly linearizable.
+func (r *proxyRepository) WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error {
+	if r == nil || r.client == nil {
+		return fn(ctx)
+	}
+	if subsiteID <= 0 {
+		return service.ErrProxyNotFound
+	}
+	if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
+		if !isSQLiteClient(r.client) {
+			if _, err := existingTx.Client().ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); err != nil {
+				return err
+			}
+		}
+		return fn(ctx)
+	}
+	if isSQLiteClient(r.client) {
+		r.subsiteTxMu.Lock()
+		defer r.subsiteTxMu.Unlock()
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		if errors.Is(err, dbent.ErrTxStarted) {
+			if !isSQLiteClient(r.client) {
+				if _, lockErr := r.client.ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); lockErr != nil {
+					return lockErr
+				}
+			}
+			return fn(ctx)
+		}
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if !isSQLiteClient(r.client) {
+		if _, lockErr := tx.Client().ExecContext(ctx, subsiteProxyPoolAdvisoryLockSQL, subsiteID); lockErr != nil {
+			return lockErr
+		}
+	}
+	if err := fn(dbent.NewTxContext(ctx, tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

@@ -279,6 +279,15 @@ func (r *encryptedManagedProxyRepository) ListActiveBySubsiteWithAccountCount(ct
 	return sr.ListActiveBySubsiteWithAccountCount(ctx, subsiteID)
 }
 
+func (r *encryptedManagedProxyRepository) WithSubsiteProxyTx(ctx context.Context, subsiteID int64, fn func(txCtx context.Context) error) error {
+	if r != nil && r.ProxyRepository != nil {
+		if runner, ok := r.ProxyRepository.(SubsiteProxyTxRunner); ok && runner != nil {
+			return runner.WithSubsiteProxyTx(ctx, subsiteID, fn)
+		}
+	}
+	return fn(ctx)
+}
+
 func (r *encryptedManagedProxyRepository) CountBySubsite(ctx context.Context, subsiteID int64) (int64, error) {
 	sr, err := r.subsiteRepo()
 	if err != nil {

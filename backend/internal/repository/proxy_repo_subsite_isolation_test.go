@@ -11,6 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -205,6 +206,93 @@ func TestProxyRepository_SubsiteTenantIsolation_AtRest_And_FallbackSweep(t *test
 	cntB, err := repo.CountAccountsByProxyIDForSubsite(ctx, subB, subAExpiredDirect.ID)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), cntB)
+
+	// 6. Main-site admin isolation on Delete / CountAccountsByProxyID / ListAccountSummariesByProxyID / GetAccountCountsForProxies.
+	require.ErrorIs(t, repo.Delete(ctx, subAProxy.ID), service.ErrProxyNotFound, "main-site Delete must return ErrProxyNotFound for subsite proxy")
+	stillThere, err := repo.GetByIDForSubsite(ctx, subA, subAProxy.ID)
+	require.NoError(t, err)
+	require.Equal(t, subAProxy.ID, stillThere.ID)
+
+	mainAccCnt, err := repo.CountAccountsByProxyID(ctx, subAExpiredDirect.ID)
+	require.NoError(t, err)
+	require.Zero(t, mainAccCnt, "main-site CountAccountsByProxyID must exclude subsite accounts")
+
+	mainSummaries, err := repo.ListAccountSummariesByProxyID(ctx, subAExpiredDirect.ID)
+	require.NoError(t, err)
+	require.Empty(t, mainSummaries, "main-site ListAccountSummariesByProxyID must exclude subsite accounts")
+
+	mainCountsMap, err := repo.GetAccountCountsForProxies(ctx)
+	require.NoError(t, err)
+	require.Zero(t, mainCountsMap[subAExpiredDirect.ID], "main-site GetAccountCountsForProxies must exclude subsite accounts")
+}
+
+func TestProxyRepository_WithSubsiteProxyTx_AdvisoryLock_And_SealedClearPasswordInvalidation(t *testing.T) {
+	configureRepositoryAtRest(t)
+
+	t.Run("advisory_xact_lock_and_tx_count", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newProxyRepositoryWithSQL(client, db)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteProxyPoolAdvisoryLockSQL)).
+			WithArgs(int64(101)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM proxies WHERE subsite_id = $1 AND deleted_at IS NULL`)).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(3)))
+		mock.ExpectCommit()
+
+		var got int64
+		err = repo.WithSubsiteProxyTx(context.Background(), 101, func(txCtx context.Context) error {
+			var cErr error
+			got, cErr = repo.CountBySubsite(txCtx, 101)
+			return cErr
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(3), got)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("sealed_clear_password_invalidates_probe_snapshots", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newProxyRepositoryWithSQL(client, db)
+
+		// Even if ciphertext decrypts to empty or matches empty password, clearing a sealed row
+		// (sealed=true -> proxyIn.Password=="") MUST invalidate bound probe snapshots.
+		emptyCipher, encErr := atrest.EncryptString("")
+		require.NoError(t, encErr)
+		now := time.Now().UTC()
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT protocol, host, port.*WHERE id = \$1 AND subsite_id = \$2 AND deleted_at IS NULL FOR NO KEY UPDATE`).
+			WithArgs(int64(77), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "password_cipher", "status"}).
+				AddRow("http", "203.0.113.20", 8080, "alice", "", emptyCipher, service.StatusActive))
+		mock.ExpectQuery(`(?s)UPDATE proxies.*WHERE id = \$1 AND subsite_id = \$15 AND deleted_at IS NULL.*RETURNING created_at, updated_at`).
+			WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).AddRow(now, now))
+		mock.ExpectQuery(`(?s)UPDATE accounts.*WHERE proxy_id = \$1.*AND subsite_id = \$2.*RETURNING id`).
+			WithArgs(int64(77), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(501)))
+		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)")).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		subID := int64(101)
+		err = repo.UpdateForSubsite(context.Background(), subID, &service.Proxy{
+			ID: 77, Name: "p", Protocol: "http", Host: "203.0.113.20", Port: 8080,
+			Username: "alice", Password: "", Status: service.StatusActive, SubsiteID: &subID,
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestProxyRepository_SweepExpiredProxy_TenantSQLScope(t *testing.T) {

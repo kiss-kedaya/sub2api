@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"strconv"
@@ -51,6 +52,49 @@ func ProxyOriginChanged(oldProtocol, oldHost string, oldPort int, newProtocol, n
 	return !strings.EqualFold(strings.TrimSpace(oldProtocol), strings.TrimSpace(newProtocol)) ||
 		!strings.EqualFold(strings.TrimSpace(oldHost), strings.TrimSpace(newHost)) ||
 		oldPort != newPort
+}
+
+// ResolveAccountProxyURL resolves the outbound proxy URL for an account.
+// If account has no ProxyID, returns ("", nil).
+// If account.ProxyID is non-nil, it prefers eager-loaded account.Proxy (checking
+// tenant parity), otherwise looks up via SubsiteProxyRepository.GetByIDForSubsite
+// for subsite accounts or ProxyRepository.GetByID for main-site accounts.
+// It fails closed (returns an error, NEVER silently degrading to direct IP) when
+// lookup fails or the resolved proxy does not match the account's tenant.
+func ResolveAccountProxyURL(ctx context.Context, account *Account, proxyRepo ProxyRepository) (string, error) {
+	if account == nil || account.ProxyID == nil {
+		return "", nil
+	}
+	if account.Proxy != nil {
+		if !ProxySubsiteIDEqual(account.SubsiteID, account.Proxy.SubsiteID) {
+			return "", ErrProxyNotFound
+		}
+		return account.Proxy.URL(), nil
+	}
+	if proxyRepo == nil {
+		return "", ErrProxyNotFound
+	}
+	var (
+		proxy *Proxy
+		err   error
+	)
+	if account.SubsiteID != nil {
+		sr, ok := proxyRepo.(SubsiteProxyRepository)
+		if !ok || sr == nil {
+			return "", ErrProxyNotFound
+		}
+		proxy, err = sr.GetByIDForSubsite(ctx, *account.SubsiteID, *account.ProxyID)
+	} else {
+		proxy, err = proxyRepo.GetByID(ctx, *account.ProxyID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if proxy == nil || !ProxySubsiteIDEqual(account.SubsiteID, proxy.SubsiteID) {
+		return "", ErrProxyNotFound
+	}
+	account.Proxy = proxy
+	return proxy.URL(), nil
 }
 
 func (p *Proxy) IsActive() bool {
