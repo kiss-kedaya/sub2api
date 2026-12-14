@@ -1065,6 +1065,11 @@ func TestHTTPUpstreamRequestGzip_EarlyAbortsIncompressibleLargePayload(t *testin
 }
 
 func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
+	require.Equal(t, upstreamRequestGzipSmallPoolCap, estimateUpstreamRequestGzipCap(0))
+	require.Equal(t, 8192, estimateUpstreamRequestGzipCap(4096))
+	require.Equal(t, 200*1024/4+512, estimateUpstreamRequestGzipCap(200*1024))
+	require.Equal(t, maxUpstreamRequestGzipBytes, estimateUpstreamRequestGzipCap(200*1024*1024))
+
 	small := getUpstreamRequestGzipBuffer(16 * 1024)
 	require.Equal(t, upstreamRequestGzipSmallPoolCap, small.Cap())
 	putUpstreamRequestGzipBuffer(small)
@@ -1073,23 +1078,27 @@ func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
 	require.Equal(t, upstreamRequestGzipMediumPoolCap, med.Cap())
 	putUpstreamRequestGzipBuffer(med)
 
-	large := getUpstreamRequestGzipBuffer(2 * 1024 * 1024)
+	large := getUpstreamRequestGzipBuffer(600 * 1024)
 	require.Equal(t, upstreamRequestGzipLargePoolCap, large.Cap())
 	putUpstreamRequestGzipBuffer(large)
 
-	// Intermediate grown capacities must never poison the next tier up with an
-	// undersized buffer (e.g., 128 KiB stays in small tier; 256 KiB and 2 MiB
-	// are dropped; 1 MiB stays in medium tier; >4 MiB is dropped).
+	xlarge := getUpstreamRequestGzipBuffer(2 * 1024 * 1024)
+	require.Equal(t, upstreamRequestGzipXLargePoolCap, xlarge.Cap())
+	putUpstreamRequestGzipBuffer(xlarge)
+
+	// Contiguous gap-free tiers [64K,256K), [256K,1M), [1M,4M), [4M]: every
+	// intermediate grown capacity stays in a tier whose floor it satisfies so
+	// no tier is ever poisoned with an undersized buffer.
 	for _, tc := range []struct {
 		name     string
 		capBytes int
 		reqEst   int
 		minCap   int
 	}{
-		{name: "128KB_stays_small_does_not_poison_medium", capBytes: 128 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
-		{name: "256KB_dropped_does_not_poison_medium", capBytes: 256 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
-		{name: "1MB_stays_medium_does_not_poison_large", capBytes: 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
-		{name: "2MB_dropped_does_not_poison_large", capBytes: 2 * 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+		{name: "144KB_stays_small_does_not_poison_medium", capBytes: 144 * 1024, reqEst: 200 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
+		{name: "512KB_stays_medium_does_not_poison_large", capBytes: 512 * 1024, reqEst: 768 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+		{name: "2MB_stays_large_does_not_poison_xlarge", capBytes: 2 * 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipXLargePoolCap},
+		{name: "32KB_undersized_dropped", capBytes: 32 * 1024, reqEst: 64 * 1024, minCap: upstreamRequestGzipSmallPoolCap},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := bytes.NewBuffer(make([]byte, 0, tc.capBytes))

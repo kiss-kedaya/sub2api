@@ -436,6 +436,199 @@ func validateJSONCore(b []byte) (bool, int, bool) {
 	}
 }
 
+// validJSONValue validates and skips a single RFC 8259 JSON value starting at
+// b[i] (no leading whitespace), returning the byte index immediately after the
+// value. Nested depth is bounded by jsonMaxDepth-2 so callers already inside 1-2
+// container levels stay strictly within jsonMaxDepth.
+func validJSONValue(b []byte, i int) (int, bool) {
+	n := len(b)
+	if i >= n {
+		return i, false
+	}
+	switch c := b[i]; {
+	case c == '"':
+		return validJSONString(b, i+1)
+	case c == '-' || (c >= '0' && c <= '9'):
+		return validJSONNumber(b, i)
+	case c == 't':
+		if !validJSONLiteral(b, i, "true") {
+			return i, false
+		}
+		return i + 4, true
+	case c == 'f':
+		if !validJSONLiteral(b, i, "false") {
+			return i, false
+		}
+		return i + 5, true
+	case c == 'n':
+		if !validJSONLiteral(b, i, "null") {
+			return i, false
+		}
+		return i + 4, true
+	case c != '{' && c != '[':
+		return i, false
+	}
+
+	const maxNestedDepth = jsonMaxDepth - 2
+	var stackBuf [64]byte
+	stack := stackBuf[:0]
+	const (
+		sValue = iota
+		sObjFirst
+		sKey
+		sColon
+		sArrFirst
+		sAfter
+	)
+	var state int
+	if b[i] == '{' {
+		stack = append(stack, '{')
+		state = sObjFirst
+	} else {
+		stack = append(stack, '[')
+		state = sArrFirst
+	}
+	i++
+	for {
+		for i < n {
+			c := b[i]
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				break
+			}
+			i++
+		}
+		if i >= n {
+			return i, false
+		}
+		c := b[i]
+		switch state {
+		case sValue:
+			switch {
+			case c == '{':
+				if len(stack) >= maxNestedDepth {
+					return i, false
+				}
+				stack = append(stack, '{')
+				i++
+				state = sObjFirst
+			case c == '[':
+				if len(stack) >= maxNestedDepth {
+					return i, false
+				}
+				stack = append(stack, '[')
+				i++
+				state = sArrFirst
+			case c == '"':
+				var ok bool
+				if i, ok = validJSONString(b, i+1); !ok {
+					return i, false
+				}
+				state = sAfter
+			case c == '-' || (c >= '0' && c <= '9'):
+				var ok bool
+				if i, ok = validJSONNumber(b, i); !ok {
+					return i, false
+				}
+				state = sAfter
+			case c == 't':
+				if !validJSONLiteral(b, i, "true") {
+					return i, false
+				}
+				i += 4
+				state = sAfter
+			case c == 'f':
+				if !validJSONLiteral(b, i, "false") {
+					return i, false
+				}
+				i += 5
+				state = sAfter
+			case c == 'n':
+				if !validJSONLiteral(b, i, "null") {
+					return i, false
+				}
+				i += 4
+				state = sAfter
+			default:
+				return i, false
+			}
+		case sObjFirst:
+			switch c {
+			case '}':
+				stack = stack[:len(stack)-1]
+				i++
+				if len(stack) == 0 {
+					return i, true
+				}
+				state = sAfter
+			case '"':
+				var ok bool
+				if i, ok = validJSONString(b, i+1); !ok {
+					return i, false
+				}
+				state = sColon
+			default:
+				return i, false
+			}
+		case sKey:
+			if c != '"' {
+				return i, false
+			}
+			var ok bool
+			if i, ok = validJSONString(b, i+1); !ok {
+				return i, false
+			}
+			state = sColon
+		case sColon:
+			if c != ':' {
+				return i, false
+			}
+			i++
+			state = sValue
+		case sArrFirst:
+			if c == ']' {
+				stack = stack[:len(stack)-1]
+				i++
+				if len(stack) == 0 {
+					return i, true
+				}
+				state = sAfter
+			} else {
+				state = sValue
+			}
+		case sAfter:
+			if stack[len(stack)-1] == '{' {
+				switch c {
+				case ',':
+					i++
+					state = sKey
+				case '}':
+					stack = stack[:len(stack)-1]
+					i++
+					if len(stack) == 0 {
+						return i, true
+					}
+				default:
+					return i, false
+				}
+			} else {
+				switch c {
+				case ',':
+					i++
+					state = sValue
+				case ']':
+					stack = stack[:len(stack)-1]
+					i++
+					if len(stack) == 0 {
+						return i, true
+					}
+				default:
+					return i, false
+				}
+			}
+		}
+	}
+}
+
 func validJSONLiteral(b []byte, i int, lit string) bool {
 	return len(b)-i >= len(lit) && string(b[i:i+len(lit)]) == lit
 }

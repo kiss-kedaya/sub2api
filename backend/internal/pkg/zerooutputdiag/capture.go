@@ -393,6 +393,8 @@ type Attempt struct {
 	stopReason            string
 	hasRawUsage           bool
 	rawUsageJSON          []byte
+	rawUsagePending       []byte
+	rawUsageResolved      bool
 }
 
 // SetAccountID records the upstream account ID associated with this attempt.
@@ -504,6 +506,8 @@ func (a *Attempt) clearBuffers() {
 	a.lineInString = false
 	a.lineEscaped = false
 	a.rawUsageJSON = nil
+	a.rawUsagePending = nil
+	a.rawUsageResolved = false
 	a.acceptedEventTypes = nil
 	a.mu.Unlock()
 }
@@ -521,7 +525,7 @@ func (a *Attempt) discardBuffers() {
 	if !a.sawTerminalEvent && a.bodyContainsTerminalSignalLocked() {
 		a.sawTerminalEvent = true
 	}
-	if len(a.rawUsageJSON) > 0 {
+	if len(a.rawUsageJSON) > 0 || a.pendingRawUsageValidLocked() {
 		a.hasRawUsage = true
 	}
 	a.head = nil
@@ -532,6 +536,8 @@ func (a *Attempt) discardBuffers() {
 	a.lineInString = false
 	a.lineEscaped = false
 	a.rawUsageJSON = nil
+	a.rawUsagePending = nil
+	a.rawUsageResolved = false
 	a.mu.Unlock()
 }
 
@@ -575,11 +581,26 @@ func (a *Attempt) appendBody(chunk []byte) {
 	rem := chunk
 	if len(a.head) < MaxBodyHeadBytes {
 		space := MaxBodyHeadBytes - len(a.head)
+		toCopy := rem
+		if len(toCopy) > space {
+			toCopy = rem[:space]
+		}
+		if needed := len(a.head) + len(toCopy); needed > cap(a.head) {
+			newCap := cap(a.head) * 2
+			if newCap < needed {
+				newCap = needed
+			}
+			if newCap > MaxBodyHeadBytes {
+				newCap = MaxBodyHeadBytes
+			}
+			grown := make([]byte, len(a.head), newCap)
+			copy(grown, a.head)
+			a.head = grown
+		}
+		a.head = append(a.head, toCopy...)
 		if len(rem) <= space {
-			a.head = append(a.head, rem...)
 			return
 		}
-		a.head = append(a.head, rem[:space]...)
 		rem = rem[space:]
 	}
 	if len(rem) == 0 {
@@ -1049,17 +1070,104 @@ func (a *Attempt) addDeliveredLocked(n int64) {
 	a.upstreamProgress = UpstreamProgressDelivered
 }
 
+var (
+	keyUsagePrefix   = []byte(`"usage`)
+	keyUsage         = []byte(`"usage"`)
+	keyUsageMetadata = []byte(`"usageMetadata"`)
+)
+
+func (a *Attempt) recordRawUsageCandidateLocked(raw []byte) {
+	if len(raw) <= 2 || raw[0] != '{' {
+		return
+	}
+	// Keep pending raw usage strictly bounded <= MaxRawUsageJSONBytes*2.
+	// Oversized or non-clean-JSON candidates fall back to immediate scrub/compact
+	// so valid earlier usage is never clobbered by malformed or >2KB payloads.
+	if len(raw) <= MaxRawUsageJSONBytes*2 && bytes.IndexByte(raw, 0) < 0 && utf8.Valid(raw) && json.Valid(raw) {
+		a.rawUsagePending = append(a.rawUsagePending[:0], raw...)
+		a.rawUsageResolved = false
+		return
+	}
+	if cleaned := compactAndScrubUsageJSON(string(raw)); len(cleaned) > 0 {
+		a.rawUsageJSON = cleaned
+		a.rawUsagePending = a.rawUsagePending[:0]
+		a.rawUsageResolved = true
+		a.hasRawUsage = true
+	}
+}
+
+func (a *Attempt) materializeRawUsageLocked() []byte {
+	if !a.rawUsageResolved && len(a.rawUsagePending) > 0 {
+		if cleaned := compactAndScrubUsageJSON(string(a.rawUsagePending)); len(cleaned) > 0 {
+			a.rawUsageJSON = cleaned
+			a.hasRawUsage = true
+		}
+		a.rawUsagePending = nil
+		a.rawUsageResolved = true
+	}
+	return a.rawUsageJSON
+}
+
+// pendingRawUsageValidLocked reports whether the deferred raw usage candidate
+// would produce a non-empty scrubbed/compacted JSON object without running
+// regexes on normal output_tokens > 0 requests that discard buffers.
+func (a *Attempt) pendingRawUsageValidLocked() bool {
+	if len(a.rawUsagePending) == 0 {
+		return false
+	}
+	// Margin of 128 bytes covers any expansion from secret redaction (`[redacted]`).
+	if len(a.rawUsagePending) <= MaxRawUsageJSONBytes-128 {
+		return true
+	}
+	return len(a.materializeRawUsageLocked()) > 0
+}
+
+// RawUsageJSON returns the lazily compacted and redacted raw usage JSON bytes,
+// caching the materialized result on the attempt under lock.
+func (a *Attempt) RawUsageJSON() json.RawMessage {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	raw := a.materializeRawUsageLocked()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(json.RawMessage, len(raw))
+	copy(out, raw)
+	return out
+}
+
 func (a *Attempt) extractUsageFromJSONLocked(payload []byte) {
-	if !bytes.Contains(payload, []byte(`"usage"`)) && !bytes.Contains(payload, []byte(`"usageMetadata"`)) {
+	idx := bytes.Index(payload, keyUsagePrefix)
+	if idx < 0 {
+		return
+	}
+	// Fast-skip `"usage":null` (present on every OpenAI Chat Completions SSE
+	// chunk when stream_options.include_usage=true) without running 5x gjson.
+	if bytes.HasPrefix(payload[idx:], keyUsage) {
+		afterKey := idx + len(keyUsage)
+		pos := skipJSONSpace(payload, afterKey)
+		if pos < len(payload) && payload[pos] == ':' {
+			pos = skipJSONSpace(payload, pos+1)
+			if pos+4 <= len(payload) &&
+				payload[pos] == 'n' && payload[pos+1] == 'u' && payload[pos+2] == 'l' && payload[pos+3] == 'l' &&
+				bytes.Index(payload[pos+4:], keyUsagePrefix) < 0 {
+				return
+			}
+		}
+	}
+	if raw, ok := extractUsageObjectFast(payload); ok {
+		if len(raw) > 2 {
+			a.recordRawUsageCandidateLocked(raw)
+		}
 		return
 	}
 	for _, path := range []string{"response.usage", "message.usage", "usage", "usageMetadata", "response.usageMetadata"} {
 		res := gjson.GetBytes(payload, path)
 		if res.Exists() && res.IsObject() && len(res.Raw) > 2 {
-			if cleaned := compactAndScrubUsageJSON(res.Raw); len(cleaned) > 0 {
-				a.rawUsageJSON = cleaned
-				a.hasRawUsage = true
-			}
+			a.recordRawUsageCandidateLocked([]byte(res.Raw))
 			return
 		}
 	}
@@ -1148,7 +1256,7 @@ func (a *Attempt) analyzeNonStreamJSONLocked() {
 
 	// Extract usage & stop_reason even on truncated/error JSON when visible.
 	a.extractUsageFromJSONLocked(payload)
-	if a.rawUsageJSON == nil && a.bodyTruncated {
+	if len(a.rawUsageJSON) == 0 && len(a.rawUsagePending) == 0 && a.bodyTruncated {
 		if tailBytes := a.linearTailLocked(); len(tailBytes) > 0 {
 			a.extractUsageFromTailSnippetLocked(tailBytes)
 		}
@@ -1246,10 +1354,7 @@ func (a *Attempt) extractUsageFromTailSnippetLocked(tail []byte) {
 		case '}':
 			depth--
 			if depth == 0 {
-				if cleaned := compactAndScrubUsageJSON(string(rest[:i+1])); len(cleaned) > 0 {
-					a.rawUsageJSON = cleaned
-					a.hasRawUsage = true
-				}
+				a.recordRawUsageCandidateLocked(rest[:i+1])
 				return
 			}
 		}
@@ -1339,11 +1444,12 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 		upstreamProgress = UpstreamProgressDelivered
 	}
 	stopReason := a.stopReason
-	hasRawUsage := a.hasRawUsage || len(a.rawUsageJSON) > 0
+	rawUsage := a.materializeRawUsageLocked()
+	hasRawUsage := a.hasRawUsage || len(rawUsage) > 0
 	var rawUsageCopy json.RawMessage
-	if len(a.rawUsageJSON) > 0 {
-		rawUsageCopy = make(json.RawMessage, len(a.rawUsageJSON))
-		copy(rawUsageCopy, a.rawUsageJSON)
+	if len(rawUsage) > 0 {
+		rawUsageCopy = make(json.RawMessage, len(rawUsage))
+		copy(rawUsageCopy, rawUsage)
 	}
 	var acceptedCopy []string
 	if len(a.acceptedEventTypes) > 0 {

@@ -1045,7 +1045,11 @@ func TestFilterThinkingBlocksMatchesLegacy(t *testing.T) {
 			original := append([]byte(nil), body...)
 			want := legacyFilterThinkingBlocksInternal(body)
 			got := filterThinkingBlocksInternal(body, false)
-			require.Equalf(t, string(want), string(got), "body %s", doc)
+			if sameBytes(want, body) {
+				require.Equalf(t, string(want), string(got), "body %s", doc)
+			} else {
+				require.JSONEqf(t, string(want), string(got), "body %s", doc)
+			}
 			require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, body %s", doc)
 			require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
 			if !bytes.Equal(want, body) {

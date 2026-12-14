@@ -25,8 +25,9 @@ const (
 	maxUpstreamRequestGzipBytes            = 32 * 1024 * 1024
 	upstreamRequestGzipMinSavingsBytes     = 64
 	upstreamRequestGzipSmallPoolCap        = 64 * 1024
-	upstreamRequestGzipMediumPoolCap       = 512 * 1024
-	upstreamRequestGzipLargePoolCap        = 4 * 1024 * 1024
+	upstreamRequestGzipMediumPoolCap       = 256 * 1024
+	upstreamRequestGzipLargePoolCap        = 1024 * 1024
+	upstreamRequestGzipXLargePoolCap       = 4 * 1024 * 1024
 	upstreamRequestGzipEarlyAbortMinBytes  = 64 * 1024
 	upstreamRequestGzipEarlyAbortCheckStep = 64 * 1024
 	upstreamRequestGzipUnsupportedTTL      = 10 * time.Minute
@@ -68,6 +69,12 @@ var upstreamRequestGzipBufLargePool = sync.Pool{
 	},
 }
 
+var upstreamRequestGzipBufXLargePool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, upstreamRequestGzipXLargePoolCap))
+	},
+}
+
 var upstreamRequestGzipCopyBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, 32*1024)
@@ -79,7 +86,9 @@ func estimateUpstreamRequestGzipCap(contentLength int64) int {
 	if contentLength <= 0 {
 		return upstreamRequestGzipSmallPoolCap
 	}
-	est := int(contentLength/2) + 512
+	// JSON payloads typically compress 4-6x; estimating contentLength/4 + 512
+	// avoids jumping straight into oversized tiers while keeping growth rare.
+	est := int(contentLength/4) + 512
 	if est < 8192 {
 		return 8192
 	}
@@ -110,6 +119,11 @@ func getUpstreamRequestGzipBuffer(estimatedSize int) *bytes.Buffer {
 		if v, ok := upstreamRequestGzipBufLargePool.Get().(*bytes.Buffer); ok && v != nil {
 			buf = v
 		}
+	case estimatedSize <= upstreamRequestGzipXLargePoolCap:
+		tierCap = upstreamRequestGzipXLargePoolCap
+		if v, ok := upstreamRequestGzipBufXLargePool.Get().(*bytes.Buffer); ok && v != nil {
+			buf = v
+		}
 	default:
 		return bytes.NewBuffer(make([]byte, 0, estimatedSize))
 	}
@@ -129,19 +143,24 @@ func putUpstreamRequestGzipBuffer(buf *bytes.Buffer) {
 	}
 	c := buf.Cap()
 	switch {
-	case c >= upstreamRequestGzipSmallPoolCap && c <= upstreamRequestGzipSmallPoolCap*2:
+	case c < upstreamRequestGzipSmallPoolCap || c > upstreamRequestGzipXLargePoolCap:
+		// Drop undersized (<64KiB) or oversized (>4MiB) buffers.
+	case c < upstreamRequestGzipMediumPoolCap:
+		// [64KiB, 256KiB) -> 64KiB pool (guaranteed Cap >= 64KiB, zero gaps, zero poisoning).
 		buf.Reset()
 		upstreamRequestGzipBufSmallPool.Put(buf)
-	case c >= upstreamRequestGzipMediumPoolCap && c <= upstreamRequestGzipMediumPoolCap*2:
+	case c < upstreamRequestGzipLargePoolCap:
+		// [256KiB, 1MiB) -> 256KiB pool (guaranteed Cap >= 256KiB).
 		buf.Reset()
 		upstreamRequestGzipBufMediumPool.Put(buf)
-	case c == upstreamRequestGzipLargePoolCap:
+	case c < upstreamRequestGzipXLargePoolCap:
+		// [1MiB, 4MiB) -> 1MiB pool (guaranteed Cap >= 1MiB).
 		buf.Reset()
 		upstreamRequestGzipBufLargePool.Put(buf)
 	default:
-		// Drop buffers that fall between tier floors/ceilings or exceed the 4 MiB
-		// cap so every pooled buffer satisfies its bucket's minimum capacity floor
-		// without bloating smaller tiers or triggering discard/realloc on Get.
+		// == 4MiB -> 4MiB pool (guaranteed Cap == 4MiB).
+		buf.Reset()
+		upstreamRequestGzipBufXLargePool.Put(buf)
 	}
 }
 

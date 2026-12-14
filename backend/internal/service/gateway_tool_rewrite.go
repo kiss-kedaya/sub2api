@@ -59,8 +59,38 @@ const dynamicToolMapThreshold = 5
 // `sorted(..., key=lambda x: len(x[1]), reverse=True)`）。
 type ToolNameRewrite struct {
 	Forward        map[string]string
+	ForwardEncoded map[string][]byte
 	Reverse        map[string]string
 	ReverseOrdered [][2]string
+}
+
+var (
+	defaultToolCacheControlMember  = fmt.Sprintf(`"cache_control":{"type":"ephemeral","ttl":%q}`, claude.DefaultCacheControlTTL)
+	defaultToolCacheControlTTLJSON = fmt.Sprintf(`%q`, claude.DefaultCacheControlTTL)
+	defaultToolCacheControlTTLMem  = fmt.Sprintf(`"ttl":%q`, claude.DefaultCacheControlTTL)
+)
+
+func (rw *ToolNameRewrite) encodedForward(realName string) ([]byte, bool) {
+	if rw == nil {
+		return nil, false
+	}
+	if rw.ForwardEncoded != nil {
+		enc, ok := rw.ForwardEncoded[realName]
+		return enc, ok
+	}
+	if _, ok := rw.Forward[realName]; !ok {
+		return nil, false
+	}
+	if rw.ForwardEncoded == nil {
+		rw.ForwardEncoded = make(map[string][]byte, len(rw.Forward))
+		for k, v := range rw.Forward {
+			if b, err := json.Marshal(v); err == nil {
+				rw.ForwardEncoded[k] = b
+			}
+		}
+	}
+	enc, ok := rw.ForwardEncoded[realName]
+	return enc, ok
 }
 
 // buildDynamicToolMap 构造 tools 的动态假名映射。
@@ -157,8 +187,9 @@ func buildToolNameRewriteFromBody(body []byte) *ToolNameRewrite {
 	dynamic := buildDynamicToolMap(mimicableNames)
 
 	rw := &ToolNameRewrite{
-		Forward: make(map[string]string),
-		Reverse: make(map[string]string),
+		Forward:        make(map[string]string),
+		ForwardEncoded: make(map[string][]byte),
+		Reverse:        make(map[string]string),
 	}
 	for _, name := range mimicableNames {
 		fake := sanitizeToolName(name, dynamic)
@@ -166,6 +197,9 @@ func buildToolNameRewriteFromBody(body []byte) *ToolNameRewrite {
 			continue
 		}
 		rw.Forward[name] = fake
+		if encoded, err := json.Marshal(fake); err == nil {
+			rw.ForwardEncoded[name] = encoded
+		}
 		rw.Reverse[fake] = name
 	}
 	if len(rw.Forward) == 0 {
@@ -188,6 +222,29 @@ type toolNameSpan struct {
 	value      []byte
 }
 
+func appendToolsLastCacheBreakpointPatch(patcher *jsonSpanPatcher, lastTool gjson.Result) (handled bool) {
+	if !lastTool.IsObject() {
+		return false
+	}
+	existingCC := lastTool.Get("cache_control")
+	if existingCC.Exists() && existingCC.Get("ttl").String() != "" {
+		return true
+	}
+	if existingCC.Exists() {
+		if !existingCC.IsObject() {
+			return false
+		}
+		if ttlRes := existingCC.Get("ttl"); ttlRes.Exists() {
+			patcher.replace(ttlRes, defaultToolCacheControlTTLJSON)
+			return !patcher.bad
+		}
+		patcher.appendMember(existingCC, defaultToolCacheControlTTLMem)
+		return !patcher.bad
+	}
+	patcher.appendMember(lastTool, defaultToolCacheControlMember)
+	return !patcher.bad
+}
+
 // applyToolNameRewriteToBody 把已构造的 ToolNameRewrite 应用到 body 上：
 //
 //   - 改写 $.tools[*].name（仅对 shouldMimicToolName 通过的 tool）
@@ -203,30 +260,40 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 	}
 
 	// gjson child indexes are absolute offsets into the original body. Gather all
-	// replacements before changing its length, then copy the body only once.
-	var edits []toolNameSpan
+	// tool name rewrites AND the tools[last].cache_control breakpoint patch before
+	// copying the body only once.
+	patcher := newJSONSpanPatcher(body)
 	addName := func(name gjson.Result) {
 		if !name.Exists() {
 			return
 		}
-		fake, ok := rw.Forward[name.String()]
-		if !ok {
+		encoded, ok := rw.encodedForward(name.String())
+		if !ok || name.Index < 0 || name.Index+len(name.Raw) > len(body) ||
+			string(body[name.Index:name.Index+len(name.Raw)]) != name.Raw {
 			return
 		}
-		encoded, err := json.Marshal(fake)
-		if err != nil || name.Index < 0 || name.Index+len(name.Raw) > len(body) ||
-			!bytes.Equal(body[name.Index:name.Index+len(name.Raw)], []byte(name.Raw)) {
-			return
-		}
-		edits = append(edits, toolNameSpan{name.Index, name.Index + len(name.Raw), encoded})
+		patcher.add(name.Index, name.Index+len(name.Raw), false, jsonView(encoded))
 	}
 
 	view := jsonView(body)
 	tools := gjson.Get(view, "tools")
+	var (
+		hasDeferredCC  bool
+		hasLastTool    bool
+		lastToolResult gjson.Result
+	)
 	if tools.IsArray() {
 		tools.ForEach(func(_, tool gjson.Result) bool {
 			if shouldMimicToolName(tool.Get("type").String()) {
 				addName(tool.Get("name"))
+			}
+			if isDeferredLoadingTool(tool) {
+				if tool.Get("cache_control").Exists() {
+					hasDeferredCC = true
+				}
+			} else {
+				hasLastTool = true
+				lastToolResult = tool
 			}
 			return true
 		})
@@ -236,6 +303,9 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 	}
 	if messages := gjson.Get(view, "messages"); messages.IsArray() {
 		messages.ForEach(func(_, msg gjson.Result) bool {
+			if !jsonMayContainText(msg.Raw, "tool_use") {
+				return true
+			}
 			content := msg.Get("content")
 			if content.IsArray() {
 				content.ForEach(func(_, block gjson.Result) bool {
@@ -248,23 +318,82 @@ func applyToolNameRewriteToBody(body []byte, rw *ToolNameRewrite) []byte {
 			return true
 		})
 	}
-	if len(edits) != 0 {
-		sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
-		var out []byte
-		out = make([]byte, 0, len(body))
-		pos := 0
-		for _, edit := range edits {
-			if edit.start < pos { // Ignore any overlapping result from malformed JSON.
-				continue
-			}
-			out = append(out, body[pos:edit.start]...)
-			out = append(out, edit.value...)
-			pos = edit.end
+
+	cacheBreakpointFolded := false
+	if !hasDeferredCC {
+		if !hasLastTool {
+			cacheBreakpointFolded = true
+		} else if gjson.Valid(lastToolResult.Raw) && appendToolsLastCacheBreakpointPatch(patcher, lastToolResult) {
+			cacheBreakpointFolded = true
 		}
-		body = append(out, body[pos:]...)
 	}
 
-	body = applyToolsLastCacheBreakpoint(body)
+	if patcher.dirty() {
+		if next, changed := patcher.apply(); changed {
+			body = next
+		} else {
+			// Fallback: apply name edits separately if cache breakpoint patch conflicted.
+			cacheBreakpointFolded = false
+			var edits []toolNameSpan
+			collectName := func(name gjson.Result) {
+				if !name.Exists() {
+					return
+				}
+				encoded, ok := rw.encodedForward(name.String())
+				if !ok || name.Index < 0 || name.Index+len(name.Raw) > len(body) ||
+					string(body[name.Index:name.Index+len(name.Raw)]) != name.Raw {
+					return
+				}
+				edits = append(edits, toolNameSpan{name.Index, name.Index + len(name.Raw), encoded})
+			}
+			if tools.IsArray() {
+				tools.ForEach(func(_, tool gjson.Result) bool {
+					if shouldMimicToolName(tool.Get("type").String()) {
+						collectName(tool.Get("name"))
+					}
+					return true
+				})
+			}
+			if choice := gjson.Get(view, "tool_choice"); choice.Get("type").String() == "tool" {
+				collectName(choice.Get("name"))
+			}
+			if messages := gjson.Get(view, "messages"); messages.IsArray() {
+				messages.ForEach(func(_, msg gjson.Result) bool {
+					if !jsonMayContainText(msg.Raw, "tool_use") {
+						return true
+					}
+					content := msg.Get("content")
+					if content.IsArray() {
+						content.ForEach(func(_, block gjson.Result) bool {
+							if block.Get("type").String() == "tool_use" {
+								collectName(block.Get("name"))
+							}
+							return true
+						})
+					}
+					return true
+				})
+			}
+			if len(edits) != 0 {
+				sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+				out := make([]byte, 0, len(body))
+				pos := 0
+				for _, edit := range edits {
+					if edit.start < pos {
+						continue
+					}
+					out = append(out, body[pos:edit.start]...)
+					out = append(out, edit.value...)
+					pos = edit.end
+				}
+				body = append(out, body[pos:]...)
+			}
+		}
+	}
+
+	if !cacheBreakpointFolded {
+		body = applyToolsLastCacheBreakpoint(body)
+	}
 	return body
 }
 
@@ -303,6 +432,16 @@ func applyToolsLastCacheBreakpoint(body []byte) []byte {
 
 	if existingCC.Exists() && existingCC.Get("ttl").String() != "" {
 		return body
+	}
+
+	if gjson.Valid(lastTool.Raw) {
+		patcher := newJSONSpanPatcher(body)
+		if appendToolsLastCacheBreakpointPatch(patcher, lastTool) {
+			if next, changed := patcher.apply(); changed {
+				return next
+			}
+			return body
+		}
 	}
 
 	if existingCC.Exists() {

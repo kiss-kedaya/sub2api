@@ -190,6 +190,58 @@ func buildBenchResponsesSSE(events int) []byte {
 	return buf.Bytes()
 }
 
+func buildBenchChatSSEWithNullUsage(events int) []byte {
+	var buf bytes.Buffer
+	for i := 0; i < events; i++ {
+		_, _ = buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"token_" + strconv.Itoa(i) + " \"},\"finish_reason\":null}],\"usage\":null}\n\n")
+	}
+	_, _ = buf.WriteString("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":1000}}\n\n")
+	_, _ = buf.WriteString("data: [DONE]\n\n")
+	return buf.Bytes()
+}
+
+func TestZeroOutputDiag_LazyUsageScrubAndNullUsageFastSkip(t *testing.T) {
+	cap := NewCapture()
+	ctx := WithCapture(context.Background(), cap)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.test/v1/chat/completions", nil)
+	_, attempt := StartAttempt(req)
+
+	raw := strings.Join([]string{
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage": { "prompt_tokens": 12, "completion_tokens": 3, "api_key": "secret-tok-123" } }`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(raw)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	// Before Snapshot/RawUsageJSON, usage candidate is deferred and not yet regex-scrubbed.
+	attempt.mu.Lock()
+	require.False(t, attempt.rawUsageResolved)
+	require.NotEmpty(t, attempt.rawUsagePending)
+	require.Empty(t, attempt.rawUsageJSON)
+	attempt.mu.Unlock()
+
+	gotRaw := attempt.RawUsageJSON()
+	require.Contains(t, string(gotRaw), `"prompt_tokens":12`)
+	require.NotContains(t, string(gotRaw), "secret-tok-123")
+	require.Contains(t, string(gotRaw), `"api_key":"[redacted]"`)
+
+	// Second call hits cached result and Snapshot matches.
+	snap := cap.Snapshot(int64(len(raw)), true)
+	require.NotNil(t, snap)
+	require.True(t, snap.HasRawUsage)
+	require.Equal(t, string(gotRaw), string(snap.RawUsageJSON))
+}
+
 func BenchmarkZeroOutputDiag_SSE1000(b *testing.B) {
 	streams := []struct {
 		name string
@@ -197,6 +249,7 @@ func BenchmarkZeroOutputDiag_SSE1000(b *testing.B) {
 	}{
 		{"anthropic_1000", buildBenchAnthropicSSE(1000)},
 		{"chat_1000", buildBenchChatSSE(1000)},
+		{"chat_1000_usage_null", buildBenchChatSSEWithNullUsage(1000)},
 		{"responses_1000", buildBenchResponsesSSE(1000)},
 	}
 	for _, tc := range streams {

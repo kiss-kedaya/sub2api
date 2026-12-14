@@ -512,6 +512,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		body = nil
 		canonicalImageIntentBody = nil
+		if rejectedFieldRetryState != nil {
+			rejectedFieldRetryState.releasePendingBodies()
+		}
+		releaseOpenAIResponsesRejectedFieldRetryBodies(c)
 	})
 	defer releasePassthroughSvc()
 	responsesEndpoint := openAIActualResponsesUpstreamEndpoint(c)
@@ -723,6 +727,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				streamCtx = WithCompactFallbackPossible(streamCtx)
 			}
 			if !isCompactFallbackPossible(streamCtx) {
+				if rejectedFieldRetryState != nil {
+					rejectedFieldRetryState.releasePendingBodies()
+				}
 				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
 			}
 			inPassthroughStream = true
@@ -801,6 +808,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			}
 		} else {
 			if !compactFallbackArmed && !isCompactFallbackPossible(ctx) {
+				if rejectedFieldRetryState != nil {
+					rejectedFieldRetryState.releasePendingBodies()
+				}
 				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
 			}
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)

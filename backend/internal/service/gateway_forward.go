@@ -475,6 +475,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
 		lastWireBody = wireBody
 
+		// 发送请求前清理已过期的 BodyTop 缓存槽，避免等待上游 TTFB 期间钉住重写前的旧请求体。
+		EvictStaleBodyTopSlots(c, body)
 		// 发送请求
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
 		upstreamStart := time.Now()
@@ -892,6 +894,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err
 		}
+		EvictStaleBodyTopSlots(c, body)
 	}
 	lastWireBody = nil
 

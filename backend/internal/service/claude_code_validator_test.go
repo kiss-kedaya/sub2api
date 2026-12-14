@@ -598,3 +598,143 @@ func TestClaudeCodeValidator_MaxTokensOneProbeStillRequiresClaudeCodeUA(t *testi
 
 	require.False(t, validator.Validate(req, map[string]any{"model": "claude-sonnet-4-5", "max_tokens": 1}))
 }
+
+func legacyGetBigramsRef(s string) map[string]int {
+	bigrams := make(map[string]int)
+	runes := []rune(strings.ToLower(s))
+	for i := 0; i < len(runes)-1; i++ {
+		bigram := string(runes[i : i+2])
+		bigrams[bigram]++
+	}
+	return bigrams
+}
+
+func legacyDiceCoefficientRef(a, b string) float64 {
+	if a == b {
+		return 1.0
+	}
+	if len(a) < 2 || len(b) < 2 {
+		return 0.0
+	}
+	bigramsA := legacyGetBigramsRef(a)
+	bigramsB := legacyGetBigramsRef(b)
+	if len(bigramsA) == 0 || len(bigramsB) == 0 {
+		return 0.0
+	}
+	intersection := 0
+	for bigram, countA := range bigramsA {
+		if countB, exists := bigramsB[bigram]; exists {
+			if countA < countB {
+				intersection += countA
+			} else {
+				intersection += countB
+			}
+		}
+	}
+	totalA := 0
+	for _, count := range bigramsA {
+		totalA += count
+	}
+	totalB := 0
+	for _, count := range bigramsB {
+		totalB += count
+	}
+	return float64(2*intersection) / float64(totalA+totalB)
+}
+
+func legacyBestSimilarityScoreRef(text string) float64 {
+	normalizedText := strings.Join(strings.Fields(text), " ")
+	bestScore := 0.0
+	for _, template := range claudeCodeSystemPrompts {
+		normalizedTemplate := strings.Join(strings.Fields(template), " ")
+		score := legacyDiceCoefficientRef(normalizedText, normalizedTemplate)
+		if score > bestScore {
+			bestScore = score
+		}
+	}
+	return bestScore
+}
+
+func TestClaudeCodeValidator_PackedBigramsEquivalence(t *testing.T) {
+	v := NewClaudeCodeValidator()
+
+	pairs := [][2]string{
+		{"", ""},
+		{"", "ab"},
+		{"a", "a"},
+		{"a", "b"},
+		{"中", "中"},
+		{"中", "文"},
+		{"中文测试", "中文测试"},
+		{"中文测试", "中文系统"},
+		{"İ", "i\u0307"},
+		{"İSTANBUL", "i\u0307stanbul"},
+		{"aaaaaa", "aaa"},
+		{"banana", "anana"},
+		{"You are Claude Code, Anthropic's official CLI for Claude.", "you are claude code, anthropic's official cli for claude."},
+		{"hello   world\t\nfoo", "hello world foo"},
+		{"\xff\xfeabc", "\xff\xfeabd"},
+	}
+	for _, p := range pairs {
+		want := legacyDiceCoefficientRef(p[0], p[1])
+		got := diceCoefficient(p[0], p[1])
+		require.InDelta(t, want, got, 1e-12, "diceCoefficient(%q, %q)", p[0], p[1])
+	}
+
+	prompts := []string{
+		"",
+		"   \t\n  ",
+		"a",
+		"中",
+		"You are Claude Code, Anthropic's official CLI for Claude.",
+		"  You   are\nClaude\tCode, Anthropic's official CLI for Claude.  ",
+		"You are Claude Code, an interactive CLI tool for Anthropic's Claude.",
+		"You are a helpful AI assistant tasked with summarizing conversations.\nExtra notes.",
+		"You are a helpful AI assistant tasked with summarizing\u00a0conversations.",
+		"İSTANBUL Claude Code assistant",
+		strings.Repeat("Some unrelated prompt paragraph with repeated words. ", 120),
+	}
+	if monitorPrompt, err := os.ReadFile("testdata/security_monitor_system_prompt.txt"); err == nil {
+		prompts = append(prompts, string(monitorPrompt))
+	}
+	for _, p := range prompts {
+		wantNorm := strings.Join(strings.Fields(p), " ")
+		require.Equal(t, wantNorm, normalizePrompt(p))
+		want := legacyBestSimilarityScoreRef(p)
+		got := v.bestSimilarityScore(p)
+		require.InDelta(t, want, got, 1e-12, "bestSimilarityScore len=%d", len(p))
+	}
+}
+
+func BenchmarkClaudeCodeValidator_BestSimilarityScore(b *testing.B) {
+	v := NewClaudeCodeValidator()
+	exact := "You are Claude Code, Anthropic's official CLI for Claude."
+	near := "  You are Claude Code, Anthropic's official CLI for Claude, with extra workspace instructions.  "
+	longUnrelated := strings.Repeat("This is a long custom system prompt describing coding conventions and domain rules.\n", 180)
+	unicodePrompt := "You are Claude Code — Anthropic's official CLI 助手 for Claude."
+
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"exact_match", exact},
+		{"near_match", near},
+		{"long_15KB_unrelated", longUnrelated},
+		{"unicode_near", unicodePrompt},
+	}
+
+	for _, tc := range cases {
+		b.Run("new/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = v.bestSimilarityScore(tc.text)
+			}
+		})
+		b.Run("legacy/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = legacyBestSimilarityScoreRef(tc.text)
+			}
+		})
+	}
+}
