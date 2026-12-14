@@ -1134,7 +1134,9 @@ func TestAPIContracts(t *testing.T) {
 					"zero_output_client_cancel_default_policy": "bill_after_accepted",
 					"zero_output_cancel_guard_enabled": true,
 					"zero_output_cancel_guard_hourly_threshold": 100,
-					"zero_output_cancel_guard_ratio_threshold": 0.6
+					"zero_output_cancel_guard_ratio_threshold": 0.6,
+					"max_output_tokens_cap_enabled": true,
+					"max_output_tokens_global_cap": 1100000
 				}
 			}`,
 		},
@@ -1516,7 +1518,9 @@ func TestAPIContracts(t *testing.T) {
 					"zero_output_client_cancel_default_policy": "bill_after_accepted",
 					"zero_output_cancel_guard_enabled": true,
 					"zero_output_cancel_guard_hourly_threshold": 100,
-					"zero_output_cancel_guard_ratio_threshold": 0.6
+					"zero_output_cancel_guard_ratio_threshold": 0.6,
+					"max_output_tokens_cap_enabled": true,
+					"max_output_tokens_global_cap": 1100000
 				}
 			}`,
 		},
