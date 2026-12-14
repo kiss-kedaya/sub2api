@@ -143,6 +143,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	usage.GET("/users", h.SubsiteAdmin.SearchUsageUsers)
 	usage.GET("/api-keys", h.SubsiteAdmin.SearchUsageAPIKeys)
 	usage.GET("/groups", h.SubsiteAdmin.ListUsageGroups)
+	usage.GET("/errors", h.SubsiteAdmin.ListUsageErrors)
+	usage.GET("/errors/:id", h.SubsiteAdmin.GetUsageErrorDetail)
 
 	// Orders, Commission Ledger & Wallet
 	group.GET("/orders", heavy, h.SubsiteAdmin.ListOrders)

@@ -23,6 +23,7 @@ import (
 type SubsiteAdminHandler struct {
 	consoleSvc          *service.SubsiteConsoleService
 	usageSvc            *service.UsageService
+	opsSvc              *service.OpsService
 	channelSvc          *service.ChannelService
 	billingSvc          *service.BillingService
 	pricingSvc          *service.PricingService
@@ -37,6 +38,12 @@ func NewSubsiteAdminHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteA
 func (h *SubsiteAdminHandler) SetUsageService(svc *service.UsageService) {
 	if h != nil {
 		h.usageSvc = svc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetOpsService(svc *service.OpsService) {
+	if h != nil {
+		h.opsSvc = svc
 	}
 }
 

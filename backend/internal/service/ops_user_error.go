@@ -1,6 +1,8 @@
 package service
 
 import (
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
@@ -152,4 +154,180 @@ func ToUserErrorRequestDetail(e *OpsErrorLogDetail) *UserErrorRequestDetail {
 		ErrorBody:          string(clientprivacy.JSON([]byte(e.ErrorBody))),
 		UpstreamStatusCode: e.UpstreamStatusCode,
 	}
+}
+
+// subsiteMainBrandTokenRe catches bare main-site / sister-site brand and domain
+// tokens that do not look like full URLs so distributed subsite owner views
+// remain strictly white-label even after clientprivacy redaction.
+var subsiteMainBrandTokenRe = regexp.MustCompile(`(?i)(?:[a-z0-9-]+\.)*kedaya\.[a-z]{2,16}|\bkedaya(?:[_-][a-z0-9]+)*\b|可达鸭|\bsub2api\b|(?:[a-z0-9-]+\.)*chanshui\.[a-z]{2,16}|\bchanshui\b|掺水`)
+
+// SanitizeSubsiteErrorMessage scrubs upstream private diagnostics, relay
+// correlation suffixes, and main-site brand/domain tokens from error messages.
+func SanitizeSubsiteErrorMessage(message string) string {
+	if strings.TrimSpace(message) == "" {
+		return ""
+	}
+	cleaned := ClientUpstreamErrorMessage(clientprivacy.Text(message))
+	return subsiteMainBrandTokenRe.ReplaceAllString(cleaned, "[redacted]")
+}
+
+// SanitizeSubsiteErrorBody scrubs upstream error response bodies via
+// clientprivacy.JSON and removes main-site brand/domain tokens.
+func SanitizeSubsiteErrorBody(body string) string {
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	cleaned := string(clientprivacy.JSON([]byte(body)))
+	return subsiteMainBrandTokenRe.ReplaceAllString(cleaned, "[redacted]")
+}
+
+// SubsiteUsageError is the subsite-owner-scoped customer error request view.
+// Distributed rows hard-strip upstream/account diagnostics and raw platform
+// group names; self-operated rows additionally expose the owner's own account
+// and safe upstream diagnostic identifiers (never raw headers or secrets).
+type SubsiteUsageError struct {
+	ID              int64     `json:"id"`
+	CreatedAt       time.Time `json:"created_at"`
+	UserID          *int64    `json:"user_id,omitempty"`
+	UserEmail       string    `json:"user_email,omitempty"`
+	APIKeyID        *int64    `json:"api_key_id,omitempty"`
+	KeyName         string    `json:"key_name"`
+	KeyDeleted      bool      `json:"key_deleted"`
+	Model           string    `json:"model"`
+	InboundEndpoint string    `json:"inbound_endpoint"`
+	StatusCode      int       `json:"status_code"`
+	Category        string    `json:"category"`
+	Platform        string    `json:"platform"`
+	Message         string    `json:"message"`
+	ClientIP        string    `json:"client_ip,omitempty"`
+	GroupID         *int64    `json:"group_id,omitempty"`
+	GroupName       string    `json:"group_name,omitempty"`
+	RequestType     *int16    `json:"request_type,omitempty"`
+	Stream          bool      `json:"stream"`
+	UserAgent       string    `json:"user_agent,omitempty"`
+	RequestID       string    `json:"request_id,omitempty"`
+	DurationMs      *int      `json:"duration_ms,omitempty"`
+	IsSelfOperated  bool      `json:"is_self_operated"`
+
+	// Self-operated diagnostics (strictly omitted for distributed rows).
+	AccountID         *int64 `json:"account_id,omitempty"`
+	AccountName       string `json:"account_name,omitempty"`
+	UpstreamModel     string `json:"upstream_model,omitempty"`
+	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
+	ProviderErrorCode string `json:"provider_error_code,omitempty"`
+	NetworkErrorType  string `json:"network_error_type,omitempty"`
+}
+
+// SubsiteUsageErrorList is the paginated subsite customer error request list.
+type SubsiteUsageErrorList struct {
+	Items    []*SubsiteUsageError `json:"items"`
+	Total    int                  `json:"total"`
+	Page     int                  `json:"page"`
+	PageSize int                  `json:"page_size"`
+}
+
+// SubsiteUsageErrorDetail extends SubsiteUsageError with a sanitized response
+// body and safe upstream HTTP status code integer for single-row inspection.
+type SubsiteUsageErrorDetail struct {
+	SubsiteUsageError
+	ErrorBody          string `json:"error_body"`
+	UpstreamStatusCode *int   `json:"upstream_status_code,omitempty"`
+}
+
+// ToSubsiteUsageError projects an internal OpsErrorLog into the allowlisted
+// white-label subsite owner view. Raw platform group names are never exposed
+// when a group is absent from groupNameMap.
+func ToSubsiteUsageError(e *OpsErrorLog, subsiteID int64, groupNameMap map[int64]string) *SubsiteUsageError {
+	if e == nil {
+		return nil
+	}
+	model := e.RequestedModel
+	if model == "" {
+		model = e.Model
+	}
+	clientIP := ""
+	if e.ClientIP != nil {
+		clientIP = *e.ClientIP
+	}
+	groupName := ""
+	if e.GroupID != nil && *e.GroupID > 0 && len(groupNameMap) > 0 {
+		if mapped, ok := groupNameMap[*e.GroupID]; ok {
+			groupName = strings.TrimSpace(mapped)
+		}
+	}
+
+	isSelfOperated := subsiteID > 0 && e.AccountSubsiteID != nil && *e.AccountSubsiteID == subsiteID
+
+	out := &SubsiteUsageError{
+		ID:              e.ID,
+		CreatedAt:       e.CreatedAt,
+		UserID:          copyOpsInt64Ptr(e.UserID),
+		UserEmail:       e.UserEmail,
+		APIKeyID:        copyOpsInt64Ptr(e.APIKeyID),
+		KeyName:         e.APIKeyName,
+		KeyDeleted:      e.APIKeyDeleted,
+		Model:           model,
+		InboundEndpoint: e.InboundEndpoint,
+		StatusCode:      e.StatusCode,
+		Category:        MapUserErrorCategory(e.Phase, e.Type),
+		Platform:        e.Platform,
+		Message:         SanitizeSubsiteErrorMessage(e.Message),
+		ClientIP:        clientIP,
+		GroupID:         copyOpsInt64Ptr(e.GroupID),
+		GroupName:       groupName,
+		RequestType:     copyOpsInt16Ptr(e.RequestType),
+		Stream:          e.Stream,
+		UserAgent:       e.UserAgent,
+		RequestID:       strings.TrimSpace(e.RequestID),
+		DurationMs:      copyOpsIntPtr(e.DurationMs),
+		IsSelfOperated:  isSelfOperated,
+	}
+
+	if isSelfOperated {
+		out.AccountID = copyOpsInt64Ptr(e.AccountID)
+		out.AccountName = strings.TrimSpace(e.AccountName)
+		out.UpstreamModel = strings.TrimSpace(e.UpstreamModel)
+		out.UpstreamRequestID = strings.TrimSpace(e.UpstreamRequestID)
+		out.ProviderErrorCode = strings.TrimSpace(e.ProviderErrorCode)
+		out.NetworkErrorType = strings.TrimSpace(e.NetworkErrorType)
+	}
+	return out
+}
+
+// ToSubsiteUsageErrorDetail projects an internal OpsErrorLogDetail into the
+// allowlisted subsite owner detail view with strict white-label sanitization.
+func ToSubsiteUsageErrorDetail(e *OpsErrorLogDetail, subsiteID int64, groupNameMap map[int64]string) *SubsiteUsageErrorDetail {
+	if e == nil {
+		return nil
+	}
+	base := ToSubsiteUsageError(&e.OpsErrorLog, subsiteID, groupNameMap)
+	return &SubsiteUsageErrorDetail{
+		SubsiteUsageError:  *base,
+		ErrorBody:          SanitizeSubsiteErrorBody(e.ErrorBody),
+		UpstreamStatusCode: copyOpsIntPtr(e.UpstreamStatusCode),
+	}
+}
+
+func copyOpsInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func copyOpsInt16Ptr(v *int16) *int16 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func copyOpsIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }

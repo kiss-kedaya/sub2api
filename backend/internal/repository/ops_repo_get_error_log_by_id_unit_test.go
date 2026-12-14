@@ -73,6 +73,10 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		"duration_ms",
 		"provider_error_code",
 		"network_error_type",
+		"user_subsite_id",
+		"account_subsite_id",
+		"client_status_code",
+		"is_count_tokens",
 	}
 
 	rows := sqlmock.NewRows(cols).AddRow(
@@ -129,6 +133,10 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		int64(980),
 		"overloaded_error",
 		"timeout",
+		nil,
+		nil,
+		int64(503),
+		false,
 	)
 
 	mock.ExpectQuery(`upstream_response_headers->>'x-oneapi-request-id'.*upstream_response_headers->>'request-id'`).
@@ -147,4 +155,9 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 	require.Equal(t, 980, *detail.DurationMs)
 	require.Equal(t, "overloaded_error", detail.ProviderErrorCode)
 	require.Equal(t, "timeout", detail.NetworkErrorType)
+	require.Nil(t, detail.UserSubsiteID)
+	require.Nil(t, detail.AccountSubsiteID)
+	require.NotNil(t, detail.ClientStatusCode)
+	require.Equal(t, 503, *detail.ClientStatusCode)
+	require.False(t, detail.IsCountTokens)
 }

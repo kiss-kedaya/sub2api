@@ -60,6 +60,17 @@
             <button
               type="button"
               role="tab"
+              data-testid="subsite-usage-tab-errors"
+              class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+              :class="activeTab === 'errors' ? 'bg-default text-highlighted shadow-xs ring ring-default' : 'text-muted hover:text-highlighted'"
+              :aria-selected="activeTab === 'errors'"
+              @click="switchToErrors"
+            >
+              {{ t('subsiteAdmin.usage.tabs.errors') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
               data-testid="subsite-usage-tab-ranking"
               class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
               :class="activeTab === 'ranking' ? 'bg-default text-highlighted shadow-xs ring ring-default' : 'text-muted hover:text-highlighted'"
@@ -147,6 +158,51 @@
         </div>
       </div>
 
+      <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="rounded-b-xl" data-testid="subsite-usage-errors-panel">
+        <div class="flex flex-wrap items-center gap-3 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/70 sm:px-5">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-medium text-muted">{{ t('subsiteAdmin.usage.errors.categoryLabel') }}</span>
+            <div class="w-44">
+              <Select
+                v-model="errorFilters.category"
+                :options="errorCategoryOptions"
+                :searchable="false"
+                data-testid="subsite-usage-errors-category"
+                @update:model-value="onErrorFilterChange"
+              />
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-medium text-muted">{{ t('subsiteAdmin.usage.errors.statusLabel') }}</span>
+            <div class="w-36">
+              <Select
+                v-model="errorFilters.status_code"
+                :options="errorStatusOptions"
+                :searchable="false"
+                data-testid="subsite-usage-errors-status"
+                @update:model-value="onErrorFilterChange"
+              />
+            </div>
+          </div>
+        </div>
+        <UserErrorRequestsTable
+          :flat="true"
+          :show-user-column="true"
+          :user-column-label="t('subsiteAdmin.usage.columns.user')"
+          :rows="errorLogs"
+          :total="errorsPagination.total"
+          :loading="errorsLoading"
+          :page="errorsPagination.page"
+          :page-size="errorsPagination.page_size"
+          :fetch-detail-fn="subsiteAdminAPI.getUsageErrorDetail"
+          :detail-labels="errorDetailLabels"
+          @update:page="handleErrorsPageChange"
+          @update:page-size="handleErrorsPageSizeChange"
+          @sort="handleErrorsSort"
+          @user-click="handleUserClick"
+        />
+      </div>
+
       <div v-if="rankingMounted" v-show="activeTab === 'ranking'" class="rounded-b-xl" data-testid="subsite-usage-ranking-panel">
         <UserTokenRanking
           ref="rankingRef"
@@ -167,16 +223,24 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { useI18n } from 'vue-i18n'
 import { downloadBlob } from '@/utils/downloadBlob'
-import { subsiteAdminAPI, type SubsiteUsageQueryParams } from '@/api/subsiteAdmin'
+import {
+  subsiteAdminAPI,
+  type SubsiteUsageError,
+  type SubsiteUsageErrorsParams,
+  type SubsiteUsageQueryParams,
+} from '@/api/subsiteAdmin'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { useAppStore } from '@/stores'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
+import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
+import type { ErrorDetailExtraLabels } from '@/components/user/UserErrorDetailModal.vue'
 import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -491,7 +555,127 @@ const onGranularityChange = () => {
   void loadCharts()
 }
 
-const activeTab = ref<'usage' | 'ranking'>('usage')
+const activeTab = ref<'usage' | 'errors' | 'ranking'>('usage')
+const errorsMounted = ref(false)
+const errorsDirty = ref(false)
+const errorLogs = ref<SubsiteUsageError[]>([])
+const errorsLoading = ref(false)
+const errorsPagination = reactive({
+  page: 1,
+  page_size: getPersistedPageSize(),
+  total: 0,
+})
+const errorsSortState = reactive({
+  sort_by: 'created_at',
+  sort_order: 'desc' as 'asc' | 'desc',
+})
+const errorFilters = reactive<{ category: string; status_code: string }>({
+  category: '',
+  status_code: '',
+})
+let errorsSeq = 0
+
+const errorCategoryOptions = computed(() => [
+  { value: '', label: t('usage.errors.allCategories') },
+  { value: 'auth', label: t('usage.errors.categories.auth') },
+  { value: 'rate_limit', label: t('usage.errors.categories.rate_limit') },
+  { value: 'quota', label: t('usage.errors.categories.quota') },
+  { value: 'invalid_request', label: t('usage.errors.categories.invalid_request') },
+  { value: 'service_unavailable', label: t('usage.errors.categories.service_unavailable') },
+  { value: 'upstream', label: t('usage.errors.categories.upstream') },
+  { value: 'internal', label: t('usage.errors.categories.internal') },
+  { value: 'cyber', label: t('usage.errors.categories.cyber') },
+])
+
+const errorStatusOptions = computed(() => [
+  { value: '', label: t('usage.errors.allStatuses') },
+  ...COMMON_ERROR_STATUS_CODES.map((code) => ({ value: String(code), label: String(code) })),
+])
+
+const errorDetailLabels = computed<ErrorDetailExtraLabels>(() => ({
+  user: t('subsiteAdmin.usage.columns.user'),
+  requestId: t('subsiteAdmin.usage.errors.requestId'),
+  duration: t('subsiteAdmin.usage.errors.duration'),
+  accountSection: t('subsiteAdmin.usage.errors.selfAccountSection'),
+  accountName: t('subsiteAdmin.usage.errors.accountName'),
+  upstreamModel: t('subsiteAdmin.usage.errors.upstreamModel'),
+  upstreamRequestId: t('subsiteAdmin.usage.errors.upstreamRequestId'),
+  providerErrorCode: t('subsiteAdmin.usage.errors.providerErrorCode'),
+  networkErrorType: t('subsiteAdmin.usage.errors.networkErrorType'),
+}))
+
+const buildErrorQueryParams = (): SubsiteUsageErrorsParams => {
+  const statusNum = errorFilters.status_code ? Number(errorFilters.status_code) : undefined
+  return {
+    start_date: filters.value.start_date || startDate.value,
+    end_date: filters.value.end_date || endDate.value,
+    timezone: browserTimezone,
+    user_id: filters.value.user_id,
+    api_key_id: filters.value.api_key_id,
+    group_id: filters.value.group_id,
+    model: filters.value.model?.trim() || undefined,
+    request_id: filters.value.request_id?.trim() || undefined,
+    category: errorFilters.category || undefined,
+    status_code: Number.isFinite(statusNum) ? statusNum : undefined,
+    page: errorsPagination.page,
+    page_size: errorsPagination.page_size,
+    sort_by: errorsSortState.sort_by,
+    sort_order: errorsSortState.sort_order,
+  }
+}
+
+const loadErrors = async () => {
+  if (typeof subsiteAdminAPI.listUsageErrors !== 'function') return
+  const seq = ++errorsSeq
+  errorsLoading.value = true
+  try {
+    const res = await subsiteAdminAPI.listUsageErrors(buildErrorQueryParams())
+    if (seq !== errorsSeq) return
+    errorLogs.value = res.items || []
+    errorsPagination.total = res.total || 0
+  } catch (error: any) {
+    if (seq !== errorsSeq) return
+    if (isStepUpCancelled(error)) return
+    appStore.showError(error?.message || t('subsiteAdmin.usage.errors.loadFailed'))
+  } finally {
+    if (seq === errorsSeq) errorsLoading.value = false
+  }
+}
+
+const switchToErrors = () => {
+  const firstOpen = !errorsMounted.value
+  errorsMounted.value = true
+  activeTab.value = 'errors'
+  if (firstOpen || errorsDirty.value) {
+    errorsDirty.value = false
+    errorsPagination.page = 1
+    void loadErrors()
+  }
+}
+
+const onErrorFilterChange = () => {
+  errorsPagination.page = 1
+  void loadErrors()
+}
+
+const handleErrorsPageChange = (page: number) => {
+  errorsPagination.page = page
+  void loadErrors()
+}
+
+const handleErrorsPageSizeChange = (pageSize: number) => {
+  errorsPagination.page_size = pageSize
+  errorsPagination.page = 1
+  void loadErrors()
+}
+
+const handleErrorsSort = (key: string, order: 'asc' | 'desc') => {
+  errorsSortState.sort_by = key
+  errorsSortState.sort_order = order
+  errorsPagination.page = 1
+  void loadErrors()
+}
+
 const rankingMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 const rankingPublicEnabled = ref(false)
@@ -581,7 +765,16 @@ const handleRankingSelectUser = (userId: number) => {
 }
 
 const loadAll = async () => {
-  await Promise.all([loadLogs(), loadStats(), loadCharts()])
+  const tasks: Promise<unknown>[] = [loadLogs(), loadStats(), loadCharts()]
+  if (errorsMounted.value) {
+    if (activeTab.value === 'errors') {
+      errorsDirty.value = false
+      tasks.push(loadErrors())
+    } else {
+      errorsDirty.value = true
+    }
+  }
+  await Promise.all(tasks)
   if (rankingMounted.value && activeTab.value === 'ranking') {
     void rankingRef.value?.reload?.()
   }
@@ -594,6 +787,7 @@ const applyFilters = () => {
     end_date: endDate.value,
   }
   pagination.page = 1
+  errorsPagination.page = 1
   void loadAll()
 }
 
@@ -617,7 +811,10 @@ const resetFilters = () => {
   const defaults = buildInitialFilters()
   filters.value = { ...defaults }
   draftFilters.value = { ...defaults }
+  errorFilters.category = ''
+  errorFilters.status_code = ''
   pagination.page = 1
+  errorsPagination.page = 1
   void loadAll()
 }
 
@@ -635,6 +832,7 @@ const onDateRangeChange = (range: { startDate: string; endDate: string; preset: 
     end_date: range.endDate,
   }
   pagination.page = 1
+  errorsPagination.page = 1
   void loadAll()
 }
 

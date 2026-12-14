@@ -42,7 +42,9 @@ import type {
   UpstreamBillingProbeResult,
   UpstreamBillingProbeSnapshot,
   UpstreamBillingRatesResponse,
-  UsageQueryParams
+  UsageQueryParams,
+  UserErrorRequest,
+  UserErrorRequestDetail
 } from '@/types'
 
 export type SubsiteStatus = 'pending' | 'active' | 'suspended' | 'closed'
@@ -2265,6 +2267,59 @@ export async function listUsageGroups(): Promise<SubsiteUsageGroupOption[]> {
   return data
 }
 
+export interface SubsiteUsageError extends UserErrorRequest {
+  user_id?: number
+  user_email?: string
+  api_key_id?: number
+  group_id?: number
+  request_id?: string
+  duration_ms?: number
+  is_self_operated: boolean
+  account_id?: number
+  account_name?: string
+  upstream_model?: string
+  upstream_request_id?: string
+  provider_error_code?: string
+  network_error_type?: string
+}
+
+export interface SubsiteUsageErrorDetail extends SubsiteUsageError, UserErrorRequestDetail {}
+
+export interface SubsiteUsageErrorsParams {
+  page?: number
+  page_size?: number
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  user_id?: number
+  api_key_id?: number
+  group_id?: number
+  model?: string
+  platform?: string
+  status_code?: number
+  category?: string
+  request_id?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
+export async function listUsageErrors(
+  params: SubsiteUsageErrorsParams,
+): Promise<PaginatedResponse<SubsiteUsageError>> {
+  const { data } = await apiClient.get<PaginatedResponse<SubsiteUsageError>>(
+    '/subsite-admin/usage/errors',
+    { params },
+  )
+  return data
+}
+
+export async function getUsageErrorDetail(id: number): Promise<SubsiteUsageErrorDetail> {
+  const { data } = await apiClient.get<SubsiteUsageErrorDetail>(
+    `/subsite-admin/usage/errors/${id}`,
+  )
+  return data
+}
+
 // ==================== Unified Duplicate & Batch Operations ====================
 
 export interface SubsiteBatchItemResult {
@@ -2848,6 +2903,8 @@ export const subsiteAdminAPI = {
   searchUsageUsers,
   searchUsageApiKeys,
   listUsageGroups,
+  listUsageErrors,
+  getUsageErrorDetail,
   listAuditLogs,
   getSecurityConfig,
   updateSecurityCaptcha,

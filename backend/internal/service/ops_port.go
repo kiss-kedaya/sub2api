@@ -85,8 +85,9 @@ type OpsInsertErrorLogInput struct {
 	ClientRequestID   string
 	UpstreamRequestID string
 
-	UserID    *int64
-	APIKeyID  *int64
+	UserID        *int64
+	UserSubsiteID *int64
+	APIKeyID      *int64
 	AccountID *int64
 	GroupID   *int64
 	ClientIP  *string

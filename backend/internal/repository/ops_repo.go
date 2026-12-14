@@ -91,10 +91,11 @@ INSERT INTO ops_error_logs (
   upstream_request_id,
   duration_ms,
   provider_error_code,
-  network_error_type
+  network_error_type,
+  user_subsite_id
 )`
 
-const opsErrorLogInsertColumnCount = 45
+const opsErrorLogInsertColumnCount = 46
 const opsErrorLogInsertChunkSize = 128
 
 func opsErrorLogValuePlaceholders(base int) string {
@@ -240,6 +241,7 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullableIntPointer(input.DurationMs),
 		opsNullStringMax(input.ProviderErrorCode, opsErrorLogMaxProviderErrorCodeLen),
 		opsNullStringMax(input.NetworkErrorType, opsErrorLogMaxNetworkErrorTypeLen),
+		opsNullInt64(input.UserSubsiteID),
 	}
 }
 
@@ -417,7 +419,9 @@ SELECT
   ak.deleted_at,
   e.duration_ms,
   COALESCE(e.provider_error_code, ''),
-  COALESCE(e.network_error_type, '')
+  COALESCE(e.network_error_type, ''),
+  e.user_subsite_id,
+  a.subsite_id
 FROM (
   SELECT e.id
   FROM ops_error_logs e
@@ -459,6 +463,8 @@ ORDER BY ` + orderBy
 		var apiKeyName string
 		var apiKeyDeletedAt sql.NullTime
 		var durationMs sql.NullInt64
+		var userSubsiteID sql.NullInt64
+		var accountSubsiteID sql.NullInt64
 		if err := rows.Scan(
 			&item.ID,
 			&item.CreatedAt,
@@ -499,6 +505,8 @@ ORDER BY ` + orderBy
 			&durationMs,
 			&item.ProviderErrorCode,
 			&item.NetworkErrorType,
+			&userSubsiteID,
+			&accountSubsiteID,
 		); err != nil {
 			return nil, err
 		}
@@ -544,6 +552,14 @@ ORDER BY ` + orderBy
 		if durationMs.Valid {
 			v := int(durationMs.Int64)
 			item.DurationMs = &v
+		}
+		if userSubsiteID.Valid {
+			v := userSubsiteID.Int64
+			item.UserSubsiteID = &v
+		}
+		if accountSubsiteID.Valid {
+			v := accountSubsiteID.Int64
+			item.AccountSubsiteID = &v
 		}
 		out = append(out, &item)
 	}
@@ -627,7 +643,11 @@ SELECT
   COALESCE(e.upstream_response_headers::text, ''),
   e.duration_ms,
   COALESCE(e.provider_error_code, ''),
-  COALESCE(e.network_error_type, '')
+  COALESCE(e.network_error_type, ''),
+  e.user_subsite_id,
+  a.subsite_id,
+  e.status_code,
+  COALESCE(e.is_count_tokens, false)
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -658,6 +678,9 @@ LIMIT 1`
 	var upstreamRequestHeadersJSON string
 	var upstreamResponseHeadersJSON string
 	var detailDurationMs sql.NullInt64
+	var userSubsiteID sql.NullInt64
+	var accountSubsiteID sql.NullInt64
+	var clientStatusCode sql.NullInt64
 
 	err := r.db.QueryRowContext(ctx, q, id).Scan(
 		&out.ID,
@@ -713,6 +736,10 @@ LIMIT 1`
 		&detailDurationMs,
 		&out.ProviderErrorCode,
 		&out.NetworkErrorType,
+		&userSubsiteID,
+		&accountSubsiteID,
+		&clientStatusCode,
+		&out.IsCountTokens,
 	)
 	if err != nil {
 		return nil, err
@@ -783,6 +810,18 @@ LIMIT 1`
 	if detailDurationMs.Valid {
 		v := int(detailDurationMs.Int64)
 		out.DurationMs = &v
+	}
+	if userSubsiteID.Valid {
+		v := userSubsiteID.Int64
+		out.UserSubsiteID = &v
+	}
+	if accountSubsiteID.Valid {
+		v := accountSubsiteID.Int64
+		out.AccountSubsiteID = &v
+	}
+	if clientStatusCode.Valid {
+		v := int(clientStatusCode.Int64)
+		out.ClientStatusCode = &v
 	}
 
 	// Normalize upstream_errors to empty string when stored as JSON null.
@@ -1265,6 +1304,10 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		args = append(args, *filter.UserID)
 		n := itoa(len(args))
 		clauses = append(clauses, "e.user_id = $"+n)
+	}
+	if filter.UserSubsiteID != nil && *filter.UserSubsiteID > 0 {
+		args = append(args, *filter.UserSubsiteID)
+		clauses = append(clauses, "e.user_subsite_id = $"+itoa(len(args)))
 	}
 	if filter.APIKeyID != nil && *filter.APIKeyID > 0 {
 		args = append(args, *filter.APIKeyID)

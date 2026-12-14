@@ -17,7 +17,7 @@ func TestOpsInsertErrorLogArgsPreservesExplicitZeroUpstreamStatus(t *testing.T) 
 	zero := 0
 	args := opsInsertErrorLogArgs(&service.OpsInsertErrorLogInput{UpstreamStatusCode: &zero})
 
-	require.Len(t, args, 45)
+	require.Len(t, args, 46)
 	encoded, ok := args[27].(sql.NullInt64)
 	require.True(t, ok)
 	require.True(t, encoded.Valid)
@@ -131,7 +131,7 @@ func TestOpsInsertErrorLogArgsEnforcesAllVarcharLimits(t *testing.T) {
 		NetworkErrorType:  strings.Repeat("n", 80),
 	})
 
-	require.Len(t, args, 45)
+	require.Len(t, args, 46)
 	assertNullStrLen := func(idx, want int) {
 		t.Helper()
 		ns, ok := args[idx].(sql.NullString)

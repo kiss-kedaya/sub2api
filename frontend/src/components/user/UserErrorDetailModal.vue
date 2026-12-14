@@ -56,6 +56,56 @@
           <span class="font-medium text-muted">{{ t('usage.errors.detail.upstreamStatus') }}</span>
           <p class="mt-0.5 tabular-nums text-highlighted">{{ detail.upstream_status_code }}</p>
         </div>
+        <!-- Customer user (optional, owner console view) -->
+        <div v-if="extraLabels?.user && (detail.user_email || detail.user_id)">
+          <span class="font-medium text-muted">{{ extraLabels.user }}</span>
+          <p class="mt-0.5 text-highlighted wrap-anywhere">{{ detail.user_email || `#${detail.user_id}` }}</p>
+        </div>
+        <!-- Request ID (optional, owner console view) -->
+        <div v-if="extraLabels?.requestId && detail.request_id">
+          <span class="font-medium text-muted">{{ extraLabels.requestId }}</span>
+          <p class="mt-0.5 font-mono text-xs text-highlighted wrap-anywhere">{{ detail.request_id }}</p>
+        </div>
+        <!-- Duration (optional, owner console view) -->
+        <div v-if="extraLabels?.duration && detail.duration_ms != null">
+          <span class="font-medium text-muted">{{ extraLabels.duration }}</span>
+          <p class="mt-0.5 tabular-nums text-highlighted">{{ detail.duration_ms }} ms</p>
+        </div>
+      </div>
+
+      <!-- Self-operated safe diagnostics (strictly shown only when detail.is_self_operated === true) -->
+      <div
+        v-if="hasSelfOperatedMeta"
+        data-testid="error-detail-self-operated-meta"
+        class="rounded-lg border border-default bg-elevated/60 p-3 space-y-2.5"
+      >
+        <div v-if="extraLabels?.accountSection" class="text-xs font-semibold text-highlighted">
+          {{ extraLabels.accountSection }}
+        </div>
+        <div class="grid grid-cols-2 gap-x-6 gap-y-2.5">
+          <div v-if="detail.account_name || detail.account_id">
+            <span class="font-medium text-muted">{{ extraLabels?.accountName || 'Account' }}</span>
+            <p class="mt-0.5 text-highlighted wrap-anywhere">
+              {{ detail.account_name || `#${detail.account_id}` }}
+            </p>
+          </div>
+          <div v-if="detail.upstream_model">
+            <span class="font-medium text-muted">{{ extraLabels?.upstreamModel || 'Upstream Model' }}</span>
+            <p class="mt-0.5 font-mono text-xs text-highlighted wrap-anywhere">{{ detail.upstream_model }}</p>
+          </div>
+          <div v-if="detail.upstream_request_id">
+            <span class="font-medium text-muted">{{ extraLabels?.upstreamRequestId || 'Upstream Request ID' }}</span>
+            <p class="mt-0.5 font-mono text-xs text-highlighted wrap-anywhere">{{ detail.upstream_request_id }}</p>
+          </div>
+          <div v-if="detail.provider_error_code">
+            <span class="font-medium text-muted">{{ extraLabels?.providerErrorCode || 'Provider Error Code' }}</span>
+            <p class="mt-0.5 font-mono text-xs text-highlighted wrap-anywhere">{{ detail.provider_error_code }}</p>
+          </div>
+          <div v-if="detail.network_error_type">
+            <span class="font-medium text-muted">{{ extraLabels?.networkErrorType || 'Network Error Type' }}</span>
+            <p class="mt-0.5 font-mono text-xs text-highlighted wrap-anywhere">{{ detail.network_error_type }}</p>
+          </div>
+        </div>
       </div>
 
       <!-- Message -->
@@ -87,9 +137,37 @@ import {
 } from '@/utils/errorBadges'
 import type { UserErrorRequestDetail } from '@/types'
 
+export interface ErrorRequestDetailRecord extends UserErrorRequestDetail {
+  user_id?: number
+  user_email?: string
+  request_id?: string
+  duration_ms?: number
+  is_self_operated?: boolean
+  account_id?: number
+  account_name?: string
+  upstream_model?: string
+  upstream_request_id?: string
+  provider_error_code?: string
+  network_error_type?: string
+}
+
+export interface ErrorDetailExtraLabels {
+  user?: string
+  requestId?: string
+  duration?: string
+  accountSection?: string
+  accountName?: string
+  upstreamModel?: string
+  upstreamRequestId?: string
+  providerErrorCode?: string
+  networkErrorType?: string
+}
+
 const props = defineProps<{
   show: boolean
   errorId: number | null
+  fetchDetailFn?: (id: number) => Promise<ErrorRequestDetailRecord>
+  extraLabels?: ErrorDetailExtraLabels
 }>()
 
 const emit = defineEmits<{
@@ -100,10 +178,22 @@ const { t } = useI18n()
 
 const loading = ref(false)
 const loadError = ref(false)
-const detail = ref<UserErrorRequestDetail | null>(null)
+const detail = ref<ErrorRequestDetailRecord | null>(null)
 const displayMessage = computed(() =>
   detail.value ? formatErrorMessageForStatus(detail.value.status_code, detail.value.message, t) : ''
 )
+const hasSelfOperatedMeta = computed(() => {
+  const d = detail.value
+  if (!d || d.is_self_operated !== true) return false
+  return Boolean(
+    d.account_name ||
+      d.account_id ||
+      d.upstream_model ||
+      d.upstream_request_id ||
+      d.provider_error_code ||
+      d.network_error_type
+  )
+})
 let requestVersion = 0
 
 watch(
@@ -125,7 +215,8 @@ async function fetchDetail(id: number) {
   loadError.value = false
   detail.value = null
   try {
-    const result = await getMyErrorDetail(id)
+    const fetcher = props.fetchDetailFn ?? getMyErrorDetail
+    const result = await fetcher(id)
     if (version === requestVersion) detail.value = result
   } catch (e) {
     if (version !== requestVersion) return

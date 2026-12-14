@@ -390,7 +390,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	ipWhitelistAssistService := service.NewIPWhitelistAssistService(ipWhitelistAssistRepository)
 	ipWhitelistAssistHandler := handler.NewIPWhitelistAssistHandler(ipWhitelistAssistService)
 	handlerSubsiteHandler := handler.ProvideSubsiteHandler(subsiteService, configConfig, subsiteConsoleService)
-	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, channelService, billingService, pricingService, channelMonitorV2Service, settingService)
+	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, opsService, channelService, billingService, pricingService, channelMonitorV2Service, settingService)
 	handlerTeamHandler := handler.ProvideTeamHandler(teamService, usageService, subsiteService, apiKeyVerificationService, totpService, userService)
 	teamAPIKeyHandler := handler.ProvideTeamAPIKeyHandler(apiKeyService, apiKeySecretService, apiKeyVerificationService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
