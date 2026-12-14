@@ -1389,6 +1389,36 @@
                     </div>
                   </template>
                 </SettingRow>
+                <!-- 出站最大输出 Token 自动钳制保护 -->
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.maxOutputTokensCapEnabled')"
+                  :hint="t('admin.settings.gatewayForwarding.maxOutputTokensCapEnabledHint')"
+                  :on="form.max_output_tokens_cap_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.max_output_tokens_cap_enabled"
+                      data-testid="max-output-tokens-cap-enabled"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.max_output_tokens_cap_enabled"
+                  :label="t('admin.settings.gatewayForwarding.maxOutputTokensGlobalCap')"
+                  :hint="t('admin.settings.gatewayForwarding.maxOutputTokensGlobalCapHint')"
+                  :on="form.max_output_tokens_cap_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model.number="form.max_output_tokens_global_cap"
+                      type="number"
+                      min="1024"
+                      max="10000000"
+                      step="1024"
+                      data-testid="max-output-tokens-global-cap"
+                      class="max-w-xs tabular-nums"
+                    />
+                  </template>
+                </SettingRow>
                 <SettingRow
                   :label="t('admin.settings.gatewayForwarding.codexOverdraftTitle')"
                   :hint="t('admin.settings.gatewayForwarding.codexOverdraftDescription')"

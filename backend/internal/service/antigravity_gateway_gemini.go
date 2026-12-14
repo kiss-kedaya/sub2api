@@ -136,6 +136,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	if reconciled, err := enableMixedGeminiToolInvocations(injectedBody); err == nil {
 		injectedBody = reconciled
 	}
+	injectedBody = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, nil, account, injectedBody, incompleteProtocolGemini, mappedModel, originalModel)
 
 	// 包装请求
 	wrappedBody, err := s.wrapV1InternalRequest(projectID, mappedModel, injectedBody)

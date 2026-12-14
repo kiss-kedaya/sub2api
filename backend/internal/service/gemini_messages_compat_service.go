@@ -75,8 +75,22 @@ type GeminiMessagesCompatService struct {
 	rateLimitService          *RateLimitService
 	httpUpstream              HTTPUpstream
 	antigravityGatewayService *AntigravityGatewayService
+	settingService            *SettingService
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
+}
+
+func (s *GeminiMessagesCompatService) settingServiceForOutboundCap() *SettingService {
+	if s == nil {
+		return nil
+	}
+	if s.settingService != nil {
+		return s.settingService
+	}
+	if s.antigravityGatewayService != nil {
+		return s.antigravityGatewayService.settingService
+	}
+	return nil
 }
 
 func (s *GeminiMessagesCompatService) readUpstreamErrorBody(resp *http.Response) []byte {
@@ -708,6 +722,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
+	geminiReq = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, geminiReq, incompleteProtocolGemini, mappedModel, originalModel)
 	originalClaudeBody := body
 
 	proxyURL := ""
@@ -1427,6 +1442,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
+	}
+	if action != "countTokens" {
+		body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, body, incompleteProtocolGemini, mappedModel, originalModel)
 	}
 
 	proxyURL := ""

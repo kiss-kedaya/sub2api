@@ -457,6 +457,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ZeroOutputCancelGuardEnabled:         settings.ZeroOutputCancelGuardEnabled,
 		ZeroOutputCancelGuardHourlyThreshold: settings.ZeroOutputCancelGuardHourlyThreshold,
 		ZeroOutputCancelGuardRatioThreshold:  settings.ZeroOutputCancelGuardRatioThreshold,
+
+		MaxOutputTokensCapEnabled: settings.MaxOutputTokensCapEnabled,
+		MaxOutputTokensGlobalCap:  settings.MaxOutputTokensGlobalCap,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

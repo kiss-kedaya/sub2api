@@ -399,6 +399,17 @@ func (s *BalancePreauthorizationService) estimateTokenUpperBoundHold(
 	if err != nil {
 		return balancePreauthorizationEstimate{}, err
 	}
+	var settingSvc *SettingService
+	if s.switchSource != nil {
+		settingSvc = s.switchSource.settingService
+	}
+	var billingSvc *BillingService
+	if bs, ok := s.costCalculator.(*BillingService); ok {
+		billingSvc = bs
+	}
+	if capLimit, _ := resolveEffectiveMaxOutputTokensCap(ctx, settingSvc, billingSvc, nil, base.Model); capLimit > 0 && outputWindow > capLimit {
+		outputWindow = capLimit
+	}
 	inputTokens := request.EstimatedInputTokens
 	if inputTokens <= 0 {
 		inputTokens = request.BillableInputBytes

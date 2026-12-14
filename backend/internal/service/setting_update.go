@@ -625,6 +625,17 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyZeroOutputCancelGuardHourlyThreshold] = strconv.Itoa(zoHourly)
 	updates[SettingKeyZeroOutputCancelGuardRatioThreshold] = strconv.FormatFloat(zoRatio, 'f', -1, 64)
 
+	maxOutGlobalCap := settings.MaxOutputTokensGlobalCap
+	if maxOutGlobalCap == 0 {
+		maxOutGlobalCap = DefaultMaxOutputTokensGlobalCap
+	} else if maxOutGlobalCap < MinMaxOutputTokensGlobalCap || maxOutGlobalCap > MaxMaxOutputTokensGlobalCap {
+		return nil, infraerrors.BadRequest("INVALID_MAX_OUTPUT_TOKENS_GLOBAL_CAP",
+			fmt.Sprintf("max_output_tokens_global_cap must be between %d and %d", MinMaxOutputTokensGlobalCap, MaxMaxOutputTokensGlobalCap))
+	}
+	settings.MaxOutputTokensGlobalCap = maxOutGlobalCap
+	updates[SettingKeyMaxOutputTokensCapEnabled] = strconv.FormatBool(settings.MaxOutputTokensCapEnabled)
+	updates[SettingKeyMaxOutputTokensGlobalCap] = strconv.Itoa(maxOutGlobalCap)
+
 	return updates, nil
 }
 
@@ -798,6 +809,10 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 		CancelGuardEnabled:     settings.ZeroOutputCancelGuardEnabled,
 		CancelGuardHourlyLimit: settings.ZeroOutputCancelGuardHourlyThreshold,
 		CancelGuardRatio:       settings.ZeroOutputCancelGuardRatioThreshold,
+	})
+	s.publishMaxOutputTokensCapSettings(MaxOutputTokensCapSettings{
+		Enabled:   settings.MaxOutputTokensCapEnabled,
+		GlobalCap: settings.MaxOutputTokensGlobalCap,
 	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{

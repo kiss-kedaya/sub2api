@@ -964,6 +964,8 @@ export function useSettingsViewState() {
     zero_output_cancel_guard_enabled: boolean;
     zero_output_cancel_guard_hourly_threshold: number;
     zero_output_cancel_guard_ratio_threshold: number;
+    max_output_tokens_cap_enabled: boolean;
+    max_output_tokens_global_cap: number;
   };
 
   const schedulingThresholdPlatforms = SCHEDULING_THRESHOLD_PLATFORMS;
@@ -1242,6 +1244,9 @@ export function useSettingsViewState() {
     zero_output_cancel_guard_enabled: true,
     zero_output_cancel_guard_hourly_threshold: 100,
     zero_output_cancel_guard_ratio_threshold: 0.6,
+    // 出站 max_output_tokens 自动钳制保护（默认开启，兜底上限 1.1M）
+    max_output_tokens_cap_enabled: true,
+    max_output_tokens_global_cap: 1100000,
     rewrite_message_cache_control: false,
     enable_client_dateline_normalization: true,
     antigravity_user_agent_version: "",
@@ -2429,6 +2434,14 @@ export function useSettingsViewState() {
       Number.isFinite(settings.zero_output_cancel_guard_ratio_threshold)
         ? Math.min(1, Math.max(0, settings.zero_output_cancel_guard_ratio_threshold))
         : 0.6;
+    form.max_output_tokens_cap_enabled =
+      settings.max_output_tokens_cap_enabled !== false;
+    form.max_output_tokens_global_cap =
+      typeof settings.max_output_tokens_global_cap === "number" &&
+      Number.isFinite(settings.max_output_tokens_global_cap) &&
+      settings.max_output_tokens_global_cap >= 1024
+        ? Math.min(10000000, Math.trunc(settings.max_output_tokens_global_cap))
+        : 1100000;
     form.default_subscriptions = normalizeDefaultSubscriptionSettings(
       settings.default_subscriptions,
     );
@@ -2909,6 +2922,16 @@ export function useSettingsViewState() {
           Math.max(0.05, Number.isFinite(Number(form.zero_output_cancel_guard_ratio_threshold))
             ? Number(form.zero_output_cancel_guard_ratio_threshold)
             : 0.6),
+        ),
+        max_output_tokens_cap_enabled: Boolean(
+          form.max_output_tokens_cap_enabled,
+        ),
+        max_output_tokens_global_cap: Math.min(
+          10000000,
+          Math.max(
+            1024,
+            Math.trunc(Number(form.max_output_tokens_global_cap) || 1100000),
+          ),
         ),
         rewrite_message_cache_control: form.rewrite_message_cache_control,
         enable_client_dateline_normalization:

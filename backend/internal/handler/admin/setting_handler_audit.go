@@ -696,6 +696,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.ZeroOutputCancelGuardRatioThreshold != after.ZeroOutputCancelGuardRatioThreshold {
 		changed = append(changed, service.SettingKeyZeroOutputCancelGuardRatioThreshold)
 	}
+	if before.MaxOutputTokensCapEnabled != after.MaxOutputTokensCapEnabled {
+		changed = append(changed, service.SettingKeyMaxOutputTokensCapEnabled)
+	}
+	if before.MaxOutputTokensGlobalCap != after.MaxOutputTokensGlobalCap {
+		changed = append(changed, service.SettingKeyMaxOutputTokensGlobalCap)
+	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
 	}

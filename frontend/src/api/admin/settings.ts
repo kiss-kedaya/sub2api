@@ -644,6 +644,9 @@ export interface SystemSettings {
   zero_output_cancel_guard_enabled?: boolean;
   zero_output_cancel_guard_hourly_threshold?: number;
   zero_output_cancel_guard_ratio_threshold?: number;
+  // 出站 max_output_tokens 自动钳制保护
+  max_output_tokens_cap_enabled?: boolean;
+  max_output_tokens_global_cap?: number;
   rewrite_message_cache_control: boolean;
   enable_client_dateline_normalization: boolean;
   antigravity_user_agent_version: string;
@@ -999,6 +1002,8 @@ export interface UpdateSettingsRequest {
   zero_output_cancel_guard_enabled?: boolean;
   zero_output_cancel_guard_hourly_threshold?: number;
   zero_output_cancel_guard_ratio_threshold?: number;
+  max_output_tokens_cap_enabled?: boolean;
+  max_output_tokens_global_cap?: number;
   rewrite_message_cache_control?: boolean;
   enable_client_dateline_normalization?: boolean;
   antigravity_user_agent_version?: string;

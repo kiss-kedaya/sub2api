@@ -85,6 +85,11 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		}
 		endpoint = "/v1/responses"
 	}
+	capProto := incompleteProtocolOpenAIChat
+	if protocol == APIProtocolResponses {
+		capProto = incompleteProtocolOpenAIResponses
+	}
+	chatBody = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, chatBody, capProto, mappedModel, originalModel)
 	skipSearchFnNames := declaredClientFunctionToolNames(nil, chatBody)
 	countHostedSearch := protocol == APIProtocolResponses && openAINativeSearchBillingApplies(account)
 	if err := ctx.Err(); err != nil {

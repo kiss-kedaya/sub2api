@@ -190,3 +190,27 @@ func TestSettingHandler_ZeroOutputBillingSettings(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, badRec.Code, "payload=%v", badPayload)
 	}
 }
+
+func TestSettingHandler_MaxOutputTokensCapSettings(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeySiteName: "Kedaya Gateway",
+	})
+
+	rec := doUpdateSettings(t, h, map[string]any{
+		"max_output_tokens_cap_enabled": false,
+		"max_output_tokens_global_cap":  2000000,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	require.Equal(t, "false", repo.values[service.SettingKeyMaxOutputTokensCapEnabled])
+	require.Equal(t, "2000000", repo.values[service.SettingKeyMaxOutputTokensGlobalCap])
+	require.Equal(t, "Kedaya Gateway", repo.values[service.SettingKeySiteName], "partial payload must preserve other settings")
+
+	for _, badPayload := range []map[string]any{
+		{"max_output_tokens_global_cap": 0},
+		{"max_output_tokens_global_cap": 512},
+		{"max_output_tokens_global_cap": 20000000},
+	} {
+		badRec := doUpdateSettings(t, h, badPayload, nil)
+		require.Equal(t, http.StatusBadRequest, badRec.Code, "payload=%v", badPayload)
+	}
+}

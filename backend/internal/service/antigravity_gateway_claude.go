@@ -94,6 +94,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", "Invalid request")
 	}
+	geminiBody = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, nil, account, geminiBody, incompleteProtocolGemini, mappedModel, originalModel)
 
 	// Antigravity 上游只支持流式请求，统一使用 streamGenerateContent
 	// 如果客户端请求非流式，在响应处理阶段会收集完整流式响应后转换返回

@@ -482,6 +482,9 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	// deferred tool cache_control, or normalize cache_control TTL order. Forward the
 	// client's body and anthropic-beta header verbatim so upstream validates them directly.
 
+	// Outbound max_tokens cap protection (zero-mutation fast path when absent or <= cap).
+	body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, s.billingService, account, body, incompleteProtocolAnthropic)
+
 	// Ollama Cloud DeepSeek 出站 max_tokens clamp：判定与上方 targetURL 的
 	// base 取值同源（GetBaseURL），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetBaseURL(), body)
