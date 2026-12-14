@@ -60,8 +60,8 @@ type OpsErrorLog struct {
 	AccountID        *int64 `json:"account_id"`
 	AccountName      string `json:"account_name"`
 	AccountSubsiteID *int64 `json:"-"`
-	GroupID     *int64 `json:"group_id"`
-	GroupName   string `json:"group_name"`
+	GroupID          *int64 `json:"group_id"`
+	GroupName        string `json:"group_name"`
 
 	ClientIP    *string `json:"client_ip"`
 	RequestPath string  `json:"request_path"`

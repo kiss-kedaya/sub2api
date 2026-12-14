@@ -19,11 +19,11 @@ import (
 
 type stubSubsiteErrOpsRepo struct {
 	service.OpsRepository
-	listCalls         int
-	lastFilter        *service.OpsErrorLogFilter
-	listResult        *service.OpsErrorLogList
-	detailByID        map[int64]*service.OpsErrorLogDetail
-	insertedEntries   []*service.OpsInsertErrorLogInput
+	listCalls       int
+	lastFilter      *service.OpsErrorLogFilter
+	listResult      *service.OpsErrorLogList
+	detailByID      map[int64]*service.OpsErrorLogDetail
+	insertedEntries []*service.OpsInsertErrorLogInput
 }
 
 func (r *stubSubsiteErrOpsRepo) ListErrorLogs(_ context.Context, f *service.OpsErrorLogFilter) (*service.OpsErrorLogList, error) {
