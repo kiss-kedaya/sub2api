@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/cespare/xxhash/v2"
+	"github.com/google/uuid"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -1141,6 +1142,33 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 		)
 	}
 
+	// 1.5 次高优先级：标准显式会话请求头（X-Claude-Code-Session-Id / X-Session-Id / session_id / session-id）
+	if parsed.SessionContext != nil {
+		if headerSessionID := sanitizeSessionID(parsed.SessionContext.HeaderSessionID); headerSessionID != "" {
+			if _, err := uuid.Parse(headerSessionID); err == nil {
+				normalized := strings.ToLower(headerSessionID)
+				slog.Debug("sticky.hash_source",
+					"source", "session_header_uuid",
+					"session_id", normalized,
+				)
+				return normalized
+			}
+			var hdrHasher xxhashCountingWriter
+			hdrHasher.h.Reset()
+			hdrHasher.writeString("hdr:")
+			var keyIDBuf [24]byte
+			hdrHasher.writeBytes(strconv.AppendInt(keyIDBuf[:0], parsed.SessionContext.APIKeyID, 10))
+			hdrHasher.writeString(":")
+			hdrHasher.writeString(headerSessionID)
+			hash := strconv.FormatUint(hdrHasher.h.Sum64(), 36)
+			slog.Debug("sticky.hash_source",
+				"source", "session_header",
+				"hash", hash,
+			)
+			return hash
+		}
+	}
+
 	// 2. 提取带 cache_control: {type: "ephemeral"} 的内容（优先 messages，再 system），
 	// 直接流式喂入 xxhash.Digest，避免对大 system/messages 拼接临时字符串。
 	var cacheHasher xxhashCountingWriter
@@ -1481,6 +1509,31 @@ func extractTextFromContentRaw(content gjson.Result) string {
 	return ""
 }
 
+func writeSingleMessageTextFromRaw(w *xxhashCountingWriter, msg gjson.Result) {
+	if w == nil || !msg.Exists() {
+		return
+	}
+	if content := msg.Get("content"); content.Exists() {
+		writeTextFromContentRaw(w, content)
+		return
+	}
+	if jsonMayContainText(msg.Raw, "parts") {
+		parts := msg.Get("parts")
+		if parts.IsArray() {
+			parts.ForEach(func(_, part gjson.Result) bool {
+				if text := part.Get("text").String(); text != "" {
+					w.writeString(text)
+				}
+				return true
+			})
+		}
+	}
+}
+
+// writeMessageTextsFromRaw hashes the stable conversation prefix from messages[]
+// (or Gemini contents[]): leading system/developer messages followed by the first
+// user message. Stopping at the first user message prevents multi-turn history
+// growth from churning the sticky session hash every turn.
 func writeMessageTextsFromRaw(w *xxhashCountingWriter, raw []byte) {
 	if w == nil || len(raw) == 0 {
 		return
@@ -1489,24 +1542,35 @@ func writeMessageTextsFromRaw(w *xxhashCountingWriter, raw []byte) {
 	if !messages.IsArray() {
 		return
 	}
+	systemPrefixOpen := true
+	firstUserCaptured := false
+	var firstFallbackMsg gjson.Result
+	hasFallbackMsg := false
+
 	messages.ForEach(func(_, msg gjson.Result) bool {
-		if content := msg.Get("content"); content.Exists() {
-			writeTextFromContentRaw(w, content)
-			return true
-		}
-		if jsonMayContainText(msg.Raw, "parts") {
-			parts := msg.Get("parts")
-			if parts.IsArray() {
-				parts.ForEach(func(_, part gjson.Result) bool {
-					if text := part.Get("text").String(); text != "" {
-						w.writeString(text)
-					}
-					return true
-				})
+		role := strings.TrimSpace(msg.Get("role").String())
+		switch role {
+		case "system", "developer":
+			if systemPrefixOpen {
+				writeSingleMessageTextFromRaw(w, msg)
+			}
+		case "user", "":
+			systemPrefixOpen = false
+			writeSingleMessageTextFromRaw(w, msg)
+			firstUserCaptured = true
+			return false
+		default:
+			systemPrefixOpen = false
+			if !hasFallbackMsg {
+				firstFallbackMsg = msg
+				hasFallbackMsg = true
 			}
 		}
 		return true
 	})
+	if !firstUserCaptured && hasFallbackMsg {
+		writeSingleMessageTextFromRaw(w, firstFallbackMsg)
+	}
 }
 
 func writeResponsesSessionAnchorFromRaw(w *xxhashCountingWriter, raw []byte) {
@@ -1522,6 +1586,7 @@ func writeResponsesSessionAnchorFromRaw(w *xxhashCountingWriter, raw []byte) {
 		return
 	}
 
+	systemPrefixOpen := true
 	input.ForEach(func(_, item gjson.Result) bool {
 		if item.Type == gjson.String {
 			w.writeString(item.String())
@@ -1530,11 +1595,15 @@ func writeResponsesSessionAnchorFromRaw(w *xxhashCountingWriter, raw []byte) {
 
 		switch item.Get("role").String() {
 		case "system", "developer":
-			writeResponsesContentText(w, item.Get("content"))
+			if systemPrefixOpen {
+				writeResponsesContentText(w, item.Get("content"))
+			}
 		case "user":
+			systemPrefixOpen = false
 			writeResponsesContentText(w, item.Get("content"))
 			return false
 		default:
+			systemPrefixOpen = false
 			if item.Get("type").String() == "input_text" {
 				if text := item.Get("text").String(); text != "" {
 					w.writeString(text)

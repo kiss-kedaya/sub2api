@@ -32,6 +32,28 @@ func ClaudeCodeSessionIDFromHeader(c *gin.Context) string {
 	return sanitizeSessionID(c.GetHeader(claudeCodeSessionHeader))
 }
 
+var anthropicSessionIDHeaders = []string{
+	claudeCodeSessionHeader,
+	openCodeSessionIDHeader,
+	"session_id",
+	"session-id",
+}
+
+// ExtractAnthropicSessionHeaderID resolves standard explicit session headers
+// (X-Claude-Code-Session-Id, X-Session-Id, session_id, session-id) for
+// Anthropic/generic sticky routing before content fallbacks.
+func ExtractAnthropicSessionHeaderID(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	for _, header := range anthropicSessionIDHeaders {
+		if sessionID := sanitizeSessionID(c.GetHeader(header)); sessionID != "" {
+			return sessionID
+		}
+	}
+	return ""
+}
+
 // ExtractClientSessionID resolves the explicit client-provided session identifier from
 // request headers for usage-log correlation and returns it sanitized. It is
 // protocol-agnostic and shared by every gateway handler so all supported protocols

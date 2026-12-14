@@ -1004,6 +1004,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	}
 
 	body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingService, s.billingService, account, body, incompleteProtocolOpenAIResponses)
+	body, injectedSub2APICacheKey := maybeInjectSub2APIResponsesPromptCacheKey(c, account, body, "")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -1062,8 +1063,12 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		}
 		apiKeyID := getAPIKeyIDFromContext(c)
 		// 先保存客户端原始值，再做 compact 补充，避免后续统一隔离时读到已处理的值。
-		clientSessionID := strings.TrimSpace(req.Header.Get("session_id"))
-		clientConversationID := strings.TrimSpace(req.Header.Get("conversation_id"))
+		clientSessionID := sanitizeSessionID(req.Header.Get("session_id"))
+		clientConversationID := sanitizeSessionID(req.Header.Get("conversation_id"))
+		normalizedHeaderSession := ""
+		if clientSessionID == "" && clientConversationID == "" {
+			normalizedHeaderSession = sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+		}
 		if isOpenAIResponsesCompactPath(c) {
 			req.Header.Set("accept", "application/json")
 			if req.Header.Get("version") == "" {
@@ -1080,7 +1085,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		}
 		// 用隔离后的 session 标识符覆盖客户端透传值，防止跨用户会话碰撞。
 		if clientSessionID == "" {
+			clientSessionID = normalizedHeaderSession
+		}
+		if clientSessionID == "" {
 			clientSessionID = promptCacheKey
+		}
+		if clientConversationID == "" {
+			clientConversationID = normalizedHeaderSession
 		}
 		if clientConversationID == "" {
 			clientConversationID = promptCacheKey
@@ -1091,11 +1102,14 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		if clientConversationID != "" {
 			req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientConversationID))
 		}
-	} else if isOpenAIResponsesCompactPath(c) {
-		// 透传白名单会放行客户端的 Accept: text/event-stream；compact 上游是
-		// unary JSON 协议，API-key 账号同样强制 Accept，避免上游按 SSE 返回
-		// （#3777 期望行为 4）。
-		req.Header.Set("accept", "application/json")
+	} else {
+		applyOpenAIAPIKeyOutboundSessionHeaders(c, account, body, "", injectedSub2APICacheKey, req.Header)
+		if isOpenAIResponsesCompactPath(c) {
+			// 透传白名单会放行客户端的 Accept: text/event-stream；compact 上游是
+			// unary JSON 协议，API-key 账号同样强制 Accept，避免上游按 SSE 返回
+			// （#3777 期望行为 4）。
+			req.Header.Set("accept", "application/json")
+		}
 	}
 
 	// 透传模式也支持账户自定义 User-Agent 与 ForceCodexCLI 兜底。

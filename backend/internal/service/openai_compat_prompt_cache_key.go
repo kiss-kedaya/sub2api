@@ -62,10 +62,6 @@ func deriveCompatPromptCacheKey(req *apicompat.ChatCompletionsRequest, mappedMod
 		buf = append(buf, "|reasoning_effort="...)
 		buf = append(buf, strings.TrimSpace(req.ReasoningEffort)...)
 	}
-	if len(req.ToolChoice) > 0 {
-		buf = append(buf, "|tool_choice="...)
-		buf = appendCompatSeedJSON(buf, jsonView(req.ToolChoice), scratch)
-	}
 	if len(req.Tools) > 0 {
 		if raw, err := json.Marshal(req.Tools); err == nil {
 			buf = append(buf, "|tools="...)
@@ -79,18 +75,27 @@ func deriveCompatPromptCacheKey(req *apicompat.ChatCompletionsRequest, mappedMod
 		}
 	}
 
+	systemPrefixOpen := true
 	firstUserCaptured := false
 	for _, msg := range req.Messages {
 		switch strings.TrimSpace(msg.Role) {
-		case "system":
-			buf = append(buf, "|system="...)
-			buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
+		case "system", "developer":
+			if systemPrefixOpen {
+				buf = append(buf, "|system="...)
+				buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
+			}
 		case "user":
+			systemPrefixOpen = false
 			if !firstUserCaptured {
 				buf = append(buf, "|first_user="...)
 				buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
 				firstUserCaptured = true
 			}
+		default:
+			systemPrefixOpen = false
+		}
+		if !systemPrefixOpen && firstUserCaptured {
+			break
 		}
 	}
 	scratch.outBuf = buf

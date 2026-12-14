@@ -497,6 +497,28 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_DefaultDisabledUsesLega
 	require.NoError(t, store.BindResponseAccount(ctx, groupID, "resp_disabled_001", 36001, time.Hour))
 	require.False(t, svc.isOpenAIAdvancedSchedulerEnabled(ctx))
 
+	// Without previous_response_id, default-disabled still falls through to legacy load awareness.
+	selectionLegacy, decisionLegacy, err := svc.SelectAccountWithScheduler(
+		ctx,
+		&groupID,
+		"",
+		"",
+		"gpt-5.1",
+		nil,
+		OpenAIUpstreamTransportAny,
+		false,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, selectionLegacy)
+	require.NotNil(t, selectionLegacy.Account)
+	require.Equal(t, int64(36002), selectionLegacy.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decisionLegacy.Layer)
+	require.False(t, decisionLegacy.StickyPreviousHit)
+	if selectionLegacy.ReleaseFunc != nil {
+		selectionLegacy.ReleaseFunc()
+	}
+
+	// With a bound previous_response_id, the legacy path honors previous_response_id affinity.
 	selection, decision, err := svc.SelectAccountWithScheduler(
 		ctx,
 		&groupID,
@@ -510,9 +532,12 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_DefaultDisabledUsesLega
 	require.NoError(t, err)
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Account)
-	require.Equal(t, int64(36002), selection.Account.ID)
-	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decision.Layer)
-	require.False(t, decision.StickyPreviousHit)
+	require.Equal(t, int64(36001), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerPreviousResponse, decision.Layer)
+	require.True(t, decision.StickyPreviousHit)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
 }
 
 // Regression: the legacy load-batch path had two bare ErrNoAvailableAccounts

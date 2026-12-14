@@ -270,6 +270,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 			}
 		}
 	}
+	if isSub2APIUpstreamAccount(account) {
+		applyOpenAIAPIKeyOutboundSessionHeaders(c, account, body, "", "", upstreamReq.Header)
+	}
 	if userAgent != "" {
 		upstreamReq.Header.Set("user-agent", userAgent)
 	}

@@ -1150,7 +1150,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 	// 终检否决的账号不得成为新的粘性目标；无门保持既有 eager 绑定与 TTL）
 	// Set sticky session binding (deferred until terminal admission under a profit gate)
 	if sessionHash != "" && !gatewayProfitControlGateActive(ctx) {
-		_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, selected.ID, openaiStickySessionTTL)
+		_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, selected.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
 	}
 
 	return hydrated, nil
@@ -1694,7 +1694,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					return nil, true, selectErr
 				}
 				if sessionHash != "" && !stickySpillover && !gatewayProfitControlGateActive(ctx) {
-					_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, fresh.ID, openaiStickySessionTTL)
+					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
 				}
 				return selection, true, nil
 			}
@@ -1737,7 +1737,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					return nil, selectErr
 				}
 				if sessionHash != "" && !stickySpillover && !gatewayProfitControlGateActive(ctx) {
-					_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, fresh.ID, openaiStickySessionTTL)
+					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
 				}
 				return selection, nil
 			}

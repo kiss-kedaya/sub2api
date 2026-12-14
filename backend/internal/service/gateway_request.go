@@ -68,9 +68,10 @@ var (
 // 仅在 GenerateSessionHash 第 3 级 fallback（消息内容 hash）时混入，
 // 避免不同用户发送相同消息产生相同 hash 导致账号集中。
 type SessionContext struct {
-	ClientIP  string
-	UserAgent string
-	APIKeyID  int64
+	ClientIP        string
+	UserAgent       string
+	APIKeyID        int64
+	HeaderSessionID string
 }
 
 type jsonRange struct {

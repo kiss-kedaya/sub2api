@@ -764,11 +764,13 @@ func streamSessionSeedMessagesFast(h *sessionSeedStreamHasher, root []byte, root
 }
 
 func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) bool {
+	systemPrefixOpen := true
 	firstUserCaptured := false
 
 	return jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
 		if root[elemStart] != '{' {
-			return true
+			systemPrefixOpen = false
+			return !firstUserCaptured
 		}
 		var roleRaw, contentRaw, typeRaw, textRaw string
 		var hasRole, hasContent, hasType, hasText bool
@@ -778,17 +780,7 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 				if !hasRole {
 					roleRaw = rootStr[valStart:valEnd]
 					hasRole = true
-					if firstUserCaptured {
-						if hasContent {
-							return false
-						}
-						if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
-							r := roleRaw[1 : len(roleRaw)-1]
-							if r != "system" && r != "developer" {
-								return false
-							}
-						}
-					} else if hasContent && hasType && hasText {
+					if hasContent && hasType && hasText {
 						return false
 					}
 				}
@@ -796,10 +788,7 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 				if !hasContent {
 					contentRaw = rootStr[valStart:valEnd]
 					hasContent = true
-					if firstUserCaptured && hasRole {
-						return false
-					}
-					if !firstUserCaptured && hasRole && hasType && hasText {
+					if hasRole && hasType && hasText {
 						return false
 					}
 				}
@@ -824,12 +813,12 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 		})
 		if !mOK {
 			item := gjson.Parse(rootStr[elemStart:elemEnd])
-			out, nextUser := appendSessionSeedInputItemGJSON(scratch.outBuf[:0], item, firstUserCaptured, scratch)
+			out, nextSys, nextUser := appendSessionSeedInputItemGJSON(scratch.outBuf[:0], item, systemPrefixOpen, firstUserCaptured, scratch)
 			scratch.outBuf = out
 			h.writePayloadBytes(out)
 			scratch.outBuf = scratch.outBuf[:0]
-			firstUserCaptured = nextUser
-			return true
+			systemPrefixOpen, firstUserCaptured = nextSys, nextUser
+			return systemPrefixOpen || !firstUserCaptured
 		}
 
 		role := ""
@@ -838,12 +827,15 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 		}
 		switch role {
 		case "system", "developer":
-			if hasContent {
-				h.writeCompatField("|system=", contentRaw, scratch)
-			} else {
-				h.writePayloadString("|system=")
+			if systemPrefixOpen {
+				if hasContent {
+					h.writeCompatField("|system=", contentRaw, scratch)
+				} else {
+					h.writePayloadString("|system=")
+				}
 			}
 		case "user":
+			systemPrefixOpen = false
 			if !firstUserCaptured {
 				if hasContent {
 					h.writeCompatField("|first_user=", contentRaw, scratch)
@@ -852,8 +844,11 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 				}
 				firstUserCaptured = true
 			}
+		default:
+			systemPrefixOpen = false
 		}
 		if !firstUserCaptured && hasType && jsonAnyRawStringValue(typeRaw) == "input_text" {
+			systemPrefixOpen = false
 			h.writePayloadString("|first_user=")
 			if hasText {
 				if len(textRaw) >= 2 && textRaw[0] == '"' && textRaw[len(textRaw)-1] == '"' && strings.IndexByte(textRaw[1:len(textRaw)-1], '\\') < 0 {
@@ -867,7 +862,7 @@ func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr
 			}
 			firstUserCaptured = true
 		}
-		return true
+		return systemPrefixOpen || !firstUserCaptured
 	})
 }
 
@@ -1118,11 +1113,13 @@ func appendSessionSeedMessagesGJSON(out []byte, msgs gjson.Result, scratch *cano
 
 func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) []byte {
 	base := len(out)
+	systemPrefixOpen := true
 	firstUserCaptured := false
 
 	walkOK := jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
 		if root[elemStart] != '{' {
-			return true
+			systemPrefixOpen = false
+			return !firstUserCaptured
 		}
 		var roleRaw, contentRaw, typeRaw, textRaw string
 		var hasRole, hasContent, hasType, hasText bool
@@ -1132,17 +1129,7 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 				if !hasRole {
 					roleRaw = rootStr[valStart:valEnd]
 					hasRole = true
-					if firstUserCaptured {
-						if hasContent {
-							return false
-						}
-						if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
-							r := roleRaw[1 : len(roleRaw)-1]
-							if r != "system" && r != "developer" {
-								return false
-							}
-						}
-					} else if hasContent && hasType && hasText {
+					if hasContent && hasType && hasText {
 						return false
 					}
 				}
@@ -1150,10 +1137,7 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 				if !hasContent {
 					contentRaw = rootStr[valStart:valEnd]
 					hasContent = true
-					if firstUserCaptured && hasRole {
-						return false
-					}
-					if !firstUserCaptured && hasRole && hasType && hasText {
+					if hasRole && hasType && hasText {
 						return false
 					}
 				}
@@ -1178,8 +1162,8 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 		})
 		if !mOK {
 			item := gjson.Parse(rootStr[elemStart:elemEnd])
-			out, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, firstUserCaptured, scratch)
-			return true
+			out, systemPrefixOpen, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, systemPrefixOpen, firstUserCaptured, scratch)
+			return systemPrefixOpen || !firstUserCaptured
 		}
 
 		role := ""
@@ -1188,11 +1172,14 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 		}
 		switch role {
 		case "system", "developer":
-			out = append(out, "|system="...)
-			if hasContent {
-				out = appendCompatSeedJSON(out, contentRaw, scratch)
+			if systemPrefixOpen {
+				out = append(out, "|system="...)
+				if hasContent {
+					out = appendCompatSeedJSON(out, contentRaw, scratch)
+				}
 			}
 		case "user":
+			systemPrefixOpen = false
 			if !firstUserCaptured {
 				out = append(out, "|first_user="...)
 				if hasContent {
@@ -1200,15 +1187,18 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 				}
 				firstUserCaptured = true
 			}
+		default:
+			systemPrefixOpen = false
 		}
 		if !firstUserCaptured && hasType && jsonAnyRawStringValue(typeRaw) == "input_text" {
+			systemPrefixOpen = false
 			out = append(out, "|first_user="...)
 			if hasText {
 				out = appendGJSONRawAsString(out, textRaw)
 			}
 			firstUserCaptured = true
 		}
-		return true
+		return systemPrefixOpen || !firstUserCaptured
 	})
 	if walkOK {
 		return out
@@ -1216,14 +1206,17 @@ func appendSessionSeedInputFast(out []byte, root []byte, rootStr string, arrStar
 	return appendSessionSeedInputGJSON(out[:base], gjson.Parse(rootStr[arrStart:arrEnd]), scratch)
 }
 
-func appendSessionSeedInputItemGJSON(out []byte, item gjson.Result, firstUserCaptured bool, scratch *canonScratch) ([]byte, bool) {
+func appendSessionSeedInputItemGJSON(out []byte, item gjson.Result, systemPrefixOpen, firstUserCaptured bool, scratch *canonScratch) ([]byte, bool, bool) {
 	switch item.Get("role").String() {
 	case "system", "developer":
-		out = append(out, "|system="...)
-		if c := item.Get("content"); c.Exists() {
-			out = appendCompatSeedJSON(out, c.Raw, scratch)
+		if systemPrefixOpen {
+			out = append(out, "|system="...)
+			if c := item.Get("content"); c.Exists() {
+				out = appendCompatSeedJSON(out, c.Raw, scratch)
+			}
 		}
 	case "user":
+		systemPrefixOpen = false
 		if !firstUserCaptured {
 			out = append(out, "|first_user="...)
 			if c := item.Get("content"); c.Exists() {
@@ -1231,22 +1224,26 @@ func appendSessionSeedInputItemGJSON(out []byte, item gjson.Result, firstUserCap
 			}
 			firstUserCaptured = true
 		}
+	default:
+		systemPrefixOpen = false
 	}
 	if !firstUserCaptured && item.Get("type").String() == "input_text" {
+		systemPrefixOpen = false
 		out = append(out, "|first_user="...)
 		if text := item.Get("text").String(); text != "" {
 			out = append(out, text...)
 		}
 		firstUserCaptured = true
 	}
-	return out, firstUserCaptured
+	return out, systemPrefixOpen, firstUserCaptured
 }
 
 func appendSessionSeedInputGJSON(out []byte, inp gjson.Result, scratch *canonScratch) []byte {
+	systemPrefixOpen := true
 	firstUserCaptured := false
 	inp.ForEach(func(_, item gjson.Result) bool {
-		out, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, firstUserCaptured, scratch)
-		return true
+		out, systemPrefixOpen, firstUserCaptured = appendSessionSeedInputItemGJSON(out, item, systemPrefixOpen, firstUserCaptured, scratch)
+		return systemPrefixOpen || !firstUserCaptured
 	})
 	return out
 }

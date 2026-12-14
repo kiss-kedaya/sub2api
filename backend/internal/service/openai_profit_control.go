@@ -416,12 +416,14 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 		return nil
 	}
+	var replaceable []int64
 	if existingAccountID > 0 && existingAccountID != accountID {
 		if !s.stickySessionShouldYieldToFailover(ctx, existingAccountID) {
 			return nil
 		}
+		replaceable = []int64{existingAccountID}
 	}
-	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
+	return s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, accountID, replaceable, s.openAIStickySessionTTL())
 }
 
 func (s *OpenAIGatewayService) stickySessionShouldYieldToFailover(ctx context.Context, accountID int64) bool {
