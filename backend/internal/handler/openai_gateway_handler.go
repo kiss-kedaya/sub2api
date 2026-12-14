@@ -141,30 +141,7 @@ func openAIWSIngressEndedByClient(ctx context.Context, c *gin.Context, err error
 }
 
 func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping service.ChannelMappingResult, requestedModel, upstreamModel string) string {
-	billingModel := ""
-	if result != nil {
-		billingModel = strings.TrimSpace(result.BillingModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(upstreamModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(requestedModel)
-	}
-
-	requestedModel = strings.TrimSpace(requestedModel)
-	switch mapping.BillingModelSource {
-	case service.BillingModelSourceRequested:
-		if requestedModel != "" {
-			billingModel = requestedModel
-		}
-	case service.BillingModelSourceChannelMapped:
-		mappedModel := strings.TrimSpace(mapping.MappedModel)
-		if mappedModel != "" && mappedModel != requestedModel {
-			billingModel = mappedModel
-		}
-	}
-	return billingModel
+	return service.ResolveOpenAIWSTurnBillingModel(result, mapping, requestedModel, upstreamModel)
 }
 
 // openAIChannelForwardModel returns the model used for upstream capability
@@ -712,6 +689,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	responsesPricingKind := service.BillingRequestKindToken
+	if imageIntent {
+		responsesPricingKind = service.BillingRequestKindImage
+	}
+	responsesPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, responsesPricingKind, "", "",
+	)
+	if responsesPricingGuard.Reject {
+		writeOpenAIPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferResponsesPricingGuard := responsesPricingGuard.DeferToPostSelection
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
@@ -870,8 +859,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		routeGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
+			routeGroupChanged = changed
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -957,6 +948,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if deferResponsesPricingGuard || routeGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, responsesPricingKind, imageSize, "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
+				writeOpenAIPricingUnavailableError(h, c, streamStarted)
+				return
+			}
+		}
 		if previousResponseID != "" && requestPlatform == service.PlatformOpenAI && !account.IsOpenAIApiKey() {
 			// The public Responses HTTP API supports previous_response_id on API-key
 			// accounts. OAuth/SetupToken upstreams do not, so keep searching instead
@@ -1561,6 +1563,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	msgPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMappingMsg, nil, reqModel, service.BillingRequestKindToken, "", "",
+	)
+	if msgPricingGuard.Reject {
+		writeOpenAIAnthropicPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferMsgPricingGuard := msgPricingGuard.DeferToPostSelection
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
@@ -1695,8 +1705,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			true,
 			requestPlatform,
 		)
+		msgRouteGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
+			msgRouteGroupChanged = changed
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMappingMsg, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -1760,6 +1772,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if deferMsgPricingGuard || msgRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMappingMsg, account, reqModel, service.BillingRequestKindToken, "", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
+				writeOpenAIAnthropicPricingUnavailableError(h, c, streamStarted)
+				return
+			}
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
@@ -3474,6 +3497,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
+	wsPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		ctx, apiKey, subscription, channelMappingWS, nil, reqModel, service.BillingRequestKindToken, "", "",
+	)
+	if wsPricingGuard.Reject {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage)
+		return
+	}
+	deferWSPricingGuard := wsPricingGuard.DeferToPostSelection
 	turn1InflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, firstMessage))
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_failed", zap.Error(inflightErr))
@@ -3646,7 +3677,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		wsRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			wsRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			isTurn1 := nextInitialTurn.Load() == 1
 			binding := keyRouteBinding{
 				Previous:     apiKey,
@@ -3709,6 +3742,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if deferWSPricingGuard || wsRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				ctx, apiKey, subscription, channelMappingWS, account, reqModel, service.BillingRequestKindToken, "", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage)
+				return
+			}
+		}
 		accountMaxConcurrency := account.Concurrency
 		if selection.WaitPlan != nil && selection.WaitPlan.MaxConcurrency > 0 {
 			accountMaxConcurrency = selection.WaitPlan.MaxConcurrency
@@ -4119,6 +4162,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+					}
+					turnPricingMapping := channelMappingWS
+					if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn {
+						turnPricingMapping = snap.mapping
+					} else if turn > 1 && turnKey != nil {
+						turnPricingMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(turnBillingCtx, turnKey.GroupID, turnModel)
+					}
+					turnPricingKind := service.BillingRequestKindToken
+					if turnImageIntent {
+						turnPricingKind = service.BillingRequestKindImage
+					}
+					if turnPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+						turnBillingCtx, turnKey, subscription, turnPricingMapping, account, turnModel, turnPricingKind, "", "",
+					); turnPricingGuard.Reject {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage, nil)
 					}
 					reservedInflightThisCall := false
 					if turn > 1 || !turnInflight.has(turn) {

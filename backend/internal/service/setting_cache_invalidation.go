@@ -210,6 +210,7 @@ func (s *SettingService) handleRemoteSettingsChanged() {
 	}
 	s.invalidateZeroOutputBillingSettingsCache()
 	s.invalidateMaxOutputTokensCapSettingsCache()
+	s.invalidateBillingPricingGuardSettingsCache()
 	s.notifySettingsChanged()
 	s.notifyChannelMonitorRuntimeListeners()
 }

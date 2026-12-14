@@ -1459,6 +1459,167 @@
               </SettingPanel>
             </SettingsSection>
 
+            <!-- 缺失定价守卫与计费回退策略 (#1158 / #1159) -->
+            <SettingsSection
+              id="settings-gateway-pricing-guard"
+              :title="t('admin.settings.gatewayForwarding.pricingGuardTitle')"
+              :description="t('admin.settings.gatewayForwarding.pricingGuardDescription')"
+            >
+              <SettingPanel>
+                <SettingGroup flush>
+                  <SettingRow
+                    :label="t('admin.settings.gatewayForwarding.pricingGuardMode')"
+                    :hint="t('admin.settings.gatewayForwarding.pricingGuardModeHint')"
+                    :on="form.billing_pricing_guard_settings.mode !== 'legacy'"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <div class="w-full max-w-xs" data-testid="pricing-guard-mode-select">
+                        <Select
+                          v-model="form.billing_pricing_guard_settings.mode"
+                          :options="pricingGuardModeOptions"
+                          :searchable="false"
+                        />
+                      </div>
+                    </template>
+                    <template #status>
+                      <div
+                        v-if="form.billing_pricing_guard_settings.mode === 'reject'"
+                        data-testid="pricing-guard-reject-warning"
+                        class="mb-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-default"
+                      >
+                        <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-warning" />
+                        <span>{{ t('admin.settings.gatewayForwarding.pricingGuardRejectWarning') }}</span>
+                      </div>
+                    </template>
+                  </SettingRow>
+
+                  <SettingRow
+                    :label="t('admin.settings.gatewayForwarding.pricingGuardFallbackPolicy')"
+                    :hint="t('admin.settings.gatewayForwarding.pricingGuardFallbackPolicyHint')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <div class="w-full max-w-xs" data-testid="pricing-guard-fallback-policy-select">
+                        <Select
+                          v-model="form.billing_pricing_guard_settings.fallback_policy"
+                          :options="pricingGuardFallbackPolicyOptions"
+                          :searchable="false"
+                        />
+                      </div>
+                    </template>
+                  </SettingRow>
+
+                  <SettingRow
+                    :label="t('admin.settings.gatewayForwarding.pricingGuardFreeModels')"
+                    :hint="t('admin.settings.gatewayForwarding.pricingGuardFreeModelsHint')"
+                    :on="form.billing_pricing_guard_settings.free_models.length > 0"
+                    :in-summary="false"
+                  >
+                    <template #fields>
+                      <div class="flex flex-wrap gap-2">
+                        <UInput
+                          v-model="pricingGuardFreeModelDraft"
+                          type="text"
+                          class="min-w-0 flex-1 font-mono"
+                          :placeholder="t('admin.settings.gatewayForwarding.pricingGuardFreeModelsPlaceholder')"
+                          data-testid="pricing-guard-free-model-input"
+                          @keyup.enter.prevent="addPricingGuardFreeModel"
+                        />
+                        <UButton
+                          color="neutral"
+                          variant="outline"
+                          size="sm"
+                          :label="t('common.add', 'Add')"
+                          @click="addPricingGuardFreeModel"
+                        />
+                      </div>
+                      <div v-if="form.billing_pricing_guard_settings.free_models.length > 0" class="flex flex-wrap gap-1.5 pt-1">
+                        <UBadge
+                          v-for="modelName in form.billing_pricing_guard_settings.free_models"
+                          :key="modelName"
+                          color="info"
+                          variant="subtle"
+                          class="gap-1 font-mono"
+                        >
+                          <span>{{ modelName }}</span>
+                          <button
+                            type="button"
+                            class="ml-0.5 text-muted hover:text-highlighted"
+                            :aria-label="t('common.remove', 'Remove')"
+                            @click="removePricingGuardFreeModel(modelName)"
+                          >
+                            ×
+                          </button>
+                        </UBadge>
+                      </div>
+                    </template>
+                  </SettingRow>
+
+                  <SettingRow
+                    :label="t('admin.settings.gatewayForwarding.pricingGuardGroupOverrides')"
+                    :hint="t('admin.settings.gatewayForwarding.pricingGuardGroupOverridesHint')"
+                    :on="pricingGuardGroupOverrideRows.length > 0"
+                    :in-summary="false"
+                  >
+                    <template #fields>
+                      <div class="space-y-2">
+                        <div
+                          v-for="row in pricingGuardGroupOverrideRows"
+                          :key="row.groupId"
+                          class="flex flex-wrap items-center gap-2 rounded-xl border border-default bg-elevated/40 p-2.5"
+                        >
+                          <span class="min-w-[5rem] font-mono text-xs font-semibold text-highlighted">
+                            #{{ row.groupId }}
+                          </span>
+                          <div class="w-36">
+                            <Select
+                              :model-value="row.mode"
+                              :options="pricingGuardOverrideModeOptions"
+                              :searchable="false"
+                              @update:model-value="updatePricingGuardGroupOverride(row.groupId, 'mode', String($event ?? ''))"
+                            />
+                          </div>
+                          <div class="w-40">
+                            <Select
+                              :model-value="row.fallback_policy"
+                              :options="pricingGuardOverrideFallbackOptions"
+                              :searchable="false"
+                              @update:model-value="updatePricingGuardGroupOverride(row.groupId, 'fallback_policy', String($event ?? ''))"
+                            />
+                          </div>
+                          <UButton
+                            color="error"
+                            variant="soft"
+                            size="xs"
+                            :label="t('common.remove', 'Remove')"
+                            @click="removePricingGuardGroupOverride(row.groupId)"
+                          />
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <UInput
+                            v-model="pricingGuardNewOverrideGroupId"
+                            type="number"
+                            min="1"
+                            class="w-36 font-mono tabular-nums"
+                            :placeholder="t('admin.settings.gatewayForwarding.pricingGuardGroupIdPlaceholder')"
+                          />
+                          <UButton
+                            color="neutral"
+                            variant="outline"
+                            size="sm"
+                            :label="t('admin.settings.gatewayForwarding.pricingGuardAddGroupOverride')"
+                            @click="addPricingGuardGroupOverride"
+                          />
+                        </div>
+                      </div>
+                    </template>
+                  </SettingRow>
+                </SettingGroup>
+              </SettingPanel>
+            </SettingsSection>
+
             <!-- OpenAI 实验调度策略与 10 维微观权重 -->
             <SettingsSection
               id="settings-gateway-experimental-scheduler"
@@ -2400,6 +2561,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import AdvancedEngineeringPanel from "@/views/admin/settings/AdvancedEngineeringPanel.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
@@ -2516,4 +2678,93 @@ const {
   wsTestResult,
   zeroOutputDefaultPolicyOptions,
 } = useSettingsContext();
+
+const pricingGuardFreeModelDraft = ref("");
+const pricingGuardNewOverrideGroupId = ref("");
+
+const pricingGuardModeOptions = computed(() => [
+  { value: "legacy", label: t("admin.settings.gatewayForwarding.pricingGuardModes.legacy") },
+  { value: "allow_warn", label: t("admin.settings.gatewayForwarding.pricingGuardModes.allow_warn") },
+  { value: "reject", label: t("admin.settings.gatewayForwarding.pricingGuardModes.reject") },
+]);
+
+const pricingGuardFallbackPolicyOptions = computed(() => [
+  { value: "default", label: t("admin.settings.gatewayForwarding.pricingGuardFallbacks.default") },
+  { value: "mapping_chain", label: t("admin.settings.gatewayForwarding.pricingGuardFallbacks.mapping_chain") },
+  { value: "strict", label: t("admin.settings.gatewayForwarding.pricingGuardFallbacks.strict") },
+]);
+
+const pricingGuardOverrideModeOptions = computed(() => [
+  { value: "", label: t("admin.settings.gatewayForwarding.pricingGuardInheritGlobal") },
+  ...pricingGuardModeOptions.value,
+]);
+
+const pricingGuardOverrideFallbackOptions = computed(() => [
+  { value: "", label: t("admin.settings.gatewayForwarding.pricingGuardInheritGlobal") },
+  ...pricingGuardFallbackPolicyOptions.value,
+]);
+
+const pricingGuardGroupOverrideRows = computed(() =>
+  Object.entries(form.billing_pricing_guard_settings.group_overrides || {})
+    .map(([groupId, ov]) => ({
+      groupId,
+      mode: ov?.mode ?? "",
+      fallback_policy: ov?.fallback_policy ?? "",
+    }))
+    .sort((a, b) => Number(a.groupId) - Number(b.groupId)),
+);
+
+function addPricingGuardFreeModel() {
+  const value = pricingGuardFreeModelDraft.value.trim();
+  if (!value) return;
+  const exists = form.billing_pricing_guard_settings.free_models.some(
+    (m) => m.toLowerCase() === value.toLowerCase(),
+  );
+  if (!exists) {
+    form.billing_pricing_guard_settings.free_models.push(value);
+  }
+  pricingGuardFreeModelDraft.value = "";
+}
+
+function removePricingGuardFreeModel(modelName: string) {
+  form.billing_pricing_guard_settings.free_models =
+    form.billing_pricing_guard_settings.free_models.filter((m) => m !== modelName);
+}
+
+function addPricingGuardGroupOverride() {
+  const id = Number(pricingGuardNewOverrideGroupId.value);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const key = String(id);
+  if (!form.billing_pricing_guard_settings.group_overrides[key]) {
+    form.billing_pricing_guard_settings.group_overrides[key] = {
+      mode: "allow_warn",
+      fallback_policy: "",
+    };
+  }
+  pricingGuardNewOverrideGroupId.value = "";
+}
+
+function updatePricingGuardGroupOverride(
+  groupId: string,
+  field: "mode" | "fallback_policy",
+  value: string,
+) {
+  const current = form.billing_pricing_guard_settings.group_overrides[groupId] || {};
+  if (field === "mode") {
+    current.mode = (value === "legacy" || value === "allow_warn" || value === "reject" ? value : "") as
+      | "legacy"
+      | "allow_warn"
+      | "reject"
+      | "";
+  } else {
+    current.fallback_policy = (
+      value === "default" || value === "strict" || value === "mapping_chain" ? value : ""
+    ) as "default" | "strict" | "mapping_chain" | "";
+  }
+  form.billing_pricing_guard_settings.group_overrides[groupId] = { ...current };
+}
+
+function removePricingGuardGroupOverride(groupId: string) {
+  delete form.billing_pricing_guard_settings.group_overrides[groupId];
+}
 </script>

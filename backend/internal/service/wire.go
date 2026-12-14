@@ -1300,6 +1300,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAccountUsageService,
 	ProvideAccountTestService,
 	ProvideUpstreamBillingProbeService,
+	NewPricingIntegrityService,
 	ProvideModelWhitelistAutoSyncService,
 	ProvideOllamaCloudUsageService,
 	ProvideSettingService,

@@ -1,6 +1,9 @@
 package service
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // 计费看门狗用的只读指标。
 //
@@ -97,4 +100,18 @@ func (s *BillingAnomalySnapshot) ZeroCostRequestDelta() float64 {
 		return 0
 	}
 	return float64(s.ZeroCostRequests - s.PreviousWindowZeroCostRequests)
+}
+
+// BillingZeroCostSummaryItem identifies one top genuine zero-cost (model, group)
+// contributor for firing-only alert descriptions.
+type BillingZeroCostSummaryItem struct {
+	Model   string
+	GroupID int64
+	Count   int64
+}
+
+// OpsBillingZeroCostSummaryReader is an optional OpsRepository extension
+// queried ONLY when a zero-cost alert rule is actively firing.
+type OpsBillingZeroCostSummaryReader interface {
+	GetTopZeroCostModels(ctx context.Context, start, end time.Time, groupID *int64, limit int) ([]BillingZeroCostSummaryItem, error)
 }

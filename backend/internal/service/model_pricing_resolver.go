@@ -41,6 +41,10 @@ type ResolvedPricing struct {
 	// 渠道定价原始配置（用于区间模式下获取 ImageOutputPrice）
 	channelPricing *ChannelModelPricing
 
+	// basePricingFound 记录在应用渠道/分组 token 覆盖前，基础价格表（LiteLLM/fallback）
+	// 是否确实返回了非空定价，用于区分“空渠道价卡且无基础价”与“显式 $0 价卡”。
+	basePricingFound bool
+
 	longContextPricingEnabled bool
 }
 
@@ -148,6 +152,7 @@ func (r *ModelPricingResolver) resolveInternal(ctx context.Context, input Pricin
 		BasePricing:            basePricing,
 		Source:                 source,
 		SupportsCacheBreakdown: basePricing != nil && basePricing.SupportsCacheBreakdown,
+		basePricingFound:       basePricing != nil,
 	}
 	resolved.longContextPricingEnabled = longContextPricingEnabled
 
@@ -175,6 +180,7 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 		return resolved
 	}
 	resolved.BasePricing, _ = r.resolveBasePricing(model)
+	resolved.basePricingFound = resolved.BasePricing != nil
 	resolved.SupportsCacheBreakdown = resolved.BasePricing != nil && resolved.BasePricing.SupportsCacheBreakdown
 	r.applyTokenOverrides(config, resolved)
 	return resolved

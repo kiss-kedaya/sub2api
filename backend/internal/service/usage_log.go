@@ -22,6 +22,10 @@ const (
 	DiagFlagUpstreamAccepted     int16 = 1 << 6
 	DiagFlagPolicyRefusal        int16 = 1 << 7
 	DiagFlagCancelGuardTriggered int16 = 1 << 8
+	DiagFlagExplicitFree         int16 = 1 << 9  // 512: 显式 $0 定价 / rate_multiplier=0 / 配置免费模型
+	DiagFlagPricingMissing       int16 = 1 << 10 // 1024: ErrModelPricingUnavailable 兜底 $0
+	DiagFlagBillingFallback      int16 = 1 << 11 // 2048: 主计费模型无价回退到候选/具体模型
+	DiagFlagPricingIncomplete    int16 = 1 << 12 // 4096: 计费模式/阶梯缺失或定价计算异常
 )
 
 type RequestType int16

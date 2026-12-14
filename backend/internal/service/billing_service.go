@@ -2975,3 +2975,52 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 		return 0, false
 	}
 }
+
+// IsCatalogDegraded reports whether the underlying dynamic pricing catalog is
+// empty or failed its latest refresh. Callers such as the missing-price guard
+// fail-open when this returns true.
+func (s *BillingService) IsCatalogDegraded() bool {
+	if s == nil {
+		return true
+	}
+	if s.pricingService == nil {
+		return false
+	}
+	return s.pricingService.IsCatalogDegraded()
+}
+
+// HasDefaultImagePricing reports whether the model has a known built-in or
+// catalog image price (OutputCostPerImage or Grok imagine defaults).
+func (s *BillingService) HasDefaultImagePricing(model string) bool {
+	if s == nil {
+		return false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	if _, ok := getDefaultGrokImagineImagePrice(model, ImageBillingSize2K); ok {
+		return true
+	}
+	if s.pricingService != nil {
+		if p := s.pricingService.GetModelPricing(strings.ToLower(model)); p != nil && (p.OutputCostPerImage > 0 || p.OutputCostPerImageToken > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasDefaultVideoPricing reports whether the model has a known built-in video price.
+func (s *BillingService) HasDefaultVideoPricing(model string) bool {
+	if s == nil {
+		return false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	if _, ok := getDefaultGrokImagineVideoPrice(model, VideoBillingResolution480P); ok {
+		return true
+	}
+	return false
+}

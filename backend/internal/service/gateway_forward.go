@@ -1176,23 +1176,10 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	return s.channelService.IsModelRestricted(ctx, *groupID, billingModel)
 }
 
-// billingModelForRestriction 根据计费基准确定限制检查使用的模型。
+// billingModelForRestriction 根据计费基准确定限制检查使用的模型（委托统一解析器）。
 // upstream 返回空（需逐账号检查）。
 func billingModelForRestriction(source, requestedModel, channelMappedModel string) string {
-	switch source {
-	case BillingModelSourceRequested:
-		return requestedModel
-	case BillingModelSourceUpstream:
-		return ""
-	case BillingModelSourceResponse:
-		// The response is not available during dispatch; use mapped pricing
-		// for restriction prechecks and decide billing after the response.
-		return channelMappedModel
-	case BillingModelSourceChannelMapped:
-		return channelMappedModel
-	default:
-		return channelMappedModel
-	}
+	return ResolveBillingModelForRestriction(source, requestedModel, channelMappedModel)
 }
 
 // isUpstreamModelRestrictedByChannel 检查账号映射后的上游模型是否受渠道定价限制。

@@ -8,7 +8,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-var _ service.OpsBillingStockReader = (*opsRepository)(nil)
+var (
+	_ service.OpsBillingStockReader           = (*opsRepository)(nil)
+	_ service.OpsBillingZeroCostSummaryReader = (*opsRepository)(nil)
+)
 
 const (
 	// opsBillingDisableIndexOnlyScanSQL prevents PostgreSQL 18 from picking an
@@ -44,6 +47,10 @@ SELECT
     WHERE created_at >= $1 AND created_at < $2
       AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
       AND actual_cost = 0
+      AND total_cost = 0
+      AND billing_type = 0
+      AND COALESCE(rate_multiplier, 1) > 0
+      AND (COALESCE(diag_flags, 0) & 514) = 0
   ) AS zero_cost_requests,
   COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $1 AND created_at < $2), 0) AS window_cost,
   COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $3 AND created_at < $1), 0) AS previous_window_cost,
@@ -51,9 +58,31 @@ SELECT
     WHERE created_at >= $3 AND created_at < $1
       AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
       AND actual_cost = 0
+      AND total_cost = 0
+      AND billing_type = 0
+      AND COALESCE(rate_multiplier, 1) > 0
+      AND (COALESCE(diag_flags, 0) & 514) = 0
   ) AS previous_zero_cost_requests
 FROM usage_logs
 WHERE created_at >= $3 AND created_at < $2`
+
+	opsBillingTopZeroCostModelsSQL = `
+SELECT
+  COALESCE(model, '') AS model,
+  COALESCE(group_id, 0)::bigint AS group_id,
+  COUNT(*)::bigint AS cnt
+FROM usage_logs
+WHERE created_at >= $1 AND created_at < $2
+  AND ($3::bigint IS NULL OR group_id = $3)
+  AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+  AND actual_cost = 0
+  AND total_cost = 0
+  AND billing_type = 0
+  AND COALESCE(rate_multiplier, 1) > 0
+  AND (COALESCE(diag_flags, 0) & 514) = 0
+GROUP BY model, COALESCE(group_id, 0)
+ORDER BY cnt DESC, model ASC
+LIMIT $4`
 )
 
 // GetBillingNegativeBalanceUsers 只查询负余额未删除用户数，避免存量指标误扫 usage_logs。
@@ -224,6 +253,10 @@ SELECT
   COUNT(*) FILTER (
     WHERE (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
       AND actual_cost = 0
+      AND total_cost = 0
+      AND billing_type = 0
+      AND COALESCE(rate_multiplier, 1) > 0
+      AND (COALESCE(diag_flags, 0) & 514) = 0
   ) AS zero_cost_requests,
   COALESCE(SUM(actual_cost), 0)::double precision AS window_cost
 FROM usage_logs
@@ -244,4 +277,59 @@ WHERE created_at >= $1 AND created_at < $2`
 	}
 
 	return nil
+}
+
+// GetTopZeroCostModels returns a bounded top-N summary of genuine zero-cost
+// (model, group_id) buckets. It is ONLY called when a zero-cost alert rule is
+// actively firing, never on healthy evaluation ticks, hard-clamps window width
+// to <= 6h, and runs with enable_indexonlyscan=off inside a read-only snapshot.
+func (r *opsRepository) GetTopZeroCostModels(
+	ctx context.Context,
+	start, end time.Time,
+	groupID *int64,
+	limit int,
+) ([]service.BillingZeroCostSummaryItem, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("nil ops repository")
+	}
+	if !end.After(start) {
+		return nil, fmt.Errorf("invalid top zero-cost window: start=%s end=%s", start, end)
+	}
+	const maxTopZeroCostWindow = 6 * time.Hour
+	if end.Sub(start) > maxTopZeroCostWindow {
+		start = end.Add(-maxTopZeroCostWindow)
+	}
+	if limit <= 0 {
+		limit = 3
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	var groupArg any
+	if groupID != nil && *groupID > 0 {
+		groupArg = *groupID
+	}
+	var items []service.BillingZeroCostSummaryItem
+	err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+		if err := snap.disableIndexOnlyScanForTx(ctx); err != nil {
+			return fmt.Errorf("top zero-cost disable index-only scan: %w", err)
+		}
+		rows, err := snap.querier().QueryContext(ctx, opsBillingTopZeroCostModelsSQL, start, end, groupArg, limit)
+		if err != nil {
+			return fmt.Errorf("top zero-cost query: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var item service.BillingZeroCostSummaryItem
+			if scanErr := rows.Scan(&item.Model, &item.GroupID, &item.Count); scanErr != nil {
+				return fmt.Errorf("top zero-cost scan: %w", scanErr)
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
 }

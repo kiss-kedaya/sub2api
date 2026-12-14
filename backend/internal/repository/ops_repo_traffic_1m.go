@@ -134,6 +134,10 @@ usage_base AS (
     COALESCE(ul.group_id, 0)::bigint AS group_id,
     (ul.input_tokens::bigint + ul.output_tokens::bigint + ul.cache_creation_tokens::bigint + ul.cache_read_tokens::bigint) AS tokens,
     ul.actual_cost AS actual_cost,
+    ul.total_cost AS total_cost,
+    ul.billing_type AS billing_type,
+    ul.rate_multiplier AS rate_multiplier,
+    ul.diag_flags AS diag_flags,
     ul.duration_ms AS duration_ms,
     ul.first_token_ms AS first_token_ms
   FROM usage_logs ul
@@ -153,7 +157,7 @@ usage_agg AS (
     CASE WHEN GROUPING(group_id) = 1 THEN 0::bigint ELSE group_id END AS group_id,
     COUNT(*)::bigint AS success_count,
     COUNT(*) FILTER (WHERE tokens > 0)::bigint AS metered_requests,
-    COUNT(*) FILTER (WHERE tokens > 0 AND actual_cost = 0)::bigint AS zero_cost_requests,
+    COUNT(*) FILTER (WHERE tokens > 0 AND actual_cost = 0 AND total_cost = 0 AND billing_type = 0 AND COALESCE(rate_multiplier, 1) > 0 AND (COALESCE(diag_flags, 0) & 514) = 0)::bigint AS zero_cost_requests,
     COALESCE(SUM(tokens), 0)::bigint AS token_consumed,
     COALESCE(SUM(actual_cost), 0)::numeric(20, 10) AS actual_cost_sum,
     COUNT(duration_ms)::bigint AS duration_sample_count,

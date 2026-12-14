@@ -386,6 +386,18 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		writeBillingErrorResponse(c, err, spec.writeErr)
 		return
 	}
+	bridgePricingKind := service.BillingRequestKindToken
+	if isImageReq(reqModel, channelMapping.MappedModel) {
+		bridgePricingKind = service.BillingRequestKindImage
+	}
+	bridgePricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, bridgePricingKind, service.PlatformOpenAI,
+	)
+	if bridgePricingGuard.Reject {
+		spec.writeErrWithCode(c, http.StatusServiceUnavailable, "billing_configuration_error", "model_pricing_unavailable", service.BillingPricingUnavailableClientMessage)
+		return
+	}
+	deferBridgePricingGuard := bridgePricingGuard.DeferToPostSelection
 	preauthorizationBody := body
 	if channelMapping.Mapped {
 		preauthorizationBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
@@ -492,8 +504,10 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 			selectPlatform = effectiveAPIKeyPlatform(c, apiKey)
 		}
 		selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(requestCtx, apiKey, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0), selectPlatform)
+		bridgeRouteGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
+			bridgeRouteGroupChanged = changed
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -559,6 +573,16 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 			}
 		}
 		account := selection.Account
+		if deferBridgePricingGuard || bridgeRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				requestCtx, apiKey, subscription, channelMapping, account, reqModel, bridgePricingKind, service.PlatformOpenAI,
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				spec.writeErrWithCode(c, http.StatusServiceUnavailable, "billing_configuration_error", "model_pricing_unavailable", service.BillingPricingUnavailableClientMessage)
+				return
+			}
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 		requestCtx = c.Request.Context()
 

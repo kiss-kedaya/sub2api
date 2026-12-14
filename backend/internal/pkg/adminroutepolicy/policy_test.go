@@ -133,6 +133,27 @@ func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 			t.Fatalf("POST /api/v1/admin/accounts/batch 必须保持 step-up，实际 %+v", write)
 		}
 	}
+	billingPreview, ok := Resolve("POST", "/api/v1/admin/channels/billing-preview")
+	if !ok || billingPreview.Class != ClassSecretFree || billingPreview.Reason != ReasonChannelPricingConfig || IsStepUpRequired("POST", "/api/v1/admin/channels/billing-preview") {
+		t.Fatalf("POST /api/v1/admin/channels/billing-preview 应为 secret_free/%s，实际 %+v ok=%v", ReasonChannelPricingConfig, billingPreview, ok)
+	}
+	if IsMachineAllowlisted("POST", "/api/v1/admin/channels/billing-preview") {
+		t.Fatal("POST /api/v1/admin/channels/billing-preview 不得进入机器白名单")
+	}
+	pricingIntegrity, ok := Resolve("GET", "/api/v1/admin/channels/pricing/integrity")
+	if !ok || pricingIntegrity.Class != ClassSecretFree || IsStepUpRequired("GET", "/api/v1/admin/channels/pricing/integrity") {
+		t.Fatalf("GET /api/v1/admin/channels/pricing/integrity 应为 secret_free，实际 %+v ok=%v", pricingIntegrity, ok)
+	}
+	for _, mut := range []struct{ method, path string }{
+		{"POST", "/api/v1/admin/channels"},
+		{"PUT", "/api/v1/admin/channels/1"},
+		{"DELETE", "/api/v1/admin/channels/1"},
+	} {
+		w, ok := Resolve(mut.method, mut.path)
+		if !ok || w.Class != ClassStepUpRequired {
+			t.Fatalf("%s %s 必须保持 step-up，实际 %+v ok=%v", mut.method, mut.path, w, ok)
+		}
+	}
 	groupCacheSummary, ok := Resolve("GET", "/api/v1/admin/accounts/group-cache-summary")
 	if !ok || groupCacheSummary.Class != ClassSecretFree || IsStepUpRequired("GET", "/api/v1/admin/accounts/group-cache-summary") {
 		t.Fatalf("GET /api/v1/admin/accounts/group-cache-summary 应为 secret_free，实际 %+v ok=%v", groupCacheSummary, ok)

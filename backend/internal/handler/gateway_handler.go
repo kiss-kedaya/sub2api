@@ -359,6 +359,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	pricingGuardKind := service.BillingRequestKindToken
+	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
+		pricingGuardKind = service.BillingRequestKindImage
+	}
+	pricingGuardDecision := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, pricingGuardKind, service.PlatformAnthropic,
+	)
+	if pricingGuardDecision.Reject {
+		writeAnthropicPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferPricingGuard := pricingGuardDecision.DeferToPostSelection
 	balanceGuard, err := func() (*service.BalancePreauthorizationGuard, error) {
 		preauthorizationBody := body
 		if channelMapping.Mapped {
@@ -513,7 +525,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		for {
 			routingStart := time.Now()
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), apiKey, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0), service.PlatformGemini) // Gemini 不使用会话限制
+			geminiRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				geminiRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -577,6 +591,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard || geminiRouteGroupChanged {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, pricingGuardKind, service.PlatformGemini,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
@@ -948,7 +972,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), currentAPIKey, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID, platform)
+			mainRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				mainRouteGroupChanged = keyRouteGroupChanged(currentAPIKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: currentAPIKey, Selected: routedKey, Subscription: &currentSubscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -1012,6 +1038,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard || mainRouteGroupChanged || fallbackUsed {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// [DEBUG-STICKY] 打印账号选择结果

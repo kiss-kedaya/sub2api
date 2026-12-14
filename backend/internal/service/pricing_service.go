@@ -400,6 +400,8 @@ type PricingService struct {
 	// 按 (model, candidate) 去重 OpenAI image fallback 调试日志，避免高频刷屏。
 	imageFallbackLogged      sync.Map
 	imageFallbackLoggedCount atomic.Int32
+	// catalogDegraded 标记最近一次目录刷新失败或目录为空，供缺失定价守卫 fail-open。
+	catalogDegraded atomic.Bool
 
 	// 停止信号
 	stopCh     chan struct{}
@@ -454,6 +456,7 @@ func (s *PricingService) Initialize() error {
 	if err := s.checkAndUpdatePricing(); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Initial load failed, using fallback: %v", err)
 		if err := s.useFallbackPricing(); err != nil {
+			s.catalogDegraded.Store(true)
 			return fmt.Errorf("failed to load pricing data: %w", err)
 		}
 	}
@@ -519,6 +522,7 @@ func (s *PricingService) startUpdateScheduler() {
 			case <-ticker.C:
 				if remoteEnabled {
 					if err := s.syncWithRemote(); err != nil {
+						s.catalogDegraded.Store(true)
 						logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)
 					}
 				}
@@ -616,12 +620,16 @@ func (s *PricingService) syncWithRemote() error {
 
 		s.mu.RLock()
 		localHash := s.localHash
+		hasPricingData := len(s.pricingData) > 0
 		s.mu.RUnlock()
 
 		if localHash == "" || remoteHash != localHash {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Remote hash differs (local=%s remote=%s), downloading new version...",
 				localHash[:min(8, len(localHash))], remoteHash[:min(8, len(remoteHash))])
 			return s.downloadPricingData()
+		}
+		if hasPricingData {
+			s.catalogDegraded.Store(false)
 		}
 		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Hash check passed, no update needed")
 		return nil
@@ -906,6 +914,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 				s.saveLocalETag(remoteURL, diskDigest, etag)
 			}
 			s.mu.Unlock()
+			s.catalogDegraded.Store(false)
 			_ = os.Chtimes(s.getPricingFilePath(), now, now)
 			logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote ETag unchanged (304 Not Modified), skipping download")
 			return nil
@@ -981,6 +990,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 	s.mu.Unlock()
+	s.catalogDegraded.Store(len(data) == 0)
 
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloaded %d models successfully", len(data))
 	return nil
@@ -1569,6 +1579,7 @@ func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) 
 		s.lastUpdated = time.Now()
 	}
 	s.mu.Unlock()
+	s.catalogDegraded.Store(len(pricingData) == 0)
 
 	sourceLabel := filePath
 	if sourceLabel == "" {
@@ -2573,7 +2584,31 @@ func (s *PricingService) GetStatus() map[string]any {
 		"model_count":  len(s.pricingData),
 		"last_updated": s.lastUpdated,
 		"local_hash":   s.localHash[:min(8, len(s.localHash))],
+		"degraded":     s.catalogDegraded.Load() || len(s.pricingData) == 0,
 	}
+}
+
+// IsCatalogDegraded reports whether the pricing catalog is currently empty or
+// failed its most recent refresh (in which case missing-price guards fail-open).
+func (s *PricingService) IsCatalogDegraded() bool {
+	if s == nil {
+		return true
+	}
+	if s.catalogDegraded.Load() {
+		return true
+	}
+	s.mu.RLock()
+	empty := len(s.pricingData) == 0
+	s.mu.RUnlock()
+	return empty
+}
+
+// SetCatalogDegraded overrides the degraded flag (used by tests and recovery probes).
+func (s *PricingService) SetCatalogDegraded(degraded bool) {
+	if s == nil {
+		return
+	}
+	s.catalogDegraded.Store(degraded)
 }
 
 // ForceUpdate 强制更新

@@ -98,6 +98,15 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}
+	rtMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+	rtGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, rtMapping, nil, model, service.BillingRequestKindAudio, "realtime", "",
+	)
+	if rtGuard.Reject {
+		writeOpenAIPricingUnavailableError(h, c, false)
+		return
+	}
+	deferRTGuard := rtGuard.DeferToPostSelection
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: model, Kind: service.InflightEstimateAudio, AudioMode: "realtime", AudioUnits: 1})
 	if inflightErr != nil {
@@ -150,7 +159,9 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			service.OpenAIEndpointCapabilityChatCompletions,
 			false, false, false, service.PlatformGrok,
 		)
+		rtRouteGroupChanged := false
 		if selectErr == nil && routedKey != nil {
+			rtRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Guard: &balanceGuard, Body: []byte(model), Model: model,
@@ -161,6 +172,9 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 				return
 			}
 			apiKey = routedKey
+			if rtRouteGroupChanged {
+				rtMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+			}
 		}
 		if selectErr != nil || candidate == nil || candidate.Account == nil {
 			if failoverClientGone(c) {
@@ -170,6 +184,16 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		}
 		candidateSeen = true
 		account := candidate.Account
+		if deferRTGuard || rtRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, rtMapping, account, model, service.BillingRequestKindAudio, "realtime", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(candidate)
+				writeOpenAIPricingUnavailableError(h, c, false)
+				return
+			}
+		}
 		var streamStarted bool
 		var slotStatus openAISlotAcquireResult
 		release, slotStatus = h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog, lastFailoverErr, nil)
@@ -421,6 +445,15 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 	}
+	voiceMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, endpoint)
+	voiceGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, voiceMapping, nil, endpoint, service.BillingRequestKindAudio, endpoint, "",
+	)
+	if voiceGuard.Reject {
+		writeOpenAIPricingUnavailableError(h, c, false)
+		return
+	}
+	deferVoiceGuard := voiceGuard.DeferToPostSelection
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokVoiceInflightEstimate(endpoint, body))
 	if inflightErr != nil {
@@ -481,7 +514,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			false,
 			service.PlatformGrok,
 		)
+		voiceRouteGroupChanged := false
 		if selectErr == nil && routedKey != nil {
+			voiceRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			binding := keyRouteBinding{Previous: apiKey, Selected: routedKey, Subscription: &subscription}
 			if estimateVoiceHold != nil {
 				binding.Guard = &balanceGuard
@@ -496,6 +531,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 				return
 			}
 			apiKey = routedKey
+			if voiceRouteGroupChanged {
+				voiceMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, endpoint)
+			}
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if failoverClientGone(c) {
@@ -511,6 +549,16 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 		account := selection.Account
+		if deferVoiceGuard || voiceRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, voiceMapping, account, endpoint, service.BillingRequestKindAudio, endpoint, "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				writeOpenAIPricingUnavailableError(h, c, false)
+				return
+			}
+		}
 		var started bool
 		release, status := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, "", selection, false, &started, reqLog, last, nil)
 		switch h.openAISlotLoopActionWithFailover(c, status, account.ID, apiKey.GroupID, "", failed, &profitVetoCount, started, reqLog, &accountSlotBusySeen, last, nil) {

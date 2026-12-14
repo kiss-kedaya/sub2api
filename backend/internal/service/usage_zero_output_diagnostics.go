@@ -377,6 +377,7 @@ type usageLogDiagMetadataInput struct {
 	ClaudeRefusal       bool
 	PolicyRefusalBilled bool
 	CyberBlocked        bool
+	ExtraDiagFlags      int16
 }
 
 // populateUsageLogDiagnosticMetadata stamps DiagFlags, UpstreamStatusCode,
@@ -421,6 +422,7 @@ func populateUsageLogDiagnosticMetadata(in usageLogDiagMetadataInput) {
 	if in.Decision.CancelGuardTriggered {
 		flags |= DiagFlagCancelGuardTriggered
 	}
+	flags |= in.ExtraDiagFlags
 	u.DiagFlags = flags
 
 	if in.Snapshot != nil && in.Snapshot.UpstreamStatus > 0 && in.Snapshot.UpstreamStatus <= 999 {
