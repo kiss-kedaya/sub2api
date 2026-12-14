@@ -390,11 +390,22 @@ func dingTalkBindLoginCompletionResponse(redirectTo string) map[string]any {
 	}
 }
 
-func buildDingTalkUpstreamClaims(staff *DingTalkStaffInfo, unionID, corpID string) map[string]any {
-	primaryDeptID := int64(0)
-	if len(staff.DeptIDs) > 0 {
-		primaryDeptID = staff.DeptIDs[0]
+// pickDingTalkPrimaryDeptID 跳过根部门 ID=1，找第一个真实子部门；
+// 全部为根部门时保留首个部门 ID（最终解析为空字符串以覆盖旧值）。
+func pickDingTalkPrimaryDeptID(deptIDs []int64) int64 {
+	for _, id := range deptIDs {
+		if id > 1 {
+			return id
+		}
 	}
+	if len(deptIDs) > 0 {
+		return deptIDs[0]
+	}
+	return 0
+}
+
+func buildDingTalkUpstreamClaims(staff *DingTalkStaffInfo, unionID, corpID string) map[string]any {
+	primaryDeptID := pickDingTalkPrimaryDeptID(staff.DeptIDs)
 	return map[string]any{
 		"email":           staff.Email,
 		"username":        staff.Name,
@@ -403,7 +414,7 @@ func buildDingTalkUpstreamClaims(staff *DingTalkStaffInfo, unionID, corpID strin
 		"corp_user_id":    staff.UserID, // 企业 userid（跨组织时为空），保留作独立字段用于 audit
 		"union_id":        unionID,
 		"corp_id":         corpID,
-		"primary_dept_id": primaryDeptID, // 首个部门 ID，用于 internal_only 同步路径
+		"primary_dept_id": primaryDeptID, // 主部门 ID（跳过根部门 1），用于 internal_only 同步路径
 	}
 }
 
@@ -525,16 +536,10 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 	h.completePendingOAuthRegistration(c, completePendingOAuthRegistrationSpec{
 		Provider:                  "dingtalk",
 		FallbackUsernameFromEmail: true,
-		AfterAdopted: func(c *gin.Context, regCtx context.Context, session *service.PendingAuthSession, user *service.User) {
+		AfterAdopted: func(_ *gin.Context, regCtx context.Context, session *service.PendingAuthSession, user *service.User) {
 			// 新用户注册完成后执行身份同步（user_id 现在已知）。
-			// 异步执行避免阻塞 token 响应。
-			if completionCfg, cfgErr := h.getDingTalkOAuthConfig(regCtx); cfgErr == nil {
-				dtClient := h.dingTalkClient(completionCfg)
-				claims := session.UpstreamIdentityClaims
-				runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
-					h.syncDingTalkIdentityFromClaims(ctx, completionCfg, dtClient, user.ID, claims, true)
-				})
-			}
+			// 复用 maybeSyncDingTalkAfterRegistration，同时兼容分站 inherit_platform 与租户 ctx。
+			h.maybeSyncDingTalkAfterRegistration(regCtx, session, user.ID)
 		},
 	})
 }
@@ -636,16 +641,7 @@ func (h *AuthHandler) syncDingTalkIdentity(ctx context.Context, cfg config.DingT
 	}
 	if cfg.SyncDept && len(staff.DeptIDs) > 0 {
 		// 跳过根部门 ID=1，找第一个真实子部门；都是根则保留 1（最终写入空字符串覆盖旧值）。
-		primaryDeptID := int64(0)
-		for _, id := range staff.DeptIDs {
-			if id > 1 {
-				primaryDeptID = id
-				break
-			}
-		}
-		if primaryDeptID == 0 {
-			primaryDeptID = staff.DeptIDs[0]
-		}
+		primaryDeptID := pickDingTalkPrimaryDeptID(staff.DeptIDs)
 		slog.Info("dingtalk sync: pick primary dept", "user_id", userID, "all_dept_ids", staff.DeptIDs, "primary", primaryDeptID)
 		path, err := h.resolveDingTalkDeptPath(ctx, client, primaryDeptID)
 		if err != nil {
@@ -695,7 +691,16 @@ func (h *AuthHandler) dispatchDingTalkPendingSync(ctx context.Context, session *
 	if !strings.EqualFold(strings.TrimSpace(session.ProviderType), "dingtalk") {
 		return
 	}
-	cfg, err := h.getDingTalkOAuthConfig(ctx)
+	configCtx := ctx
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		// 继承平台钉钉 OAuth 的分站在加载配置时需读取平台配置，避免被
+		// resolveSubsiteOAuthCustomGate 误拦为 OAUTH_BROKER_REQUIRED；
+		// 后续异步属性同步仍保留已校验的分站租户 ctx。
+		if h.isSubsiteOAuthInheritPlatform(ctx, tenant.ID, service.SubsiteOAuthProviderDingTalk) {
+			configCtx = service.WithoutSubsiteTenant(ctx)
+		}
+	}
+	cfg, err := h.getDingTalkOAuthConfig(configCtx)
 	if err != nil {
 		slog.Debug("dingtalk sync: skip post-login sync, config unavailable", "user_id", userID, "err", err.Error())
 		return

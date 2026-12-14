@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"testing"
@@ -191,6 +192,43 @@ func TestGroupRepositoryUpdateSortOrdersForSubsiteReusesTxFromContext(t *testing
 		{ID: 102, SortOrder: 2},
 	})
 	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGroupRepositoryBindAccountsToGroupPropagatesOutboxErrorInsideCallerTx(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	repo := newGroupRepositoryWithSQL(client, db)
+
+	outboxErr := errors.New("simulated outbox failure")
+	mock.ExpectBegin()
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`/* account_group_live_group_lock */ SELECT id FROM groups WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id FOR SHARE`)).
+		WithArgs(pq.Array([]int64{10})).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, subsite_id FROM groups WHERE id = $1 AND deleted_at IS NULL`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(10), nil))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, subsite_id FROM accounts WHERE id IN ($1) AND deleted_at IS NULL`)).
+		WithArgs(int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(20), nil))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO account_groups`)).
+		WithArgs(pq.Array([]int64{20}), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO scheduler_outbox`)).
+		WillReturnError(outboxErr)
+	mock.ExpectRollback()
+
+	err = repo.BindAccountsToGroup(txCtx, 10, []int64{20})
+	require.ErrorIs(t, err, outboxErr, "outbox failure inside caller-owned tx must be returned instead of swallowed")
 	require.NoError(t, tx.Rollback())
 	require.NoError(t, mock.ExpectationsWereMet())
 }

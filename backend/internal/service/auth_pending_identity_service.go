@@ -430,7 +430,7 @@ func (s *AuthPendingIdentityService) UpsertAdoptionDecision(ctx context.Context,
 	}
 
 	var (
-		client  = s.entClient
+		client  *dbent.Client
 		txCtx   = ctx
 		ownedTx *dbent.Tx
 	)

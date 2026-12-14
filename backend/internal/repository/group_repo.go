@@ -822,11 +822,15 @@ func (r *groupRepository) Delete(ctx context.Context, id int64) error {
 		}
 	}
 	invalidateModelAvailabilityCachesAfterCommit(ctx)
+	inCallerTx := ownedTx == nil && dbent.TxFromContext(ctx) != nil
 	outboxExec := r.sql
-	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+	if inCallerTx && r.sql != nil {
 		outboxExec = txClient
 	}
 	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+		if inCallerTx {
+			return err
+		}
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group delete failed: group=%d err=%v", id, err)
 	}
 	return nil
@@ -1442,11 +1446,15 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		}
 	}
 	invalidateModelAvailabilityCachesAfterCommit(ctx)
+	inCallerTx := ownedTx == nil && dbent.TxFromContext(ctx) != nil
 	outboxExec := r.sql
-	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+	if inCallerTx && r.sql != nil {
 		outboxExec = txClient
 	}
 	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+		if inCallerTx {
+			return nil, err
+		}
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group cascade delete failed: group=%d err=%v", id, err)
 	}
 
@@ -1651,11 +1659,15 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	}
 
 	// 发送调度器事件
+	inCallerTx := ownedTx == nil && dbent.TxFromContext(ctx) != nil
 	outboxExec := r.sql
-	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+	if inCallerTx && r.sql != nil {
 		outboxExec = entClient
 	}
 	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+		if inCallerTx {
+			return err
+		}
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue bind accounts to group failed: group=%d err=%v", groupID, err)
 	}
 

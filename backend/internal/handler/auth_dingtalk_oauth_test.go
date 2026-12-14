@@ -228,13 +228,25 @@ func TestBuildDingTalkUpstreamClaims_CrossOrgEmptyCorpUserID(t *testing.T) {
 	require.Equal(t, "", claims["username"])
 }
 
-// TestBuildDingTalkUpstreamClaims_PrimaryDeptIDInClaims 验证首个 dept_id 被存入 claims。
+// TestBuildDingTalkUpstreamClaims_PrimaryDeptIDInClaims 验证首个非根 dept_id 被存入 claims。
 func TestBuildDingTalkUpstreamClaims_PrimaryDeptIDInClaims(t *testing.T) {
 	staff := &DingTalkStaffInfo{UserID: "u1", Name: "张三", Email: "a@b.com", DeptIDs: []int64{42, 99}}
 	claims := buildDingTalkUpstreamClaims(staff, "uid1", "corpX")
 
-	// 只取首个 dept_id
-	require.Equal(t, int64(42), claims["primary_dept_id"], "primary_dept_id should be the first dept_id")
+	// 只取首个真实子部门 dept_id
+	require.Equal(t, int64(42), claims["primary_dept_id"], "primary_dept_id should be the first non-root dept_id")
+}
+
+// TestBuildDingTalkUpstreamClaims_SkipsRootDeptWhenSubDeptPresent 验证 [1, 42] 跳过根部门 1 选 42，
+// 而仅 [1] 时保留根部门 1，与 syncDingTalkIdentity 口径一致。
+func TestBuildDingTalkUpstreamClaims_SkipsRootDeptWhenSubDeptPresent(t *testing.T) {
+	staffWithSub := &DingTalkStaffInfo{UserID: "u1", Name: "张三", DeptIDs: []int64{1, 42}}
+	claimsWithSub := buildDingTalkUpstreamClaims(staffWithSub, "uid1", "corpX")
+	require.Equal(t, int64(42), claimsWithSub["primary_dept_id"])
+
+	staffRootOnly := &DingTalkStaffInfo{UserID: "u2", Name: "李四", DeptIDs: []int64{1}}
+	claimsRootOnly := buildDingTalkUpstreamClaims(staffRootOnly, "uid2", "corpX")
+	require.Equal(t, int64(1), claimsRootOnly["primary_dept_id"])
 }
 
 // TestBuildDingTalkUpstreamClaims_NoDeptIDs 验证无部门时 primary_dept_id=0。

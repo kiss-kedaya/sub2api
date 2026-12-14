@@ -990,7 +990,7 @@ func (h *AuthHandler) finalizePendingOAuthBindOn2FAComplete(
 		return nil, false
 	}
 	syncCtx := c.Request.Context()
-	if pendingCtx, ctxErr := h.applyPendingOAuthSubsiteContext(syncCtx, pendingSession); ctxErr == nil && pendingCtx != nil {
+	if pendingCtx, ctxErr := h.applyPendingOAuthSubsiteContext(syncCtx, pendingSession); ctxErr == nil {
 		syncCtx = pendingCtx
 	}
 	h.maybeSyncDingTalkAfterLogin(syncCtx, pendingSession, user.ID)

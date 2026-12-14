@@ -64,9 +64,10 @@ func (r *stubDingTalkAttrDefRepo) ExistsByKey(_ context.Context, key string) (bo
 }
 
 type recordingDingTalkAttrValueRepo struct {
-	mu      sync.Mutex
-	upserts map[int64]map[int64]string
-	calls   int
+	mu              sync.Mutex
+	upserts         map[int64]map[int64]string
+	calls           int
+	lastTenantSubID int64
 }
 
 func (r *recordingDingTalkAttrValueRepo) GetByUserID(context.Context, int64) ([]service.UserAttributeValue, error) {
@@ -75,9 +76,12 @@ func (r *recordingDingTalkAttrValueRepo) GetByUserID(context.Context, int64) ([]
 func (r *recordingDingTalkAttrValueRepo) GetByUserIDs(context.Context, []int64) ([]service.UserAttributeValue, error) {
 	return nil, nil
 }
-func (r *recordingDingTalkAttrValueRepo) UpsertBatch(_ context.Context, userID int64, values []service.UpdateUserAttributeInput) error {
+func (r *recordingDingTalkAttrValueRepo) UpsertBatch(ctx context.Context, userID int64, values []service.UpdateUserAttributeInput) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil {
+		r.lastTenantSubID = tenant.ID
+	}
 	if r.upserts == nil {
 		r.upserts = make(map[int64]map[int64]string)
 	}
@@ -99,6 +103,12 @@ func (r *recordingDingTalkAttrValueRepo) callCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.calls
+}
+
+func (r *recordingDingTalkAttrValueRepo) tenantSubsiteID() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastTenantSubID
 }
 
 func (r *recordingDingTalkAttrValueRepo) value(userID, attrID int64) string {
@@ -458,5 +468,114 @@ func TestDingTalkOAuthExistingIdentityDefersSyncUntilAfter2FAAndSanitizesRedirec
 	})
 	t.Run("without 2FA defers sync from callback to ExchangePendingOAuthCompletion", func(t *testing.T) {
 		runScenario(t, false)
+	})
+}
+
+func TestDingTalkPendingSyncUsesPlatformConfigForInheritedSubsiteAndPreservesTenantCtx(t *testing.T) {
+	cfg := &config.Config{
+		DingTalk: config.DingTalkConnectConfig{
+			Enabled:                true,
+			ClientID:               "plat-dt-id",
+			ClientSecret:           "plat-dt-sec",
+			DingTalkAppKind:        "internal_app",
+			AppType:                "internal",
+			CorpRestrictionPolicy:  "internal_only",
+			InternalCorpID:         "ding-corp-1",
+			SyncDisplayName:        true,
+			SyncCorpEmail:          true,
+			SyncDisplayNameAttrKey: "dingtalk_name",
+			SyncCorpEmailAttrKey:   "dingtalk_email",
+			AuthorizeURL:           "https://login.dingtalk.com/oauth2/auth",
+			TokenURL:               "https://api.dingtalk.com/v1.0/oauth2/userAccessToken",
+			UserInfoURL:            "https://api.dingtalk.com/v1.0/contact/users/me",
+			RedirectURL:            "https://main.example.test/api/v1/auth/oauth/dingtalk/callback",
+			FrontendRedirectURL:    "/auth/dingtalk/callback",
+		},
+	}
+
+	buildEnv := func(t *testing.T, subsiteMode string) (*AuthHandler, *recordingDingTalkAttrValueRepo, context.Context) {
+		t.Helper()
+		settingSvc := service.NewSettingService(&handlerSubsiteSettingRepo{
+			values: map[string]string{
+				service.SettingKeyDingTalkConnectEnabled:               "true",
+				service.SettingKeyDingTalkConnectClientID:              "plat-dt-id",
+				service.SettingKeyDingTalkConnectClientSecret:          "plat-dt-sec",
+				service.SettingKeyDingTalkConnectCorpRestrictionPolicy: "internal_only",
+				service.SettingKeyDingTalkConnectInternalCorpID:        "ding-corp-1",
+				service.SettingKeyDingTalkConnectSyncDisplayName:       "true",
+				service.SettingKeyDingTalkConnectSyncCorpEmail:         "true",
+				service.SettingKeyDingTalkConnectSyncDept:              "false",
+			},
+		}, cfg)
+		subRepo := &handlerSecuritySubsiteRepo{
+			stubHandlerSubsiteRepo: &stubHandlerSubsiteRepo{
+				subsites: map[int64]*service.Subsite{
+					1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubOne"},
+				},
+				domains: map[string]*service.SubsiteDomain{
+					"sub1.example.test": {ID: 1, SubsiteID: 1, Domain: "sub1.example.test", Status: service.SubsiteDomainStatusActive},
+				},
+			},
+		}
+		subSvc := service.NewSubsiteService(subRepo, cfg, settingSvc, nil, nil, nil)
+		secRepo := newHandlerStubSubsiteSecurityRepo()
+		secRepo.configs[1] = &service.SubsiteSecurityConfig{
+			SubsiteID: 1,
+			OAuthConfigs: map[string]service.SubsiteOAuthProviderConfig{
+				service.SubsiteOAuthProviderDingTalk: {Mode: subsiteMode},
+			},
+		}
+		secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+		settingSvc.SetSubsiteSecurityReader(secSvc)
+
+		attrDefRepo := &stubDingTalkAttrDefRepo{
+			defs: map[string]*service.UserAttributeDefinition{
+				"dingtalk_name":  {ID: 201, Key: "dingtalk_name", Name: "DingTalk Name", Enabled: true},
+				"dingtalk_email": {ID: 202, Key: "dingtalk_email", Name: "DingTalk Email", Enabled: true},
+			},
+		}
+		attrValRepo := &recordingDingTalkAttrValueRepo{}
+		attrSvc := service.NewUserAttributeService(attrDefRepo, attrValRepo)
+
+		h := &AuthHandler{
+			cfg:                  cfg,
+			settingSvc:           settingSvc,
+			userAttributeService: attrSvc,
+		}
+		tenant := &service.SubsiteTenant{
+			ID:           1,
+			OwnerUserID:  10,
+			Status:       service.SubsiteStatusActive,
+			Domain:       "sub1.example.test",
+			DomainStatus: service.SubsiteDomainStatusActive,
+		}
+		return h, attrValRepo, service.WithSubsiteTenant(context.Background(), tenant)
+	}
+
+	session := &service.PendingAuthSession{
+		ProviderType: "dingtalk",
+		UpstreamIdentityClaims: map[string]any{
+			"username": "Inherited Alice",
+			"email":    "inherited@corp.test",
+		},
+	}
+
+	t.Run("inherit_platform subsite loads platform config and preserves tenant ctx for attribute sync", func(t *testing.T) {
+		h, attrValRepo, tenantCtx := buildEnv(t, service.SubsiteOAuthModeInheritPlatform)
+		h.maybeSyncDingTalkAfterLogin(tenantCtx, session, 42)
+
+		require.Eventually(t, func() bool {
+			return attrValRepo.value(42, 201) == "Inherited Alice" &&
+				attrValRepo.value(42, 202) == "inherited@corp.test"
+		}, 2*time.Second, 10*time.Millisecond, "inherited subsite must load platform DingTalk config and run sync")
+		require.Equal(t, int64(1), attrValRepo.tenantSubsiteID(), "attribute sync must keep validated subsite tenant context")
+	})
+
+	t.Run("disabled subsite DingTalk mode fails closed without syncing", func(t *testing.T) {
+		h, attrValRepo, tenantCtx := buildEnv(t, service.SubsiteOAuthModeDisabled)
+		h.maybeSyncDingTalkAfterLogin(tenantCtx, session, 42)
+
+		time.Sleep(40 * time.Millisecond)
+		require.Zero(t, attrValRepo.callCount(), "disabled subsite DingTalk mode must not fall back to platform config")
 	})
 }

@@ -422,16 +422,25 @@ func TestOpsWS_HandleQPSWebSocket_PushPingAndGracefulShutdown(t *testing.T) {
 }
 
 func TestOpsWS_IdleStopTimerRaceCannotFreezeActiveClient(t *testing.T) {
+	// Wait for any hijacked handler from a prior test to finish releasing its slot
+	// before mutating shared QPS WS idle-stop state.
+	require.Eventually(t, func() bool {
+		return wsConnCount.Load() == 0
+	}, time.Second, 5*time.Millisecond, "prior test WS connections must drain before starting idle-stop race test")
+
+	qpsWSIdleStopMu.Lock()
 	prevDelay := qpsWSIdleStopDelay
 	qpsWSIdleStopDelay = 12 * time.Millisecond
+	qpsWSIdleStopMu.Unlock()
 	t.Cleanup(func() {
-		qpsWSIdleStopDelay = prevDelay
-		wsConnCount.Store(0)
 		cancelQPSWSIdleStop()
 		qpsWSCache.Stop()
+		qpsWSIdleStopMu.Lock()
+		qpsWSIdleStopDelay = prevDelay
+		qpsWSIdleStopMu.Unlock()
+		wsConnCount.Store(0)
 	})
 
-	wsConnCount.Store(0)
 	cancelQPSWSIdleStop()
 	qpsWSCache.Stop()
 
