@@ -1353,6 +1353,12 @@ const (
 	OpenAICapacityShedLongRetryAfterPolicyRetry  = "retry"
 )
 
+const (
+	StreamPreHeaderKeepaliveModeDefault  = "default"
+	StreamPreHeaderKeepaliveModeEnabled  = "enabled"
+	StreamPreHeaderKeepaliveModeDisabled = "disabled"
+)
+
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
 	APIKeyQueue                      APIKeyQueueConfig `mapstructure:"api_key_queue"`
@@ -1524,6 +1530,13 @@ type GatewayConfig struct {
 	NonStreamClientDisconnectTimeout int `mapstructure:"non_stream_client_disconnect_timeout"`
 	// StreamKeepaliveInterval: 流式 keepalive 间隔（秒），0表示禁用
 	StreamKeepaliveInterval int `mapstructure:"stream_keepalive_interval"`
+	// StreamPreHeaderKeepaliveMode: 上游响应头到达前的 SSE 预保活策略（default / enabled / disabled）
+	//   - default：保持各协议默认行为（OpenAI Responses/Chat 启用；Anthropic Messages / Gemini Native 门控至上游返回 200）
+	//   - enabled：所有支持的流式协议启用响应头前保活（提交后错误降级为对应协议 SSE 错误事件）
+	//   - disabled：所有普通流式入口均等待上游响应头到达后再提交响应（不影响流式正文阶段保活）
+	StreamPreHeaderKeepaliveMode string `mapstructure:"stream_pre_header_keepalive_mode"`
+	// StreamPreHeaderKeepaliveDelay: 响应头前首拍保活延迟（秒）；0 表示沿用 stream_keepalive_interval，取值 0 或 1-60
+	StreamPreHeaderKeepaliveDelay int `mapstructure:"stream_pre_header_keepalive_delay"`
 	// ImageStreamDataIntervalTimeout: 图片流数据间隔超时（秒），0表示禁用
 	ImageStreamDataIntervalTimeout int `mapstructure:"image_stream_data_interval_timeout"`
 	// ImageStreamKeepaliveInterval: 图片流式 keepalive 间隔（秒），0表示禁用
@@ -3329,6 +3342,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.stream_data_interval_timeout", 180)
 	viper.SetDefault("gateway.non_stream_client_disconnect_timeout", 1800)
 	viper.SetDefault("gateway.stream_keepalive_interval", 10)
+	viper.SetDefault("gateway.stream_pre_header_keepalive_mode", StreamPreHeaderKeepaliveModeDefault)
+	viper.SetDefault("gateway.stream_pre_header_keepalive_delay", 0)
 	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
 	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
 	viper.SetDefault("gateway.image_nonstream_keepalive_interval", 0)
@@ -4407,6 +4422,20 @@ func (c *Config) Validate() error {
 	if c.Gateway.StreamKeepaliveInterval != 0 &&
 		(c.Gateway.StreamKeepaliveInterval < 5 || c.Gateway.StreamKeepaliveInterval > 30) {
 		return fmt.Errorf("gateway.stream_keepalive_interval must be 0 or between 5-30 seconds")
+	}
+	c.Gateway.StreamPreHeaderKeepaliveMode = strings.ToLower(strings.TrimSpace(c.Gateway.StreamPreHeaderKeepaliveMode))
+	switch c.Gateway.StreamPreHeaderKeepaliveMode {
+	case "", StreamPreHeaderKeepaliveModeDefault, StreamPreHeaderKeepaliveModeEnabled, StreamPreHeaderKeepaliveModeDisabled:
+	default:
+		return fmt.Errorf("gateway.stream_pre_header_keepalive_mode must be one of %q, %q, %q",
+			StreamPreHeaderKeepaliveModeDefault, StreamPreHeaderKeepaliveModeEnabled, StreamPreHeaderKeepaliveModeDisabled)
+	}
+	if c.Gateway.StreamPreHeaderKeepaliveDelay < 0 {
+		return fmt.Errorf("gateway.stream_pre_header_keepalive_delay must be non-negative")
+	}
+	if c.Gateway.StreamPreHeaderKeepaliveDelay != 0 &&
+		(c.Gateway.StreamPreHeaderKeepaliveDelay < 1 || c.Gateway.StreamPreHeaderKeepaliveDelay > 60) {
+		return fmt.Errorf("gateway.stream_pre_header_keepalive_delay must be 0 or between 1-60 seconds")
 	}
 	if c.Gateway.ImageStreamDataIntervalTimeout < 0 {
 		return fmt.Errorf("gateway.image_stream_data_interval_timeout must be non-negative")

@@ -20,6 +20,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		protocolMismatchEvent: "gateway.responses.protocol_mismatch",
 		logPrefix:             "gateway.responses",
 		parseProtocol:         "responses",
+		keepaliveProtocol:     service.StreamSSEKeepaliveProtocolOpenAIResponses,
 		writeErr:              h.responsesErrorResponse,
 		writeErrWithCode:      h.responsesErrorResponseWithTypeAndCode,
 		handleFailover:        h.handleResponsesFailoverExhausted,

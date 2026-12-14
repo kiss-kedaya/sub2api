@@ -273,6 +273,7 @@ type gatewayOpenAIBridgeSpec struct {
 	protocolMismatchEvent string
 	logPrefix             string
 	parseProtocol         string
+	keepaliveProtocol     service.StreamSSEKeepaliveProtocol
 	allowGeminiSession    bool
 	writeErr              func(c *gin.Context, status int, errTypeOrCode, message string)
 	writeErrWithCode      func(c *gin.Context, status int, errType, code, message string)
@@ -406,7 +407,14 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 
 	stopStreamHeaderKeepalive := func() {}
 	if reqStream {
-		stopStreamHeaderKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.streamKeepaliveInterval())
+		keepaliveProtocol := spec.keepaliveProtocol
+		if keepaliveProtocol == "" {
+			keepaliveProtocol = service.StreamSSEKeepaliveProtocolOpenAIResponses
+		}
+		stopStreamHeaderKeepalive = service.StartStreamSSEKeepalive(
+			c,
+			service.ResolveStreamSSEKeepaliveOptions(h.cfg, keepaliveProtocol),
+		)
 	}
 	defer stopStreamHeaderKeepalive()
 

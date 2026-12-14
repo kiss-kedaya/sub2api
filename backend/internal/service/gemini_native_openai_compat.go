@@ -1519,6 +1519,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 	var meter geminiOutputMeter
 	hasFinalOutput := false
 	streamBalanceGuard, _ := BalancePreauthorizationGuardFromContext(ctx)
+	ArmOpenAIStreamSSEKeepalive(c)
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")

@@ -20,6 +20,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		protocolMismatchEvent: "gateway.chat_completions.protocol_mismatch",
 		logPrefix:             "gateway.cc",
 		parseProtocol:         "chat_completions",
+		keepaliveProtocol:     service.StreamSSEKeepaliveProtocolOpenAIChat,
 		allowGeminiSession:    true,
 		writeErr:              h.chatCompletionsErrorResponse,
 		writeErrWithCode:      h.chatCompletionsErrorResponseWithCode,

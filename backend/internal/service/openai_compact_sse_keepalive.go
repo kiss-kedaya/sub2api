@@ -2,15 +2,96 @@ package service
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	"github.com/gin-gonic/gin"
 )
+
+var (
+	// SSEKeepalivePayloadComment is the standard SSE comment heartbeat used by
+	// OpenAI Responses and Chat Completions streams.
+	SSEKeepalivePayloadComment = []byte(": keepalive\n\n")
+	// SSEKeepalivePayloadAnthropicPing is the Anthropic Messages SSE ping event.
+	SSEKeepalivePayloadAnthropicPing = []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n")
+	// SSEKeepalivePayloadGeminiEmpty is the SDK-compatible empty JSON SSE event
+	// for Gemini native streaming endpoints (official Google SDKs reject SSE comments).
+	SSEKeepalivePayloadGeminiEmpty = []byte(geminiNativeSSEKeepaliveFrame)
+)
+
+// StreamSSEKeepaliveProtocol identifies the downstream SSE protocol for
+// pre-header keepalive policy and frame-format resolution.
+type StreamSSEKeepaliveProtocol string
+
+const (
+	StreamSSEKeepaliveProtocolOpenAIResponses StreamSSEKeepaliveProtocol = "openai_responses"
+	StreamSSEKeepaliveProtocolOpenAIChat      StreamSSEKeepaliveProtocol = "openai_chat"
+	StreamSSEKeepaliveProtocolAnthropic       StreamSSEKeepaliveProtocol = "anthropic_messages"
+	StreamSSEKeepaliveProtocolGeminiNative    StreamSSEKeepaliveProtocol = "gemini_native"
+)
+
+// StreamSSEKeepaliveOptions configures the unified pre-header SSE keepalive manager.
+type StreamSSEKeepaliveOptions struct {
+	// Interval is the steady-state heartbeat interval. Non-positive disables keepalive.
+	Interval time.Duration
+	// InitialDelay is the delay before the first pre-header heartbeat.
+	// When <= 0, Interval is used.
+	InitialDelay time.Duration
+	// Payload is the protocol-compatible SSE frame bytes emitted on each tick.
+	// When empty, SSEKeepalivePayloadComment is used.
+	Payload []byte
+	// GateUntilUpstream suppresses pre-header writes until ArmOpenAIStreamSSEKeepalive
+	// is called after upstream 2xx headers arrive (preserving HTTP 4xx/5xx passthrough).
+	GateUntilUpstream bool
+}
+
+// ResolveStreamSSEKeepaliveOptions maps gateway configuration and downstream SSE
+// protocol to unified pre-header keepalive options while keeping "default" 100%
+// backwards-compatible with existing protocol defaults.
+func ResolveStreamSSEKeepaliveOptions(cfg *config.Config, protocol StreamSSEKeepaliveProtocol) StreamSSEKeepaliveOptions {
+	if cfg == nil || cfg.Gateway.StreamKeepaliveInterval <= 0 {
+		return StreamSSEKeepaliveOptions{}
+	}
+	interval := time.Duration(cfg.Gateway.StreamKeepaliveInterval) * time.Second
+	initialDelay := interval
+	if cfg.Gateway.StreamPreHeaderKeepaliveDelay > 0 {
+		initialDelay = time.Duration(cfg.Gateway.StreamPreHeaderKeepaliveDelay) * time.Second
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Gateway.StreamPreHeaderKeepaliveMode))
+	if mode == "" {
+		mode = config.StreamPreHeaderKeepaliveModeDefault
+	}
+
+	opts := StreamSSEKeepaliveOptions{
+		Interval:     interval,
+		InitialDelay: initialDelay,
+		Payload:      SSEKeepalivePayloadComment,
+	}
+	switch protocol {
+	case StreamSSEKeepaliveProtocolAnthropic:
+		opts.Payload = SSEKeepalivePayloadAnthropicPing
+		opts.GateUntilUpstream = mode != config.StreamPreHeaderKeepaliveModeEnabled
+	case StreamSSEKeepaliveProtocolGeminiNative:
+		opts.Payload = SSEKeepalivePayloadGeminiEmpty
+		opts.GateUntilUpstream = mode != config.StreamPreHeaderKeepaliveModeEnabled
+	case StreamSSEKeepaliveProtocolOpenAIResponses, StreamSSEKeepaliveProtocolOpenAIChat:
+		opts.Payload = SSEKeepalivePayloadComment
+		opts.GateUntilUpstream = mode == config.StreamPreHeaderKeepaliveModeDisabled
+	default:
+		opts.Payload = SSEKeepalivePayloadComment
+		opts.GateUntilUpstream = mode == config.StreamPreHeaderKeepaliveModeDisabled
+	}
+	return opts
+}
 
 // openAICompactSSEKeepaliveKey 存放 body-signal compact 请求的下游 SSE 心跳器。
 const openAICompactSSEKeepaliveKey = "openai_compact_sse_keepalive"
@@ -61,8 +142,10 @@ type openAICompactSSEKeepalive struct {
 	// 200，下游只能看到「流正常结束」，这是与官方语义不符的。
 	upstreamReady bool
 	// gateUntilUpstream 为真时，心跳必须等上游返回 200 + SSE 之后才允许写下游。
-	// 仅用于 Anthropic 直通路径；compact 路径仍需「先提交 200」的旧行为。
+	// 仅用于 Anthropic/Gemini 门控路径或 disabled 策略；compact 路径仍需「先提交 200」的旧行为。
 	gateUntilUpstream bool
+	// payload 是每次心跳写出的协议兼容 SSE 帧字节（默认 SSE 注释，Anthropic 为 ping 事件，Gemini 原生为 data: {}\n\n）。
+	payload []byte
 	// accounting 是本请求所有心跳器已写出的注释字节累计（跨重试/嵌套实例
 	// 共享）。心跳不构成语义响应，handler 的"Forward 期间是否已写响应"判定
 	// （failover 放弃换号的依据）必须扣除这部分字节，见
@@ -89,6 +172,12 @@ func StartOpenAICompactSSEKeepalive(c *gin.Context, interval time.Duration) func
 // writer-size and failover accounting apply consistently to both paths.
 func StartOpenAIStreamSSEKeepalive(c *gin.Context, interval time.Duration) func() {
 	return startOpenAISSEKeepalive(c, interval, true)
+}
+
+// StartStreamSSEKeepalive starts the unified guarded SSE heartbeat with
+// protocol-specific payload, optional initial delay, and optional upstream gating.
+func StartStreamSSEKeepalive(c *gin.Context, opts StreamSSEKeepaliveOptions) func() {
+	return startOpenAISSEKeepaliveWithOptions(c, opts, true)
 }
 
 // GateOpenAIStreamSSEKeepaliveUntilUpstream 让心跳在上游响应头到达前保持静默。
@@ -179,7 +268,14 @@ func TryDisarmOpenAIStreamSSEKeepalive(c *gin.Context) bool {
 }
 
 func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled bool) func() {
-	if c == nil || c.Writer == nil || interval <= 0 || !enabled {
+	return startOpenAISSEKeepaliveWithOptions(c, StreamSSEKeepaliveOptions{
+		Interval: interval,
+		Payload:  SSEKeepalivePayloadComment,
+	}, enabled)
+}
+
+func startOpenAISSEKeepaliveWithOptions(c *gin.Context, opts StreamSSEKeepaliveOptions, enabled bool) func() {
+	if c == nil || c.Writer == nil || opts.Interval <= 0 || !enabled {
 		return func() {}
 	}
 	if value, exists := c.Get(openAICompactSSEKeepaliveKey); exists {
@@ -187,11 +283,21 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled boo
 			return func() {}
 		}
 	}
+	firstDelay := opts.InitialDelay
+	if firstDelay <= 0 {
+		firstDelay = opts.Interval
+	}
+	payload := opts.Payload
+	if len(payload) == 0 {
+		payload = SSEKeepalivePayloadComment
+	}
 	originalWriter := c.Writer
 	k := &openAICompactSSEKeepalive{
-		writer:     originalWriter,
-		accounting: openAICompactSSEKeepaliveAccountingFor(c),
-		stop:       make(chan struct{}),
+		writer:            originalWriter,
+		gateUntilUpstream: opts.GateUntilUpstream,
+		payload:           payload,
+		accounting:        openAICompactSSEKeepaliveAccountingFor(c),
+		stop:              make(chan struct{}),
 	}
 	c.Set(openAICompactSSEKeepaliveKey, k)
 	wrappedWriter := &openAICompactKeepaliveWriter{ResponseWriter: originalWriter, k: k}
@@ -201,8 +307,9 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled boo
 	if c.Request != nil {
 		reqDone = c.Request.Context().Done()
 	}
+	interval := opts.Interval
 	go func() {
-		timer := time.NewTimer(interval)
+		timer := time.NewTimer(firstDelay)
 		defer timer.Stop()
 		for {
 			select {
@@ -228,7 +335,7 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled boo
 	}
 }
 
-// beat 在锁内提交（首次）响应头并写出一条 SSE 注释行；返回 false 表示心跳已
+// beat 在锁内提交（首次）响应头并写出一条协议兼容 SSE 心跳帧；返回 false 表示心跳已
 // 停止或下游写入失败，goroutine 应退出。
 func (k *openAICompactSSEKeepalive) beat() bool {
 	k.mu.Lock()
@@ -236,10 +343,9 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 	if k.stopped {
 		return false
 	}
-	// gateUntilUpstream 为真时（Anthropic 直通路径），上游还没给出 200 + SSE
-	// 之前绝不向下游写响应头。否则上游随后返回 400（例如 prompt is too long）
-	// 时状态码已被固化成 200，下游只能看到「流正常结束」，与官方语义不符。
-	// compact 路径依赖「先发 200 再在流内报失败」，保持原有行为。
+	// gateUntilUpstream 为真时（默认 Anthropic/Gemini 门控或 disabled 策略），
+	// 上游还没给出 200 + SSE 之前绝不向下游写响应头。否则上游随后返回 400/5xx
+	// 时状态码已被固化成 200，与默认 HTTP 错误透传语义不符。
 	if k.gateUntilUpstream && !k.upstreamReady {
 		return true
 	}
@@ -252,7 +358,11 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 		k.writer.WriteHeader(http.StatusOK)
 		k.started = true
 	}
-	n, err := k.writer.Write([]byte(": keepalive\n\n"))
+	payload := k.payload
+	if len(payload) == 0 {
+		payload = SSEKeepalivePayloadComment
+	}
+	n, err := k.writer.Write(payload)
 	k.accounting.add(n)
 	if err != nil {
 		k.markStoppedLocked()
@@ -357,6 +467,95 @@ func StopOpenAICompactSSEKeepaliveCommitted(c *gin.Context) bool {
 	committed := k.started || k.accounting.load() > 0
 	k.mu.Unlock()
 	return committed
+}
+
+// WriteGoogleSSEErrorIfCommitted degrades a Gemini native error response into a
+// valid Gemini SSE data frame when pre-header SSE keepalive has already committed
+// HTTP 200 to the client. Returns false when headers have not yet been committed,
+// allowing the caller to emit its normal HTTP JSON error response.
+func WriteGoogleSSEErrorIfCommitted(c *gin.Context, status int, message string) bool {
+	if !StopOpenAICompactSSEKeepaliveCommitted(c) {
+		return false
+	}
+	if c == nil || c.Writer == nil {
+		return true
+	}
+	safeMsg := ClientUpstreamErrorMessageForContext(c, message)
+	googleStatus := googleapi.HTTPStatusToGoogleStatus(status)
+	MarkOpsStreamErrorValue(c, OpsStreamError{
+		ErrType:        googleStatus,
+		Message:        safeMsg,
+		IntendedStatus: status,
+	})
+	payload, err := json.Marshal(gin.H{
+		"error": gin.H{
+			"code":    status,
+			"message": safeMsg,
+			"status":  googleStatus,
+		},
+	})
+	if err != nil {
+		payload = []byte(`{"error":{"code":502,"message":"Upstream request failed","status":"UNAVAILABLE"}}`)
+	}
+	writeGoogleSSEErrorFrame(c, payload)
+	return true
+}
+
+// WriteGoogleRawSSEErrorIfCommitted degrades a raw upstream Gemini error body
+// into a single-line Gemini SSE error frame when pre-header keepalive has
+// already committed HTTP 200. Non-JSON upstream bodies fall back to the
+// structured Gemini error envelope.
+func WriteGoogleRawSSEErrorIfCommitted(c *gin.Context, status int, rawBody []byte) bool {
+	if !StopOpenAICompactSSEKeepaliveCommitted(c) {
+		return false
+	}
+	if c == nil || c.Writer == nil {
+		return true
+	}
+	sanitized := sanitizeClientUpstreamErrorBodyForContext(c, status, rawBody)
+	msg := strings.TrimSpace(extractUpstreamErrorMessage(sanitized))
+	if msg == "" {
+		msg = "Upstream request failed"
+	}
+	safeMsg := ClientUpstreamErrorMessageForContext(c, msg)
+	googleStatus := googleapi.HTTPStatusToGoogleStatus(status)
+	MarkOpsStreamErrorValue(c, OpsStreamError{
+		ErrType:        googleStatus,
+		Message:        safeMsg,
+		IntendedStatus: status,
+	})
+	var compact bytes.Buffer
+	trimmed := bytes.TrimSpace(sanitized)
+	if len(trimmed) > 0 && trimmed[0] == '{' && json.Compact(&compact, trimmed) == nil {
+		writeGoogleSSEErrorFrame(c, compact.Bytes())
+		return true
+	}
+	payload, err := json.Marshal(gin.H{
+		"error": gin.H{
+			"code":    status,
+			"message": safeMsg,
+			"status":  googleStatus,
+		},
+	})
+	if err != nil {
+		payload = []byte(`{"error":{"code":502,"message":"Upstream request failed","status":"UNAVAILABLE"}}`)
+	}
+	writeGoogleSSEErrorFrame(c, payload)
+	return true
+}
+
+func writeGoogleSSEErrorFrame(c *gin.Context, jsonPayload []byte) {
+	MarkResponseCommitted(c)
+	frame := make([]byte, 0, len(geminiNativeSSEDataPrefixBytes)+len(jsonPayload)+len(geminiNativeSSEDoubleLFBytes))
+	frame = append(frame, geminiNativeSSEDataPrefixBytes...)
+	frame = append(frame, jsonPayload...)
+	frame = append(frame, geminiNativeSSEDoubleLFBytes...)
+	if _, err := c.Writer.Write(frame); err != nil {
+		_ = c.Error(err)
+	}
+	if flusher, ok := c.Writer.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 // OpenAICompactKeepaliveAdjustedWrittenSize 返回排除 compact 心跳注释字节后

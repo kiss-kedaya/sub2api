@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -466,4 +468,149 @@ func TestOpenAICompactKeepaliveAdjustedWrittenSize_NestedKeepalives(t *testing.T
 	_, err := c.Writer.Write([]byte("real-output"))
 	require.NoError(t, err)
 	require.Equal(t, len("real-output"), OpenAICompactKeepaliveAdjustedWrittenSize(c))
+}
+
+func TestResolveStreamSSEKeepaliveOptions_ModesProtocolsAndDelay(t *testing.T) {
+	// Zero interval disables keepalive across all modes/protocols.
+	require.Zero(t, ResolveStreamSSEKeepaliveOptions(&config.Config{}, StreamSSEKeepaliveProtocolOpenAIResponses).Interval)
+	require.Zero(t, ResolveStreamSSEKeepaliveOptions(nil, StreamSSEKeepaliveProtocolGeminiNative).Interval)
+
+	baseCfg := func(mode string, delay int) *config.Config {
+		return &config.Config{
+			Gateway: config.GatewayConfig{
+				StreamKeepaliveInterval:       15,
+				StreamPreHeaderKeepaliveMode:  mode,
+				StreamPreHeaderKeepaliveDelay: delay,
+			},
+		}
+	}
+
+	// default mode preserves exact backwards-compatible gating per protocol.
+	cfgDefault := baseCfg("", 0)
+	respOpts := ResolveStreamSSEKeepaliveOptions(cfgDefault, StreamSSEKeepaliveProtocolOpenAIResponses)
+	require.Equal(t, 15*time.Second, respOpts.Interval)
+	require.Equal(t, 15*time.Second, respOpts.InitialDelay)
+	require.Equal(t, SSEKeepalivePayloadComment, respOpts.Payload)
+	require.False(t, respOpts.GateUntilUpstream)
+
+	chatOpts := ResolveStreamSSEKeepaliveOptions(cfgDefault, StreamSSEKeepaliveProtocolOpenAIChat)
+	require.Equal(t, SSEKeepalivePayloadComment, chatOpts.Payload)
+	require.False(t, chatOpts.GateUntilUpstream)
+
+	anthOpts := ResolveStreamSSEKeepaliveOptions(cfgDefault, StreamSSEKeepaliveProtocolAnthropic)
+	require.Equal(t, SSEKeepalivePayloadAnthropicPing, anthOpts.Payload)
+	require.True(t, anthOpts.GateUntilUpstream)
+
+	gemOpts := ResolveStreamSSEKeepaliveOptions(cfgDefault, StreamSSEKeepaliveProtocolGeminiNative)
+	require.Equal(t, SSEKeepalivePayloadGeminiEmpty, gemOpts.Payload)
+	require.True(t, gemOpts.GateUntilUpstream)
+
+	// enabled mode ungates all 4 protocols and honors custom InitialDelay.
+	cfgEnabled := baseCfg("enabled", 5)
+	for _, tc := range []struct {
+		proto   StreamSSEKeepaliveProtocol
+		payload []byte
+	}{
+		{StreamSSEKeepaliveProtocolOpenAIResponses, SSEKeepalivePayloadComment},
+		{StreamSSEKeepaliveProtocolOpenAIChat, SSEKeepalivePayloadComment},
+		{StreamSSEKeepaliveProtocolAnthropic, SSEKeepalivePayloadAnthropicPing},
+		{StreamSSEKeepaliveProtocolGeminiNative, SSEKeepalivePayloadGeminiEmpty},
+	} {
+		opts := ResolveStreamSSEKeepaliveOptions(cfgEnabled, tc.proto)
+		require.Equal(t, 15*time.Second, opts.Interval, tc.proto)
+		require.Equal(t, 5*time.Second, opts.InitialDelay, tc.proto)
+		require.Equal(t, tc.payload, opts.Payload, tc.proto)
+		require.False(t, opts.GateUntilUpstream, tc.proto)
+	}
+
+	// disabled mode gates all 4 protocols until upstream 2xx headers arrive.
+	cfgDisabled := baseCfg("disabled", 0)
+	for _, proto := range []StreamSSEKeepaliveProtocol{
+		StreamSSEKeepaliveProtocolOpenAIResponses,
+		StreamSSEKeepaliveProtocolOpenAIChat,
+		StreamSSEKeepaliveProtocolAnthropic,
+		StreamSSEKeepaliveProtocolGeminiNative,
+	} {
+		opts := ResolveStreamSSEKeepaliveOptions(cfgDisabled, proto)
+		require.True(t, opts.GateUntilUpstream, proto)
+	}
+}
+
+func TestStartStreamSSEKeepalive_ProtocolPayloadsInitialDelayAndGoogleErrorDegradation(t *testing.T) {
+	t.Run("anthropic ping payload excludes heartbeat bytes from adjusted size", func(t *testing.T) {
+		c, rec := newCompactBridgeTestContext(t, false)
+		stop := StartStreamSSEKeepalive(c, StreamSSEKeepaliveOptions{
+			Interval:          time.Hour,
+			InitialDelay:      10 * time.Millisecond,
+			Payload:           SSEKeepalivePayloadAnthropicPing,
+			GateUntilUpstream: false,
+		})
+		defer stop()
+		time.Sleep(40 * time.Millisecond)
+
+		require.True(t, StopOpenAICompactSSEKeepaliveCommitted(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(SSEKeepalivePayloadAnthropicPing), rec.Body.String())
+		require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+	})
+
+	t.Run("gemini empty JSON payload and post-commit Google SSE error degradation", func(t *testing.T) {
+		c, rec := newCompactBridgeTestContext(t, false)
+		stop := StartStreamSSEKeepalive(c, StreamSSEKeepaliveOptions{
+			Interval:          10 * time.Millisecond,
+			InitialDelay:      10 * time.Millisecond,
+			Payload:           SSEKeepalivePayloadGeminiEmpty,
+			GateUntilUpstream: false,
+		})
+		defer stop()
+		waitForKeepaliveBeats()
+
+		require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		require.NotContains(t, rec.Body.String(), ": keepalive", "Gemini native must never emit SSE comments")
+		require.Contains(t, rec.Body.String(), "data: {}\n\n")
+
+		require.True(t, WriteGoogleSSEErrorIfCommitted(c, http.StatusServiceUnavailable, "upstream overloaded"))
+		require.Equal(t, http.StatusOK, rec.Code)
+		body := rec.Body.String()
+		require.Contains(t, body, `data: {"error":{"code":503,"message":"upstream overloaded","status":"UNAVAILABLE"}}`+"\n\n")
+		streamErr, ok := GetOpsStreamError(c)
+		require.True(t, ok)
+		require.Equal(t, http.StatusServiceUnavailable, streamErr.IntendedStatus)
+	})
+
+	t.Run("gemini raw upstream multiline error compacts to single SSE frame after commit", func(t *testing.T) {
+		c, rec := newCompactBridgeTestContext(t, false)
+		stop := StartStreamSSEKeepalive(c, StreamSSEKeepaliveOptions{
+			Interval: time.Hour,
+			Payload:  SSEKeepalivePayloadGeminiEmpty,
+		})
+		defer stop()
+		require.True(t, keepaliveInstance(t, c).beat())
+
+		raw := []byte("{\n  \"error\": {\n    \"code\": 400,\n    \"message\": \"bad argument\"\n  }\n}")
+		require.True(t, WriteGoogleRawSSEErrorIfCommitted(c, http.StatusBadRequest, raw))
+		body := rec.Body.String()
+		require.Contains(t, body, `data: {"error":{"code":400,"message":"bad argument"}}`+"\n\n")
+		streamErr, ok := GetOpsStreamError(c)
+		require.True(t, ok)
+		require.Equal(t, http.StatusBadRequest, streamErr.IntendedStatus)
+	})
+
+	t.Run("gated keepalive stays silent before arming and stops cleanly on client disconnect", func(t *testing.T) {
+		c, rec := newCompactBridgeTestContext(t, false)
+		ctx, cancel := context.WithCancel(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		stop := StartStreamSSEKeepalive(c, StreamSSEKeepaliveOptions{
+			Interval:          10 * time.Millisecond,
+			Payload:           SSEKeepalivePayloadGeminiEmpty,
+			GateUntilUpstream: true,
+		})
+		defer stop()
+		waitForKeepaliveBeats()
+		require.Zero(t, rec.Body.Len())
+		require.False(t, WriteGoogleSSEErrorIfCommitted(c, http.StatusBadGateway, "upstream failed"))
+		cancel()
+		time.Sleep(25 * time.Millisecond)
+		require.Zero(t, rec.Body.Len())
+	})
 }
