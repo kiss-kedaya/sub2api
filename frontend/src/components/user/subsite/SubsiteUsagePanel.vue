@@ -100,7 +100,7 @@
           :end-date="endDate"
           :exporting="exporting"
           :model-options="modelOptions"
-          :column-menu-items="columnMenuItems"
+          :column-menu-items="activeTab === 'usage' ? columnMenuItems : []"
           :search-users-fn="subsiteAdminAPI.searchUsageUsers"
           :search-api-keys-fn="subsiteAdminAPI.searchUsageApiKeys"
           :load-groups-fn="subsiteAdminAPI.listUsageGroups"
@@ -109,6 +109,7 @@
           :show-upstream-audit-filter="false"
           :show-billing-mode-filter="false"
           :show-excel-export="false"
+          :show-usage-detail-filters="activeTab !== 'errors'"
           @date-range-change="onDateRangeChange"
           @query="applyFilters"
           @refresh="refreshData"
@@ -185,15 +186,23 @@
             </div>
           </div>
         </div>
+        <div
+          v-if="errorsTotalCapped"
+          data-testid="subsite-usage-errors-cap-hint"
+          class="border-b border-gray-200/70 bg-elevated/60 px-4 py-2 text-xs text-muted dark:border-dark-700/70 sm:px-5"
+        >
+          {{ t('subsiteAdmin.usage.errors.maxPagesHint', { maxPages: ERROR_MAX_PAGE, total: errorsPagination.total }) }}
+        </div>
         <UserErrorRequestsTable
           :flat="true"
           :show-user-column="true"
           :user-column-label="t('subsiteAdmin.usage.columns.user')"
           :rows="errorLogs"
-          :total="errorsPagination.total"
+          :total="errorsDisplayTotal"
           :loading="errorsLoading"
           :page="errorsPagination.page"
           :page-size="errorsPagination.page_size"
+          :page-size-options="ERROR_PAGE_SIZE_OPTIONS"
           :fetch-detail-fn="subsiteAdminAPI.getUsageErrorDetail"
           :detail-labels="errorDetailLabels"
           @update:page="handleErrorsPageChange"
@@ -555,6 +564,10 @@ const onGranularityChange = () => {
   void loadCharts()
 }
 
+const ERROR_MAX_PAGE = 500
+const ERROR_MAX_PAGE_SIZE = 100
+const ERROR_PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
+
 const activeTab = ref<'usage' | 'errors' | 'ranking'>('usage')
 const errorsMounted = ref(false)
 const errorsDirty = ref(false)
@@ -562,9 +575,12 @@ const errorLogs = ref<SubsiteUsageError[]>([])
 const errorsLoading = ref(false)
 const errorsPagination = reactive({
   page: 1,
-  page_size: getPersistedPageSize(),
+  page_size: Math.min(getPersistedPageSize(), ERROR_MAX_PAGE_SIZE),
   total: 0,
 })
+const errorsMaxDisplayTotal = computed(() => ERROR_MAX_PAGE * errorsPagination.page_size)
+const errorsDisplayTotal = computed(() => Math.min(errorsPagination.total, errorsMaxDisplayTotal.value))
+const errorsTotalCapped = computed(() => errorsPagination.total > errorsMaxDisplayTotal.value)
 const errorsSortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc',
@@ -633,6 +649,12 @@ const loadErrors = async () => {
     if (seq !== errorsSeq) return
     errorLogs.value = res.items || []
     errorsPagination.total = res.total || 0
+    if (typeof res.page === 'number' && res.page > 0) {
+      errorsPagination.page = Math.min(res.page, ERROR_MAX_PAGE)
+    }
+    if (typeof res.page_size === 'number' && res.page_size > 0) {
+      errorsPagination.page_size = Math.min(res.page_size, ERROR_MAX_PAGE_SIZE)
+    }
   } catch (error: any) {
     if (seq !== errorsSeq) return
     if (isStepUpCancelled(error)) return
@@ -659,12 +681,12 @@ const onErrorFilterChange = () => {
 }
 
 const handleErrorsPageChange = (page: number) => {
-  errorsPagination.page = page
+  errorsPagination.page = Math.max(1, Math.min(page, ERROR_MAX_PAGE))
   void loadErrors()
 }
 
 const handleErrorsPageSizeChange = (pageSize: number) => {
-  errorsPagination.page_size = pageSize
+  errorsPagination.page_size = Math.max(1, Math.min(pageSize, ERROR_MAX_PAGE_SIZE))
   errorsPagination.page = 1
   void loadErrors()
 }

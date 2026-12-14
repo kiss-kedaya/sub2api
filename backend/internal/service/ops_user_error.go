@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"time"
@@ -173,12 +174,84 @@ func SanitizeSubsiteErrorMessage(message string) string {
 
 // SanitizeSubsiteErrorBody scrubs upstream error response bodies via
 // clientprivacy.JSON and removes main-site brand/domain tokens.
+// For distributed (non-self-operated) rows, upstream diagnostic fields such as
+// upstream_request_id and provider_error_code are also recursively stripped.
 func SanitizeSubsiteErrorBody(body string) string {
+	return SanitizeSubsiteErrorBodyForTenant(body, false)
+}
+
+// SanitizeSubsiteErrorBodyForTenant scrubs upstream error response bodies for
+// subsite owners. Distributed rows additionally strip upstream diagnostic JSON
+// keys that clientprivacy.JSON intentionally retains for general clients.
+func SanitizeSubsiteErrorBodyForTenant(body string, isSelfOperated bool) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
-	cleaned := string(clientprivacy.JSON([]byte(body)))
-	return subsiteMainBrandTokenRe.ReplaceAllString(cleaned, "[redacted]")
+	cleaned := clientprivacy.JSON([]byte(body))
+	if !isSelfOperated {
+		cleaned = stripDistributedErrorBodyJSONFields(cleaned)
+	}
+	return subsiteMainBrandTokenRe.ReplaceAllString(string(cleaned), "[redacted]")
+}
+
+func isDistributedForbiddenErrorBodyKey(key string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "-", "_"))
+	switch norm {
+	case "upstream_request_id",
+		"upstream_req_id",
+		"provider_error_code",
+		"upstream_model",
+		"network_error_type",
+		"upstream_endpoint",
+		"upstream_error_message",
+		"upstream_error_detail",
+		"upstream_errors",
+		"account_id",
+		"account_name",
+		"api_key_prefix":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return raw
+	}
+	if !stripDistributedJSONValue(decoded) {
+		return raw
+	}
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+func stripDistributedJSONValue(v any) bool {
+	changed := false
+	switch typed := v.(type) {
+	case map[string]any:
+		for k, child := range typed {
+			if isDistributedForbiddenErrorBodyKey(k) {
+				delete(typed, k)
+				changed = true
+				continue
+			}
+			if stripDistributedJSONValue(child) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if stripDistributedJSONValue(child) {
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // SubsiteUsageError is the subsite-owner-scoped customer error request view.
@@ -303,7 +376,7 @@ func ToSubsiteUsageErrorDetail(e *OpsErrorLogDetail, subsiteID int64, groupNameM
 	base := ToSubsiteUsageError(&e.OpsErrorLog, subsiteID, groupNameMap)
 	return &SubsiteUsageErrorDetail{
 		SubsiteUsageError:  *base,
-		ErrorBody:          SanitizeSubsiteErrorBody(e.ErrorBody),
+		ErrorBody:          SanitizeSubsiteErrorBodyForTenant(e.ErrorBody, base.IsSelfOperated),
 		UpstreamStatusCode: copyOpsIntPtr(e.UpstreamStatusCode),
 	}
 }

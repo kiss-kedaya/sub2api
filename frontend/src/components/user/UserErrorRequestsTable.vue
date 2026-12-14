@@ -134,6 +134,7 @@
       <Pagination
         :page="page"
         :page-size="pageSize"
+        :page-size-options="pageSizeOptions"
         :total="total"
         @update:page="$emit('update:page', $event)"
         @update:pageSize="$emit('update:pageSize', $event)"
@@ -203,6 +204,7 @@ const props = defineProps<{
   userColumnLabel?: string
   fetchDetailFn?: (id: number) => Promise<ErrorRequestDetailRecord>
   detailLabels?: ErrorDetailExtraLabels
+  pageSizeOptions?: number[]
   flat?: boolean
 }>()
 

@@ -192,11 +192,17 @@ func TestSubsiteUsageErrorsHandler_SecurityMatrix(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, wShort.Code)
 
 		opsRepo.listCalls = 0
+		// Zero-time boundary normalization (0000-12-31 + 1d == 0001-01-01T00:00:00Z == IsZero) must be rejected
+		wZeroEnd := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?start_date=0000-12-30&end_date=0000-12-31&timezone=UTC", nil)
+		require.Equal(t, http.StatusBadRequest, wZeroEnd.Code)
+		wZeroStart := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?start_date=0001-01-01&end_date=0001-01-02&timezone=UTC", nil)
+		require.Equal(t, http.StatusBadRequest, wZeroStart.Code)
+
 		wHugePage := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=1000000", nil)
 		require.Equal(t, http.StatusBadRequest, wHugePage.Code)
 		wPage501 := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=501", nil)
 		require.Equal(t, http.StatusBadRequest, wPage501.Code)
-		require.Zero(t, opsRepo.listCalls, "page > 500 must be rejected before querying ops_error_logs")
+		require.Zero(t, opsRepo.listCalls, "zero-time or page > 500 must be rejected before querying ops_error_logs")
 
 		wPage500 := runSubsiteHandlerReq(h.ListUsageErrors, sub, http.MethodGet, "/api/v1/subsite-admin/usage/errors?page=500", nil)
 		require.Equal(t, http.StatusOK, wPage500.Code, wPage500.Body.String())

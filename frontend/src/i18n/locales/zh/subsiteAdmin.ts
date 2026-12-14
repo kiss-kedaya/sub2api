@@ -2151,6 +2151,7 @@ export default {
       upstreamRequestId: '上游请求 ID',
       providerErrorCode: '上游错误码',
       networkErrorType: '网络错误类型',
+      maxPagesHint: '仅支持浏览前 {maxPages} 页（共 {total} 条），请缩小时间范围或添加筛选条件以定位更早记录。',
     },
     rankingPublicLabel: '向客户展示脱敏排行',
     rankingPublicSavedOn: '已开启：本站客户可在用量页查看脱敏用户排行',

@@ -1083,7 +1083,7 @@ func (h *SubsiteAdminHandler) ListUsageErrors(c *gin.Context) {
 	var startTime, endTime *time.Time
 	if startStr != "" {
 		t, err := parseSubsiteUsageDateBoundary(startStr, userTZ, false)
-		if err != nil {
+		if err != nil || t.IsZero() {
 			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid start_date format", "INVALID_DATE_RANGE", nil)
 			return
 		}
@@ -1091,7 +1091,7 @@ func (h *SubsiteAdminHandler) ListUsageErrors(c *gin.Context) {
 	}
 	if endStr != "" {
 		t, err := parseSubsiteUsageDateBoundary(endStr, userTZ, true)
-		if err != nil {
+		if err != nil || t.IsZero() {
 			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid end_date format", "INVALID_DATE_RANGE", nil)
 			return
 		}

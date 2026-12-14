@@ -887,6 +887,9 @@ func (s *OpsService) ListSubsiteErrorLogs(
 	}
 
 	now := time.Now().UTC()
+	if (f.StartTime != nil && f.StartTime.IsZero()) || (f.EndTime != nil && f.EndTime.IsZero()) {
+		return nil, infraerrors.BadRequest("INVALID_DATE_RANGE", "Invalid date boundary")
+	}
 	if f.StartTime == nil && f.EndTime == nil {
 		st := now.Add(-SubsiteUsageErrorsDefaultWindow)
 		et := now

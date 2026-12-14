@@ -5,11 +5,13 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,4 +111,33 @@ func TestListErrorLogs_ScansNullableAndPopulatedSubsiteIDsWithBoundedCount(t *te
 	require.Nil(t, res.Errors[1].UserSubsiteID)
 	require.NotNil(t, res.Errors[1].AccountSubsiteID)
 	require.Equal(t, int64(42), *res.Errors[1].AccountSubsiteID)
+}
+
+func TestPrepareNonTransactionalMigration_OpsErrorLogsUserSubsiteIndex(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM pg_class idx`)).
+		WithArgs(opsErrorLogsUserSubsiteTimeIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec(regexp.QuoteMeta(`DROP INDEX CONCURRENTLY IF EXISTS ` + opsErrorLogsUserSubsiteTimeIndex)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	require.NoError(t, prepareNonTransactionalMigration(context.Background(), db, opsErrorLogsUserSubsiteTimeIndexMigration))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	for _, tc := range []struct {
+		file      string
+		wantNonTx bool
+	}{
+		{file: "478_ops_error_logs_user_subsite_id.sql", wantNonTx: false},
+		{file: opsErrorLogsUserSubsiteTimeIndexMigration, wantNonTx: true},
+	} {
+		raw, readErr := migrations.FS.ReadFile(tc.file)
+		require.NoError(t, readErr, "read %s", tc.file)
+		nonTx, modeErr := validateMigrationExecutionMode(tc.file, string(raw))
+		require.NoError(t, modeErr, "validate execution mode for %s", tc.file)
+		require.Equal(t, tc.wantNonTx, nonTx, "execution mode mismatch for %s", tc.file)
+	}
 }

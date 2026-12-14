@@ -2151,6 +2151,7 @@ export default {
       upstreamRequestId: 'Upstream Request ID',
       providerErrorCode: 'Provider Error Code',
       networkErrorType: 'Network Error Type',
+      maxPagesHint: 'Showing up to the first {maxPages} pages ({total} matching records). Narrow the date range or filters to inspect earlier entries.',
     },
     rankingPublicLabel: 'Show Masked Ranking to Customers',
     rankingPublicSavedOn: 'Enabled: customers can view the privacy-masked usage ranking',

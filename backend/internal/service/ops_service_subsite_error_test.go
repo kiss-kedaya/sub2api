@@ -142,6 +142,13 @@ func TestListSubsiteErrorLogs_EnforcesStrictBoundsAndTenantIsolation(t *testing.
 	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{Page: SubsiteUsageErrorsMaxPage}, nil)
 	require.NoError(t, err)
 	require.Equal(t, SubsiteUsageErrorsMaxPage, stub.gotFilter.Page)
+
+	// Zero-time boundaries rejected so ops_repo cannot drop created_at bounds
+	zeroTime := time.Time{}
+	beforeZero := time.Date(0, 12, 30, 0, 0, 0, 0, time.UTC)
+	_, err = svc.ListSubsiteErrorLogs(context.Background(), subA, &OpsErrorLogFilter{StartTime: &beforeZero, EndTime: &zeroTime}, nil)
+	require.Error(t, err)
+	require.True(t, infraerrors.IsBadRequest(err))
 }
 
 func TestSubsiteUsageError_WhiteLabelRedaction_DistributedVsSelfOperated(t *testing.T) {
@@ -190,7 +197,7 @@ func TestSubsiteUsageError_WhiteLabelRedaction_DistributedVsSelfOperated(t *test
 			ProviderErrorCode: "overloaded_error",
 			NetworkErrorType:  "tls_handshake",
 		},
-		ErrorBody:               `{"error":{"message":"Contact support@kedaya.ai or 可达鸭 掺水 at https://internal.kedaya.ai/v1"}}`,
+		ErrorBody:               `{"error":{"message":"Contact support@kedaya.ai or 可达鸭 掺水 at https://internal.kedaya.ai/v1","upstream_request_id":"up-body-leak-1","provider_error_code":"upstream_overloaded_secret","details":[{"upstream_request_id":"up-body-leak-2","provider-error-code":"nested_secret_code"}]}}`,
 		UpstreamStatusCode:      &upStatus,
 		UpstreamErrorMessage:    "raw upstream secret",
 		UpstreamErrorDetail:     `{"secret":"raw"}`,
@@ -219,8 +226,9 @@ func TestSubsiteUsageError_WhiteLabelRedaction_DistributedVsSelfOperated(t *test
 		"account_id", "account_name", "upstream_model", "upstream_request_id",
 		"upstream_endpoint", "upstream_error_message", "upstream_error_detail",
 		"upstream_errors", "request_headers", "upstream_request_headers",
-		"upstream_response_headers", "provider_error_code", "network_error_type",
+		"upstream_response_headers", "provider_error_code", "provider-error-code", "network_error_type",
 		"api_key_prefix", "resolved", "main-pool-secret-acct", "INTERNAL_PLATFORM_SECRET_GROUP",
+		"up-body-leak-1", "up-body-leak-2", "upstream_overloaded_secret", "nested_secret_code",
 		"kedaya", "可达鸭", "sub2api", "chanshui", "掺水", "10.254.0.10", "support@",
 	} {
 		require.NotContains(t, distStr, forbidden, "distributed JSON leaked %q: %s", forbidden, distStr)
@@ -256,6 +264,9 @@ func TestSubsiteUsageError_WhiteLabelRedaction_DistributedVsSelfOperated(t *test
 	require.Equal(t, "overloaded_error", gotSelf.ProviderErrorCode)
 	require.Equal(t, "tls_handshake", gotSelf.NetworkErrorType)
 	require.Equal(t, "Subsite Custom Group", gotSelf.GroupName)
+	// Self-operated rows keep permitted diagnostics in ErrorBody while still redacting brand/URLs
+	require.Contains(t, gotSelf.ErrorBody, "up-body-leak-1")
+	require.Contains(t, gotSelf.ErrorBody, "upstream_overloaded_secret")
 
 	rawSelfJSON, err := json.Marshal(gotSelf)
 	require.NoError(t, err)

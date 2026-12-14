@@ -166,11 +166,16 @@ const toItem = computed(() => {
 })
 
 const pageSizeSelectOptions = computed(() => {
+  const baseOptions =
+    props.pageSizeOptions && props.pageSizeOptions.length > 0
+      ? props.pageSizeOptions
+      : getConfiguredTablePageSizeOptions()
+  const maxAllowed = Math.max(...baseOptions)
+  const currentSize = normalizeTablePageSize(props.pageSize)
   const options = Array.from(
-    new Set([
-      ...getConfiguredTablePageSizeOptions(),
-      normalizeTablePageSize(props.pageSize)
-    ])
+    new Set(
+      currentSize <= maxAllowed ? [...baseOptions, currentSize] : [...baseOptions]
+    )
   ).sort((a, b) => a - b)
 
   return options.map((size) => ({

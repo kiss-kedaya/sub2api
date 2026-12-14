@@ -129,6 +129,7 @@ function mountPanel() {
             'showUpstreamAuditFilter',
             'showBillingModeFilter',
             'showExcelExport',
+            'showUsageDetailFilters',
           ],
           emits: ['query', 'refresh', 'reset', 'export-csv', 'date-range-change'],
           template: '<div data-testid="usage-filters-stub"><slot name="after-reset" /></div>',
@@ -141,7 +142,7 @@ function mountPanel() {
         },
         UserErrorRequestsTable: {
           name: 'UserErrorRequestsTable',
-          props: ['rows', 'total', 'loading', 'page', 'pageSize', 'showUserColumn', 'userColumnLabel', 'fetchDetailFn', 'detailLabels', 'flat'],
+          props: ['rows', 'total', 'loading', 'page', 'pageSize', 'pageSizeOptions', 'showUserColumn', 'userColumnLabel', 'fetchDetailFn', 'detailLabels', 'flat'],
           emits: ['update:page', 'update:pageSize', 'sort', 'user-click'],
           template: '<div data-testid="user-error-requests-table-stub"><button data-testid="trigger-error-user-click" @click="$emit(\'user-click\', 910002)">err-user</button></div>',
         },
@@ -481,13 +482,39 @@ describe('SubsiteUsagePanel', () => {
 
     expect(wrapper.find('[data-testid="subsite-usage-errors-panel"]').exists()).toBe(true)
     expect(listUsageErrorsMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.findComponent({ name: 'UsageFilters' }).props('showUsageDetailFilters')).toBe(false)
     const table = wrapper.findComponent({ name: 'UserErrorRequestsTable' })
     expect(table.props('showUserColumn')).toBe(true)
+    expect(table.props('pageSizeOptions')).toEqual([10, 20, 50, 100])
     expect(table.props('rows')).toHaveLength(1)
     expect(typeof table.props('fetchDetailFn')).toBe('function')
 
     await wrapper.get('[data-testid="trigger-error-user-click"]').trigger('click')
     expect(wrapper.emitted('view-user')).toEqual([[910002]])
+    wrapper.unmount()
+  })
+
+  it('syncs server page/page_size and caps error pagination at 500 pages with a hint', async () => {
+    listUsageErrorsMock.mockResolvedValueOnce({
+      items: [],
+      total: 80000,
+      page: 2,
+      page_size: 50,
+      pages: 1600,
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'UsageFilters' }).props('showUsageDetailFilters')).toBe(true)
+    await wrapper.get('[data-testid="subsite-usage-tab-errors"]').trigger('click')
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'UserErrorRequestsTable' })
+    expect(table.props('page')).toBe(2)
+    expect(table.props('pageSize')).toBe(50)
+    // Capped at 500 * 50 = 25000
+    expect(table.props('total')).toBe(25000)
+    expect(wrapper.find('[data-testid="subsite-usage-errors-cap-hint"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })
