@@ -108,9 +108,9 @@
                 @click="copyRevealed"
               />
             </div>
-            <div class="px-3.5 py-3">
+            <div class="min-w-0 px-3.5 py-2.5">
               <code
-                class="block w-full select-all break-all font-mono text-[13px] leading-6 tracking-[0.01em] text-highlighted"
+                class="block w-full truncate select-all font-mono text-[13px] leading-6 tracking-[0.01em] text-highlighted"
                 data-test="api-key-reveal-value"
               >{{ plaintext }}</code>
             </div>

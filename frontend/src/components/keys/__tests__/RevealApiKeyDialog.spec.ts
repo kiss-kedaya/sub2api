@@ -464,7 +464,7 @@ describe('RevealApiKeyDialog three-way identity verification', () => {
     await submit(wrapper)
     await waitForSelector(wrapper, '[data-test="api-key-reveal-value"]')
 
-    // After unlock: crisp unlocked title/badge, full-width break-all code block, no redundant cancel or masked duplicate.
+    // After unlock: crisp unlocked title/badge, single-line truncated code block, no redundant cancel or masked duplicate.
     expect(wrapper.text()).toContain('API Key Unlocked')
     expect(wrapper.text()).not.toContain('sk-live-****-cdef')
     expect(wrapper.find('[data-test="api-key-reveal-unlocked-badge"]').exists()).toBe(true)
@@ -472,8 +472,9 @@ describe('RevealApiKeyDialog three-way identity verification', () => {
     expect(wrapper.find('[data-test="api-key-reveal-done"]').exists()).toBe(true)
 
     const code = wrapper.get('[data-test="api-key-reveal-value"]')
-    expect(code.classes()).toContain('break-all')
+    expect(code.classes()).toContain('truncate')
     expect(code.classes()).toContain('select-all')
+    expect(code.classes()).not.toContain('break-all')
     expect(code.classes()).not.toContain('wrap-anywhere')
     wrapper.unmount()
   })

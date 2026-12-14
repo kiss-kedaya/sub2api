@@ -132,7 +132,7 @@
           </div>
           <code
             v-if="item.status === 'ok' && item.key"
-            class="mt-1 block wrap-anywhere rounded bg-elevated px-1.5 py-0.5 font-mono text-xs"
+            class="mt-1 block w-full truncate select-all rounded bg-elevated px-2 py-1 font-mono text-xs text-highlighted"
             data-test="batch-rotate-plaintext"
           >{{ item.key }}</code>
           <p v-else class="mt-1 text-xs text-muted">{{ item.error_code || t('keys.batchRotate.failed') }}</p>
