@@ -233,7 +233,6 @@ type oauthCallbackSpec struct {
 	ClearCookieNames      []string
 	ClearAffiliateCookie  bool
 	DefaultRedirectTo     string
-	PreserveRawRedirect   bool
 	RequireBrowserSession bool
 	MissingBrowserMsg     string
 	InvalidStateCode      string
@@ -307,9 +306,7 @@ func (h *AuthHandler) prepareOAuthCallback(c *gin.Context, spec oauthCallbackSpe
 	}
 
 	redirectTo, _ := readCookieDecoded(c, spec.RedirectCookieName)
-	if !spec.PreserveRawRedirect {
-		redirectTo = sanitizeOAuthRedirectOrDefault(redirectTo, spec.DefaultRedirectTo)
-	}
+	redirectTo = sanitizeOAuthRedirectOrDefault(redirectTo, spec.DefaultRedirectTo)
 
 	var browserSessionKey string
 	if spec.RequireBrowserSession {
@@ -417,15 +414,15 @@ func (h *AuthHandler) handleOAuthBindCurrentUserCallback(c *gin.Context, spec oa
 }
 
 type oauthExistingIdentityLoginSpec struct {
-	FrontendCallback    string
-	Intent              string
-	Identity            service.PendingAuthIdentityKey
-	ExistingUser        *service.User
-	RedirectTo          string
-	BrowserSessionKey   string
-	UpstreamClaims      map[string]any
-	UseErrDetail        bool
-	BeforeCreateSession func(*service.User) error
+	FrontendCallback           string
+	Intent                     string
+	Identity                   service.PendingAuthIdentityKey
+	ExistingUser               *service.User
+	RedirectTo                 string
+	BrowserSessionKey          string
+	UpstreamClaims             map[string]any
+	UseErrDetail               bool
+	DeferPostLoginSyncAfter2FA bool
 }
 
 func (h *AuthHandler) handleExistingOAuthIdentityPendingLogin(c *gin.Context, oauthCtx context.Context, spec oauthExistingIdentityLoginSpec) {
@@ -440,24 +437,19 @@ func (h *AuthHandler) handleExistingOAuthIdentityPendingLogin(c *gin.Context, oa
 		redirectOAuthError(c, spec.FrontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return
 	}
-	if spec.BeforeCreateSession != nil {
-		if err := spec.BeforeCreateSession(user); err != nil {
-			redirectOAuthError(c, spec.FrontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
-			return
-		}
-	}
 	intent := spec.Intent
 	if intent == "" {
 		intent = oauthIntentLogin
 	}
 	if err := h.createOAuthPendingSession(c, oauthPendingSessionPayload{
-		Intent:                 intent,
-		Identity:               spec.Identity,
-		TargetUserID:           &user.ID,
-		ResolvedEmail:          user.Email,
-		RedirectTo:             spec.RedirectTo,
-		BrowserSessionKey:      spec.BrowserSessionKey,
-		UpstreamIdentityClaims: spec.UpstreamClaims,
+		Intent:                     intent,
+		Identity:                   spec.Identity,
+		TargetUserID:               &user.ID,
+		DeferPostLoginSyncAfter2FA: spec.DeferPostLoginSyncAfter2FA,
+		ResolvedEmail:              user.Email,
+		RedirectTo:                 spec.RedirectTo,
+		BrowserSessionKey:          spec.BrowserSessionKey,
+		UpstreamIdentityClaims:     spec.UpstreamClaims,
 		CompletionResponse: map[string]any{
 			"redirect": spec.RedirectTo,
 		},
@@ -643,7 +635,12 @@ func (h *AuthHandler) completePendingOAuthRegistration(c *gin.Context, spec comp
 		response.ErrorFrom(c, err)
 		return
 	}
-	if updatedSession, handled, err := h.legacyCompleteRegistrationSessionStatus(c, session); err != nil {
+	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if updatedSession, handled, err := h.legacyCompleteRegistrationSessionStatus(regCtx, session); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	} else if handled {
@@ -652,7 +649,7 @@ func (h *AuthHandler) completePendingOAuthRegistration(c *gin.Context, spec comp
 	} else {
 		session = updatedSession
 	}
-	if err := h.ensureBackendModeAllowsNewUserLogin(c.Request.Context()); err != nil {
+	if err := h.ensureBackendModeAllowsNewUserLogin(regCtx); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -684,11 +681,6 @@ func (h *AuthHandler) completePendingOAuthRegistration(c *gin.Context, spec comp
 		AdoptDisplayName: req.AdoptDisplayName,
 		AdoptAvatar:      req.AdoptAvatar,
 	})
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	regCtx, err := h.applyPendingOAuthSubsiteContext(c.Request.Context(), session)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

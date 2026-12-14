@@ -194,7 +194,9 @@ var (
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
 			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
 		end
 		local pairs = redis.call('HGETALL', KEYS[2])
 		local otherSum = 0
@@ -228,7 +230,9 @@ var (
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
 			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
+			for i = 1, #expired, 1000 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
+			end
 		end
 		local vals = redis.call('HVALS', KEYS[2])
 		local sum = 0

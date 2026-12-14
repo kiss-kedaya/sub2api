@@ -250,31 +250,44 @@ func (r *groupRepository) FindByDuplicateOperationID(ctx context.Context, operat
 	return row, nil
 }
 
+// beginTxScope reuses an active transaction from ctx (TxFromContext) or a
+// tx-bound r.client (ErrTxStarted); otherwise it opens a new transaction owned
+// by the caller. When ownedTx != nil, the caller must defer ownedTx.Rollback()
+// and commit ownedTx on success.
+func (r *groupRepository) beginTxScope(ctx context.Context) (context.Context, *dbent.Client, *dbent.Tx, error) {
+	if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
+		return ctx, existingTx.Client(), nil, nil
+	}
+	tx, err := r.client.Tx(ctx)
+	switch {
+	case errors.Is(err, dbent.ErrTxStarted):
+		return ctx, r.client, nil, nil
+	case err != nil:
+		return ctx, nil, nil, err
+	default:
+		return dbent.NewTxContext(ctx, tx), tx.Client(), tx, nil
+	}
+}
+
 // CreateFromSource atomically persists a copied group, clones the source
 // account bindings with their exact priorities, and writes its scheduler event.
 func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service.Group, sourceGroupID int64) error {
 	if groupIn == nil {
 		return errors.New("group is nil")
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// Reuse a caller-owned transaction when this repository is already transactional.
-		txClient = r.client
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
 
-	if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
+	if err := createGroupRecord(txCtx, txClient, groupIn); err != nil {
 		return err
 	}
 	result, err := txClient.ExecContext(
-		ctx,
+		txCtx,
 		`INSERT INTO account_groups (account_id, group_id, priority, created_at)
 		 SELECT ag.account_id, $2, ag.priority, NOW()
 		 FROM account_groups ag
@@ -294,12 +307,12 @@ func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service
 	if count, countErr := result.RowsAffected(); countErr == nil {
 		groupIn.AccountCount = count
 	}
-	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+	if err := enqueueSchedulerOutbox(txCtx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		return err
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -762,19 +775,17 @@ func (r *groupRepository) GetOwnershipIncludingDeleted(ctx context.Context, id i
 }
 
 func (r *groupRepository) Delete(ctx context.Context, id int64) error {
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-	txClient := r.client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
 	isPostgres := isEntPostgresClient(r.client)
 	var ownerSubsiteID *int64
 	if isPostgres {
-		locked, lockedSubID, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, nil)
+		locked, lockedSubID, lockErr := lockLiveGroupForUpdate(txCtx, txClient, true, id, nil)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -789,8 +800,8 @@ func (r *groupRepository) Delete(ctx context.Context, id int64) error {
 		)
 		wb := &sqlCondBuilder{}
 		wb.eq("id", id)
-		wb.add(softDeleteClause(ctx, ""))
-		qErr := scanSingleRow(ctx, txClient, `SELECT id, subsite_id FROM groups`+wb.whereSQL(), wb.args, &rowID, &rowSubsite)
+		wb.add(softDeleteClause(txCtx, ""))
+		qErr := scanSingleRow(txCtx, txClient, `SELECT id, subsite_id FROM groups`+wb.whereSQL(), wb.args, &rowID, &rowSubsite)
 		if qErr != nil {
 			if errors.Is(qErr, sql.ErrNoRows) {
 				return nil
@@ -799,19 +810,23 @@ func (r *groupRepository) Delete(ctx context.Context, id int64) error {
 		}
 		ownerSubsiteID = sqlNullInt64Ptr(rowSubsite)
 	}
-	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id, ownerSubsiteID); err != nil {
+	if err := cleanupBindingsForDeletedGroup(txCtx, txClient, isPostgres, id, ownerSubsiteID); err != nil {
 		return err
 	}
-	if _, err := softDeleteGroups(ctx, txClient, "id = $1", id); err != nil {
+	if _, err := softDeleteGroups(txCtx, txClient, "id = $1", id); err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
 	invalidateModelAvailabilityCachesAfterCommit(ctx)
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+	outboxExec := r.sql
+	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+		outboxExec = txClient
+	}
+	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group delete failed: group=%d err=%v", id, err)
 	}
 	return nil
@@ -821,18 +836,16 @@ func (r *groupRepository) DeleteForSubsite(ctx context.Context, id, subsiteID in
 	if id <= 0 || subsiteID <= 0 {
 		return service.ErrGroupNotFound
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-	txClient := r.client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
 	isPostgres := isEntPostgresClient(r.client)
 	if isPostgres {
-		locked, _, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, &subsiteID)
+		locked, _, lockErr := lockLiveGroupForUpdate(txCtx, txClient, true, id, &subsiteID)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -843,8 +856,8 @@ func (r *groupRepository) DeleteForSubsite(ctx context.Context, id, subsiteID in
 		wb := &sqlCondBuilder{}
 		wb.eq("id", id)
 		wb.eq("subsite_id", subsiteID)
-		wb.add(softDeleteClause(ctx, ""))
-		owned, qErr := sqlQueryExists(ctx, txClient, `SELECT 1 FROM groups`+wb.whereSQL()+` LIMIT 1`, wb.args...)
+		wb.add(softDeleteClause(txCtx, ""))
+		owned, qErr := sqlQueryExists(txCtx, txClient, `SELECT 1 FROM groups`+wb.whereSQL()+` LIMIT 1`, wb.args...)
 		if qErr != nil {
 			return qErr
 		}
@@ -852,19 +865,19 @@ func (r *groupRepository) DeleteForSubsite(ctx context.Context, id, subsiteID in
 			return service.ErrGroupNotFound
 		}
 	}
-	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id, &subsiteID); err != nil {
+	if err := cleanupBindingsForDeletedGroup(txCtx, txClient, isPostgres, id, &subsiteID); err != nil {
 		return err
 	}
-	if _, err := softDeleteGroups(ctx, txClient, "id = $1 AND subsite_id = $2", id, subsiteID); err != nil {
+	if _, err := softDeleteGroups(txCtx, txClient, "id = $1 AND subsite_id = $2", id, subsiteID); err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
 	if r.sql != nil {
-		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+		if err := enqueueSchedulerOutbox(txCtx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 			return err
 		}
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -1315,22 +1328,18 @@ func (r *groupRepository) DeleteCascadeIfEmpty(ctx context.Context, id int64) ([
 func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEmpty bool) ([]int64, error) {
 	// 使用 ent 事务统一包裹：避免手工基于 *sql.Tx 构造 ent client 带来的驱动断言问题，
 	// 同时保证级联删除的原子性。
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return nil, err
 	}
-	exec := r.client
-	txClient := r.client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		exec = tx.Client()
-		txClient = exec
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
-	// err 为 dbent.ErrTxStarted 时，复用当前 client 参与同一事务。
+	exec := txClient
 
 	// Lock the group row to avoid concurrent writes while we cascade.
 	// 这里使用 exec.QueryContext 手动扫描，确保同一事务内加锁并能区分"未找到"与其他错误。
-	rows, err := exec.QueryContext(ctx, "SELECT id, subscription_type, subsite_id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
+	rows, err := exec.QueryContext(txCtx, "SELECT id, subscription_type, subsite_id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
 	if err != nil {
 		return nil, err
 	}
@@ -1423,17 +1432,21 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	}
 
 	// 5. Soft-delete group itself.
-	if _, err := softDeleteGroups(ctx, txClient, "id = $1", id); err != nil {
+	if _, err := softDeleteGroups(txCtx, txClient, "id = $1", id); err != nil {
 		return nil, err
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return nil, err
 		}
 	}
 	invalidateModelAvailabilityCachesAfterCommit(ctx)
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+	outboxExec := r.sql
+	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+		outboxExec = txClient
+	}
+	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group cascade delete failed: group=%d err=%v", id, err)
 	}
 
@@ -1548,21 +1561,16 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		return nil
 	}
 
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, entClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-	exec := sqlExecutor(r.client)
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		exec = tx.Client()
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
-	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
+	exec := sqlExecutor(entClient)
+	if err := lockLiveGroups(txCtx, exec, []int64{groupID}); err != nil {
 		return err
-	}
-	entClient := r.client
-	if tx != nil {
-		entClient = tx.Client()
 	}
 	var (
 		grpID        int64
@@ -1633,8 +1641,8 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	if err != nil {
 		return err
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -1643,7 +1651,11 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	}
 
 	// 发送调度器事件
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+	outboxExec := r.sql
+	if ownedTx == nil && dbent.TxFromContext(ctx) != nil && r.sql != nil {
+		outboxExec = entClient
+	}
+	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue bind accounts to group failed: group=%d err=%v", groupID, err)
 	}
 
@@ -1761,19 +1773,18 @@ func (r *groupRepository) UpdateSortOrdersForSubsite(ctx context.Context, subsit
 		return nil
 	}
 
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-	exec := r.sql
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		exec = tx.Client()
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
+	exec := txClient
 
 	var ownedCount int
 	if err := scanSingleRow(
-		ctx,
+		txCtx,
 		exec,
 		`SELECT COUNT(*) FROM groups WHERE deleted_at IS NULL AND subsite_id = $1 AND id = ANY($2)`,
 		[]any{subsiteID, pq.Array(groupIDs)},
@@ -1807,7 +1818,7 @@ func (r *groupRepository) UpdateSortOrdersForSubsite(ctx context.Context, subsit
 		WHERE deleted_at IS NULL AND subsite_id = $%d AND id = ANY($%d)
 	`, strings.Join(caseClauses, "\n\t\t\t"), subsitePlaceholder, idsPlaceholder)
 
-	result, err := exec.ExecContext(ctx, query, args...)
+	result, err := exec.ExecContext(txCtx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -1821,12 +1832,12 @@ func (r *groupRepository) UpdateSortOrdersForSubsite(ctx context.Context, subsit
 
 	for _, id := range groupIDs {
 		gid := id
-		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &gid, nil); err != nil {
+		if err := enqueueSchedulerOutbox(txCtx, exec, service.SchedulerOutboxEventGroupChanged, nil, &gid, nil); err != nil {
 			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue subsite group sort update failed: subsite=%d group=%d err=%v", subsiteID, gid, err)
 		}
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -1974,23 +1985,19 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 	if groupIn == nil || sourceGroupID <= 0 || subsiteID <= 0 {
 		return service.ErrGroupNotFound
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return err
 	}
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		txClient = r.client
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
 
 	srcWB := &sqlCondBuilder{}
 	srcWB.eq("id", sourceGroupID)
 	srcWB.eq("subsite_id", subsiteID)
-	srcWB.add(softDeleteClause(ctx, ""))
-	exists, err := sqlQueryExists(ctx, txClient, `SELECT 1 FROM groups`+srcWB.whereSQL()+` LIMIT 1`, srcWB.args...)
+	srcWB.add(softDeleteClause(txCtx, ""))
+	exists, err := sqlQueryExists(txCtx, txClient, `SELECT 1 FROM groups`+srcWB.whereSQL()+` LIMIT 1`, srcWB.args...)
 	if err != nil {
 		return err
 	}
@@ -2000,11 +2007,11 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 
 	sid := subsiteID
 	groupIn.SubsiteID = &sid
-	if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
+	if err := createGroupRecord(txCtx, txClient, groupIn); err != nil {
 		return err
 	}
 
-	agRows, err := listAccountGroupsByGroupID(ctx, txClient, sourceGroupID)
+	agRows, err := listAccountGroupsByGroupID(txCtx, txClient, sourceGroupID)
 	if err != nil {
 		return err
 	}
@@ -2019,8 +2026,11 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 			accWB := &sqlCondBuilder{}
 			accWB.inInt64("id", candidateIDs)
 			accWB.eq("subsite_id", subsiteID)
-			accWB.add(softDeleteClause(ctx, ""))
-			ownedIDs, err := sqlQueryInt64s(ctx, txClient, `SELECT id FROM accounts`+accWB.whereSQL(), accWB.args...)
+			accWB.add(softDeleteClause(txCtx, ""))
+			if groupIn.RequireOAuthOnly {
+				accWB.add("type <> " + accWB.arg(service.AccountTypeAPIKey))
+			}
+			ownedIDs, err := sqlQueryInt64s(txCtx, txClient, `SELECT id FROM accounts`+accWB.whereSQL(), accWB.args...)
 			if err != nil {
 				return err
 			}
@@ -2040,7 +2050,7 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 				})
 			}
 			if len(toInsert) > 0 {
-				if err := insertAccountGroups(ctx, txClient, toInsert); err != nil {
+				if err := insertAccountGroups(txCtx, txClient, toInsert); err != nil {
 					return err
 				}
 				groupIn.AccountCount = int64(len(toInsert))
@@ -2049,13 +2059,13 @@ func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupI
 	}
 
 	if r.sql != nil {
-		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+		if err := enqueueSchedulerOutbox(txCtx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 			return err
 		}
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -2074,23 +2084,19 @@ func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID i
 		return res, nil
 	}
 
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	txCtx, txClient, ownedTx, err := r.beginTxScope(ctx)
+	if err != nil {
 		return nil, err
 	}
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		txClient = r.client
+	if ownedTx != nil {
+		defer func() { _ = ownedTx.Rollback() }()
 	}
 
 	isPostgres := isEntPostgresClient(r.client)
 	var lockedOwned map[int64]bool
 	if isPostgres {
 		var lockErr error
-		lockedOwned, lockErr = lockLiveOwnedGroupsBatchForUpdate(ctx, txClient, subsiteID, ids)
+		lockedOwned, lockErr = lockLiveOwnedGroupsBatchForUpdate(txCtx, txClient, subsiteID, ids)
 		if lockErr != nil {
 			return nil, lockErr
 		}
@@ -2184,14 +2190,14 @@ func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID i
 	if r.sql != nil {
 		for _, gid := range res.SuccessIDs {
 			g := gid
-			if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &g, nil); err != nil {
+			if err := enqueueSchedulerOutbox(txCtx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &g, nil); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return nil, err
 		}
 	}

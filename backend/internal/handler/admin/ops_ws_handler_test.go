@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -418,4 +419,65 @@ func TestOpsWS_HandleQPSWebSocket_PushPingAndGracefulShutdown(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("handleQPSWebSocket did not exit promptly after context cancel")
 	}
+}
+
+func TestOpsWS_IdleStopTimerRaceCannotFreezeActiveClient(t *testing.T) {
+	prevDelay := qpsWSIdleStopDelay
+	qpsWSIdleStopDelay = 12 * time.Millisecond
+	t.Cleanup(func() {
+		qpsWSIdleStopDelay = prevDelay
+		wsConnCount.Store(0)
+		cancelQPSWSIdleStop()
+		qpsWSCache.Stop()
+	})
+
+	wsConnCount.Store(0)
+	cancelQPSWSIdleStop()
+	qpsWSCache.Stop()
+
+	cfg := &config.Config{Ops: config.OpsConfig{Enabled: true}}
+	opsSvc := service.NewOpsService(nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	// Stress concurrent connect (tryAcquireOpsWSTotalSlot -> startQPSWSCache)
+	// against disconnect (wsConnCount.Add(-1) == 0 -> scheduleQPSWSIdleStop) right
+	// across the idle-stop timer boundary.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if tryAcquireOpsWSTotalSlot(100) {
+					startQPSWSCache(opsSvc)
+					time.Sleep(time.Millisecond)
+					if wsConnCount.Add(-1) == 0 {
+						scheduleQPSWSIdleStop()
+					}
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Now connect one active client right around when any pending idle timer may fire.
+	require.True(t, tryAcquireOpsWSTotalSlot(100))
+	startQPSWSCache(opsSvc)
+
+	// Wait well past qpsWSIdleStopDelay: cache MUST stay running while client is connected.
+	time.Sleep(50 * time.Millisecond)
+	qpsWSCache.mu.Lock()
+	runningWhileActive := qpsWSCache.running
+	qpsWSCache.mu.Unlock()
+	require.True(t, runningWhileActive, "active WS client must never have qpsWSCache stopped by a racing idle timer")
+
+	// Disconnect last client -> after idle delay, cache MUST stop cleanly.
+	require.Equal(t, int32(0), wsConnCount.Add(-1))
+	scheduleQPSWSIdleStop()
+
+	require.Eventually(t, func() bool {
+		qpsWSCache.mu.Lock()
+		defer qpsWSCache.mu.Unlock()
+		return !qpsWSCache.running
+	}, time.Second, 5*time.Millisecond, "qpsWSCache should stop once idle delay elapses with 0 active clients")
 }

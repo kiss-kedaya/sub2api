@@ -90,7 +90,7 @@ var wsConnCount atomic.Int32
 var wsConnCountByIPMu sync.Mutex
 var wsConnCountByIP = make(map[string]int32)
 
-const qpsWSIdleStopDelay = 30 * time.Second
+var qpsWSIdleStopDelay = 30 * time.Second
 
 const (
 	opsWSCloseRealtimeDisabled coderws.StatusCode = 4001
@@ -108,22 +108,36 @@ func cancelQPSWSIdleStop() {
 	qpsWSIdleStopMu.Unlock()
 }
 
+func startQPSWSCache(opsService *service.OpsService) {
+	qpsWSIdleStopMu.Lock()
+	defer qpsWSIdleStopMu.Unlock()
+	if qpsWSIdleStopTimer != nil {
+		qpsWSIdleStopTimer.Stop()
+		qpsWSIdleStopTimer = nil
+	}
+	qpsWSCache.start(opsService)
+}
+
 func scheduleQPSWSIdleStop() {
 	qpsWSIdleStopMu.Lock()
-	if qpsWSIdleStopTimer != nil {
-		qpsWSIdleStopMu.Unlock()
+	defer qpsWSIdleStopMu.Unlock()
+	if qpsWSIdleStopTimer != nil || wsConnCount.Load() != 0 {
 		return
 	}
-	qpsWSIdleStopTimer = time.AfterFunc(qpsWSIdleStopDelay, func() {
+	var self *time.Timer
+	self = time.AfterFunc(qpsWSIdleStopDelay, func() {
+		qpsWSIdleStopMu.Lock()
+		defer qpsWSIdleStopMu.Unlock()
+		if qpsWSIdleStopTimer != self {
+			return
+		}
+		qpsWSIdleStopTimer = nil
 		// Only stop if truly idle at fire time.
 		if wsConnCount.Load() == 0 {
 			qpsWSCache.Stop()
 		}
-		qpsWSIdleStopMu.Lock()
-		qpsWSIdleStopTimer = nil
-		qpsWSIdleStopMu.Unlock()
 	})
-	qpsWSIdleStopMu.Unlock()
+	qpsWSIdleStopTimer = self
 }
 
 type opsWSRuntimeLimits struct {
@@ -358,12 +372,8 @@ func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
 		return
 	}
 
-	cancelQPSWSIdleStop()
-	// Lazily start the background refresh loop so unit tests that never hit the
-	// websocket route don't spawn goroutines that depend on DB/Redis stubs.
-	qpsWSCache.start(h.opsService)
-
-	// Reserve a global slot before upgrading the connection to keep the limit strict.
+	// Reserve a global slot before cancelling idle stop or starting the cache so
+	// wsConnCount > 0 is visible to any concurrent idle-stop callback.
 	if !tryAcquireOpsWSTotalSlot(opsWSLimits.MaxConns) {
 		logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] connection limit reached: %d/%d", wsConnCount.Load(), opsWSLimits.MaxConns)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "too many connections"})
@@ -374,6 +384,11 @@ func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
 			scheduleQPSWSIdleStop()
 		}
 	}()
+
+	// Lazily start the background refresh loop under qpsWSIdleStopMu so unit tests
+	// that never hit the websocket route don't spawn goroutines and an idle-stop
+	// timer callback cannot race with start().
+	startQPSWSCache(h.opsService)
 
 	if opsWSLimits.MaxConnsPerIP > 0 && clientIP != "" {
 		if !tryAcquireOpsWSIPSlot(clientIP, opsWSLimits.MaxConnsPerIP) {

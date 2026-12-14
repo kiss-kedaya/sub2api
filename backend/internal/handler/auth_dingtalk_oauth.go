@@ -155,7 +155,7 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 			dingTalkOAuthIntentCookieName,
 		},
 		ClearAffiliateCookie:  true,
-		PreserveRawRedirect:   true,
+		DefaultRedirectTo:     dingTalkOAuthDefaultRedirectTo,
 		RequireBrowserSession: true,
 		MissingBrowserMsg:     "missing browser session cookie",
 		InvalidStateCode:      "csrf",
@@ -269,21 +269,14 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 	// ─── Level 1：auth_identities hit ───
 	if existing, _ := h.findOAuthIdentityUser(c.Request.Context(), identityKey); existing != nil {
 		h.handleExistingOAuthIdentityPendingLogin(c, oauthCtx, oauthExistingIdentityLoginSpec{
-			FrontendCallback:  frontendCallback,
-			Identity:          identityKey,
-			ExistingUser:      existing,
-			RedirectTo:        cb.RedirectTo,
-			BrowserSessionKey: cb.BrowserSessionKey,
-			UpstreamClaims:    upstreamClaims,
-			UseErrDetail:      true,
-			BeforeCreateSession: func(u *service.User) error {
-				// 身份同步：已登录用户，直接同步（user_id 已知）。
-				// 异步执行避免上游钉钉接口（GetStaffInfoByUserId / 部门递归）阻塞登录跳转。
-				runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
-					h.syncDingTalkIdentity(ctx, cfg, client, u.ID, staff, false)
-				})
-				return nil
-			},
+			FrontendCallback:           frontendCallback,
+			Identity:                   identityKey,
+			ExistingUser:               existing,
+			RedirectTo:                 cb.RedirectTo,
+			BrowserSessionKey:          cb.BrowserSessionKey,
+			UpstreamClaims:             upstreamClaims,
+			UseErrDetail:               true,
+			DeferPostLoginSyncAfter2FA: true,
 		})
 		return
 	}

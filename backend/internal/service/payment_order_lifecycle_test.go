@@ -5,13 +5,19 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -887,4 +893,156 @@ func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.
 	reloaded, err = GetPaymentOrderByID(ctx, client, longTimedOut.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusExpired, reloaded.Status, "after the retry window the order expires anyway")
+}
+
+type staticPaymentOrderTestLB struct {
+	sel *payment.InstanceSelection
+}
+
+func (l *staticPaymentOrderTestLB) GetInstanceConfig(context.Context, int64) (map[string]string, error) {
+	return l.sel.Config, nil
+}
+
+func (l *staticPaymentOrderTestLB) SelectInstance(context.Context, string, payment.PaymentType, payment.Strategy, float64) (*payment.InstanceSelection, error) {
+	return l.sel, nil
+}
+
+func TestCreateOrderProviderErrorDoesNotOverwriteSettledOrder(t *testing.T) {
+	t.Cleanup(provider.SetAllowPrivateOutboundForTest(true))
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	user, err := CreateUserSQL(ctx, client, &User{
+		Email:        "provider-err-guard@example.com",
+		PasswordHash: "hash",
+		Username:     "provider-err-user",
+		Status:       payment.EntityStatusActive,
+	})
+	require.NoError(t, err)
+
+	var settleBeforeError atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		outTradeNo := r.FormValue("out_trade_no")
+		if settleBeforeError.Load() && outTradeNo != "" {
+			// Simulate a concurrent async webhook settling the order before the
+			// upstream create call returns a gateway/network error.
+			_, execErr := client.ExecContext(
+				context.Background(),
+				`UPDATE payment_orders SET status = $1 WHERE out_trade_no = $2`,
+				OrderStatusCompleted, outTradeNo,
+			)
+			require.NoError(t, execErr)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"code":-1,"msg":"upstream timeout after settle"}`))
+	}))
+	defer upstream.Close()
+
+	cfgMap := map[string]string{
+		"pid":       "1001",
+		"pkey":      "test-pkey-1234",
+		"apiBase":   upstream.URL,
+		"notifyUrl": "https://app.example.com/api/v1/payment/notify/easypay",
+		"returnUrl": "https://app.example.com/payment/result",
+	}
+	cfgJSON, err := json.Marshal(cfgMap)
+	require.NoError(t, err)
+
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay Popup",
+		Config:         string(cfgJSON),
+		SupportedTypes: "alipay",
+		PaymentMode:    "popup",
+		Enabled:        true,
+		SortOrder:      1,
+	})
+	require.NoError(t, err)
+
+	settingRepo := &paymentConfigSettingRepoStub{
+		values: map[string]string{
+			SettingPaymentEnabled:                    "true",
+			SettingPaymentVisibleMethodAlipayEnabled: "true",
+			SettingPaymentVisibleMethodAlipaySource:  VisibleMethodSourceEasyPayAlipay,
+		},
+	}
+	cfgSvc := &PaymentConfigService{
+		entClient:   client,
+		settingRepo: settingRepo,
+	}
+	userRepo := &mockUserRepo{
+		getByIDUser: &User{
+			ID:       user.ID,
+			Email:    user.Email,
+			Username: user.Username,
+			Status:   payment.EntityStatusActive,
+		},
+	}
+	svc := &PaymentService{
+		entClient:     client,
+		configService: cfgSvc,
+		userRepo:      userRepo,
+		loadBalancer: &staticPaymentOrderTestLB{
+			sel: &payment.InstanceSelection{
+				InstanceID:     strconv.FormatInt(inst.ID, 10),
+				ProviderKey:    payment.TypeEasyPay,
+				SupportedTypes: "alipay",
+				PaymentMode:    "popup",
+				Config:         cfgMap,
+			},
+		},
+	}
+
+	// Case 1: Concurrent webhook settles order to COMPLETED before CreatePayment errors.
+	settleBeforeError.Store(true)
+	_, err = svc.CreateOrder(ctx, CreateOrderRequest{
+		UserID:      user.ID,
+		Amount:      25,
+		PaymentType: payment.TypeAlipay,
+		OrderType:   payment.OrderTypeBalance,
+		ClientIP:    "127.0.0.1",
+		SrcHost:     "app.example.com",
+	})
+	require.Error(t, err)
+
+	orders, err := listPaymentOrdersByUserForTest(ctx, client, user.ID)
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	require.Equal(t, OrderStatusCompleted, orders[0].Status, "provider error after concurrent settlement MUST NOT overwrite COMPLETED to FAILED")
+
+	// Case 2: Normal provider error while order is still PENDING marks order FAILED.
+	settleBeforeError.Store(false)
+	_, err = svc.CreateOrder(ctx, CreateOrderRequest{
+		UserID:      user.ID,
+		Amount:      30,
+		PaymentType: payment.TypeAlipay,
+		OrderType:   payment.OrderTypeBalance,
+		ClientIP:    "127.0.0.1",
+		SrcHost:     "app.example.com",
+	})
+	require.Error(t, err)
+
+	orders, err = listPaymentOrdersByUserForTest(ctx, client, user.ID)
+	require.NoError(t, err)
+	require.Len(t, orders, 2)
+	require.Equal(t, OrderStatusCompleted, orders[0].Status)
+	require.Equal(t, OrderStatusFailed, orders[1].Status)
+}
+
+func listPaymentOrdersByUserForTest(ctx context.Context, client *dbent.Client, userID int64) ([]*PaymentOrder, error) {
+	rows, err := client.QueryContext(ctx, `SELECT id, status FROM payment_orders WHERE user_id = $1 ORDER BY created_at ASC, id ASC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*PaymentOrder
+	for rows.Next() {
+		var o PaymentOrder
+		if err := rows.Scan(&o.ID, &o.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, &o)
+	}
+	return out, rows.Err()
 }

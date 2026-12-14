@@ -141,8 +141,8 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if err != nil {
 		_, _ = s.entClient.ExecContext(
 			ctx,
-			`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
-			OrderStatusFailed, time.Now().UTC(), order.ID,
+			`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`,
+			OrderStatusFailed, time.Now().UTC(), order.ID, OrderStatusPending,
 		)
 		return nil, err
 	}

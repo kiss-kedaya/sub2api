@@ -374,3 +374,65 @@ func TestTimingWheelService_ConcurrentScheduleCancelStop_RaceFree(t *testing.T) 
 		t.Fatalf("Stop 返回后 timing wheel 后台 goroutine 应已退出")
 	}
 }
+
+func TestTimingWheelService_ScheduleRecurringReplaceDuringCallbackNeverDropsReplacement(t *testing.T) {
+	original := newTimingWheel
+	t.Cleanup(func() { newTimingWheel = original })
+
+	newTimingWheel = func(_ time.Duration, _ int, execute timingWheelExecute) (*hashedTimingWheel, error) {
+		return original(5*time.Millisecond, 64, execute)
+	}
+
+	svc, err := NewTimingWheelService()
+	if err != nil {
+		t.Fatalf("期望 err 为 nil，但得到: %v", err)
+	}
+	defer svc.Stop()
+
+	for i := 0; i < 20; i++ {
+		key := fmt.Sprintf("replace-race-%d", i)
+		inCallback := make(chan struct{})
+		releaseOld := make(chan struct{})
+		replacementFired := make(chan struct{}, 1)
+		var oldStarted atomic.Bool
+
+		svc.ScheduleRecurring(key, 10*time.Millisecond, func() {
+			if oldStarted.CompareAndSwap(false, true) {
+				close(inCallback)
+				<-releaseOld
+			}
+		})
+
+		select {
+		case <-inCallback:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("iter %d: 等待旧周期回调进入超时", i)
+		}
+
+		// Replace the recurring task while its callback is mid-flight, then release it
+		// so old callback immediately enters its reschedule path.
+		if i%2 == 0 {
+			svc.Schedule(key, 15*time.Millisecond, func() {
+				select {
+				case replacementFired <- struct{}{}:
+				default:
+				}
+			})
+		} else {
+			svc.ScheduleRecurring(key, 15*time.Millisecond, func() {
+				select {
+				case replacementFired <- struct{}{}:
+				default:
+				}
+			})
+		}
+		close(releaseOld)
+
+		select {
+		case <-replacementFired:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("iter %d: 替换任务被旧周期任务覆盖丢失", i)
+		}
+		svc.Cancel(key)
+	}
+}

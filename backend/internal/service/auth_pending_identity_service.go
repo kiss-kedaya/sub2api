@@ -429,19 +429,26 @@ func (s *AuthPendingIdentityService) UpsertAdoptionDecision(ctx context.Context,
 		return nil, fmt.Errorf("pending auth ent client is not configured")
 	}
 
-	tx, err := s.entClient.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return nil, err
-	}
-
-	client := s.entClient
-	txCtx := ctx
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		client = tx.Client()
-		txCtx = dbent.NewTxContext(ctx, tx)
-	} else if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
+	var (
+		client  = s.entClient
+		txCtx   = ctx
+		ownedTx *dbent.Tx
+	)
+	if existingTx := dbent.TxFromContext(ctx); existingTx != nil {
 		client = existingTx.Client()
+	} else {
+		tx, err := s.entClient.Tx(ctx)
+		switch {
+		case errors.Is(err, dbent.ErrTxStarted):
+			client = s.entClient
+		case err != nil:
+			return nil, err
+		default:
+			ownedTx = tx
+			defer func() { _ = ownedTx.Rollback() }()
+			client = tx.Client()
+			txCtx = dbent.NewTxContext(ctx, tx)
+		}
 	}
 
 	releaseLocks, err := lockAuthPendingIdentityKeys(txCtx, client, pendingIdentityAdoptionLockKeys(input.PendingAuthSessionID, input.IdentityID)...)
@@ -473,8 +480,8 @@ func (s *AuthPendingIdentityService) UpsertAdoptionDecision(ctx context.Context,
 		return nil, err
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if ownedTx != nil {
+		if err := ownedTx.Commit(); err != nil {
 			return nil, err
 		}
 	}

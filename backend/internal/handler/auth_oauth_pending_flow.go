@@ -36,13 +36,14 @@ const (
 	oauthPendingCookieMaxAgeSec   = 10 * 60
 	oauthPendingChoiceStep        = "choose_account_action_required"
 
-	oauthCompletionResponseKey       = "completion_response"
-	oauthPromoCodeStateKey           = "promo_code"
-	oauthAffiliateCodeStateKey       = "aff_code"
-	oauthBindTokenIssuedAtStateKey   = "bind_token_iat"
-	oauthBindTokenVersionStateKey    = "bind_token_version"
-	oauthPendingBindAfter2FAStateKey = "pending_bind_after_2fa"
-	oauthSubsiteSameOriginStateKey   = "subsite_same_origin"
+	oauthCompletionResponseKey                = "completion_response"
+	oauthPromoCodeStateKey                    = "promo_code"
+	oauthAffiliateCodeStateKey                = "aff_code"
+	oauthBindTokenIssuedAtStateKey            = "bind_token_iat"
+	oauthBindTokenVersionStateKey             = "bind_token_version"
+	oauthPendingBindAfter2FAStateKey          = "pending_bind_after_2fa"
+	oauthPendingPostLoginSyncAfter2FAStateKey = "pending_post_login_sync_after_2fa"
+	oauthSubsiteSameOriginStateKey            = "subsite_same_origin"
 
 	oauthSubsiteHandoffReadyUserIDStateKey   = "subsite_handoff_ready_user_id"
 	oauthSubsiteHandoffReadyProviderStateKey = "subsite_handoff_ready_provider"
@@ -51,18 +52,19 @@ const (
 var pendingOAuthCreateAccountPreCommitHook func(context.Context, *service.PendingAuthSession) error
 
 type oauthPendingSessionPayload struct {
-	Intent                 string
-	Identity               service.PendingAuthIdentityKey
-	TargetUserID           *int64
-	BindTokenIssuedAt      int64
-	BindTokenVersion       int64
-	HasBindTokenVersion    bool
-	PendingBindAfter2FA    bool
-	ResolvedEmail          string
-	RedirectTo             string
-	BrowserSessionKey      string
-	UpstreamIdentityClaims map[string]any
-	CompletionResponse     map[string]any
+	Intent                     string
+	Identity                   service.PendingAuthIdentityKey
+	TargetUserID               *int64
+	BindTokenIssuedAt          int64
+	BindTokenVersion           int64
+	HasBindTokenVersion        bool
+	PendingBindAfter2FA        bool
+	DeferPostLoginSyncAfter2FA bool
+	ResolvedEmail              string
+	RedirectTo                 string
+	BrowserSessionKey          string
+	UpstreamIdentityClaims     map[string]any
+	CompletionResponse         map[string]any
 }
 
 type oauthAdoptionDecisionRequest struct {
@@ -346,6 +348,9 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	if payload.PendingBindAfter2FA {
 		localFlowState[oauthPendingBindAfter2FAStateKey] = true
 	}
+	if payload.DeferPostLoginSyncAfter2FA {
+		localFlowState[oauthPendingPostLoginSyncAfter2FAStateKey] = true
+	}
 
 	session, err := svc.CreatePendingSession(c.Request.Context(), service.CreatePendingAuthSessionInput{
 		Intent:                 strings.TrimSpace(payload.Intent),
@@ -520,7 +525,7 @@ func buildLegacyCompleteRegistrationPendingResponse(
 }
 
 func (h *AuthHandler) legacyCompleteRegistrationSessionStatus(
-	c *gin.Context,
+	ctx context.Context,
 	session *service.PendingAuthSession,
 ) (*service.PendingAuthSession, bool, error) {
 	if session == nil {
@@ -535,8 +540,8 @@ func (h *AuthHandler) legacyCompleteRegistrationSessionStatus(
 		return session, true, nil
 	}
 
-	emailVerificationRequired := h != nil && h.authService != nil && h.authService.IsEmailVerifyEnabled(c.Request.Context())
-	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(c.Request.Context())
+	emailVerificationRequired := h != nil && h.authService != nil && h.authService.IsEmailVerifyEnabled(ctx)
+	forceEmailOnSignup := h.isForceEmailOnThirdPartySignup(ctx)
 	if !emailVerificationRequired && !forceEmailOnSignup {
 		return session, false, nil
 	}
@@ -547,7 +552,7 @@ func (h *AuthHandler) legacyCompleteRegistrationSessionStatus(
 	}
 
 	updatedSession, err := updatePendingOAuthSessionProgress(
-		c.Request.Context(),
+		ctx,
 		client,
 		session,
 		strings.TrimSpace(session.Intent),
@@ -2005,7 +2010,64 @@ func pendingOAuthIdentityExistsForUser(
 	if err != nil {
 		return false, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect auth identity ownership").WithCause(err)
 	}
-	return count > 0, nil
+	if count > 0 {
+		return true, nil
+	}
+	if strings.EqualFold(providerType, "wechat") {
+		legacyChannelSubject := strings.TrimSpace(pendingSessionStringValue(session.UpstreamIdentityClaims, "channel_subject"))
+		if legacyChannelSubject == "" {
+			if sealed := pendingSessionStringValue(session.UpstreamIdentityClaims, "channel_subject_sealed"); sealed != "" {
+				legacyChannelSubject = service.PendingAuthSubjectPlaintext(sealed)
+			}
+		}
+		channelSubjectIdentityHash := strings.TrimSpace(pendingSessionStringValue(session.UpstreamIdentityClaims, "channel_subject_identity_hash"))
+		if channelSubjectIdentityHash == "" && legacyChannelSubject != "" {
+			channelSubjectIdentityHash = service.HashAuthIdentitySubject(providerType, legacyChannelSubject)
+		}
+		if channelSubjectIdentityHash != "" && channelSubjectIdentityHash != providerSubjectHash {
+			legacyCount, legacyErr := service.CountAuthIdentitiesForUser(
+				ctx,
+				client,
+				userID,
+				providerType,
+				providerKeys,
+				service.NewAuthIdentitySubjectHashMatch(providerType, channelSubjectIdentityHash, legacyChannelSubject),
+			)
+			if legacyErr != nil {
+				return false, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect auth identity ownership").WithCause(legacyErr)
+			}
+			if legacyCount > 0 {
+				return true, nil
+			}
+		}
+
+		channel := strings.TrimSpace(pendingSessionStringValue(session.UpstreamIdentityClaims, "channel"))
+		channelAppID := strings.TrimSpace(pendingSessionStringValue(session.UpstreamIdentityClaims, "channel_app_id"))
+		channelSubjectHash := strings.TrimSpace(pendingSessionStringValue(session.UpstreamIdentityClaims, "channel_subject_hash"))
+		if channelSubjectHash == "" && legacyChannelSubject != "" {
+			channelSubjectHash = service.HashAuthChannelSubject(providerType, legacyChannelSubject)
+		}
+		if channel != "" && channelAppID != "" && (channelSubjectHash != "" || legacyChannelSubject != "") {
+			channelRecords, chErr := service.ListAuthIdentityChannelsWithIdentity(
+				ctx,
+				client,
+				providerType,
+				providerKeys,
+				channel,
+				channelAppID,
+				service.NewAuthChannelSubjectHashMatch(providerType, channelSubjectHash, legacyChannelSubject),
+			)
+			if chErr != nil {
+				return false, infraerrors.InternalServer("AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to inspect auth identity channel ownership").WithCause(chErr)
+			}
+			for _, rec := range channelRecords {
+				if rec != nil && rec.Identity != nil && rec.Identity.UserID == userID {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func (h *AuthHandler) shouldSkipPendingOAuthAdoptionPrompt(
@@ -2263,6 +2325,14 @@ func pendingOAuthRequiresBindAfter2FA(session *service.PendingAuthSession) bool 
 		return false
 	}
 	v, ok := session.LocalFlowState[oauthPendingBindAfter2FAStateKey].(bool)
+	return ok && v
+}
+
+func pendingOAuthRequiresPostLoginSyncAfter2FA(session *service.PendingAuthSession) bool {
+	if session == nil || len(session.LocalFlowState) == 0 {
+		return false
+	}
+	v, ok := session.LocalFlowState[oauthPendingPostLoginSyncAfter2FAStateKey].(bool)
 	return ok && v
 }
 
@@ -2774,7 +2844,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		}
 		if len(factors) > 0 {
 			var pendingBind *service.PendingOAuthBindLoginSession
-			if pendingOAuthRequiresBindAfter2FA(session) {
+			if pendingOAuthRequiresBindAfter2FA(session) || pendingOAuthRequiresPostLoginSyncAfter2FA(session) {
 				pendingBind = &service.PendingOAuthBindLoginSession{
 					PendingSessionToken: session.SessionToken,
 					BrowserSessionKey:   session.BrowserSessionKey,
@@ -3084,6 +3154,7 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		}
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), loginUser.ID)
 		markAuthAuditSuccess(c, loginUser.ID, loginUser.Email)
+		h.maybeSyncDingTalkAfterLogin(pendingCtx, session, loginUser.ID)
 	} else {
 		markAuthAuditPending(c, "binding_applied")
 	}

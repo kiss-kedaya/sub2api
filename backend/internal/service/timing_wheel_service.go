@@ -260,8 +260,11 @@ func (s *TimingWheelService) Schedule(name string, delay time.Duration, fn func(
 	if s == nil || s.tw == nil || fn == nil {
 		return
 	}
-	s.cancelRecurringToken(name)
-	if err := s.tw.SetTimer(name, fn, delay); err != nil {
+	s.recMu.Lock()
+	s.cancelRecurringTokenLocked(name)
+	err := s.tw.SetTimer(name, fn, delay)
+	s.recMu.Unlock()
+	if err != nil {
 		logger.LegacyPrintf("service.timing_wheel", "[TimingWheel] SetTimer failed for %q: %v", name, err)
 	}
 }
@@ -272,35 +275,38 @@ func (s *TimingWheelService) ScheduleRecurring(name string, interval time.Durati
 		return
 	}
 	cancelled := &atomic.Bool{}
-	s.recMu.Lock()
-	if prev, ok := s.recurring[name]; ok {
-		prev.Store(true)
-	}
-	s.recurring[name] = cancelled
-	s.recMu.Unlock()
-
 	var schedule func()
 	schedule = func() {
 		if cancelled.Load() {
 			return
 		}
 		fn()
+		s.recMu.Lock()
 		if cancelled.Load() {
+			s.recMu.Unlock()
 			return
 		}
-		if err := s.tw.SetTimer(name, schedule, interval); err != nil {
-			if !cancelled.Load() {
-				logger.LegacyPrintf("service.timing_wheel", "[TimingWheel] recurring SetTimer failed for %q: %v", name, err)
-			}
+		err := s.tw.SetTimer(name, schedule, interval)
+		s.recMu.Unlock()
+		if err != nil && !cancelled.Load() {
+			logger.LegacyPrintf("service.timing_wheel", "[TimingWheel] recurring SetTimer failed for %q: %v", name, err)
 		}
 	}
-	if err := s.tw.SetTimer(name, schedule, interval); err != nil {
+
+	s.recMu.Lock()
+	if prev, ok := s.recurring[name]; ok {
+		prev.Store(true)
+	}
+	s.recurring[name] = cancelled
+	err := s.tw.SetTimer(name, schedule, interval)
+	if err != nil {
 		cancelled.Store(true)
-		s.recMu.Lock()
 		if s.recurring[name] == cancelled {
 			delete(s.recurring, name)
 		}
-		s.recMu.Unlock()
+	}
+	s.recMu.Unlock()
+	if err != nil {
 		logger.LegacyPrintf("service.timing_wheel", "[TimingWheel] initial SetTimer failed for %q: %v", name, err)
 	}
 }
@@ -310,15 +316,15 @@ func (s *TimingWheelService) Cancel(name string) {
 	if s == nil || s.tw == nil {
 		return
 	}
-	s.cancelRecurringToken(name)
+	s.recMu.Lock()
+	s.cancelRecurringTokenLocked(name)
 	_ = s.tw.RemoveTimer(name)
+	s.recMu.Unlock()
 }
 
-func (s *TimingWheelService) cancelRecurringToken(name string) {
-	s.recMu.Lock()
+func (s *TimingWheelService) cancelRecurringTokenLocked(name string) {
 	if prev, ok := s.recurring[name]; ok {
 		prev.Store(true)
 		delete(s.recurring, name)
 	}
-	s.recMu.Unlock()
 }
