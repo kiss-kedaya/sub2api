@@ -146,8 +146,9 @@ describe('ApiKeySecretDialog minimum display window', () => {
 
     const value = wrapper.get('[data-test="api-key-secret-value"]')
     expect(value.text()).toBe(SECRET)
-    expect(value.classes()).toContain('break-all')
+    expect(value.classes()).toContain('truncate')
     expect(value.classes()).toContain('select-all')
+    expect(value.classes()).not.toContain('break-all')
     expect(value.classes()).not.toContain('wrap-anywhere')
     expect(wrapper.get('[data-test="api-key-secret-notice"]').text()).toBe('Shown once. Copy it now.')
     expect(dialogBody(wrapper).attributes('data-can-close')).toBe('false')

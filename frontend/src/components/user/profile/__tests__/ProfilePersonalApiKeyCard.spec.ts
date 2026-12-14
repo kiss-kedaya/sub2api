@@ -147,7 +147,11 @@ describe('ProfilePersonalApiKeyCard', () => {
         },
         allow_api_key_write: false,
       })
-      expect(wrapper.get('[data-test="personal-api-key-reveal-value"]').text()).toBe(plaintext)
+      const revealValue = wrapper.get('[data-test="personal-api-key-reveal-value"]')
+      expect(revealValue.text()).toBe(plaintext)
+      expect(revealValue.classes()).toContain('truncate')
+      expect(revealValue.classes()).toContain('select-all')
+      expect(revealValue.classes()).not.toContain('break-all')
       expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).toContain('/api/v1/auth/me')
       expect(wrapper.get('[data-test="personal-api-key-reveal-dialog"]').text()).not.toContain('POST ')
       expect(wrapper.get('[data-test="personal-api-key-prefix"]').text()).toBe('uak_abababab...abab')
