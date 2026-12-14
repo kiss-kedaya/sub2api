@@ -365,6 +365,7 @@ var stepUpExact = []exactRule{
 var secretFreeExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/accounts/today-stats/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.today-stats-batch"}},
 	{method: "POST", path: "/api/v1/admin/accounts/usage/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.usage-batch"}},
+	{method: "POST", path: "/api/v1/admin/accounts/cache-stats/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.cache-stats-batch"}},
 	// 自定义用量读取：账号列表滚动时自动查询/批量拉缓存，只回用量数字，不含上游凭证。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/custom-usage-query", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.custom-usage-query"}},
 	{method: "POST", path: "/api/v1/admin/accounts/custom-usage-batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.custom-usage-batch"}},
