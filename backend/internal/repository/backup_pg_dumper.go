@@ -46,12 +46,23 @@ var runtimeExcludeTablePattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*\.)
 
 // NewPgDumper creates a new PgDumper
 func NewPgDumper(cfg *config.Config, db *sql.DB) service.DBDumper {
+	return newPgDumper(cfg, db)
+}
+
+func newPgDumper(cfg *config.Config, db *sql.DB) *PgDumper {
 	return &PgDumper{
 		cfg:            &cfg.Database,
 		backup:         cfg.Backup,
 		db:             db,
 		commandContext: exec.CommandContext,
 		lookPath:       exec.LookPath,
+	}
+}
+
+func NewUpdateBackupDumper(cfg *config.Config, db *sql.DB) service.UpdateBackupDumper {
+	dumper := newPgDumper(cfg, db)
+	return func(ctx context.Context) (io.ReadCloser, error) {
+		return dumper.dumpWithExcludeTableData(ctx, nil)
 	}
 }
 

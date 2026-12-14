@@ -234,6 +234,23 @@ database recovery period is not treated as a permanent process failure.
 - Migrations are forward-only; rollback requires a DB backup restore or a manual compensating SQL script.
 - Before any upgrade, take a full database backup. Never let a migration containing `DROP` run through the default auto-apply path (`DATABASE_MIGRATION_MODE=apply`); apply destructive migrations deliberately, out of band.
 
+When `DATABASE_MIGRATION_MODE=validate` is active and you start an update
+using the binary updater in the admin menu, the updater verifies the new
+release archive against its checksum. It asks the new executable to check
+the migration history. If migrations are pending, it saves a full local
+PostgreSQL backup under `DATA_DIR/update-backups` (`/app/data/update-backups`
+in Docker), then runs the new executable's `-migrate-only` and
+`-check-migrations` commands before installing it. This requires `pg_dump`,
+which is included in the release image. The backup uses the configured
+archive size limit and age recipients, and includes all tables.
+
+Review each release's migration notes before starting the update. The
+current process is still serving while this update applies migrations, so
+use a maintenance window and the offline procedure for releases that require
+one. A failed check, backup, or migration prevents binary replacement. A
+migration can commit changes before a later migration fails. Keep the saved
+backup for recovery and follow the PostgreSQL rollback procedure if needed.
+
 **Verify `users.allowed_groups` → `user_allowed_groups` backfill**
 
 During the incremental GORM→Ent migration, `users.allowed_groups` (legacy `BIGINT[]`) is being replaced by a normalized join table `user_allowed_groups(user_id, group_id)`.

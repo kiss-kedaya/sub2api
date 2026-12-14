@@ -3,8 +3,13 @@
 package service
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +124,102 @@ func TestUpdateServiceNeedsRestartDependsOnStrategy(t *testing.T) {
 	t.Setenv("UPDATE_STRATEGY", "binary")
 	binary := NewUpdateService(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{}, "0.1.132", "release")
 	require.True(t, binary.NeedsRestart())
+}
+
+func TestUpdateServicePreparesPendingMigrations(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	ctx := context.Background()
+	var steps []string
+	svc := &UpdateService{
+		backupDatabase: func(context.Context) (io.ReadCloser, error) {
+			steps = append(steps, "backup")
+			return io.NopCloser(strings.NewReader("SELECT 1;")), nil
+		},
+	}
+
+	err := svc.prepareMigrationWith(ctx, t.TempDir(), func(_ context.Context, flag string) ([]byte, error) {
+		steps = append(steps, flag)
+		if len(steps) == 1 {
+			return []byte("database has 2 pending migration(s): 468_notx.sql, 469_notx.sql"), errors.New("exit status 1")
+		}
+		if flag == "-migrate-only" {
+			files, err := filepath.Glob(filepath.Join(dataDir, "update-backups", "*.sql.gz"))
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			file, err := os.Open(files[0])
+			require.NoError(t, err)
+			defer file.Close()
+			archive, err := gzip.NewReader(file)
+			require.NoError(t, err)
+			defer archive.Close()
+			dump, err := io.ReadAll(archive)
+			require.NoError(t, err)
+			require.Equal(t, "SELECT 1;", string(dump))
+		}
+		return nil, nil
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"-check-migrations", "backup", "-migrate-only", "-check-migrations"}, steps)
+}
+
+func TestUpdateServiceSkipsMigrationWhenPreparationFails(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		checkOutput string
+		wantBackup  bool
+		wantError   string
+	}{
+		{
+			name: "checksum mismatch", checkOutput: "migration checksum mismatch",
+			wantError: "check target version's database migrations",
+		},
+		{
+			name: "backup failed", checkOutput: "database has 1 pending migration(s): 468_notx.sql",
+			wantBackup: true, wantError: "back up database before updating",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			backedUp := false
+			svc := &UpdateService{
+				backupDatabase: func(context.Context) (io.ReadCloser, error) {
+					backedUp = true
+					return nil, errors.New("pg_dump failed")
+				},
+			}
+			err := svc.prepareMigrationWith(context.Background(), t.TempDir(), func(_ context.Context, flag string) ([]byte, error) {
+				require.Equal(t, "-check-migrations", flag)
+				return []byte(tc.checkOutput), errors.New("exit status 1")
+			})
+			require.ErrorContains(t, err, tc.wantError)
+			require.Equal(t, tc.wantBackup, backedUp)
+		})
+	}
+}
+
+func TestUpdateServiceRetainsBackupWhenTargetMigrationFails(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	svc := &UpdateService{
+		backupDatabase: func(context.Context) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("SELECT 1;")), nil
+		},
+	}
+	var steps []string
+	err := svc.prepareMigrationWith(context.Background(), t.TempDir(), func(_ context.Context, flag string) ([]byte, error) {
+		steps = append(steps, flag)
+		if flag == "-check-migrations" {
+			return []byte("database has 1 pending migration(s): 468_notx.sql"), errors.New("exit status 1")
+		}
+		return nil, errors.New("target migration failed")
+	})
+	require.Equal(t, []string{"-check-migrations", "-migrate-only"}, steps)
+	require.ErrorContains(t, err, "apply target version's database migrations")
+	backups, err := filepath.Glob(filepath.Join(dataDir, "update-backups", "*.sql.gz"))
+	require.NoError(t, err)
+	require.Len(t, backups, 1)
 }
 
 func TestNormalizeUpdateErrorPreservesActionableMessage(t *testing.T) {

@@ -68,8 +68,12 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 }
 
 // ProvideUpdateService creates UpdateService with BuildInfo
-func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo) *UpdateService {
-	return NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo, cfg *config.Config, backupDatabase UpdateBackupDumper) *UpdateService {
+	svc := NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+	svc.migrationMode = cfg.Database.MigrationMode
+	svc.backupDatabase = backupDatabase
+	svc.backupConfig = cfg.Backup
+	return svc
 }
 
 // ProvideEmailQueueService creates EmailQueueService with default worker count
