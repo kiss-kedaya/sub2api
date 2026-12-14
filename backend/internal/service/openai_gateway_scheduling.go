@@ -2148,7 +2148,8 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 	if codexQuotaOverdraftBypassesSchedulingThreshold(ctx, account) {
 		return false
 	}
-	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
+	blocked, _ := s.rateLimitService.ApplyAccountSchedulingThresholdReadOnly(ctx, account)
+	return blocked
 }
 
 func (s *OpenAIGatewayService) isolateSelectedAccount(account *Account) *Account {

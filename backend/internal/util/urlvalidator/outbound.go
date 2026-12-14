@@ -293,16 +293,19 @@ func hasContextResolver(ctx context.Context) (Resolver, bool) {
 }
 
 func normalizeOutboundHost(host string) string {
-	// Zero-alloc fast path for already-normalized lowercase domain hosts (e.g. "api.openai.com").
-	if len(host) > 0 && host[0] > ' ' && host[len(host)-1] > ' ' && host[len(host)-1] != '.' {
-		hasUpper := false
+	// Zero-alloc fast path for already-normalized lowercase ASCII domain hosts (e.g. "api.openai.com").
+	// Non-ASCII bytes (>= 0x7f, e.g. NBSP \u00a0 or fullwidth space \u3000) and ASCII space/control/uppercase
+	// fall through to strings.TrimSpace + strings.ToLower so unicode whitespace never bypasses IsBlockedHost.
+	if len(host) > 0 && host[len(host)-1] != '.' {
+		fast := true
 		for i := 0; i < len(host); i++ {
-			if host[i] >= 'A' && host[i] <= 'Z' {
-				hasUpper = true
+			b := host[i]
+			if b <= ' ' || b >= 0x7f || (b >= 'A' && b <= 'Z') {
+				fast = false
 				break
 			}
 		}
-		if !hasUpper {
+		if fast {
 			return host
 		}
 	}
@@ -437,10 +440,9 @@ func ValidateOutboundHost(ctx context.Context, host string, allowPrivate bool) e
 	// + allPublicResolvedIPs ever enter defaultOutboundHostCache. Checking the cache
 	// before IP literal parsing eliminates repeated netip/strconv error allocations
 	// while preserving all non-canonical IPv4 and DNS-rebinding invariants.
-	if _, hasCustom := hasContextResolver(ctx); !hasCustom {
-		if ctx != nil && ctx.Err() != nil {
-			return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
-		}
+	// Only use the cached DNS shortcut when ctx is live so canceled contexts still
+	// evaluate blocked hosts and literal IPs deterministically before DNS failure.
+	if _, hasCustom := hasContextResolver(ctx); !hasCustom && (ctx == nil || ctx.Err() == nil) {
 		if defaultOutboundHostCache.getValidated(host) {
 			return nil
 		}

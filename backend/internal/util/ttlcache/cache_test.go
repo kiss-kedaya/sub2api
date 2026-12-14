@@ -112,3 +112,34 @@ func TestCache_BoundedSampleEvictionCapsLargeCapacity(t *testing.T) {
 		t.Fatalf("expected len(entries) <= %d after sweep, got %d", maxEntries, afterLen)
 	}
 }
+
+func TestCache_SetWithTTLLimitEmptyKeyAndShrunkMaxEntries(t *testing.T) {
+	var c Cache[int]
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	// Empty-string key with earliest expiry must be tracked via hasOldest and evicted when full.
+	c.SetWithTTLLimit("", 1, now, 10*time.Second, 2)
+	c.SetWithTTLLimit("k2", 2, now, 60*time.Second, 2)
+	c.SetWithTTLLimit("k3", 3, now.Add(time.Second), 60*time.Second, 2)
+	if _, ok := c.Get("", now.Add(time.Second)); ok {
+		t.Fatal("expected earliest-expiring empty-string key to be evicted")
+	}
+	if c.Len() != 2 {
+		t.Fatalf("expected len=2, got %d", c.Len())
+	}
+
+	// Sweeping one expired entry when still >= shrunk maxEntries must also evict oldest live entry.
+	var c2 Cache[int]
+	c2.SetWithTTLLimit("exp", 1, now, 5*time.Second, 10)
+	c2.SetWithTTLLimit("old-live", 2, now, 20*time.Second, 10)
+	c2.SetWithTTLLimit("new-live", 3, now, 60*time.Second, 10)
+	c2.SetWithTTLLimit("new-live-2", 4, now, 80*time.Second, 10)
+	// At now+10s: "exp" is expired, 3 live remain; shrinking maxEntries to 2 must sweep "exp" AND evict "old-live".
+	c2.SetWithTTLLimit("fresh", 5, now.Add(10*time.Second), 90*time.Second, 2)
+	if _, ok := c2.Get("old-live", now.Add(10*time.Second)); ok {
+		t.Fatal("expected old-live to be evicted even though an expired entry was also swept")
+	}
+	if v, ok := c2.Get("fresh", now.Add(10*time.Second)); !ok || v != 5 {
+		t.Fatalf("expected fresh=5, got (%d, %v)", v, ok)
+	}
+}

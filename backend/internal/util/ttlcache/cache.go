@@ -95,23 +95,23 @@ func (c *Cache[T]) SetWithTTLLimit(key string, value T, now time.Time, ttl time.
 			var (
 				oldestKey string
 				oldestExp time.Time
+				hasOldest bool
 				sampled   int
-				evicted   int
 			)
 			for k, e := range c.entries {
 				if !now.Before(e.expiresAt) {
 					delete(c.entries, k)
-					evicted++
-				} else if oldestKey == "" || e.expiresAt.Before(oldestExp) {
+				} else if !hasOldest || e.expiresAt.Before(oldestExp) {
 					oldestKey = k
 					oldestExp = e.expiresAt
+					hasOldest = true
 				}
 				sampled++
 				if sampled >= ttlCacheEvictSampleLimit {
 					break
 				}
 			}
-			if evicted == 0 && len(c.entries) >= maxEntries && oldestKey != "" {
+			if len(c.entries) >= maxEntries && hasOldest {
 				delete(c.entries, oldestKey)
 			}
 		}

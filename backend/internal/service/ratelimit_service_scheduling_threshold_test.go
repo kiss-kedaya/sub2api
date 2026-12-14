@@ -5,6 +5,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,4 +229,56 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_UnsupportedPlatformDoe
 	require.Equal(t, 0, accountRepo.tempCalls)
 	require.Nil(t, account.TempUnschedulableUntil)
 	require.Empty(t, account.TempUnschedulableReason)
+}
+
+type concurrentSchedulingThresholdAccountRepoStub struct {
+	AccountRepository
+	calls atomic.Int64
+}
+
+func (s *concurrentSchedulingThresholdAccountRepoStub) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
+	s.calls.Add(1)
+	return nil
+}
+
+func TestOpenAIGatewayService_SchedulingThresholdReadOnly_NoSharedSnapshotMutationOrRace(t *testing.T) {
+	accountSchedulingThresholdsSF.Forget(SettingKeyAccountSchedulingThresholds)
+	accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
+
+	settingsRepo := newMockSettingRepo()
+	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"openai":80}`
+
+	accountRepo := &concurrentSchedulingThresholdAccountRepoStub{}
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
+	svc := &OpenAIGatewayService{rateLimitService: rl}
+
+	until := time.Now().UTC().Add(6 * time.Hour)
+	sharedSnapshot := &Account{
+		ID:          3003,
+		Platform:    PlatformOpenAI,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			"codex_7d_used_percent": 91.5,
+			"codex_7d_reset_at":     until.Format(time.RFC3339),
+		},
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				filtered := svc.filterOpenAIAccountPtrsBySchedulingThreshold(context.Background(), []*Account{sharedSnapshot})
+				require.Empty(t, filtered)
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.Greater(t, accountRepo.calls.Load(), int64(0))
+	require.Nil(t, sharedSnapshot.TempUnschedulableUntil, "shared snapshot *Account must not be mutated in place")
+	require.Empty(t, sharedSnapshot.TempUnschedulableReason, "shared snapshot *Account must not be mutated in place")
 }
