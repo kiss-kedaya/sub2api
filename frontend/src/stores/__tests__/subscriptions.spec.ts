@@ -225,6 +225,25 @@ describe('useSubscriptionStore', () => {
       store.stopPolling()
     })
 
+    it('document.hidden 为 true 时跳过后台轮询', () => {
+      const store = useSubscriptionStore()
+      mockGetActiveSubscriptions.mockResolvedValue([])
+
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      try {
+        store.startPolling()
+        vi.advanceTimersByTime(10 * 60 * 1000)
+        expect(mockGetActiveSubscriptions).not.toHaveBeenCalled()
+
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+        vi.advanceTimersByTime(5 * 60 * 1000)
+        expect(mockGetActiveSubscriptions).toHaveBeenCalledTimes(1)
+      } finally {
+        store.stopPolling()
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      }
+    })
+
     it('stopPolling 停止定期刷新', () => {
       const store = useSubscriptionStore()
       mockGetActiveSubscriptions.mockResolvedValue([])

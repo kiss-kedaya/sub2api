@@ -104,7 +104,9 @@ describe('AnnouncementBell', () => {
     await rows[0].trigger('click')
     await flushPromises()
     expect(markAsRead).toHaveBeenCalledWith(1)
-    expect(document.body.querySelector('.markdown-body strong')?.textContent).toBe('Gateway')
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.markdown-body strong')?.textContent).toBe('Gateway')
+    })
 
     // A read announcement opens without another request.
     markAsRead.mockClear()
@@ -129,7 +131,9 @@ describe('AnnouncementBell', () => {
     await flushPromises()
 
     expect(api.getById).toHaveBeenCalledWith(9)
-    expect(document.body.querySelector('.markdown-body strong')?.textContent).toBe('Full')
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.markdown-body strong')?.textContent).toBe('Full')
+    })
   })
 
   it('keeps a failed detail visible instead of showing an empty body', async () => {
@@ -215,6 +219,9 @@ describe('AnnouncementBell', () => {
     await bodyFindAll('[data-test="announcement-row"]')[0].trigger('click')
     await flushPromises()
 
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.markdown-body')).not.toBeNull()
+    })
     const body = document.body.querySelector('.markdown-body')
     expect(body?.querySelector('form')).toBeNull()
     expect(body?.querySelector('input')).toBeNull()
@@ -247,6 +254,9 @@ describe('AnnouncementBell', () => {
     await bodyFindAll('[data-test="announcement-row"]')[0].trigger('click')
     await flushPromises()
 
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('.markdown-body')).not.toBeNull()
+    })
     const body = document.body.querySelector('.markdown-body')
     expect(body?.textContent).toContain('Hello')
     expect(body?.querySelector('img')).toBeNull()

@@ -595,7 +595,15 @@ function stopRefresh() { if (refreshTimer) clearInterval(refreshTimer); refreshT
 onUnmounted(stopRefresh)
 const refreshOpenPanel = async () => {
   const accountId = props.accountId
-  if (!props.show || !accountId || creating.value || updating.value || loadingResults.value || refreshInFlight || document.visibilityState === 'hidden') return
+  if (
+    !props.show ||
+    !accountId ||
+    creating.value ||
+    updating.value ||
+    loadingResults.value ||
+    refreshInFlight ||
+    (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden'))
+  ) return
   refreshInFlight = true
   try {
     const latest = await adminAPI.scheduledTests.listByAccount(accountId)
@@ -664,7 +672,12 @@ watch(
       await loadPlans(() => active)
       if (!active) return
       stopRefresh()
-      if (props.show) refreshTimer = setInterval(() => { void refreshOpenPanel() }, 15000)
+      if (props.show) {
+        refreshTimer = setInterval(() => {
+          if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return
+          void refreshOpenPanel()
+        }, 15000)
+      }
     } else if (!visible || !accountId) {
       loading.value = false
       stopRefresh()

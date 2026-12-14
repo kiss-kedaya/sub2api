@@ -183,7 +183,7 @@
           />
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
-        <div v-show="activeTab === 'errors'" class="usage-detail-content rounded-b-xl">
+        <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="usage-detail-content rounded-b-xl">
           <OpsErrorLogTable
             flat
             :rows="errRows" :total="errTotal" :loading="errLoading"
@@ -213,7 +213,7 @@
     </div>
   </AppLayout>
   <UsageExportTasksModal
-    v-if="!isObserver"
+    v-if="!isObserver && asyncExport.modalOpen.value"
     :show="asyncExport.modalOpen.value"
     :jobs="asyncExport.jobs.value"
     :loading="asyncExport.loadingJobs.value"
@@ -252,7 +252,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -266,11 +266,22 @@ import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
-import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportTasksModal from '@/components/usage/UsageExportTasksModal.vue'
-import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
+import UsageTable from '@/components/admin/usage/UsageTable.vue'
+import type UserTokenRankingComponent from '@/components/admin/usage/UserTokenRanking.vue'
 import InflightUsagePanel from '@/components/admin/usage/InflightUsagePanel.vue'
-import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const UserTokenRanking = defineAsyncComponent(
+  () => import('@/components/admin/usage/UserTokenRanking.vue'),
+)
+const OpsErrorLogTable = defineAsyncComponent(
+  () => import('@/views/admin/ops/components/OpsErrorLogTable.vue'),
+)
+const usageExportTasksModal = defineAsyncModal(
+  () => import('@/components/usage/UsageExportTasksModal.vue'),
+  { name: 'UsageExportTasksModal', titleKey: 'usage.exportTasks.title', width: 'wide' },
+)
+const UsageExportTasksModal = usageExportTasksModal.component
 
 const usageCleanupDialog = defineAsyncModal(
   () => import('@/components/admin/usage/UsageCleanupDialog.vue'),
@@ -292,7 +303,7 @@ const usageZeroOutputDiagnosticModal = defineAsyncModal(
   { name: 'UsageZeroOutputDiagnosticModal', titleKey: 'admin.usage.zeroOutputDiag.title', width: 'wide' },
 )
 const UsageZeroOutputDiagnosticModal = usageZeroOutputDiagnosticModal.component
-const idleUsageModalsPrewarm = useIdleModalPrewarm([opsErrorDetailModal, usageCleanupDialog])
+const idleUsageModalsPrewarm = useIdleModalPrewarm([opsErrorDetailModal, usageCleanupDialog, usageExportTasksModal])
 import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -1123,13 +1134,17 @@ const detailTabs = computed(() => [
 ].filter(tab => !isObserver.value || tab.key === 'usage'))
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rangeToolbarRef = ref<InstanceType<typeof DateRangePicker> | null>(null)
+const errorsMounted = ref(false)
 const rankingMounted = ref(false)
-const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
+const rankingRef = ref<InstanceType<typeof UserTokenRankingComponent> | null>(null)
 
 const switchTab = (tab: DetailTab) => {
   if (isObserver.value && tab !== 'usage') return
   activeTab.value = tab
-  if (tab === 'errors' && errRows.value.length === 0) loadAdminErrors()
+  if (tab === 'errors') {
+    errorsMounted.value = true
+    if (errRows.value.length === 0) loadAdminErrors()
+  }
   if (tab === 'ranking') rankingMounted.value = true
 }
 

@@ -231,6 +231,7 @@
             icon="i-lucide-folder-down"
             class="min-h-11 sm:min-h-0"
             data-testid="usage-export-tasks-trigger"
+            v-on="usageExportTasksModal.prefetchHandlers"
             @click="asyncExport.openModal"
           >
             {{ t('usage.exportTasks.menuLabel') }}
@@ -338,6 +339,7 @@
     </div>
   </AppLayout>
   <UsageExportTasksModal
+    v-if="asyncExport.modalOpen.value"
     :show="asyncExport.modalOpen.value"
     :jobs="asyncExport.jobs.value"
     :loading="asyncExport.loadingJobs.value"
@@ -352,7 +354,7 @@
 
 <script setup lang="ts">
 import '@/styles/console-workspace.css'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { getActivePinia } from 'pinia'
@@ -372,9 +374,20 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
-import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
-import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
-import UsageExportTasksModal from '@/components/usage/UsageExportTasksModal.vue'
+import type UserTokenRankingComponent from '@/components/admin/usage/UserTokenRanking.vue'
+import { defineAsyncModal } from '@/composables/useAsyncModal'
+
+const UserErrorRequestsTable = defineAsyncComponent(
+  () => import('@/components/user/UserErrorRequestsTable.vue'),
+)
+const UserTokenRanking = defineAsyncComponent(
+  () => import('@/components/admin/usage/UserTokenRanking.vue'),
+)
+const usageExportTasksModal = defineAsyncModal(
+  () => import('@/components/usage/UsageExportTasksModal.vue'),
+  { name: 'UsageExportTasksModal', titleKey: 'usage.exportTasks.title', width: 'wide' },
+)
+const UsageExportTasksModal = usageExportTasksModal.component
 import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import type { CreateUsageExportRequest } from '@/api/usage'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
@@ -676,7 +689,7 @@ watch(usageRankingEnabled, (enabled) => {
   }
 })
 const rankingMounted = ref(false)
-const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
+const rankingRef = ref<InstanceType<typeof UserTokenRankingComponent> | null>(null)
 
 const filters = ref<UsageQueryParams>({
   start_date: startDate.value,

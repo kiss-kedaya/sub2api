@@ -454,6 +454,28 @@ describe('createAppUpdate', () => {
       expect(fetchIdentity).toHaveBeenCalledTimes(1)
     })
 
+    it('skips scheduled checks while document.hidden is true and checks when visible again', async () => {
+      const { update, fetchIdentity } = setup({}, [OLD])
+      const { router } = fakeRouter()
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      const stop = update.start(router)
+      try {
+        await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS + POLL_INTERVAL_MS * 2)
+        expect(fetchIdentity).not.toHaveBeenCalled()
+
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(fetchIdentity).toHaveBeenCalledTimes(1)
+      } finally {
+        stop()
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      }
+    })
+
     it('removes its guard and listeners when stopped', async () => {
       const { update, fetchIdentity } = setup({}, [OLD])
       const { router, hasGuard } = fakeRouter()

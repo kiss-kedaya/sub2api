@@ -616,9 +616,13 @@ describe('user KeysView column settings', () => {
       wrapper.getComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 3)
       await nextTick()
       await wrapper.get('#key-form').trigger('submit')
-      await flushPromises()
+      await vi.waitFor(() => {
+        expect(getButtonByText(wrapper, 'keys.secretDialog.importCcs').exists()).toBe(true)
+      })
       await getButtonByText(wrapper, 'keys.secretDialog.importCcs').trigger('click')
-      await flushPromises()
+      await vi.waitFor(() => {
+        expect(wrapper.find('#ccs-import-platform').exists()).toBe(true)
+      })
       wrapper.getComponent('#ccs-import-platform').vm.$emit('update:modelValue', app)
       await nextTick()
       const confirmLink = wrapper.get('[data-test="ccs-import-confirm"]')
@@ -659,15 +663,19 @@ describe('user KeysView column settings', () => {
       wrapper.getComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 3)
       await nextTick()
       await wrapper.get('#key-form').trigger('submit')
-      await flushPromises()
+      await vi.waitFor(() => {
+        expect(getButtonByText(wrapper, 'keys.secretDialog.importCcs').exists()).toBe(true)
+      })
 
       await getButtonByText(wrapper, 'keys.secretDialog.importCcs').trigger('click')
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          'https://api.example.com/v1/models',
+          expect.objectContaining({ headers: { Authorization: 'Bearer sk-real-models-key' } }),
+        )
+        expect(wrapper.find('#ccs-import-model').exists()).toBe(true)
+      })
       await flushPromises()
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.example.com/v1/models',
-        expect.objectContaining({ headers: { Authorization: 'Bearer sk-real-models-key' } }),
-      )
       const modelSelect = wrapper.getComponent('#ccs-import-model')
       const optionValues = (modelSelect.props('options') as Array<{ value: string }>).map((o) => o.value)
       expect(optionValues).toEqual(['claude-sonnet-4-5-real', 'gpt-5.4-real'])
@@ -691,6 +699,11 @@ describe('user KeysView column settings', () => {
   })
 
   it('launches ccswitch:// without preventDefault and shows calm fallback after 1300ms only when focus never leaves', async () => {
+    // Ensure lazy modal modules are resolved before enabling fake timers so the test passes even when run in isolation.
+    await Promise.all([
+      import('@/components/keys/ApiKeySecretDialog.vue'),
+      import('@/components/keys/CcsImportModal.vue'),
+    ])
     vi.useFakeTimers()
     getPublicSettings.mockResolvedValue({ api_base_url: 'https://api.example.com' })
     getAvailableGroups.mockResolvedValue([{ id: 3, name: 'Claude', platform: 'anthropic' }])
@@ -759,9 +772,14 @@ describe('user KeysView column settings', () => {
       wrapper.getComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 3)
       await nextTick()
       await wrapper.get('#key-form').trigger('submit')
-      await flushPromises()
+      await vi.waitFor(() => {
+        expect(getButtonByText(wrapper, 'keys.secretDialog.importCcs').exists()).toBe(true)
+      })
 
       await getButtonByText(wrapper, 'keys.secretDialog.importCcs').trigger('click')
+      await vi.waitFor(() => {
+        expect(wrapper.find('#ccs-import-model').exists()).toBe(true)
+      })
       await flushPromises()
 
       const modelSelect = wrapper.getComponent('#ccs-import-model')

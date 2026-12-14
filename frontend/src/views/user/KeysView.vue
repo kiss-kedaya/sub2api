@@ -1401,7 +1401,6 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import DataTable from '@/components/common/DataTable.vue'
 	import Pagination from '@/components/common/Pagination.vue'
-	import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
 	import EphemeralKeyBanner from '@/components/keys/EphemeralKeyBanner.vue'
 	import KeyCreateEditModal from '@/components/keys/KeyCreateEditModal.vue'
 	import KeyBatchRotateDialogs from '@/components/keys/KeyBatchRotateDialogs.vue'
@@ -1413,9 +1412,19 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import Select from '@/components/common/Select.vue'
 	import SearchInput from '@/components/common/SearchInput.vue'
 	import Icon from '@/components/icons/Icon.vue'
-	import CcsImportModal from '@/components/keys/CcsImportModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import AgentSetupPillButton from '@/components/common/AgentSetupPillButton.vue'
+
+const apiKeySecretDialog = defineAsyncModal(
+  () => import('@/components/keys/ApiKeySecretDialog.vue'),
+  { name: 'ApiKeySecretDialog', width: 'normal' },
+)
+const ApiKeySecretDialog = apiKeySecretDialog.component
+const ccsImportModal = defineAsyncModal(
+  () => import('@/components/keys/CcsImportModal.vue'),
+  { name: 'CcsImportModal', width: 'normal' },
+)
+const CcsImportModal = ccsImportModal.component
 
 const bulkEditKeysModal = defineAsyncModal(
   () => import('@/components/keys/BulkEditKeysModal.vue'),
@@ -1440,6 +1449,8 @@ const UseKeyModal = useKeyModal.component
 const idleKeysModalsPrewarm = useIdleModalPrewarm([
   useKeyModal,
   revealApiKeyDialog,
+  apiKeySecretDialog,
+  ccsImportModal,
 ])
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import { loadGroupStatusClasses } from '@/features/channel-monitor-v2/groupStatusDot'
@@ -1889,6 +1900,7 @@ const openCreateModal = () => {
   createAuthFactor.value = ''
   createEditModalRef.value?.resetVerification()
   showCreateModal.value = true
+  void apiKeySecretDialog.preload()
   void loadVerificationFactors()
   // 同时在后台做一次实时检查（不挡着弹窗弹出）：发现过期就收起这个弹窗，换成必须刷新的对话框。
   void appUpdate.ensureFresh().then((fresh) => {
@@ -2559,6 +2571,7 @@ const openSecretDialog = (row: ApiKey | null | undefined, secret: string) => {
   secretRow.value = row ?? null
   secretPlaintext.value = secret
   showSecretDialog.value = true
+  void ccsImportModal.preload()
 }
 
 const closeSecretDialog = () => {
@@ -2640,6 +2653,7 @@ const copyRowKey = async (row: ApiKey) => {
   if (row.has_sealed_secret) {
     revealRow.value = row
     showRevealDialog.value = true
+    void ccsImportModal.preload()
     return
   }
   noSealRow.value = row

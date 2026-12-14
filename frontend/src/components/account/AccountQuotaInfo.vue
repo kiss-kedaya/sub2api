@@ -28,9 +28,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account, GeminiCredentials } from '@/types'
+import { syncSharedSecondClockNow, useSharedSecondClock } from '@/composables/useSharedSecondClock'
 import { isGeminiOpenAIProtocolAccount } from './credentialsBuilder'
 
 const props = defineProps<{
@@ -39,8 +40,8 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-const now = ref(new Date())
-let timer: ReturnType<typeof setInterval> | null = null
+const clockEnabled = ref(false)
+const { now } = useSharedSecondClock(clockEnabled)
 
 // 是否为 Code Assist OAuth
 // 判断逻辑与后端保持一致：project_id 存在即为 Code Assist
@@ -129,23 +130,35 @@ const tierBadgeColor = computed<'primary' | 'info' | 'neutral'>(() => {
   return 'info'
 })
 
+// 缓存限流截止时间戳，避免每秒对同一字符串重复 Date.parse
+const resetTimestamp = computed<number | null>(() => {
+  if (!props.account.rate_limit_reset_at) return null
+  const parsed = Date.parse(props.account.rate_limit_reset_at)
+  return Number.isNaN(parsed) ? null : parsed
+})
+
+watch(resetTimestamp, (ts) => {
+  if (ts !== null) {
+    syncSharedSecondClockNow()
+  }
+})
+
 // 是否限流
 const isRateLimited = computed(() => {
-  if (!props.account.rate_limit_reset_at) return false
-  const resetTime = Date.parse(props.account.rate_limit_reset_at)
+  const resetTime = resetTimestamp.value
   // 防护：如果日期解析失败（NaN），则认为未限流
-  if (Number.isNaN(resetTime)) return false
-  return resetTime > now.value.getTime()
+  if (resetTime === null) return false
+  return resetTime > now.value
 })
 
 // 倒计时文本
 const resetCountdown = computed(() => {
   if (!props.account.rate_limit_reset_at) return ''
-  const resetTime = Date.parse(props.account.rate_limit_reset_at)
+  const resetTime = resetTimestamp.value
   // 防护：如果日期解析失败，显示 "-"
-  if (Number.isNaN(resetTime)) return '-'
+  if (resetTime === null) return '-'
 
-  const diffMs = resetTime - now.value.getTime()
+  const diffMs = resetTime - now.value
   if (diffMs <= 0) return t('admin.accounts.gemini.rateLimit.now')
 
   const diffSeconds = Math.floor(diffMs / 1000)
@@ -163,37 +176,20 @@ const resetCountdown = computed(() => {
 
 // 是否紧急（< 1分钟）
 const isUrgent = computed(() => {
-  if (!props.account.rate_limit_reset_at) return false
-  const resetTime = Date.parse(props.account.rate_limit_reset_at)
+  const resetTime = resetTimestamp.value
   // 防护：如果日期解析失败，返回 false
-  if (Number.isNaN(resetTime)) return false
+  if (resetTime === null) return false
 
-  const diffMs = resetTime - now.value.getTime()
+  const diffMs = resetTime - now.value
   return diffMs > 0 && diffMs < 60000
 })
 
-// 监听限流状态，动态启动/停止定时器
+// 仅在可见且限流时订阅全局共享秒钟，避免每行各自起 setInterval
 watch(
-  () => isRateLimited.value,
-  (limited) => {
-    if (limited && !timer) {
-      // 进入限流状态，启动定时器
-      timer = setInterval(() => {
-        now.value = new Date()
-      }, 1000)
-    } else if (!limited && timer) {
-      // 解除限流，停止定时器
-      clearInterval(timer)
-      timer = null
-    }
+  () => shouldShowQuota.value && isRateLimited.value,
+  (active) => {
+    clockEnabled.value = active
   },
-  { immediate: true } // 立即执行，确保挂载时已限流的情况也能启动定时器
+  { immediate: true }
 )
-
-onUnmounted(() => {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
-})
 </script>

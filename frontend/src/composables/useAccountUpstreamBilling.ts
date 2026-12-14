@@ -403,6 +403,7 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
   function startPolling(intervalMs = 30_000) {
     stopPolling()
     upstreamBillingTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       upstreamBillingNow.value = Date.now()
       void refreshUpstreamBillingRates()
     }, intervalMs)

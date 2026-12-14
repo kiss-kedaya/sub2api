@@ -185,8 +185,14 @@ export function createAppUpdate(deps: AppUpdateDeps): AppUpdate {
       return reloadForUpdate(to.fullPath) ? false : true
     })
 
-    const first = setTimeout(() => void check(), FIRST_CHECK_DELAY_MS)
-    const interval = setInterval(() => void check(), POLL_INTERVAL_MS)
+    const first = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void check()
+    }, FIRST_CHECK_DELAY_MS)
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void check()
+    }, POLL_INTERVAL_MS)
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
       if (deps.now() - lastCheckAt < FOCUS_RECHECK_MIN_MS) return

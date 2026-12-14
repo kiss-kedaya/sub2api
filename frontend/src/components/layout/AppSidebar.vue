@@ -145,11 +145,18 @@
           <!-- Leading icon: custom admin SVG, real monochrome brand SVG, or lucide icon. -->
           <template #item-leading="{ item, active, ui }">
             <span
-              v-if="item.iconSvg"
+              v-if="item.iconSvg && svgSanitizer"
               data-slot="linkLeadingIcon"
               class="sidebar-svg-icon"
               :class="ui.linkLeadingIcon({ active })"
-              v-html="sanitizeSvg(String(item.iconSvg))"
+              v-html="renderSanitizedSvg(item.iconSvg)"
+            ></span>
+            <span
+              v-else-if="item.iconSvg"
+              data-slot="linkLeadingIcon"
+              class="sidebar-svg-icon"
+              :class="ui.linkLeadingIcon({ active })"
+              aria-hidden="true"
             ></span>
             <AgentBrandIcon
               v-else-if="item.brandIcon"
@@ -183,11 +190,18 @@
                     @click="onFlyoutSelect(row.path, close)"
                   >
                     <span
-                      v-if="row.iconSvg"
+                      v-if="row.iconSvg && svgSanitizer"
                       data-slot="childLinkIcon"
                       class="sidebar-svg-icon"
                       :class="ui.childLinkIcon({ active: row.active })"
-                      v-html="sanitizeSvg(row.iconSvg)"
+                      v-html="renderSanitizedSvg(row.iconSvg)"
+                    ></span>
+                    <span
+                      v-else-if="row.iconSvg"
+                      data-slot="childLinkIcon"
+                      class="sidebar-svg-icon"
+                      :class="ui.childLinkIcon({ active: row.active })"
+                      aria-hidden="true"
                     ></span>
                     <AgentBrandIcon
                       v-else-if="row.brandIcon"
@@ -250,7 +264,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { NavigationMenuItem } from '@nuxt/ui'
@@ -259,7 +273,6 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNotifications'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
-import { sanitizeSvg } from '@/utils/sanitize'
 import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { LEGACY_RECHARGE_CENTER_MENU_ID } from '@/utils/rechargeCenter'
@@ -441,7 +454,7 @@ const customUserNavItems = computed<NavItem[]>(() =>
     path: `/custom/${item.id}`,
     label: item.label,
     icon: 'i-lucide-file-text',
-    iconSvg: item.icon_svg,
+    iconSvg: item.icon_svg?.trim() || undefined,
   })),
 )
 
@@ -637,9 +650,44 @@ const customAdminNavItems = computed<NavItem[]>(() =>
     path: `/custom/${cm.id}`,
     label: cm.label,
     icon: 'i-lucide-file-text',
-    iconSvg: cm.icon_svg,
+    iconSvg: cm.icon_svg?.trim() || undefined,
   })),
 )
+
+// Lazy-load DOMPurify SVG sanitizer only when at least one visible custom menu item actually
+// carries a non-empty icon_svg; v-html stays strictly gated until the sanitizer finishes loading.
+const svgSanitizer = shallowRef<((svg: string) => string) | null>(null)
+let svgSanitizerLoadPromise: Promise<void> | null = null
+
+function ensureSvgSanitizer() {
+  if (svgSanitizer.value || svgSanitizerLoadPromise) return
+  svgSanitizerLoadPromise = import('@/utils/sanitize')
+    .then(({ sanitizeSvg }) => {
+      svgSanitizer.value = sanitizeSvg
+    })
+    .catch(() => {
+      svgSanitizerLoadPromise = null
+    })
+}
+
+const hasCustomSvgIcon = computed(() =>
+  customUserNavItems.value.some((item) => Boolean(item.iconSvg)) ||
+  (isAdmin.value && customAdminNavItems.value.some((item) => Boolean(item.iconSvg))),
+)
+
+watch(
+  hasCustomSvgIcon,
+  (needed) => {
+    if (needed) ensureSvgSanitizer()
+  },
+  { immediate: true },
+)
+
+function renderSanitizedSvg(rawSvg: unknown): string {
+  const sanitizer = svgSanitizer.value
+  if (!sanitizer || typeof rawSvg !== 'string' || !rawSvg.trim()) return ''
+  return sanitizer(rawSvg)
+}
 
 function flattenNavSections(sections: NavSection[]): NavItem[] {
   return sections.flatMap((section) => {
