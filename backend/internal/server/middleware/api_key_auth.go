@@ -226,7 +226,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				AbortWithError(c, http.StatusForbidden, "TEAM_GROUP_NOT_SUPPORTED", "Team API keys are not supported on this group")
 				return
 			}
-			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
+			selfOperatedSnap = apiKeyService.ResolveSelfOperatedSnapshot(c.Request.Context(), apiKey)
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。

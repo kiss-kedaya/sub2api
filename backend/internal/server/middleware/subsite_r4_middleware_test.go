@@ -20,7 +20,8 @@ import (
 
 type r4MWSubsiteRepo struct {
 	service.SubsiteRepository
-	subsites map[int64]*service.Subsite
+	subsites  map[int64]*service.Subsite
+	userRates map[int64][]service.SubsiteUserGroupRate
 }
 
 func (r *r4MWSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
@@ -35,7 +36,10 @@ func (r *r4MWSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64
 	return nil, nil
 }
 
-func (r *r4MWSubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteUserGroupRate, error) {
+func (r *r4MWSubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, subsiteID int64) ([]service.SubsiteUserGroupRate, error) {
+	if r.userRates != nil {
+		return append([]service.SubsiteUserGroupRate(nil), r.userRates[subsiteID]...), nil
+	}
 	return nil, nil
 }
 
@@ -279,4 +283,124 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 	require.NotContains(t, strings.ToLower(wG.Body.String()), "subsite")
 	require.NotContains(t, strings.ToLower(wG.Body.String()), "self-operated")
 	_ = time.Second
+}
+
+func TestMiddleware_SelfOperatedSnapshotFreezesL2UserGroupRate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	subID := int64(7)
+	groupID := int64(229)
+	balanceMode := service.SubsiteFundingModeBalanceOnly
+
+	subRepo := &r4MWSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			subID: {ID: subID, OwnerUserID: 8299, Status: service.SubsiteStatusActive},
+		},
+		userRates: map[int64][]service.SubsiteUserGroupRate{
+			subID: {
+				{SubsiteID: subID, UserID: 14736, GroupID: groupID, RateMultiplier: 0.05},
+			},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	buildKey := func(rawKey string, uid int64) *service.APIKey {
+		u := &service.User{
+			ID:          uid,
+			Role:        service.RoleUser,
+			Status:      service.StatusActive,
+			Balance:     20.0,
+			Concurrency: 5,
+			SubsiteID:   &subID,
+		}
+		g := &service.Group{
+			ID:                      groupID,
+			Name:                    "self-op-0.2x",
+			Status:                  service.StatusActive,
+			Platform:                service.PlatformOpenAI,
+			SubsiteID:               &subID,
+			SelfOperatedFundingMode: &balanceMode,
+			RateMultiplier:          0.20,
+			Hydrated:                true,
+		}
+		return &service.APIKey{
+			ID:      uid,
+			UserID:  uid,
+			Key:     rawKey,
+			Status:  service.StatusActive,
+			GroupID: &g.ID,
+			User:    u,
+			Group:   g,
+		}
+	}
+
+	keyRepo := &r4MWAPIKeyRepo{
+		keys: map[string]*service.APIKey{
+			"test-custom-user-key":  buildKey("test-custom-user-key", 14736),
+			"test-default-user-key": buildKey("test-default-user-key", 14737),
+		},
+	}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	apiKeySvc := service.NewAPIKeyService(keyRepo, nil, nil, nil, nil, nil, cfg)
+	apiKeySvc.SetSubsiteService(subSvc)
+
+	tenantMW := func(c *gin.Context) {
+		ctx := service.WithSubsiteTenant(c.Request.Context(), &service.SubsiteTenant{
+			ID:          subID,
+			OwnerUserID: 8299,
+			Status:      service.SubsiteStatusActive,
+		})
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+
+	var gotStdCustom, gotStdDefault, gotGoogleCustom float64
+	r := gin.New()
+	r.Use(tenantMW)
+	r.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeySvc, nil, cfg)))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.NotNil(t, snap.EffectiveRate)
+		if c.GetHeader("X-Which") == "custom" {
+			gotStdCustom = *snap.EffectiveRate
+		} else {
+			gotStdDefault = *snap.EffectiveRate
+		}
+		c.JSON(http.StatusOK, gin.H{"rate": *snap.EffectiveRate})
+	})
+
+	rg := gin.New()
+	rg.Use(tenantMW)
+	rg.Use(APIKeyAuthWithSubscriptionGoogle(apiKeySvc, nil, cfg))
+	rg.POST("/v1beta/models/gemini-pro:generateContent", func(c *gin.Context) {
+		snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.NotNil(t, snap.EffectiveRate)
+		gotGoogleCustom = *snap.EffectiveRate
+		c.JSON(http.StatusOK, gin.H{"rate": *snap.EffectiveRate})
+	})
+
+	w1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req1.Header.Set("Authorization", "Bearer test-custom-user-key")
+	req1.Header.Set("X-Which", "custom")
+	r.ServeHTTP(w1, req1)
+	require.Equal(t, http.StatusOK, w1.Code, w1.Body.String())
+	require.InDelta(t, 0.05, gotStdCustom, 1e-12)
+
+	w2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req2.Header.Set("Authorization", "Bearer test-default-user-key")
+	req2.Header.Set("X-Which", "default")
+	r.ServeHTTP(w2, req2)
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	require.InDelta(t, 0.20, gotStdDefault, 1e-12)
+
+	w3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-pro:generateContent", nil)
+	req3.Header.Set("x-api-key", "test-custom-user-key")
+	rg.ServeHTTP(w3, req3)
+	require.Equal(t, http.StatusOK, w3.Code, w3.Body.String())
+	require.InDelta(t, 0.05, gotGoogleCustom, 1e-12)
 }

@@ -1225,8 +1225,6 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			snapSubsiteID = &sidCopy
 			modeCopy := group.NormalizedSelfOperatedFundingMode()
 			snapFundingMode = &modeCopy
-			r := group.RateMultiplier
-			snapEffectiveRate = &r
 		}
 		groupDefaultMultiplier := group.RateMultiplier
 		if groupDefaultMultiplier < 0 {
@@ -1249,7 +1247,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					}
 				}
 			} else {
-				subRes := s.SubsiteService.ResolveSubsiteRate(ctx, nil, group, owner.UserID, group.ID, groupDefaultMultiplier)
+				var ownerUser *User
+				if owner.APIKey != nil {
+					ownerUser = owner.APIKey.User
+				}
+				subRes := s.SubsiteService.ResolveSubsiteRate(ctx, ownerUser, group, owner.UserID, group.ID, groupDefaultMultiplier)
 				if subRes.Applied {
 					subsiteApplied = true
 					effectiveGroupMultiplier = subRes.EffectiveRate
