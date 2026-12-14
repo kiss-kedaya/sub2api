@@ -6,16 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
-	"strings"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
+	"reflect"
+	"strings"
+	"testing"
 )
 
 func TestScopedAdminAccountFieldsRejectUnknown(t *testing.T) {
@@ -60,7 +57,7 @@ func TestScopedAdminWriteModelMappingEnforcesScopeAndPreservesCredentials(t *tes
 	INSERT INTO account_groups VALUES(101,1),(101,2),(102,1),(103,2),(104,1);`)
 	require.NoError(t, err)
 	repo := &scopedAdminWriteTestRepo{login: login}
-	admin := &adminServiceImpl{accountRepo: repo, entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
+	admin := &adminServiceImpl{accountRepo: repo, entClient: dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))}
 	fields := func(body string) map[string]json.RawMessage {
 		var result map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal([]byte(body), &result))
@@ -186,7 +183,7 @@ func TestScopedAdminWriteEnforcesScopeAndAtomicCreate(t *testing.T) {
 	INSERT INTO account_groups VALUES(101,1),(101,2),(102,1),(103,2);`)
 	require.NoError(t, err)
 	repo := &scopedAdminWriteTestRepo{login: login}
-	admin := &adminServiceImpl{accountRepo: repo, groupRepo: &scopedAdminWriteTestGroups{}, entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
+	admin := &adminServiceImpl{accountRepo: repo, groupRepo: &scopedAdminWriteTestGroups{}, entClient: dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))}
 	principal := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.groups", "accounts.update", "accounts.create", "accounts.credentials"}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}}}}}
 	ctx := adminaccess.WithPrincipal(context.Background(), principal)
 	fields := func(body string) map[string]json.RawMessage {
@@ -237,7 +234,7 @@ func TestScopedAdminWriteHidesAccountsOutsideGrantedScope(t *testing.T) {
 	INSERT INTO account_groups VALUES(101,1),(102,2),(103,1),(104,1),(106,3);`)
 	require.NoError(t, err)
 	repo := &scopedAdminWriteTestRepo{login: login}
-	admin := &adminServiceImpl{accountRepo: repo, entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
+	admin := &adminServiceImpl{accountRepo: repo, entClient: dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))}
 	principal := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{
 		{Permissions: []string{"accounts.update"}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}, Platforms: []string{"openai"}},
 		// 只有范围但未授予权限的规则不能暴露账户存在性。
@@ -310,7 +307,7 @@ func TestScopedAdminCreateWithCredentialWriteDoesNotRequireRead(t *testing.T) {
 	_, err := db.Exec(`CREATE TABLE account_groups(account_id BIGINT,group_id BIGINT)`)
 	require.NoError(t, err)
 	repo := &scopedAdminWriteTestRepo{login: login}
-	s := &adminServiceImpl{accountRepo: repo, groupRepo: &scopedAdminWriteTestGroups{}, entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
+	s := &adminServiceImpl{accountRepo: repo, groupRepo: &scopedAdminWriteTestGroups{}, entClient: dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))}
 	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.create", "accounts.credentials"}, GroupIDs: []int64{2}, AccountTypes: []string{"oauth"}}}}}
 	ctx := adminaccess.WithPrincipal(context.Background(), p)
 	var fields map[string]json.RawMessage

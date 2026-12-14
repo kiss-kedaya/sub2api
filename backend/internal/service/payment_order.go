@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stdsql "database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
@@ -365,12 +364,12 @@ const (
 // and deployments that use another dialect), where the transaction-scoped
 // advisory lock does not exist.
 func lockPaymentOrderCreateForUser(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64) error {
-	if client == nil || tx == nil || client.Driver().Dialect() != dialect.Postgres {
+	if client == nil || tx == nil || client.Dialect() != dbent.DialectPostgres {
 		return nil
 	}
 	key := paymentOrderCreateLockKey(userID)
-	var rows entsql.Rows
-	if err := tx.Client().Driver().Query(ctx, paymentOrderCreateLockQuery, []any{key}, &rows); err != nil {
+	rows, err := tx.Client().QueryContext(ctx, paymentOrderCreateLockQuery, key)
+	if err != nil {
 		return fmt.Errorf("lock payment order creation for user: %w", err)
 	}
 	_ = rows.Close()
@@ -403,11 +402,11 @@ func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, 
 		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
 	}
 	query := "SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL"
-	if client.Driver().Dialect() == dialect.Postgres && pgLockClause != "" {
+	if client.Dialect() == dbent.DialectPostgres && pgLockClause != "" {
 		query += " " + pgLockClause
 	}
-	var rows entsql.Rows
-	if err := tx.Client().Driver().Query(ctx, query, []any{userID}, &rows); err != nil {
+	rows, err := tx.Client().QueryContext(ctx, query, userID)
+	if err != nil {
 		return nil, fmt.Errorf("load live user subsite_id for order: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -417,7 +416,7 @@ func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, 
 		}
 		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
 	}
-	var subsiteID entsql.NullInt64
+	var subsiteID stdsql.NullInt64
 	if err := rows.Scan(&subsiteID); err != nil {
 		return nil, fmt.Errorf("scan live user subsite_id for order: %w", err)
 	}

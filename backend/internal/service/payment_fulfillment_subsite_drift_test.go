@@ -31,12 +31,7 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.NoError(t, err)
 
 	// User has already migrated to subsite 77.
-	user, err := client.User.Create().
-		SetEmail("migrated-sub@example.com").
-		SetPasswordHash("hash").
-		SetUsername("migrated-sub").
-		SetSubsiteID(77).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "migrated-sub@example.com", PasswordHash: "hash", Username: "migrated-sub", SubsiteID: UserPtr[int64](77)})
 	require.NoError(t, err)
 
 	// An expired main-site subscription order (subsite_id=NULL) receives a late payment webhook.
@@ -149,11 +144,7 @@ func TestRecoverStuckFulfillments_DriftBlockedOrdersDoNotStarveRecoveryBatch(t *
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
-	user, err := client.User.Create().
-		SetEmail("recovery-queue@example.com").
-		SetPasswordHash("hash").
-		SetUsername("recovery-queue").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "recovery-queue@example.com", PasswordHash: "hash", Username: "recovery-queue"})
 	require.NoError(t, err)
 
 	// Seed 25 older drift-blocked FAILED orders (> batch limit 20).
@@ -225,11 +216,7 @@ func TestToPaid_LateRecoveryReattributesSubsiteBalanceOrderAfterRollbackToMainSi
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
 	// User has been rolled back to main site (subsite_id = NULL).
-	user, err := client.User.Create().
-		SetEmail("rolledback-user@example.com").
-		SetPasswordHash("hash").
-		SetUsername("rolledback-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "rolledback-user@example.com", PasswordHash: "hash", Username: "rolledback-user"})
 	require.NoError(t, err)
 
 	// A cancelled balance order originally created under subsite 88 receives a late webhook.
@@ -276,11 +263,7 @@ func TestRedeemService_SubsiteCodeRejectsWhenLiveUserSubsiteChangedInTx(t *testi
 	client := newPaymentConfigServiceTestClient(t)
 
 	// Live DB user has subsite_id = NULL (already rolled back), even though stale userRepo cache still reports 77.
-	user, err := client.User.Create().
-		SetEmail("redeem-race@example.com").
-		SetPasswordHash("hash").
-		SetUsername("redeem-race").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "redeem-race@example.com", PasswordHash: "hash", Username: "redeem-race"})
 	require.NoError(t, err)
 
 	subID := int64(77)
@@ -319,12 +302,7 @@ func TestRedeemService_MainSiteCodeRejectsWhenLiveUserMigratedToSubsiteInTx(t *t
 	// Live DB user has already been migrated to subsite 77, while stale userRepo cache
 	// still reports SubsiteID = nil (concurrent race with admin bulk migration).
 	subID := int64(77)
-	user, err := client.User.Create().
-		SetEmail("main-redeem-race@example.com").
-		SetPasswordHash("hash").
-		SetUsername("main-redeem-race").
-		SetSubsiteID(subID).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "main-redeem-race@example.com", PasswordHash: "hash", Username: "main-redeem-race", SubsiteID: UserPtr[int64](subID)})
 	require.NoError(t, err)
 
 	redeemCode := &RedeemCode{

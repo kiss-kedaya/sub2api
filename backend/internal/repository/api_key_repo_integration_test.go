@@ -423,14 +423,9 @@ func (s *APIKeyRepoSuite) TestCRUD_Search_ClearGroupID() {
 func (s *APIKeyRepoSuite) mustCreateUser(email string) *service.User {
 	s.T().Helper()
 
-	u, err := s.client.User.Create().
-		SetEmail(email).
-		SetPasswordHash("test-password-hash").
-		SetStatus(service.StatusActive).
-		SetRole(service.RoleUser).
-		Save(s.ctx)
+	u, err := service.CreateUserSQL(s.ctx, s.client, &service.User{Email: email, PasswordHash: "test-password-hash", Status: service.StatusActive, Role: service.RoleUser})
 	s.Require().NoError(err, "create user")
-	return userEntityToService(u)
+	return u
 }
 
 func (s *APIKeyRepoSuite) mustCreateGroup(name string) *service.Group {
@@ -514,12 +509,7 @@ func TestIncrementQuotaUsed_Concurrent(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建测试用户和 API Key
-	u, err := client.User.Create().
-		SetEmail("concurrent-incr-" + time.Now().Format(time.RFC3339Nano) + "@test.com").
-		SetPasswordHash("hash").
-		SetStatus(service.StatusActive).
-		SetRole(service.RoleUser).
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "concurrent-incr-" + time.Now().Format(time.RFC3339Nano) + "@test.com", PasswordHash: "hash", Status: service.StatusActive, Role: service.RoleUser})
 	require.NoError(t, err, "create user")
 
 	k := &service.APIKey{
@@ -531,7 +521,7 @@ func TestIncrementQuotaUsed_Concurrent(t *testing.T) {
 	require.NoError(t, repo.Create(ctx, k), "create api key")
 	t.Cleanup(func() {
 		_, _ = client.ExecContext(ctx, `UPDATE api_keys SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, k.ID)
-		_ = client.User.DeleteOneID(u.ID).Exec(ctx)
+		_ = func() error { _, err := service.SoftDeleteUserByIDSQL(ctx, client, u.ID); return err }()
 	})
 
 	// 10 个 goroutine 各递增 1.0，总计应为 10.0

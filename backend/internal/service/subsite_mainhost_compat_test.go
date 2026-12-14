@@ -6,17 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 type mainHostCompatSubsiteRepo struct {
@@ -329,14 +326,11 @@ func TestP0_4_MainSiteAffPolicyValidationAndRegistrationAutoBind(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
+	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, sqlDB))))
 	t.Cleanup(func() { _ = entClient.Close() })
 	require.NoError(t, EnsureAuthIdentitySQLiteTables(ctx, sqlDB))
 
-	entUser, err := entClient.User.Create().
-		SetEmail("oauth-tx-auto@example.test").
-		SetPasswordHash("test-only").
-		Save(ctx)
+	entUser, err := CreateUserSQL(ctx, entClient, &User{Email: "oauth-tx-auto@example.test", PasswordHash: "test-only"})
 	require.NoError(t, err)
 
 	txAuthSvc := NewAuthService(entClient, userRepo, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
@@ -497,7 +491,7 @@ func TestSubsiteService_GetUserSubsiteIDCached_TxBypassDoesNotPolluteSharedCache
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
+	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, sqlDB))))
 	t.Cleanup(func() { _ = entClient.Close() })
 	require.NoError(t, EnsureAuthIdentitySQLiteTables(ctx, sqlDB))
 

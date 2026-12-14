@@ -13,7 +13,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -266,7 +265,7 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 			RedirectTo:        cb.RedirectTo,
 			BrowserSessionKey: cb.BrowserSessionKey,
 			UpstreamClaims:    upstreamClaims,
-			BeforeCreateSession: func(u *dbent.User) error {
+			BeforeCreateSession: func(u *service.User) error {
 				return h.ensureWeChatRuntimeIdentityBinding(c.Request.Context(), u.ID, identityRef, upstreamClaims)
 			},
 		})
@@ -486,7 +485,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 				return "", lookupErr
 			}
 			if existingEmailUser != nil {
-				if !entUserMatchesSubsiteContext(regCtx, existingEmailUser) {
+				if !serviceUserMatchesSubsiteContext(regCtx, existingEmailUser) {
 					return "", infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant")
 				}
 				if isWeChatSyntheticEmail(email) {
@@ -554,7 +553,7 @@ func (h *AuthHandler) createWeChatBindPendingSession(
 	})
 }
 
-func (h *AuthHandler) readOAuthBindTargetUser(c *gin.Context, cookieName string) (*dbent.User, oauthBindTargetMeta, error) {
+func (h *AuthHandler) readOAuthBindTargetUser(c *gin.Context, cookieName string) (*service.User, oauthBindTargetMeta, error) {
 	client := h.entClient()
 	if client == nil {
 		return nil, oauthBindTargetMeta{}, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -563,9 +562,9 @@ func (h *AuthHandler) readOAuthBindTargetUser(c *gin.Context, cookieName string)
 	if err != nil {
 		return nil, oauthBindTargetMeta{}, infraerrors.Unauthorized("AUTH_REQUIRED", "current user is required to bind wechat account")
 	}
-	userEntity, err := client.User.Get(c.Request.Context(), bindMeta.UserID)
+	userEntity, err := service.GetUserByIDSQL(c.Request.Context(), client, bindMeta.UserID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if service.IsUserSQLNotFound(err) {
 			return nil, oauthBindTargetMeta{}, infraerrors.Unauthorized("AUTH_REQUIRED", "current user is required to bind wechat account")
 		}
 		return nil, oauthBindTargetMeta{}, infraerrors.InternalServer("WECHAT_BIND_USER_LOOKUP_FAILED", "failed to load current user").WithCause(err)
@@ -710,7 +709,7 @@ func (h *AuthHandler) findWeChatUserByLegacyOpenID(
 	identity service.PendingAuthIdentityKey,
 	cfg wechatOAuthConfig,
 	openid string,
-) (*dbent.User, error) {
+) (*service.User, error) {
 	client := h.entClient()
 	if client == nil {
 		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -802,7 +801,7 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteWeChatUser(
 	scopedProviderKey string,
 	providerSubject string,
 	openid string,
-) (*dbent.User, error) {
+) (*service.User, error) {
 	subsiteTenant, hasTenant := service.SubsiteTenantFromContext(oauthCtx)
 	if !hasTenant || subsiteTenant == nil || !subsiteTenant.IsActive() || subsiteTenant.ID <= 0 {
 		return nil, nil
@@ -824,7 +823,7 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteWeChatUser(
 	openid = strings.TrimSpace(openid)
 
 	var matchedIdentity *service.AuthIdentity
-	var matchedUser *dbent.User
+	var matchedUser *service.User
 
 	if providerSubject != "" {
 		records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
@@ -927,7 +926,7 @@ func (h *AuthHandler) retryMigratedSubsiteWeChatLookup(
 	openid string,
 	expectedUserID int64,
 	origErr error,
-) (*dbent.User, error) {
+) (*service.User, error) {
 	scopedIdentity := service.PendingAuthIdentityKey{
 		ProviderType:    "wechat",
 		ProviderKey:     scopedKey,
@@ -944,39 +943,14 @@ func (h *AuthHandler) retryMigratedSubsiteWeChatLookup(
 	return nil, infraerrors.InternalServer("AUTH_IDENTITY_MIGRATION_FAILED", "failed to migrate legacy wechat identity").WithCause(origErr)
 }
 
-func loadEntUsersByIDs(ctx context.Context, client *dbent.Client, userIDs []int64) (map[int64]*dbent.User, error) {
+func loadEntUsersByIDs(ctx context.Context, client *dbent.Client, userIDs []int64) (map[int64]*service.User, error) {
 	if client == nil || len(userIDs) == 0 {
 		return nil, nil
 	}
-	seen := make(map[int64]struct{}, len(userIDs))
-	dedup := make([]int64, 0, len(userIDs))
-	for _, id := range userIDs {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		dedup = append(dedup, id)
-	}
-	if len(dedup) == 0 {
-		return nil, nil
-	}
-	users, err := client.User.Query().Where(dbuser.IDIn(dedup...)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[int64]*dbent.User, len(users))
-	for _, u := range users {
-		if u != nil {
-			byID[u.ID] = u
-		}
-	}
-	return byID, nil
+	return service.ListUsersByIDsSQL(ctx, client, userIDs)
 }
 
-func loadEntUsersForAuthIdentities(ctx context.Context, client *dbent.Client, records []*service.AuthIdentity) (map[int64]*dbent.User, error) {
+func loadEntUsersForAuthIdentities(ctx context.Context, client *dbent.Client, records []*service.AuthIdentity) (map[int64]*service.User, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
@@ -989,7 +963,7 @@ func loadEntUsersForAuthIdentities(ctx context.Context, client *dbent.Client, re
 	return loadEntUsersByIDs(ctx, client, ids)
 }
 
-func loadEntUsersForAuthChannels(ctx context.Context, client *dbent.Client, records []*service.AuthIdentityChannel) (map[int64]*dbent.User, error) {
+func loadEntUsersForAuthChannels(ctx context.Context, client *dbent.Client, records []*service.AuthIdentityChannel) (map[int64]*service.User, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
@@ -1002,16 +976,16 @@ func loadEntUsersForAuthChannels(ctx context.Context, client *dbent.Client, reco
 	return loadEntUsersByIDs(ctx, client, ids)
 }
 
-func isSubsiteTenantWeChatUser(subsiteID int64, user *dbent.User) bool {
+func isSubsiteTenantWeChatUser(subsiteID int64, user *service.User) bool {
 	if user == nil || subsiteID <= 0 || user.SubsiteID == nil || *user.SubsiteID != subsiteID {
 		return false
 	}
 	return !strings.EqualFold(strings.TrimSpace(user.Role), service.RoleAdmin)
 }
 
-func selectSubsiteTenantWeChatIdentity(subsiteID int64, records []*service.AuthIdentity, usersByID map[int64]*dbent.User) (*service.AuthIdentity, *dbent.User, error) {
+func selectSubsiteTenantWeChatIdentity(subsiteID int64, records []*service.AuthIdentity, usersByID map[int64]*service.User) (*service.AuthIdentity, *service.User, error) {
 	var matchedIdentity *service.AuthIdentity
-	var matchedUser *dbent.User
+	var matchedUser *service.User
 	for _, record := range records {
 		if record == nil {
 			continue
@@ -1032,9 +1006,9 @@ func selectSubsiteTenantWeChatIdentity(subsiteID int64, records []*service.AuthI
 	return matchedIdentity, matchedUser, nil
 }
 
-func selectSubsiteTenantWeChatChannel(subsiteID int64, records []*service.AuthIdentityChannel, usersByID map[int64]*dbent.User) (*service.AuthIdentity, *dbent.User, error) {
+func selectSubsiteTenantWeChatChannel(subsiteID int64, records []*service.AuthIdentityChannel, usersByID map[int64]*service.User) (*service.AuthIdentity, *service.User, error) {
 	var matchedIdentity *service.AuthIdentity
-	var matchedUser *dbent.User
+	var matchedUser *service.User
 	for _, record := range records {
 		if record == nil || record.Identity == nil {
 			continue
@@ -1083,8 +1057,8 @@ func parseWeChatSubsiteProviderKey(providerKey string) (int64, bool) {
 	return id, true
 }
 
-func singleWeChatIdentityUser(records []*service.AuthIdentity, usersByID map[int64]*dbent.User) (*dbent.User, error) {
-	var resolved *dbent.User
+func singleWeChatIdentityUser(records []*service.AuthIdentity, usersByID map[int64]*service.User) (*service.User, error) {
+	var resolved *service.User
 	for _, record := range records {
 		if record == nil {
 			continue
@@ -1104,8 +1078,8 @@ func singleWeChatIdentityUser(records []*service.AuthIdentity, usersByID map[int
 	return resolved, nil
 }
 
-func singleWeChatChannelUser(records []*service.AuthIdentityChannel, usersByID map[int64]*dbent.User) (*dbent.User, error) {
-	var resolved *dbent.User
+func singleWeChatChannelUser(records []*service.AuthIdentityChannel, usersByID map[int64]*service.User) (*service.User, error) {
+	var resolved *service.User
 	for _, record := range records {
 		if record == nil || record.Identity == nil {
 			continue
@@ -1595,7 +1569,7 @@ func scopeWeChatSyntheticEmailForRegistration(ctx context.Context, session *serv
 	return scoped, true
 }
 
-func entUserMatchesSubsiteContext(ctx context.Context, user *dbent.User) bool {
+func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) bool {
 	if user == nil {
 		return false
 	}
@@ -1605,17 +1579,6 @@ func entUserMatchesSubsiteContext(ctx context.Context, user *dbent.User) bool {
 	}
 	// On the main host (tenant == nil), both main-site and subsite-attributed users
 	// are allowed to bind/claim an unbound WeChat identity.
-	return true
-}
-
-func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) bool {
-	if user == nil {
-		return false
-	}
-	tenant, hasTenant := service.SubsiteTenantFromContext(ctx)
-	if hasTenant && tenant != nil && tenant.IsActive() {
-		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
-	}
 	return true
 }
 

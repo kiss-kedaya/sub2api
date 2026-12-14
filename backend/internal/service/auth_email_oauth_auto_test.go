@@ -7,16 +7,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 func newEmailOAuthAutoAuthService(
@@ -156,7 +153,7 @@ func newEntTestClientForOAuthStageC(t *testing.T) *dbent.Client {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsureAuthIdentitySQLiteTables(context.Background(), db))
@@ -169,13 +166,7 @@ func TestEmailOAuthAuto_StageCSubjectHashLookupAndNoPlaintextEmailMetadata(t *te
 	svc := &AuthService{entClient: client}
 
 	// Create backing user row required by auth_identities foreign key.
-	u, err := client.User.Create().
-		SetEmail("stagec@example.com").
-		SetPasswordHash("hashed-password").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		SetConcurrency(1).
-		Save(ctx)
+	u, err := CreateUserSQL(ctx, client, &User{Email: "stagec@example.com", PasswordHash: "hashed-password", Role: RoleUser, Status: StatusActive, Concurrency: 1})
 	require.NoError(t, err)
 
 	// 1) ensureEmailOAuthIdentity must not persist plaintext "email" into metadata on create or update.

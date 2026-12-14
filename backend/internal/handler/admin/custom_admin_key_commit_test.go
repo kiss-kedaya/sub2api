@@ -6,13 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -20,6 +13,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
 )
 
 type scopedCommitInvalidator struct {
@@ -58,7 +55,7 @@ func TestScopedAdminCredentialWritesInvalidateAfterCommit(t *testing.T) {
 				db, mock, err := sqlmock.New()
 				require.NoError(t, err)
 				defer func() { _ = db.Close() }()
-				client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+				client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 				mock.ExpectBegin()
 				tx, err := client.Tx(context.Background())
 				require.NoError(t, err)
@@ -129,7 +126,7 @@ func TestScopedAdminRefreshFailureDoesNotTriggerPrivacyBeforeRollback(t *testing
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	mock.ExpectBegin()
 	tx, err := client.Tx(context.Background())
 	require.NoError(t, err)
@@ -154,7 +151,7 @@ func TestScopedAdminCodexUpdatesInvalidateOnlyAfterCommit(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
-			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 			mock.ExpectBegin()
 			tx, err := client.Tx(context.Background())
 			require.NoError(t, err)

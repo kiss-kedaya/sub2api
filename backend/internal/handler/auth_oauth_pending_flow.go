@@ -16,8 +16,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/predicate"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
@@ -25,7 +23,6 @@ import (
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/gin-gonic/gin"
 )
 
@@ -622,7 +619,7 @@ func (h *AuthHandler) isForceEmailOnThirdPartySignup(ctx context.Context) bool {
 	return defaults.ForceEmailOnThirdPartySignup
 }
 
-func (h *AuthHandler) findOAuthIdentityUser(ctx context.Context, identity service.PendingAuthIdentityKey) (*dbent.User, error) {
+func (h *AuthHandler) findOAuthIdentityUser(ctx context.Context, identity service.PendingAuthIdentityKey) (*service.User, error) {
 	client := h.entClient()
 	if client == nil {
 		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -974,30 +971,12 @@ func resolvePendingOAuthTargetUserID(ctx context.Context, client *dbent.Client, 
 	return userEntity.ID, nil
 }
 
-func userNormalizedEmailPredicate(email string) predicate.User {
-	normalized := strings.ToLower(strings.TrimSpace(email))
-	if normalized == "" {
-		return dbuser.EmailEQ(email)
-	}
-	return predicate.User(func(s *entsql.Selector) {
-		s.Where(entsql.P(func(b *entsql.Builder) {
-			b.WriteString("LOWER(TRIM(").
-				Ident(s.C(dbuser.FieldEmail)).
-				WriteString(")) = ").
-				Arg(normalized)
-		}))
-	})
-}
-
-func findUserByNormalizedEmail(ctx context.Context, client *dbent.Client, email string) (*dbent.User, error) {
+func findUserByNormalizedEmail(ctx context.Context, client *dbent.Client, email string) (*service.User, error) {
 	if client == nil {
 		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
 	}
 
-	matches, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
-		Order(dbent.Asc(dbuser.FieldID)).
-		All(ctx)
+	matches, err := service.FindUsersByNormalizedEmailSQL(ctx, client, email)
 	if err != nil {
 		return nil, err
 	}
@@ -1359,13 +1338,13 @@ func chooseWeChatChannelForUser(ctx context.Context, client *dbent.Client, recor
 	return fallback, hasCanonicalKey, nil
 }
 
-func findActiveUserByID(ctx context.Context, client *dbent.Client, userID int64) (*dbent.User, error) {
+func findActiveUserByID(ctx context.Context, client *dbent.Client, userID int64) (*service.User, error) {
 	if client == nil || userID <= 0 {
 		return nil, nil
 	}
-	userEntity, err := client.User.Get(ctx, userID)
+	userEntity, err := service.GetUserByIDSQL(ctx, client, userID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if service.IsUserSQLNotFound(err) {
 			return nil, nil
 		}
 		return nil, infraerrors.InternalServer("AUTH_IDENTITY_USER_LOOKUP_FAILED", "failed to load auth identity user").WithCause(err)
@@ -1484,9 +1463,7 @@ func applyPendingOAuthBindingTx(
 	}
 
 	if decision != nil && decision.AdoptDisplayName && adoptedDisplayName != "" {
-		if err := txClient.User.UpdateOneID(targetUserID).
-			SetUsername(adoptedDisplayName).
-			Exec(ctx); err != nil {
+		if err := service.UpdateUserUsernameSQL(ctx, txClient, targetUserID, adoptedDisplayName); err != nil {
 			return err
 		}
 	}
@@ -2231,7 +2208,7 @@ func (h *AuthHandler) transitionPendingOAuthAccountToChoiceState(
 	c *gin.Context,
 	client *dbent.Client,
 	session *service.PendingAuthSession,
-	targetUser *dbent.User,
+	targetUser *service.User,
 	email string,
 ) (*service.PendingAuthSession, error) {
 	completionResponse := pendingOAuthChoiceCompletionResponse(session, email)

@@ -22,13 +22,10 @@ func uniqueSoftDeleteValue(t *testing.T, prefix string) string {
 	return fmt.Sprintf("%s-%s", prefix, safeName)
 }
 
-func createEntUser(t *testing.T, ctx context.Context, client *dbent.Client, email string) *dbent.User {
+func createEntUser(t *testing.T, ctx context.Context, client *dbent.Client, email string) *service.User {
 	t.Helper()
 
-	u, err := client.User.Create().
-		SetEmail(email).
-		SetPasswordHash("test-password-hash").
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: email, PasswordHash: "test-password-hash"})
 	require.NoError(t, err, "create ent user")
 	return u
 }

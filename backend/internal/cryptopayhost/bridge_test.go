@@ -4,24 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math/big"
-	"strings"
-	"sync/atomic"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/notify"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"math/big"
 	_ "modernc.org/sqlite"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 type stubSettingRepo struct {
@@ -125,7 +121,7 @@ func (h *fulfillingEntHost) ExecuteBalanceFulfillment(ctx context.Context, order
 	if err != nil || o.Status == payment.OrderStatusCompleted {
 		return err
 	}
-	if _, err := h.entClient.User.UpdateOneID(o.UserID).AddBalance(o.Amount).Save(ctx); err != nil {
+	if _, err := service.AddUserBalanceSQL(ctx, h.entClient, o.UserID, o.Amount, false); err != nil {
 		return err
 	}
 	_, err = h.entClient.ExecContext(ctx, `UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`, payment.OrderStatusCompleted, time.Now().UTC(), orderID)
@@ -140,7 +136,7 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, db))))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(t.Context(), db))
 	_, err = db.Exec(`CREATE TABLE deposit_transactions (
@@ -153,12 +149,7 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 
 	ctx := t.Context()
 	subID := int64(42)
-	u, err := client.User.Create().
-		SetEmail("ent-bridge@example.invalid").
-		SetPasswordHash("test-only").
-		SetUsername("").
-		SetSubsiteID(subID).
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "ent-bridge@example.invalid", PasswordHash: "test-only", Username: "", SubsiteID: service.UserPtr[int64](subID)})
 	require.NoError(t, err)
 
 	// Seed an unrelated order to exercise random primary-key collision retry.
@@ -235,7 +226,9 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 	require.NotNil(t, order.SubsiteID)
 	require.Equal(t, subID, *order.SubsiteID)
 	require.Equal(t, "6.7", order.ProviderSnapshot["credit_rate"])
-	require.Equal(t, 67.0, client.User.GetX(ctx, u.ID).Balance)
+	gotUser, err := service.GetUserByIDSQL(ctx, client, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, 67.0, gotUser.Balance)
 
 	// Nil PaymentService provisional revoke stays a safe (false, nil) no-op.
 	revoked, err := creditor.RevokeProvisionalDeposit(ctx, req.Chain, req.TxHash, req.LogIndex, "reorg")

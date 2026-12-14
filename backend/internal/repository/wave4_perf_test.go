@@ -5,17 +5,14 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
@@ -27,7 +24,7 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
@@ -118,10 +115,7 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 	require.Equal(t, p1.ID, sortedProxies[1].ID)
 	require.Equal(t, int64(0), sortedProxies[1].AccountCount)
 
-	u, err := client.User.Create().
-		SetEmail("wave4@example.com").
-		SetPasswordHash("hash").
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "wave4@example.com", PasswordHash: "hash"})
 	require.NoError(t, err)
 	groupRepo := newGroupRepositoryWithSQL(client, db)
 	g := &service.Group{

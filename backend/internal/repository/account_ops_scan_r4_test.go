@@ -3,6 +3,12 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
 	"strings"
@@ -10,15 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	"github.com/DATA-DOG/go-sqlmock"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
-	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/stretchr/testify/require"
 )
 
 type r4ScanAccountRepo struct {
@@ -87,7 +84,7 @@ func (u *r4ScanHTTP) DoWithTLS(req *http.Request, proxy string, id int64, concur
 func TestR4RealProjectionScannerRefreshAndThreshold(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	extra := `{"upstream_billing_provider":"sub2api","upstream_billing_user_id":7,"upstream_billing_probe_enabled":false,"upstream_billing_probe":{"status":"ok","upstream_kind":"sub2api"}}`
 	for i := 0; i < 3; i++ {

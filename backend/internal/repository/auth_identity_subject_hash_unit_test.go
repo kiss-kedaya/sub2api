@@ -202,13 +202,7 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityWithoutDuplicate(t *test
 	ctx := context.Background()
 
 	const email = "legacy-profile@example.com"
-	createdUser, err := client.User.Create().
-		SetEmail(email).
-		SetUsername("legacy-before").
-		SetPasswordHash("old-hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	createdUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: email, Username: "legacy-before", PasswordHash: "old-hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -256,13 +250,7 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityPreservesPlaintextWhenDu
 	ctx := context.Background()
 
 	const email = "legacy-dualwrite@example.com"
-	createdUser, err := client.User.Create().
-		SetEmail(email).
-		SetUsername("legacy-dw-before").
-		SetPasswordHash("old-hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	createdUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: email, Username: "legacy-dw-before", PasswordHash: "old-hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{

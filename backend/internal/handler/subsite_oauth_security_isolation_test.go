@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -565,16 +563,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 	require.Equal(t, "github:subsite:1", pendSess.ProviderKey)
 
 	// 1b. Existing user with github:subsite:1 identity redirects directly to same-origin /auth/callback#oauth_code=... (NOT /auth/subsite-callback)!
-	entUser, err := client.User.Create().
-		SetEmail("sub1-alice@example.test").
-		SetUsername("sub1_alice").
-		SetPasswordHash("x").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetBalance(0).
-		SetConcurrency(5).
-		SetSubsiteID(sub1Tenant.ID).
-		Save(ctx)
+	entUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub1-alice@example.test", Username: "sub1_alice", PasswordHash: "x", Role: service.RoleUser, Status: service.StatusActive, Balance: 0, Concurrency: 5, SubsiteID: service.UserPtr[int64](sub1Tenant.ID)})
 	require.NoError(t, err)
 	subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("github", "shared-gh-subj")
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -620,7 +609,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 	totpKey, err := totp.Generate(totp.GenerateOpts{Issuer: "Sub2", AccountName: entUser.Email})
 	require.NoError(t, err)
 	secret := totpKey.Secret()
-	_, err = client.User.UpdateOneID(entUser.ID).SetTotpEnabled(true).SetTotpSecretEncrypted(secret).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE users SET totp_enabled = $1, totp_secret_encrypted = $2, updated_at = $3 WHERE id = $4`, true, secret, time.Now().UTC(), entUser.ID)
 	require.NoError(t, err)
 
 	w2 := httptest.NewRecorder()
@@ -990,15 +979,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	t.Cleanup(func() { _ = pendClient.Close() })
 	pendH.cfg = cfg
 	pendH.SetSubsiteServices(subSvc, broker)
-	entAdmin, err := pendClient.User.Create().
-		SetEmail("ent-admin@example.test").
-		SetUsername("ent_admin").
-		SetPasswordHash("x").
-		SetRole(service.RoleAdmin).
-		SetStatus(service.StatusActive).
-		SetBalance(0).
-		SetConcurrency(5).
-		Save(ctx)
+	entAdmin, err := service.CreateUserSQL(ctx, pendClient, &service.User{Email: "ent-admin@example.test", Username: "ent_admin", PasswordHash: "x", Role: service.RoleAdmin, Status: service.StatusActive, Balance: 0, Concurrency: 5})
 	require.NoError(t, err)
 
 	wP := httptest.NewRecorder()
@@ -1253,14 +1234,7 @@ func TestSubsiteOAuth_EmailOAuthBindWithProfileScopesProviderKey(t *testing.T) {
 	authH.cfg = cfg
 	authH.SetSubsiteServices(subSvc, broker)
 
-	entUser, err := client.User.Create().
-		SetEmail("sub42-bind@example.test").
-		SetUsername("sub42_bind").
-		SetPasswordHash("x").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetSubsiteID(42).
-		Save(ctx)
+	entUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-bind@example.test", Username: "sub42_bind", PasswordHash: "x", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 	require.NoError(t, err)
 
 	bindCookieVal, err := buildOAuthBindUserCookieValue(entUser.ID, authH.oauthBindCookieSecret())
@@ -1353,14 +1327,7 @@ func TestSubsiteOAuth_PendingExchangeSubsiteHandoffRevokesAndOmitsMainTokens(t *
 	authH.cfg = cfg
 	authH.SetSubsiteServices(subSvc, broker)
 
-	entUser, err := client.User.Create().
-		SetEmail("sub42-login@example.test").
-		SetUsername("sub42_login").
-		SetPasswordHash("x").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetSubsiteID(42).
-		Save(ctx)
+	entUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-login@example.test", Username: "sub42_login", PasswordHash: "x", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 	require.NoError(t, err)
 
 	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
@@ -1477,14 +1444,7 @@ func TestSubsiteOAuth_OAuthCodeExchangeTenantIsolation(t *testing.T) {
 	sub2Tenant := &service.SubsiteTenant{ID: 2, OwnerUserID: 20, Status: service.SubsiteStatusActive, Domain: "sub2.example.test", DomainStatus: service.SubsiteDomainStatusActive}
 
 	sub1ID := sub1Tenant.ID
-	entUser, err := client.User.Create().
-		SetEmail("code-sub1@example.test").
-		SetUsername("code_sub1").
-		SetPasswordHash("x").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetSubsiteID(sub1ID).
-		Save(ctx)
+	entUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "code-sub1@example.test", Username: "code_sub1", PasswordHash: "x", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](sub1ID)})
 	require.NoError(t, err)
 
 	// 1. Code minted on sub1 MUST be rejected on sub2 and on main site.
@@ -2165,7 +2125,7 @@ func (r *rolePromotingOnSecondGetUserRepo) GetByID(ctx context.Context, id int64
 	}
 	if r.getCalls.Add(1) >= 2 {
 		// Simulate role promotion in DB between initial check and finalizePendingOAuthBindOn2FAComplete reload.
-		_, _ = r.oauthPendingFlowUserRepo.client.User.UpdateOneID(id).SetRole(service.RoleAdmin).Save(ctx)
+		_, _ = r.oauthPendingFlowUserRepo.client.ExecContext(ctx, `UPDATE users SET role = $1, updated_at = $2 WHERE id = $3`, service.RoleAdmin, time.Now().UTC(), id)
 		u.Role = service.RoleAdmin
 	}
 	return u, nil
@@ -2228,14 +2188,7 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 	pendingH, client := newOAuthPendingFlowTestHandler(t, false)
 	t.Cleanup(func() { _ = client.Close() })
 	totpSecret := "JBSWY3DPEHPK3PXP"
-	createdUser, err := client.User.Create().
-		SetEmail("promoted-2fa@example.test").
-		SetPasswordHash("$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted(totpSecret).
-		Save(ctx)
+	createdUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "promoted-2fa@example.test", PasswordHash: "$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string](totpSecret)})
 	require.NoError(t, err)
 
 	baseRepo := &oauthPendingFlowUserRepo{client: client}
@@ -2348,14 +2301,7 @@ func TestSubsiteOAuth_ExchangePendingCompletionWithholdsTokensOnTicketFailure(t 
 	authH.cfg = cfg
 	authH.SetSubsiteServices(subSvc, broker)
 
-	entUser, err := client.User.Create().
-		SetEmail("sub42-fail-exchange@example.test").
-		SetUsername("sub42_fail_exchange").
-		SetPasswordHash("x").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetSubsiteID(42).
-		Save(ctx)
+	entUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-fail-exchange@example.test", Username: "sub42_fail_exchange", PasswordHash: "x", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 	require.NoError(t, err)
 
 	subCookieVal := buildSubsiteOriginCookieValue(subTenant.ID, subTenant.Domain, authH.oauthBindCookieSecret())
@@ -2829,17 +2775,15 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 	require.NoError(t, err)
 	client := authH.entClient()
 
-	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*dbent.User, *service.AuthIdentity) {
-		b := client.User.Create().
-			SetEmail(email).
-			SetUsername(strings.Split(email, "@")[0]).
-			SetPasswordHash("x").
-			SetRole(role).
-			SetStatus(service.StatusActive)
-		if subsiteID != nil {
-			b = b.SetSubsiteID(*subsiteID)
-		}
-		u, err := b.Save(ctx)
+	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*service.User, *service.AuthIdentity) {
+		u, err := service.CreateUserSQL(ctx, client, &service.User{
+			Email:        email,
+			Username:     strings.Split(email, "@")[0],
+			PasswordHash: "x",
+			Role:         role,
+			Status:       service.StatusActive,
+			SubsiteID:    subsiteID,
+		})
 		require.NoError(t, err)
 		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("oidc", subj)
 		idRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -2949,17 +2893,15 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	require.NoError(t, err)
 	client := authH.entClient()
 
-	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*dbent.User, *service.AuthIdentity, *service.AuthIdentityChannel) {
-		b := client.User.Create().
-			SetEmail(email).
-			SetUsername(strings.Split(email, "@")[0]).
-			SetPasswordHash("x").
-			SetRole(role).
-			SetStatus(service.StatusActive)
-		if subsiteID != nil {
-			b = b.SetSubsiteID(*subsiteID)
-		}
-		u, err := b.Save(ctx)
+	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*service.User, *service.AuthIdentity, *service.AuthIdentityChannel) {
+		u, err := service.CreateUserSQL(ctx, client, &service.User{
+			Email:        email,
+			Username:     strings.Split(email, "@")[0],
+			PasswordHash: "x",
+			Role:         role,
+			Status:       service.StatusActive,
+			SubsiteID:    subsiteID,
+		})
 		require.NoError(t, err)
 		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("wechat", unionID)
 		idRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -3198,7 +3140,7 @@ func TestSubsiteOAuth_CompleteRegistrationRecoverableWhenTicketStoreFails(t *tes
 	require.NoError(t, err)
 	require.NotNil(t, sessAfterOK.ConsumedAt)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ(synthEmail)).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, synthEmail)
 	require.NoError(t, err)
 	require.Equal(t, 1, userCount, "retry must not duplicate user creation")
 

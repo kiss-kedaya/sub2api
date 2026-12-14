@@ -4,16 +4,13 @@ package repository
 
 import (
 	"context"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
+	"testing"
+	"time"
 )
 
 func TestAffiliateRepository_BindInviter_AntiAbuseCyclesAndBoundary(t *testing.T) {
@@ -325,7 +322,7 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
-		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 		t.Cleanup(func() { _ = client.Close() })
 
 		accRepo := &accountRepository{client: client, sql: db}
@@ -356,7 +353,7 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
-		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 		t.Cleanup(func() { _ = client.Close() })
 
 		grpRepo := &groupRepository{client: client, sql: db}

@@ -5,12 +5,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"regexp"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
@@ -18,6 +12,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
+	"regexp"
+	"testing"
+	"time"
 )
 
 func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
@@ -27,7 +24,7 @@ func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
@@ -253,14 +250,7 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesSelfOperatedGroup_SQLite(t *t
 	ctx := context.Background()
 	subsiteID := int64(77)
 
-	u, err := client.User.Create().
-		SetEmail("getbykey-selfop@test.com").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetConcurrency(5).
-		SetSubsiteID(subsiteID).
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "getbykey-selfop@test.com", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, Concurrency: 5, SubsiteID: service.UserPtr[int64](subsiteID)})
 	require.NoError(t, err)
 
 	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)

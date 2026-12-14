@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -38,17 +37,15 @@ func ensureSimpleModeAdminConcurrency(ctx context.Context, client *dbent.Client)
 		return fmt.Errorf("check admin concurrency upgrade marker: %w", err)
 	}
 
-	if _, err := client.User.Update().
-		Where(
-			dbuser.RoleEQ(service.RoleAdmin),
-			dbuser.ConcurrencyEQ(simpleModeLegacyAdminConcurrency),
-		).
-		SetConcurrency(simpleModeTargetAdminConcurrency).
-		Save(ctx); err != nil {
+	now := time.Now().UTC()
+	if _, err := clientFromContext(ctx, client).ExecContext(
+		ctx,
+		`UPDATE users SET concurrency = $1, updated_at = $2 WHERE role = $3 AND concurrency = $4`,
+		simpleModeTargetAdminConcurrency, now, service.RoleAdmin, simpleModeLegacyAdminConcurrency,
+	); err != nil {
 		return fmt.Errorf("upgrade simple mode admin concurrency: %w", err)
 	}
 
-	now := time.Now().UTC()
 	if _, err := clientFromContext(ctx, client).ExecContext(
 		ctx,
 		`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)

@@ -7,7 +7,6 @@ import (
 	"math"
 	"strings"
 
-	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 )
 
@@ -80,7 +79,7 @@ func payDownUserDebt(ctx context.Context, client *dbent.Client, userID int64, cr
 	if client == nil || userID <= 0 || creditAmount <= 0 {
 		return 0, nil
 	}
-	if clientDialect(client) != dialect.Postgres {
+	if clientDialect(client) != dbent.DialectPostgres {
 		// Non-PostgreSQL test stores do not have the production debt ledger.
 		return 0, nil
 	}

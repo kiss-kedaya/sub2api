@@ -6,15 +6,12 @@ import (
 	"context"
 	stdsql "database/sql"
 	"fmt"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 func newAuthIdentitySQLTestClient(t *testing.T) (*dbent.Client, *stdsql.DB) {
@@ -28,7 +25,7 @@ func newAuthIdentitySQLTestClient(t *testing.T) (*dbent.Client, *stdsql.DB) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -42,11 +39,7 @@ func TestAuthIdentitySQL_CRUDNullsJSONBAndUniqueConstraints(t *testing.T) {
 	ctx := context.Background()
 	client, _ := newAuthIdentitySQLTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("auth-sql-crud@example.com").
-		SetPasswordHash("hash").
-		SetUsername("auth-sql-crud").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "auth-sql-crud@example.com", PasswordHash: "hash", Username: "auth-sql-crud"})
 	require.NoError(t, err)
 
 	verifiedAt := time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)
@@ -271,18 +264,10 @@ func TestAuthIdentitySQL_ForeignKeyOnDeleteBehaviors(t *testing.T) {
 	ctx := context.Background()
 	client, db := newAuthIdentitySQLTestClient(t)
 
-	user1, err := client.User.Create().
-		SetEmail("fk-user-1@example.com").
-		SetPasswordHash("hash").
-		SetUsername("fk-user-1").
-		Save(ctx)
+	user1, err := CreateUserSQL(ctx, client, &User{Email: "fk-user-1@example.com", PasswordHash: "hash", Username: "fk-user-1"})
 	require.NoError(t, err)
 
-	user2, err := client.User.Create().
-		SetEmail("fk-user-2@example.com").
-		SetPasswordHash("hash").
-		SetUsername("fk-user-2").
-		Save(ctx)
+	user2, err := CreateUserSQL(ctx, client, &User{Email: "fk-user-2@example.com", PasswordHash: "hash", Username: "fk-user-2"})
 	require.NoError(t, err)
 
 	sub1 := "fk-sub-1"
@@ -350,7 +335,7 @@ func TestAuthIdentitySQL_ForeignKeyOnDeleteBehaviors(t *testing.T) {
 	require.True(t, IsAuthIdentitySQLNotFound(err), "identity_adoption_decisions.pending_auth_session_id must CASCADE delete")
 
 	// Sanity: user2 remains untouched.
-	_, err = client.User.Get(ctx, user2.ID)
+	_, err = GetUserByIDSQL(ctx, client, user2.ID)
 	require.NoError(t, err)
 }
 
@@ -360,11 +345,7 @@ func TestAuthIdentitySQL_TxPropagationAndRollback(t *testing.T) {
 	ctx := context.Background()
 	client, _ := newAuthIdentitySQLTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("tx-rollback@example.com").
-		SetPasswordHash("hash").
-		SetUsername("tx-rollback").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "tx-rollback@example.com", PasswordHash: "hash", Username: "tx-rollback"})
 	require.NoError(t, err)
 
 	tx, err := client.Tx(ctx)

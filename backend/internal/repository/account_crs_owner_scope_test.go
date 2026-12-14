@@ -2,14 +2,11 @@ package repository
 
 import (
 	"context"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"testing"
 )
 
 func TestCRSAndDuplicateLookupsApplyAccountOwnerScope(t *testing.T) {
@@ -20,7 +17,7 @@ func TestCRSAndDuplicateLookupsApplyAccountOwnerScope(t *testing.T) {
 				db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(captureEntQueryMatcher{actual: &query}))
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = db.Close() })
-				client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+				client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 				repo := newAccountRepositoryWithSQL(client, db, nil)
 				poolOwnerID := int64(0)
 				if poolOwner {

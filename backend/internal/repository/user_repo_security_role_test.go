@@ -20,12 +20,11 @@ func TestUserRepositoryDisableTotpWithExpectedRolePreservesChangedIdentity(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			repo, client := newUserEntRepo(t)
 			ctx := context.Background()
-			user, err := client.User.Create().SetEmail("disable-race@example.com").SetPasswordHash("hash").
-				SetRole(tc.currentRole).SetStatus(tc.status).SetTotpEnabled(true).SetTotpSecretEncrypted("encrypted-secret").Save(ctx)
+			user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "disable-race@example.com", PasswordHash: "hash", Role: tc.currentRole, Status: tc.status, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("encrypted-secret")})
 			require.NoError(t, err)
 			err = repo.DisableTotpWithExpectedRole(ctx, user.ID, tc.expectedRole, user.TotpSecretEncrypted)
 			require.ErrorIs(t, err, service.ErrUserSecurityStateChanged)
-			got, err := client.User.Get(ctx, user.ID)
+			got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 			require.NoError(t, err)
 			require.True(t, got.TotpEnabled)
 			require.NotNil(t, got.TotpSecretEncrypted)
@@ -39,11 +38,10 @@ func TestUserRepositoryDisableTotpWithMatchingRoleSucceeds(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			repo, client := newUserEntRepo(t)
 			ctx := context.Background()
-			user, err := client.User.Create().SetEmail("disable-match@example.com").SetPasswordHash("hash").
-				SetRole(role).SetStatus(service.StatusActive).SetTotpEnabled(true).SetTotpSecretEncrypted("encrypted-secret").Save(ctx)
+			user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "disable-match@example.com", PasswordHash: "hash", Role: role, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("encrypted-secret")})
 			require.NoError(t, err)
 			require.NoError(t, repo.DisableTotpWithExpectedRole(ctx, user.ID, role, user.TotpSecretEncrypted))
-			got, err := client.User.Get(ctx, user.ID)
+			got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 			require.NoError(t, err)
 			require.False(t, got.TotpEnabled)
 			require.Nil(t, got.TotpSecretEncrypted)
@@ -59,12 +57,12 @@ func TestUserRepositoryUpdateRolePreconditionRejectsConcurrentPromotion(t *testi
 	require.NoError(t, repo.Create(ctx, user))
 	stale, err := repo.GetByID(ctx, user.ID)
 	require.NoError(t, err)
-	_, err = client.User.UpdateOneID(user.ID).SetRole(service.RoleAdmin).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE users SET role = $1 WHERE id = $2`, service.RoleAdmin, user.ID)
 	require.NoError(t, err)
 	stale.Username = "must-not-write"
 	err = repo.Update(ctx, stale, service.UserUpdateFields{Role: true, Username: true, ExpectedRole: service.RoleUser})
 	require.ErrorIs(t, err, service.ErrUserSecurityStateChanged)
-	got, err := client.User.Get(ctx, user.ID)
+	got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, service.RoleAdmin, got.Role)
 	require.Equal(t, "before", got.Username)
@@ -80,7 +78,7 @@ func TestUserRepositoryUpdateRolePreconditionAllowsMatchingRole(t *testing.T) {
 			user.Role = service.RoleUser
 			user.Username = "after"
 			require.NoError(t, repo.Update(ctx, user, service.UserUpdateFields{Role: true, Username: true, ExpectedRole: role}))
-			got, err := client.User.Get(ctx, user.ID)
+			got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 			require.NoError(t, err)
 			require.Equal(t, service.RoleUser, got.Role)
 			require.Equal(t, "after", got.Username)

@@ -4,17 +4,14 @@ package repository
 
 import (
 	"context"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	"testing"
+	"time"
 )
 
 func TestChannelMonitorV2ScopedGroupIDs_BypassGlobalGroupFilter(t *testing.T) {
@@ -323,7 +320,7 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 		repo := newGroupRepositoryWithSQL(client, nil)
 
 		mock.ExpectBegin()
@@ -378,7 +375,7 @@ func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 		repo := newAccountRepositoryWithSQL(client, nil, nil)
 
 		mock.ExpectBegin()

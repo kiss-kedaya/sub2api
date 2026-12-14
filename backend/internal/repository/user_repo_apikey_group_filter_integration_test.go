@@ -129,7 +129,7 @@ func (s *UserRepoAPIKeyGroupFilterSuite) TestAPIKeyGroupAndStatusFilter() {
 	// disabled 用户，key 也绑 target 分组 → 只用 group 过滤会命中，但 status=active 后排除
 	disabled := s.mustCreateUser("disabled-hit@test.com")
 	s.mustCreateAPIKey(disabled.ID, "sk-disabled", "K2", &g.ID)
-	_, err := s.client.User.UpdateOneID(disabled.ID).SetStatus(service.StatusDisabled).Save(s.ctx)
+	_, err := s.client.ExecContext(s.ctx, `UPDATE users SET status = $1 WHERE id = $2`, service.StatusDisabled, disabled.ID)
 	s.Require().NoError(err, "disable user")
 
 	// active 用户，key 绑其它分组 → group 过滤排除

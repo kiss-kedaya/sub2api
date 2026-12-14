@@ -13,16 +13,10 @@ import (
 
 const authIdentityHashTestSubject = "github-subject-1234567890"
 
-func newAuthIdentityHashTestUser(t *testing.T, client *dbent.Client) *dbent.User {
+func newAuthIdentityHashTestUser(t *testing.T, client *dbent.Client) *service.User {
 	t.Helper()
 
-	user, err := client.User.Create().
-		SetEmail("subject-hash-login@example.com").
-		SetUsername("subject-hash-login").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "subject-hash-login@example.com", Username: "subject-hash-login", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 	return user
 }

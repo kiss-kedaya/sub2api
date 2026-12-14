@@ -32,23 +32,7 @@ func mustCreateUser(t *testing.T, client *dbent.Client, u *service.User) *servic
 		u.Concurrency = 5
 	}
 
-	create := client.User.Create().
-		SetEmail(u.Email).
-		SetPasswordHash(u.PasswordHash).
-		SetRole(u.Role).
-		SetStatus(u.Status).
-		SetBalance(u.Balance).
-		SetConcurrency(u.Concurrency).
-		SetUsername(u.Username).
-		SetNotes(u.Notes)
-	if !u.CreatedAt.IsZero() {
-		create.SetCreatedAt(u.CreatedAt)
-	}
-	if !u.UpdatedAt.IsZero() {
-		create.SetUpdatedAt(u.UpdatedAt)
-	}
-
-	created, err := create.Save(ctx)
+	created, err := service.CreateUserSQL(ctx, client, u)
 	require.NoError(t, err, "create user")
 
 	u.ID = created.ID

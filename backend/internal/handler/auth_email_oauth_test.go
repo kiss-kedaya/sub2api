@@ -11,7 +11,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -55,7 +54,7 @@ func TestEmailOAuthCallbackRequiresPendingRegistrationWhenInvitationEnabled(t *t
 	require.Contains(t, location, "/auth/oauth/callback")
 	require.NotContains(t, location, "access_token=")
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -86,13 +85,7 @@ func TestEmailOAuthCallbackExistingEmailLogsInWhenInvitationEnabled(t *testing.T
 	handler, client := newOAuthPendingFlowTestHandler(t, true)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("existing@example.com").
-		SetUsername("existing").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "existing@example.com", Username: "existing", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -160,7 +153,7 @@ func TestEmailOAuthCallbackCreatesPasswordRegistrationSessionForNewEmail(t *test
 
 	require.Equal(t, http.StatusFound, recorder.Code)
 	require.NotContains(t, recorder.Header().Get("Location"), "access_token=")
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("aff-user@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "aff-user@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 	require.Empty(t, affiliateRepo.ensureUserIDs)
@@ -275,11 +268,11 @@ func TestCompleteEmailOAuthRegistrationUsesAffiliateCodeFromPendingSession(t *te
 	handler.completeEmailOAuthRegistration(c, "google")
 
 	require.Equal(t, http.StatusOK, recorder.Code)
-	user, err := client.User.Query().Where(dbuser.EmailEQ("pending-aff@example.com")).Only(ctx)
+	user, err := service.GetUserByExactEmailSQL(ctx, client, "pending-aff@example.com")
 	require.NoError(t, err)
 	require.NotEmpty(t, user.PasswordHash)
 	require.NotEqual(t, "secret-123", user.PasswordHash)
-	tamperedCount, err := client.User.Query().Where(dbuser.EmailEQ("tampered@example.com")).Count(ctx)
+	tamperedCount, err := service.CountUsersByEmailSQL(ctx, client, "tampered@example.com")
 	require.NoError(t, err)
 	require.Zero(t, tamperedCount)
 	require.Equal(t, []oauthEmailAffiliateBindCall{{userID: user.ID, inviterID: 2002, code: "AFF456"}}, affiliateRepo.bindCalls)
@@ -328,7 +321,7 @@ func TestCompleteEmailOAuthRegistrationRequiresPassword(t *testing.T) {
 	handler.completeEmailOAuthRegistration(c, "github")
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("password-required@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "password-required@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 }
@@ -477,13 +470,7 @@ func TestEmailOAuthCallbackBindCurrentUserCreatesBindingPendingSession(t *testin
 	handler.cfg = &config.Config{JWT: config.JWTConfig{Secret: "test-secret"}}
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("bind@example.com").
-		SetUsername("bind-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind@example.com", Username: "bind-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	bindCookieValue, err := buildOAuthBindUserCookieValue(user.ID, "test-secret")
@@ -532,13 +519,7 @@ func TestEmailOAuthBindPendingExchangeBindsIdentityToCurrentUser(t *testing.T) {
 	handler.cfg = &config.Config{JWT: config.JWTConfig{Secret: "test-secret"}}
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("bind-exchange@example.com").
-		SetUsername("bind-exchange").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-exchange@example.com", Username: "bind-exchange", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	bindCookieValue, err := buildOAuthBindUserCookieValue(user.ID, "test-secret")

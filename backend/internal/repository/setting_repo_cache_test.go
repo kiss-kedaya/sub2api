@@ -14,9 +14,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 func newSettingRepositorySQLMock(t *testing.T) (*settingRepository, sqlmock.Sqlmock) {
@@ -24,7 +21,7 @@ func newSettingRepositorySQLMock(t *testing.T) (*settingRepository, sqlmock.Sqlm
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	repo, ok := NewSettingRepository(client).(*settingRepository)
 	require.True(t, ok)

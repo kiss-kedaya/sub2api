@@ -5,15 +5,12 @@ package repository
 import (
 	"context"
 	"fmt"
-	"strings"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
+	"strings"
+	"testing"
 )
 
 func TestProxySampleSQLRandomizesWholePoolBeforeLimit(t *testing.T) {
@@ -36,7 +33,7 @@ func TestProxySampleSQLRandomizesWholePoolBeforeLimit(t *testing.T) {
 	})
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	mock.ExpectQuery("count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(20000))
 	mock.ExpectQuery("sample").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "protocol", "host", "port", "status", "expires_at"}).AddRow(1234, "候选", "http", "192.0.2.1", 8080, "active", nil))
@@ -61,7 +58,7 @@ func TestProxySamplePostgresLargePoolAndEligibility(t *testing.T) {
  UPDATE proxies SET expires_at=NOW()-INTERVAL '1 day' WHERE id=3;
  UPDATE proxies SET deleted_at=NOW() WHERE id=4;`)
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	repo := newProxyRepositoryWithSQL(client, db)
 	for i := 0; i < 2; i++ {
 		items, total, err := repo.SampleOptions(context.Background(), "")

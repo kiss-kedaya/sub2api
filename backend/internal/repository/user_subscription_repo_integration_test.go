@@ -41,14 +41,9 @@ func (s *UserSubscriptionRepoSuite) mustCreateUser(email string, role string) *s
 		role = service.RoleUser
 	}
 
-	u, err := s.client.User.Create().
-		SetEmail(email).
-		SetPasswordHash("test-password-hash").
-		SetStatus(service.StatusActive).
-		SetRole(role).
-		Save(s.ctx)
+	u, err := service.CreateUserSQL(s.ctx, s.client, &service.User{Email: email, PasswordHash: "test-password-hash", Status: service.StatusActive, Role: role})
 	s.Require().NoError(err, "create user")
-	return userEntityToService(u)
+	return u
 }
 
 func (s *UserSubscriptionRepoSuite) mustCreateGroup(name string) *service.Group {
@@ -885,10 +880,7 @@ func (s *UserSubscriptionRepoSuite) TestTxContext_RollbackIsolation() {
 	txCtx := dbent.NewTxContext(context.Background(), tx)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 
-	userEnt, err := tx.Client().User.Create().
-		SetEmail("tx-user-" + suffix + "@example.com").
-		SetPasswordHash("test").
-		Save(txCtx)
+	userEnt, err := service.CreateUserSQL(txCtx, tx.Client(), &service.User{Email: "tx-user-" + suffix + "@example.com", PasswordHash: "test"})
 	s.Require().NoError(err, "create user in tx")
 
 	groupEnt := mustCreateGroup(s.T(), tx.Client(), &service.Group{

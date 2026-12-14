@@ -1310,9 +1310,7 @@ func (s *AuthService) updateUserSignupSource(ctx context.Context, userID int64, 
 	if strings.TrimSpace(signupSource) == "" {
 		return
 	}
-	if err := s.entClient.User.UpdateOneID(userID).
-		SetSignupSource(signupSource).
-		Exec(ctx); err != nil {
+	if err := UpdateUserSignupSourceSQL(ctx, s.entClient, userID, signupSource); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to update signup source: user_id=%d source=%s err=%v", userID, signupSource, err)
 	}
 }
@@ -1322,10 +1320,7 @@ func (s *AuthService) touchUserLogin(ctx context.Context, userID int64) {
 		return
 	}
 	now := time.Now().UTC()
-	if err := s.entClient.User.UpdateOneID(userID).
-		SetLastLoginAt(now).
-		SetLastActiveAt(now).
-		Exec(ctx); err != nil {
+	if err := TouchUserLoginSQL(ctx, s.entClient, userID, now); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to touch login timestamps: user_id=%d err=%v", userID, err)
 	}
 }

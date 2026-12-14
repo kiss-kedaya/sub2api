@@ -44,9 +44,7 @@ func TestUserRepositoryResetTotpForAdminClearsEveryTotpField(t *testing.T) {
 			repo, client := newUserEntRepo(t)
 			ctx := context.Background()
 			enabledAt := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
-			target, err := client.User.Create().SetEmail("reset-target@example.test").SetPasswordHash("password-hash").
-				SetRole(role).SetStatus(service.StatusActive).
-				SetTotpEnabled(true).SetTotpSecretEncrypted("v1:encrypted-secret").SetTotpEnabledAt(enabledAt).Save(ctx)
+			target, err := service.CreateUserSQL(ctx, client, &service.User{Email: "reset-target@example.test", PasswordHash: "password-hash", Role: role, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("v1:encrypted-secret"), TotpEnabledAt: service.UserPtr(enabledAt)})
 			require.NoError(t, err)
 
 			require.NoError(t, repo.ResetTotpForAdmin(ctx, target.ID))
@@ -56,7 +54,7 @@ func TestUserRepositoryResetTotpForAdminClearsEveryTotpField(t *testing.T) {
 			require.Nil(t, row.secret, "the secret must be cleared")
 			require.Nil(t, row.enabledAt, "the enabled-at stamp must be cleared")
 			// 只动 TOTP 三列：密码、角色、状态原样。
-			got, err := client.User.Get(ctx, target.ID)
+			got, err := service.GetUserByIDSQL(ctx, client, target.ID)
 			require.NoError(t, err)
 			require.Equal(t, "password-hash", got.PasswordHash)
 			require.Equal(t, role, got.Role)
@@ -71,9 +69,7 @@ func TestUserRepositoryResetTotpForAdminRefusesWhenTotpIsNotEnabled(t *testing.T
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
 	enabledAt := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
-	target, err := client.User.Create().SetEmail("not-enabled@example.test").SetPasswordHash("hash").
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(false).SetTotpSecretEncrypted("leftover-secret").SetTotpEnabledAt(enabledAt).Save(ctx)
+	target, err := service.CreateUserSQL(ctx, client, &service.User{Email: "not-enabled@example.test", PasswordHash: "hash", Status: service.StatusActive, TotpEnabled: false, TotpSecretEncrypted: service.UserPtr[string]("leftover-secret"), TotpEnabledAt: service.UserPtr(enabledAt)})
 	require.NoError(t, err)
 
 	require.ErrorIs(t, repo.ResetTotpForAdmin(ctx, target.ID), service.ErrUserSecurityStateChanged)
@@ -88,9 +84,7 @@ func TestUserRepositoryResetTotpForAdminRefusesWhenTotpIsNotEnabled(t *testing.T
 func TestUserRepositoryResetTotpForAdminRefusesSoftDeletedUser(t *testing.T) {
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
-	target, err := client.User.Create().SetEmail("deleted@example.test").SetPasswordHash("hash").
-		SetStatus(service.StatusActive).SetTotpEnabled(true).SetTotpSecretEncrypted("v1:encrypted-secret").
-		SetDeletedAt(time.Now()).Save(ctx)
+	target, err := service.CreateUserSQL(ctx, client, &service.User{Email: "deleted@example.test", PasswordHash: "hash", Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("v1:encrypted-secret"), DeletedAt: service.UserPtr(time.Now())})
 	require.NoError(t, err)
 
 	require.ErrorIs(t, repo.ResetTotpForAdmin(ctx, target.ID), service.ErrUserSecurityStateChanged)
@@ -105,8 +99,7 @@ func TestUserRepositoryResetTotpForAdminOnlyTouchesTheTarget(t *testing.T) {
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
 	create := func(email string) int64 {
-		user, err := client.User.Create().SetEmail(email).SetPasswordHash("hash").SetStatus(service.StatusActive).
-			SetTotpEnabled(true).SetTotpSecretEncrypted("v1:" + email).SetTotpEnabledAt(time.Now()).Save(ctx)
+		user, err := service.CreateUserSQL(ctx, client, &service.User{Email: email, PasswordHash: "hash", Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("v1:" + email), TotpEnabledAt: service.UserPtr(time.Now())})
 		require.NoError(t, err)
 		return user.ID
 	}

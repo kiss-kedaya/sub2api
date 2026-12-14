@@ -28,7 +28,7 @@ func TestVerifiedEmailOAuthSignupRejectsBlockedAliases(t *testing.T) {
 	})
 	require.ErrorIs(t, err, service.ErrEmailAliasNotAllowed)
 
-	count, err := client.User.Query().Count(ctx)
+	count, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, count, "被别名策略拒绝的 OAuth 注册不得落库")
 }
@@ -46,7 +46,7 @@ func TestOAuthDirectRegistrationHonorsRegistrationEmailPolicy(t *testing.T) {
 		"first.last@gmail.com", "alias", "", "", "dingtalk")
 	require.ErrorIs(t, err, service.ErrEmailAliasNotAllowed)
 
-	count, err := client.User.Query().Count(ctx)
+	count, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, count, "被别名策略拒绝的直登注册不得落库")
 

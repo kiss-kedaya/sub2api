@@ -11,9 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -27,7 +24,7 @@ func newAdminServiceAuthIdentityBindingTestClient(t *testing.T) *dbent.Client {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsureAuthIdentitySQLiteTables(context.Background(), db))
@@ -43,12 +40,7 @@ func TestAdminServiceBindUserAuthIdentityCreatesCanonicalAndChannelBinding(t *te
 	client := newAdminServiceAuthIdentityBindingTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("bind-target@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "bind-target@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	svc := &adminServiceImpl{
@@ -93,20 +85,10 @@ func TestAdminServiceBindUserAuthIdentityRejectsOtherOwner(t *testing.T) {
 	client := newAdminServiceAuthIdentityBindingTestClient(t)
 	ctx := context.Background()
 
-	owner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	owner, err := CreateUserSQL(ctx, client, &User{Email: "owner@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
-	target, err := client.User.Create().
-		SetEmail("target@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	target, err := CreateUserSQL(ctx, client, &User{Email: "target@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	_, err = CreateAuthIdentity(ctx, client, &AuthIdentity{
@@ -135,12 +117,7 @@ func TestAdminServiceBindUserAuthIdentityIsIdempotentForSameUser(t *testing.T) {
 	client := newAdminServiceAuthIdentityBindingTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("same-user@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "same-user@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	svc := &adminServiceImpl{
@@ -176,12 +153,7 @@ func TestAdminServiceBindUserAuthIdentityReusesLegacyWeChatAliasRecords(t *testi
 	client := newAdminServiceAuthIdentityBindingTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("wechat-alias@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "wechat-alias@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	legacyIdentity, err := CreateAuthIdentity(ctx, client, &AuthIdentity{
@@ -257,12 +229,7 @@ func TestAdminServiceBindUserAuthIdentityRejectsInvalidProviderType(t *testing.T
 	client := newAdminServiceAuthIdentityBindingTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("invalid-provider@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "invalid-provider@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	svc := &adminServiceImpl{

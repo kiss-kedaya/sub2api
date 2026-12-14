@@ -10,7 +10,6 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
-	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"golang.org/x/sync/errgroup"
@@ -1001,13 +1000,9 @@ func (r *userSubscriptionRepository) attachSubscriptionRelationsWithOptions(
 		}
 		userIDs = uniqueInt64s(userIDs)
 		if len(userIDs) > 0 {
-			users, err := client.User.Query().Where(user.IDIn(userIDs...)).All(ctx)
+			userByID, err := service.ListUsersByIDsSQL(ctx, client, userIDs)
 			if err != nil {
 				return err
-			}
-			userByID := make(map[int64]*service.User, len(users))
-			for _, u := range users {
-				userByID[u.ID] = userEntityToService(u)
 			}
 			for i := range subs {
 				if withUsers {

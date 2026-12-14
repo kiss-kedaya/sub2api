@@ -25,9 +25,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -44,7 +41,7 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	// These durable encrypted fields are SQL-migration-only, outside Ent's
 	// generated schema. Mirror their storage for real bootstrap regression tests.
@@ -125,24 +122,23 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 	}
 	return map[string]func(*testing.T, *dbent.Client, string, string){
 		"totp": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			_, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").
-				SetTotpSecretEncrypted(encrypted).SetTotpEnabled(false).Save(t.Context())
+			_, err := service.CreateUserSQL(t.Context(), client, &service.User{Email: "fixture@example.test", PasswordHash: "fixture-hash", TotpSecretEncrypted: service.UserPtr[string](encrypted), TotpEnabled: false})
 			require.NoError(t, err)
 		},
 		"bark": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
+			u, err := service.CreateUserSQL(t.Context(), client, &service.User{Email: "fixture@example.test", PasswordHash: "fixture-hash"})
 			require.NoError(t, err)
 			_, err = client.ExecContext(t.Context(), `UPDATE users SET bark_device_key_encrypted = $1 WHERE id = $2`, encrypted, u.ID)
 			require.NoError(t, err)
 		},
 		"user_notification_channel_url": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
+			u, err := service.CreateUserSQL(t.Context(), client, &service.User{Email: "fixture@example.test", PasswordHash: "fixture-hash"})
 			require.NoError(t, err)
 			_, err = client.ExecContext(t.Context(), `INSERT INTO user_notification_channels (id, user_id, channel_type, webhook_url_encrypted, enabled) VALUES (1, $1, 'feishu', $2, 1)`, u.ID, encrypted)
 			require.NoError(t, err)
 		},
 		"user_notification_channel_secret": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
+			u, err := service.CreateUserSQL(t.Context(), client, &service.User{Email: "fixture@example.test", PasswordHash: "fixture-hash"})
 			require.NoError(t, err)
 			_, err = client.ExecContext(t.Context(), `INSERT INTO user_notification_channels (id, user_id, channel_type, webhook_url_encrypted, secret_encrypted, enabled) VALUES (1, $1, 'feishu', '', $2, 0)`, u.ID, encrypted)
 			require.NoError(t, err)
@@ -481,8 +477,7 @@ func TestTOTPInstallationKeyMissingEverywhereFailsWithoutDataLoss(t *testing.T) 
 	require.NoError(t, err)
 	encrypted, err := encryptor.Encrypt("existing-authenticator-secret")
 	require.NoError(t, err)
-	user, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").
-		SetTotpSecretEncrypted(encrypted).SetTotpEnabled(false).Save(t.Context())
+	user, err := service.CreateUserSQL(t.Context(), client, &service.User{Email: "fixture@example.test", PasswordHash: "fixture-hash", TotpSecretEncrypted: service.UserPtr[string](encrypted), TotpEnabled: false})
 	require.NoError(t, err)
 
 	err = ensureBootstrapSecrets(t.Context(), client, &config.Config{})
@@ -491,7 +486,7 @@ func TestTOTPInstallationKeyMissingEverywhereFailsWithoutDataLoss(t *testing.T) 
 	// Fail closed without deleting or replacing anything: no generated row and
 	// the existing ciphertext is untouched.
 	require.False(t, testSecuritySecretExists(t, t.Context(), client, securitySecretKeyTOTP))
-	reloaded, err := client.User.Get(t.Context(), user.ID)
+	reloaded, err := service.GetUserByIDSQL(t.Context(), client, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, encrypted, *reloaded.TotpSecretEncrypted)
 }

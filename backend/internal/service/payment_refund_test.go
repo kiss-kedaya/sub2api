@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -27,11 +25,7 @@ func TestValidateRefundRequestRejectsLegacyGuessedProviderInstance(t *testing.T)
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("refund-legacy@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-legacy-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "refund-legacy@example.com", PasswordHash: "hash", Username: "refund-legacy-user"})
 	require.NoError(t, err)
 
 	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -78,11 +72,7 @@ func TestPrepareRefundRejectsLegacyGuessedProviderInstance(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("refund-legacy-admin@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-legacy-admin-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "refund-legacy-admin@example.com", PasswordHash: "hash", Username: "refund-legacy-admin-user"})
 	require.NoError(t, err)
 
 	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -167,11 +157,7 @@ func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("refund-execute-clamp@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-execute-clamp").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "refund-execute-clamp@example.com", PasswordHash: "hash", Username: "refund-execute-clamp"})
 	require.NoError(t, err)
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 		UserID:         user.ID,
@@ -219,11 +205,7 @@ func TestGwRefundRejectsAlipayMerchantIdentitySnapshotMismatch(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("refund-snapshot-mismatch@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-snapshot-mismatch-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "refund-snapshot-mismatch@example.com", PasswordHash: "hash", Username: "refund-snapshot-mismatch-user"})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -310,11 +292,7 @@ func TestFinishRefundPendingMarksOrderPendingAndRetainsDeduction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("refund-pending@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-pending-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "refund-pending@example.com", PasswordHash: "hash", Username: "refund-pending-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -395,11 +373,7 @@ func TestFinishRefundSuccessStatusesFinalize(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 
-			user, err := client.User.Create().
-				SetEmail("refund-success-" + status + "@example.com").
-				SetPasswordHash("hash").
-				SetUsername("refund-success-" + status).
-				Save(ctx)
+			user, err := CreateUserSQL(ctx, client, &User{Email: "refund-success-" + status + "@example.com", PasswordHash: "hash", Username: "refund-success-" + status})
 			require.NoError(t, err)
 
 			order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -548,7 +522,7 @@ func TestFinalizePendingRefundSuccessRollsBackPostDeductionFailure(t *testing.T)
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "finalize-rollback")
-	_, err := client.User.UpdateOneID(order.UserID).SetBalance(100).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE users SET balance = $1, updated_at = $2 WHERE id = $3`, 100, time.Now().UTC(), order.UserID)
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -556,7 +530,7 @@ func TestFinalizePendingRefundSuccessRollsBackPostDeductionFailure(t *testing.T)
 		userRepo: &mockUserRepo{deductAvailableBalanceFn: func(ctx context.Context, id int64, amount float64) (float64, error) {
 			tx := dbent.TxFromContext(ctx)
 			require.NotNil(t, tx)
-			if _, updateErr := tx.Client().User.UpdateOneID(id).AddBalance(-amount).Save(ctx); updateErr != nil {
+			if _, updateErr := AddUserBalanceSQL(ctx, tx.Client(), id, -amount, false); updateErr != nil {
 				return 0, updateErr
 			}
 			return 0, errors.New("injected failure after deduction")
@@ -567,7 +541,7 @@ func TestFinalizePendingRefundSuccessRollsBackPostDeductionFailure(t *testing.T)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "injected failure after deduction")
 
-	user, err := client.User.Get(ctx, order.UserID)
+	user, err := GetUserByIDSQL(ctx, client, order.UserID)
 	require.NoError(t, err)
 	require.Equal(t, 100.0, user.Balance)
 	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
@@ -595,11 +569,7 @@ func TestQueryAndFinalizeRefundUnsupportedProviderReturnsClearError(t *testing.T
 func createPendingRefundOrderForTest(t *testing.T, ctx context.Context, client *dbent.Client, suffix string) *PaymentOrder {
 	t.Helper()
 
-	user, err := client.User.Create().
-		SetEmail(suffix + "@example.com").
-		SetPasswordHash("hash").
-		SetUsername(suffix).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: suffix + "@example.com", PasswordHash: "hash", Username: suffix})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -724,11 +694,7 @@ func TestPaymentRefund_MultiPartialRefundsPassCumulativeAffiliateRatioAndAccumul
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	u, err := client.User.Create().
-		SetEmail("partial-aff@example.com").
-		SetPasswordHash("hash").
-		SetUsername("partial-aff").
-		Save(ctx)
+	u, err := CreateUserSQL(ctx, client, &User{Email: "partial-aff@example.com", PasswordHash: "hash", Username: "partial-aff"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -883,12 +849,7 @@ func TestPaymentRefund_EndToEndMultiPartialPrepareExecuteGuardsAndPending(t *tes
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	u, err := client.User.Create().
-		SetEmail("e2e-partial@example.com").
-		SetPasswordHash("hash").
-		SetUsername("e2e-partial").
-		SetBalance(100).
-		Save(ctx)
+	u, err := CreateUserSQL(ctx, client, &User{Email: "e2e-partial@example.com", PasswordHash: "hash", Username: "e2e-partial", Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -1163,7 +1124,7 @@ func (r *failOnceUpdateBalanceUserRepo) AdjustBalance(ctx context.Context, id in
 }
 
 func (r *failOnceUpdateBalanceUserRepo) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
-	u, err := r.client.User.Get(ctx, id)
+	u, err := GetUserByIDSQL(ctx, r.client, id)
 	if err != nil {
 		return 0, err
 	}
@@ -1171,7 +1132,7 @@ func (r *failOnceUpdateBalanceUserRepo) DeductAvailableBalance(ctx context.Conte
 	if deducted <= 0 {
 		return 0, nil
 	}
-	if _, err := r.client.User.UpdateOneID(id).SetBalance(u.Balance - deducted).Save(ctx); err != nil {
+	if _, err := r.client.ExecContext(ctx, `UPDATE users SET balance = $1, updated_at = $2 WHERE id = $3`, u.Balance-deducted, time.Now().UTC(), id); err != nil {
 		return 0, err
 	}
 	return deducted, nil
@@ -1225,11 +1186,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("subscription partial refunds cap total deducted days to original grant", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("sub-partial@example.com").
-			SetPasswordHash("hash").
-			SetUsername("sub-partial").
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{Email: "sub-partial@example.com", PasswordHash: "hash", Username: "sub-partial"})
 		require.NoError(t, err)
 		grpID := int64(9001)
 		subDays := 30
@@ -1300,12 +1257,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	})
 
 	t.Run("preserve settled total across rollback failure and consume rollback marker on retry", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("rb-marker@example.com").
-			SetPasswordHash("hash").
-			SetUsername("rb-marker").
-			SetBalance(100).
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{Email: "rb-marker@example.com", PasswordHash: "hash", Username: "rb-marker", Balance: 100})
 		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             u.ID,
@@ -1388,7 +1340,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPartiallyRefunded, o60.Status)
 		require.InDelta(t, 60.0, o60.RefundAmount, 1e-9)
-		uAfter60, err := client.User.Get(ctx, u.ID)
+		uAfter60, err := GetUserByIDSQL(ctx, client, u.ID)
 		require.NoError(t, err)
 		require.InDelta(t, 40.0, uAfter60.Balance, 1e-9, "retry must not double-deduct retained 20")
 
@@ -1398,7 +1350,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		res3, err := svc.ExecuteRefund(ctx, p3)
 		require.NoError(t, err)
 		require.True(t, res3.Success)
-		uAfter80, err := client.User.Get(ctx, u.ID)
+		uAfter80, err := GetUserByIDSQL(ctx, client, u.ID)
 		require.NoError(t, err)
 		require.InDelta(t, 20.0, uAfter80.Balance, 1e-9, "next equal-amount installment must deduct its own balance")
 
@@ -1408,18 +1360,13 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		res4, err := svc.ExecuteRefund(ctx, p4)
 		require.NoError(t, err)
 		require.True(t, res4.Success)
-		uAfter95, err := client.User.Get(ctx, u.ID)
+		uAfter95, err := GetUserByIDSQL(ctx, client, u.ID)
 		require.NoError(t, err)
 		require.InDelta(t, 5.0, uAfter95.Balance, 1e-9)
 	})
 
 	t.Run("failed first pending refund does not count attempted amount as prior settled", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("first-pending-fail@example.com").
-			SetPasswordHash("hash").
-			SetUsername("first-pending-fail").
-			SetBalance(100).
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{Email: "first-pending-fail@example.com", PasswordHash: "hash", Username: "first-pending-fail", Balance: 100})
 		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             u.ID,
@@ -1482,12 +1429,12 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	})
 
 	t.Run("forced partial-balance retry matches original refund amount and deduct=false is rejected", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("forced-rb@example.com").
-			SetPasswordHash("hash").
-			SetUsername("forced-rb").
-			SetBalance(10). // only 10 available for a 20 forced refund
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{
+			Email:        "forced-rb@example.com",
+			PasswordHash: "hash",
+			Username:     "forced-rb",
+			Balance:      10, // only 10 available for a 20 forced refund
+		})
 		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             u.ID,
@@ -1562,12 +1509,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	})
 
 	t.Run("unresolved gateway timeout blocks different-amount refund before calling provider", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("unresolved-attempt@example.com").
-			SetPasswordHash("hash").
-			SetUsername("unresolved-attempt").
-			SetBalance(100).
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{Email: "unresolved-attempt@example.com", PasswordHash: "hash", Username: "unresolved-attempt", Balance: 100})
 		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             u.ID,
@@ -1624,7 +1566,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, "REFUND_UNRESOLVED_ATTEMPT_MISMATCH", infraerrors.Reason(err))
 		require.Len(t, prov.requests, 1, "must not call provider with a fresh key while prior attempt is unresolved")
-		uStill100, err := client.User.Get(ctx, u.ID)
+		uStill100, err := GetUserByIDSQL(ctx, client, u.ID)
 		require.NoError(t, err)
 		require.InDelta(t, 100.0, uStill100.Balance, 1e-9)
 
@@ -1639,12 +1581,7 @@ func TestPaymentRefund_CodeRabbitMajorRegressions(t *testing.T) {
 	})
 
 	t.Run("pending-refund finalization rejects stale claim after installment replacement", func(t *testing.T) {
-		u, err := client.User.Create().
-			SetEmail("stale-pending-claim@example.com").
-			SetPasswordHash("hash").
-			SetUsername("stale-pending-claim").
-			SetBalance(100).
-			Save(ctx)
+		u, err := CreateUserSQL(ctx, client, &User{Email: "stale-pending-claim@example.com", PasswordHash: "hash", Username: "stale-pending-claim", Balance: 100})
 		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             u.ID,
@@ -1741,13 +1678,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("req-reject-lifecycle@example.com").
-		SetPasswordHash("hash").
-		SetUsername("req-reject-lifecycle").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "req-reject-lifecycle@example.com", PasswordHash: "hash", Username: "req-reject-lifecycle", SubsiteID: UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2024,7 +1955,8 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	})
 
 	t.Run("Finding 3: stale RefundPlan for rejected request A cannot claim replacement request B of same amount", func(t *testing.T) {
-		require.NoError(t, client.User.UpdateOneID(user.ID).SetBalance(100).Exec(ctx))
+		_, err = client.ExecContext(ctx, `UPDATE users SET balance = $1, updated_at = $2 WHERE id = $3`, 100, time.Now().UTC(), user.ID)
+		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             user.ID,
 			UserEmail:          user.Email,
@@ -2062,7 +1994,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "same reason", "key-plan-B")
 		require.NoError(t, err)
 
-		balBefore, err := client.User.Get(ctx, user.ID)
+		balBefore, err := GetUserByIDSQL(ctx, client, user.ID)
 		require.NoError(t, err)
 		callsBefore := len(prov.requests)
 
@@ -2072,7 +2004,7 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 		require.Equal(t, callsBefore, len(prov.requests), "stale plan must not call payment gateway")
 
-		balAfterStale, err := client.User.Get(ctx, user.ID)
+		balAfterStale, err := GetUserByIDSQL(ctx, client, user.ID)
 		require.NoError(t, err)
 		require.InDelta(t, balBefore.Balance, balAfterStale.Balance, 1e-9, "stale plan must not deduct balance")
 
@@ -2099,12 +2031,7 @@ func TestPaymentRefund_RequestRefundAtomicWithAudit(t *testing.T) {
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("cust-req-atomic@example.com").
-		SetPasswordHash("hash").
-		SetUsername("cust-req-atomic").
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "cust-req-atomic@example.com", PasswordHash: "hash", Username: "cust-req-atomic", Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2191,19 +2118,13 @@ type recordedBeginTx struct {
 }
 
 type txAuditSpyDriver struct {
-	dialect.Driver
+	dbent.SQLDriver
 	mu  sync.Mutex
 	txs []*recordedBeginTx
 }
 
-func (d *txAuditSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) (dialect.Tx, error) {
-	txStarter, ok := d.Driver.(interface {
-		BeginTx(context.Context, *stdsql.TxOptions) (dialect.Tx, error)
-	})
-	if !ok {
-		return nil, errors.New("underlying driver does not implement BeginTx")
-	}
-	tx, err := txStarter.BeginTx(ctx, opts)
+func (d *txAuditSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) (dbent.SQLTx, error) {
+	tx, err := d.SQLDriver.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -2215,63 +2136,20 @@ func (d *txAuditSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) 
 	d.mu.Lock()
 	d.txs = append(d.txs, rec)
 	d.mu.Unlock()
-	return &txAuditSpyTx{Tx: tx, mu: &d.mu, rec: rec}, nil
-}
-
-func (d *txAuditSpyDriver) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
-	q, ok := d.Driver.(interface {
-		QueryContext(context.Context, string, ...any) (*stdsql.Rows, error)
-	})
-	if !ok {
-		return nil, errors.New("underlying driver does not implement QueryContext")
-	}
-	return q.QueryContext(ctx, query, args...)
-}
-
-func (d *txAuditSpyDriver) ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error) {
-	e, ok := d.Driver.(interface {
-		ExecContext(context.Context, string, ...any) (stdsql.Result, error)
-	})
-	if !ok {
-		return nil, errors.New("underlying driver does not implement ExecContext")
-	}
-	return e.ExecContext(ctx, query, args...)
+	return &txAuditSpyTx{SQLTx: tx, mu: &d.mu, rec: rec}, nil
 }
 
 type txAuditSpyTx struct {
-	dialect.Tx
+	dbent.SQLTx
 	mu  *sync.Mutex
 	rec *recordedBeginTx
-}
-
-func (t *txAuditSpyTx) Query(ctx context.Context, query string, args, v any) error {
-	t.mu.Lock()
-	t.rec.queries = append(t.rec.queries, query)
-	t.mu.Unlock()
-	return t.Tx.Query(ctx, query, args, v)
 }
 
 func (t *txAuditSpyTx) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
 	t.mu.Lock()
 	t.rec.queries = append(t.rec.queries, query)
 	t.mu.Unlock()
-	q, ok := t.Tx.(interface {
-		QueryContext(context.Context, string, ...any) (*stdsql.Rows, error)
-	})
-	if !ok {
-		return nil, errors.New("underlying tx does not implement QueryContext")
-	}
-	return q.QueryContext(ctx, query, args...)
-}
-
-func (t *txAuditSpyTx) ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error) {
-	e, ok := t.Tx.(interface {
-		ExecContext(context.Context, string, ...any) (stdsql.Result, error)
-	})
-	if !ok {
-		return nil, errors.New("underlying tx does not implement ExecContext")
-	}
-	return e.ExecContext(ctx, query, args...)
+	return t.SQLTx.QueryContext(ctx, query, args...)
 }
 
 func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.T) {
@@ -2284,20 +2162,14 @@ func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.
 	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	spyDrv := &txAuditSpyDriver{Driver: entsql.OpenDB(dialect.SQLite, sqlDB)}
+	spyDrv := &txAuditSpyDriver{SQLDriver: dbent.OpenDB(dbent.DialectSQLite, sqlDB)}
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(spyDrv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsurePaymentSQLiteTables(ctx, sqlDB))
 	_, err = sqlDB.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("snap-prep@example.com").
-		SetPasswordHash("hash").
-		SetUsername("snap-prep").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "snap-prep@example.com", PasswordHash: "hash", Username: "snap-prep", SubsiteID: UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2379,19 +2251,8 @@ type postgresLockSpyDriver struct {
 	queries []string
 }
 
-func (d *postgresLockSpyDriver) Exec(context.Context, string, any, any) error {
-	return errStopAfterLockProbe
-}
-
 func (d *postgresLockSpyDriver) ExecContext(context.Context, string, ...any) (stdsql.Result, error) {
 	return nil, errStopAfterLockProbe
-}
-
-func (d *postgresLockSpyDriver) Query(_ context.Context, query string, _, _ any) error {
-	d.mu.Lock()
-	d.queries = append(d.queries, query)
-	d.mu.Unlock()
-	return errStopAfterLockProbe
 }
 
 func (d *postgresLockSpyDriver) QueryContext(_ context.Context, query string, _ ...any) (*stdsql.Rows, error) {
@@ -2401,31 +2262,24 @@ func (d *postgresLockSpyDriver) QueryContext(_ context.Context, query string, _ 
 	return nil, errStopAfterLockProbe
 }
 
-func (d *postgresLockSpyDriver) Tx(context.Context) (dialect.Tx, error) {
+func (d *postgresLockSpyDriver) Tx(context.Context) (dbent.SQLTx, error) {
+	return &postgresLockSpyTx{drv: d}, nil
+}
+
+func (d *postgresLockSpyDriver) BeginTx(context.Context, *stdsql.TxOptions) (dbent.SQLTx, error) {
 	return &postgresLockSpyTx{drv: d}, nil
 }
 
 func (d *postgresLockSpyDriver) Close() error { return nil }
 
-func (d *postgresLockSpyDriver) Dialect() string { return dialect.Postgres }
+func (d *postgresLockSpyDriver) Dialect() string { return dbent.DialectPostgres }
 
 type postgresLockSpyTx struct {
 	drv *postgresLockSpyDriver
 }
 
-func (t *postgresLockSpyTx) Exec(context.Context, string, any, any) error {
-	return errStopAfterLockProbe
-}
-
 func (t *postgresLockSpyTx) ExecContext(context.Context, string, ...any) (stdsql.Result, error) {
 	return nil, errStopAfterLockProbe
-}
-
-func (t *postgresLockSpyTx) Query(_ context.Context, query string, _, _ any) error {
-	t.drv.mu.Lock()
-	t.drv.queries = append(t.drv.queries, query)
-	t.drv.mu.Unlock()
-	return errStopAfterLockProbe
 }
 
 func (t *postgresLockSpyTx) QueryContext(_ context.Context, query string, _ ...any) (*stdsql.Rows, error) {
@@ -2468,13 +2322,7 @@ func TestPaymentRefund_RejectRefundRequestBindsToActiveRequestAudit(t *testing.T
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("rej-bind@example.com").
-		SetPasswordHash("hash").
-		SetUsername("rej-bind").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "rej-bind@example.com", PasswordHash: "hash", Username: "rej-bind", SubsiteID: UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2555,13 +2403,7 @@ func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testi
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("rej-ambig@example.com").
-		SetPasswordHash("hash").
-		SetUsername("rej-ambig").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "rej-ambig@example.com", PasswordHash: "hash", Username: "rej-ambig", SubsiteID: UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2687,13 +2529,7 @@ func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttem
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("sub-req-ambig@example.com").
-		SetPasswordHash("hash").
-		SetUsername("sub-req-ambig").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "sub-req-ambig@example.com", PasswordHash: "hash", Username: "sub-req-ambig", SubsiteID: UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -2834,13 +2670,7 @@ func TestPaymentRefund_ExpectedRequestAuditIDBinding(t *testing.T) {
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("exp-audit-bind@example.com").
-		SetPasswordHash("hash").
-		SetUsername("exp-audit-bind").
-		SetSubsiteID(7).
-		SetBalance(200).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "exp-audit-bind@example.com", PasswordHash: "hash", Username: "exp-audit-bind", SubsiteID: UserPtr[int64](7), Balance: 200})
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{

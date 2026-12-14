@@ -20,7 +20,7 @@ func TestUserRepositoryTotpConcurrentBindingHasOnlyOneWinner(t *testing.T) {
 	require.True(t, ok)
 	sqlDB.SetMaxOpenConns(1)
 	ctx := context.Background()
-	user, err := client.User.Create().SetEmail("bind-race@example.com").SetPasswordHash("hash").SetRole(service.RoleAdmin).SetStatus(service.StatusActive).Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-race@example.com", PasswordHash: "hash", Role: service.RoleAdmin, Status: service.StatusActive})
 	require.NoError(t, err)
 	type result struct {
 		secret string
@@ -52,7 +52,7 @@ func TestUserRepositoryTotpConcurrentBindingHasOnlyOneWinner(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, winners)
-	got, err := client.User.Get(ctx, user.ID)
+	got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.True(t, got.TotpEnabled)
 	require.NotNil(t, got.TotpEnabledAt)
@@ -74,11 +74,18 @@ func TestUserRepositoryTotpBindingPreservesEnabledOrInactiveIdentity(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			repo, client := newUserEntRepo(t)
 			ctx := context.Background()
-			create := client.User.Create().SetEmail("bind-guard@example.com").SetPasswordHash("hash").SetRole(service.RoleAdmin).SetStatus(tc.status).SetTotpEnabled(tc.enabled).SetTotpSecretEncrypted("original-secret")
-			if tc.deleted {
-				create = create.SetDeletedAt(time.Now())
+			in := &service.User{
+				Email:               "bind-guard@example.com",
+				PasswordHash:        "hash",
+				Role:                service.RoleAdmin,
+				Status:              tc.status,
+				TotpEnabled:         tc.enabled,
+				TotpSecretEncrypted: service.UserPtr("original-secret"),
 			}
-			user, err := create.Save(ctx)
+			if tc.deleted {
+				in.DeletedAt = service.UserPtr(time.Now())
+			}
+			user, err := service.CreateUserSQL(ctx, client, in)
 			require.NoError(t, err)
 			require.ErrorIs(t, repo.BindTotpIfDisabled(ctx, user.ID, "replacement-secret"), service.ErrUserSecurityStateChanged)
 			var secret string
@@ -98,12 +105,12 @@ func TestUserRepositoryTotpBindingPreservesEnabledOrInactiveIdentity(t *testing.
 func TestUserRepositoryTotpBindingDatabaseFailureLeavesNoPartialBinding(t *testing.T) {
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
-	user, err := client.User.Create().SetEmail("bind-failure@example.com").SetPasswordHash("hash").SetStatus(service.StatusActive).Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-failure@example.com", PasswordHash: "hash", Status: service.StatusActive})
 	require.NoError(t, err)
 	_, err = repo.sql.ExecContext(ctx, `CREATE TRIGGER reject_totp_enable BEFORE UPDATE ON users WHEN NEW.totp_enabled = 1 BEGIN SELECT RAISE(ABORT, 'simulated database write failure'); END`)
 	require.NoError(t, err)
 	require.Error(t, repo.BindTotpIfDisabled(ctx, user.ID, "must-not-persist"))
-	got, err := client.User.Get(ctx, user.ID)
+	got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.False(t, got.TotpEnabled)
 	require.Nil(t, got.TotpSecretEncrypted)
@@ -113,13 +120,13 @@ func TestUserRepositoryTotpBindingDatabaseFailureLeavesNoPartialBinding(t *testi
 func TestUserRepositoryTotpDisableRejectsReboundSecret(t *testing.T) {
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
-	user, err := client.User.Create().SetEmail("disable-rebind@example.com").SetPasswordHash("hash").SetRole(service.RoleAdmin).SetStatus(service.StatusActive).SetTotpEnabled(true).SetTotpSecretEncrypted("verified-old-secret").Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "disable-rebind@example.com", PasswordHash: "hash", Role: service.RoleAdmin, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("verified-old-secret")})
 	require.NoError(t, err)
 	verifiedSecret := "verified-old-secret"
-	_, err = client.User.UpdateOneID(user.ID).SetTotpSecretEncrypted("newly-bound-secret").Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE users SET totp_secret_encrypted = $1, updated_at = $2 WHERE id = $3`, "newly-bound-secret", time.Now().UTC(), user.ID)
 	require.NoError(t, err)
 	require.ErrorIs(t, repo.DisableTotpWithExpectedRole(ctx, user.ID, service.RoleAdmin, &verifiedSecret), service.ErrUserSecurityStateChanged)
-	got, err := client.User.Get(ctx, user.ID)
+	got, err := service.GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.True(t, got.TotpEnabled)
 	require.NotNil(t, got.TotpSecretEncrypted)

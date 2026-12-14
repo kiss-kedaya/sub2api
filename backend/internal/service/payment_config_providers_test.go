@@ -697,11 +697,7 @@ func TestUpdateProviderInstanceClearsAirwallexAccountID(t *testing.T) {
 func createPendingProviderConfigOrder(t *testing.T, ctx context.Context, client *dbent.Client, instance *PaymentProviderInstance) {
 	t.Helper()
 
-	user, err := client.User.Create().
-		SetEmail("provider-config-pending@example.com").
-		SetPasswordHash("hash").
-		SetUsername("provider-config-pending-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "provider-config-pending@example.com", PasswordHash: "hash", Username: "provider-config-pending-user"})
 	require.NoError(t, err)
 
 	instanceID := strconv.FormatInt(instance.ID, 10)

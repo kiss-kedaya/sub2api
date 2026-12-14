@@ -6,19 +6,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/stretchr/testify/require"
 
 	_ "github.com/lib/pq"
 )
@@ -46,9 +43,9 @@ func TestPostgresCreateOrderPendingLimitIsSerializedPerUser(t *testing.T) {
 	db.SetMaxOpenConns(16)
 	t.Cleanup(func() { _ = db.Close() })
 
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
-	require.NoError(t, client.Schema.Create(ctx))
+	require.NoError(t, dbent.EnsureUsersTable(ctx, client))
 	_, err = db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS payment_orders (
 			id BIGSERIAL PRIMARY KEY,
@@ -98,16 +95,12 @@ func TestPostgresCreateOrderPendingLimitIsSerializedPerUser(t *testing.T) {
 	require.NoError(t, err)
 
 	suffix := time.Now().UnixNano()
-	user, err := client.User.Create().
-		SetEmail(fmt.Sprintf("pending-race-%d@example.com", suffix)).
-		SetPasswordHash("hash").
-		SetUsername(fmt.Sprintf("pending-race-%d", suffix)).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: fmt.Sprintf("pending-race-%d@example.com", suffix), PasswordHash: "hash", Username: fmt.Sprintf("pending-race-%d", suffix)})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
 		_, _ = client.ExecContext(cleanupCtx, `DELETE FROM payment_orders WHERE user_id = $1`, user.ID)
-		_ = client.User.DeleteOneID(user.ID).Exec(cleanupCtx)
+		_ = func() error { _, err := SoftDeleteUserByIDSQL(cleanupCtx, client, user.ID); return err }()
 	})
 
 	const (

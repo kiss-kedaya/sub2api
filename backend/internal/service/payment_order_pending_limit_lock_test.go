@@ -9,13 +9,10 @@ import (
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
-	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
 )
 
 func newPaymentOrderPostgresMockService(t *testing.T) (*PaymentService, sqlmock.Sqlmock) {
@@ -25,7 +22,7 @@ func newPaymentOrderPostgresMockService(t *testing.T) (*PaymentService, sqlmock.
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 
 	return &PaymentService{entClient: client}, mock
@@ -94,11 +91,7 @@ func TestCreateOrderTx_LockAndPendingCheckAllowOrderUnderCap(t *testing.T) {
 func TestCreateOrderInTx_EnforcesPendingLimitInRealTransaction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("pending-limit@example.com").
-		SetPasswordHash("hash").
-		SetUsername("pending-limit").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "pending-limit@example.com", PasswordHash: "hash", Username: "pending-limit"})
 	require.NoError(t, err)
 
 	svc := &PaymentService{entClient: client}

@@ -28,16 +28,7 @@ func newEmailBindVerificationFixture(t *testing.T) (*service.AuthService, servic
 	authSvc, repo, client := newAuthServiceForEmailBind(t, map[string]string{}, cache, nil)
 	verification := service.NewAPIKeyVerificationService(repo, nil, nil, nil, nil, nil)
 	createUser := func(source string) int64 {
-		user, err := client.User.Create().
-			SetEmail("third-party-user" + service.LinuxDoConnectSyntheticEmailDomain).
-			SetUsername("third-party-user").
-			SetPasswordHash("random-placeholder-hash").
-			SetSignupSource(source).
-			SetBalance(0).
-			SetConcurrency(1).
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			Save(context.Background())
+		user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "third-party-user" + service.LinuxDoConnectSyntheticEmailDomain, Username: "third-party-user", PasswordHash: "random-placeholder-hash", SignupSource: source, Balance: 0, Concurrency: 1, Role: service.RoleUser, Status: service.StatusActive})
 		require.NoError(t, err)
 		return int64(user.ID)
 	}

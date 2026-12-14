@@ -76,7 +76,7 @@ func (r *transactionalBalanceUserRepo) clientFor(ctx context.Context) *dbent.Cli
 }
 
 func (r *transactionalBalanceUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
-	stored, err := r.clientFor(ctx).User.Get(ctx, id)
+	stored, err := GetUserByIDSQL(ctx, r.clientFor(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (r *transactionalBalanceUserRepo) GetByID(ctx context.Context, id int64) (*
 
 func (r *transactionalBalanceUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
 	client := r.clientFor(ctx)
-	current, err := client.User.Get(ctx, id)
+	current, err := GetUserByIDSQL(ctx, client, id)
 	if err != nil {
 		return BalanceChange{}, err
 	}
@@ -93,7 +93,10 @@ func (r *transactionalBalanceUserRepo) AdjustBalance(ctx context.Context, id int
 	if change.New < 0 {
 		return change, ErrBalanceNegative
 	}
-	updated, err := client.User.UpdateOneID(id).AddBalance(delta).Save(ctx)
+	if _, err := AddUserBalanceSQL(ctx, client, id, delta, false); err != nil {
+		return BalanceChange{}, err
+	}
+	updated, err := GetUserByIDSQL(ctx, client, id)
 	if err != nil {
 		return BalanceChange{}, err
 	}
@@ -103,7 +106,7 @@ func (r *transactionalBalanceUserRepo) AdjustBalance(ctx context.Context, id int
 
 func (r *transactionalBalanceUserRepo) SetBalance(ctx context.Context, id int64, value float64) (BalanceChange, error) {
 	client := r.clientFor(ctx)
-	current, err := client.User.Get(ctx, id)
+	current, err := GetUserByIDSQL(ctx, client, id)
 	if err != nil {
 		return BalanceChange{}, err
 	}
@@ -111,7 +114,10 @@ func (r *transactionalBalanceUserRepo) SetBalance(ctx context.Context, id int64,
 	if value < 0 {
 		return change, ErrBalanceNegative
 	}
-	updated, err := client.User.UpdateOneID(id).SetBalance(value).Save(ctx)
+	if _, err := client.ExecContext(ctx, `UPDATE users SET balance = $1, updated_at = $2 WHERE id = $3`, value, time.Now().UTC(), id); err != nil {
+		return BalanceChange{}, err
+	}
+	updated, err := GetUserByIDSQL(ctx, client, id)
 	if err != nil {
 		return BalanceChange{}, err
 	}
@@ -120,7 +126,7 @@ func (r *transactionalBalanceUserRepo) SetBalance(ctx context.Context, id int64,
 }
 
 func (r *transactionalBalanceUserRepo) UpdateBalance(ctx context.Context, id int64, amount float64) error {
-	_, err := r.clientFor(ctx).User.UpdateOneID(id).AddBalance(amount).Save(ctx)
+	_, err := AddUserBalanceSQL(ctx, r.clientFor(ctx), id, amount, false)
 	return err
 }
 
@@ -187,14 +193,7 @@ func mustEnsureRedeemCodesTable(t *testing.T, client *dbent.Client) {
 
 func newTransactionalBalanceUser(t *testing.T, client *dbent.Client, balance float64) *User {
 	t.Helper()
-	stored, err := client.User.Create().
-		SetEmail("balance-provenance@example.test").
-		SetPasswordHash("test-hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		SetBalance(balance).
-		SetConcurrency(1).
-		Save(context.Background())
+	stored, err := CreateUserSQL(context.Background(), client, &User{Email: "balance-provenance@example.test", PasswordHash: "test-hash", Role: RoleUser, Status: StatusActive, Balance: balance, Concurrency: 1})
 	require.NoError(t, err)
 	return &User{ID: stored.ID, Email: stored.Email, Username: stored.Username, Balance: stored.Balance}
 }
@@ -443,7 +442,7 @@ func TestAdminService_UpdateUserBalance_SourceFailureRollsBackBalance(t *testing
 	_, err := svc.UpdateUserBalance(context.Background(), stored.ID, 5, "add", "incident adjustment")
 	require.ErrorContains(t, err, "create balance adjustment source record")
 
-	current, err := client.User.Get(context.Background(), stored.ID)
+	current, err := GetUserByIDSQL(context.Background(), client, stored.ID)
 	require.NoError(t, err)
 	require.Equal(t, 10.0, current.Balance)
 	rows, err := client.QueryContext(context.Background(), `SELECT COUNT(*) FROM redeem_codes`)
@@ -469,7 +468,7 @@ func TestAdminService_UpdateUserBalance_CommitsBalanceWithSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 15.0, user.Balance)
 
-	current, err := client.User.Get(context.Background(), stored.ID)
+	current, err := GetUserByIDSQL(context.Background(), client, stored.ID)
 	require.NoError(t, err)
 	require.Equal(t, 15.0, current.Balance)
 	rows, err := client.QueryContext(context.Background(), `SELECT type, value, status, used_by, notes FROM redeem_codes`)

@@ -11,13 +11,11 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 
-	"entgo.io/ent/dialect"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -123,38 +121,17 @@ func (r *apiKeyRepository) attachUsersToAPIKeys(ctx context.Context, client *dbe
 	if len(userIDs) == 0 {
 		return nil
 	}
-	q := client.User.Query().Where(user.IDIn(userIDs...))
+	var (
+		userByID map[int64]*service.User
+		err      error
+	)
 	if authProjection {
-		q.Select(
-			user.FieldID,
-			user.FieldEmail,
-			user.FieldUsername,
-			user.FieldStatus,
-			user.FieldRole,
-			user.FieldBalance,
-			user.FieldConcurrency,
-			user.FieldBalanceNotifyEnabled,
-			user.FieldRestrictPublicGroups,
-			user.FieldBalanceNotifyThresholdType,
-			user.FieldBalanceNotifyThreshold,
-			user.FieldBalanceNotifyExtraEmails,
-			user.FieldBalanceNotifyPrimaryEmailDisabled,
-			user.FieldTotalRecharged,
-			user.FieldSignupSource,
-			user.FieldLastLoginAt,
-			user.FieldLastActiveAt,
-			user.FieldRpmLimit,
-			user.FieldSubsiteID,
-			user.FieldBalanceDisabled,
-		)
+		userByID, err = service.ListUsersByIDsAuthProjectionSQL(ctx, client, userIDs)
+	} else {
+		userByID, err = service.ListUsersByIDsSQL(ctx, client, userIDs)
 	}
-	users, err := q.All(ctx)
 	if err != nil {
 		return err
-	}
-	userByID := make(map[int64]*service.User, len(users))
-	for _, u := range users {
-		userByID[u.ID] = userEntityToService(u)
 	}
 	for _, k := range keys {
 		if k != nil {
@@ -849,7 +826,7 @@ func (r *apiKeyRepository) filterActiveTeamIDsForUser(ctx context.Context, userI
 		query string
 		args  []any
 	)
-	if r.client != nil && r.client.Driver().Dialect() == dialect.Postgres {
+	if r.client != nil && r.client.Dialect() == dbent.DialectPostgres {
 		query = `
 			SELECT t.id
 			FROM teams t
@@ -967,7 +944,7 @@ func (r *apiKeyRepository) latestUsageLogIPs(ctx context.Context, apiKeyIDs []in
 		return map[int64]string{}, nil
 	}
 
-	query, args := latestUsageLogIPsQuery(apiKeyIDs, r.client.Driver().Dialect())
+	query, args := latestUsageLogIPsQuery(apiKeyIDs, r.client.Dialect())
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -994,7 +971,7 @@ func (r *apiKeyRepository) latestUsageLogIPs(ctx context.Context, apiKeyIDs []in
 }
 
 func latestUsageLogIPsQuery(apiKeyIDs []int64, dialectName string) (string, []any) {
-	if dialectName == dialect.Postgres {
+	if dialectName == dbent.DialectPostgres {
 		// Keep each key lookup bounded to one ordered index probe instead of ranking its full history.
 		return `
 		SELECT requested.api_key_id, latest.ip_address
@@ -1499,49 +1476,6 @@ func (r *apiKeyRepository) GetRateLimitData(ctx context.Context, id int64) (resu
 		return nil, err
 	}
 	return data, rows.Err()
-}
-
-func userEntityToService(u *dbent.User) *service.User {
-	if u == nil {
-		return nil
-	}
-	out := &service.User{
-		ID:                                u.ID,
-		Email:                             u.Email,
-		Username:                          u.Username,
-		Notes:                             u.Notes,
-		PasswordHash:                      u.PasswordHash,
-		Role:                              u.Role,
-		Balance:                           u.Balance,
-		FrozenBalance:                     u.FrozenBalance,
-		Concurrency:                       u.Concurrency,
-		Status:                            u.Status,
-		SignupSource:                      u.SignupSource,
-		LastLoginAt:                       u.LastLoginAt,
-		LastActiveAt:                      u.LastActiveAt,
-		TotpSecretEncrypted:               u.TotpSecretEncrypted,
-		TotpEnabled:                       u.TotpEnabled,
-		TotpEnabledAt:                     u.TotpEnabledAt,
-		BalanceNotifyEnabled:              u.BalanceNotifyEnabled,
-		RestrictPublicGroups:              u.RestrictPublicGroups,
-		BalanceNotifyThresholdType:        u.BalanceNotifyThresholdType,
-		BalanceNotifyThreshold:            u.BalanceNotifyThreshold,
-		BalanceNotifyPrimaryEmailDisabled: u.BalanceNotifyPrimaryEmailDisabled,
-		TotalRecharged:                    u.TotalRecharged,
-		RPMLimit:                          u.RpmLimit,
-		SubsiteID:                         u.SubsiteID,
-		SubsiteBoundAt:                    u.SubsiteBoundAt,
-		SubsitePreMigrationBalance:        u.SubsitePreMigrationBalance,
-		BalanceDisabled:                   u.BalanceDisabled,
-		CreatedAt:                         u.CreatedAt,
-		UpdatedAt:                         u.UpdatedAt,
-		DeletedAt:                         u.DeletedAt,
-	}
-	// Parse extra emails JSON (supports both old []string and new []NotifyEmailEntry format)
-	if u.BalanceNotifyExtraEmails != "" && u.BalanceNotifyExtraEmails != "[]" {
-		out.BalanceNotifyExtraEmails = service.ParseNotifyEmails(u.BalanceNotifyExtraEmails)
-	}
-	return out
 }
 
 func derefString(s *string) string {

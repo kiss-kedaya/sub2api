@@ -2,21 +2,18 @@ package repository
 
 import (
 	"context"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"testing"
+	"time"
 )
 
 func TestR4AccountOpsProjectionIncludesRefreshEligibility(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	mock.ExpectQuery(`SELECT .*proxy_id.*status, schedulable FROM accounts`).WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "credentials_cipher", "proxy_id", "extra", "session_window_end", "status", "schedulable"}).AddRow(int64(9101), "synthetic-active", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key"}`), nil, nil, []byte(`{}`), nil, service.StatusActive, true))
 	repo := newAccountRepositoryWithSQL(client, db, nil)
@@ -31,7 +28,7 @@ func TestR4AccountOpsProjectionIncludesRefreshEligibility(t *testing.T) {
 func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 
 	mock.ExpectQuery(`SELECT .*proxy_id.*FROM accounts`).WillReturnRows(

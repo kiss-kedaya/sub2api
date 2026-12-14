@@ -12,9 +12,6 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -28,7 +25,7 @@ func newAuthPendingIdentityServiceTestClient(t *testing.T) (*AuthPendingIdentity
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsureAuthIdentitySQLiteTables(context.Background(), db))
@@ -40,12 +37,7 @@ func TestAuthPendingIdentityService_CreatePendingSessionStoresSeparatedState(t *
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	targetUser, err := client.User.Create().
-		SetEmail("pending-target@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	targetUser, err := CreateUserSQL(ctx, client, &User{Email: "pending-target@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	session, err := svc.CreatePendingSession(ctx, CreatePendingAuthSessionInput{
@@ -145,12 +137,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision(t *testing.T) {
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("adoption@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "adoption@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	identity, err := CreateAuthIdentity(ctx, client, &AuthIdentity{
@@ -199,12 +186,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ReassignsExistingIden
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("adoption-reassign@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "adoption-reassign@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	identity, err := CreateAuthIdentity(ctx, client, &AuthIdentity{
@@ -265,12 +247,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_IsIdempotentUnderConc
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("adoption-concurrent@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "adoption-concurrent@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	identity, err := CreateAuthIdentity(ctx, client, &AuthIdentity{
@@ -360,12 +337,7 @@ func TestAuthPendingIdentityService_UpsertAdoptionDecision_ClearsLegacyNullSessi
 	svc, client := newAuthPendingIdentityServiceTestClient(t)
 	ctx := context.Background()
 
-	user, err := client.User.Create().
-		SetEmail("legacy-null-session@example.com").
-		SetPasswordHash("hash").
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "legacy-null-session@example.com", PasswordHash: "hash", Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	identity, err := CreateAuthIdentity(ctx, client, &AuthIdentity{

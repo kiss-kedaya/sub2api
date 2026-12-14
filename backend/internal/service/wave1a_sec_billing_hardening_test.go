@@ -7,14 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
-	"sync"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -22,6 +14,11 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/stretchr/testify/require"
+	"net/http"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
 )
 
 func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
@@ -262,7 +259,7 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	user := newTransactionalBalanceUser(t, client, 100)
-	_, err := client.User.UpdateOneID(user.ID).SetTotalRecharged(100).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE users SET total_recharged = $1 WHERE id = $2`, 100, user.ID)
 	require.NoError(t, err)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
@@ -302,7 +299,7 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 	require.Zero(t, userRepo.updateBalanceCalls, "RollbackRefund must not call UpdateBalance (which inflates total_recharged)")
 	require.Equal(t, 1, userRepo.adjustBalanceCalls)
 	require.Equal(t, []int64{user.ID}, authSpy.calls())
-	afterRB, err := client.User.Get(ctx, user.ID)
+	afterRB, err := GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.InDelta(t, 115.0, afterRB.Balance, 1e-9)
 	require.InDelta(t, 100.0, afterRB.TotalRecharged, 1e-9)
@@ -432,7 +429,7 @@ CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 )`)
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -445,33 +442,19 @@ CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 	svc := NewAuthService(client, nil, nil, nil, &config.Config{}, settingSvc, nil, nil, nil, nil, nil, nil, nil)
 	svc.SetAuthCacheInvalidator(authSpy)
 
-	u1, err := client.User.Create().
-		SetEmail("firstbind-1@example.test").
-		SetUsername("fb1").
-		SetPasswordHash("hash").
-		SetBalance(1.0).
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	u1, err := CreateUserSQL(ctx, client, &User{Email: "firstbind-1@example.test", Username: "fb1", PasswordHash: "hash", Balance: 1.0, Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	// Path 1: standalone transaction commits and invalidates AuthCache.
 	require.NoError(t, svc.ApplyProviderDefaultSettingsOnFirstBind(ctx, u1.ID, "email"))
 	require.Equal(t, []int64{u1.ID}, authSpy.calls())
-	gotU1, err := client.User.Get(ctx, u1.ID)
+	gotU1, err := GetUserByIDSQL(ctx, client, u1.ID)
 	require.NoError(t, err)
 	require.InDelta(t, 6.0, gotU1.Balance, 1e-9)
 
 	// Path 2: existing transaction invalidates AuthCache via OnCommit hook.
 	authSpy.reset()
-	u2, err := client.User.Create().
-		SetEmail("firstbind-2@example.test").
-		SetUsername("fb2").
-		SetPasswordHash("hash").
-		SetBalance(2.0).
-		SetRole(RoleUser).
-		SetStatus(StatusActive).
-		Save(ctx)
+	u2, err := CreateUserSQL(ctx, client, &User{Email: "firstbind-2@example.test", Username: "fb2", PasswordHash: "hash", Balance: 2.0, Role: RoleUser, Status: StatusActive})
 	require.NoError(t, err)
 
 	tx, err := client.Tx(ctx)

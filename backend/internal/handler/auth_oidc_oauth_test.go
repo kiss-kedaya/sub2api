@@ -15,7 +15,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -155,13 +154,7 @@ func TestOIDCOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	user, err := client.User.Create().
-		SetEmail("oidc-bind-start@example.com").
-		SetUsername("oidc-bind-start").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "oidc-bind-start@example.com", Username: "oidc-bind-start", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -296,13 +289,7 @@ func TestOIDCOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t *t
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(oidcSyntheticEmailFromIdentityKey(oidcIdentityKey(cfg.IssuerURL, "oidc-subject-login"))).
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: oidcSyntheticEmailFromIdentityKey(oidcIdentityKey(cfg.IssuerURL, "oidc-subject-login")), Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -362,13 +349,7 @@ func TestOIDCOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(oidcSyntheticEmailFromIdentityKey(oidcIdentityKey(cfg.IssuerURL, "oidc-disabled-subject"))).
-		SetUsername("disabled-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusDisabled).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: oidcSyntheticEmailFromIdentityKey(oidcIdentityKey(cfg.IssuerURL, "oidc-disabled-subject")), Username: "disabled-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusDisabled})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -415,13 +396,7 @@ func TestOIDCOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *testing
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail("legacy@example.com").
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "legacy@example.com", Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -479,13 +454,7 @@ func TestOIDCOAuthCallbackAllowsCompatEmailBindWhenUpstreamEmailIsUnverified(t *
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	_, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	_, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -571,13 +540,7 @@ func TestOIDCOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.T) 
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	currentUser, err := client.User.Create().
-		SetEmail("current@example.com").
-		SetUsername("current-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	currentUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "current@example.com", Username: "current-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -613,7 +576,7 @@ func TestOIDCOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.T) 
 	require.Equal(t, "/settings/connections", completion["redirect"])
 	require.Empty(t, completion["access_token"])
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Equal(t, 1, userCount)
 }
@@ -661,9 +624,7 @@ func TestCompleteOIDCOAuthRegistrationAppliesPendingAdoptionDecision(t *testing.
 	responseData := decodeJSONBody(t, recorder)
 	require.NotEmpty(t, responseData["access_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ(session.ResolvedEmail)).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, session.ResolvedEmail)
 	require.NoError(t, err)
 	require.Equal(t, "OIDC Display", userEntity.Username)
 
@@ -689,13 +650,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsAdoptExistingUserSession(t *testing
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -784,7 +739,7 @@ func TestCompleteOIDCOAuthRegistrationReturnsPendingSessionWhenChoiceStillRequir
 	require.Equal(t, true, responseData["force_email_on_signup"])
 	require.Empty(t, responseData["access_token"])
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -831,9 +786,7 @@ func TestCompleteOIDCOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *testi
 	require.NotEmpty(t, responseData["access_token"])
 	require.NotEmpty(t, responseData["refresh_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ(session.ResolvedEmail)).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, session.ResolvedEmail)
 	require.NoError(t, err)
 	require.Equal(t, "oidc_user", userEntity.Username)
 
@@ -853,13 +806,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsIdentityOwnershipConflictBeforeUser
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	existingOwner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -901,9 +848,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsIdentityOwnershipConflictBeforeUser
 	payload := decodeJSONBody(t, recorder)
 	require.Equal(t, "AUTH_IDENTITY_OWNERSHIP_CONFLICT", payload["reason"])
 
-	userCount, err := client.User.Query().
-		Where(dbuser.EmailEQ("f6f5f1f16f9248ccb11e0d633963b290@oidc-connect.invalid")).
-		Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "f6f5f1f16f9248ccb11e0d633963b290@oidc-connect.invalid")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -947,7 +892,7 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 	require.Contains(t, location, "refresh_token=")
 	require.Contains(t, location, "token_type=Bearer")
 
-	user, err := client.User.Query().Where(dbuser.EmailEQ("fastpath@example.com")).Only(ctx)
+	user, err := service.GetUserByExactEmailSQL(ctx, client, "fastpath@example.com")
 	require.NoError(t, err)
 	require.Equal(t, "fastpath_user", user.Username)
 	require.Equal(t, "oidc", user.SignupSource)
@@ -1002,7 +947,7 @@ func TestOIDCOAuthCallbackVerifiedEmailFastPathIssuesTokenWithoutPendingSession(
 	requireCookieCleared(t, recorder, oauthPendingBrowserCookieName)
 
 	ctx := context.Background()
-	user, err := client.User.Query().Where(dbuser.EmailEQ("oidc-fast-callback@example.com")).Only(ctx)
+	user, err := service.GetUserByExactEmailSQL(ctx, client, "oidc-fast-callback@example.com")
 	require.NoError(t, err)
 	require.Equal(t, "oidc_fast_callback", user.Username)
 	require.Equal(t, "oidc", user.SignupSource)
@@ -1054,7 +999,7 @@ func TestOIDCOAuthCallbackVerifiedEmailFastPathBackendModeBlocksBeforeUserCreati
 	requireCookieCleared(t, recorder, oauthPendingBrowserCookieName)
 
 	ctx := context.Background()
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("oidc-backend-mode@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "oidc-backend-mode@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 	identityCount, err := testCountAuthIdentitiesWhere(ctx, client, "provider_subject = $1", "oidc-fast-backend-mode-subject")
@@ -1090,7 +1035,7 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenInvitationCodeRequired(t *testin
 	require.False(t, completed)
 	require.NotEqual(t, http.StatusFound, recorder.Code)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("invite-only@example.com")).Count(context.Background())
+	userCount, err := service.CountUsersByEmailSQL(context.Background(), client, "invite-only@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 }
@@ -1123,7 +1068,7 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenForceEmailEnabled(t *testing.T) 
 	)
 	require.False(t, completed)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("force-email@example.com")).Count(context.Background())
+	userCount, err := service.CountUsersByEmailSQL(context.Background(), client, "force-email@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 }

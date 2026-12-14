@@ -12,9 +12,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -29,7 +26,7 @@ func newUserEntRepo(t *testing.T) (*userRepository, *dbent.Client) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
@@ -136,22 +133,10 @@ func TestUserRepositoryGetByEmailReportsNormalizedEmailConflict(t *testing.T) {
 	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
 
-	_, err := client.User.Create().
-		SetEmail("Conflict@Example.com").
-		SetUsername("conflict-user-1").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	_, err := service.CreateUserSQL(ctx, client, &service.User{Email: "Conflict@Example.com", Username: "conflict-user-1", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
-	_, err = client.User.Create().
-		SetEmail(" conflict@example.com ").
-		SetUsername("conflict-user-2").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	_, err = service.CreateUserSQL(ctx, client, &service.User{Email: " conflict@example.com ", Username: "conflict-user-2", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = repo.GetByEmail(ctx, "conflict@example.com")
@@ -166,21 +151,17 @@ func TestUserRepositoryCreateSerializesNormalizedEmailConflictsUnderConcurrency(
 	firstCreateStarted := make(chan struct{})
 	releaseFirstCreate := make(chan struct{})
 	var firstCreate sync.Once
-	client.User.Use(func(next dbent.Mutator) dbent.Mutator {
-		return dbent.MutateFunc(func(ctx context.Context, m dbent.Mutation) (dbent.Value, error) {
-			blocked := false
-			if m.Op().Is(dbent.OpCreate) {
-				firstCreate.Do(func() {
-					blocked = true
-					close(firstCreateStarted)
-				})
-			}
-			if blocked {
-				<-releaseFirstCreate
-			}
-			return next.Mutate(ctx, m)
+	t.Cleanup(service.SetUserCreateHookForTest(func(_ context.Context, _ *service.User) error {
+		blocked := false
+		firstCreate.Do(func() {
+			blocked = true
+			close(firstCreateStarted)
 		})
-	})
+		if blocked {
+			<-releaseFirstCreate
+		}
+		return nil
+	}))
 
 	type createResult struct {
 		err error
@@ -231,7 +212,7 @@ func TestUserRepositoryCreateSerializesNormalizedEmailConflictsUnderConcurrency(
 	require.Equal(t, 1, successes)
 	require.Equal(t, 1, conflicts)
 
-	count, err := client.User.Query().Where(userEmailLookupPredicate("race@example.com")).Count(ctx)
+	matches, err := service.FindUsersByNormalizedEmailSQL(ctx, client, "race@example.com")
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.Len(t, matches, 1)
 }

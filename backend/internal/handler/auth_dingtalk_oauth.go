@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -277,7 +276,7 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 			BrowserSessionKey: cb.BrowserSessionKey,
 			UpstreamClaims:    upstreamClaims,
 			UseErrDetail:      true,
-			BeforeCreateSession: func(u *dbent.User) error {
+			BeforeCreateSession: func(u *service.User) error {
 				// 身份同步：已登录用户，直接同步（user_id 已知）。
 				// 异步执行避免上游钉钉接口（GetStaffInfoByUserId / 部门递归）阻塞登录跳转。
 				runDingTalkSyncAsync(c.Request.Context(), func(ctx context.Context) {
@@ -346,7 +345,7 @@ func (h *AuthHandler) DingTalkOAuthCallback(c *gin.Context) {
 	}
 
 	// ─── L3/L4 有邮箱：统一 choice pending session ───
-	var compatEmailUser *dbent.User
+	var compatEmailUser *service.User
 	if dingTalkLevelThreeEnabled && staff.Email != "" {
 		compatEmailUser, _ = h.findThirdPartyCompatEmailUser(c.Request.Context(), staff.Email)
 	}

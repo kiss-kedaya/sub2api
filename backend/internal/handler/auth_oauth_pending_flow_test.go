@@ -14,7 +14,6 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -22,8 +21,6 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	_ "modernc.org/sqlite"
 )
@@ -77,13 +74,7 @@ func TestExchangePendingOAuthCompletionPreviewThenFinalizeAppliesAdoptionDecisio
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("linuxdo-123@linuxdo-connect.invalid").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "linuxdo-123@linuxdo-connect.invalid", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -125,7 +116,7 @@ func TestExchangePendingOAuthCompletionPreviewThenFinalizeAppliesAdoptionDecisio
 	require.Equal(t, "https://cdn.example/alice.png", previewData["suggested_avatar_url"])
 	require.Equal(t, true, previewData["adoption_required"])
 
-	storedUser, err := client.User.Get(ctx, userEntity.ID)
+	storedUser, err := service.GetUserByIDSQL(ctx, client, userEntity.ID)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-name", storedUser.Username)
 
@@ -146,7 +137,7 @@ func TestExchangePendingOAuthCompletionPreviewThenFinalizeAppliesAdoptionDecisio
 
 	require.Equal(t, http.StatusOK, finalizeRecorder.Code)
 
-	storedUser, err = client.User.Get(ctx, userEntity.ID)
+	storedUser, err = service.GetUserByIDSQL(ctx, client, userEntity.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Alice Example", storedUser.Username)
 
@@ -177,13 +168,7 @@ func TestExchangePendingOAuthCompletionSkipsInvalidAvatarAdoptionWithoutBlocking
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("invalid-avatar@example.com").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "invalid-avatar@example.com", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -241,13 +226,7 @@ func TestExchangePendingOAuthCompletionBindCurrentUserPreviewThenFinalizeBindsId
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("bind-target@example.com").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-target@example.com", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -310,7 +289,7 @@ func TestExchangePendingOAuthCompletionBindCurrentUserPreviewThenFinalizeBindsId
 
 	require.Equal(t, http.StatusOK, finalizeRecorder.Code)
 
-	storedUser, err := client.User.Get(ctx, userEntity.ID)
+	storedUser, err := service.GetUserByIDSQL(ctx, client, userEntity.ID)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-name", storedUser.Username)
 
@@ -340,22 +319,10 @@ func TestExchangePendingOAuthCompletionBindCurrentUserOwnershipConflict(t *testi
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	targetUser, err := client.User.Create().
-		SetEmail("bind-conflict-target@example.com").
-		SetUsername("target-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	targetUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-conflict-target@example.com", Username: "target-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
-	ownerUser, err := client.User.Create().
-		SetEmail("bind-conflict-owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	ownerUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-conflict-owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	existingIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -423,13 +390,7 @@ func TestExchangePendingOAuthCompletionLoginFalseFalseBindsIdentityWithoutAdopti
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("login-false@example.com").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "login-false@example.com", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -487,13 +448,7 @@ func TestExchangePendingOAuthCompletionLoginReassignsExistingDecisionIdentityRef
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("login-reassign@example.com").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "login-reassign@example.com", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	existingIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -582,13 +537,7 @@ func TestExchangePendingOAuthCompletionLoginWithoutDecisionStillBindsIdentity(t 
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("login-nodecision@example.com").
-		SetUsername("legacy-name").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "login-nodecision@example.com", Username: "legacy-name", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -636,13 +585,7 @@ func TestExchangePendingOAuthCompletionExistingLoginWithSuggestedProfileSkipsAdo
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("existing-login@example.com").
-		SetUsername("existing-login-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "existing-login@example.com", Username: "existing-login-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -736,13 +679,7 @@ func TestExchangePendingOAuthCompletionBlocksBackendModeBeforeReturningTokenPayl
 	})
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("blocked@example.com").
-		SetUsername("blocked-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "blocked@example.com", Username: "blocked-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -786,13 +723,7 @@ func TestExchangePendingOAuthCompletionRejectsDisabledTargetUser(t *testing.T) {
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("disabled-linked@example.com").
-		SetUsername("disabled-linked-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusDisabled).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "disabled-linked@example.com", Username: "disabled-linked-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusDisabled})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -841,13 +772,7 @@ func TestExchangePendingOAuthCompletionChoiceStateDoesNotBindIdentity(t *testing
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	victim, err := client.User.Create().
-		SetEmail("victim@example.com").
-		SetUsername("victim-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	victim, err := service.CreateUserSQL(ctx, client, &service.User{Email: "victim@example.com", Username: "victim-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -902,7 +827,7 @@ func TestExchangePendingOAuthCompletionChoiceStateDoesNotBindIdentity(t *testing
 	require.Zero(t, identityCount)
 
 	// 受害者资料不得被 adoption 篡改
-	storedVictim, err := client.User.Get(ctx, victim.ID)
+	storedVictim, err := service.GetUserByIDSQL(ctx, client, victim.ID)
 	require.NoError(t, err)
 	require.Equal(t, "victim-user", storedVictim.Username)
 
@@ -1023,7 +948,7 @@ func TestCreateOIDCOAuthAccountCreatesUserBindsIdentityAndConsumesSession(t *tes
 	require.NotEmpty(t, payload["refresh_token"])
 	require.Equal(t, "Bearer", payload["token_type"])
 
-	createdUser, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Only(ctx)
+	createdUser, err := service.GetUserByExactEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Equal(t, service.StatusActive, createdUser.Status)
 
@@ -1083,7 +1008,7 @@ func TestCreateOIDCOAuthAccountAppliesPromoCodeFromPendingSession(t *testing.T) 
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, []string{"WELCOME2024"}, promoRepo.applyCalls)
-	createdUser, err := client.User.Query().Where(dbuser.EmailEQ("promo@example.com")).Only(ctx)
+	createdUser, err := service.GetUserByExactEmailSQL(ctx, client, "promo@example.com")
 	require.NoError(t, err)
 	require.Equal(t, 25.0, createdUser.Balance)
 	require.Len(t, promoRepo.usages, 1)
@@ -1136,7 +1061,7 @@ func TestCreateOIDCOAuthAccountWithoutPromoCodeDoesNotApplyPromo(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Empty(t, promoRepo.applyCalls)
-	createdUser, err := client.User.Query().Where(dbuser.EmailEQ("no-promo@example.com")).Only(ctx)
+	createdUser, err := service.GetUserByExactEmailSQL(ctx, client, "no-promo@example.com")
 	require.NoError(t, err)
 	require.Zero(t, createdUser.Balance)
 }
@@ -1188,7 +1113,7 @@ func TestCreateOIDCOAuthAccountDoesNotApplyPromoWhenDisabled(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Empty(t, promoRepo.applyCalls)
-	createdUser, err := client.User.Query().Where(dbuser.EmailEQ("promo-disabled@example.com")).Only(ctx)
+	createdUser, err := service.GetUserByExactEmailSQL(ctx, client, "promo-disabled@example.com")
 	require.NoError(t, err)
 	require.Zero(t, createdUser.Balance)
 }
@@ -1203,14 +1128,7 @@ func TestOAuthExistingUserLoginDoesNotApplyPromoCode(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail("existing-promo@example.com").
-		SetUsername("existing").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetBalance(7).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "existing-promo@example.com", Username: "existing", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, Balance: 7})
 	require.NoError(t, err)
 
 	_, loggedInUser, err := handler.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
@@ -1226,7 +1144,7 @@ func TestOAuthExistingUserLoginDoesNotApplyPromoCode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, existingUser.ID, loggedInUser.ID)
 	require.Empty(t, promoRepo.applyCalls)
-	reloadedUser, err := client.User.Get(ctx, existingUser.ID)
+	reloadedUser, err := service.GetUserByIDSQL(ctx, client, existingUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, 7.0, reloadedUser.Balance)
 }
@@ -1235,13 +1153,7 @@ func TestCreateOIDCOAuthAccountExistingEmailReturnsChoicePendingSessionState(t *
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, false, "owner@example.com", "135790")
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1303,13 +1215,7 @@ func TestCreateOIDCOAuthAccountExistingEmailNormalizesLegacySpacingAndCase(t *te
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, false, "owner@example.com", "135790")
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail(" Owner@Example.com ").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: " Owner@Example.com ", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1372,13 +1278,7 @@ func TestCreateOIDCOAuthAccountRejectsSecondEmailOutsideRegistrationSuffixWhitel
 		},
 	})
 	ctx := context.Background()
-	_, err := client.User.Create().
-		SetEmail("existing@gmail.com").
-		SetUsername("existing-gmail-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	_, err := service.CreateUserSQL(ctx, client, &service.User{Email: "existing@gmail.com", Username: "existing-gmail-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1410,7 +1310,7 @@ func TestCreateOIDCOAuthAccountRejectsSecondEmailOutsideRegistrationSuffixWhitel
 	payload := decodeJSONBody(t, recorder)
 	require.Equal(t, "EMAIL_DOMAIN_REGISTRATION_LIMIT", payload["reason"])
 
-	count, err := client.User.Query().Where(dbuser.EmailEQ("foo@gmail.com")).Count(ctx)
+	count, err := service.CountUsersByEmailSQL(ctx, client, "foo@gmail.com")
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -1464,7 +1364,7 @@ func TestCreateOIDCOAuthAccountRejectsEmailOutsideWhitelistWhenQuotaDisabled(t *
 	payload := decodeJSONBody(t, recorder)
 	require.Equal(t, "EMAIL_SUFFIX_NOT_ALLOWED", payload["reason"])
 
-	count, err := client.User.Query().Where(dbuser.EmailEQ("foo@gmail.com")).Count(ctx)
+	count, err := service.CountUsersByEmailSQL(ctx, client, "foo@gmail.com")
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -1473,13 +1373,7 @@ func TestSendPendingOAuthVerifyCodeExistingEmailReturnsBindLoginState(t *testing
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, false, "owner@example.com", "135790")
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1571,7 +1465,7 @@ func TestCreateOIDCOAuthAccountBlocksBackendModeBeforeCreatingUser(t *testing.T)
 
 	require.Equal(t, http.StatusForbidden, recorder.Code)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -1604,13 +1498,7 @@ func TestCreateOIDCOAuthAccountRollsBackCreatedUserWhenBindingFails(t *testing.T
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, true, "fresh@example.com", "246810")
 	ctx := context.Background()
 
-	conflictOwner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	conflictOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -1654,7 +1542,7 @@ func TestCreateOIDCOAuthAccountRollsBackCreatedUserWhenBindingFails(t *testing.T
 
 	require.Equal(t, http.StatusConflict, recorder.Code)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -1721,7 +1609,7 @@ func TestCreateOIDCOAuthAccountRollsBackPostBindFailureBeforeIdentityCanCommit(t
 
 	require.Equal(t, http.StatusInternalServerError, recorder.Code)
 
-	userCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh@example.com")).Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -1741,13 +1629,7 @@ func TestBindOIDCOAuthLoginBindsExistingUserAndConsumesSession(t *testing.T) {
 	passwordHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1808,13 +1690,7 @@ func TestBindOIDCOAuthLoginBlocksBackendModeBeforeTokenIssue(t *testing.T) {
 	passwordHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1862,13 +1738,7 @@ func TestBindOIDCOAuthLoginRejectsInvalidPasswordWithoutConsumingSession(t *test
 	passwordHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1919,13 +1789,7 @@ func TestBindOIDCOAuthLoginReclaimsIdentityOwnedBySoftDeletedUser(t *testing.T) 
 
 	oldOwnerHash, err := handler.authService.HashPassword("old-secret")
 	require.NoError(t, err)
-	oldOwner, err := client.User.Create().
-		SetEmail("old-owner@example.com").
-		SetUsername("old-owner").
-		SetPasswordHash(oldOwnerHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	oldOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "old-owner@example.com", Username: "old-owner", PasswordHash: oldOwnerHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	identity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -1937,18 +1801,12 @@ func TestBindOIDCOAuthLoginReclaimsIdentityOwnedBySoftDeletedUser(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	_, err = client.User.Delete().Where(dbuser.IDEQ(oldOwner.ID)).Exec(ctx)
+	_, err = service.SoftDeleteUserByIDSQL(ctx, client, oldOwner.ID)
 	require.NoError(t, err)
 
 	newOwnerHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
-	newOwner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(newOwnerHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	newOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: newOwnerHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2003,15 +1861,7 @@ func TestBindOIDCOAuthLoginAppliesFirstBindGrantOnce(t *testing.T) {
 	passwordHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetBalance(5).
-		SetConcurrency(2).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Balance: 5, Concurrency: 2, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	firstSession, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2045,7 +1895,7 @@ func TestBindOIDCOAuthLoginAppliesFirstBindGrantOnce(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, firstRecorder.Code)
 
-	storedUser, err := client.User.Get(ctx, existingUser.ID)
+	storedUser, err := service.GetUserByIDSQL(ctx, client, existingUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, 17.5, storedUser.Balance)
 	require.Equal(t, 5, storedUser.Concurrency)
@@ -2087,7 +1937,7 @@ func TestBindOIDCOAuthLoginAppliesFirstBindGrantOnce(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, secondRecorder.Code)
 
-	storedUser, err = client.User.Get(ctx, existingUser.ID)
+	storedUser, err = service.GetUserByIDSQL(ctx, client, existingUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, 17.5, storedUser.Balance)
 	require.Equal(t, 5, storedUser.Concurrency)
@@ -2101,13 +1951,7 @@ func TestResolvePendingOAuthTargetUserIDNormalizesLegacySpacingAndCase(t *testin
 	_ = handler
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail(" Owner@Example.com ").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: " Owner@Example.com ", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2143,16 +1987,7 @@ func TestBindOIDCOAuthLoginReturns2FAChallengeWhenUserHasTotp(t *testing.T) {
 	totpEnabledAt := time.Now().UTC().Add(-time.Hour)
 	secret := "JBSWY3DPEHPK3PXP"
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted(secret).
-		SetTotpEnabledAt(totpEnabledAt).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string](secret), TotpEnabledAt: service.UserPtr(totpEnabledAt)})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2229,18 +2064,7 @@ func TestLogin2FACompletesPendingOAuthBindAndConsumesSession(t *testing.T) {
 	totpEnabledAt := time.Now().UTC().Add(-time.Hour)
 	secret := "JBSWY3DPEHPK3PXP"
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash(passwordHash).
-		SetBalance(1.5).
-		SetConcurrency(4).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted(secret).
-		SetTotpEnabledAt(totpEnabledAt).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: passwordHash, Balance: 1.5, Concurrency: 4, Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string](secret), TotpEnabledAt: service.UserPtr(totpEnabledAt)})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2311,7 +2135,7 @@ func TestLogin2FACompletesPendingOAuthBindAndConsumesSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, loginSession)
 
-	storedUser, err := client.User.Get(ctx, existingUser.ID)
+	storedUser, err := service.GetUserByIDSQL(ctx, client, existingUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, 9.5, storedUser.Balance)
 	require.Equal(t, 6, storedUser.Concurrency)
@@ -2428,7 +2252,7 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 )`)
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
 	_, err = db.Exec(`
@@ -3013,12 +2837,10 @@ type oauthPendingFlowAvatarRecord struct {
 func loadUserAvatarRecord(t *testing.T, client *dbent.Client, userID int64) *oauthPendingFlowAvatarRecord {
 	t.Helper()
 
-	var rows entsql.Rows
-	err := client.Driver().Query(
+	rows, err := client.QueryContext(
 		context.Background(),
 		`SELECT storage_provider, url FROM user_avatars WHERE user_id = ?`,
-		[]any{userID},
-		&rows,
+		userID,
 	)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -3043,12 +2865,10 @@ func countProviderGrantRecords(
 ) int {
 	t.Helper()
 
-	var rows entsql.Rows
-	err := client.Driver().Query(
+	rows, err := client.QueryContext(
 		context.Background(),
 		`SELECT COUNT(*) FROM user_provider_default_grants WHERE user_id = ? AND provider_type = ? AND grant_reason = ?`,
-		[]any{userID, providerType, grantReason},
-		&rows,
+		userID, providerType, grantReason,
 	)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -3072,24 +2892,7 @@ type oauthPendingFlowUserRepoOptions struct {
 }
 
 func (r *oauthPendingFlowUserRepo) Create(ctx context.Context, user *service.User) error {
-	entity, err := r.client.User.Create().
-		SetEmail(user.Email).
-		SetUsername(user.Username).
-		SetNotes(user.Notes).
-		SetPasswordHash(user.PasswordHash).
-		SetRole(user.Role).
-		SetBalance(user.Balance).
-		SetConcurrency(user.Concurrency).
-		SetStatus(user.Status).
-		SetNillableTotpSecretEncrypted(user.TotpSecretEncrypted).
-		SetTotpEnabled(user.TotpEnabled).
-		SetNillableTotpEnabledAt(user.TotpEnabledAt).
-		SetTotalRecharged(user.TotalRecharged).
-		SetSignupSource(user.SignupSource).
-		SetNillableLastLoginAt(user.LastLoginAt).
-		SetNillableLastActiveAt(user.LastActiveAt).
-		SetNillableSubsiteID(user.SubsiteID).
-		Save(ctx)
+	entity, err := service.CreateUserSQL(ctx, r.client, &service.User{Email: user.Email, Username: user.Username, Notes: user.Notes, PasswordHash: user.PasswordHash, Role: user.Role, Balance: user.Balance, Concurrency: user.Concurrency, Status: user.Status, TotpSecretEncrypted: user.TotpSecretEncrypted, TotpEnabled: user.TotpEnabled, TotpEnabledAt: user.TotpEnabledAt, TotalRecharged: user.TotalRecharged, SignupSource: user.SignupSource, LastLoginAt: user.LastLoginAt, LastActiveAt: user.LastActiveAt, SubsiteID: user.SubsiteID})
 	if err != nil {
 		return err
 	}
@@ -3115,13 +2918,13 @@ func (r *oauthPendingFlowUserRepo) CountUsersByEmailDomain(ctx context.Context, 
 	if domain == "" {
 		return 0, nil
 	}
-	emails, err := r.client.User.Query().Select(dbuser.FieldEmail).Strings(ctx)
+	users, err := service.ListAllUsersSQL(ctx, r.client)
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	for _, email := range emails {
-		if service.RegistrationEmailDomain(email) == domain {
+	for _, u := range users {
+		if service.RegistrationEmailDomain(u.Email) == domain {
 			count++
 		}
 	}
@@ -3140,9 +2943,9 @@ func (r *oauthPendingFlowUserRepo) CreateWithEmailAliasGuardAndDomainLimit(ctx c
 }
 
 func (r *oauthPendingFlowUserRepo) GetByID(ctx context.Context, id int64) (*service.User, error) {
-	entity, err := r.client.User.Get(ctx, id)
+	entity, err := service.GetUserByIDSQL(ctx, r.client, id)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if service.IsUserSQLNotFound(err) {
 			return nil, service.ErrUserNotFound
 		}
 		return nil, err
@@ -3151,9 +2954,9 @@ func (r *oauthPendingFlowUserRepo) GetByID(ctx context.Context, id int64) (*serv
 }
 
 func (r *oauthPendingFlowUserRepo) GetByEmail(ctx context.Context, email string) (*service.User, error) {
-	entity, err := r.client.User.Query().Where(dbuser.EmailEQ(email)).Only(ctx)
+	entity, err := service.GetUserByExactEmailSQL(ctx, r.client, email)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if service.IsUserSQLNotFound(err) {
 			return nil, service.ErrUserNotFound
 		}
 		return nil, err
@@ -3166,33 +2969,26 @@ func (r *oauthPendingFlowUserRepo) GetFirstAdmin(context.Context) (*service.User
 }
 
 func (r *oauthPendingFlowUserRepo) Update(ctx context.Context, user *service.User, fields service.UserUpdateFields) error {
-	entity, err := r.client.User.UpdateOneID(user.ID).
-		SetEmail(user.Email).
-		SetUsername(user.Username).
-		SetNotes(user.Notes).
-		SetPasswordHash(user.PasswordHash).
-		SetRole(user.Role).
-		SetBalance(user.Balance).
-		SetConcurrency(user.Concurrency).
-		SetStatus(user.Status).
-		SetNillableTotpSecretEncrypted(user.TotpSecretEncrypted).
-		SetTotpEnabled(user.TotpEnabled).
-		SetNillableTotpEnabledAt(user.TotpEnabledAt).
-		SetTotalRecharged(user.TotalRecharged).
-		SetSignupSource(user.SignupSource).
-		SetNillableLastLoginAt(user.LastLoginAt).
-		SetNillableLastActiveAt(user.LastActiveAt).
-		SetNillableSubsiteID(user.SubsiteID).
-		Save(ctx)
+	now := time.Now().UTC()
+	signupSource := user.SignupSource
+	if signupSource == "" {
+		signupSource = "email"
+	}
+	_, err := r.client.ExecContext(ctx,
+		`UPDATE users SET email = $1, username = $2, notes = $3, password_hash = $4, role = $5, balance = $6, concurrency = $7, status = $8, totp_secret_encrypted = $9, totp_enabled = $10, totp_enabled_at = $11, total_recharged = $12, signup_source = $13, last_login_at = $14, last_active_at = $15, subsite_id = $16, updated_at = $17 WHERE id = $18`,
+		user.Email, user.Username, user.Notes, user.PasswordHash, user.Role, user.Balance, user.Concurrency, user.Status,
+		user.TotpSecretEncrypted, user.TotpEnabled, user.TotpEnabledAt, user.TotalRecharged, signupSource, user.LastLoginAt, user.LastActiveAt, user.SubsiteID, now, user.ID,
+	)
 	if err != nil {
 		return err
 	}
-	user.UpdatedAt = entity.UpdatedAt
+	user.UpdatedAt = now
 	return nil
 }
 
 func (r *oauthPendingFlowUserRepo) UpdateUserLastActiveAt(ctx context.Context, userID int64, activeAt time.Time) error {
-	return r.client.User.UpdateOneID(userID).SetLastActiveAt(activeAt).Exec(ctx)
+	_, err := r.client.ExecContext(ctx, `UPDATE users SET last_active_at = $1, updated_at = $2 WHERE id = $3`, activeAt, time.Now().UTC(), userID)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) Delete(ctx context.Context, id int64) error {
@@ -3205,22 +3001,21 @@ func (r *oauthPendingFlowUserRepo) Delete(ctx context.Context, id int64) error {
 			return errors.New("cannot delete user while auth identities still exist")
 		}
 	}
-	return r.client.User.DeleteOneID(id).Exec(ctx)
+	return func() error { _, err := service.SoftDeleteUserByIDSQL(ctx, r.client, id); return err }()
 }
 
 func (r *oauthPendingFlowUserRepo) GetUserAvatar(ctx context.Context, userID int64) (*service.UserAvatar, error) {
-	driver := r.client.Driver()
+	client := r.client
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		driver = tx.Client().Driver()
+		client = tx.Client()
 	}
 
-	var rows entsql.Rows
-	if err := driver.Query(
+	rows, err := client.QueryContext(
 		ctx,
 		`SELECT storage_provider, storage_key, url, content_type, byte_size, sha256 FROM user_avatars WHERE user_id = ?`,
-		[]any{userID},
-		&rows,
-	); err != nil {
+		userID,
+	)
+	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -3247,13 +3042,12 @@ func (r *oauthPendingFlowUserRepo) GetUserAvatar(ctx context.Context, userID int
 }
 
 func (r *oauthPendingFlowUserRepo) UpsertUserAvatar(ctx context.Context, userID int64, input service.UpsertUserAvatarInput) (*service.UserAvatar, error) {
-	driver := r.client.Driver()
+	client := r.client
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		driver = tx.Client().Driver()
+		client = tx.Client()
 	}
 
-	var result entsql.Result
-	if err := driver.Exec(
+	if _, err := client.ExecContext(
 		ctx,
 		`INSERT INTO user_avatars (user_id, storage_provider, storage_key, url, content_type, byte_size, sha256, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -3265,16 +3059,13 @@ ON CONFLICT(user_id) DO UPDATE SET
 	byte_size = excluded.byte_size,
 	sha256 = excluded.sha256,
 	updated_at = CURRENT_TIMESTAMP`,
-		[]any{
-			userID,
-			input.StorageProvider,
-			input.StorageKey,
-			input.URL,
-			input.ContentType,
-			input.ByteSize,
-			input.SHA256,
-		},
-		&result,
+		userID,
+		input.StorageProvider,
+		input.StorageKey,
+		input.URL,
+		input.ContentType,
+		input.ByteSize,
+		input.SHA256,
 	); err != nil {
 		return nil, err
 	}
@@ -3290,13 +3081,13 @@ ON CONFLICT(user_id) DO UPDATE SET
 }
 
 func (r *oauthPendingFlowUserRepo) DeleteUserAvatar(ctx context.Context, userID int64) error {
-	driver := r.client.Driver()
+	client := r.client
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		driver = tx.Client().Driver()
+		client = tx.Client()
 	}
 
-	var result entsql.Result
-	return driver.Exec(ctx, `DELETE FROM user_avatars WHERE user_id = ?`, []any{userID}, &result)
+	_, err := client.ExecContext(ctx, `DELETE FROM user_avatars WHERE user_id = ?`, userID)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) List(context.Context, pagination.PaginationParams) ([]service.User, *pagination.PaginationResult, error) {
@@ -3312,7 +3103,8 @@ func (r *oauthPendingFlowUserRepo) UpdateBalance(ctx context.Context, userID int
 	if tx := dbent.TxFromContext(ctx); tx != nil {
 		client = tx.Client()
 	}
-	return client.User.UpdateOneID(userID).AddBalance(amount).Exec(ctx)
+	_, err := service.AddUserBalanceSQL(ctx, client, userID, amount, false)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) DeductBalance(context.Context, int64, float64) error {
@@ -3351,18 +3143,18 @@ func (r *oauthPendingFlowUserRepo) GetLatestUsedAtByUserID(context.Context, int6
 }
 
 func (r *oauthPendingFlowUserRepo) ExistsByEmail(ctx context.Context, email string) (bool, error) {
-	count, err := r.client.User.Query().Where(dbuser.EmailEQ(email)).Count(ctx)
+	count, err := service.CountUsersByEmailSQL(ctx, r.client, email)
 	return count > 0, err
 }
 
 func (r *oauthPendingFlowUserRepo) ExistsByEmailAlias(ctx context.Context, email string) (bool, error) {
 	identity := service.NormalizeEmailForAliasDedup(email)
-	emails, err := r.client.User.Query().Select(dbuser.FieldEmail).Strings(ctx)
+	users, err := service.ListAllUsersSQL(ctx, r.client)
 	if err != nil {
 		return false, err
 	}
-	for _, stored := range emails {
-		if service.NormalizeEmailForAliasDedup(stored) == identity {
+	for _, stored := range users {
+		if service.NormalizeEmailForAliasDedup(stored.Email) == identity {
 			return true, nil
 		}
 	}
@@ -3416,35 +3208,26 @@ func (r *oauthPendingFlowUserRepo) UnbindUserAuthProvider(context.Context, int64
 }
 
 func (r *oauthPendingFlowUserRepo) UpdateTotpSecret(ctx context.Context, userID int64, encryptedSecret *string) error {
-	update := r.client.User.UpdateOneID(userID)
-	if encryptedSecret == nil {
-		update = update.ClearTotpSecretEncrypted()
-	} else {
-		update = update.SetTotpSecretEncrypted(*encryptedSecret)
-	}
-	return update.Exec(ctx)
+	_, err := r.client.ExecContext(ctx, `UPDATE users SET totp_secret_encrypted = $1, updated_at = $2 WHERE id = $3`, encryptedSecret, time.Now().UTC(), userID)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) EnableTotp(ctx context.Context, userID int64) error {
-	return r.client.User.UpdateOneID(userID).
-		SetTotpEnabled(true).
-		SetTotpEnabledAt(time.Now().UTC()).
-		Exec(ctx)
+	now := time.Now().UTC()
+	_, err := r.client.ExecContext(ctx, `UPDATE users SET totp_enabled = $1, totp_enabled_at = $2, updated_at = $3 WHERE id = $4`, true, now, now, userID)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) DisableTotp(ctx context.Context, userID int64) error {
-	return r.client.User.UpdateOneID(userID).
-		SetTotpEnabled(false).
-		ClearTotpSecretEncrypted().
-		ClearTotpEnabledAt().
-		Exec(ctx)
+	_, err := r.client.ExecContext(ctx, `UPDATE users SET totp_enabled = $1, totp_secret_encrypted = NULL, totp_enabled_at = NULL, updated_at = $2 WHERE id = $3`, false, time.Now().UTC(), userID)
+	return err
 }
 
 func (r *oauthPendingFlowUserRepo) GetByIDIncludeDeleted(ctx context.Context, id int64) (*service.User, error) {
 	return r.GetByID(ctx, id)
 }
 
-func oauthPendingFlowServiceUser(entity *dbent.User) *service.User {
+func oauthPendingFlowServiceUser(entity *service.User) *service.User {
 	if entity == nil {
 		return nil
 	}
@@ -3590,14 +3373,7 @@ func TestExchangePendingOAuthCompletionRequiresTOTPForBoundIdentity(t *testing.T
 	})
 	ctx := context.Background()
 
-	userEntity, err := client.User.Create().
-		SetEmail("totp-bound@example.com").
-		SetUsername("totp-bound").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "totp-bound@example.com", Username: "totp-bound", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true})
 	require.NoError(t, err)
 
 	_, err = service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{

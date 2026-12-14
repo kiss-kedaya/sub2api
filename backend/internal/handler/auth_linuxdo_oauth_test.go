@@ -12,7 +12,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -178,13 +177,7 @@ func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	user, err := client.User.Create().
-		SetEmail("linuxdo-bind-start@example.com").
-		SetUsername("linuxdo-bind-start").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "linuxdo-bind-start@example.com", Username: "linuxdo-bind-start", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -314,13 +307,7 @@ func TestLinuxDoOAuthBindStartAcceptsAccessTokenCookie(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	user, err := client.User.Create().
-		SetEmail("bind-cookie@example.com").
-		SetUsername("bind-cookie-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "bind-cookie@example.com", Username: "bind-cookie-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	token, err := handler.authService.GenerateToken(context.Background(), &service.User{
@@ -406,13 +393,7 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(linuxDoSyntheticEmail("321")).
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: linuxDoSyntheticEmail("321"), Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -490,13 +471,7 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(linuxDoSyntheticEmail("654")).
-		SetUsername("disabled-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusDisabled).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: linuxDoSyntheticEmail("654"), Username: "disabled-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusDisabled})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -558,13 +533,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *test
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(" Legacy@Example.com ").
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: " Legacy@Example.com ", Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -745,9 +714,7 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 	responseData := decodeJSONBody(t, createRecorder)
 	require.NotEmpty(t, responseData["access_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ("fresh@example.com")).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, "fresh@example.com")
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo", userEntity.SignupSource)
 
@@ -813,9 +780,7 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	requireCookieCleared(t, recorder, oauthPendingBrowserCookieName)
 
 	ctx := context.Background()
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ("linuxdo-direct-123@linuxdo-connect.invalid")).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, "linuxdo-direct-123@linuxdo-connect.invalid")
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo_direct", userEntity.Username)
 	require.Equal(t, "linuxdo", userEntity.SignupSource)
@@ -861,13 +826,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 	t.Cleanup(func() { _ = client.Close() })
 
 	ctx := context.Background()
-	currentUser, err := client.User.Create().
-		SetEmail("current@example.com").
-		SetUsername("current-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	currentUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "current@example.com", Username: "current-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -902,7 +861,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 	require.Empty(t, completion["access_token"])
 	require.Equal(t, "Bind Display", session.UpstreamIdentityClaims["suggested_display_name"])
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Equal(t, 1, userCount)
 }
@@ -949,9 +908,7 @@ func TestCompleteLinuxDoOAuthRegistrationAppliesPendingAdoptionDecision(t *testi
 	responseData := decodeJSONBody(t, recorder)
 	require.NotEmpty(t, responseData["access_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ(session.ResolvedEmail)).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, session.ResolvedEmail)
 	require.NoError(t, err)
 	require.Equal(t, "LinuxDo Display", userEntity.Username)
 
@@ -977,13 +934,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsAdoptExistingUserSession(t *test
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1071,7 +1022,7 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 	require.Equal(t, true, responseData["force_email_on_signup"])
 	require.Empty(t, responseData["access_token"])
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -1117,9 +1068,7 @@ func TestCompleteLinuxDoOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *te
 	require.NotEmpty(t, responseData["access_token"])
 	require.NotEmpty(t, responseData["refresh_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ(session.ResolvedEmail)).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, session.ResolvedEmail)
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo_user", userEntity.Username)
 
@@ -1139,13 +1088,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsIdentityOwnershipConflictBeforeU
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	existingOwner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -1186,9 +1129,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsIdentityOwnershipConflictBeforeU
 	payload := decodeJSONBody(t, recorder)
 	require.Equal(t, "AUTH_IDENTITY_OWNERSHIP_CONFLICT", payload["reason"])
 
-	userCount, err := client.User.Query().
-		Where(dbuser.EmailEQ("linuxdo-conflict-subject@linuxdo-connect.invalid")).
-		Count(ctx)
+	userCount, err := service.CountUsersByEmailSQL(ctx, client, "linuxdo-conflict-subject@linuxdo-connect.invalid")
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 

@@ -5,16 +5,13 @@ package service
 import (
 	"context"
 	"database/sql"
-	"sync/atomic"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 type splitMediaBillingJobRepoStub struct {
@@ -144,7 +141,7 @@ func TestPaymentServiceDashboardAndListOrders_NarrowSelectAndParallel(t *testing
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsurePaymentSQLiteTables(context.Background(), db))
@@ -154,17 +151,9 @@ func TestPaymentServiceDashboardAndListOrders_NarrowSelectAndParallel(t *testing
 	yesterday := now.AddDate(0, 0, -1)
 	expires := now.Add(time.Hour)
 
-	alice, err := client.User.Create().
-		SetEmail("alice@example.com").
-		SetPasswordHash("hash").
-		SetUsername("alice").
-		Save(ctx)
+	alice, err := CreateUserSQL(ctx, client, &User{Email: "alice@example.com", PasswordHash: "hash", Username: "alice"})
 	require.NoError(t, err)
-	bob, err := client.User.Create().
-		SetEmail("bob@example.com").
-		SetPasswordHash("hash").
-		SetUsername("bob").
-		Save(ctx)
+	bob, err := CreateUserSQL(ctx, client, &User{Email: "bob@example.com", PasswordHash: "hash", Username: "bob"})
 	require.NoError(t, err)
 
 	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{

@@ -4,18 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"sync/atomic"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 func TestWave6ParallelGuards(t *testing.T) {
@@ -29,7 +26,7 @@ func TestWave6ParallelGuards(t *testing.T) {
 	require.False(t, canParallelizeWave6SQLDB(mockDB))
 	require.False(t, canParallelizeWave6SQLExecutor(mockDB))
 
-	mockEntClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, mockDB)))
+	mockEntClient := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, mockDB)))
 	require.False(t, canParallelizeWave6EntClient(context.Background(), mockEntClient))
 
 	pgDB, err := sql.Open("postgres", "postgres://127.0.0.1:1/sub2api?sslmode=disable")
@@ -39,11 +36,9 @@ func TestWave6ParallelGuards(t *testing.T) {
 	require.True(t, canParallelizeWave6SQLDB(pgDB))
 	require.True(t, canParallelizeWave6SQLExecutor(pgDB))
 
-	pgEntClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, pgDB)))
+	pgEntClient := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, pgDB)))
 	require.True(t, canParallelizeWave6EntClient(context.Background(), pgEntClient))
-
-	debugEntClient := dbent.NewClient(dbent.Driver(dialect.Debug(entsql.OpenDB(dialect.Postgres, pgDB))))
-	require.True(t, canParallelizeWave6EntClient(context.Background(), debugEntClient))
+	require.False(t, canParallelizeWave6EntClient(dbent.NewTxContext(context.Background(), &dbent.Tx{}), pgEntClient))
 }
 
 func TestRunWave6Tasks_ParallelConcurrencyAndCancellation(t *testing.T) {

@@ -6,12 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/model"
@@ -19,6 +13,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"strings"
+	"testing"
+	"time"
 )
 
 func newEntSlice2SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB) {
@@ -32,7 +29,7 @@ func newEntSlice2SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB)
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
@@ -215,22 +212,17 @@ func TestSettingRepository_SQL(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrSettingNotFound)
 
 	// Simple-mode admin concurrency upgrade writes marker and runs idempotently.
-	adminUser, err := client.User.Create().
-		SetEmail("simple-admin@example.com").
-		SetPasswordHash("hash").
-		SetRole(service.RoleAdmin).
-		SetConcurrency(simpleModeLegacyAdminConcurrency).
-		Save(ctx)
+	adminUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "simple-admin@example.com", PasswordHash: "hash", Role: service.RoleAdmin, Concurrency: simpleModeLegacyAdminConcurrency})
 	require.NoError(t, err)
 	require.NoError(t, ensureSimpleModeAdminConcurrency(ctx, client))
-	reloadedAdmin, err := client.User.Get(ctx, adminUser.ID)
+	reloadedAdmin, err := service.GetUserByIDSQL(ctx, client, adminUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, simpleModeTargetAdminConcurrency, reloadedAdmin.Concurrency)
 	// Second run is a no-op because marker exists.
-	_, err = client.User.UpdateOneID(adminUser.ID).SetConcurrency(simpleModeLegacyAdminConcurrency).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE users SET concurrency = $1, updated_at = $2 WHERE id = $3`, simpleModeLegacyAdminConcurrency, time.Now().UTC(), adminUser.ID)
 	require.NoError(t, err)
 	require.NoError(t, ensureSimpleModeAdminConcurrency(ctx, client))
-	reloadedAdmin, err = client.User.Get(ctx, adminUser.ID)
+	reloadedAdmin, err = service.GetUserByIDSQL(ctx, client, adminUser.ID)
 	require.NoError(t, err)
 	require.Equal(t, simpleModeLegacyAdminConcurrency, reloadedAdmin.Concurrency)
 }
@@ -350,7 +342,7 @@ func TestUserSubscriptionRepository_SQL(t *testing.T) {
 	require.True(t, ok)
 
 	groupRepo := newGroupRepositoryWithSQL(client, nil)
-	u, err := client.User.Create().SetEmail("sub-slice2@example.com").SetPasswordHash("hash").Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub-slice2@example.com", PasswordHash: "hash"})
 	require.NoError(t, err)
 	g1 := &service.Group{Name: "sub-g1", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
 	require.NoError(t, groupRepo.Create(ctx, g1))

@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"golang.org/x/sync/errgroup"
 )
@@ -23,18 +21,14 @@ func canParallelizeWave6SQLExecutor(exec sqlExecutor) bool {
 }
 
 func canParallelizeWave6EntClient(ctx context.Context, client *dbent.Client) bool {
-	if client == nil || dbent.TxFromContext(ctx) != nil {
+	if client == nil || dbent.TxFromContext(ctx) != nil || client.IsTx() {
 		return false
 	}
-	drv := client.Driver()
-	if debugDrv, ok := drv.(*dialect.DebugDriver); ok {
-		drv = debugDrv.Driver
-	}
-	sqlDrv, ok := drv.(*entsql.Driver)
-	if !ok || sqlDrv == nil {
+	sqlDB := client.DB()
+	if sqlDB == nil {
 		return false
 	}
-	return canParallelizeWave6SQLDB(sqlDrv.DB())
+	return canParallelizeWave6SQLDB(sqlDB)
 }
 
 // runWave6Tasks executes fns concurrently via errgroup when parallel is true,

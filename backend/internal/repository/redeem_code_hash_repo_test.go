@@ -231,7 +231,7 @@ func TestRedeemCodeRepositoryDeleteProtectsUsedCodes(t *testing.T) {
 	repo, client := newRedeemCodeHashRepo(t)
 	ctx := context.Background()
 
-	u, err := client.User.Create().SetEmail("used-code-member@example.com").SetPasswordHash("test-hash").Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "used-code-member@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	subsiteID := int64(7)

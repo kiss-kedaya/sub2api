@@ -5,14 +5,11 @@ package service
 import (
 	"context"
 	"errors"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/stretchr/testify/require"
+	"testing"
 )
 
 type scopedRecoveryReviewRepo struct {
@@ -45,7 +42,7 @@ func TestScopedAdminReviewRecoveryCommitBoundary(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
-			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 			repo := &scopedRecoveryReviewRepo{accountRepoStubForClearAccountError: accountRepoStubForClearAccountError{account: &Account{ID: 31, Platform: "openai", Type: "oauth", Status: StatusError, GroupIDs: []int64{1}}}, failRead: mode == "read_failure"}
 			blocker := &scopedRecoveryReviewBlocker{}
 			admin := &adminServiceImpl{accountRepo: repo, entClient: client, runtimeBlocker: blocker}

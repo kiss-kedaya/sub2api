@@ -274,7 +274,7 @@ func (s *AuthService) updateBoundEmailIdentityWithClient(
 		}
 	}
 
-	updatedUser, err := client.User.Get(ctx, currentUser.ID)
+	updatedUser, err := GetUserByIDSQL(ctx, client, currentUser.ID)
 	if err != nil {
 		return ErrServiceUnavailable
 	}

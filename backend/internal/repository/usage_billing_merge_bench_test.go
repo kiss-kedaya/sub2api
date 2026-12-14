@@ -21,20 +21,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	_ "github.com/lib/pq"
 	"os"
 	"sort"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/service"
-	_ "github.com/lib/pq"
 )
 
 const benchWarmupRequests = 100
@@ -66,7 +62,7 @@ func TestBillingMergeSettlementBenchmark(t *testing.T) {
 	db.SetMaxOpenConns(240)
 	db.SetMaxIdleConns(240)
 
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	defer client.Close()
 
 	workerRepo := NewUsageBalanceSettlementRepository(db)
@@ -214,14 +210,7 @@ func benchBillingCommand(requestID string, userID, keyID int64, amount float64, 
 func createBenchBillingFixtures(t *testing.T, ctx context.Context, client *dbent.Client, balance float64, quota bool) (userID, keyID int64) {
 	t.Helper()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
-	user, err := client.User.Create().
-		SetEmail("bench-merge-" + suffix + "@example.com").
-		SetPasswordHash("bench").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetBalance(balance).
-		SetConcurrency(1000).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bench-merge-" + suffix + "@example.com", PasswordHash: "bench", Role: service.RoleUser, Status: service.StatusActive, Balance: balance, Concurrency: 1000})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}

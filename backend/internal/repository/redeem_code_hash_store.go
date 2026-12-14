@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"entgo.io/ent/dialect"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/lib/pq"
 )
 
@@ -67,7 +67,7 @@ func (r *redeemCodeRepository) upsertRedeemCodeHashesBatch(ctx context.Context, 
 	client := clientFromContext(ctx, r.client)
 	// unnest + 类型转换是 PostgreSQL 语法；SQLite（单测 / enttest）退化为逐行 upsert，
 	// 生产批量生成只有 PG 一条路径。
-	if client.Driver() == nil || client.Driver().Dialect() != dialect.Postgres {
+	if client.Dialect() != dbent.DialectPostgres {
 		for i := range ids {
 			if err := r.upsertRedeemCodeHash(ctx, ids[i], hashes[i], prefixes[i]); err != nil {
 				return err

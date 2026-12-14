@@ -8,13 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -28,6 +21,10 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
 )
 
 const callbackTestSigningSecret = "callback-test-signing-secret"
@@ -40,7 +37,7 @@ func newPaymentCallbackSecurityRouter(t *testing.T, rpm int) (*gin.Engine, *dben
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, db))))
 	t.Cleanup(func() { _ = client.Close(); _ = db.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 	key := []byte(strings.Repeat("k", 32))
