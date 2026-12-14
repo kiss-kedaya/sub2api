@@ -398,3 +398,73 @@ func TestOutboundBuilders_MaxOutputTokensCapIntegration(t *testing.T) {
 		require.InDelta(t, cappedEst.HoldAmount, absurdEst.HoldAmount, 1e-9)
 	})
 }
+
+func TestResolveEffectiveMaxOutputTokensCap_DeepSeekAuthoritativeBeatsResellerAndStaleAccount(t *testing.T) {
+	// Reproduce live production poisoning:
+	// - models.dev lacks deepseek-v4.1-flash under [deepseek], so PricingService picks up [azure]'s 128000.
+	// - Stale account snapshots carry 65536 / 32768 / 1048576 from reseller syncs.
+	ps := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"deepseek-v4.1-flash": {MaxOutputTokens: 128_000, LiteLLMProvider: "azure"},
+			"deepseek-v4-pro":     {MaxOutputTokens: 65_536, LiteLLMProvider: "openrouter"},
+		},
+	}
+	billingSvc := &BillingService{pricingService: ps}
+	settingSvc := &SettingService{}
+	staleAcc := &Account{
+		ID:       34747,
+		Platform: PlatformDeepseek,
+		Extra: map[string]any{
+			UpstreamModelMetadataExtraKey: map[string]any{
+				"source": "models.dev",
+				"models": map[string]any{
+					"deepseek-v4.1-flash":             map[string]any{"max_output_tokens": 65_536},
+					"deepseek-v4.1-flash-1017":        map[string]any{"max_output_tokens": 65_536},
+					"deepseek-v4.1-flash-abliterated": map[string]any{"max_output_tokens": 1_048_576},
+					"deepseek-flash":                  map[string]any{"max_output_tokens": 32_768},
+				},
+			},
+		},
+	}
+
+	for _, model := range []string{
+		"deepseek-v4.1-flash",
+		"deepseek-v4.1-flash-1017",
+		"deepseek-v4.1-flash-1214",
+		"deepseek-v4.1-flash-abliterated",
+		"deepseek-flash",
+		"deepseek-v4-pro",
+	} {
+		capVal, src := resolveEffectiveMaxOutputTokensCap(context.Background(), settingSvc, billingSvc, staleAcc, model)
+		require.Equal(t, 393_216, capVal, "model=%s", model)
+		require.Equal(t, "model", src, "model=%s", model)
+	}
+
+	// Valid 200K request must NOT be prematurely clamped down to Azure's 128K or account's 65K.
+	validBody := []byte(`{"model":"deepseek-v4.1-flash","max_tokens":200000,"messages":[]}`)
+	outValid, resValid := clampOutboundMaxOutputTokens(validBody, incompleteProtocolOpenAIChat, 393_216)
+	require.False(t, resValid.Clamped)
+	require.Equal(t, int64(200_000), gjson.GetBytes(outValid, "max_tokens").Int())
+
+	// Oversized 500K request must clamp to authoritative 393,216 (not 1,048,576 or 128,000).
+	overBody := []byte(`{"model":"deepseek-v4.1-flash","max_tokens":500000,"messages":[]}`)
+	outOver, resOver := clampOutboundMaxOutputTokens(overBody, incompleteProtocolOpenAIChat, 393_216)
+	require.True(t, resOver.Clamped)
+	require.Equal(t, int64(393_216), gjson.GetBytes(outOver, "max_tokens").Int())
+
+	// Non-DeepSeek mapped upstream model still takes precedence over DeepSeek originalModel.
+	customAcc := &Account{
+		ID:       99,
+		Platform: PlatformOpenAI,
+		Extra: map[string]any{
+			UpstreamModelMetadataExtraKey: map[string]any{
+				"models": map[string]any{
+					"custom-upstream-model": map[string]any{"max_output_tokens": 16_384},
+				},
+			},
+		},
+	}
+	capVal, src := resolveEffectiveMaxOutputTokensCap(context.Background(), settingSvc, billingSvc, customAcc, "custom-upstream-model", "deepseek-v4.1-flash")
+	require.Equal(t, 16_384, capVal)
+	require.Equal(t, "model", src)
+}
