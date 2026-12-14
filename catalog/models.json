@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-11",
+  "updated_at": "2026-12-14",
   "models": {
     "deepseek-flash": {
       "display_name": "DeepSeek V4.1 Flash",
@@ -93,6 +93,36 @@
         "max"
       ],
       "family": "deepseek-v4.1"
+    },
+    "deepseek-v4.1-flash-1214": {
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "description": "DeepSeek-V4.1-Flash with 1M context, 384K max output, thinking/non-thinking modes, and image understanding. Official model name is deepseek-flash.",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "reasoning": true,
+      "tool_call": true,
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "family": "deepseek-v4.1",
+      "release_date": "2026-12-14",
+      "reference_pricing": {
+        "unit": "USD/1M tokens",
+        "input": 0.15,
+        "output": 0.6,
+        "cache_read": 0.003
+      }
     },
     "deepseek-v4.1-flash-expires-on-0910": {
       "display_name": "DeepSeek V4.1 Flash (expires 0910)",

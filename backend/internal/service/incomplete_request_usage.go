@@ -500,9 +500,12 @@ func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incomplete
 
 // resolveModelMaxOutputTokens looks up the physical max_output_tokens of a model
 // deterministically per candidate: for each candidate model (typically upstreamModel
-// followed by originalModel), it checks PricingService.GetIdentifiedModelPricing
-// first and then account-level upstream_model_metadata before advancing to the next
-// fallback candidate. Returns 0 when unknown.
+// followed by originalModel), it honors authoritative first-party built-in catalog
+// metadata first (preventing third-party models.dev reseller copies such as Azure's
+// 128K entry for deepseek-v4.1-flash or stale account snapshots from shadowing
+// vendor-verified limits), then checks PricingService.GetIdentifiedModelPricing,
+// account-level upstream_model_metadata, and non-authoritative built-in metadata
+// before advancing to the next fallback candidate. Returns 0 when unknown.
 func resolveModelMaxOutputTokens(billing *BillingService, account *Account, models ...string) int {
 	var ps *PricingService
 	if billing != nil && billing.pricingService != nil {
@@ -516,6 +519,13 @@ func resolveModelMaxOutputTokens(billing *BillingService, account *Account, mode
 		m := strings.TrimSpace(raw)
 		if m == "" {
 			continue
+		}
+		builtinMeta, hasBuiltin := builtinModelCatalogMetadata(m)
+		if hasBuiltin && builtinMeta.Authoritative && builtinMeta.MaxOutputTokens > 0 {
+			if builtinMeta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
+				return maxIncompleteOutputTokensHardCap
+			}
+			return int(builtinMeta.MaxOutputTokens)
 		}
 		if ps != nil {
 			if p := ps.GetIdentifiedModelPricing(m); p != nil && p.MaxOutputTokens > 0 {
@@ -539,11 +549,11 @@ func resolveModelMaxOutputTokens(billing *BillingService, account *Account, mode
 				}
 			}
 		}
-		if meta, ok := builtinModelCatalogMetadata(m); ok && meta.MaxOutputTokens > 0 {
-			if meta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
+		if hasBuiltin && builtinMeta.MaxOutputTokens > 0 {
+			if builtinMeta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
 				return maxIncompleteOutputTokensHardCap
 			}
-			return int(meta.MaxOutputTokens)
+			return int(builtinMeta.MaxOutputTokens)
 		}
 	}
 	return 0
