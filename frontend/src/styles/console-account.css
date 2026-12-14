@@ -65,7 +65,7 @@
   width: 48px;
   height: 48px;
   border: 1px solid var(--signal-line);
-  border-radius: 6px;
+  border-radius: 12px;
   background: var(--signal-accent-soft);
   color: var(--signal-accent);
   box-shadow: none;
@@ -109,6 +109,7 @@
 .signal-account-support {
   padding: 16px;
   border-left: 2px solid var(--signal-accent);
+  border-radius: 0 10px 10px 0;
   background: var(--signal-accent-soft);
   overflow-wrap: anywhere;
 }
@@ -188,10 +189,6 @@
 
 .console-signal .signal-account-page :is(.border-gray-100, .border-gray-200, .border-primary-200) {
   border-color: var(--signal-line);
-}
-
-.console-signal .signal-account-page .rounded-xl {
-  border-radius: 6px;
 }
 
 .console-signal .signal-redeem > .border-red-200 {

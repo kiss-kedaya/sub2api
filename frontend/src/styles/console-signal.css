@@ -20,9 +20,14 @@
   margin-inline: auto;
 }
 
-/* Legacy .btn / .input radius follows the Appearance radius, like UButton / UInput. */
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.btn, .btn-icon, .input, .dropdown) {
-  border-radius: calc(var(--ui-radius) * 1.5);
+/* Legacy .btn / .input radius scales gracefully with squircle curvature. */
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.btn, .btn-icon, .input) {
+  border-radius: calc(var(--ui-radius) * 2.5);
+  letter-spacing: 0;
+}
+
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .dropdown {
+  border-radius: calc(var(--ui-radius) * 3);
   letter-spacing: 0;
 }
 
@@ -48,6 +53,13 @@
   color: var(--signal-muted);
 }
 
+.dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .btn-primary:disabled {
+  background: var(--signal-raised);
+  color: var(--signal-muted);
+  box-shadow: inset 0 0 0 1px var(--signal-control-line);
+  opacity: 1;
+}
+
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .input {
   border-color: var(--signal-control-line);
   background: var(--signal-surface);
@@ -59,7 +71,7 @@
 
 /* Page-level panels let the ink painting show through at night; popovers stay opaque. */
 .console-signal :is(.card, .glass-card, .card-glass, .table-container) {
-  border-radius: calc(var(--ui-radius) * 2);
+  border-radius: calc(var(--ui-radius) * 3.5);
   border-color: var(--signal-line);
   background: var(--signal-page-surface, var(--signal-surface));
   box-shadow: none;
@@ -154,7 +166,7 @@
 :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content, .dialog-container) {
   background: var(--signal-surface);
   border: 1px solid var(--signal-line);
-  border-radius: calc(var(--ui-radius) * 2);
+  border-radius: calc(var(--ui-radius) * 3.5);
   color: var(--signal-text);
 }
 
@@ -175,7 +187,7 @@
 }
 
 :is(.console-signal, body:has(.console-signal) > .modal-overlay) .select-trigger {
-  border-radius: calc(var(--ui-radius) * 1.5);
+  border-radius: calc(var(--ui-radius) * 2.5);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -198,7 +210,7 @@
 }
 
 body:has(.console-signal) > .select-dropdown-portal {
-  border-radius: calc(var(--ui-radius) * 1.5);
+  border-radius: calc(var(--ui-radius) * 3);
   background: var(--signal-surface);
   border-color: var(--signal-line);
 }
@@ -231,9 +243,16 @@ body:has(.console-signal) > .select-dropdown-portal .select-option-selected {
   color: var(--signal-accent);
 }
 
-html .console-signal .signal-main :is(.date-picker-trigger, .date-picker-dropdown, .date-picker-input) {
+html .console-signal .signal-main :is(.date-picker-trigger, .date-picker-input) {
   border-color: var(--signal-control-line);
-  border-radius: calc(var(--ui-radius) * 1.5);
+  border-radius: calc(var(--ui-radius) * 2.5);
+  background: var(--signal-surface);
+  color: var(--signal-text);
+}
+
+html .console-signal .signal-main .date-picker-dropdown {
+  border-color: var(--signal-control-line);
+  border-radius: calc(var(--ui-radius) * 3);
   background: var(--signal-surface);
   color: var(--signal-text);
 }

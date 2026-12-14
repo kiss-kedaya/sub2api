@@ -1,7 +1,7 @@
 <template>
   <div
     :class="[
-      'payment-subscription-plan group relative flex flex-col overflow-hidden rounded-lg border transition-colors duration-150 hover:border-accented',
+      'payment-subscription-plan group relative flex flex-col overflow-hidden rounded-2xl border transition-colors duration-150 hover:border-accented',
       borderClass,
       'bg-default',
     ]"
@@ -43,7 +43,7 @@
       </div>
 
       <!-- Group quota info (compact) -->
-      <div class="payment-subscription-plan__quota mb-3 grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 text-xs ring ring-default">
+      <div class="payment-subscription-plan__quota mb-3 grid grid-cols-2 gap-x-3 gap-y-1 rounded-xl bg-muted px-3 py-2 text-xs ring ring-default">
         <div class="flex items-center justify-between">
           <span class="text-dimmed">{{ t('payment.planCard.rate') }}</span>
           <span class="font-medium tabular-nums text-default">{{ rateDisplay }}</span>

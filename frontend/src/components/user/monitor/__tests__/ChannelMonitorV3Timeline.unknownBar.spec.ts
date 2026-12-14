@@ -256,6 +256,34 @@ describe('ChannelMonitorV3Timeline time alignment', () => {
     expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
   })
 
+  it('keeps bar geometry stationary on hover without scale or lift transforms', async () => {
+    const wrapper = mountTimeline(Array.from({ length: 18 }, (_, index) => recentBucket(index)))
+    const slots = wrapper.findAll('.v3-bar-slot')
+    await slots[8].trigger('mouseenter')
+
+    expect(slots[8].get('button').classes()).toContain('is-active')
+    expect(slots[7].get('button').classes()).toContain('is-neighbor')
+    expect(slots[9].get('button').classes()).toContain('is-neighbor')
+    expect(slots[0].get('button').classes()).toContain('is-pressed')
+
+    for (const visual of wrapper.findAll('.v3-bar-visual')) {
+      const style = visual.attributes('style') ?? ''
+      expect(style).not.toContain('--bar-scale-y')
+      expect(style).not.toContain('--bar-scale-x')
+      expect(style).not.toContain('--bar-lift')
+      expect(style).not.toContain('scaleY')
+      expect(style).not.toContain('translateY')
+    }
+  })
+
+  it('does not dim occupied bars when hovering an empty leading slot', async () => {
+    const wrapper = mountTimeline(Array.from({ length: 5 }, (_, index) => recentBucket(index)))
+    const slots = wrapper.findAll('.v3-bar-slot')
+    await slots[0].trigger('mouseenter')
+    expect(slots[13].get('button').classes()).not.toContain('is-pressed')
+    expect(slots[13].get('button').classes()).not.toContain('is-neighbor')
+  })
+
   it('attaches global dismiss listeners only while a bar is active and detaches on blur/unmount', async () => {
     const docAdd = vi.spyOn(document, 'addEventListener')
     const docRemove = vi.spyOn(document, 'removeEventListener')

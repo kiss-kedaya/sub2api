@@ -1322,7 +1322,7 @@ onUnmounted(() => {
 .deposit-view { width: 100%; max-width: 76rem; margin: 0 auto; padding: clamp(1rem, 2.4vw, 2rem); color: var(--signal-text, inherit); }
 .deposit-view__header { margin-bottom: 1.5rem; }
 .deposit-view__layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 1.25rem; align-items: start; }
-.deposit-view__funding, .deposit-view__guide { min-width: 0; border: 1px solid var(--ui-border); border-radius: 8px; padding: 1.5rem; background: var(--ui-bg); box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
+.deposit-view__funding, .deposit-view__guide { min-width: 0; border: 1px solid var(--ui-border); border-radius: 16px; padding: 1.5rem; background: var(--ui-bg); box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .deposit-view h2 { font-size: .9375rem; line-height: 1.5; font-weight: 650; }
 .deposit-view__section-head { display: flex; align-items: center; gap: .625rem; margin-bottom: 1rem; }
 .deposit-view__section-head--network { flex-wrap: wrap; }
@@ -1330,32 +1330,32 @@ onUnmounted(() => {
 .deposit-view__section-head--address { padding-top: 1.25rem; margin-top: 1.5rem; border-top: 1px solid var(--signal-line, var(--ui-border)); }
 .deposit-view__step { color: var(--signal-muted, var(--ui-text-muted)); font: .75rem ui-monospace, monospace; }
 .deposit-view__chains { display: flex; flex-wrap: wrap; gap: .5rem; }
-.deposit-view__chain { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .3rem; min-height: 2.5rem; padding: .55rem .875rem; border: 1px solid var(--ui-border-accented); border-radius: 6px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__chain { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .3rem; min-height: 2.5rem; padding: .55rem .875rem; border: 1px solid var(--ui-border-accented); border-radius: 12px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__chain:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; }
-.deposit-view__chain--active { border-color: var(--signal-accent, var(--ui-primary)); background: var(--signal-accent-soft, color-mix(in oklab, var(--ui-primary) 10%, transparent)); font-weight: 600; }
+.deposit-view__chain--active { border-color: var(--signal-accent, var(--ui-primary)); background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 7%, var(--ui-bg)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 40%, transparent); font-weight: 600; }
 .deposit-view__chain-head { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 /* 每个网络卡片下的到账预估，跟着徽标一起回答「多久到」。 */
 .deposit-view__chain-eta { color: var(--signal-muted, var(--ui-text-muted)); font-size: .6875rem; font-weight: 400; line-height: 1.4; }
 .deposit-view__network-dot { width: .375rem; height: .375rem; flex-shrink: 0; border-radius: 50%; background: var(--signal-muted, var(--ui-text-muted)); }
 .deposit-view__chain--active .deposit-view__network-dot { background: var(--signal-accent, var(--ui-primary)); }
-.deposit-view__eta-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .75rem 1rem; margin-top: .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 26%, transparent); border-radius: .5rem; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); font-size: .75rem; line-height: 1.7; }
+.deposit-view__eta-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .75rem 1rem; margin-top: .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 26%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); font-size: .75rem; line-height: 1.7; }
 .deposit-view__eta-mark { display: grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; margin-top: .15rem; border: 1px solid var(--signal-accent, var(--ui-primary)); border-radius: 50%; color: var(--signal-accent, var(--ui-primary)); font-size: .6875rem; font-weight: 700; }
-.deposit-view__instant-rule { margin-top: .75rem; padding: .625rem .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 24%, transparent); border-radius: .5rem; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.7; }
+.deposit-view__instant-rule { margin-top: .75rem; padding: .625rem .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 24%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.7; }
 .deposit-view__assets { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
-.deposit-view__asset { display: inline-flex; align-items: center; justify-content: center; min-height: 2.25rem; padding: .45rem .75rem; border: 1px solid var(--ui-border); border-radius: 6px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__asset { display: inline-flex; align-items: center; justify-content: center; min-height: 2.25rem; padding: .45rem .75rem; border: 1px solid var(--ui-border); border-radius: 10px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__asset:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; }
-.deposit-view__asset--active { border-color: var(--signal-accent, var(--ui-primary)); background: var(--signal-accent-soft, color-mix(in oklab, var(--ui-primary) 10%, transparent)); font-weight: 600; }
+.deposit-view__asset--active { border-color: var(--signal-accent, var(--ui-primary)); background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 7%, var(--ui-bg)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 40%, transparent); font-weight: 600; }
 .deposit-view__token { padding: .15rem .5rem; border-radius: .375rem; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .6875rem; font-weight: 600; }
 .deposit-view__address-block { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 .deposit-view__qr-wrap { text-align: center; }
-.deposit-view__qr { width: 12.5rem; min-height: 12.5rem; display: grid; place-items: center; border: 1px solid var(--ui-border); border-radius: 8px; background: white; color: #334155; overflow: hidden; }
+.deposit-view__qr { width: 12.5rem; min-height: 12.5rem; display: grid; place-items: center; border: 1px solid var(--ui-border); border-radius: 12px; background: white; color: #334155; overflow: hidden; }
 .deposit-view__qr canvas { display: block; max-width: 100%; height: auto !important; }
 .deposit-view__qr-wrap p { margin-top: .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
 .deposit-view__label { display: block; margin: .2rem 0 .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
-.deposit-view__address { display: block; padding: .875rem; min-width: 0; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg-muted); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; user-select: all; }
+.deposit-view__address { display: block; padding: .875rem; min-width: 0; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-muted); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; user-select: all; }
 .deposit-view__copy { width: 100%; min-height: 2.75rem; margin-top: .75rem; }
 .deposit-view__copy-status { margin-top: .75rem; font-size: .75rem; line-height: 1.7; color: var(--signal-muted, var(--ui-text-muted)); }
-.deposit-view__notice, .deposit-view__network-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .875rem 1rem; margin-top: 1.5rem; border: 1px solid #d9770638; border-radius: .5rem; background: #d977060a; font-size: .75rem; line-height: 1.7; }
+.deposit-view__notice, .deposit-view__network-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .875rem 1rem; margin-top: 1.5rem; border: 1px solid #d9770638; border-radius: 12px; background: #d977060a; font-size: .75rem; line-height: 1.7; }
 .deposit-view__network-notice { margin-top: .75rem; }
 .deposit-view__notice-mark { display: grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; margin-top: .15rem; border: 1px solid #d97706; border-radius: 50%; color: #d97706; font-size: .6875rem; font-weight: 700; }
 .deposit-view__terms { margin-top: 1rem; }
@@ -1367,7 +1367,7 @@ onUnmounted(() => {
 .deposit-view__terms dd.deposit-view__settlement { font-size: .9375rem; line-height: 1.55; font-weight: 600; }
 .deposit-view__terms dd .deposit-view__bonus-badge { display: flex; align-items: center; width: fit-content; margin-top: .375rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .deposit-view__reference { margin-top: .75rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; font-variant-numeric: tabular-nums; line-height: 1.6; }
-.deposit-view__confirmation { display: flex; align-items: flex-start; gap: .625rem; margin-top: .5rem; padding: 1rem; border-radius: .5rem; background: color-mix(in oklab, var(--app-amount-positive) 7%, transparent); }
+.deposit-view__confirmation { display: flex; align-items: flex-start; gap: .625rem; margin-top: .5rem; padding: 1rem; border-radius: 12px; background: color-mix(in oklab, var(--app-amount-positive) 7%, transparent); }
 .deposit-view__confirmation-dot { width: .375rem; height: .375rem; flex-shrink: 0; margin-top: .4rem; background: var(--app-amount-positive); border-radius: 50%; }
 .deposit-view__confirmation strong { font-size: .8125rem; font-weight: 600; }
 .deposit-view__confirmation p { margin-top: .4rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.7; }
@@ -1378,9 +1378,9 @@ onUnmounted(() => {
 .deposit-view__toolbar { display: flex; flex-direction: column; gap: .75rem; }
 .deposit-view__filter-notes { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
 .deposit-view__filter-note { margin: 0; color: var(--ui-text-muted); font-size: .75rem; line-height: 1.5; }
-.deposit-view__history-error { margin: 0; padding: .5rem .75rem; border: 1px solid color-mix(in oklab, var(--signal-amber, #d97706) 35%, transparent); border-radius: .5rem; background: color-mix(in oklab, var(--signal-amber, #d97706) 8%, transparent); color: var(--signal-amber, #b45309); font-size: .8125rem; line-height: 1.55; }
+.deposit-view__history-error { margin: 0; padding: .5rem .75rem; border: 1px solid color-mix(in oklab, var(--signal-amber, #d97706) 35%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-amber, #d97706) 8%, transparent); color: var(--signal-amber, #b45309); font-size: .8125rem; line-height: 1.55; }
 
-.deposit-view__pending { display: flex; align-items: center; gap: .625rem; min-width: 0; padding: .625rem .875rem; border: 1px solid color-mix(in oklab, #d97706 30%, var(--ui-border)); border-radius: .5rem; background: color-mix(in oklab, #d97706 7%, var(--ui-bg)); font-size: .8125rem; line-height: 1.55; }
+.deposit-view__pending { display: flex; align-items: center; gap: .625rem; min-width: 0; padding: .625rem .875rem; border: 1px solid color-mix(in oklab, #d97706 30%, var(--ui-border)); border-radius: 12px; background: color-mix(in oklab, #d97706 7%, var(--ui-bg)); font-size: .8125rem; line-height: 1.55; }
 .deposit-view__pending-dot { width: .5rem; height: .5rem; flex-shrink: 0; border-radius: 50%; background: #d97706; box-shadow: 0 0 0 3px color-mix(in oklab, #d97706 20%, transparent); animation: deposit-view-pulse 1.8s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)) infinite; }
 .deposit-view__pending-body { min-width: 0; flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
 .deposit-view__pending-body strong { font-size: .8125rem; font-weight: 600; color: var(--ui-text-highlighted); }
@@ -1390,13 +1390,13 @@ onUnmounted(() => {
 
 /* 记录行明细：状态说明条、确认进度与交易哈希胶囊。 */
 .deposit-view__details { display: flex; flex-direction: column; align-items: flex-start; gap: .625rem; margin-top: .625rem; width: 100%; }
-.deposit-view__callout { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; width: 100%; max-width: 38rem; padding: .5rem .75rem; border-radius: .375rem; border: 1px solid var(--ui-border); border-inline-start-width: 3px; background: var(--ui-bg-muted); }
+.deposit-view__callout { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; width: 100%; max-width: 38rem; padding: .5rem .75rem; border-radius: 10px; border: 1px solid var(--ui-border); border-inline-start-width: 3px; background: var(--ui-bg-muted); }
 .deposit-view__callout--revoked { border-color: color-mix(in oklab, var(--app-amount-reversal) 24%, var(--ui-border)); border-inline-start-color: var(--app-amount-reversal); background: color-mix(in oklab, var(--app-amount-reversal) 6%, var(--ui-bg)); }
 .deposit-view__callout--warning { border-color: color-mix(in oklab, #d97706 26%, var(--ui-border)); border-inline-start-color: #d97706; background: color-mix(in oklab, #d97706 6%, var(--ui-bg)); }
 .deposit-view__callout--neutral { border-color: var(--ui-border); border-inline-start-color: var(--ui-border-accented); background: var(--ui-bg-muted); }
 
 .deposit-view__transaction { width: 100%; max-width: 100%; }
-.deposit-view__hash-row { display: inline-flex; align-items: center; gap: .25rem; max-width: min(100%, 28rem); padding: .15rem .2rem .15rem .6rem; border: 1px solid var(--ui-border); border-radius: .375rem; background: var(--ui-bg-muted); transition: border-color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__hash-row { display: inline-flex; align-items: center; gap: .25rem; max-width: min(100%, 28rem); padding: .15rem .2rem .15rem .6rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-bg-muted); transition: border-color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__hash { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: .75rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ui-text-muted); }
 a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__hash-ext { width: .75rem; height: .75rem; flex: 0 0 auto; color: var(--ui-text-dimmed); transition: color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); pointer-events: none; }

@@ -6,11 +6,11 @@
     <template v-if="outcome === 'success'">
       <div class="payment-status-card card p-6">
         <div class="flex flex-col items-center space-y-4 py-4">
-          <div class="flex size-14 items-center justify-center rounded-lg bg-success/10">
+          <div class="flex size-14 items-center justify-center rounded-xl bg-success/10">
             <Icon name="check" size="lg" class="text-green-500" />
           </div>
           <p class="text-base font-semibold text-highlighted">{{ props.orderType === 'subscription' ? t('payment.result.subscriptionSuccess') : t('payment.result.success') }}</p>
-          <div v-if="paidOrder" class="w-full rounded-md bg-muted p-4 ring ring-default">
+          <div v-if="paidOrder" class="w-full rounded-xl bg-muted p-4 ring ring-default">
             <div class="space-y-2 text-sm">
               <div class="flex justify-between">
                 <span class="text-muted">{{ t('payment.orders.orderId') }}</span>
@@ -39,7 +39,7 @@
     <template v-else-if="outcome === 'cancelled'">
       <div class="payment-status-card card p-6">
         <div class="flex flex-col items-center space-y-4 py-4">
-          <div class="flex size-14 items-center justify-center rounded-lg bg-elevated">
+          <div class="flex size-14 items-center justify-center rounded-xl bg-elevated">
             <Icon name="x" size="xl" class="text-dimmed" :stroke-width="2" />
           </div>
           <p class="text-base font-semibold text-highlighted">{{ t('payment.qr.cancelled') }}</p>
@@ -53,7 +53,7 @@
     <template v-else-if="outcome === 'expired'">
       <div class="payment-status-card card p-6">
         <div class="flex flex-col items-center space-y-4 py-4">
-          <div class="flex size-14 items-center justify-center rounded-lg bg-warning/10">
+          <div class="flex size-14 items-center justify-center rounded-xl bg-warning/10">
             <Icon name="clock" size="xl" class="text-orange-500" :stroke-width="2" />
           </div>
           <p class="text-base font-semibold text-highlighted">{{ t('payment.qr.expired') }}</p>
@@ -76,7 +76,7 @@
             ></div>
             <div
               v-else
-              class="flex size-12 items-center justify-center rounded-lg bg-[#00AEEF]/10"
+              class="flex size-12 items-center justify-center rounded-xl bg-[#00AEEF]/10"
             >
               <Icon name="checkCircle" size="lg" class="text-[#00AEEF]" />
             </div>
@@ -124,7 +124,7 @@
                 <span class="font-semibold tabular-nums text-highlighted">{{ countdownDisplay }}</span>
               </div>
             </div>
-            <div :class="['relative rounded-lg border-2 p-4', qrBorderClass]">
+            <div :class="['relative rounded-xl border-2 p-4', qrBorderClass]">
               <canvas ref="qrCanvas" class="mx-auto"></canvas>
               <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <span :class="['rounded-full p-2 shadow-sm ring-2 ring-white', qrLogoBgClass]">

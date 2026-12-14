@@ -1770,7 +1770,7 @@ onUnmounted(() => {
 
 /* Card surface shared by the page sections (native elements: the specs shallow-mount). */
 .pay-card {
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--ui-bg);
   box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05));
 }
@@ -1815,7 +1815,7 @@ onUnmounted(() => {
 .recharge-center-channel-btn { display: inline-flex; min-height: 36px; max-width: 100%; align-items: center; padding: 6px 12px; border: 1px solid var(--ui-border-accented); border-radius: 10px; background: var(--ui-bg); color: var(--ui-text-muted); font-size: 13px; font-weight: 500; line-height: 1.3; text-align: left; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
 .recharge-center-channel-btn:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
 .recharge-center-channel-btn--active { border-color: var(--payment-accent); background: var(--payment-accent-soft); color: var(--payment-text); font-weight: 600; }
-.signal-tool-button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border-radius: 6px; color: var(--ui-text-highlighted); background: var(--ui-bg); box-shadow: inset 0 0 0 1px var(--ui-border-accented); font-size: 13px; font-weight: 500; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.signal-tool-button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border-radius: 10px; color: var(--ui-text-highlighted); background: var(--ui-bg); box-shadow: inset 0 0 0 1px var(--ui-border-accented); font-size: 13px; font-weight: 500; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 @media (hover: hover) and (pointer: fine) {
   .signal-tool-button:hover { background: var(--ui-bg-elevated); }
   .recharge-center-channel-btn:hover { color: var(--payment-text); background: var(--ui-bg-elevated); }
@@ -1825,26 +1825,26 @@ onUnmounted(() => {
 
 .signal-payment :deep(.payment-amount-input),
 .signal-payment :deep(.payment-method-selector) { color: var(--payment-text); }
-.signal-payment :deep(.payment-amount-input__grid) { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.signal-payment :deep(.payment-amount-input__option) { min-width: 0; min-height: 44px; padding: 9px 10px; border-width: 1px; border-radius: 6px; font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 550; }
-.signal-payment :deep(.payment-method-selector__grid) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.signal-payment :deep(.payment-method-selector__option) { min-height: 62px; height: auto; padding: 12px 46px 12px 16px; border-radius: 6px; box-shadow: none; }
+.signal-payment :deep(.payment-amount-input__grid) { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.signal-payment :deep(.payment-amount-input__option) { min-width: 0; min-height: 46px; padding: 10px 12px; border-width: 1px; border-radius: 12px; font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 550; }
+.signal-payment :deep(.payment-method-selector__grid) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.signal-payment :deep(.payment-method-selector__option) { min-height: 64px; height: auto; padding: 13px 48px 13px 16px; border-radius: 12px; box-shadow: none; }
 .signal-payment :deep(.payment-method-selector__option > span) { justify-content: flex-start; }
-.signal-payment :deep(.payment-method-selector__option::after) { content: ''; position: absolute; right: 18px; top: calc(50% - 7px); width: 14px; height: 14px; border: 1px solid var(--signal-control-line); border-radius: 9999px; corner-shape: round; }
-.signal-payment :deep(.payment-method-selector__option[aria-pressed='true']::after) { border: 4px solid var(--payment-accent); background: var(--payment-surface); }
-.signal-payment :deep(.payment-method-selector__option[aria-pressed='true']) { border-color: var(--payment-accent); color: var(--payment-text); background: var(--payment-accent-soft); box-shadow: inset 0 -2px var(--payment-accent); }
+.signal-payment :deep(.payment-method-selector__option::after) { content: ''; position: absolute; right: 18px; top: calc(50% - 8px); width: 16px; height: 16px; border: 1.5px solid var(--signal-control-line); border-radius: 9999px; corner-shape: round; transition: border-color 150ms ease, border-width 150ms ease, background-color 150ms ease; }
+.signal-payment :deep(.payment-method-selector__option[aria-pressed='true']::after) { border: 5px solid var(--payment-accent); background: var(--payment-surface); }
+.signal-payment :deep(.payment-method-selector__option[aria-pressed='true']) { border-color: var(--payment-accent); color: var(--payment-text); background: color-mix(in oklab, var(--payment-accent) 7%, var(--payment-surface)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--payment-accent) 45%, transparent), 0 2px 8px -4px color-mix(in oklab, var(--payment-accent) 22%, transparent); }
 
 .signal-payment :deep(.payment-status-card),
-.signal-payment :deep(.payment-subscription-plan) { border: 0; border-radius: 8px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
+.signal-payment :deep(.payment-subscription-plan) { border: 0; border-radius: 16px; background: var(--ui-bg); box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .signal-payment :deep(.payment-status-panel) { width: min(100%, 620px); margin-inline: auto; }
-.signal-payment :deep(.payment-status-card .rounded-xl) { border: 1px solid var(--ui-border); border-radius: 6px; background: var(--payment-muted-bg); }
+.signal-payment :deep(.payment-status-card .rounded-xl) { border: 1px solid var(--ui-border); border-radius: 12px; background: var(--payment-muted-bg); }
 .signal-payment :deep(.payment-subscription-plan) { transform: none; }
 @media (hover: hover) and (pointer: fine) {
   .signal-payment :deep(.payment-subscription-plan:hover) { transform: none; box-shadow: 0 0 0 1px var(--ui-border-accented), var(--app-shadow-card, 0 1px 3px rgba(10, 10, 10, 0.08)); }
 }
 .signal-payment :deep(.payment-subscription-plan > div:first-child) { height: 3px; background: var(--payment-accent); }
-.signal-payment :deep(.payment-subscription-plan__quota) { border: 1px solid var(--ui-border); border-radius: 6px; background: var(--payment-muted-bg); }
-.signal-payment :deep(.payment-subscription-plan__action) { border-radius: 6px; box-shadow: none; transform: none; scale: none; }
+.signal-payment :deep(.payment-subscription-plan__quota) { border: 1px solid var(--ui-border); border-radius: 12px; background: var(--payment-muted-bg); }
+.signal-payment :deep(.payment-subscription-plan__action) { border-radius: 12px; box-shadow: none; transform: none; scale: none; }
 
 .recharge-center-shell:fullscreen { display: flex; height: 100dvh; width: 100vw; flex-direction: column; border-radius: 0; }
 .recharge-center-shell:fullscreen .recharge-center-frame { min-height: 0; flex: 1; }

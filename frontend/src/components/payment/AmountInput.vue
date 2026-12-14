@@ -27,7 +27,7 @@
           type="button"
           :aria-pressed="modelValue === amt"
           :class="[
-            'payment-amount-input__option rounded-lg border-2 px-4 py-3 text-center font-medium tabular-nums transition-colors',
+            'payment-amount-input__option rounded-xl border-2 px-4 py-3 text-center font-medium tabular-nums transition-[border-color,background-color,box-shadow,color] duration-150',
             modelValue === amt
               ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-900/40 dark:text-primary-300'
               : 'border-default bg-default text-default hover:border-accented',

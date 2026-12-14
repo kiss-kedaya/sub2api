@@ -479,7 +479,7 @@ onMounted(() => {
   flex: 0 0 auto;
   place-items: center;
   border: 1px solid var(--subscriptions-line);
-  border-radius: 6px;
+  border-radius: 12px;
   color: var(--subscriptions-accent);
   background: var(--subscriptions-surface);
 }
@@ -494,7 +494,7 @@ onMounted(() => {
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--subscriptions-line);
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--subscriptions-surface);
   box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05));
 }
@@ -536,7 +536,7 @@ onMounted(() => {
   gap: 5px;
   padding: 5px 9px;
   border: 1px solid var(--subscriptions-accent);
-  border-radius: 5px;
+  border-radius: 10px;
   color: var(--subscriptions-accent) !important;
   background: var(--subscriptions-surface) !important;
   font-size: 12px;
@@ -564,14 +564,14 @@ onMounted(() => {
   min-height: 104px;
   padding: 20px;
   border: 1px dashed var(--subscriptions-line);
-  border-radius: 6px;
+  border-radius: 12px;
   background: var(--subscriptions-accent-soft);
 }
 
 .signal-subscriptions-empty {
   padding: 56px 20px;
   border: 1px solid var(--subscriptions-line);
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--subscriptions-surface);
   box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05));
   text-align: center;
