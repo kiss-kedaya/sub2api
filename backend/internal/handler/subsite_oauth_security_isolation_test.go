@@ -2125,7 +2125,7 @@ func (r *rolePromotingOnSecondGetUserRepo) GetByID(ctx context.Context, id int64
 	}
 	if r.getCalls.Add(1) >= 2 {
 		// Simulate role promotion in DB between initial check and finalizePendingOAuthBindOn2FAComplete reload.
-		_, _ = r.oauthPendingFlowUserRepo.client.ExecContext(ctx, `UPDATE users SET role = $1, updated_at = $2 WHERE id = $3`, service.RoleAdmin, time.Now().UTC(), id)
+		_, _ = r.client.ExecContext(ctx, `UPDATE users SET role = $1, updated_at = $2 WHERE id = $3`, service.RoleAdmin, time.Now().UTC(), id)
 		u.Role = service.RoleAdmin
 	}
 	return u, nil
