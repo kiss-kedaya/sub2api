@@ -7,6 +7,8 @@ const {
   showSuccessMock,
   showErrorMock,
   listUsageMock,
+  listUsageErrorsMock,
+  getUsageErrorDetailMock,
   getUsageStatsMock,
   getUsageTrendMock,
   getUsageModelsMock,
@@ -22,6 +24,8 @@ const {
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   listUsageMock: vi.fn(),
+  listUsageErrorsMock: vi.fn(),
+  getUsageErrorDetailMock: vi.fn(),
   getUsageStatsMock: vi.fn(),
   getUsageTrendMock: vi.fn(),
   getUsageModelsMock: vi.fn(),
@@ -60,6 +64,8 @@ vi.mock('@/stores', () => ({
 vi.mock('@/api/subsiteAdmin', () => ({
   subsiteAdminAPI: {
     listUsage: (...args: unknown[]) => listUsageMock(...args),
+    listUsageErrors: (...args: unknown[]) => listUsageErrorsMock(...args),
+    getUsageErrorDetail: (...args: unknown[]) => getUsageErrorDetailMock(...args),
     getUsageStats: (...args: unknown[]) => getUsageStatsMock(...args),
     getUsageTrend: (...args: unknown[]) => getUsageTrendMock(...args),
     getUsageModels: (...args: unknown[]) => getUsageModelsMock(...args),
@@ -123,6 +129,7 @@ function mountPanel() {
             'showUpstreamAuditFilter',
             'showBillingModeFilter',
             'showExcelExport',
+            'showUsageDetailFilters',
           ],
           emits: ['query', 'refresh', 'reset', 'export-csv', 'date-range-change'],
           template: '<div data-testid="usage-filters-stub"><slot name="after-reset" /></div>',
@@ -132,6 +139,12 @@ function mountPanel() {
           props: ['data', 'loading', 'columns', 'showAccountBilling', 'showUpstreamEndpoint', 'ownerCostLabel'],
           emits: ['sort', 'user-click'],
           template: '<div data-testid="usage-table-stub"><button data-testid="trigger-user-click" @click="$emit(\'user-click\', 910001)">user</button></div>',
+        },
+        UserErrorRequestsTable: {
+          name: 'UserErrorRequestsTable',
+          props: ['rows', 'total', 'loading', 'page', 'pageSize', 'pageSizeOptions', 'showUserColumn', 'userColumnLabel', 'fetchDetailFn', 'detailLabels', 'flat'],
+          emits: ['update:page', 'update:pageSize', 'sort', 'user-click'],
+          template: '<div data-testid="user-error-requests-table-stub"><button data-testid="trigger-error-user-click" @click="$emit(\'user-click\', 910002)">err-user</button></div>',
         },
         Pagination: {
           props: ['page', 'total', 'pageSize'],
@@ -159,6 +172,29 @@ describe('SubsiteUsagePanel', () => {
           actual_cost: 0.02,
           total_cost: 0.015,
           created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    listUsageErrorsMock.mockResolvedValue({
+      items: [
+        {
+          id: 8001,
+          user_id: 910002,
+          user_email: 'buyer@sub.test',
+          model: 'claude-sonnet-4-6',
+          inbound_endpoint: '/v1/messages',
+          status_code: 502,
+          category: 'upstream',
+          platform: 'anthropic',
+          message: 'upstream failed',
+          key_name: 'buyer-key',
+          key_deleted: false,
+          is_self_operated: false,
+          created_at: '2026-10-01T01:00:00Z',
         },
       ],
       total: 1,
@@ -431,6 +467,54 @@ describe('SubsiteUsagePanel', () => {
     await flushPromises()
     expect(updateBrandMock).toHaveBeenCalledWith({ usage_ranking_public_enabled: true })
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.usage.rankingPublicSavedOn')
+    wrapper.unmount()
+  })
+
+  it('lazy-loads customer error requests tab, passes showUserColumn + getUsageErrorDetail, and forwards user click', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(listUsageErrorsMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="subsite-usage-errors-panel"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="subsite-usage-tab-errors"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-usage-errors-panel"]').exists()).toBe(true)
+    expect(listUsageErrorsMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.findComponent({ name: 'UsageFilters' }).props('showUsageDetailFilters')).toBe(false)
+    const table = wrapper.findComponent({ name: 'UserErrorRequestsTable' })
+    expect(table.props('showUserColumn')).toBe(true)
+    expect(table.props('pageSizeOptions')).toEqual([10, 20, 50, 100])
+    expect(table.props('rows')).toHaveLength(1)
+    expect(typeof table.props('fetchDetailFn')).toBe('function')
+
+    await wrapper.get('[data-testid="trigger-error-user-click"]').trigger('click')
+    expect(wrapper.emitted('view-user')).toEqual([[910002]])
+    wrapper.unmount()
+  })
+
+  it('syncs server page/page_size and caps error pagination at 500 pages with a hint', async () => {
+    listUsageErrorsMock.mockResolvedValueOnce({
+      items: [],
+      total: 80000,
+      page: 2,
+      page_size: 50,
+      pages: 1600,
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'UsageFilters' }).props('showUsageDetailFilters')).toBe(true)
+    await wrapper.get('[data-testid="subsite-usage-tab-errors"]').trigger('click')
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'UserErrorRequestsTable' })
+    expect(table.props('page')).toBe(2)
+    expect(table.props('pageSize')).toBe(50)
+    // Capped at 500 * 50 = 25000
+    expect(table.props('total')).toBe(25000)
+    expect(wrapper.find('[data-testid="subsite-usage-errors-cap-hint"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

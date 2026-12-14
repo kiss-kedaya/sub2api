@@ -53,13 +53,15 @@ type OpsErrorLog struct {
 	UpstreamRequestID string `json:"upstream_request_id"`
 	Message           string `json:"message"`
 
-	UserID      *int64 `json:"user_id"`
-	UserEmail   string `json:"user_email"`
-	APIKeyID    *int64 `json:"api_key_id"`
-	AccountID   *int64 `json:"account_id"`
-	AccountName string `json:"account_name"`
-	GroupID     *int64 `json:"group_id"`
-	GroupName   string `json:"group_name"`
+	UserID           *int64 `json:"user_id"`
+	UserEmail        string `json:"user_email"`
+	UserSubsiteID    *int64 `json:"-"`
+	APIKeyID         *int64 `json:"api_key_id"`
+	AccountID        *int64 `json:"account_id"`
+	AccountName      string `json:"account_name"`
+	AccountSubsiteID *int64 `json:"-"`
+	GroupID          *int64 `json:"group_id"`
+	GroupName        string `json:"group_name"`
 
 	ClientIP    *string `json:"client_ip"`
 	RequestPath string  `json:"request_path"`
@@ -101,6 +103,8 @@ type OpsErrorLogDetail struct {
 
 	// vNext metric semantics
 	IsBusinessLimited bool `json:"is_business_limited"`
+	IsCountTokens     bool `json:"-"`
+	ClientStatusCode  *int `json:"-"`
 
 	// Bound (non-deleted) key prefix, snapshotted at error time.
 	APIKeyPrefix string `json:"api_key_prefix,omitempty"`
@@ -136,10 +140,11 @@ type OpsErrorLogFilter struct {
 	ClientRequestID   string
 	UpstreamRequestID string
 
-	// User-scoped filters (used by the user-facing error requests endpoint and
-	// by admin drill-down from the usage page).
-	UserID   *int64
-	APIKeyID *int64
+	// User-scoped filters (used by the user-facing error requests endpoint,
+	// subsite owner usage errors, and admin drill-down from the usage page).
+	UserID        *int64
+	UserSubsiteID *int64
+	APIKeyID      *int64
 
 	// Model matches against requested_model first, then model.
 	Model string

@@ -268,6 +268,7 @@ func ProvideSubsiteAdminHandler(
 func ProvideSubsiteAdminHandlerWithDeps(
 	consoleSvc *service.SubsiteConsoleService,
 	usageSvc *service.UsageService,
+	opsSvc *service.OpsService,
 	channelSvc *service.ChannelService,
 	billingSvc *service.BillingService,
 	pricingSvc *service.PricingService,
@@ -276,6 +277,7 @@ func ProvideSubsiteAdminHandlerWithDeps(
 ) *SubsiteAdminHandler {
 	h := NewSubsiteAdminHandler(consoleSvc)
 	h.SetUsageService(usageSvc)
+	h.SetOpsService(opsSvc)
 	h.SetChannelDeps(channelSvc, billingSvc, pricingSvc)
 	h.SetChannelMonitorV2Deps(channelMonitorV2Svc, settingSvc)
 	return h

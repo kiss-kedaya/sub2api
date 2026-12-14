@@ -91,4 +91,54 @@ describe('user error detail requests', () => {
     expect(wrapper.text()).toContain('usage.errors.status499Label')
     expect(wrapper.text()).not.toContain('usage.errors.categories.upstream')
   })
+
+  it('supports custom fetchDetailFn and shows self-operated metadata only when is_self_operated is true', async () => {
+    const customFetch = vi.fn().mockResolvedValueOnce({
+      ...detail('claude-sonnet-4-5'),
+      user_email: 'buyer@sub.example',
+      request_id: 'req-self-9',
+      duration_ms: 345,
+      is_self_operated: true,
+      account_id: 88,
+      account_name: 'Own Account A',
+      upstream_model: 'claude-sonnet-4-5-upstream',
+      upstream_request_id: 'up-req-9',
+      provider_error_code: 'overloaded_error',
+      network_error_type: 'timeout',
+    })
+    const wrapper = mount(UserErrorDetailModal, {
+      props: {
+        show: false,
+        errorId: 9,
+        fetchDetailFn: customFetch,
+        extraLabels: {
+          user: 'User',
+          requestId: 'Request ID',
+          duration: 'Duration',
+          accountSection: 'Own Channel Diagnostics',
+          accountName: 'Upstream Account',
+        },
+      },
+      global: { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' } } },
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(customFetch).toHaveBeenCalledWith(9)
+    expect(getDetail).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="error-detail-self-operated-meta"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Own Account A')
+    expect(wrapper.text()).toContain('up-req-9')
+    expect(wrapper.text()).toContain('buyer@sub.example')
+
+    // Distributed row (is_self_operated = false) hides the metadata section
+    customFetch.mockResolvedValueOnce({
+      ...detail('claude-sonnet-4-5'),
+      is_self_operated: false,
+      account_name: 'should-not-render',
+    })
+    await wrapper.setProps({ errorId: 10 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error-detail-self-operated-meta"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('should-not-render')
+  })
 })

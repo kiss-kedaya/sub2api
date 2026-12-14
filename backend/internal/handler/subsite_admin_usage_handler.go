@@ -1021,3 +1021,198 @@ func (h *SubsiteAdminHandler) ListUsageGroups(c *gin.Context) {
 	}
 	response.Success(c, items)
 }
+
+// ListUsageErrors GET /api/v1/subsite-admin/usage/errors
+func (h *SubsiteAdminHandler) ListUsageErrors(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if scope, hasScope := service.ActorScopeFromContext(c.Request.Context()); hasScope {
+		if !scope.AllowsSubsite(subsite.ID) {
+			response.ErrorWithDetails(c, http.StatusForbidden, "Subsite scope mismatch", "FORBIDDEN", nil)
+			return
+		}
+	}
+	if h.opsSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+
+	var userID, apiKeyID, groupID int64
+	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid user_id", "INVALID_REQUEST", nil)
+			return
+		}
+		userID = id
+	}
+	if raw := strings.TrimSpace(c.Query("api_key_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid api_key_id", "INVALID_REQUEST", nil)
+			return
+		}
+		apiKeyID = id
+	}
+	if raw := strings.TrimSpace(c.Query("group_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid group_id", "INVALID_REQUEST", nil)
+			return
+		}
+		groupID = id
+	}
+
+	if err := h.consoleSvc.ValidateOwnerUsageScopeFilters(c.Request.Context(), subsite, userID, apiKeyID, groupID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	userTZ := strings.TrimSpace(c.Query("timezone"))
+	startStr := strings.TrimSpace(c.Query("start_date"))
+	if startStr == "" {
+		startStr = strings.TrimSpace(c.Query("start_time"))
+	}
+	endStr := strings.TrimSpace(c.Query("end_date"))
+	if endStr == "" {
+		endStr = strings.TrimSpace(c.Query("end_time"))
+	}
+
+	var startTime, endTime *time.Time
+	if startStr != "" {
+		t, err := parseSubsiteUsageDateBoundary(startStr, userTZ, false)
+		if err != nil || t.IsZero() {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid start_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		startTime = &t
+	}
+	if endStr != "" {
+		t, err := parseSubsiteUsageDateBoundary(endStr, userTZ, true)
+		if err != nil || t.IsZero() {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid end_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		endTime = &t
+	}
+
+	now := timezone.NowInUserLocation(userTZ)
+	if startTime == nil && endTime == nil {
+		st := now.Add(-service.SubsiteUsageErrorsDefaultWindow)
+		et := now
+		startTime = &st
+		endTime = &et
+	} else if startTime == nil {
+		st := endTime.Add(-service.SubsiteUsageErrorsDefaultWindow)
+		startTime = &st
+	} else if endTime == nil {
+		et := now
+		if !startTime.Before(et) {
+			et = startTime.Add(service.SubsiteUsageErrorsDefaultWindow)
+		}
+		endTime = &et
+	}
+	if !startTime.Before(*endTime) {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must be before end_date", "INVALID_DATE_RANGE", nil)
+		return
+	}
+	if endTime.Sub(*startTime) > service.SubsiteUsageErrorsMaxWindow+time.Second {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Date range cannot exceed 30 days", "INVALID_DATE_RANGE", nil)
+		return
+	}
+
+	requestID := strings.TrimSpace(c.Query("request_id"))
+	if strings.HasPrefix(requestID, "*") {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Wildcard substring request_id search is not supported", "INVALID_REQUEST", nil)
+		return
+	}
+	if err := validateSubsiteUsageRequestIDSearch(requestID, startTime, endTime); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, err.Error(), "INVALID_REQUEST", nil)
+		return
+	}
+
+	page, pageSize := response.ParsePagination(c)
+	if page > service.SubsiteUsageErrorsMaxPage {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "page cannot exceed 500", "INVALID_REQUEST", nil)
+		return
+	}
+	if pageSize > service.SubsiteUsageErrorsMaxPageSize {
+		pageSize = service.SubsiteUsageErrorsMaxPageSize
+	}
+
+	filter := &service.OpsErrorLogFilter{
+		Page:      page,
+		PageSize:  pageSize,
+		StartTime: startTime,
+		EndTime:   endTime,
+		RequestID: requestID,
+		Model:     strings.TrimSpace(c.Query("model")),
+		Platform:  strings.TrimSpace(c.Query("platform")),
+	}
+	if userID > 0 {
+		uid := userID
+		filter.UserID = &uid
+	}
+	if apiKeyID > 0 {
+		kid := apiKeyID
+		filter.APIKeyID = &kid
+	}
+	if groupID > 0 {
+		gid := groupID
+		filter.GroupID = &gid
+	}
+	if sc := strings.TrimSpace(c.Query("status_code")); sc != "" {
+		n, err := strconv.Atoi(sc)
+		if err != nil || n < 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid status_code", "INVALID_REQUEST", nil)
+			return
+		}
+		filter.StatusCodes = []int{n}
+	}
+	if cat := strings.TrimSpace(c.Query("category")); cat != "" {
+		phases, types := service.CategoryToFilter(cat)
+		filter.ErrorPhasesAny = phases
+		filter.ErrorTypesAny = types
+	}
+	filter.SetSort(c.Query("sort_by"), c.Query("sort_order"))
+
+	groupNameMap := h.consoleSvc.OwnerUsageGroupNameMap(c.Request.Context(), subsite)
+	result, err := h.opsSvc.ListSubsiteErrorLogs(c.Request.Context(), subsite.ID, filter, groupNameMap)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, result.Items, int64(result.Total), result.Page, result.PageSize)
+}
+
+// GetUsageErrorDetail GET /api/v1/subsite-admin/usage/errors/:id
+func (h *SubsiteAdminHandler) GetUsageErrorDetail(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if scope, hasScope := service.ActorScopeFromContext(c.Request.Context()); hasScope {
+		if !scope.AllowsSubsite(subsite.ID) {
+			response.ErrorWithDetails(c, http.StatusForbidden, "Subsite scope mismatch", "FORBIDDEN", nil)
+			return
+		}
+	}
+	if h.opsSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid error id", "INVALID_REQUEST", nil)
+		return
+	}
+	groupNameMap := h.consoleSvc.OwnerUsageGroupNameMap(c.Request.Context(), subsite)
+	detail, err := h.opsSvc.GetSubsiteErrorLogDetail(c.Request.Context(), subsite.ID, id, groupNameMap)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
+}

@@ -320,7 +320,7 @@
             </UFormField>
 
             <UFormField
-              v-if="mode !== 'errors'"
+              v-if="mode !== 'errors' && showUsageDetailFilters"
               v-bind="{ 'data-testid': FIELD_TESTID }"
               :label="t('usage.type')"
               class="min-w-0"
@@ -329,7 +329,7 @@
             </UFormField>
 
             <UFormField
-              v-if="mode !== 'errors'"
+              v-if="mode !== 'errors' && showUsageDetailFilters"
               v-bind="{ 'data-testid': FIELD_TESTID }"
               :label="t('usage.compactionFilter')"
               class="min-w-0"
@@ -361,7 +361,7 @@
               </UFormField>
             </template>
 
-            <template v-if="mode !== 'errors'">
+            <template v-if="mode !== 'errors' && showUsageDetailFilters">
               <UFormField
                 v-bind="{ 'data-testid': FIELD_TESTID }"
                 :label="t('admin.usage.billingType')"
@@ -631,6 +631,8 @@ interface Props {
   showUpstreamAuditFilter?: boolean
   showBillingModeFilter?: boolean
   showExcelExport?: boolean
+  /** 控制仅用量明细支持的筛选（request_type / compaction / billing_type） */
+  showUsageDetailFilters?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -644,7 +646,8 @@ const props = withDefaults(defineProps<Props>(), {
   showAccountFilter: true,
   showUpstreamAuditFilter: true,
   showBillingModeFilter: true,
-  showExcelExport: true
+  showExcelExport: true,
+  showUsageDetailFilters: true
 })
 const emit = defineEmits([
   'update:modelValue',

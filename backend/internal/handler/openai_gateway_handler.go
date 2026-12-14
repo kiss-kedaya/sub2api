@@ -5694,6 +5694,7 @@ type cyberPolicyOpsErrorMeta struct {
 	UserAgent       string
 	APIKeyPrefix    string
 	UserID          int64
+	UserSubsiteID   *int64
 	APIKeyID        int64
 	AccountID       int64
 	GroupID         *int64
@@ -5733,6 +5734,7 @@ func buildCyberPolicyOpsErrorEntry(meta cyberPolicyOpsErrorMeta, mark *service.C
 	if meta.UserID > 0 {
 		entry.UserID = &meta.UserID
 	}
+	entry.UserSubsiteID = opsPositiveInt64Ptr(meta.UserSubsiteID)
 	if meta.APIKeyID > 0 {
 		entry.APIKeyID = &meta.APIKeyID
 	}
@@ -5783,6 +5785,7 @@ func buildCyberSessionBlockedOpsEntry(meta cyberPolicyOpsErrorMeta) *service.Ops
 	if meta.UserID > 0 {
 		entry.UserID = &meta.UserID
 	}
+	entry.UserSubsiteID = opsPositiveInt64Ptr(meta.UserSubsiteID)
 	if meta.APIKeyID > 0 {
 		entry.APIKeyID = &meta.APIKeyID
 	}
@@ -5921,6 +5924,7 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 	meta.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 	if apiKey.User != nil {
 		meta.UserID = apiKey.User.ID
+		meta.UserSubsiteID = opsPositiveInt64Ptr(apiKey.User.SubsiteID)
 	}
 	enqueueOpsErrorLog(h.opsService, buildCyberSessionBlockedOpsEntry(meta))
 }
@@ -5947,6 +5951,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithPrecomputed(c *gin.C
 
 	requestID := c.Writer.Header().Get("X-Request-Id")
 	var userID, apiKeyID int64
+	var userSubsiteID *int64
 	var userEmail, apiKeyName, groupName string
 	var groupID *int64
 	if apiKey != nil {
@@ -5956,6 +5961,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithPrecomputed(c *gin.C
 		if apiKey.User != nil {
 			userID = apiKey.User.ID
 			userEmail = apiKey.User.Email
+			userSubsiteID = opsPositiveInt64Ptr(apiKey.User.SubsiteID)
 		}
 		if apiKey.Group != nil {
 			groupName = apiKey.Group.Name
@@ -6011,6 +6017,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithPrecomputed(c *gin.C
 		UserAgent:       userAgent,
 		APIKeyPrefix:    apiKeyPrefix,
 		UserID:          userID,
+		UserSubsiteID:   userSubsiteID,
 		APIKeyID:        apiKeyID,
 		AccountID:       accountID,
 		GroupID:         groupID,

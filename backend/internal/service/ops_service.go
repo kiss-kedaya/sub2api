@@ -817,6 +817,160 @@ func (s *OpsService) GetUserErrorRequestDetailWithScope(ctx context.Context, use
 	return ToUserErrorRequestDetail(detail), nil
 }
 
+const (
+	// SubsiteUsageErrorsDefaultWindow bounds default subsite error queries to 7 days.
+	SubsiteUsageErrorsDefaultWindow = 7 * 24 * time.Hour
+	// SubsiteUsageErrorsMaxWindow caps subsite error queries to 30 days to stay index-bound.
+	SubsiteUsageErrorsMaxWindow = 30 * 24 * time.Hour
+	// SubsiteUsageErrorsMaxPageSize caps page size for subsite error log lists.
+	SubsiteUsageErrorsMaxPageSize = 100
+	// SubsiteUsageErrorsMaxPage caps page number so offset cannot inflate boundedListCountLimit.
+	SubsiteUsageErrorsMaxPage = 500
+)
+
+// ListSubsiteErrorLogs returns bounded, tenant-isolated, white-label customer
+// error logs for a subsite owner.
+func (s *OpsService) ListSubsiteErrorLogs(
+	ctx context.Context,
+	subsiteID int64,
+	filter *OpsErrorLogFilter,
+	groupNameMap map[int64]string,
+) (*SubsiteUsageErrorList, error) {
+	if s == nil || s.opsRepo == nil {
+		return nil, infraerrors.ServiceUnavailable("OPS_REPO_UNAVAILABLE", "Ops repository not available")
+	}
+	if subsiteID <= 0 {
+		return nil, infraerrors.BadRequest("INVALID_SUBSITE_ID", "invalid subsite id")
+	}
+	if filter == nil {
+		filter = &OpsErrorLogFilter{}
+	}
+	f := *filter // Shallow copy to avoid mutating caller state.
+
+	// Reject wildcard substring request_id searches (prevents wide LIKE scans).
+	if strings.HasPrefix(strings.TrimSpace(f.RequestID), "*") {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "wildcard substring request_id search is not supported")
+	}
+
+	// Enforce strict tenant isolation and index-friendly query bounds.
+	sid := subsiteID
+	f.UserSubsiteID = &sid
+	f.View = "all"
+	f.ExcludeCountTokens = true
+	f.IncludeRecoveredUpstream = false
+	f.ModelFuzzy = true
+
+	// Clear admin-only and unbounded scan fields (no 815MB trgm Query scan).
+	f.Owner = ""
+	f.Source = ""
+	f.Phase = ""
+	f.UserQuery = ""
+	f.AccountID = nil
+	f.UpstreamRequestID = ""
+	f.ClientRequestID = ""
+	f.Query = ""
+	f.Resolved = nil
+	f.StatusCodesOther = false
+	f.ExcludeTeamKeys = false
+
+	if f.Page <= 0 {
+		f.Page = 1
+	}
+	if f.Page > SubsiteUsageErrorsMaxPage {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "page cannot exceed 500")
+	}
+	if f.PageSize <= 0 {
+		f.PageSize = 20
+	}
+	if f.PageSize > SubsiteUsageErrorsMaxPageSize {
+		f.PageSize = SubsiteUsageErrorsMaxPageSize
+	}
+
+	now := time.Now().UTC()
+	if (f.StartTime != nil && f.StartTime.IsZero()) || (f.EndTime != nil && f.EndTime.IsZero()) {
+		return nil, infraerrors.BadRequest("INVALID_DATE_RANGE", "Invalid date boundary")
+	}
+	if f.StartTime == nil && f.EndTime == nil {
+		st := now.Add(-SubsiteUsageErrorsDefaultWindow)
+		et := now
+		f.StartTime = &st
+		f.EndTime = &et
+	} else if f.StartTime == nil {
+		st := f.EndTime.Add(-SubsiteUsageErrorsDefaultWindow)
+		f.StartTime = &st
+	} else if f.EndTime == nil {
+		et := now
+		if !f.StartTime.Before(et) {
+			et = f.StartTime.Add(SubsiteUsageErrorsDefaultWindow)
+		}
+		f.EndTime = &et
+	}
+	if !f.StartTime.Before(*f.EndTime) {
+		return nil, infraerrors.BadRequest("INVALID_DATE_RANGE", "start_date must be before end_date")
+	}
+	if f.EndTime.Sub(*f.StartTime) > SubsiteUsageErrorsMaxWindow+time.Second {
+		return nil, infraerrors.BadRequest("INVALID_DATE_RANGE", "Date range cannot exceed 30 days")
+	}
+
+	list, err := s.opsRepo.ListErrorLogs(ctx, &f)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]*SubsiteUsageError, 0, len(list.Errors))
+	for _, e := range list.Errors {
+		// Defense-in-depth: never return a row whose user_subsite_id does not match.
+		if e == nil || e.UserSubsiteID == nil || *e.UserSubsiteID != subsiteID {
+			continue
+		}
+		items = append(items, ToSubsiteUsageError(e, subsiteID, groupNameMap))
+	}
+	return &SubsiteUsageErrorList{
+		Items:    items,
+		Total:    list.Total,
+		Page:     list.Page,
+		PageSize: list.PageSize,
+	}, nil
+}
+
+// GetSubsiteErrorLogDetail returns a single tenant-owned customer error detail.
+// Returns NotFound for missing, main-site, cross-tenant, count_tokens, or
+// recovered-upstream rows to avoid existence leaks.
+func (s *OpsService) GetSubsiteErrorLogDetail(
+	ctx context.Context,
+	subsiteID, id int64,
+	groupNameMap map[int64]string,
+) (*SubsiteUsageErrorDetail, error) {
+	if s == nil || s.opsRepo == nil {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	if subsiteID <= 0 || id <= 0 {
+		return nil, infraerrors.BadRequest("OPS_ERROR_INVALID_ID", "invalid error id")
+	}
+	detail, err := s.opsRepo.GetErrorLogByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+		}
+		return nil, infraerrors.InternalServer("OPS_ERROR_LOAD_FAILED", "Failed to load ops error log").WithCause(err)
+	}
+	if detail == nil || detail.UserSubsiteID == nil || *detail.UserSubsiteID != subsiteID {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	if detail.IsCountTokens {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	if detail.Type != "cyber_policy" {
+		if detail.ClientStatusCode != nil {
+			if *detail.ClientStatusCode < 400 {
+				return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+			}
+		} else if detail.StatusCode < 400 {
+			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+		}
+	}
+	return ToSubsiteUsageErrorDetail(detail, subsiteID, groupNameMap), nil
+}
+
 func (s *OpsService) UpdateErrorResolution(ctx context.Context, errorID int64, resolved bool, resolvedByUserID *int64) error {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return err

@@ -1,6 +1,9 @@
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <div class="card flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      :class="flat ? '' : 'card'"
+    >
       <IpGeoBatchToolbar :ips="rows.map((r) => r.client_ip)" @failed="emit('ipGeoBatchFailed')" />
 
       <DataTable
@@ -14,6 +17,21 @@
         @sort="onSort"
         @rowClick="(row) => openDetail(row.id)"
       >
+        <template #cell-user="{ row }">
+          <div class="text-sm" @click.stop>
+            <button
+              v-if="row.user_id"
+              type="button"
+              class="text-left font-medium text-primary-600 hover:underline dark:text-primary-400"
+              @click="emit('user-click', row.user_id)"
+            >
+              {{ row.user_email || `#${row.user_id}` }}
+            </button>
+            <span v-else-if="row.user_email" class="text-highlighted">{{ row.user_email }}</span>
+            <span v-else class="text-dimmed">-</span>
+          </div>
+        </template>
+
         <template #cell-model="{ row }">
           <span v-if="row.model" class="text-sm font-medium text-highlighted">{{ row.model }}</span>
           <span v-else class="text-sm text-dimmed">-</span>
@@ -109,18 +127,26 @@
       </DataTable>
     </div>
 
-    <div class="flex-shrink-0">
+    <div
+      v-if="total > 0"
+      :class="flat ? 'border-t border-gray-200/70 px-4 py-3 dark:border-dark-700/70' : 'flex-shrink-0'"
+    >
       <Pagination
-        v-if="total > 0"
         :page="page"
         :page-size="pageSize"
+        :page-size-options="pageSizeOptions"
         :total="total"
         @update:page="$emit('update:page', $event)"
         @update:pageSize="$emit('update:pageSize', $event)"
       />
     </div>
 
-    <UserErrorDetailModal v-model:show="showDetail" :error-id="selectedId" />
+    <UserErrorDetailModal
+      v-model:show="showDetail"
+      :error-id="selectedId"
+      :fetch-detail-fn="fetchDetailFn"
+      :extra-labels="detailLabels"
+    />
   </div>
 </template>
 
@@ -130,7 +156,10 @@ import { useI18n } from 'vue-i18n'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import UserErrorDetailModal from '@/components/user/UserErrorDetailModal.vue'
+import UserErrorDetailModal, {
+  type ErrorDetailExtraLabels,
+  type ErrorRequestDetailRecord,
+} from '@/components/user/UserErrorDetailModal.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import { formatDateTime } from '@/utils/format'
@@ -148,14 +177,35 @@ import {
 import type { UserErrorRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 
+export interface ErrorRequestRow extends UserErrorRequest {
+  user_id?: number
+  user_email?: string
+  request_id?: string
+  duration_ms?: number
+  is_self_operated?: boolean
+  account_id?: number
+  account_name?: string
+  upstream_model?: string
+  upstream_request_id?: string
+  provider_error_code?: string
+  network_error_type?: string
+}
+
 const props = defineProps<{
-  rows: UserErrorRequest[]
+  rows: ErrorRequestRow[]
   total: number
   loading: boolean
   page: number
   pageSize: number
   /** 列设置:仅显示这些 key 的列;不传则全显(key 须与 allColumns 一致) */
   visibleColumnKeys?: string[]
+  /** 是否在首列展示用户邮箱（用于多用户错误明细复用） */
+  showUserColumn?: boolean
+  userColumnLabel?: string
+  fetchDetailFn?: (id: number) => Promise<ErrorRequestDetailRecord>
+  detailLabels?: ErrorDetailExtraLabels
+  pageSizeOptions?: number[]
+  flat?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -163,6 +213,7 @@ const emit = defineEmits<{
   (e: 'update:pageSize', v: number): void
   (e: 'ipGeoBatchFailed'): void
   (e: 'sort', sortBy: string, sortOrder: 'asc' | 'desc'): void
+  (e: 'user-click', userId: number): void
 }>()
 
 function onSort(key: string, order: 'asc' | 'desc') {
@@ -171,22 +222,28 @@ function onSort(key: string, order: 'asc' | 'desc') {
 
 const { t } = useI18n()
 
-// 列序对齐用户端用量明细:Key → 模型 → 端点 → IP → 分组 → 类型 → 平台 → 分类
+// 列序对齐用户端用量明细:(可选用户 →)Key → 模型 → 端点 → IP → 分组 → 类型 → 平台 → 分类
 // → 结果(状态→消息)→ 时间 → UA(用量明细 UA 同在时间之后的尾部)
-const allColumns = computed<Column[]>(() => [
-  { key: 'key_name', label: t('usage.errors.keyName') },
-  { key: 'model', label: t('usage.errors.model'), sortable: true },
-  { key: 'endpoint', label: t('usage.errors.endpoint') },
-  { key: 'client_ip', label: 'IP' },
-  { key: 'group', label: t('admin.usage.group') },
-  { key: 'type', label: t('usage.type') },
-  { key: 'platform', label: t('usage.errors.platform') },
-  { key: 'category', label: t('usage.errors.category') },
-  { key: 'status', label: t('usage.errors.status'), sortable: true },
-  { key: 'message', label: t('usage.errors.message') },
-  { key: 'created_at', label: t('usage.errors.time'), sortable: true },
-  { key: 'user_agent', label: t('usage.userAgent') },
-])
+const allColumns = computed<Column[]>(() => {
+  const base: Column[] = [
+    { key: 'key_name', label: t('usage.errors.keyName') },
+    { key: 'model', label: t('usage.errors.model'), sortable: true },
+    { key: 'endpoint', label: t('usage.errors.endpoint') },
+    { key: 'client_ip', label: 'IP' },
+    { key: 'group', label: t('admin.usage.group') },
+    { key: 'type', label: t('usage.type') },
+    { key: 'platform', label: t('usage.errors.platform') },
+    { key: 'category', label: t('usage.errors.category') },
+    { key: 'status', label: t('usage.errors.status'), sortable: true },
+    { key: 'message', label: t('usage.errors.message') },
+    { key: 'created_at', label: t('usage.errors.time'), sortable: true },
+    { key: 'user_agent', label: t('usage.userAgent') },
+  ]
+  if (props.showUserColumn) {
+    return [{ key: 'user', label: props.userColumnLabel || t('admin.usage.user') }, ...base]
+  }
+  return base
+})
 
 const columns = computed<Column[]>(() =>
   props.visibleColumnKeys

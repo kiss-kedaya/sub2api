@@ -69,4 +69,34 @@ describe('UserErrorRequestsTable 499 display', () => {
     expect(rows[2]!.text()).toContain('usage.errors.categories.upstream')
     expect(rows[2]!.text()).toContain('upstream overloaded')
   })
+
+  it('shows user column when showUserColumn is true and emits user-click', async () => {
+    const wrapper = mount(UserErrorRequestsTable, {
+      props: {
+        rows: [baseRow({ id: 10, status_code: 502 }) as any].map((r) => ({
+          ...r,
+          user_id: 777,
+          user_email: 'buyer@sub.example',
+        })),
+        total: 1,
+        loading: false,
+        page: 1,
+        pageSize: 20,
+        showUserColumn: true,
+        userColumnLabel: 'Customer',
+      },
+      global: {
+        stubs: {
+          IpGeoBatchToolbar: true,
+          IpGeoCell: true,
+          Pagination: true,
+          UserErrorDetailModal: true,
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('Customer')
+    expect(wrapper.text()).toContain('buyer@sub.example')
+    await wrapper.get('tbody button').trigger('click')
+    expect(wrapper.emitted('user-click')).toEqual([[777]])
+  })
 })

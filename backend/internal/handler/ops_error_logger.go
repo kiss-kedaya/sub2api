@@ -1788,6 +1788,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 			if apiKey.User != nil {
 				entry.UserID = &apiKey.User.ID
+				entry.UserSubsiteID = opsPositiveInt64Ptr(apiKey.User.SubsiteID)
 			}
 			if apiKey.GroupID != nil {
 				entry.GroupID = apiKey.GroupID
@@ -1915,6 +1916,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		entry.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 		if apiKey.User != nil {
 			entry.UserID = &apiKey.User.ID
+			entry.UserSubsiteID = opsPositiveInt64Ptr(apiKey.User.SubsiteID)
 		}
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
@@ -1929,6 +1931,14 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	applyOpsLatencyFieldsFromContext(c, entry)
 	applyOpsTelemetryFields(c, entry, "", nil)
 	enqueueOpsErrorLog(ops, entry)
+}
+
+func opsPositiveInt64Ptr(v *int64) *int64 {
+	if v == nil || *v <= 0 {
+		return nil
+	}
+	copied := *v
+	return &copied
 }
 
 func opsRequestTypeFromContext(c *gin.Context) *int16 {
@@ -2119,6 +2129,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 		if apiKey.User != nil {
 			entry.UserID = &apiKey.User.ID
+			entry.UserSubsiteID = opsPositiveInt64Ptr(apiKey.User.SubsiteID)
 		}
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
