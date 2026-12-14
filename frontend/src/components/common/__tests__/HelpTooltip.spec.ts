@@ -153,4 +153,28 @@ describe('HelpTooltip', () => {
 
     wrapper.unmount()
   })
+
+  it('renders both default slot and named #content slot fallback without blanking out', async () => {
+    const defaultWrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { trigger: 'auto', ariaLabel: 'Default slot' },
+      slots: { default: '<span class="text-highlighted">default body</span>' },
+    })
+
+    await defaultWrapper.get('.group').trigger('mouseenter')
+    await flushPromises()
+    expect(getTooltipElement().textContent?.trim()).toBe('default body')
+    defaultWrapper.unmount()
+
+    const namedWrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { trigger: 'auto', ariaLabel: 'Named slot' },
+      slots: { content: '<span class="text-highlighted">named content body</span>' },
+    })
+
+    await namedWrapper.get('.group').trigger('mouseenter')
+    await flushPromises()
+    expect(getTooltipElement().textContent?.trim()).toBe('named content body')
+    namedWrapper.unmount()
+  })
 })

@@ -31,50 +31,48 @@
 
         <span @click.stop>
           <HelpTooltip trigger="auto" width-class="w-72" :aria-label="tooltipTitle">
-            <template #content>
-              <div class="space-y-2 text-xs">
-                <div class="flex items-center justify-between gap-2 border-b border-default pb-1.5">
-                  <span class="font-semibold text-highlighted">{{ tooltipTitle }}</span>
-                  <span class="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                    {{ scopeLabel }}
-                  </span>
-                </div>
-
-                <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 tabular-nums">
-                  <div>
-                    <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.tokenCacheRate') }}</dt>
-                    <dd class="font-mono text-xs font-semibold" :class="rateTone.plainTextClass">{{ formattedCacheRate }}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.requestHitRate') }}</dt>
-                    <dd class="font-mono text-xs font-medium text-highlighted">
-                      {{ formattedRequestHitRate }}
-                      <span class="text-[10px] font-normal text-muted">({{ stats.cache_hit_requests }}/{{ stats.requests }})</span>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.cacheReadTokens') }}</dt>
-                    <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.cache_read_tokens) }}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.uncachedInputTokens') }}</dt>
-                    <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.input_tokens) }}</dd>
-                  </div>
-                  <div v-if="stats.cache_creation_tokens > 0" class="col-span-2">
-                    <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.cacheCreationTokens') }}</dt>
-                    <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.cache_creation_tokens) }}</dd>
-                  </div>
-                </dl>
-
-                <p v-if="isLowSample" class="rounded-md bg-elevated/80 px-2 py-1 text-[11px] text-muted">
-                  {{ t('admin.accounts.cacheRate.lowSampleHint', { count: stats.requests }) }}
-                </p>
-
-                <p class="border-t border-default pt-1.5 text-[10px] leading-relaxed text-dimmed">
-                  {{ t('admin.accounts.cacheRate.formulaHint') }}
-                </p>
+            <div class="space-y-2 text-xs" data-testid="cache-rate-tooltip-content">
+              <div class="flex items-center justify-between gap-2 border-b border-default pb-1.5">
+                <span class="shrink-0 font-semibold text-highlighted">{{ tooltipTitle }}</span>
+                <span class="min-w-0 truncate rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                  {{ scopeLabel }}
+                </span>
               </div>
-            </template>
+
+              <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 tabular-nums">
+                <div>
+                  <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.tokenCacheRate') }}</dt>
+                  <dd class="font-mono text-xs font-semibold" :class="rateTone.plainTextClass">{{ formattedCacheRate }}</dd>
+                </div>
+                <div>
+                  <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.requestHitRate') }}</dt>
+                  <dd class="font-mono text-xs font-medium text-highlighted">
+                    {{ formattedRequestHitRate }}
+                    <span class="text-[10px] font-normal text-muted">({{ stats.cache_hit_requests }}/{{ stats.requests }})</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.cacheReadTokens') }}</dt>
+                  <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.cache_read_tokens) }}</dd>
+                </div>
+                <div>
+                  <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.uncachedInputTokens') }}</dt>
+                  <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.input_tokens) }}</dd>
+                </div>
+                <div v-if="stats.cache_creation_tokens > 0" class="col-span-2">
+                  <dt class="text-[11px] text-muted">{{ t('admin.accounts.cacheRate.cacheCreationTokens') }}</dt>
+                  <dd class="font-mono text-xs text-default">{{ formatCompactNumber(stats.cache_creation_tokens) }}</dd>
+                </div>
+              </dl>
+
+              <p v-if="isLowSample" class="rounded-md bg-elevated/80 px-2 py-1 text-[11px] text-muted">
+                {{ t('admin.accounts.cacheRate.lowSampleHint', { count: stats.requests }) }}
+              </p>
+
+              <p class="border-t border-default pt-1.5 text-[10px] leading-relaxed text-dimmed">
+                {{ t('admin.accounts.cacheRate.formulaHint') }}
+              </p>
+            </div>
           </HelpTooltip>
         </span>
       </div>
