@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
-	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -25,6 +23,7 @@ type modelSyncE2EEnv struct {
 	svc          *service.AccountTestService
 	upstream     service.HTTPUpstream
 	proxy        *service.Proxy
+	rawProxyURL  string
 	internalHits *atomic.Int64
 }
 
@@ -52,10 +51,7 @@ func newModelSyncE2EEnv(t *testing.T, publicReply func(w http.ResponseWriter, r 
 	}))
 	t.Cleanup(proxyServer.Close)
 
-	parsed, err := url.Parse(proxyServer.URL)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(parsed.Port())
-	require.NoError(t, err)
+	_, port := withMockPublicProxyTarget(t, modelSyncE2EPublicHost, proxyServer)
 
 	// 与生产默认值一致：allowlist 关闭，allow_private_hosts 取默认值 true。
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{
@@ -67,7 +63,8 @@ func newModelSyncE2EEnv(t *testing.T, publicReply func(w http.ResponseWriter, r 
 	return &modelSyncE2EEnv{
 		svc:          service.NewAccountTestService(nil, nil, nil, nil, nil, upstream, cfg, nil),
 		upstream:     upstream,
-		proxy:        &service.Proxy{ID: 1, Protocol: "http", Host: parsed.Hostname(), Port: port},
+		proxy:        &service.Proxy{ID: 1, Protocol: "http", Host: modelSyncE2EPublicHost, Port: port},
+		rawProxyURL:  proxyServer.URL,
 		internalHits: &internalHits,
 	}
 }
@@ -104,7 +101,7 @@ func TestModelSyncPreviewDoesNotFollowRedirectToLoopback(t *testing.T) {
 	// 默认安全行为：不挂标记的普通出站请求也默认禁止自动跟随 3xx。
 	defaultReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+modelSyncE2EPublicHost+"/v1/models", nil)
 	require.NoError(t, err)
-	defaultResp, err := env.upstream.Do(defaultReq, env.proxy.URL(), 1, 1)
+	defaultResp, err := env.upstream.Do(defaultReq, env.rawProxyURL, 1, 1)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusFound, defaultResp.StatusCode)
 	require.NoError(t, defaultResp.Body.Close())
@@ -113,7 +110,7 @@ func TestModelSyncPreviewDoesNotFollowRedirectToLoopback(t *testing.T) {
 	// 对照：显式允许重定向且无公网标记时才会跟随跳转，证明测试代理本身已打通。
 	req, err := http.NewRequestWithContext(service.WithHTTPUpstreamRedirectsAllowed(t.Context()), http.MethodGet, "http://"+modelSyncE2EPublicHost+"/v1/models", nil)
 	require.NoError(t, err)
-	resp, err := env.upstream.Do(req, env.proxy.URL(), 1, 1)
+	resp, err := env.upstream.Do(req, env.rawProxyURL, 1, 1)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, int64(1), env.internalHits.Load(), "control: explicitly allowed redirect reaches target")

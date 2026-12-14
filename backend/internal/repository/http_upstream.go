@@ -1836,8 +1836,17 @@ func newUpstreamDialer() *net.Dialer {
 // urlvalidator.NewSafeDialContext——解析一次、要求全部地址为公网、再直接对已校验的 IP 拨号，
 // 不存在「校验一个地址、连接另一个地址」的窗口，失败只返回固定的 ErrOutboundTargetNotAllowed。
 // 未标记的请求原样走 base，行为不变。
+var upstreamPublicSafeDialFactory atomic.Pointer[func() func(ctx context.Context, network, addr string) (net.Conn, error)]
+
+func newUpstreamPublicSafeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if fn := upstreamPublicSafeDialFactory.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+}
+
 func publicHostsOnlyDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	guarded := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+	guarded := newUpstreamPublicSafeDialContext()
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if service.HTTPUpstreamPublicHostsOnly(ctx) {
 			return guarded(ctx, network, addr)
@@ -1848,7 +1857,7 @@ func publicHostsOnlyDialContext(base func(ctx context.Context, network, addr str
 
 func upstreamDirectDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error), enforcePublicHosts bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if enforcePublicHosts {
-		return urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+		return newUpstreamPublicSafeDialContext()
 	}
 	return publicHostsOnlyDialContext(base)
 }

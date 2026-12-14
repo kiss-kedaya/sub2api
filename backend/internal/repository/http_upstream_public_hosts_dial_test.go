@@ -158,8 +158,43 @@ func TestHTTPUpstreamModelSyncMarkersNeverFollowRedirects(t *testing.T) {
 	}
 }
 
+// withMockPublicProxyTarget exposes a local httptest proxy under a synthetic
+// public IP literal (e.g. 93.184.216.34:<port>) so destination-redirect E2E
+// tests run through the real public-hosts-only SafeDialContext without relaxing
+// production SSRF checks or requiring live internet access.
+func withMockPublicProxyTarget(t *testing.T, publicHost string, proxyServer *httptest.Server) (syntheticURL string, port int) {
+	t.Helper()
+	parsed, err := url.Parse(proxyServer.URL)
+	require.NoError(t, err)
+	realAddr := parsed.Host
+	_, portStr, err := net.SplitHostPort(realAddr)
+	require.NoError(t, err)
+	parsedPort, err := net.LookupPort("tcp", portStr)
+	require.NoError(t, err)
+	syntheticAddr := net.JoinHostPort(publicHost, portStr)
+
+	prev := upstreamPublicSafeDialFactory.Load()
+	factory := func() func(ctx context.Context, network, addr string) (net.Conn, error) {
+		realSafe := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == syntheticAddr {
+				if err := urlvalidator.ValidateOutboundHost(ctx, publicHost, false); err != nil {
+					return nil, err
+				}
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, realAddr)
+			}
+			return realSafe(ctx, network, addr)
+		}
+	}
+	upstreamPublicSafeDialFactory.Store(&factory)
+	t.Cleanup(func() {
+		upstreamPublicSafeDialFactory.Store(prev)
+	})
+	return "http://" + syntheticAddr, parsedPort
+}
+
 // 「公网主机 302 到回环」端到端：用 httptest 代理充当公网字面量 IP 的主机（请求前校验放行，
-// 拨号目标是代理本身），它回 302 指向回环地址。
+// 拨号目标为合成公网代理地址），它回 302 指向回环地址。
 //   - 默认无标记：拒绝自动跟随 3xx，直接返回 302，回环目标零请求；
 //   - 仅公网 + 显式允许重定向：逐跳校验拒绝跳转，回环目标零请求；
 //   - 仅公网 + 禁重定向（即使同时带允许重定向）：直接返回 302 本身，不跟随；
@@ -177,37 +212,43 @@ func TestHTTPUpstreamPublicHostRedirectToLoopbackIsNotFollowed(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(proxy.Close)
+	syntheticProxyURL, _ := withMockPublicProxyTarget(t, publicHost, proxy)
 	loopbackTarget = "http://" + net.JoinHostPort(netip.AddrFrom4([4]byte{127, 0, 0, 1}).String(), "9") + "/internal"
 
 	upstream := NewHTTPUpstream(nil)
-	do := func(ctx context.Context) (*http.Response, error) {
+	do := func(ctx context.Context, proxyURL string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+publicHost+"/v1/models", nil)
 		require.NoError(t, err)
-		return upstream.Do(req, proxy.URL, 1, 1)
+		return upstream.Do(req, proxyURL, 1, 1)
 	}
 
 	// Default secure behavior: 3xx is not followed automatically.
-	resp, err := do(t.Context())
+	resp, err := do(t.Context(), proxy.URL)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 	require.Zero(t, internalHits.Load(), "default client must not follow 3xx redirects")
 
+	// PublicHostsOnly rejects a raw loopback proxy hop itself at dial time.
+	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(t.Context()), proxy.URL)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Nil(t, resp)
+
 	// PublicHostsOnly + explicit RedirectsAllowed: hop to loopback must be rejected.
-	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsAllowed(t.Context())))
+	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsAllowed(t.Context())), syntheticProxyURL)
 	require.Error(t, err, "redirect hop to loopback must be rejected")
 	require.Nil(t, resp)
 	require.Zero(t, internalHits.Load())
 
 	// RedirectsDisabled always overrides RedirectsAllowed.
-	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsDisabled(service.WithHTTPUpstreamRedirectsAllowed(t.Context()))))
+	resp, err = do(service.WithHTTPUpstreamPublicHostsOnly(service.WithHTTPUpstreamRedirectsDisabled(service.WithHTTPUpstreamRedirectsAllowed(t.Context()))), syntheticProxyURL)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 	require.Zero(t, internalHits.Load())
 
 	// Control: explicit RedirectsAllowed without PublicHostsOnly follows http->http redirect.
-	resp, err = do(service.WithHTTPUpstreamRedirectsAllowed(t.Context()))
+	resp, err = do(service.WithHTTPUpstreamRedirectsAllowed(t.Context()), proxy.URL)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, int64(1), internalHits.Load(), "control: explicitly allowed redirect without public-only marker is followed")

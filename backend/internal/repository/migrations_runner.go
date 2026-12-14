@@ -112,6 +112,8 @@ const mediaBillingJobsRecoveryIndexMigration = "477_media_billing_jobs_recovery_
 const mediaBillingJobsRecoveryIndex = "idx_media_billing_jobs_recovery_available_at"
 const opsErrorLogsUserSubsiteTimeIndexMigration = "479_ops_error_logs_user_subsite_time_index_notx.sql"
 const opsErrorLogsUserSubsiteTimeIndex = "idx_ops_error_logs_user_subsite_time"
+const proxiesSubsiteIDIndexMigration = "483_proxies_subsite_id_index_notx.sql"
+const proxiesSubsiteActiveIndex = "idx_proxies_subsite_active"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -610,6 +612,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, mediaBillingJobsRecoveryIndex)
 	case opsErrorLogsUserSubsiteTimeIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, opsErrorLogsUserSubsiteTimeIndex)
+	case proxiesSubsiteIDIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, proxiesSubsiteActiveIndex)
 	default:
 		return nil
 	}
