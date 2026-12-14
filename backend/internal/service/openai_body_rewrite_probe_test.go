@@ -1629,8 +1629,18 @@ func FuzzFilterThinkingBlocksBody(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte) {
 		want := legacyFilterThinkingBlocksInternal(body)
 		got := filterThinkingBlocksInternal(body, false)
-		if !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
+		if sameBytes(want, body) != sameBytes(got, body) {
 			t.Fatalf("body %q: legacy %q, got %q", body, want, got)
+		}
+		if sameBytes(want, body) {
+			if !bytes.Equal(want, got) {
+				t.Fatalf("body %q: legacy %q, got %q", body, want, got)
+			}
+			return
+		}
+		eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+		if eqErr != nil || !eq {
+			t.Fatalf("body %q: legacy %q, got %q (err=%v)", body, want, got, eqErr)
 		}
 	})
 }

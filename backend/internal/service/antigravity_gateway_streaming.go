@@ -123,7 +123,7 @@ func (o *antigravityGeminiModelObserver) observePayloadBytes(payload []byte) {
 	}
 	if o.lastModel != "" &&
 		(bytes.HasPrefix(payload[idx:], o.sameCompactPat) || bytes.HasPrefix(payload[idx:], o.sameSpacedPat)) &&
-		bytes.Index(payload[idx+len(antigravityModelVersionKeyBytes):], antigravityModelVersionKeyBytes) < 0 &&
+		!bytes.Contains(payload[idx+len(antigravityModelVersionKeyBytes):], antigravityModelVersionKeyBytes) &&
 		!bytes.Contains(payload, antigravityUnicodeEscapeBytes) {
 		return
 	}

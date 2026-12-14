@@ -398,15 +398,16 @@ func (v *ClaudeCodeValidator) bestSimilarityScore(text string) float64 {
 			allASCII = false
 			break
 		}
-		if b == ' ' {
+		switch b {
+		case ' ':
 			if inSpace {
 				needNorm = true
 			}
 			inSpace = true
-		} else if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+		case '\t', '\n', '\v', '\f', '\r':
 			needNorm = true
 			inSpace = true
-		} else {
+		default:
 			inSpace = false
 		}
 	}
@@ -517,15 +518,16 @@ func normalizePrompt(text string) string {
 		if b >= utf8.RuneSelf {
 			return strings.Join(strings.Fields(text), " ")
 		}
-		if b == ' ' {
+		switch b {
+		case ' ':
 			if inSpace {
 				needNorm = true
 			}
 			inSpace = true
-		} else if b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+		case '\t', '\n', '\v', '\f', '\r':
 			needNorm = true
 			inSpace = true
-		} else {
+		default:
 			inSpace = false
 		}
 	}
@@ -548,10 +550,10 @@ func normalizePrompt(text string) string {
 			continue
 		}
 		if pendingSpace {
-			sb.WriteByte(' ')
+			_ = sb.WriteByte(' ')
 			pendingSpace = false
 		}
-		sb.WriteByte(b)
+		_ = sb.WriteByte(b)
 		wroteWord = true
 	}
 	return sb.String()

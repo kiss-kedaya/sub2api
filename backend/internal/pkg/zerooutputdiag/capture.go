@@ -1071,9 +1071,8 @@ func (a *Attempt) addDeliveredLocked(n int64) {
 }
 
 var (
-	keyUsagePrefix   = []byte(`"usage`)
-	keyUsage         = []byte(`"usage"`)
-	keyUsageMetadata = []byte(`"usageMetadata"`)
+	keyUsagePrefix = []byte(`"usage`)
+	keyUsage       = []byte(`"usage"`)
 )
 
 func (a *Attempt) recordRawUsageCandidateLocked(raw []byte) {
@@ -1153,7 +1152,7 @@ func (a *Attempt) extractUsageFromJSONLocked(payload []byte) {
 			pos = skipJSONSpace(payload, pos+1)
 			if pos+4 <= len(payload) &&
 				payload[pos] == 'n' && payload[pos+1] == 'u' && payload[pos+2] == 'l' && payload[pos+3] == 'l' &&
-				bytes.Index(payload[pos+4:], keyUsagePrefix) < 0 {
+				!bytes.Contains(payload[pos+4:], keyUsagePrefix) {
 				return
 			}
 		}
