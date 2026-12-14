@@ -1028,6 +1028,41 @@ func TestNormalizeDeepSeekResponsesRequestBodyLiftsNativeDeepSeekToolOutputMedia
 		require.Equal(t, string(gptBody), string(gptOut))
 		require.True(t, len(gptOut) == len(gptBody) && &gptOut[0] == &gptBody[0])
 	})
+
+	t.Run("preserves_unsorted_tools_instructions_and_earlier_turns_byte_for_byte", func(t *testing.T) {
+		toolsRaw := `[{"type":"function","name":"workspace_tool_00","description":"Inspect workspace","parameters":{"type":"object","properties":{"z_path":{"type":"string"},"a_mode":{"type":"string","enum":["read","stat"]},"m_limit":{"type":"integer"}},"required":["z_path","a_mode"]}}]`
+		priorUser := `{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn 1 text"}]}`
+		priorAssistant := `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK T1."}]}`
+		priorUserImg := `{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn 2 user image"},{"type":"input_image","image_url":"data:image/png;base64,USERIMG"}]}`
+		priorCall := `{"type":"function_call","call_id":"call_img_01","name":"workspace_tool_00","arguments":"{\"z_path\":\"a.png\"}"}`
+		prefix := `{"model":"deepseek-v4.1-flash-1214","instructions":"Static system prompt","tools":` + toolsRaw + `,"input":[` +
+			priorUser + `,` + priorAssistant + `,` + priorUserImg + `,` + priorCall + `,`
+		raw := prefix + `{"type":"function_call_output","call_id":"call_img_01","output":[{"type":"input_text","text":"Loaded screenshot"},{"type":"input_image","image_url":"` + imgDataURL + `"}]}],"max_output_tokens":16,"reasoning":{"effort":"none"}}`
+
+		for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive} {
+			account := &Account{
+				Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_protocol": protocol},
+			}
+			out := normalizeDeepSeekResponsesRequestBody(account, []byte(raw))
+			// Everything before the lifted tool-output batch — root key order,
+			// instructions, unsorted tools schema, and all prior turns — must
+			// stay byte-for-byte identical so DeepSeek's prompt cache survives.
+			require.Truef(t, strings.HasPrefix(string(out), prefix), "protocol=%s prefix mutated:\ngot=%s", protocol, string(out))
+			require.True(t, strings.HasSuffix(string(out), `],"max_output_tokens":16,"reasoning":{"effort":"none"}}`))
+			items := gjson.GetBytes(out, "input").Array()
+			require.Len(t, items, 6)
+			require.Equal(t, "function_call_output", items[4].Get("type").String())
+			require.Equal(t, gjson.String, items[4].Get("output").Type)
+			require.Equal(t, "message", items[5].Get("type").String())
+			require.Equal(t, imgDataURL, items[5].Get("content.1.image_url").String())
+		}
+
+		// Non-native OpenAI relay serving DeepSeek must also preserve unsorted tools & instructions.
+		relay := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		relayOut := normalizeDeepSeekResponsesRequestBody(relay, []byte(raw))
+		require.Contains(t, string(relayOut), `"instructions":"Static system prompt","tools":`+toolsRaw+`,"input":[`)
+	})
 }
 
 func TestNormalizeDeepSeekResponsesRequestBodyKeepsOtherProtocolBehavior(t *testing.T) {
