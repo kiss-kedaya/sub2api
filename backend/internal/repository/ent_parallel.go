@@ -3,8 +3,6 @@ package repository
 import (
 	"context"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 )
 
@@ -13,13 +11,8 @@ import (
 // (tx.Client()) wrap a single non-goroutine-safe txDriver and must run queries
 // sequentially.
 func canParallelizeEntClient(ctx context.Context, client *dbent.Client) bool {
-	if client == nil || dbent.TxFromContext(ctx) != nil {
+	if client == nil || dbent.TxFromContext(ctx) != nil || client.IsTx() {
 		return false
 	}
-	drv := client.Driver()
-	if dbg, ok := drv.(*dialect.DebugDriver); ok {
-		drv = dbg.Driver
-	}
-	_, ok := drv.(*entsql.Driver)
-	return ok
+	return client.DB() != nil
 }

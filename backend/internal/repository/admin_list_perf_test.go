@@ -3,17 +3,16 @@ package repository
 import (
 	"context"
 	"database/sql/driver"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
 	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	"testing"
+	"time"
 )
 
 func TestUserRepoGetLatestUsedAtByUserIDs_UsesLateralIndexProbe(t *testing.T) {
@@ -41,7 +40,7 @@ func TestUserRepoGetLatestUsedAtByUserIDs_UsesLateralIndexProbe(t *testing.T) {
 }
 
 func TestLatestUserUsedAtQuery_SQLiteFallback(t *testing.T) {
-	query, args := latestUserUsedAtQuery([]int64{1, 2}, dialect.SQLite)
+	query, args := latestUserUsedAtQuery([]int64{1, 2}, dbent.DialectSQLite)
 	require.Contains(t, query, "GROUP BY user_id")
 	require.Contains(t, query, "WHERE user_id IN (?, ?)")
 	require.Equal(t, []any{int64(1), int64(2)}, args)

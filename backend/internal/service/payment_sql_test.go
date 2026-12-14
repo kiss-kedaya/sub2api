@@ -19,11 +19,7 @@ func TestPaymentSQL_OrderCRUDNullsJSONBAndPartialUniqueIndex(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("payment-sql-crud@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-sql-crud").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "payment-sql-crud@example.com", PasswordHash: "hash", Username: "payment-sql-crud"})
 	require.NoError(t, err)
 
 	expiresAt := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
@@ -186,11 +182,7 @@ func TestPaymentSQL_BlankOutTradeNoGuardAndExistsSemantics(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("payment-sql-blank-guard@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-sql-blank-guard").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "payment-sql-blank-guard@example.com", PasswordHash: "hash", Username: "payment-sql-blank-guard"})
 	require.NoError(t, err)
 
 	expiresAt := time.Now().UTC().Add(time.Hour)
@@ -270,11 +262,7 @@ func TestPaymentSQL_SingleRowNotSingularGuard(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("payment-sql-notsingular@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-sql-notsingular").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "payment-sql-notsingular@example.com", PasswordHash: "hash", Username: "payment-sql-notsingular"})
 	require.NoError(t, err)
 
 	expiresAt := time.Now().UTC().Add(time.Hour)
@@ -379,11 +367,7 @@ func TestHandlePaymentNotification_BlankOrderIDFailClosed(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("payment-notif-blank@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-notif-blank").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "payment-notif-blank@example.com", PasswordHash: "hash", Username: "payment-notif-blank"})
 	require.NoError(t, err)
 
 	expiresAt := time.Now().UTC().Add(time.Hour)
@@ -449,11 +433,7 @@ func TestHandlePaymentNotification_NotSingularSkipsLegacyFallback(t *testing.T) 
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("payment-notif-notsingular@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-notif-notsingular").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "payment-notif-notsingular@example.com", PasswordHash: "hash", Username: "payment-notif-notsingular"})
 	require.NoError(t, err)
 
 	// Drop the partial unique index in this isolated test DB so we can seed two

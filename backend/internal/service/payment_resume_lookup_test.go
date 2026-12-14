@@ -44,11 +44,7 @@ func (p *paymentResumeLookupProvider) Refund(context.Context, payment.RefundRequ
 func TestGetPublicOrderByResumeTokenReturnsMatchingOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("resume@example.com").
-		SetPasswordHash("hash").
-		SetUsername("resume-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "resume@example.com", PasswordHash: "hash", Username: "resume-user"})
 	require.NoError(t, err)
 
 	instanceID := "12"
@@ -98,11 +94,7 @@ func TestGetPublicOrderByResumeTokenReturnsMatchingOrder(t *testing.T) {
 func TestGetPublicOrderByResumeTokenRejectsSnapshotMismatch(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("resume-mismatch@example.com").
-		SetPasswordHash("hash").
-		SetUsername("resume-mismatch-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "resume-mismatch@example.com", PasswordHash: "hash", Username: "resume-mismatch-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -150,11 +142,7 @@ func TestGetPublicOrderByResumeTokenRejectsSnapshotMismatch(t *testing.T) {
 func TestGetPublicOrderByResumeTokenUsesSnapshotAuthorityWhenColumnsDiffer(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("resume-snapshot-authority@example.com").
-		SetPasswordHash("hash").
-		SetUsername("resume-snapshot-authority-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "resume-snapshot-authority@example.com", PasswordHash: "hash", Username: "resume-snapshot-authority-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -207,11 +195,7 @@ func TestGetPublicOrderByResumeTokenUsesSnapshotAuthorityWhenColumnsDiffer(t *te
 func TestGetPublicOrderByResumeTokenChecksUpstreamForPendingOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("resume-refresh@example.com").
-		SetPasswordHash("hash").
-		SetUsername("resume-refresh-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "resume-refresh@example.com", PasswordHash: "hash", Username: "resume-refresh-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -262,11 +246,7 @@ func TestGetPublicOrderByResumeTokenChecksUpstreamForPendingOrder(t *testing.T) 
 func TestVerifyOrderPublicDoesNotCheckUpstreamForPendingOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("public-verify@example.com").
-		SetPasswordHash("hash").
-		SetUsername("public-verify-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "public-verify@example.com", PasswordHash: "hash", Username: "public-verify-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{

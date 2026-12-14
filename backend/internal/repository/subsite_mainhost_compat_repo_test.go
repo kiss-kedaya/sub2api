@@ -5,13 +5,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"regexp"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -20,6 +13,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestComputeProtectedClawbackLimits_ProtectsPreMigrationBalance(t *testing.T) {
@@ -312,7 +309,7 @@ func TestBindUserSubsiteIfEmpty_ReusesEntTxFromContext(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
-	entClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	entClient := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	tx, err := entClient.Tx(ctx)
 	require.NoError(t, err)
 	txCtx := dbent.NewTxContext(ctx, tx)
@@ -346,7 +343,7 @@ func TestSubsiteRepo_TxAware_GetUserSubsiteID_And_IncrementDailyNewUsers(t *test
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectRollback()
 
-	entClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	entClient := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	tx, err := entClient.Tx(ctx)
 	require.NoError(t, err)
 	txCtx := dbent.NewTxContext(ctx, tx)

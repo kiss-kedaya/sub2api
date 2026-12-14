@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -44,10 +43,7 @@ func newProxyRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *proxyRep
 }
 
 func isSQLiteClient(client *dbent.Client) bool {
-	if client == nil || client.Driver() == nil {
-		return false
-	}
-	return client.Driver().Dialect() == dialect.SQLite
+	return client != nil && client.Dialect() == dbent.DialectSQLite
 }
 
 func scanProxyRow(rows *sql.Rows) (*service.Proxy, error) {

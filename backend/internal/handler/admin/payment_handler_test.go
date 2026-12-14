@@ -6,14 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -22,6 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
@@ -148,7 +145,7 @@ func newAdminPaymentTestClient(t *testing.T) *dbent.Client {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
@@ -162,12 +159,7 @@ func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("adm-reject@example.com").
-		SetPasswordHash("hash").
-		SetUsername("adm-reject").
-		SetBalance(100).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "adm-reject@example.com", PasswordHash: "hash", Username: "adm-reject", Balance: 100})
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
@@ -268,13 +260,7 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("adm-audit-bind@example.com").
-		SetPasswordHash("hash").
-		SetUsername("adm-audit-bind").
-		SetSubsiteID(7).
-		SetBalance(100).
-		Save(ctx)
+	user, err := service.CreateUserSQL(ctx, client, &service.User{Email: "adm-audit-bind@example.com", PasswordHash: "hash", Username: "adm-audit-bind", SubsiteID: service.UserPtr[int64](7), Balance: 100})
 	require.NoError(t, err)
 
 	inst, err := service.CreatePaymentProviderInstance(ctx, client, &service.PaymentProviderInstance{

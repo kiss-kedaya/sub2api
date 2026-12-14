@@ -4,11 +4,9 @@ package service_test
 
 import (
 	"context"
-	"testing"
-
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"testing"
 )
 
 func TestLoginOrRegisterVerifiedEmailOAuth_BlacklistedExistingUserCanStillSignIn(t *testing.T) {
@@ -54,7 +52,7 @@ func TestLoginOrRegisterVerifiedEmailOAuth_BlacklistedNewEmailRejected(t *testin
 	})
 	require.ErrorIs(t, err, service.ErrEmailBlocked)
 
-	count, err := client.User.Query().Where(dbuser.EmailEQ("blockeduser+x@googlemail.com")).Count(ctx)
+	count, err := service.CountUsersByEmailSQL(ctx, client, "blockeduser+x@googlemail.com")
 	require.NoError(t, err)
 	require.Zero(t, count)
 }

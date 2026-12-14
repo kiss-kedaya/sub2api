@@ -272,7 +272,7 @@ func TestLedgerService_ApplyBalanceMutation_InTxDefersSyncUntilCommit(t *testing
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	user := newTransactionalBalanceUser(t, client, 100)
-	_, err := client.User.UpdateOneID(user.ID).SetTotalRecharged(100).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE users SET total_recharged = $1 WHERE id = $2`, 100, user.ID)
 	require.NoError(t, err)
 
 	var (
@@ -316,7 +316,7 @@ func TestLedgerService_ApplyBalanceMutation_InTxDefersSyncUntilCommit(t *testing
 	ids, _ = authSpy.snapshot()
 	require.Equal(t, []int64{user.ID}, ids)
 
-	reloaded, err := client.User.Get(ctx, user.ID)
+	reloaded, err := GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.InDelta(t, 130.0, reloaded.Balance, 1e-9)
 	require.InDelta(t, 100.0, reloaded.TotalRecharged, 1e-9, "AdjustBalance credit must never inflate total_recharged")

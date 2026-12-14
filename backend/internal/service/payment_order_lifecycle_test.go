@@ -14,9 +14,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -171,11 +168,7 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("checkpaid@example.com").
-		SetPasswordHash("hash").
-		SetUsername("checkpaid-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "checkpaid@example.com", PasswordHash: "hash", Username: "checkpaid-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -272,11 +265,7 @@ func TestVerifyOrderByOutTradeNoRetriesZeroAmountPaidQueryOnce(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("checkpaid-retry@example.com").
-		SetPasswordHash("hash").
-		SetUsername("checkpaid-retry-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "checkpaid-retry@example.com", PasswordHash: "hash", Username: "checkpaid-retry-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -370,11 +359,7 @@ func TestVerifyOrderByOutTradeNoRejectsPaidQueryWithZeroAmount(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("checkpaid-zero-amount@example.com").
-		SetPasswordHash("hash").
-		SetUsername("checkpaid-zero-amount-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "checkpaid-zero-amount@example.com", PasswordHash: "hash", Username: "checkpaid-zero-amount-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -462,11 +447,7 @@ func TestVerifyOrderByOutTradeNoDoesNotCancelUnpaidUpstreamOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("checkpaid-pending@example.com").
-		SetPasswordHash("hash").
-		SetUsername("checkpaid-pending-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "checkpaid-pending@example.com", PasswordHash: "hash", Username: "checkpaid-pending-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -519,11 +500,7 @@ func TestCancelOrderStillClosesUnpaidUpstreamOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("cancel-pending@example.com").
-		SetPasswordHash("hash").
-		SetUsername("cancel-pending-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "cancel-pending@example.com", PasswordHash: "hash", Username: "cancel-pending-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -576,11 +553,7 @@ func TestReconcilePendingPaymentOrdersBackfillsPaidOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("wxpay-reconcile@example.com").
-		SetPasswordHash("hash").
-		SetUsername("wxpay-reconcile-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "wxpay-reconcile@example.com", PasswordHash: "hash", Username: "wxpay-reconcile-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -678,11 +651,7 @@ func TestReconcilePendingPaymentOrdersQueriesAlipayOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("alipay-reconcile@example.com").
-		SetPasswordHash("hash").
-		SetUsername("alipay-reconcile-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "alipay-reconcile@example.com", PasswordHash: "hash", Username: "alipay-reconcile-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -731,11 +700,7 @@ func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsFor
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("checkpaid-existing-trade@example.com").
-		SetPasswordHash("hash").
-		SetUsername("checkpaid-existing-trade-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "checkpaid-existing-trade@example.com", PasswordHash: "hash", Username: "checkpaid-existing-trade-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -864,7 +829,7 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsurePaymentSQLiteTables(context.Background(), db))
@@ -878,11 +843,7 @@ func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("expire-query-failed@example.com").
-		SetPasswordHash("hash").
-		SetUsername("expire-query-failed-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "expire-query-failed@example.com", PasswordHash: "hash", Username: "expire-query-failed-user"})
 	require.NoError(t, err)
 
 	createOrder := func(outTradeNo string, expiresAt time.Time) *PaymentOrder {

@@ -6,12 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	_ "modernc.org/sqlite"
 	"testing"
 	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	_ "modernc.org/sqlite"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
@@ -43,7 +40,7 @@ func newProvisionalRevokeEnv(t *testing.T, balance, credited float64) *provision
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
-	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, db))))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, EnsurePaymentSQLiteTables(t.Context(), db))
 	_, err = db.Exec(`CREATE TABLE deposit_transactions (
@@ -73,11 +70,7 @@ func newProvisionalRevokeEnv(t *testing.T, balance, credited float64) *provision
 	)`)
 	require.NoError(t, err)
 
-	user, err := client.User.Create().
-		SetEmail("provisional-revoke@example.invalid").
-		SetPasswordHash("test-only").
-		SetBalance(balance).
-		Save(t.Context())
+	user, err := CreateUserSQL(t.Context(), client, &User{Email: "provisional-revoke@example.invalid", PasswordHash: "test-only", Balance: balance})
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	order, err := CreatePaymentOrder(t.Context(), client, &PaymentOrder{
@@ -121,7 +114,7 @@ func (e *provisionalRevokeEnv) insertDeposit(t *testing.T, orderID any, status s
 
 func (e *provisionalRevokeEnv) balance(t *testing.T) float64 {
 	t.Helper()
-	user, err := e.client.User.Get(t.Context(), e.userID)
+	user, err := GetUserByIDSQL(t.Context(), e.client, e.userID)
 	require.NoError(t, err)
 	return user.Balance
 }

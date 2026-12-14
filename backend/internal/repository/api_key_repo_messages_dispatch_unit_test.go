@@ -88,14 +88,7 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesSubsiteAttributionAndDistribu
 	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
 	ctx := context.Background()
 	subsiteID := int64(42)
-	u, err := client.User.Create().
-		SetEmail("getbykey-auth-subsite-unit@test.com").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetConcurrency(5).
-		SetSubsiteID(subsiteID).
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "getbykey-auth-subsite-unit@test.com", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, Concurrency: 5, SubsiteID: service.UserPtr[int64](subsiteID)})
 	require.NoError(t, err)
 
 	group := &service.Group{

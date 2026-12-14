@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 // ApplyProviderDefaultSettingsOnFirstBind applies provider-specific bootstrap
@@ -83,15 +81,14 @@ func (s *AuthService) applyProviderDefaultSettingsOnFirstBind(
 		client = tx.Client()
 	}
 
-	var result entsql.Result
-	if err := client.Driver().Exec(
+	result, err := client.ExecContext(
 		ctx,
 		`INSERT INTO user_provider_default_grants (user_id, provider_type, grant_reason)
 VALUES ($1, $2, $3)
 ON CONFLICT (user_id, provider_type, grant_reason) DO NOTHING`,
-		[]any{userID, strings.TrimSpace(providerType), "first_bind"},
-		&result,
-	); err != nil {
+		userID, strings.TrimSpace(providerType), "first_bind",
+	)
+	if err != nil {
 		return 0, fmt.Errorf("record first bind provider grant: %w", err)
 	}
 
@@ -104,13 +101,21 @@ ON CONFLICT (user_id, provider_type, grant_reason) DO NOTHING`,
 	}
 
 	if providerDefaults.Balance != 0 {
-		if err := client.User.UpdateOneID(userID).AddBalance(providerDefaults.Balance).Exec(ctx); err != nil {
+		updated, err := AddUserBalanceSQL(ctx, client, userID, providerDefaults.Balance, false)
+		if err != nil {
 			return 0, fmt.Errorf("apply first bind balance default: %w", err)
+		}
+		if updated == 0 {
+			return 0, fmt.Errorf("apply first bind balance default: %w", dbent.NewNotFoundError("user"))
 		}
 	}
 	if providerDefaults.Concurrency != 0 {
-		if err := client.User.UpdateOneID(userID).AddConcurrency(providerDefaults.Concurrency).Exec(ctx); err != nil {
+		updated, err := AddUserConcurrencySQL(ctx, client, userID, providerDefaults.Concurrency)
+		if err != nil {
 			return 0, fmt.Errorf("apply first bind concurrency default: %w", err)
+		}
+		if updated == 0 {
+			return 0, fmt.Errorf("apply first bind concurrency default: %w", dbent.NewNotFoundError("user"))
 		}
 	}
 	if s.defaultSubAssigner != nil {

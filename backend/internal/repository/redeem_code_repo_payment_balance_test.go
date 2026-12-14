@@ -4,17 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 const slice2RedeemCodesTestDDL = `
@@ -52,7 +49,7 @@ func newRedeemCodePaymentBalanceRepo(t *testing.T) (*redeemCodeRepository, *dben
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(4)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
@@ -68,7 +65,7 @@ func newRedeemCodePaymentBalanceRepo(t *testing.T) (*redeemCodeRepository, *dben
 func TestRedeemCodeRepositoryCreateUsesTransactionFromContext(t *testing.T) {
 	repo, client := newRedeemCodePaymentBalanceRepo(t)
 	ctx := context.Background()
-	u, err := client.User.Create().SetEmail("transactional-source@example.com").SetPasswordHash("test-hash").Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "transactional-source@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	tx, err := client.Tx(ctx)
@@ -101,9 +98,9 @@ func TestRedeemCodeRepositorySumPositiveBalanceByUserIncludesPaymentBalance(t *t
 	repo, client := newRedeemCodePaymentBalanceRepo(t)
 	ctx := context.Background()
 
-	u, err := client.User.Create().SetEmail("payment-balance@example.com").SetPasswordHash("test-hash").Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "payment-balance@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
-	other, err := client.User.Create().SetEmail("other-payment-balance@example.com").SetPasswordHash("test-hash").Save(ctx)
+	other, err := service.CreateUserSQL(ctx, client, &service.User{Email: "other-payment-balance@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	for _, code := range []struct {
@@ -136,7 +133,7 @@ func TestRedeemCodeRepositoryListByUserPaginatedPaymentBalanceFilter(t *testing.
 	repo, client := newRedeemCodePaymentBalanceRepo(t)
 	ctx := context.Background()
 
-	u, err := client.User.Create().SetEmail("payment-filter@example.com").SetPasswordHash("test-hash").Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "payment-filter@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	for _, code := range []struct {

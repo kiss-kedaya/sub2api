@@ -47,11 +47,7 @@ func TestCreateOrderInTx_WritesProviderSnapshot(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("snapshot@example.com").
-		SetPasswordHash("hash").
-		SetUsername("snapshot-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "snapshot@example.com", PasswordHash: "hash", Username: "snapshot-user"})
 	require.NoError(t, err)
 
 	instance, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{

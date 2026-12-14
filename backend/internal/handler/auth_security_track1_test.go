@@ -287,15 +287,7 @@ func TestEmailOAuthPasskeyOnlyZeroPre2FAWritesAndCompletesViaPasskeyFinish(t *te
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	userEntity, err := client.User.Create().
-		SetEmail("pk-oauth@example.com").
-		SetUsername("").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetBalance(1.0).
-		SetTotpEnabled(false).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "pk-oauth@example.com", Username: "", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, Balance: 1.0, TotpEnabled: false})
 	require.NoError(t, err)
 
 	pk := newTrack1RealPasskeyFixture(t, handler.userService, userEntity.ID)
@@ -325,7 +317,7 @@ func TestEmailOAuthPasskeyOnlyZeroPre2FAWritesAndCompletesViaPasskeyFinish(t *te
 	identCount, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "")
 	require.NoError(t, err)
 	require.Zero(t, identCount, "auth_identities must NOT be written before Passkey 2FA")
-	reloadedBefore, err := client.User.Get(ctx, userEntity.ID)
+	reloadedBefore, err := service.GetUserByIDSQL(ctx, client, userEntity.ID)
 	require.NoError(t, err)
 	require.Empty(t, reloadedBefore.Username, "username must NOT be mutated before Passkey 2FA")
 	require.InDelta(t, 1.0, reloadedBefore.Balance, 0.0001, "first-bind balance must NOT be granted before Passkey 2FA")
@@ -417,16 +409,7 @@ func TestOAuthBindLoginDualFactorRequiresBothTOTPAndPasskeyBeforeBinding(t *test
 	pwHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
 	totpSecret := "JBSWY3DPEHPK3PXP"
-	userEntity, err := client.User.Create().
-		SetEmail("dual-bind@example.com").
-		SetUsername("dual-owner").
-		SetPasswordHash(pwHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted(totpSecret).
-		SetTotpEnabledAt(time.Now().UTC().Add(-time.Hour)).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "dual-bind@example.com", Username: "dual-owner", PasswordHash: pwHash, Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string](totpSecret), TotpEnabledAt: service.UserPtr(time.Now().UTC().Add(-time.Hour))})
 	require.NoError(t, err)
 
 	pk := newTrack1RealPasskeyFixture(t, handler.userService, userEntity.ID)
@@ -536,13 +519,7 @@ func TestOAuthPendingExchangeAndBindLoginFailClosedWithoutTwoFactorDeps(t *testi
 
 	pwHash, err := handler.authService.HashPassword("secret-123")
 	require.NoError(t, err)
-	userEntity, err := client.User.Create().
-		SetEmail("failclosed@example.com").
-		SetUsername("failclosed").
-		SetPasswordHash(pwHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "failclosed@example.com", Username: "failclosed", PasswordHash: pwHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -779,15 +756,7 @@ func TestOAuthBindEnforcesRevocationSessionBindingStepUpAndInFlightInvalidation(
 		},
 	}, handler.cfg)
 
-	userEntity, err := client.User.Create().
-		SetEmail("bind-sec@example.com").
-		SetUsername("bind-sec").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted("JBSWY3DPEHPK3PXP").
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "bind-sec@example.com", Username: "bind-sec", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string]("JBSWY3DPEHPK3PXP")})
 	require.NoError(t, err)
 
 	svcUser, err := handler.userService.GetByID(ctx, userEntity.ID)
@@ -970,13 +939,7 @@ func TestResetPasswordAndChangePasswordRevokePersonalAPIKeyAnd2FAGrants(t *testi
 
 	pwHash, err := handler.authService.HashPassword("old-password-123")
 	require.NoError(t, err)
-	userEntity, err := client.User.Create().
-		SetEmail("reset-owner@example.com").
-		SetUsername("reset-owner").
-		SetPasswordHash(pwHash).
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "reset-owner@example.com", Username: "reset-owner", PasswordHash: pwHash, Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	revoker := &track1PersonalKeyRevokerSpy{}
@@ -1066,13 +1029,7 @@ func TestOAuthBindCurrentUserPreserves63BitTokenVersionThroughJSONRoundTrip(t *t
 	const highBitTokenVersion int64 = 5834190237451829341
 	require.NotEqual(t, highBitTokenVersion, int64(float64(highBitTokenVersion)), "test precondition: value must lose precision in float64")
 
-	userEntity, err := client.User.Create().
-		SetEmail("highbit-bind@example.com").
-		SetUsername("highbit").
-		SetPasswordHash("pw-hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "highbit-bind@example.com", Username: "highbit", PasswordHash: "pw-hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	// Override userService with a repo that returns the exact 63-bit TokenVersionResolved.
@@ -1171,7 +1128,7 @@ func (r *track1HighBitTokenVersionUserRepo) GetUserAvatar(context.Context, int64
 }
 
 func (r *track1HighBitTokenVersionUserRepo) GetByID(ctx context.Context, id int64) (*service.User, error) {
-	u, err := r.client.User.Get(ctx, id)
+	u, err := service.GetUserByIDSQL(ctx, r.client, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1205,26 +1162,11 @@ func TestLogin2FARejectsPasskeyOnlySessionAndAtomicPendingBindConsume(t *testing
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	userEntity, err := client.User.Create().
-		SetEmail("atomic-2fa@example.com").
-		SetUsername("atomic-2fa").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(true).
-		SetTotpSecretEncrypted(totpSecret).
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{Email: "atomic-2fa@example.com", Username: "atomic-2fa", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: true, TotpSecretEncrypted: service.UserPtr[string](totpSecret)})
 	require.NoError(t, err)
 
 	// 1. Passkey-only temp_token (for a user without TOTP) submitted to POST /auth/login/2fa MUST NOT issue tokens.
-	pkOnlyUser, err := client.User.Create().
-		SetEmail("atomic-pk-only@example.com").
-		SetUsername("atomic-pk-only").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(false).
-		Save(ctx)
+	pkOnlyUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "atomic-pk-only@example.com", Username: "atomic-pk-only", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, TotpEnabled: false})
 	require.NoError(t, err)
 	pkOnlyTemp, err := handler.totpService.CreateLoginSessionForFactors(ctx, pkOnlyUser.ID, pkOnlyUser.Email, []service.Factor{service.FactorPasskey}, nil)
 	require.NoError(t, err)
@@ -1308,14 +1250,14 @@ func TestPendingBindAfter2FACompletesWhen2FADisabledBeforeExchange(t *testing.T)
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	userEntity, err := client.User.Create().
-		SetEmail("disabled-2fa-race@example.com").
-		SetUsername("race-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		SetTotpEnabled(false). // 2FA disabled before exchange
-		Save(ctx)
+	userEntity, err := service.CreateUserSQL(ctx, client, &service.User{
+		Email:        "disabled-2fa-race@example.com",
+		Username:     "race-user",
+		PasswordHash: "hash",
+		Role:         service.RoleUser,
+		Status:       service.StatusActive,
+		TotpEnabled:  false, // 2FA disabled before exchange
+	})
 	require.NoError(t, err)
 
 	sess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1375,13 +1317,7 @@ func TestOIDCVerifiedEmailFastPathFailsClosedOn2FAPolicyError(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	_, err := client.User.Create().
-		SetEmail("oidc-failclosed@example.com").
-		SetUsername("oidc-fc").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	_, err := service.CreateUserSQL(ctx, client, &service.User{Email: "oidc-failclosed@example.com", Username: "oidc-fc", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	handler.authService.SetLoginTwoFactorPolicy(track1Failing2FAPolicy{})

@@ -33,12 +33,7 @@ func TestPaymentServiceCreateOrder_EndToEndReturnURLAndAlipayForceQRCode(t *test
 	ctx := context.Background()
 	client := newPaymentOrderLifecycleTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("e2e-pay@example.com").
-		SetPasswordHash("hash").
-		SetUsername("e2e-pay-user").
-		SetStatus(payment.EntityStatusActive).
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "e2e-pay@example.com", PasswordHash: "hash", Username: "e2e-pay-user", Status: payment.EntityStatusActive})
 	require.NoError(t, err)
 
 	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{

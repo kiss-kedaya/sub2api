@@ -6,18 +6,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"os"
+	"testing"
+	"time"
 )
 
 func TestScopedAdminGroupModelsPostgresScopeAndAtomicWrite(t *testing.T) {
@@ -32,7 +29,7 @@ func TestScopedAdminGroupModelsPostgresScopeAndAtomicWrite(t *testing.T) {
 	require.NoError(t, err)
 	db, err := sql.Open("postgres", dsn+" search_path="+schema)
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() {
 		_ = client.Close()
 		_, _ = base.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)

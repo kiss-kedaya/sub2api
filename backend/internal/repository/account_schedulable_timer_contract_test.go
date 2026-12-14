@@ -3,16 +3,13 @@ package repository
 import (
 	"context"
 	"errors"
-	"regexp"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"regexp"
+	"testing"
 )
 
 // Exercise the existing account mutation transaction rather than a second
@@ -22,7 +19,7 @@ func TestSchedulableTimerManualOverrideUsesExistingAccountTransaction(t *testing
 		t.Run(map[bool]string{false: "commit", true: "outbox rollback"}[outboxFails], func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 			t.Cleanup(func() { _ = client.Close() })
 			repo := newAccountRepositoryWithSQL(client, db, nil)
 			mock.ExpectBegin()
@@ -56,7 +53,7 @@ func TestSchedulableTimerManualOverrideUsesExistingAccountTransaction(t *testing
 func TestSchedulableTimerCancellationLockRespectsOwnerScope(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	repo := newAccountRepositoryWithSQL(client, db, nil)
 	ctx := service.WithAccountOwnerScope(accounttimer.WithManualIntent(context.Background(), 1), 7, 9)

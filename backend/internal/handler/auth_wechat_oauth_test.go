@@ -19,16 +19,12 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/repository" //nolint:depguard // Exercise WeChat OAuth flow against real ent/sqlite repository implementations.
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -242,13 +238,7 @@ func TestWeChatOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUserWit
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(wechatSyntheticEmail("union-456")).
-		SetUsername("wechat-existing-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: wechatSyntheticEmail("union-456"), Username: "wechat-existing-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -320,13 +310,7 @@ func TestWeChatOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail(wechatSyntheticEmail("union-disabled")).
-		SetUsername("disabled-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusDisabled).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: wechatSyntheticEmail("union-disabled"), Username: "disabled-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusDisabled})
 	require.NoError(t, err)
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
 		UserID:          existingUser.ID,
@@ -528,13 +512,7 @@ func TestWeChatOAuthCallbackBindUsesUnionCanonicalIdentityAcrossChannels(t *test
 			handler, client := newWeChatOAuthTestHandlerWithSettings(t, false, wechatOAuthTestSettings(tc.mode, tc.appID, tc.appSecret, "/auth/wechat/callback"))
 			defer func() { _ = client.Close() }()
 
-			currentUser, err := client.User.Create().
-				SetEmail("current@example.com").
-				SetUsername("current-user").
-				SetPasswordHash("hash").
-				SetRole(service.RoleUser).
-				SetStatus(service.StatusActive).
-				Save(context.Background())
+			currentUser, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "current@example.com", Username: "current-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 			require.NoError(t, err)
 
 			recorder := httptest.NewRecorder()
@@ -608,22 +586,10 @@ func TestWeChatOAuthCallbackBindRejectsCanonicalOwnershipConflict(t *testing.T) 
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	owner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
-	currentUser, err := client.User.Create().
-		SetEmail("current@example.com").
-		SetUsername("current").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	currentUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "current@example.com", Username: "current", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -686,22 +652,10 @@ func TestWeChatOAuthCallbackBindRejectsChannelOwnershipConflict(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	owner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
-	currentUser, err := client.User.Create().
-		SetEmail("current@example.com").
-		SetUsername("current").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	currentUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "current@example.com", Username: "current", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	ownerIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -775,22 +729,10 @@ func TestWeChatOAuthCallbackBindRejectsLegacyProviderKeyOwnershipConflict(t *tes
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	owner, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
-	currentUser, err := client.User.Create().
-		SetEmail("current@example.com").
-		SetUsername("current").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	currentUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "current@example.com", Username: "current", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -905,7 +847,7 @@ func TestCompleteWeChatOAuthRegistrationAfterInvitationPendingSessionReturnsPend
 	require.NoError(t, err)
 	require.Nil(t, consumed.ConsumedAt)
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -963,9 +905,7 @@ func TestCompleteWeChatOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *tes
 	require.NotEmpty(t, responseData["access_token"])
 	require.NotEmpty(t, responseData["refresh_token"])
 
-	userEntity, err := client.User.Query().
-		Where(dbuser.EmailEQ(session.ResolvedEmail)).
-		Only(ctx)
+	userEntity, err := service.GetUserByExactEmailSQL(ctx, client, session.ResolvedEmail)
 	require.NoError(t, err)
 	require.Equal(t, "wechat_user", userEntity.Username)
 
@@ -1009,13 +949,7 @@ func TestWeChatOAuthCallbackRepairsLegacyOpenIDOnlyIdentity(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	legacyUser, err := client.User.Create().
-		SetEmail("legacy@example.com").
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	legacyUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "legacy@example.com", Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -1070,13 +1004,7 @@ func TestCompleteWeChatOAuthRegistrationRejectsAdoptExistingUserSession(t *testi
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	existingUser, err := client.User.Create().
-		SetEmail("owner@example.com").
-		SetUsername("owner-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	existingUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "owner@example.com", Username: "owner-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1165,7 +1093,7 @@ func TestCompleteWeChatOAuthRegistrationReturnsPendingSessionWhenChoiceStillRequ
 	require.Equal(t, true, responseData["force_email_on_signup"])
 	require.Empty(t, responseData["access_token"])
 
-	userCount, err := client.User.Query().Count(ctx)
+	userCount, err := service.CountUsersSQL(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
@@ -1202,13 +1130,7 @@ func TestWeChatOAuthCallbackRepairsLegacyProviderKeyCanonicalIdentity(t *testing
 	defer func() { _ = client.Close() }()
 
 	ctx := context.Background()
-	legacyUser, err := client.User.Create().
-		SetEmail("legacy@example.com").
-		SetUsername("legacy-user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	legacyUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: "legacy@example.com", Username: "legacy-user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -1285,7 +1207,7 @@ func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool,
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
 
@@ -1542,13 +1464,7 @@ func TestCompleteWeChatOAuthRegistration_IsolatesTenantsFromSyntheticEmailCollis
 	handler.SetSubsiteServices(subSvc, nil)
 
 	// Existing main-site user with unscoped synthetic email for subject "shared-wx-subj".
-	mainUser, err := client.User.Create().
-		SetEmail(wechatSyntheticEmail("shared-wx-subj")).
-		SetUsername("main_wx_user").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	mainUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: wechatSyntheticEmail("shared-wx-subj"), Username: "main_wx_user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	// Case A: Pending registration session on subsite 42 with unscoped synthetic email in ResolvedEmail
@@ -1590,9 +1506,7 @@ func TestCompleteWeChatOAuthRegistration_IsolatesTenantsFromSyntheticEmailCollis
 	respA := decodeJSONBody(t, wA)
 	require.NotEmpty(t, respA["access_token"])
 
-	sub42User, err := client.User.Query().
-		Where(dbuser.EmailEQ(wechatSyntheticEmailForContext(sub42Ctx, "shared-wx-subj"))).
-		Only(ctx)
+	sub42User, err := service.GetUserByExactEmailSQL(ctx, client, wechatSyntheticEmailForContext(sub42Ctx, "shared-wx-subj"))
 	require.NoError(t, err)
 	require.NotEqual(t, mainUser.ID, sub42User.ID)
 	require.NotNil(t, sub42User.SubsiteID)
@@ -1722,7 +1636,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		require.NotContains(t, w1.Body.String(), `"access_token"`)
 		require.False(t, failFirstCreate.Load(), "transient bind failure hook should have fired")
 
-		userCountAfterFail, err := client.User.Query().Count(ctx)
+		userCountAfterFail, err := service.CountUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Zero(t, userCountAfterFail, "newly created user must be rolled back when binding fails")
 
@@ -1750,11 +1664,11 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		resp2 := decodeJSONBody(t, w2)
 		require.NotEmpty(t, resp2["access_token"])
 
-		userCountAfterRetry, err := client.User.Query().Count(ctx)
+		userCountAfterRetry, err := service.CountUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Equal(t, 1, userCountAfterRetry)
 
-		createdUser, err := client.User.Query().Only(ctx)
+		createdUser, err := service.GetOnlyUserSQL(ctx, client)
 		require.NoError(t, err)
 		require.NotNil(t, createdUser.SubsiteID)
 		require.Equal(t, int64(42), *createdUser.SubsiteID)
@@ -1813,7 +1727,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		handler.CompleteWeChatOAuthRegistration(c1)
 
 		require.Equal(t, http.StatusInternalServerError, w1.Code, w1.Body.String())
-		userCountAfterFail, err := client.User.Query().Count(ctx)
+		userCountAfterFail, err := service.CountUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Zero(t, userCountAfterFail)
 
@@ -1834,11 +1748,11 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		require.NotEmpty(t, resp2["subsite_ticket"])
 		require.Empty(t, resp2["access_token"])
 
-		userCountAfterRetry, err := client.User.Query().Count(ctx)
+		userCountAfterRetry, err := service.CountUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Equal(t, 1, userCountAfterRetry)
 
-		createdUser, err := client.User.Query().Only(ctx)
+		createdUser, err := service.GetOnlyUserSQL(ctx, client)
 		require.NoError(t, err)
 		identities, err := service.ListAuthIdentitiesByUserID(ctx, client, createdUser.ID)
 		require.NoError(t, err)
@@ -1882,26 +1796,17 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		// with createdByThisCall == false.
 		var winnerCreated atomic.Bool
 		var winnerID atomic.Int64
-		client.User.Use(func(next dbent.Mutator) dbent.Mutator {
-			return dbent.MutateFunc(func(mCtx context.Context, m dbent.Mutation) (dbent.Value, error) {
-				if m.Op().Is(dbent.OpCreate) && winnerCreated.CompareAndSwap(false, true) {
-					winner, wErr := client.User.Create().
-						SetEmail(scopedEmail).
-						SetUsername("wx_race_winner").
-						SetPasswordHash("winner-hash").
-						SetRole(service.RoleUser).
-						SetStatus(service.StatusActive).
-						SetSubsiteID(42).
-						Save(ctx)
-					if wErr != nil {
-						return nil, wErr
-					}
-					winnerID.Store(winner.ID)
-					return nil, service.ErrEmailExists
+		t.Cleanup(service.SetUserCreateHookForTest(func(_ context.Context, _ *service.User) error {
+			if winnerCreated.CompareAndSwap(false, true) {
+				winner, wErr := service.CreateUserSQL(ctx, client, &service.User{Email: scopedEmail, Username: "wx_race_winner", PasswordHash: "winner-hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
+				if wErr != nil {
+					return wErr
 				}
-				return next.Mutate(mCtx, m)
-			})
-		})
+				winnerID.Store(winner.ID)
+				return service.ErrEmailExists
+			}
+			return nil
+		}))
 
 		// Force binding failure after LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated returns.
 		var failBind atomic.Bool
@@ -1933,7 +1838,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		require.NotEmpty(t, tokenCache.storedHashes)
 		require.Equal(t, tokenCache.storedHashes, tokenCache.deletedHashes)
 
-		remainingUsers, err := client.User.Query().All(ctx)
+		remainingUsers, err := service.ListAllUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Len(t, remainingUsers, 1, "losing request must not roll back competing winner's user")
 		require.Equal(t, winnerID.Load(), remainingUsers[0].ID)
@@ -1948,14 +1853,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		sub42Ctx := service.WithSubsiteTenant(ctx, sub42Tenant)
 
 		orphanEmail := wechatSyntheticEmailForContext(sub42Ctx, "wx-orphan-subj")
-		orphanUser, err := client.User.Create().
-			SetEmail(orphanEmail).
-			SetUsername("wx_orphan_user").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		orphanUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: orphanEmail, Username: "wx_orphan_user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		sess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -1993,7 +1891,7 @@ func TestCompleteWeChatOAuthRegistration_RollsBackNewUserOnBindingFailureAndRetr
 		resp := decodeJSONBody(t, w)
 		require.NotEmpty(t, resp["access_token"])
 
-		userCount, err := client.User.Query().Count(ctx)
+		userCount, err := service.CountUsersSQL(ctx, client)
 		require.NoError(t, err)
 		require.Equal(t, 1, userCount)
 
@@ -2035,14 +1933,7 @@ func TestCompleteWeChatOAuthRegistration_PreservesConflictForCrossTenantOrBoundO
 
 		// User belongs to subsite 43, even though email matches subsite 42 synthetic email pattern.
 		scopedEmail := wechatSyntheticEmailForContext(sub42Ctx, "cross-tenant-subj")
-		crossTenantUser, err := client.User.Create().
-			SetEmail(scopedEmail).
-			SetUsername("cross_tenant_wx").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(43).
-			Save(ctx)
+		crossTenantUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: scopedEmail, Username: "cross_tenant_wx", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](43)})
 		require.NoError(t, err)
 
 		sess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2093,14 +1984,7 @@ func TestCompleteWeChatOAuthRegistration_PreservesConflictForCrossTenantOrBoundO
 		sub42Ctx := service.WithSubsiteTenant(ctx, sub42Tenant)
 
 		scopedEmail := wechatSyntheticEmailForContext(sub42Ctx, "already-bound-subj")
-		boundUser, err := client.User.Create().
-			SetEmail(scopedEmail).
-			SetUsername("bound_sub42_user").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		boundUser, err := service.CreateUserSQL(ctx, client, &service.User{Email: scopedEmail, Username: "bound_sub42_user", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -2155,14 +2039,7 @@ func TestCompleteWeChatOAuthRegistration_PreservesConflictForCrossTenantOrBoundO
 		sub42Ctx := service.WithSubsiteTenant(ctx, sub42Tenant)
 
 		scopedEmail := wechatSyntheticEmailForContext(sub42Ctx, "admin-subj")
-		_, err := client.User.Create().
-			SetEmail(scopedEmail).
-			SetUsername("sub42_admin_user").
-			SetPasswordHash("hash").
-			SetRole(service.RoleAdmin).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		_, err := service.CreateUserSQL(ctx, client, &service.User{Email: scopedEmail, Username: "sub42_admin_user", PasswordHash: "hash", Role: service.RoleAdmin, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		sess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
@@ -2300,24 +2177,10 @@ func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T
 		defer func() { _ = client.Close() }()
 		ctx := context.Background()
 
-		owner, err := client.User.Create().
-			SetEmail("sub42-owner@example.com").
-			SetUsername("sub42_owner").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-owner@example.com", Username: "sub42_owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
-		other, err := client.User.Create().
-			SetEmail("sub42-other@example.com").
-			SetUsername("sub42_other").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		other, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-other@example.com", Username: "sub42_other", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -2339,24 +2202,10 @@ func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T
 		defer func() { _ = client.Close() }()
 		ctx := context.Background()
 
-		owner, err := client.User.Create().
-			SetEmail("sub42-ch-owner@example.com").
-			SetUsername("sub42_ch_owner").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-ch-owner@example.com", Username: "sub42_ch_owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
-		other, err := client.User.Create().
-			SetEmail("sub42-ch-other@example.com").
-			SetUsername("sub42_ch_other").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		other, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-ch-other@example.com", Username: "sub42_ch_other", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		ownerID, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
@@ -2388,37 +2237,17 @@ func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T
 		defer func() { _ = client.Close() }()
 		ctx := context.Background()
 
-		mainOwner, err := client.User.Create().
-			SetEmail("main-owner@example.com").
-			SetUsername("main_owner").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			Save(ctx)
+		mainOwner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "main-owner@example.com", Username: "main_owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 		require.NoError(t, err)
 
-		sub43Owner, err := client.User.Create().
-			SetEmail("sub43-owner@example.com").
-			SetUsername("sub43_owner").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(43).
-			Save(ctx)
+		sub43Owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub43-owner@example.com", Username: "sub43_owner", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](43)})
 		require.NoError(t, err)
 
-		sub42Actor, err := client.User.Create().
-			SetEmail("sub42-actor@example.com").
-			SetUsername("sub42_actor").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		sub42Actor, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-actor@example.com", Username: "sub42_actor", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		for _, entry := range []struct {
-			user        *dbent.User
+			user        *service.User
 			providerKey string
 		}{
 			{mainOwner, wechatOAuthProviderKey},
@@ -2460,14 +2289,7 @@ func TestWeChatOAuthCallbackBind_SameTenantLegacyOwnershipIsolation(t *testing.T
 		defer func() { _ = client.Close() }()
 		ctx := context.Background()
 
-		owner, err := client.User.Create().
-			SetEmail("sub42-self@example.com").
-			SetUsername("sub42_self").
-			SetPasswordHash("hash").
-			SetRole(service.RoleUser).
-			SetStatus(service.StatusActive).
-			SetSubsiteID(42).
-			Save(ctx)
+		owner, err := service.CreateUserSQL(ctx, client, &service.User{Email: "sub42-self@example.com", Username: "sub42_self", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: service.UserPtr[int64](42)})
 		require.NoError(t, err)
 
 		idRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{

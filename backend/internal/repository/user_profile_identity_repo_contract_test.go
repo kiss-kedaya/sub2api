@@ -46,15 +46,10 @@ RESTART IDENTITY`)
 	s.Require().NoError(err)
 }
 
-func (s *UserProfileIdentityRepoSuite) mustCreateUser(label string) *dbent.User {
+func (s *UserProfileIdentityRepoSuite) mustCreateUser(label string) *service.User {
 	s.T().Helper()
 
-	user, err := s.client.User.Create().
-		SetEmail(fmt.Sprintf("%s-%d@example.com", label, time.Now().UnixNano())).
-		SetPasswordHash("test-password-hash").
-		SetRole("user").
-		SetStatus("active").
-		Save(s.ctx)
+	user, err := service.CreateUserSQL(s.ctx, s.client, &service.User{Email: fmt.Sprintf("%s-%d@example.com", label, time.Now().UnixNano()), PasswordHash: "test-password-hash", Role: "user", Status: "active"})
 	s.Require().NoError(err)
 	return user
 }

@@ -7,18 +7,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
-	"sync"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"os"
+	"sync"
+	"testing"
+	"time"
 )
 
 func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
@@ -34,7 +31,7 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 	db, err := sql.Open("postgres", dsn+" search_path="+name)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close(); _, _ = base.Exec(`DROP SCHEMA ` + name + ` CASCADE`); _ = base.Close() })
-	driver := entsql.OpenDB(dialect.Postgres, db)
+	driver := dbent.OpenDB(dbent.DialectPostgres, db)
 	client := dbent.NewClient(dbent.Driver(driver))
 	_, err = db.Exec(`
 		CREATE TABLE groups (

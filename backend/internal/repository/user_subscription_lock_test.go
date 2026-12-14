@@ -8,11 +8,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 func TestUserSubscriptionGetByIDForUpdateLocksRow(t *testing.T) {
@@ -21,7 +17,7 @@ func TestUserSubscriptionGetByIDForUpdateLocksRow(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	driver := entsql.OpenDB(dialect.Postgres, db)
+	driver := dbent.OpenDB(dbent.DialectPostgres, db)
 	client := dbent.NewClient(dbent.Driver(driver))
 	t.Cleanup(func() { _ = client.Close() })
 	repo := NewUserSubscriptionRepository(client)

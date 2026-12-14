@@ -18,11 +18,7 @@ func TestCreateOrderInTx_AssignsRandomTenDigitIDAndRechargeCode(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("rand-order@example.invalid").
-		SetPasswordHash("hash").
-		SetUsername("rand-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "rand-order@example.invalid", PasswordHash: "hash", Username: "rand-user"})
 	require.NoError(t, err)
 
 	svc := &PaymentService{entClient: client}
@@ -58,11 +54,7 @@ func TestCreateOrderInTx_RetriesOnExistingRandomOrderIDCollision(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("collide@example.invalid").
-		SetPasswordHash("hash").
-		SetUsername("collide-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "collide@example.invalid", PasswordHash: "hash", Username: "collide-user"})
 	require.NoError(t, err)
 
 	const occupiedID int64 = 2_345_678_901
@@ -123,11 +115,7 @@ func TestOrderLists_SortChronologicallyEvenWhenNewerOrderHasSmallerRandomID(t *t
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	user, err := client.User.Create().
-		SetEmail("chronological@example.invalid").
-		SetPasswordHash("hash").
-		SetUsername("chrono-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "chronological@example.invalid", PasswordHash: "hash", Username: "chrono-user"})
 	require.NoError(t, err)
 
 	olderTime := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)

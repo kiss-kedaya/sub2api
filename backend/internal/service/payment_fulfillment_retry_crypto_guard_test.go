@@ -47,7 +47,9 @@ func TestRetryFulfillmentRejectsCryptoOrdersForEveryRetryableOrTerminalState(t *
 			require.NoError(t, rows.Scan(&redeemCount))
 			require.NoError(t, rows.Close())
 			require.Zero(t, redeemCount, "rejected retry must not create/consume a credit code")
-			require.Zero(t, client.User.GetX(ctx, order.UserID).Balance, "rejected retry must not credit balance")
+			reloadedUser, uErr := GetUserByIDSQL(ctx, client, order.UserID)
+			require.NoError(t, uErr)
+			require.Zero(t, reloadedUser.Balance, "rejected retry must not credit balance")
 		})
 	}
 }
@@ -186,11 +188,7 @@ func createCryptoRetryGuardOrder(
 ) *PaymentOrder {
 	t.Helper()
 	sequence := strconv.FormatUint(cryptoRetryGuardSequence.Add(1), 10)
-	user, err := client.User.Create().
-		SetEmail("retry-guard-" + sequence + "@example.invalid").
-		SetPasswordHash("test-only").
-		SetUsername("retry-guard-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "retry-guard-" + sequence + "@example.invalid", PasswordHash: "test-only", Username: "retry-guard-user"})
 	require.NoError(t, err)
 
 	reqOrder := &PaymentOrder{

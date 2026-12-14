@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
@@ -90,7 +88,7 @@ func newSQLiteEntClientForSearchIDTest(t *testing.T) (*dbent.Client, *sql.DB) {
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(4)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
@@ -158,20 +156,12 @@ func TestUserRepositoryListWithFilters_IDSearchExactFirstAndLastUsedAtOrder(t *t
 
 	// Create target user (ID 1) whose email does NOT contain "1", plus multiple
 	// users whose emails contain "1" and sort alphabetically before "zzz@example.com".
-	target, err := client.User.Create().
-		SetEmail("zzz-target@example.com").
-		SetUsername("target").
-		SetPasswordHash("test-hash").
-		Save(ctx)
+	target, err := service.CreateUserSQL(ctx, client, &service.User{Email: "zzz-target@example.com", Username: "target", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	targetIDStr := fmt.Sprintf("%d", target.ID)
 	for i := 0; i < 5; i++ {
-		_, createErr := client.User.Create().
-			SetEmail(fmt.Sprintf("aaa-%d-contains-%s@example.com", i, targetIDStr)).
-			SetUsername(fmt.Sprintf("other-%d", i)).
-			SetPasswordHash("test-hash").
-			Save(ctx)
+		_, createErr := service.CreateUserSQL(ctx, client, &service.User{Email: fmt.Sprintf("aaa-%d-contains-%s@example.com", i, targetIDStr), Username: fmt.Sprintf("other-%d", i), PasswordHash: "test-hash"})
 		require.NoError(t, createErr)
 	}
 
@@ -208,13 +198,9 @@ func TestUserRepositoryListWithFilters_IDSearchExactFirstAndLastUsedAtOrder(t *t
 	require.Len(t, usersHash, 1)
 	require.Equal(t, target.ID, usersHash[0].ID)
 
-	// Verify userLastUsedAtOrder emits backward index probe (ORDER BY ul.created_at DESC LIMIT 1)
+	// Verify userLastUsedAtOrderSQL emits backward index probe (ORDER BY ul.created_at DESC LIMIT 1)
 	// rather than correlated MAX(created_at).
-	sel := entsql.Dialect(dialect.Postgres).Select("id").From(entsql.Table("users"))
-	for _, fn := range userLastUsedAtOrder(pagination.SortOrderDesc) {
-		fn(sel)
-	}
-	orderSQL, _ := sel.Query()
+	orderSQL := userLastUsedAtOrderSQL(pagination.SortOrderDesc)
 	require.Contains(t, orderSQL, "ORDER BY ul.created_at DESC LIMIT 1")
 	require.NotContains(t, orderSQL, "MAX(created_at)")
 }
@@ -332,15 +318,9 @@ func TestRedeemCodeRepositoryListWithFilters_UserIDSearchAndBoundedCount(t *test
 	repo, client := newRedeemCodePaymentBalanceRepo(t)
 	ctx := context.Background()
 
-	u, err := client.User.Create().
-		SetEmail("redeemer@example.com").
-		SetPasswordHash("test-hash").
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "redeemer@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
-	other, err := client.User.Create().
-		SetEmail("someone-else@example.com").
-		SetPasswordHash("test-hash").
-		Save(ctx)
+	other, err := service.CreateUserSQL(ctx, client, &service.User{Email: "someone-else@example.com", PasswordHash: "test-hash"})
 	require.NoError(t, err)
 
 	now := time.Now().UTC()

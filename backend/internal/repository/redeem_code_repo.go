@@ -9,9 +9,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
-	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"golang.org/x/sync/errgroup"
@@ -442,18 +439,26 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		// 这里刻意不用「明文子串 LIKE」：子串查询本身就是逐字符确认卡密片段的
 		// oracle（#489 审计 B-2 第 2 条），卡密哈希化之后必须删除。前缀查询不是
 		// 新增信息——前缀本来就出现在后台列表里。
-		userPreds := []dbpredicate.User{user.EmailContainsFold(search)}
 		parsedUserID, hasParsedUserID := parsePositiveSearchID(search)
+		userWB := &sqlCondBuilder{}
+		emailPatternPh := userWB.arg(sqlLikeContainsPattern(search))
+		emailCond := sqlContainsFoldExpr("email", emailPatternPh)
+		orderSQL := ""
 		if hasParsedUserID {
-			userPreds = append([]dbpredicate.User{user.IDEQ(parsedUserID)}, userPreds...)
+			idPh := userWB.arg(parsedUserID)
+			userWB.add("(id = " + idPh + " OR " + emailCond + ")")
+			orderSQL = " ORDER BY " + exactIDFirstOrderSQL("id", idPh)
+		} else {
+			userWB.add(emailCond)
 		}
-		userQuery := r.client.User.Query().
-			Where(user.Or(userPreds...)).
-			Limit(redeemCodeSearchMaxUserIDs)
-		if hasParsedUserID {
-			userQuery = userQuery.Order(exactIDFirstOrder(user.FieldID, parsedUserID))
-		}
-		matchedUserIDs, err := userQuery.IDs(mixins.SkipSoftDelete(ctx))
+		limitPh := userWB.arg(redeemCodeSearchMaxUserIDs)
+		// Deliberately skips soft-delete filter so admins can search codes redeemed by deleted users.
+		matchedUserIDs, err := sqlQueryInt64s(
+			ctx,
+			clientFromContext(ctx, r.client),
+			`SELECT id FROM users`+userWB.whereSQL()+orderSQL+` LIMIT `+limitPh,
+			userWB.args...,
+		)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -588,13 +593,9 @@ func (r *redeemCodeRepository) attachRedeemCodeRelations(ctx context.Context, cl
 		}
 		userIDs = uniqueInt64s(userIDs)
 		if len(userIDs) > 0 {
-			users, err := client.User.Query().Where(user.IDIn(userIDs...)).All(ctx)
+			userByID, err := service.ListUsersByIDsSQL(ctx, client, userIDs)
 			if err != nil {
 				return err
-			}
-			userByID := make(map[int64]*service.User, len(users))
-			for _, u := range users {
-				userByID[u.ID] = userEntityToService(u)
 			}
 			for i := range codes {
 				if codes[i].UsedBy != nil {

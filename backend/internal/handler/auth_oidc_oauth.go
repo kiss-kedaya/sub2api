@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -382,7 +381,7 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
 	issuer string,
 	scopedProviderKey string,
 	subject string,
-) (*dbent.User, error) {
+) (*service.User, error) {
 	subsiteTenant, hasTenant := service.SubsiteTenantFromContext(oauthCtx)
 	if !hasTenant || subsiteTenant == nil || !subsiteTenant.IsActive() || subsiteTenant.ID <= 0 {
 		return nil, nil
@@ -412,14 +411,14 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
 	}
 
 	var candidateRecord *service.AuthIdentity
-	var candidateUser *dbent.User
+	var candidateUser *service.User
 	for _, record := range records {
 		if record == nil || record.UserID <= 0 {
 			continue
 		}
-		userEntity, getErr := client.User.Get(ctx, record.UserID)
+		userEntity, getErr := service.GetUserByIDSQL(ctx, client, record.UserID)
 		if getErr != nil {
-			if dbent.IsNotFound(getErr) {
+			if service.IsUserSQLNotFound(getErr) {
 				continue
 			}
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_USER_LOOKUP_FAILED", "failed to load auth identity user").WithCause(getErr)

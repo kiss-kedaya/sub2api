@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -248,13 +247,11 @@ func ProvideSQLDB(client *ent.Client) (*sql.DB, error) {
 	if client == nil {
 		return nil, errors.New("nil ent client")
 	}
-	// 从 Ent 客户端获取底层驱动
-	drv, ok := client.Driver().(*entsql.Driver)
-	if !ok {
+	sqlDB := client.DB()
+	if sqlDB == nil {
 		return nil, errors.New("ent driver does not expose *sql.DB")
 	}
-	// 返回驱动持有的 sql.DB 实例
-	return drv.DB(), nil
+	return sqlDB, nil
 }
 
 // ProvideRedis 为依赖注入提供 Redis 客户端。

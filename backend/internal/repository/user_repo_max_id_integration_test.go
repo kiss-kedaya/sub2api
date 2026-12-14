@@ -28,7 +28,7 @@ func TestUserRepo_MaxUserID(t *testing.T) {
 	require.GreaterOrEqual(t, got, second.ID)
 
 	// 软删最大的那个：不再参与（返回值不会比刚建的 first 更小，也不会还是 second）。
-	require.NoError(t, client.User.DeleteOneID(second.ID).Exec(ctx))
+	require.NoError(t, func() error { _, err := service.SoftDeleteUserByIDSQL(ctx, client, second.ID); return err }())
 	got, err = repo.MaxUserID(ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, got, first.ID)

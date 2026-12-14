@@ -6,12 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
@@ -20,6 +14,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"strings"
+	"testing"
+	"time"
 )
 
 func newEntSlice4ASQLiteClient(t *testing.T) (*dbent.Client, *sql.DB) {
@@ -34,7 +31,7 @@ func newEntSlice4ASQLiteClient(t *testing.T) (*dbent.Client, *sql.DB) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -248,12 +245,7 @@ func TestEntMigrationSlice4A_APIKeySQL_CRUDFiltersAndTxRollback(t *testing.T) {
 	groupRepo := newGroupRepositoryWithSQL(client, nil)
 	keyRepo := newAPIKeyRepositoryWithSQL(client, db)
 
-	u, err := client.User.Create().
-		SetEmail("slice4a-apikey@example.com").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "slice4a-apikey@example.com", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 
 	g := &service.Group{

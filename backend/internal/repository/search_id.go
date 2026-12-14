@@ -4,8 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 func normalizeSearchIDInput(raw string) string {
@@ -71,18 +69,9 @@ func parsePositiveSearchID(raw string) (int64, bool) {
 	return id, true
 }
 
-// exactIDFirstOrder returns an Ent ordering modifier that places the row matching
-// id ahead of all other matches, preventing exact-ID lookups from being pushed
-// off page 1 on limited autocompletes or paginated tables.
-func exactIDFirstOrder(idColumn string, id int64) func(*entsql.Selector) {
-	return func(s *entsql.Selector) {
-		col := s.C(idColumn)
-		s.OrderExpr(entsql.ExprFunc(func(b *entsql.Builder) {
-			b.WriteString("CASE WHEN ")
-			b.WriteString(col)
-			b.WriteString(" = ")
-			b.Arg(id)
-			b.WriteString(" THEN 0 ELSE 1 END ASC")
-		}))
-	}
+// exactIDFirstOrderSQL returns a SQL ORDER BY expression placing the row
+// matching the given placeholder ahead of all other matches, preventing
+// exact-ID lookups from being pushed off page 1 on limited lists.
+func exactIDFirstOrderSQL(idColumn, placeholder string) string {
+	return "CASE WHEN " + idColumn + " = " + placeholder + " THEN 0 ELSE 1 END ASC"
 }

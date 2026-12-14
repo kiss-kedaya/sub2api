@@ -1160,11 +1160,7 @@ func createPaymentFulfillmentSubscriptionOrder(
 	updatedAt time.Time,
 ) *PaymentOrder {
 	t.Helper()
-	user, err := client.User.Create().
-		SetEmail("fulfillment-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@example.com").
-		SetPasswordHash("hash").
-		SetUsername("payment-fulfillment-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "fulfillment-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@example.com", PasswordHash: "hash", Username: "payment-fulfillment-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -1205,11 +1201,7 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
-	user, err := client.User.Create().
-		SetEmail("subscription-affiliate@example.com").
-		SetPasswordHash("hash").
-		SetUsername("subscription-affiliate-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "subscription-affiliate@example.com", PasswordHash: "hash", Username: "subscription-affiliate-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
@@ -1291,11 +1283,7 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
-	user, err := client.User.Create().
-		SetEmail("subscription-affiliate-idempotent@example.com").
-		SetPasswordHash("hash").
-		SetUsername("subscription-affiliate-idempotent-user").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "subscription-affiliate-idempotent@example.com", PasswordHash: "hash", Username: "subscription-affiliate-idempotent-user"})
 	require.NoError(t, err)
 
 	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{

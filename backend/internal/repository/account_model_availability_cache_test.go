@@ -12,12 +12,8 @@ import (
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 // countingQueryMatcher 与 captureProjectionQueryMatcher 行为一致（匹配任意查询），
@@ -50,7 +46,7 @@ func newModelAvailabilityCandidateRepo(t *testing.T, counter *countingQueryMatch
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	driver := entsql.OpenDB(dialect.Postgres, db)
+	driver := dbent.OpenDB(dbent.DialectPostgres, db)
 	client := dbent.NewClient(dbent.Driver(driver))
 	t.Cleanup(func() { _ = client.Close() })
 	return newAccountRepositoryWithSQL(client, db, nil), mock
@@ -464,7 +460,7 @@ func TestListModelAvailabilityCandidates_LeaderQueryDetachedFromCallerCancel(t *
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(&countingQueryMatcher{}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	gate := &gatedSQLExecutor{db: db, started: make(chan struct{}), release: make(chan struct{})}
 	repo := newAccountRepositoryWithSQL(client, gate, nil)

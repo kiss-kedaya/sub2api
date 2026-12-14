@@ -69,13 +69,7 @@ func newOAuthCodeExchangeTestHandler(t *testing.T) (*AuthHandler, *dbent.Client,
 
 func createOAuthExchangeTestUser(t *testing.T, client *dbent.Client) {
 	t.Helper()
-	_, err := client.User.Create().
-		SetEmail("code-exchange@example.com").
-		SetUsername("code-exchange").
-		SetPasswordHash("hash").
-		SetRole(service.RoleUser).
-		SetStatus(service.StatusActive).
-		Save(context.Background())
+	_, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "code-exchange@example.com", Username: "code-exchange", PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive})
 	require.NoError(t, err)
 }
 

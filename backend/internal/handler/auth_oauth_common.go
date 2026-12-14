@@ -420,12 +420,12 @@ type oauthExistingIdentityLoginSpec struct {
 	FrontendCallback    string
 	Intent              string
 	Identity            service.PendingAuthIdentityKey
-	ExistingUser        *dbent.User
+	ExistingUser        *service.User
 	RedirectTo          string
 	BrowserSessionKey   string
 	UpstreamClaims      map[string]any
 	UseErrDetail        bool
-	BeforeCreateSession func(*dbent.User) error
+	BeforeCreateSession func(*service.User) error
 }
 
 func (h *AuthHandler) handleExistingOAuthIdentityPendingLogin(c *gin.Context, oauthCtx context.Context, spec oauthExistingIdentityLoginSpec) {
@@ -479,7 +479,7 @@ func isThirdPartySyntheticEmail(email string) bool {
 		strings.HasSuffix(email, service.DingTalkConnectSyntheticEmailDomain)
 }
 
-func (h *AuthHandler) findThirdPartyCompatEmailUser(ctx context.Context, email string) (*dbent.User, error) {
+func (h *AuthHandler) findThirdPartyCompatEmailUser(ctx context.Context, email string) (*service.User, error) {
 	client := h.entClient()
 	if client == nil {
 		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -512,7 +512,7 @@ type thirdPartyOAuthChoiceSpec struct {
 	BrowserSessionKey               string
 	UpstreamClaims                  map[string]any
 	CompatEmail                     string
-	CompatEmailUser                 *dbent.User
+	CompatEmailUser                 *service.User
 	EmailVerificationRequired       bool
 	ForceEmailOnSignup              bool
 	RequireCreateAccountOnEmailRule bool

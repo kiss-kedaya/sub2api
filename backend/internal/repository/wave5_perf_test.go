@@ -5,11 +5,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
@@ -17,6 +12,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"testing"
+	"time"
 )
 
 func TestOpsRepositoryListIngressRejects_ParallelCountAndRows(t *testing.T) {
@@ -60,7 +57,7 @@ func TestPromoCodeRepo_ParallelCountAndRows(t *testing.T) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -89,10 +86,7 @@ func TestPromoCodeRepo_ParallelCountAndRows(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	u, err := client.User.Create().
-		SetEmail("promo-wave5@example.com").
-		SetPasswordHash("hash").
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "promo-wave5@example.com", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	repo := NewPromoCodeRepository(client)

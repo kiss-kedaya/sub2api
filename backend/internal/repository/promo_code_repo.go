@@ -9,25 +9,14 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"golang.org/x/sync/errgroup"
 )
 
 func canParallelizeEntQueryClient(ctx context.Context, client *dbent.Client) bool {
-	if client == nil || dbent.TxFromContext(ctx) != nil {
-		return false
-	}
-	drv := client.Driver()
-	if dbg, ok := drv.(*dialect.DebugDriver); ok {
-		drv = dbg.Driver
-	}
-	_, ok := drv.(*entsql.Driver)
-	return ok
+	return canParallelizeEntClient(ctx, client)
 }
 
 type promoCodeRepository struct {
@@ -379,13 +368,9 @@ func (r *promoCodeRepository) ListUsagesByPromoCode(ctx context.Context, promoCo
 				userIDs = append(userIDs, uid)
 			}
 		}
-		users, err := clientFromContext(ctx, r.client).User.Query().Where(dbuser.IDIn(userIDs...)).All(ctx)
+		userMap, err := service.ListUsersByIDsSQL(ctx, clientFromContext(ctx, r.client), userIDs)
 		if err != nil {
 			return nil, nil, err
-		}
-		userMap := make(map[int64]*service.User, len(users))
-		for _, u := range users {
-			userMap[u.ID] = userEntityToService(u)
 		}
 		for i := range outUsages {
 			if u, ok := userMap[outUsages[i].UserID]; ok {

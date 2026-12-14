@@ -238,7 +238,7 @@ func (s *UserRepoSuite) TestBatchUpdateLimitsUpdatesBothFieldsToZero() {
 func (s *UserRepoSuite) TestBatchUpdateLimitsIgnoresDeletedUsersAndReturnsAffectedRows() {
 	active := s.mustCreateUser(&service.User{Email: "batch-limits-active@test.com", RPMLimit: 10})
 	deleted := s.mustCreateUser(&service.User{Email: "batch-limits-deleted@test.com", RPMLimit: 10})
-	s.Require().NoError(s.client.User.DeleteOneID(deleted.ID).Exec(s.ctx))
+	s.Require().NoError(func() error { _, err := service.SoftDeleteUserByIDSQL(s.ctx, s.client, deleted.ID); return err }())
 	rpmLimit := 45
 
 	affected, err := s.repo.BatchUpdateLimits(s.ctx, []int64{active.ID, deleted.ID}, nil, &rpmLimit)

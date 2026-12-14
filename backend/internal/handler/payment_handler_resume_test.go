@@ -19,9 +19,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	_ "modernc.org/sqlite"
 )
 
@@ -88,16 +85,12 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
-	user, err := client.User.Create().
-		SetEmail("public-verify@example.com").
-		SetPasswordHash("hash").
-		SetUsername("public-verify-user").
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "public-verify@example.com", PasswordHash: "hash", Username: "public-verify-user"})
 	require.NoError(t, err)
 
 	order, err := service.CreatePaymentOrder(context.Background(), client, &service.PaymentOrder{
@@ -178,16 +171,12 @@ func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
-	user, err := client.User.Create().
-		SetEmail("public-resolve@example.com").
-		SetPasswordHash("hash").
-		SetUsername("public-resolve-user").
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "public-resolve@example.com", PasswordHash: "hash", Username: "public-resolve-user"})
 	require.NoError(t, err)
 
 	paidAt := time.Now()
@@ -275,16 +264,12 @@ func TestResolveOrderPublicByResumeTokenReturnsBadRequestForMismatchedToken(t *t
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
-	user, err := client.User.Create().
-		SetEmail("public-resolve-mismatch@example.com").
-		SetPasswordHash("hash").
-		SetUsername("public-resolve-mismatch-user").
-		Save(context.Background())
+	user, err := service.CreateUserSQL(context.Background(), client, &service.User{Email: "public-resolve-mismatch@example.com", PasswordHash: "hash", Username: "public-resolve-mismatch-user"})
 	require.NoError(t, err)
 
 	paidAt := time.Now()
@@ -354,7 +339,7 @@ func TestVerifyOrderPublicRejectsBlankOutTradeNo(t *testing.T) {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))

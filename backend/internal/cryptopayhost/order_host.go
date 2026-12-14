@@ -63,7 +63,7 @@ func (h *EntBalanceOrderHost) LoadBalanceOrderUser(ctx context.Context, userID i
 	if h == nil || h.entClient == nil {
 		return nil, fmt.Errorf("ent client unavailable")
 	}
-	user, err := h.entClient.User.Get(ctx, userID)
+	user, err := service.GetUserByIDSQL(ctx, h.entClient, userID)
 	if err != nil {
 		return nil, err
 	}

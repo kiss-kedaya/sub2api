@@ -397,11 +397,7 @@ func TestGetWebhookProviderAllowsSingleInstanceRegistryFallback(t *testing.T) {
 func TestGetWebhookProviderRejectsRegistryFallbackForPinnedOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("webhook@example.com").
-		SetPasswordHash("hash").
-		SetUsername("webhook").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "webhook@example.com", PasswordHash: "hash", Username: "webhook"})
 	require.NoError(t, err)
 
 	pinnedInstanceID := "999"
@@ -445,11 +441,7 @@ func TestGetWebhookProviderRejectsRegistryFallbackForPinnedOrder(t *testing.T) {
 func TestGetWebhookProviderUsesProviderSnapshotBeforeWxpayFallback(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("snapshot-webhook@example.com").
-		SetPasswordHash("hash").
-		SetUsername("snapshot-webhook").
-		Save(ctx)
+	user, err := CreateUserSQL(ctx, client, &User{Email: "snapshot-webhook@example.com", PasswordHash: "hash", Username: "snapshot-webhook"})
 	require.NoError(t, err)
 
 	wxpayConfigA := encryptValidWebhookWxpayConfig(t, "snapshot-a")

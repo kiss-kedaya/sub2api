@@ -19,7 +19,7 @@ func TestUserRepo_ListWithFilters_IncludeDeleted(t *testing.T) {
 
 	active := mustCreateUser(t, client, &service.User{Email: "shared-keyword-active@test.com"})
 	deleted := mustCreateUser(t, client, &service.User{Email: "shared-keyword-deleted@test.com"})
-	require.NoError(t, client.User.DeleteOneID(deleted.ID).Exec(ctx))
+	require.NoError(t, func() error { _, err := service.SoftDeleteUserByIDSQL(ctx, client, deleted.ID); return err }())
 
 	params := pagination.PaginationParams{Page: 1, PageSize: 50, SortBy: "email", SortOrder: "asc"}
 
@@ -55,7 +55,7 @@ func TestUserRepo_GetByIDIncludeDeleted(t *testing.T) {
 	repo := NewUserRepository(client, integrationDB)
 
 	u := mustCreateUser(t, client, &service.User{Email: "getbyid-deleted@test.com"})
-	require.NoError(t, client.User.DeleteOneID(u.ID).Exec(ctx))
+	require.NoError(t, func() error { _, err := service.SoftDeleteUserByIDSQL(ctx, client, u.ID); return err }())
 
 	// 默认 GetByID：找不到（被软删过滤）。
 	_, err := repo.GetByID(ctx, u.ID)

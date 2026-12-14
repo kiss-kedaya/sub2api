@@ -6,12 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
-	"testing"
-	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -20,6 +14,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+	"strings"
+	"testing"
+	"time"
 )
 
 func newEntSlice1SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB) {
@@ -33,7 +30,7 @@ func newEntSlice1SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB)
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 
-	drv := entsql.OpenDB(dialect.SQLite, db)
+	drv := dbent.OpenDB(dbent.DialectSQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -466,10 +463,7 @@ func TestPromoCodeRepository_SQL(t *testing.T) {
 	ctx := context.Background()
 	repo := NewPromoCodeRepository(client)
 
-	u, err := client.User.Create().
-		SetEmail("promo-test@example.com").
-		SetPasswordHash("hash").
-		Save(ctx)
+	u, err := service.CreateUserSQL(ctx, client, &service.User{Email: "promo-test@example.com", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	pc := &service.PromoCode{

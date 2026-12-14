@@ -5,16 +5,13 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/stretchr/testify/require"
 	"math"
 	"regexp"
 	"testing"
 	"time"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	"github.com/DATA-DOG/go-sqlmock"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/stretchr/testify/require"
 )
 
 func TestPlanDebtClawback(t *testing.T) {
@@ -83,7 +80,7 @@ func TestPayDownUserDebtReadsPolicyInCreditTransaction(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
 			db.SetMaxOpenConns(1)
-			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			mock.ExpectBegin()

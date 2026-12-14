@@ -32,11 +32,8 @@ func TestRedeemCodeRepoSuite(t *testing.T) {
 	suite.Run(t, new(RedeemCodeRepoSuite))
 }
 
-func (s *RedeemCodeRepoSuite) createUser(email string) *dbent.User {
-	u, err := s.client.User.Create().
-		SetEmail(email).
-		SetPasswordHash("test-password-hash").
-		Save(s.ctx)
+func (s *RedeemCodeRepoSuite) createUser(email string) *service.User {
+	u, err := service.CreateUserSQL(s.ctx, s.client, &service.User{Email: email, PasswordHash: "test-password-hash"})
 	s.Require().NoError(err, "create user")
 	return u
 }

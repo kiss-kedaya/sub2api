@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
-	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -1030,32 +1029,16 @@ func collectUsageLogIDs(logs []service.UsageLog) usageLogIDs {
 }
 
 func (r *usageLogRepository) loadUsers(ctx context.Context, ids []int64, compact bool) (map[int64]*service.User, error) {
-	out := make(map[int64]*service.User)
 	if len(ids) == 0 {
-		return out, nil
+		return make(map[int64]*service.User), nil
 	}
 	// 无条件穿透软删除：ids 来自调用方已按 user_id 筛选的日志行；普通用户路径强制 UserID=本人（本人必为活跃用户），不会借此解析他人已删身份；仅 admin 路径可借此显示已删用户。
+	skipCtx := mixins.SkipSoftDelete(ctx)
+	client := clientFromContext(ctx, r.client)
 	if compact {
-		models, err := r.client.User.Query().
-			Where(dbuser.IDIn(ids...)).
-			Select(dbuser.FieldID, dbuser.FieldEmail, dbuser.FieldUsername, dbuser.FieldDeletedAt).
-			All(mixins.SkipSoftDelete(ctx))
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			out[m.ID] = userEntityToService(m)
-		}
-		return out, nil
+		return service.ListUsersByIDsCompactSQL(skipCtx, client, ids)
 	}
-	models, err := r.client.User.Query().Where(dbuser.IDIn(ids...)).All(mixins.SkipSoftDelete(ctx))
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range models {
-		out[m.ID] = userEntityToService(m)
-	}
-	return out, nil
+	return service.ListUsersByIDsSQL(skipCtx, client, ids)
 }
 
 func (r *usageLogRepository) loadAPIKeys(ctx context.Context, ids []int64, compact bool) (map[int64]*service.APIKey, error) {

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -243,12 +242,10 @@ func TestMainHostCompat_PageSubsiteAppWeChatRedeemAndChannelMonitorV2(t *testing
 	mainCtx := context.Background()
 	sub7Ctx := service.WithSubsiteTenant(mainCtx, &service.SubsiteTenant{ID: 7, Status: service.SubsiteStatusActive, Domain: "sub7.example.test", DomainStatus: service.SubsiteDomainStatusActive})
 	otherSub := int64(8)
-	require.True(t, entUserMatchesSubsiteContext(mainCtx, &dbent.User{ID: 1, SubsiteID: &subID}))
 	require.True(t, serviceUserMatchesSubsiteContext(mainCtx, &service.User{ID: 1, SubsiteID: &subID}))
-	require.True(t, entUserMatchesSubsiteContext(sub7Ctx, &dbent.User{ID: 1, SubsiteID: &subID}))
-	require.False(t, entUserMatchesSubsiteContext(sub7Ctx, &dbent.User{ID: 1, SubsiteID: &otherSub}))
-	require.False(t, entUserMatchesSubsiteContext(sub7Ctx, &dbent.User{ID: 1, SubsiteID: nil}))
+	require.True(t, serviceUserMatchesSubsiteContext(sub7Ctx, &service.User{ID: 1, SubsiteID: &subID}))
 	require.False(t, serviceUserMatchesSubsiteContext(sub7Ctx, &service.User{ID: 1, SubsiteID: &otherSub}))
+	require.False(t, serviceUserMatchesSubsiteContext(sub7Ctx, &service.User{ID: 1, SubsiteID: nil}))
 
 	// 4. RedeemHandler isSubsiteRedeemScope rejects raw ?type=subsite_bonus for subsite user on main host.
 	wRed := httptest.NewRecorder()

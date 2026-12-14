@@ -7,7 +7,6 @@ build:
 	CGO_ENABLED=0 go build -tags embed -ldflags="$(LDFLAGS)" -trimpath -o bin/server ./cmd/server
 
 generate:
-	go generate ./ent
 	go generate ./cmd/server
 
 test:

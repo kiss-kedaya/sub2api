@@ -5,14 +5,11 @@ import (
 	"database/sql"
 	"fmt"
 	"hash/fnv"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unsafe"
 
-	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -114,7 +111,7 @@ func advisoryLockHash(key string) int64 {
 func lockRepositoryScopedKeys(ctx context.Context, client *dbent.Client, exec sqlQueryExecutor, keys ...string) (func(), error) {
 	release := repositoryScopedKeyLocks.lock(keys...)
 	normalized := normalizeLockKeys(keys...)
-	if len(normalized) == 0 || client == nil || exec == nil || client.Driver().Dialect() != dialect.Postgres {
+	if len(normalized) == 0 || client == nil || exec == nil || client.Dialect() != dbent.DialectPostgres {
 		return release, nil
 	}
 
@@ -202,10 +199,22 @@ func (r *userRepository) UnbindUserAuthProvider(ctx context.Context, userID int6
 }
 
 func (r *userRepository) UpdateUserLastActiveAt(ctx context.Context, userID int64, activeAt time.Time) error {
-	_, err := clientFromContext(ctx, r.client).User.UpdateOneID(userID).
-		SetLastActiveAt(activeAt).
-		Save(ctx)
-	return err
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE users SET last_active_at = $1, updated_at = $2 WHERE id = $3`,
+		activeAt, time.Now().UTC(), userID,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return dbent.NewNotFoundError("user")
+	}
+	return nil
 }
 
 func (r *userRepository) GetUserAvatar(ctx context.Context, userID int64) (*service.UserAvatar, error) {
@@ -319,21 +328,8 @@ func (r *userRepository) userProfileIdentitySQL(ctx context.Context) (sqlQueryEx
 }
 
 func sqlExecutorFromEntClient(client *dbent.Client) sqlQueryExecutor {
-	if client == nil {
+	if client == nil || client.Driver() == nil {
 		return nil
 	}
-
-	clientValue := reflect.ValueOf(client).Elem()
-	configValue := clientValue.FieldByName("config")
-	driverValue := configValue.FieldByName("driver")
-	if !driverValue.IsValid() {
-		return nil
-	}
-
-	driver := reflect.NewAt(driverValue.Type(), unsafe.Pointer(driverValue.UnsafeAddr())).Elem().Interface()
-	exec, ok := driver.(sqlQueryExecutor)
-	if !ok {
-		return nil
-	}
-	return exec
+	return client
 }

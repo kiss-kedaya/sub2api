@@ -86,7 +86,7 @@ func TestRollbackRefundRecordsSourceAndIsIdempotent(t *testing.T) {
 	require.True(t, svc.RollbackRefund(ctx, plan, fmt.Errorf("provider unavailable")))
 	require.True(t, svc.RollbackRefund(ctx, plan, fmt.Errorf("provider unavailable")))
 
-	updated, err := client.User.Get(ctx, user.ID)
+	updated, err := GetUserByIDSQL(ctx, client, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, 15.0, updated.Balance, "replaying the same refund rollback must not credit twice")
 	action := refundBalanceRollbackAction(plan)

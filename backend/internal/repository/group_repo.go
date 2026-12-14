@@ -16,8 +16,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
 	"github.com/lib/pq"
-
-	"entgo.io/ent/dialect"
 )
 
 type sqlExecutor interface {
@@ -505,7 +503,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 }
 
 func isEntPostgresClient(client *dbent.Client) bool {
-	return client != nil && client.Driver() != nil && client.Driver().Dialect() == dialect.Postgres
+	return client != nil && client.Dialect() == dbent.DialectPostgres
 }
 
 func postgresTableExists(ctx context.Context, exec sqlExecutor, tableName string) (bool, error) {

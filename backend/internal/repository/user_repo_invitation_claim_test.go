@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -33,7 +32,11 @@ func TestCreateWithEmailAliasGuardJoinsOuterTransaction(t *testing.T) {
 	var seededCodeIDs []int64
 	t.Cleanup(func() {
 		if len(committedUserEmails) > 0 {
-			_, _ = client.User.Delete().Where(user.EmailIn(committedUserEmails...)).Exec(ctx)
+			args := make([]any, len(committedUserEmails))
+			for i, email := range committedUserEmails {
+				args[i] = email
+			}
+			_, _ = client.ExecContext(ctx, `UPDATE users SET deleted_at = NOW(), updated_at = NOW() WHERE deleted_at IS NULL AND email IN (`+sqlPlaceholders(1, len(args))+`)`, args...)
 		}
 		if len(seededCodeIDs) > 0 {
 			args := make([]any, len(seededCodeIDs))

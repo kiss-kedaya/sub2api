@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
@@ -180,7 +179,7 @@ func (s *PaymentService) getRefundProvider(ctx context.Context, o *PaymentOrder)
 
 func getPaymentOrderForUpdate(ctx context.Context, tx *dbent.Tx, orderID int64) (*PaymentOrder, error) {
 	query := `SELECT ` + paymentOrderColumns + ` FROM payment_orders WHERE id = $1`
-	if clientDialect(tx.Client()) == dialect.Postgres {
+	if clientDialect(tx.Client()) == dbent.DialectPostgres {
 		query += ` FOR UPDATE`
 	}
 	return querySinglePaymentOrder(ctx, tx, query, orderID)

@@ -4,15 +4,12 @@ package repository
 
 import (
 	"context"
-	"testing"
-
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+	"testing"
 )
 
 func TestUserRepository_BatchDisableUsers_DoesNotQueryDeadMCPOAuthTable(t *testing.T) {
@@ -20,7 +17,7 @@ func TestUserRepository_BatchDisableUsers_DoesNotQueryDeadMCPOAuthTable(t *testi
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	repo := &userRepository{client: client, sql: db}
 
 	mock.ExpectBegin()

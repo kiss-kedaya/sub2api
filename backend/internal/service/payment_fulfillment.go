@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect"
-
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -1056,7 +1054,7 @@ func (s *PaymentService) tryClaimAffiliateRebateAudit(ctx context.Context, clien
 
 func buildAffiliateRebateAuditClaimQuery(client *dbent.Client, orderID, detail string) (string, []any) {
 	nowExpr := paymentAuditCurrentTimestampExpr(client)
-	if paymentAuditDialect(client) == dialect.Postgres {
+	if paymentAuditDialect(client) == dbent.DialectPostgres {
 		return fmt.Sprintf(`
 INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
 SELECT $1::text, 'AFFILIATE_REBATE_APPLIED', $2::text, 'system', %s
@@ -1083,7 +1081,7 @@ RETURNING id`, nowExpr), []any{orderID, detail, orderID}
 }
 
 func paymentAuditCurrentTimestampExpr(client *dbent.Client) string {
-	if paymentAuditDialect(client) == dialect.Postgres {
+	if paymentAuditDialect(client) == dbent.DialectPostgres {
 		return "NOW()"
 	}
 	return "CURRENT_TIMESTAMP"
