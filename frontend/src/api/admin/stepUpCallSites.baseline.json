@@ -35,6 +35,7 @@
     "POST /admin/accounts/import/codex-session :: src/api/admin/accounts.ts#importCodexSession",
     "POST /admin/accounts/data :: src/api/admin/accounts.ts#importData",
     "POST /admin/accounts/sync/crs/preview :: src/api/admin/accounts.ts#previewFromCrs",
+    "POST /admin/accounts/${id}/multimodal-probe :: src/api/admin/accounts.ts#probeOpenAIMultimodal",
     "POST /admin/accounts/upstream-billing-probe/batch :: src/api/admin/accounts.ts#probeUpstreamBillingBatch",
     "POST /admin/accounts/${id}/upstream-billing-probe :: src/api/admin/accounts.ts#probeUpstreamBilling",
     "POST /admin/accounts/${id}/recover-state :: src/api/admin/accounts.ts#recoverState",

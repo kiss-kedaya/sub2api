@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,9 @@ const (
 	// OpenAISIWCCapabilityMaxToolCalls covers the max_tool_calls parameter
 	// rejected by Codex OAuth upstreams.
 	OpenAISIWCCapabilityMaxToolCalls
+	// OpenAISIWCCapabilityMultimodal covers image and file multimodal content
+	// parts (image_url, input_image, input_file, file, and Anthropic image/document).
+	OpenAISIWCCapabilityMultimodal
 )
 
 const (
@@ -39,6 +43,8 @@ const (
 	openAISIWCCapabilityFailOpenLogWindow = 10 * time.Second
 	openAISIWCCapabilityVetoReasonName    = "siwc_capability_unsupported"
 	openAISIWCCapabilityRedisOpTimeout    = 500 * time.Millisecond
+	openAIMultimodalPassivePersistMinGap  = 2 * time.Minute
+	openAIMultimodalDefaultProbeCooldown  = 30 * time.Minute
 )
 
 // OpenAISIWCCapabilityRedisCache is an optional GatewayCache extension used to
@@ -53,7 +59,7 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	if m == 0 {
 		return "none"
 	}
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 5)
 	if m&OpenAISIWCCapabilityUnsupportedInput != 0 {
 		parts = append(parts, "unsupported_input")
 	}
@@ -65,6 +71,9 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	}
 	if m&OpenAISIWCCapabilityMaxToolCalls != 0 {
 		parts = append(parts, "max_tool_calls")
+	}
+	if m&OpenAISIWCCapabilityMultimodal != 0 {
+		parts = append(parts, "multimodal")
 	}
 	return strings.Join(parts, ",")
 }
@@ -123,35 +132,91 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 				case itemType != "" && !isOpenAISIWCSupportedInputItemType(itemType):
 					mask |= OpenAISIWCCapabilityUnsupportedInput
 				}
-				if mask&OpenAISIWCCapabilityUnsupportedInput == 0 {
-					if content := item.Get("content"); content.IsArray() && openAIContentArrayHasSIWCUnsupportedPart(content) {
-						mask |= OpenAISIWCCapabilityUnsupportedInput
+				const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
+				if mask&inputContentBits != inputContentBits {
+					if content := item.Get("content"); content.IsArray() {
+						mask |= openAIContentArrayCapabilityMask(content)
 					}
 				}
-				if mask&OpenAISIWCCapabilityUnsupportedInput == 0 {
-					if output := item.Get("output"); output.IsArray() && openAIContentArrayHasSIWCUnsupportedPart(output) {
-						mask |= OpenAISIWCCapabilityUnsupportedInput
+				if mask&inputContentBits != inputContentBits {
+					if output := item.Get("output"); output.IsArray() {
+						mask |= openAIContentArrayCapabilityMask(output)
 					}
 				}
-				return mask&(OpenAISIWCCapabilityUnsupportedInput|OpenAISIWCCapabilityItemReference) !=
-					(OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference)
+				const allInputBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMultimodal
+				return mask&allInputBits != allInputBits
 			})
 		}
 	}
 
-	if mask&OpenAISIWCCapabilityUnsupportedInput == 0 && bytes.Contains(body, []byte(`"messages"`)) && bytes.Contains(body, []byte(`"type"`)) {
+	const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
+	if mask&msgContentBits != msgContentBits && bytes.Contains(body, []byte(`"messages"`)) && bytes.Contains(body, []byte(`"type"`)) {
 		if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
 			messages.ForEach(func(_, msg gjson.Result) bool {
-				if content := msg.Get("content"); content.IsArray() && openAIContentArrayHasSIWCUnsupportedPart(content) {
-					mask |= OpenAISIWCCapabilityUnsupportedInput
-					return false
+				if content := msg.Get("content"); content.IsArray() {
+					mask |= openAIContentArrayCapabilityMask(content)
 				}
-				return true
+				return mask&msgContentBits != msgContentBits
 			})
 		}
 	}
 
 	return mask
+}
+
+// ExtractAnthropicOpenAIMultimodalCapabilities inspects an inbound Anthropic
+// /v1/messages JSON body routed to an OpenAI-platform group and detects image
+// or document content blocks without misclassifying Anthropic-specific blocks
+// (such as tool_use, tool_result, or thinking).
+func ExtractAnthropicOpenAIMultimodalCapabilities(body []byte) OpenAISIWCCapabilityMask {
+	if len(body) == 0 || !bytes.Contains(body, []byte(`"messages"`)) {
+		return 0
+	}
+	if !bytes.Contains(body, []byte(`"image"`)) && !bytes.Contains(body, []byte(`"document"`)) {
+		return 0
+	}
+	var mask OpenAISIWCCapabilityMask
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return 0
+	}
+	var inspectBlocks func(arr gjson.Result)
+	inspectBlocks = func(arr gjson.Result) {
+		arr.ForEach(func(_, block gjson.Result) bool {
+			blockType := strings.ToLower(strings.TrimSpace(block.Get("type").String()))
+			switch blockType {
+			case "image", "document", "image_url", "input_image", "input_file", "file":
+				mask |= OpenAISIWCCapabilityMultimodal
+				return false
+			case "tool_result":
+				if nested := block.Get("content"); nested.IsArray() {
+					inspectBlocks(nested)
+				}
+			}
+			return mask&OpenAISIWCCapabilityMultimodal == 0
+		})
+	}
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		if content := msg.Get("content"); content.IsArray() {
+			inspectBlocks(content)
+		}
+		return mask&OpenAISIWCCapabilityMultimodal == 0
+	})
+	return mask
+}
+
+// WithOpenAIMultimodalCapabilitiesFromAnthropicBody attaches multimodal
+// capability requirements extracted from an Anthropic /v1/messages body to ctx.
+func WithOpenAIMultimodalCapabilitiesFromAnthropicBody(ctx context.Context, body []byte) context.Context {
+	mask := ExtractAnthropicOpenAIMultimodalCapabilities(body)
+	if mask == 0 {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	existing := openAISIWCRequiredCapabilitiesFromContext(ctx)
+	return context.WithValue(ctx, openAISIWCRequiredCapabilitiesCtxKey{}, existing|mask)
 }
 
 func isOpenAISIWCSupportedToolType(lowerType string) bool {
@@ -186,6 +251,15 @@ func isOpenAISIWCSupportedInputItemType(lowerType string) bool {
 	}
 }
 
+func isOpenAIMultimodalContentPartType(lowerType string) bool {
+	switch lowerType {
+	case "image_url", "input_image", "input_file", "file":
+		return true
+	default:
+		return false
+	}
+}
+
 func isOpenAISIWCSupportedContentPartType(lowerType string) bool {
 	switch lowerType {
 	case "",
@@ -205,23 +279,148 @@ func isOpenAISIWCSupportedContentPartType(lowerType string) bool {
 	}
 }
 
-func openAIContentArrayHasSIWCUnsupportedPart(content gjson.Result) bool {
-	unsupported := false
+func openAIContentArrayCapabilityMask(content gjson.Result) OpenAISIWCCapabilityMask {
+	var mask OpenAISIWCCapabilityMask
+	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 	content.ForEach(func(_, part gjson.Result) bool {
 		partType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
-		if !isOpenAISIWCSupportedContentPartType(partType) {
-			unsupported = true
+		if isOpenAIMultimodalContentPartType(partType) {
+			mask |= OpenAISIWCCapabilityMultimodal
+		} else if !isOpenAISIWCSupportedContentPartType(partType) {
+			mask |= OpenAISIWCCapabilityUnsupportedInput
+		}
+		return mask&allParts != allParts
+	})
+	return mask
+}
+
+// isOpenAIUnsupportedMultimodalInputError reports whether an OpenAI upstream
+// HTTP 400/422 JSON error explicitly states that the upstream/model does not
+// support multimodal (image/file/vision) input. Client-side bad image payloads
+// (corrupt/invalid format/URL/size) and policy refusals are explicitly excluded.
+func isOpenAIUnsupportedMultimodalInputError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))
+	switch code {
+	case "multimodal_not_supported",
+		"image_input_not_supported",
+		"vision_not_supported",
+		"file_input_not_supported":
+		return true
+	case "invalid_image_format",
+		"invalid_image_url",
+		"invalid_image",
+		"content_policy_violation",
+		"context_length_exceeded":
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.message", "response.error.message", "detail.message", "message")))
+	if msg == "" {
+		return false
+	}
+	// Exclude client-side bad image / download / size / format errors.
+	for _, clientErr := range []string{
+		"invalid image",
+		"invalid_image",
+		"corrupt",
+		"decode",
+		"could not download",
+		"failed to download",
+		"downloading image",
+		"image too large",
+		"file too large",
+		"exceeds maximum",
+		"unsupported image format",
+		"supported image formats",
+		"mime type",
+		"base64",
+	} {
+		if strings.Contains(msg, clientErr) {
 			return false
 		}
-		return true
-	})
-	return unsupported
+	}
+	for _, phrase := range []string{
+		"does not support image",
+		"do not support image",
+		"does not support images",
+		"do not support images",
+		"does not support image_url",
+		"does not support input_image",
+		"image input is not supported",
+		"image input not supported",
+		"images are not supported",
+		"image_url is not supported",
+		"input_image is not supported",
+		"image content is not supported",
+		"does not support multimodal",
+		"do not support multimodal",
+		"multimodal input is not supported",
+		"multimodal is not supported",
+		"multimodal not supported",
+		"does not support vision",
+		"vision is not supported",
+		"vision not supported",
+		"not a vision model",
+		"model is not multimodal",
+		"does not support file input",
+		"file input is not supported",
+		"input_file is not supported",
+		"only supports text input",
+		"only support text input",
+		"supports only text",
+		"不支持多模态",
+		"不支持图片输入",
+		"不支持图像输入",
+		"不支持文件输入",
+		"不支持视觉输入",
+		"仅支持纯文本",
+	} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenAIUnsupportedMultimodalInputError reports whether an OpenAI upstream
+// 400/422 response explicitly indicates lack of multimodal (image/file) support.
+func IsOpenAIUnsupportedMultimodalInputError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedMultimodalInputError(statusCode, body)
+}
+
+func isOpenAICapabilityMismatchUpstreamError(statusCode int, body []byte) bool {
+	return isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, body) ||
+		isOpenAIUnsupportedMultimodalInputError(statusCode, body)
 }
 
 func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, responseBody []byte) OpenAISIWCCapabilityMask {
-	mask := reqMask
 	msg := strings.ToLower(ExtractOpenAISIWCUpstreamErrorMessage(responseBody))
 	param := strings.ToLower(openAISIWCFirstJSONString(responseBody, "error.param", "response.error.param", "detail.param", "param"))
+
+	// Pure multimodal rejection (image/file/vision unsupported) marks Multimodal
+	// without falsely tainting unrelated capabilities.
+	if isOpenAIUnsupportedMultimodalInputError(http.StatusBadRequest, responseBody) {
+		return OpenAISIWCCapabilityMultimodal
+	}
+
+	mask := reqMask
+	// "supports text, image, and file input" explicitly confirms image & file
+	// ARE supported when non-text/image/file content (audio/video/agent_message)
+	// caused the rejection; strip Multimodal in that mixed-content case.
+	if strings.Contains(msg, "supports text, image, and file input") {
+		if reqMask&OpenAISIWCCapabilityUnsupportedInput != 0 || reqMask&OpenAISIWCCapabilityMultimodal == 0 {
+			mask &^= OpenAISIWCCapabilityMultimodal
+			mask |= OpenAISIWCCapabilityUnsupportedInput
+		} else {
+			// Request ONLY had image/file (no audio/video) yet upstream rejected it.
+			mask |= OpenAISIWCCapabilityMultimodal
+		}
+	}
 
 	if strings.Contains(msg, "item_reference") {
 		mask |= OpenAISIWCCapabilityItemReference
@@ -235,15 +434,16 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		(strings.Contains(msg, "tool '") && strings.Contains(msg, "not supported")) {
 		mask |= OpenAISIWCCapabilityHostedTools
 	}
-	if strings.Contains(msg, "supports text, image, and file input") ||
-		strings.Contains(msg, "unsupported content") ||
+	if strings.Contains(msg, "unsupported content") ||
 		strings.Contains(msg, "input_audio") ||
 		strings.Contains(msg, "audio_url") ||
 		strings.Contains(msg, "音频") ||
 		strings.Contains(msg, "视频") ||
 		strings.Contains(msg, "agent_message") ||
 		strings.Contains(msg, "智能体任务") {
-		mask |= OpenAISIWCCapabilityUnsupportedInput
+		if reqMask&OpenAISIWCCapabilityMultimodal == 0 || reqMask&OpenAISIWCCapabilityUnsupportedInput != 0 {
+			mask |= OpenAISIWCCapabilityUnsupportedInput
+		}
 	}
 	return mask
 }
@@ -253,26 +453,48 @@ type openAISIWCCapabilityBypassCtxKey struct{}
 type openAISIWCCapabilityGateCtxKey struct{}
 
 type openAISIWCCapabilityGate struct {
-	svc  *OpenAIGatewayService
-	mask OpenAISIWCCapabilityMask
+	svc       *OpenAIGatewayService
+	mask      OpenAISIWCCapabilityMask
+	vetoedAny *atomic.Bool
 }
 
 func (s *OpenAIGatewayService) withOpenAISIWCCapabilityGate(ctx context.Context) context.Context {
-	if s == nil || ctx == nil || openAISIWCCapabilityBypassed(ctx) {
+	if s == nil || ctx == nil {
 		return ctx
 	}
 	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
-	if reqMask == 0 || !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+	if reqMask == 0 {
+		return ctx
+	}
+	if existing, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok && existing.svc == s && existing.mask == reqMask && existing.vetoedAny != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, openAISIWCCapabilityGateCtxKey{}, openAISIWCCapabilityGate{
-		svc:  s,
-		mask: reqMask,
+		svc:       s,
+		mask:      reqMask,
+		vetoedAny: &atomic.Bool{},
 	})
 }
 
+func openAISIWCCapabilityGateVetoedAny(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
+	return ok && gate.vetoedAny != nil && gate.vetoedAny.Load()
+}
+
+func markOpenAISIWCCapabilityGateVetoed(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok && gate.vetoedAny != nil {
+		gate.vetoedAny.Store(true)
+	}
+}
+
 func openAISIWCCapabilityVetoReasonFromContext(ctx context.Context, account *Account) (bool, string) {
-	if ctx == nil || account == nil || openAISIWCCapabilityBypassed(ctx) {
+	if ctx == nil || account == nil {
 		return false, ""
 	}
 	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
@@ -319,10 +541,11 @@ func openAISIWCCapabilityBypassed(ctx context.Context) bool {
 }
 
 type openAISIWCCapabilityEntry struct {
-	mask        OpenAISIWCCapabilityMask
-	expiresAt   time.Time
-	lastTouched time.Time
-	isMiss      bool
+	mask            OpenAISIWCCapabilityMask
+	expiresAt       time.Time
+	lastTouched     time.Time
+	lastExtraSyncAt time.Time
+	isMiss          bool
 }
 
 type openAISIWCCapabilityCache struct {
@@ -419,6 +642,26 @@ func (c *openAISIWCCapabilityCache) storeLookup(accountID int64, mask OpenAISIWC
 	c.entryCount.Store(int32(len(c.entries)))
 }
 
+func (c *openAISIWCCapabilityCache) shouldPersistMultimodalState(accountID int64, now time.Time) bool {
+	if c == nil || accountID <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[accountID]
+	if ok && !entry.lastExtraSyncAt.IsZero() && now.Sub(entry.lastExtraSyncAt) < openAIMultimodalPassivePersistMinGap {
+		return false
+	}
+	entry.lastExtraSyncAt = now
+	if entry.expiresAt.IsZero() {
+		entry.expiresAt = now.Add(c.ttl)
+	}
+	entry.lastTouched = now
+	c.entries[accountID] = entry
+	c.entryCount.Store(int32(len(c.entries)))
+	return true
+}
+
 func (c *openAISIWCCapabilityCache) clearBits(accountID int64, clearMask OpenAISIWCCapabilityMask, now time.Time) (OpenAISIWCCapabilityMask, bool) {
 	if c == nil || accountID <= 0 || clearMask == 0 || c.entryCount.Load() == 0 {
 		return 0, false
@@ -508,9 +751,10 @@ func (s *OpenAIGatewayService) isOpenAICapabilityAutoDetectEnabled(ctx context.C
 }
 
 // RecordOpenAISIWCUnsupportedCapability records an account-level capability
-// restriction after upstream returns codex_unsupported_capability or
-// subscription_sharing_unsupported_capability, without disabling the account
-// for standard text/image/file traffic.
+// restriction after upstream returns codex_unsupported_capability,
+// subscription_sharing_unsupported_capability, or an explicit unsupported
+// multimodal (image/file) input error, without disabling the account for
+// ordinary text requests.
 func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context.Context, account *Account, statusCode int, responseBody []byte) {
 	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
 		return
@@ -518,11 +762,14 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return
 	}
-	if !isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) {
+	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		return
 	}
 	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
 	detected := inferOpenAISIWCUnsupportedCapabilities(reqMask, responseBody)
+	if account.GetOpenAIMultimodalMode() == OpenAIMultimodalModeForceOn {
+		detected &^= OpenAISIWCCapabilityMultimodal
+	}
 	if detected == 0 {
 		return
 	}
@@ -547,6 +794,75 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 			_ = writeFn(context.Background())
 		}
 	}
+	// Persist multimodal unsupported state into accounts.extra asynchronously
+	// (deduplicated per cooldown window) so status survives restarts/TTL expiry
+	// and feeds the periodic active multimodal recovery prober + Admin UI.
+	if detected&OpenAISIWCCapabilityMultimodal != 0 &&
+		s.accountRepo != nil &&
+		account.GetOpenAIMultimodalMode() == OpenAIMultimodalModeAuto &&
+		cache.shouldPersistMultimodalState(account.ID, now) {
+		accountID := account.ID
+		errMsg := truncateString(sanitizeUpstreamErrorMessage(ExtractOpenAISIWCUpstreamErrorMessage(responseBody)), 512)
+		updates := map[string]any{
+			OpenAIMultimodalSupportedExtraKey:  false,
+			OpenAIMultimodalCheckedAtExtraKey:  now.UTC().Format(time.RFC3339),
+			OpenAIMultimodalLastStatusExtraKey: statusCode,
+			OpenAIMultimodalLastErrorExtraKey:  errMsg,
+		}
+		if account.IsOpenAIMultimodalAutoProbeEnabled() {
+			updates[OpenAIMultimodalNextProbeAtExtraKey] = now.Add(openAIMultimodalDefaultProbeCooldown).UTC().Format(time.RFC3339)
+		}
+		persistFn := func(opCtx context.Context) error {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), 2*time.Second)
+			defer cancel()
+			return s.accountRepo.UpdateExtra(writeCtx, accountID, updates)
+		}
+		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "mm_cap_extra", "persist_multimodal_unsupported", persistFn)
+	}
+}
+
+// MarkOpenAIMultimodalUnsupportedInCache immediately records the multimodal
+// unsupported bit in memory + Redis (called by active multimodal probes).
+func (s *OpenAIGatewayService) MarkOpenAIMultimodalUnsupportedInCache(ctx context.Context, accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	merged := cache.recordUnsupported(accountID, OpenAISIWCCapabilityMultimodal, time.Now())
+	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISIWCCapabilityRedisOpTimeout)
+		defer cancel()
+		_ = redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(merged), cache.ttl)
+	}
+}
+
+// ClearOpenAIMultimodalUnsupported immediately clears the multimodal unsupported
+// bit in memory + Redis (called when an active multimodal probe passes or admin
+// switches mode).
+func (s *OpenAIGatewayService) ClearOpenAIMultimodalUnsupported(ctx context.Context, accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	remaining, _ := cache.clearBits(accountID, OpenAISIWCCapabilityMultimodal, time.Now())
+	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISIWCCapabilityRedisOpTimeout)
+		defer cancel()
+		if rawMask, found, err := redisCache.GetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID); err == nil && found {
+			redisRemaining := OpenAISIWCCapabilityMask(rawMask) &^ OpenAISIWCCapabilityMultimodal
+			if redisRemaining == 0 {
+				_ = redisCache.DeleteOpenAISIWCUnsupportedCapabilities(writeCtx, accountID)
+			} else {
+				_ = redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(redisRemaining), cache.ttl)
+			}
+			return
+		}
+		if remaining == 0 {
+			_ = redisCache.DeleteOpenAISIWCUnsupportedCapabilities(writeCtx, accountID)
+		} else {
+			_ = redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(remaining), cache.ttl)
+		}
+	}
 }
 
 // ObserveOpenAISIWCCapabilitySuccess clears previously learned unsupported
@@ -560,28 +876,49 @@ func (s *OpenAIGatewayService) ObserveOpenAISIWCCapabilitySuccess(ctx context.Co
 	if reqMask == 0 {
 		return
 	}
+	now := time.Now()
 	cache := s.getOpenAISIWCCapabilityCache()
-	remaining, changed := cache.clearBits(account.ID, reqMask, time.Now())
-	if !changed {
-		return
-	}
-	slog.Info("openai_siwc_capability_auto_healed",
-		"account_id", account.ID,
-		"cleared", reqMask.String(),
-		"remaining", remaining.String(),
-	)
-	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
-		accountID := account.ID
-		ttl := cache.ttl
-		writeFn := func(opCtx context.Context) error {
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), openAISIWCCapabilityRedisOpTimeout)
-			defer cancel()
-			if remaining == 0 {
-				return redisCache.DeleteOpenAISIWCUnsupportedCapabilities(writeCtx, accountID)
+	remaining, changed := cache.clearBits(account.ID, reqMask, now)
+	if changed {
+		slog.Info("openai_siwc_capability_auto_healed",
+			"account_id", account.ID,
+			"cleared", reqMask.String(),
+			"remaining", remaining.String(),
+		)
+		if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+			accountID := account.ID
+			ttl := cache.ttl
+			writeFn := func(opCtx context.Context) error {
+				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), openAISIWCCapabilityRedisOpTimeout)
+				defer cancel()
+				if remaining == 0 {
+					return redisCache.DeleteOpenAISIWCUnsupportedCapabilities(writeCtx, accountID)
+				}
+				return redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(remaining), ttl)
 			}
-			return redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(remaining), ttl)
+			_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "siwc_cap", "heal_siwc_unsupported_cap", writeFn)
 		}
-		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "siwc_cap", "heal_siwc_unsupported_cap", writeFn)
+	}
+	if reqMask&OpenAISIWCCapabilityMultimodal != 0 &&
+		s.accountRepo != nil &&
+		account.GetOpenAIMultimodalMode() == OpenAIMultimodalModeAuto {
+		if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
+			accountID := account.ID
+			updates := map[string]any{
+				OpenAIMultimodalSupportedExtraKey:     true,
+				OpenAIMultimodalCheckedAtExtraKey:     now.UTC().Format(time.RFC3339),
+				OpenAIMultimodalLastStatusExtraKey:    http.StatusOK,
+				OpenAIMultimodalLastErrorExtraKey:     "",
+				OpenAIMultimodalNextProbeAtExtraKey:   "",
+				OpenAIMultimodalProbeFailuresExtraKey: 0,
+			}
+			healFn := func(opCtx context.Context) error {
+				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), 2*time.Second)
+				defer cancel()
+				return s.accountRepo.UpdateExtra(writeCtx, accountID, updates)
+			}
+			_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "mm_cap_extra", "heal_multimodal_supported", healFn)
+		}
 	}
 }
 
@@ -610,24 +947,46 @@ func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMask(ctx context.Cont
 }
 
 // openAISIWCCapabilityVetoReason reports whether account should be skipped on
-// the primary scheduling pass because auto-detection observed that it rejects
-// one or more capabilities required by the current request.
+// the primary scheduling pass because auto-detection, active multimodal probe,
+// or explicit account multimodal policy marks it unsupported for one or more
+// capabilities required by the current request.
 func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Context, account *Account) (bool, string) {
 	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
-		return false, ""
-	}
-	if openAISIWCCapabilityBypassed(ctx) {
 		return false, ""
 	}
 	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
 	if reqMask == 0 {
 		return false, ""
 	}
+
+	effectiveReqMask := reqMask
+	if reqMask&OpenAISIWCCapabilityMultimodal != 0 {
+		switch account.GetOpenAIMultimodalMode() {
+		case OpenAIMultimodalModeForceOff:
+			// Explicit operator force_off always vetoes multimodal routing
+			// and is never relaxed by auto-detect fail-open bypass.
+			return true, openAISIWCCapabilityVetoReasonName
+		case OpenAIMultimodalModeForceOn:
+			effectiveReqMask &^= OpenAISIWCCapabilityMultimodal
+		default:
+			if !openAISIWCCapabilityBypassed(ctx) && s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+				if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
+					markOpenAISIWCCapabilityGateVetoed(ctx)
+					return true, openAISIWCCapabilityVetoReasonName
+				}
+			}
+		}
+	}
+
+	if effectiveReqMask == 0 || openAISIWCCapabilityBypassed(ctx) {
+		return false, ""
+	}
 	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return false, ""
 	}
 	unsupported := s.lookupAccountSIWCUnsupportedMask(ctx, account.ID)
-	if unsupported&reqMask != 0 {
+	if unsupported&effectiveReqMask != 0 {
+		markOpenAISIWCCapabilityGateVetoed(ctx)
 		return true, openAISIWCCapabilityVetoReasonName
 	}
 	return false, ""

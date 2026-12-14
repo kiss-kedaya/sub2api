@@ -1639,6 +1639,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		)
 	}
 	defer stopStreamHeaderKeepalive()
+	c.Request = c.Request.WithContext(service.WithOpenAIMultimodalCapabilitiesFromAnthropicBody(c.Request.Context(), body))
 
 	var currentForwardBody []byte
 	var precomputedMsgCyberPlan cyberSessionBlockWritePlan
@@ -2028,6 +2029,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
 			h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, currentRoutingModel)
+			h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(c.Request.Context(), account)
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, nil)
 		}
@@ -2140,8 +2142,12 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		if message == "" {
 			message = "Request capability is not supported by upstream account"
 		}
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusBadRequest
+		}
 		service.SetOpsUpstreamError(c, failoverErr.StatusCode, message, "")
-		h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+		h.anthropicStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
 		return
 	}
 	if failoverErr != nil && failoverErr.Reason == service.OpenAISIWCSearchIncompleteReason {
@@ -4832,7 +4838,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			return
 		}
 		errCode := service.ExtractOpenAISIWCUpstreamErrorCode(failoverErr.ResponseBody, "subscription_sharing_unsupported_capability")
-		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", errCode, upstreamMsg, streamStarted, false)
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusBadRequest
+		}
+		h.handleStreamingAwareErrorWithCode(c, status, "invalid_request_error", errCode, upstreamMsg, streamStarted, false)
 		return
 	}
 	if failoverErr.Reason == service.OpenAISIWCSearchIncompleteReason {

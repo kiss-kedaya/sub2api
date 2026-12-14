@@ -1427,6 +1427,11 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	if len(req.Credentials) > 0 {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
+	if h.accountTestService != nil && account != nil && account.Platform == service.PlatformOpenAI {
+		if len(req.Credentials) > 0 || (req.Extra != nil && (req.Extra[service.OpenAIMultimodalModeExtraKey] != nil || req.Extra[service.OpenAIMultimodalAutoProbeExtraKey] != nil)) {
+			h.accountTestService.ClearOpenAIMultimodalUnsupportedCache(c.Request.Context(), accountID)
+		}
+	}
 	if h.upstreamBillingProbe != nil {
 		h.upstreamBillingProbe.InvalidateAccountCache(accountID)
 	}

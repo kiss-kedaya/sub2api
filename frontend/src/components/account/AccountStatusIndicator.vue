@@ -119,6 +119,20 @@
     >
       529
     </UBadge>
+
+    <!-- OpenAI multimodal capability indicator (only when explicitly known or forced) -->
+    <UBadge
+      v-if="openAIMultimodalBadge"
+      :color="openAIMultimodalBadge.supported ? 'info' : 'warning'"
+      variant="subtle"
+      size="sm"
+      :icon="openAIMultimodalBadge.supported ? 'i-lucide-image' : 'i-lucide-image-off'"
+      class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
+      :data-test="openAIMultimodalBadge.supported ? 'account-multimodal-supported' : 'account-multimodal-unsupported'"
+      :title="openAIMultimodalBadge.title"
+    >
+      {{ openAIMultimodalBadge.label }}
+    </UBadge>
   </div>
 </template>
 
@@ -315,6 +329,44 @@ const statusText = computed(() => {
     return t('admin.accounts.status.paused')
   }
   return t(`admin.accounts.status.${props.account.status}`)
+})
+
+const openAIMultimodalBadge = computed<{
+  supported: boolean
+  label: string
+  title: string
+} | null>(() => {
+  if (props.account.platform !== 'openai') return null
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  if (!extra) return null
+  const mode = typeof extra.openai_multimodal_mode === 'string' ? extra.openai_multimodal_mode : 'auto'
+  const checkedAt =
+    typeof extra.openai_multimodal_checked_at === 'string' && extra.openai_multimodal_checked_at
+      ? formatDateTime(extra.openai_multimodal_checked_at)
+      : ''
+  const lastError =
+    typeof extra.openai_multimodal_last_error === 'string' ? extra.openai_multimodal_last_error.trim() : ''
+
+  if (mode === 'force_off' || (mode !== 'force_on' && extra.openai_multimodal_supported === false)) {
+    const parts = [t('admin.accounts.openai.multimodalBadgeUnsupportedTitle')]
+    if (checkedAt) parts.push(`${t('admin.accounts.openai.multimodalLastChecked')}: ${checkedAt}`)
+    if (lastError) parts.push(lastError)
+    return {
+      supported: false,
+      label: t('admin.accounts.openai.multimodalBadgeUnsupported'),
+      title: parts.join('\n')
+    }
+  }
+  if (mode === 'force_on' || extra.openai_multimodal_supported === true) {
+    const parts = [t('admin.accounts.openai.multimodalBadgeSupportedTitle')]
+    if (checkedAt) parts.push(`${t('admin.accounts.openai.multimodalLastChecked')}: ${checkedAt}`)
+    return {
+      supported: true,
+      label: t('admin.accounts.openai.multimodalBadgeSupported'),
+      title: parts.join('\n')
+    }
+  }
+  return null
 })
 
 const handleTempUnschedClick = () => {

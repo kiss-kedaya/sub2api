@@ -14,6 +14,7 @@ import type {
   CreateAccountRequest,
   GrokMediaEligibilityMode,
   GrokMediaEligibilityState,
+  OpenAIMultimodalProbeResult,
   UpstreamBillingProbeResult,
 } from '@/types'
 
@@ -200,6 +201,7 @@ export interface AccountFormAdapter {
   ) => Promise<DetectUpstreamRequestIdHeaderResult>
   getZeroOutputProfile?: (accountId: number, hours?: number) => Promise<AccountZeroOutputProfile>
   probeUpstreamBilling?: (accountId: number) => Promise<UpstreamBillingProbeResult | void>
+  probeOpenAIMultimodal?: (accountId: number) => Promise<OpenAIMultimodalProbeResult>
   checkMixedChannelRisk?: (req: CheckMixedChannelRequest) => Promise<CheckMixedChannelResponse>
   getAntigravityDefaultMappings?: () => Promise<{ from: string; to: string }[]>
   listTlsFingerprintProfiles?: () => Promise<{ id: number; name: string }[]>

@@ -586,7 +586,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
-	if !s.isAccountRequestCompatible(ctx, account, req) {
+	if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
+		if reason == openAISIWCCapabilityVetoReasonName {
+			clearBinding()
+		}
 		return nil, false, nil
 	}
 	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
@@ -2700,6 +2703,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	ctx = s.withOpenAISIWCCapabilityGate(ctx)
 	selection, decision, err := s.selectAccountWithSchedulerBySize(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	if err == nil || openAISIWCCapabilityBypassed(ctx) {
 		return selection, decision, err
@@ -2714,7 +2718,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	if reqMask == 0 || !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return selection, decision, err
 	}
-	if !s.getOpenAISIWCCapabilityCache().hasAnyUnsupported(reqMask, time.Now()) {
+	if !openAISIWCCapabilityGateVetoedAny(ctx) && !s.getOpenAISIWCCapabilityCache().hasAnyUnsupported(reqMask, time.Now()) {
 		return selection, decision, err
 	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)

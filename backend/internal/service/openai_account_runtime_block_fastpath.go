@@ -114,7 +114,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	// unsupported capability for auto-detected routing and fail over without
 	// cooling down or disabling the account for ordinary text/image/file requests.
 	if account != nil && account.Platform == PlatformOpenAI {
-		if isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) {
+		if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 			if s != nil {
 				s.RecordOpenAISIWCUnsupportedCapability(ctx, account, statusCode, responseBody)
 			}

@@ -103,6 +103,7 @@ export function createAdminAccountFormAdapter(): AccountFormAdapter {
     detectUpstreamRequestIdHeaderPreview: (params) => adminAPI.accounts.detectUpstreamRequestIdHeaderPreview(params),
     getZeroOutputProfile: (accountId, hours) => adminAPI.accounts.getZeroOutputProfile(accountId, hours),
     probeUpstreamBilling: (accountId) => adminAPI.accounts.probeUpstreamBilling(accountId),
+    probeOpenAIMultimodal: (accountId) => adminAPI.accounts.probeOpenAIMultimodal(accountId),
     checkMixedChannelRisk: (req) => adminAPI.accounts.checkMixedChannelRisk(req),
     getAntigravityDefaultMappings: () => fetchAntigravityDefaultMappings(),
     listTlsFingerprintProfiles: async () => {
