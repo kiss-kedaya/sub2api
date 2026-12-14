@@ -348,7 +348,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	subsiteSnap := input.SubsiteSnapshot
 	if subsiteSnap == nil || !subsiteSnap.IsSelfOperated {
-		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, &multiplier)
+		var resolvedSelfOpRate *float64
+		if subsiteRes.Applied {
+			r := multiplier
+			resolvedSelfOpRate = &r
+		}
+		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, resolvedSelfOpRate)
 	}
 	if subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
 		multiplier = *subsiteSnap.EffectiveRate

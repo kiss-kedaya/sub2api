@@ -1262,7 +1262,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 				}
 			}
 		}
-		if !isTeamOwner && !subsiteApplied && s.UserGroupRateRepo != nil {
+		if !isTeamOwner && !subsiteApplied && !snapSelfOperated && s.UserGroupRateRepo != nil {
 			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing

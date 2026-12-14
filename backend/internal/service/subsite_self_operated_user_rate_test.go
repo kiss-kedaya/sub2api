@@ -329,6 +329,39 @@ func TestSubsiteSelfOperated_BatchImageHonorsUserCustomRateWithoutCtxSnapshot(t 
 	require.InDelta(t, 0.05, *job.SubsiteEffectiveRate, 1e-12)
 	// Batch image applies 0.5x batch discount on top of group multiplier: 10.0 * 0.5 * 0.05 = 0.25 (NOT 1.00!)
 	require.InDelta(t, 0.25, job.EstimatedCost, 1e-9)
+
+	// Main-site UserGroupRateRepo must NEVER override a self-operated group when SubsiteService is nil / not applied.
+	mainRate := 0.70
+	publicNoSubsite := &BatchImagePublicService{
+		Repo:              repo,
+		AccountRepo:       &publicBatchImageAccountRepo{accounts: []Account{acc}},
+		GroupRepo:         &r4BatchGroupPricingRepo{group: group},
+		UserGroupRateRepo: &fixedUserGroupRateRepo{rate: &mainRate},
+		Queue:             &r4ThreadSafeBatchQueue{},
+		ProviderRegistry:  NewBatchImageProviderRegistry(geminiProvider),
+		Pricing:           &fakeBatchImagePricingResolver{unitPrice: 10.0},
+		BillingRepo:       &fakeBatchImageBillingRepo{},
+		BillingCache:      billingCache,
+		AuthCache:         &r4ThreadSafeBatchAuthCache{},
+		SubsiteService:    nil,
+		Config:            cfg,
+	}
+	resNoSub, err := publicNoSubsite.SubmitWithPreCreateCheck(ctx, owner, req, "", nil)
+	require.NoError(t, err)
+	jobNoSub := repo.jobs[resNoSub.ID]
+	require.NotNil(t, jobNoSub)
+	require.NotNil(t, jobNoSub.SubsiteEffectiveRate)
+	require.InDelta(t, 0.20, *jobNoSub.SubsiteEffectiveRate, 1e-12)
+	require.InDelta(t, 1.00, jobNoSub.EstimatedCost, 1e-9)
 	_ = time.Second
 	_ = decimal.Zero
+}
+
+type fixedUserGroupRateRepo struct {
+	UserGroupRateRepository
+	rate *float64
+}
+
+func (r *fixedUserGroupRateRepo) GetByUserAndGroup(_ context.Context, _, _ int64) (*float64, error) {
+	return r.rate, nil
 }
