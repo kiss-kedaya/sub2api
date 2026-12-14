@@ -51,9 +51,27 @@
                   { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
                   { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
                 ]"
-                @change="applyFilter"
+                @change="handleStatusFilterChange"
               />
             </div>
+
+            <label
+              class="inline-flex min-h-9 cursor-pointer select-none items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors"
+              :class="
+                filters.hideDisabled
+                  ? 'border-primary/40 bg-primary/10 text-primary'
+                  : 'border-default bg-default text-default hover:bg-elevated/60'
+              "
+              data-testid="admin-users-hide-disabled-toggle"
+            >
+              <span>{{ t('admin.users.hideDisabled') }}</span>
+              <USwitch
+                :model-value="filters.hideDisabled"
+                size="sm"
+                :aria-label="t('admin.users.hideDisabled')"
+                @update:model-value="handleHideDisabledChange"
+              />
+            </label>
 
             <div v-if="visibleFilters.has('group')" class="w-44">
               <Select
@@ -940,6 +958,7 @@ const apiKeyGroupFilterOptions = computed(() =>
 const filters = reactive({
   role: '',
   status: '',
+  hideDisabled: false,
   group: '',  // group name for fuzzy match, '' = all
   apiKeyGroup: null as number | null  // group id bound to the user's API keys, null = all
 })
@@ -1004,6 +1023,8 @@ const loadSavedFilters = () => {
       const parsed = JSON.parse(savedValues)
       if (parsed.role) filters.role = parsed.role
       if (parsed.status) filters.status = parsed.status
+      if (typeof parsed.hideDisabled === 'boolean') filters.hideDisabled = parsed.hideDisabled
+      if (filters.status === 'disabled' && filters.hideDisabled) filters.hideDisabled = false
       if (parsed.group) filters.group = parsed.group
       if (typeof parsed.apiKeyGroup === 'number') filters.apiKeyGroup = parsed.apiKeyGroup
       if (parsed.attributes) {
@@ -1024,6 +1045,7 @@ const saveFiltersToStorage = () => {
     const values = {
       role: filters.role,
       status: filters.status,
+      hideDisabled: filters.hideDisabled,
       group: filters.group,
       apiKeyGroup: filters.apiKeyGroup,
       attributes: activeAttributeFilters
@@ -1393,6 +1415,7 @@ const isDefaultUsersQuery = (attrFilters: Record<number, string>) => (
   !searchQuery.value &&
   !filters.role &&
   !filters.status &&
+  !filters.hideDisabled &&
   !filters.group &&
   filters.apiKeyGroup == null &&
   Object.keys(attrFilters).length === 0
@@ -1428,6 +1451,7 @@ const fetchUsers = async (silent = false) => {
       {
         role: filters.role as any,
         status: filters.status as any,
+        ...(filters.hideDisabled ? { exclude_disabled: true } : {}),
         search: searchQuery.value || undefined,
         group_name: filters.group || undefined,
         api_key_group_id: filters.apiKeyGroup ?? undefined,
@@ -1587,6 +1611,23 @@ const updateAttributeFilter = (attrId: number, value: string) => {
 const applyFilter = () => {
   saveFiltersToStorage()
   loadUsers()
+}
+
+const handleHideDisabledChange = (val: boolean) => {
+  filters.hideDisabled = Boolean(val)
+  if (filters.hideDisabled && filters.status === 'disabled') {
+    filters.status = ''
+  }
+  pagination.page = 1
+  applyFilter()
+}
+
+const handleStatusFilterChange = () => {
+  if (filters.status === 'disabled' && filters.hideDisabled) {
+    filters.hideDisabled = false
+  }
+  pagination.page = 1
+  applyFilter()
 }
 
 const handleEdit = (user: AdminUser) => {

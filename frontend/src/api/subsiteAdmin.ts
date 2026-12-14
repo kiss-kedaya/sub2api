@@ -371,6 +371,12 @@ export interface ResetSubsiteUserPasswordRequest {
   reason: string
 }
 
+export interface CreateSubsiteUserRequest {
+  email: string
+  password: string
+  username?: string
+}
+
 export interface ResetSubsiteUserPasswordResponse {
   message: string
   reset_url?: string
@@ -670,6 +676,7 @@ export interface SubsiteListQuery {
   page_size?: number
   search?: string
   status?: string
+  exclude_disabled?: boolean
   balance_disabled?: string
   action?: string
 }
@@ -860,6 +867,13 @@ export async function listUsers(
   const { data } = await apiClient.get<PaginatedResponse<SubsiteDownstreamUser>>('/subsite-admin/users', {
     params,
   })
+  return data
+}
+
+export async function createUser(
+  payload: CreateSubsiteUserRequest,
+): Promise<SubsiteDownstreamUser> {
+  const { data } = await apiClient.post<SubsiteDownstreamUser>('/subsite-admin/users', payload)
   return data
 }
 
@@ -2739,6 +2753,7 @@ export const subsiteAdminAPI = {
   deleteAnnouncement,
   batchUpdateAnnouncements,
   listUsers,
+  createUser,
   getUser,
   updateUserStatus,
   updateUserBalanceDisabled,

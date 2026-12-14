@@ -107,6 +107,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Downstream Users, L2 Pricing & Tier-4 Assisted Security
 	group.GET("/users", h.SubsiteAdmin.ListUsers)
+	group.POST("/users", stepUp, heavy, h.SubsiteAdmin.CreateUser)
 	group.POST("/users/batch", stepUp, h.SubsiteAdmin.BatchUsers)
 	group.GET("/users/:id", h.SubsiteAdmin.GetUser)
 	group.GET("/users/:id/clawback-preview", h.SubsiteAdmin.GetUserClawbackPreview)

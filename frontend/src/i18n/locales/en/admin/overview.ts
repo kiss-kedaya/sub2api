@@ -433,6 +433,7 @@ export default {
       roleFilter: 'Role Filter',
       allRoles: 'All Roles',
       allStatus: 'All Status',
+      hideDisabled: 'Hide Disabled',
       allGroups: 'All Groups',
       searchGroups: 'Search groups...',
       fuzzySearch: 'Fuzzy search',

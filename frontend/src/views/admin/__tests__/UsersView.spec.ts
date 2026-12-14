@@ -657,4 +657,38 @@ describe('admin UsersView', () => {
     })
     wrapper.unmount()
   })
+
+  it('toggles hide-disabled filter, passes exclude_disabled=true, and persists preference', async () => {
+    listUsers.mockResolvedValue({
+      items: [createAdminUser({ id: 1, email: 'active@example.com', status: 'active' })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+
+    expect(listUsers).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.not.objectContaining({ exclude_disabled: true }),
+      expect.any(Object)
+    )
+
+    const toggle = wrapper.get('[data-testid="admin-users-hide-disabled-toggle"]')
+    const switchBtn = toggle.find('button[role="switch"], input[type="checkbox"]')
+    expect(switchBtn.exists()).toBe(true)
+    await switchBtn.trigger('click')
+    await flushPromises()
+
+    expect(listUsers).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.objectContaining({ exclude_disabled: true }),
+      expect.any(Object)
+    )
+    expect(localStorage.getItem('user-filter-values')).toContain('"hideDisabled":true')
+    wrapper.unmount()
+  })
 })

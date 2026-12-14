@@ -1482,9 +1482,14 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 			balanceDisabledFilter = &v
 		}
 	}
+	excludeDisabled := false
+	if rawED := strings.TrimSpace(strings.ToLower(c.Query("exclude_disabled"))); rawED == "true" || rawED == "1" {
+		excludeDisabled = true
+	}
 	items, pageRes, err := h.consoleSvc.ListOwnerUsers(c.Request.Context(), subsite, service.SubsiteUserFilter{
 		Search:           strings.TrimSpace(c.Query("search")),
 		Status:           strings.TrimSpace(c.Query("status")),
+		ExcludeDisabled:  excludeDisabled,
 		BalanceDisabled:  balanceDisabledFilter,
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
@@ -1501,6 +1506,39 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// CreateUser POST /api/v1/subsite-admin/users
+func (h *SubsiteAdminHandler) CreateUser(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Email    string `json:"email" binding:"required"`
+		Password string `json:"password" binding:"required"`
+		Username string `json:"username"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	created, err := h.consoleSvc.CreateOwnerUser(c.Request.Context(), subsite, service.CreateSubsiteUserInput{
+		Email:    req.Email,
+		Password: req.Password,
+		Username: req.Username,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	// NEVER log password into audit logs.
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.create", "user", strconv.FormatInt(created.ID, 10), map[string]any{
+		"email":    created.Email,
+		"username": created.Username,
+	}, ip.GetClientIP(c))
+	response.Success(c, toSubsiteUserDTO(*created))
 }
 
 // GetUser GET /api/v1/subsite-admin/users/:id

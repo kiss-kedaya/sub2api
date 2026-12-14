@@ -36,6 +36,7 @@ const {
     updateAnnouncement: vi.fn(),
     deleteAnnouncement: vi.fn(),
     listUsers: vi.fn(),
+    createUser: vi.fn(),
     getUser: vi.fn(),
     updateUserStatus: vi.fn(),
     updateUserAllowedGroups: vi.fn(),
@@ -4106,6 +4107,37 @@ describe('SubsiteAdminView', () => {
       }),
     )
 
+    wrapper.unmount()
+  })
+
+  it('supports hide-disabled toggle with persistence and exposes Add User button in users tab (#1171)', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    expect(wrapper.find('[data-testid="open-create-user-btn"]').exists()).toBe(true)
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ exclude_disabled: true }),
+    )
+
+    const toggle = wrapper.get('[data-testid="users-hide-disabled-toggle"]')
+    const switchBtn = toggle.find('button[role="switch"], input[type="checkbox"]')
+    expect(switchBtn.exists()).toBe(true)
+    await switchBtn.trigger('click')
+    await flushPromises()
+
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ exclude_disabled: true }),
+    )
+    expect(localStorage.getItem('subsite-admin-users-hide-disabled')).toBe('true')
     wrapper.unmount()
   })
 })

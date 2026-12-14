@@ -2727,10 +2727,10 @@
         <!-- ==================== TAB 5: DOWNSTREAM USERS ==================== -->
         <section v-show="activeTab === 'users'" class="space-y-4" data-testid="subsite-panel-users">
           <div class="surface-card overflow-hidden">
-            <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:items-center">
+            <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
               <SearchInput
                 v-model="usersQuery.search"
-                class="min-w-0 flex-1"
+                class="min-w-0 flex-1 sm:min-w-52"
                 :placeholder="t('subsiteAdmin.users.searchPlaceholder')"
                 @search="handleUsersSearch"
               />
@@ -2742,7 +2742,7 @@
                     :options="userStatusFilterOptions"
                     :searchable="false"
                     data-testid="users-status-filter"
-                    @update:model-value="handleUsersSearch"
+                    @update:model-value="handleUsersStatusFilterChange"
                   />
                 </div>
                 <div class="min-w-0 sm:w-40">
@@ -2755,12 +2755,39 @@
                     @update:model-value="handleUsersSearch"
                   />
                 </div>
+                <label
+                  class="col-span-2 inline-flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 rounded-lg border px-3 text-xs font-medium transition-colors sm:col-span-1 sm:shrink-0"
+                  :class="
+                    usersQuery.hide_disabled
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-default bg-default text-default hover:bg-elevated/60'
+                  "
+                  data-testid="users-hide-disabled-toggle"
+                >
+                  <span>{{ t('subsiteAdmin.users.hideDisabled') }}</span>
+                  <USwitch
+                    :model-value="usersQuery.hide_disabled"
+                    size="sm"
+                    :aria-label="t('subsiteAdmin.users.hideDisabled')"
+                    @update:model-value="handleUsersHideDisabledChange"
+                  />
+                </label>
                 <UButton
                   color="neutral"
                   variant="outline"
                   class="col-span-2 min-h-9 shrink-0 justify-center sm:col-span-1"
                   :label="t('common.search')"
                   @click="handleUsersSearch"
+                />
+                <UButton
+                  v-if="!isSubsiteReadOnly"
+                  color="primary"
+                  icon="i-lucide-user-plus"
+                  class="col-span-2 min-h-9 shrink-0 justify-center sm:col-span-1"
+                  :label="t('subsiteAdmin.users.createButton')"
+                  data-testid="open-create-user-btn"
+                  v-on="subsiteCreateUserModal.prefetchHandlers"
+                  @click="openCreateUserModal"
                 />
               </div>
             </div>
@@ -4503,6 +4530,14 @@
       @close="closeBalanceFreezeDialog"
       @completed="handleBalanceFreezeCompleted"
     />
+
+    <SubsiteCreateUserModal
+      v-if="createUserModalOpen"
+      :show="createUserModalOpen"
+      :read-only="isSubsiteReadOnly"
+      @close="closeCreateUserModal"
+      @created="handleCreateUserCompleted"
+    />
   </AppLayout>
 </template>
 
@@ -4581,10 +4616,16 @@ const subsiteBalanceFreezeDialog = defineAsyncModal(
   { name: 'SubsiteBalanceFreezeDialog', width: 'normal' },
 )
 const SubsiteBalanceFreezeDialog = subsiteBalanceFreezeDialog.component
+const subsiteCreateUserModal = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteCreateUserModal.vue'),
+  { name: 'SubsiteCreateUserModal', width: 'normal' },
+)
+const SubsiteCreateUserModal = subsiteCreateUserModal.component
 const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
   subsiteClawbackDialog,
   subsiteDisableUserDialog,
   subsiteBalanceFreezeDialog,
+  subsiteCreateUserModal,
 ])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
@@ -6904,11 +6945,65 @@ async function handleSaveGroup() {
 }
 
 // ==================== Downstream Users ====================
+const SUBSITE_USERS_HIDE_DISABLED_KEY = 'subsite-admin-users-hide-disabled'
+function loadSubsiteUsersHideDisabled(): boolean {
+  try {
+    return localStorage.getItem(SUBSITE_USERS_HIDE_DISABLED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+function saveSubsiteUsersHideDisabled(value: boolean) {
+  try {
+    localStorage.setItem(SUBSITE_USERS_HIDE_DISABLED_KEY, value ? 'true' : 'false')
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
 const users = ref<SubsiteDownstreamUser[]>([])
 const usersTotal = ref(0)
 const usersLoading = ref(false)
 const usersLoaded = ref(false)
-const usersQuery = reactive({ page: 1, page_size: 20, search: '', status: '', balance_disabled: '' })
+const usersQuery = reactive({
+  page: 1,
+  page_size: 20,
+  search: '',
+  status: '',
+  hide_disabled: loadSubsiteUsersHideDisabled(),
+  balance_disabled: '',
+})
+const createUserModalOpen = ref(false)
+
+function openCreateUserModal() {
+  createUserModalOpen.value = true
+}
+
+function closeCreateUserModal() {
+  createUserModalOpen.value = false
+}
+
+async function handleCreateUserCompleted() {
+  usersQuery.page = 1
+  await Promise.all([loadUsers(), loadOverview()])
+}
+
+function handleUsersHideDisabledChange(value: boolean) {
+  usersQuery.hide_disabled = Boolean(value)
+  if (usersQuery.hide_disabled && usersQuery.status === 'disabled') {
+    usersQuery.status = ''
+  }
+  saveSubsiteUsersHideDisabled(usersQuery.hide_disabled)
+  handleUsersSearch()
+}
+
+function handleUsersStatusFilterChange() {
+  if (usersQuery.status === 'disabled' && usersQuery.hide_disabled) {
+    usersQuery.hide_disabled = false
+    saveSubsiteUsersHideDisabled(false)
+  }
+  handleUsersSearch()
+}
 
 const userStatusFilterOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.users.statusFilterAll') },
@@ -7022,6 +7117,7 @@ async function loadUsers() {
       page_size: usersQuery.page_size,
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
+      ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),
       ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
     users.value = res.items || []
