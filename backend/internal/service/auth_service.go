@@ -2993,3 +2993,20 @@ func (s *AuthService) snapshotPlatformQuotaDefaults(ctx context.Context, userID 
 	}
 	return nil
 }
+
+// SnapshotDefaultPlatformQuotasForUser snapshots global default platform quotas
+// for a newly created user (fail-open). Used by subsite owner manual user creation
+// without inheriting platform signup balance or default subscriptions.
+func (s *AuthService) SnapshotDefaultPlatformQuotasForUser(ctx context.Context, userID int64) {
+	if s == nil || userID <= 0 || s.settingService == nil || s.userPlatformQuotaRepo == nil {
+		return
+	}
+	quotas, err := s.settingService.GetDefaultPlatformQuotas(ctx)
+	if err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Warning: load default platform quotas failed user=%d: %v (fail-open)", userID, err)
+		return
+	}
+	if err := snapshotUserPlatformQuotaDefaults(ctx, s.userPlatformQuotaRepo, userID, quotas); err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Warning: snapshot platform quota failed user=%d: %v (fail-open)", userID, err)
+	}
+}

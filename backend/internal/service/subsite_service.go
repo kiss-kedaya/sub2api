@@ -471,6 +471,7 @@ type SubsiteListFilter struct {
 
 type SubsiteUserFilter struct {
 	Status          string
+	ExcludeDisabled bool
 	BalanceDisabled *bool
 	Search          string
 	pagination.PaginationParams

@@ -28,6 +28,7 @@
     "POST /subsite-admin/self-operated/groups :: src/api/subsiteAdmin.ts#createSelfOperatedGroup",
     "POST /subsite-admin/withdrawals :: src/api/subsiteAdmin.ts#createSubsiteWithdrawal",
     "POST /subsite-admin/tickets :: src/api/subsiteAdmin.ts#createTicket",
+    "POST /subsite-admin/users :: src/api/subsiteAdmin.ts#createUser",
     "DELETE /subsite-admin/announcements/${id} :: src/api/subsiteAdmin.ts#deleteAnnouncement",
     "DELETE /subsite-admin/domains/${id} :: src/api/subsiteAdmin.ts#deleteDomain",
     "DELETE /subsite-admin/tickets/attachments/${attachmentId} :: src/api/subsiteAdmin.ts#deletePendingTicketAttachment",

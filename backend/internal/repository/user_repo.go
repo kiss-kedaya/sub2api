@@ -499,6 +499,9 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.Status != "" {
 		wb.eq("users.status", filters.Status)
 	}
+	if filters.ExcludeDisabled {
+		wb.add("users.status <> " + wb.arg(service.StatusDisabled))
+	}
 	if filters.Role != "" {
 		wb.eq("users.role", filters.Role)
 	}

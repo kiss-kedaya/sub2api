@@ -72,6 +72,7 @@ export async function list(
   pageSize: number = 20,
   filters?: {
     status?: 'active' | 'disabled'
+    exclude_disabled?: boolean
     role?: 'admin' | 'user'
     search?: string
     group_name?: string         // fuzzy filter by allowed group name
@@ -95,6 +96,7 @@ export async function list(
     page,
     page_size: pageSize,
     status: filters?.status,
+    ...(filters?.exclude_disabled ? { exclude_disabled: true } : {}),
     role: filters?.role,
     search: filters?.search,
     group_name: filters?.group_name,

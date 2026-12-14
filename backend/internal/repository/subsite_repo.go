@@ -4173,6 +4173,10 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		args = append(args, st)
 		where = append(where, fmt.Sprintf("u.status = $%d", len(args)))
 	}
+	if filter.ExcludeDisabled {
+		args = append(args, service.StatusDisabled)
+		where = append(where, fmt.Sprintf("u.status <> $%d", len(args)))
+	}
 	if filter.BalanceDisabled != nil {
 		args = append(args, *filter.BalanceDisabled)
 		where = append(where, fmt.Sprintf("u.balance_disabled = $%d", len(args)))
