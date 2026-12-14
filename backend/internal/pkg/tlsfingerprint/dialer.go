@@ -11,9 +11,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/proxy"
+)
+
+const (
+	defaultProxyDialTimeout   = 10 * time.Second
+	defaultProxyDialKeepAlive = 30 * time.Second
 )
 
 // Profile contains TLS fingerprint configuration.
@@ -41,15 +47,17 @@ type Dialer struct {
 // HTTPProxyDialer creates TLS connections through HTTP/HTTPS proxies with custom fingerprints.
 // It handles the CONNECT tunnel establishment before performing TLS handshake.
 type HTTPProxyDialer struct {
-	profile  *Profile
-	proxyURL *url.URL
+	profile     *Profile
+	proxyURL    *url.URL
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // SOCKS5ProxyDialer creates TLS connections through SOCKS5 proxies with custom fingerprints.
 // It uses golang.org/x/net/proxy to establish the SOCKS5 tunnel.
 type SOCKS5ProxyDialer struct {
-	profile  *Profile
-	proxyURL *url.URL
+	profile     *Profile
+	proxyURL    *url.URL
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Default TLS fingerprint values captured from Claude Code (Node.js 24.x)
@@ -129,13 +137,67 @@ func NewDialer(profile *Profile, baseDialer func(ctx context.Context, network, a
 // NewHTTPProxyDialer creates a new TLS fingerprint dialer that works through HTTP/HTTPS proxies.
 // It establishes a CONNECT tunnel before performing TLS handshake with custom fingerprint.
 func NewHTTPProxyDialer(profile *Profile, proxyURL *url.URL) *HTTPProxyDialer {
-	return &HTTPProxyDialer{profile: profile, proxyURL: proxyURL}
+	return NewHTTPProxyDialerWithDialer(profile, proxyURL, nil)
+}
+
+// NewHTTPProxyDialerWithDialer creates an HTTPProxyDialer that connects to the
+// proxy server using proxyDialer (enforcing a <= 10s dial timeout).
+func NewHTTPProxyDialerWithDialer(
+	profile *Profile,
+	proxyURL *url.URL,
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error),
+) *HTTPProxyDialer {
+	return &HTTPProxyDialer{profile: profile, proxyURL: proxyURL, proxyDialer: proxyDialer}
 }
 
 // NewSOCKS5ProxyDialer creates a new TLS fingerprint dialer that works through SOCKS5 proxies.
 // It establishes a SOCKS5 tunnel before performing TLS handshake with custom fingerprint.
 func NewSOCKS5ProxyDialer(profile *Profile, proxyURL *url.URL) *SOCKS5ProxyDialer {
-	return &SOCKS5ProxyDialer{profile: profile, proxyURL: proxyURL}
+	return NewSOCKS5ProxyDialerWithDialer(profile, proxyURL, nil)
+}
+
+// NewSOCKS5ProxyDialerWithDialer creates a SOCKS5ProxyDialer that connects to
+// the SOCKS5 proxy server using proxyDialer (enforcing a <= 10s dial timeout).
+func NewSOCKS5ProxyDialerWithDialer(
+	profile *Profile,
+	proxyURL *url.URL,
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error),
+) *SOCKS5ProxyDialer {
+	return &SOCKS5ProxyDialer{profile: profile, proxyURL: proxyURL, proxyDialer: proxyDialer}
+}
+
+type proxyContextDialerFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (f proxyContextDialerFunc) Dial(network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultProxyDialTimeout)
+	defer cancel()
+	return f(ctx, network, addr)
+}
+
+func (f proxyContextDialerFunc) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialCtx, cancel := withMaxProxyDialTimeout(ctx)
+	defer cancel()
+	return f(dialCtx, network, addr)
+}
+
+func withMaxProxyDialTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= defaultProxyDialTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultProxyDialTimeout)
+}
+
+func resolveProxyDialer(custom func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if custom != nil {
+		return custom
+	}
+	return (&net.Dialer{
+		Timeout:   defaultProxyDialTimeout,
+		KeepAlive: defaultProxyDialKeepAlive,
+	}).DialContext
 }
 
 // DialTLSContext establishes a TLS connection through SOCKS5 proxy with the configured fingerprint.
@@ -160,7 +222,8 @@ func (d *SOCKS5ProxyDialer) DialTLSContext(ctx context.Context, network, addr st
 		proxyAddr = net.JoinHostPort(d.proxyURL.Hostname(), "1080") // Default SOCKS5 port
 	}
 
-	socksDialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, proxy.Direct)
+	forwardDialer := proxyContextDialerFunc(resolveProxyDialer(d.proxyDialer))
+	socksDialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, forwardDialer)
 	if err != nil {
 		slog.Debug("tls_fingerprint_socks5_dialer_failed", "error", err)
 		return nil, fmt.Errorf("create SOCKS5 dialer: %w", err)
@@ -168,7 +231,14 @@ func (d *SOCKS5ProxyDialer) DialTLSContext(ctx context.Context, network, addr st
 
 	// Step 2: Establish SOCKS5 tunnel to target
 	slog.Debug("tls_fingerprint_socks5_establishing_tunnel", "target", addr)
-	conn, err := socksDialer.Dial("tcp", addr)
+	dialCtx, cancel := withMaxProxyDialTimeout(ctx)
+	defer cancel()
+	var conn net.Conn
+	if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok {
+		conn, err = contextDialer.DialContext(dialCtx, "tcp", addr)
+	} else {
+		conn, err = socksDialer.Dial("tcp", addr)
+	}
 	if err != nil {
 		slog.Debug("tls_fingerprint_socks5_connect_failed", "error", err)
 		return nil, fmt.Errorf("SOCKS5 connect: %w", err)
@@ -197,13 +267,20 @@ func (d *HTTPProxyDialer) DialTLSContext(ctx context.Context, network, addr stri
 		}
 	}
 
-	dialer := &net.Dialer{}
-	conn, err := dialer.DialContext(ctx, "tcp", proxyAddr)
+	dialCtx, cancel := withMaxProxyDialTimeout(ctx)
+	defer cancel()
+	conn, err := resolveProxyDialer(d.proxyDialer)(dialCtx, "tcp", proxyAddr)
 	if err != nil {
 		slog.Debug("tls_fingerprint_http_proxy_connect_failed", "error", err)
 		return nil, fmt.Errorf("connect to proxy: %w", err)
 	}
 	slog.Debug("tls_fingerprint_http_proxy_connected", "proxy_addr", proxyAddr)
+	if deadline, ok := dialCtx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("set CONNECT deadline: %w", err)
+		}
+	}
 
 	// Step 2: Send CONNECT request to establish tunnel
 	req := &http.Request{
@@ -245,6 +322,10 @@ func (d *HTTPProxyDialer) DialTLSContext(ctx context.Context, network, addr stri
 		return nil, fmt.Errorf("proxy CONNECT failed: %s", resp.Status)
 	}
 	slog.Debug("tls_fingerprint_http_proxy_tunnel_established")
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("clear CONNECT deadline: %w", err)
+	}
 
 	// Step 4: Perform TLS handshake on the tunnel with utls fingerprint
 	return performTLSHandshake(ctx, conn, d.profile, addr)

@@ -561,7 +561,7 @@
           <div class="mb-1 flex items-center gap-2">
             <label class="block text-sm font-medium text-default">{{ t('admin.accounts.proxy') }}</label>
           </div>
-          <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
+          <ProxySelector v-model="form.proxy_id" :proxies="proxies" :test-proxy-fn="activeAdapter.testProxy" />
         </div>
 
         <UpstreamRequestIdHeaderField

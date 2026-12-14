@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,28 @@ type Proxy struct {
 	FallbackMode   string
 	BackupProxyID  *int64
 	ExpiryWarnDays int
+	SubsiteID      *int64
+}
+
+// ProxySubsiteIDEqual reports whether two optional subsite tenant IDs match
+// (both nil for main-site, or both non-nil with identical value).
+func ProxySubsiteIDEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+// ProxyOriginChanged reports whether a proxy's connection origin (protocol, host, or port)
+// changed between updates. Used for Credential-Origin Binding so stored passwords are
+// never replayed to a different proxy target.
+func ProxyOriginChanged(oldProtocol, oldHost string, oldPort int, newProtocol, newHost string, newPort int) bool {
+	return !strings.EqualFold(strings.TrimSpace(oldProtocol), strings.TrimSpace(newProtocol)) ||
+		!strings.EqualFold(strings.TrimSpace(oldHost), strings.TrimSpace(newHost)) ||
+		oldPort != newPort
 }
 
 func (p *Proxy) IsActive() bool {

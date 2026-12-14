@@ -322,7 +322,18 @@ func (s *CNProviderQuotaService) resolveProxyURL(ctx context.Context, account *A
 		return account.Proxy.URL()
 	}
 	if s != nil && s.proxyRepo != nil {
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
+		var (
+			proxy *Proxy
+			err   error
+		)
+		if account.SubsiteID != nil {
+			if sr, ok := s.proxyRepo.(SubsiteProxyRepository); ok && sr != nil {
+				proxy, err = sr.GetByIDForSubsite(ctx, *account.SubsiteID, *account.ProxyID)
+			}
+		} else {
+			proxy, err = s.proxyRepo.GetByID(ctx, *account.ProxyID)
+		}
+		if err == nil && proxy != nil {
 			account.Proxy = proxy
 			return proxy.URL()
 		}

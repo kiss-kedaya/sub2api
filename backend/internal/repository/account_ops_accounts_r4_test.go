@@ -41,8 +41,8 @@ func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 			"id", "name", "protocol", "host", "port",
 			"username", "password", "password_cipher", "status",
 			"expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days",
-			"created_at", "updated_at",
-		}).AddRow(int64(42), "p1", "http", "proxy.example.invalid", 8080, "", "", nil, service.StatusActive, nil, "", nil, 0, now, now),
+			"subsite_id", "created_at", "updated_at",
+		}).AddRow(int64(42), "p1", "http", "proxy.example.invalid", 8080, "", "", nil, service.StatusActive, nil, "", nil, 0, nil, now, now),
 	)
 
 	repo := newAccountRepositoryWithSQL(client, db, nil)

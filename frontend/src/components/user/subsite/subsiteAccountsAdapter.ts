@@ -10,9 +10,10 @@ import {
   type SubsiteSelfOperatedAccount,
   type SubsiteSelfOperatedAccountQuery,
   type SubsiteSelfOperatedGroup,
+  type SubsiteSelfOperatedProxy,
   type UpdateSubsiteSelfOperatedAccountRequest,
 } from '@/api/subsiteAdmin'
-import type { Account, CreateAccountRequest, Group, GroupPlatform } from '@/types'
+import type { Account, CreateAccountRequest, Group, GroupPlatform, Proxy } from '@/types'
 import { extractSubsiteErrorMessage, toGroupPlatform } from '@/utils/subsiteFormat'
 
 export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
@@ -134,6 +135,36 @@ export function normalizeSubsiteGroupToGroup(
   }
 }
 
+export function normalizeSubsiteProxyToProxy(raw: SubsiteSelfOperatedProxy): Proxy {
+  const protocol: Proxy['protocol'] =
+    raw.protocol === 'https' || raw.protocol === 'socks5' || raw.protocol === 'socks5h'
+      ? raw.protocol
+      : 'http'
+  const status: Proxy['status'] =
+    raw.status === 'active'
+      ? 'active'
+      : raw.status === 'expired'
+        ? 'expired'
+        : 'inactive'
+  return {
+    id: raw.id,
+    name: raw.name,
+    protocol,
+    host: raw.host,
+    port: raw.port,
+    username: raw.username || null,
+    status,
+    account_count: raw.account_count ?? 0,
+    expires_at: raw.expires_at ?? null,
+    fallback_mode:
+      raw.fallback_mode === 'proxy' || raw.fallback_mode === 'direct' ? raw.fallback_mode : 'none',
+    backup_proxy_id: raw.backup_proxy_id ?? null,
+    expiry_warn_days: raw.expiry_warn_days ?? 7,
+    created_at: raw.created_at,
+    updated_at: raw.updated_at,
+  }
+}
+
 export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount): Account {
   const rawRecord = raw as SubsiteSelfOperatedAccount & Record<string, unknown>
   const status: Account['status'] =
@@ -162,7 +193,37 @@ export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount
     credentials: raw.credentials ?? {},
     credentials_status: credentialsStatus,
     extra: (raw.extra ?? {}) as Account['extra'],
-    proxy_id: null,
+    proxy_id:
+      typeof raw.proxy_id === 'number' && Number.isInteger(raw.proxy_id) && raw.proxy_id > 0
+        ? raw.proxy_id
+        : null,
+    proxy:
+      raw.proxy && typeof raw.proxy === 'object'
+        ? {
+            id: raw.proxy.id,
+            name: raw.proxy.name,
+            protocol:
+              raw.proxy.protocol === 'https' ||
+              raw.proxy.protocol === 'socks5' ||
+              raw.proxy.protocol === 'socks5h'
+                ? raw.proxy.protocol
+                : 'http',
+            host: raw.proxy.host,
+            port: raw.proxy.port,
+            username: raw.proxy.username ?? null,
+            status:
+              raw.proxy.status === 'active'
+                ? 'active'
+                : raw.proxy.status === 'expired'
+                  ? 'expired'
+                  : 'inactive',
+            expires_at: null,
+            fallback_mode: 'none',
+            expiry_warn_days: 7,
+            created_at: '',
+            updated_at: '',
+          }
+        : undefined,
     concurrency: raw.concurrency ?? 0,
     load_factor:
       typeof raw.load_factor === 'number' && Number.isFinite(raw.load_factor)
@@ -233,6 +294,13 @@ function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSel
   if (payload.priority !== undefined) out.priority = payload.priority
   if (payload.rate_multiplier !== undefined) out.rate_multiplier = payload.rate_multiplier
   if (payload.load_factor !== undefined) out.load_factor = payload.load_factor
+  if (
+    typeof payload.proxy_id === 'number' &&
+    Number.isInteger(payload.proxy_id) &&
+    payload.proxy_id > 0
+  ) {
+    out.proxy_id = payload.proxy_id
+  }
   if (Array.isArray(payload.group_ids)) out.group_ids = sanitizePositiveGroupIDs(payload.group_ids)
   if (payload.expires_at !== undefined) out.expires_at = payload.expires_at
   if (payload.auto_pause_on_expired !== undefined) {
@@ -287,6 +355,16 @@ function normalizeUpdatePayload(payload: Record<string, unknown>): UpdateSubsite
     }
   }
   if (typeof payload.schedulable === 'boolean') out.schedulable = payload.schedulable
+  if (payload.clear_proxy === true || payload.proxy_id === null || payload.proxy_id === 0) {
+    out.proxy_id = null
+    out.clear_proxy = true
+  } else if (
+    typeof payload.proxy_id === 'number' &&
+    Number.isInteger(payload.proxy_id) &&
+    payload.proxy_id > 0
+  ) {
+    out.proxy_id = payload.proxy_id
+  }
   if (Array.isArray(payload.group_ids)) {
     out.group_ids = sanitizePositiveGroupIDs(payload.group_ids)
   }
@@ -367,6 +445,7 @@ export function createSubsiteAccountsAdapter(
     detectUpstreamRequestIdHeader: (accountId) => subsiteAdminAPI.detectSelfOperatedAccountUpstreamRequestIdHeader(accountId),
     detectUpstreamRequestIdHeaderPreview: (params) => subsiteAdminAPI.detectSelfOperatedAccountUpstreamRequestIdHeaderPreview(params),
     probeUpstreamBilling: (accountId) => subsiteAdminAPI.probeSelfOperatedUpstreamBilling(accountId),
+    testProxy: (proxyId) => subsiteAdminAPI.testSelfOperatedProxy(proxyId),
     extractError: (error, fallback) => extractSubsiteErrorMessage(error, fallback, t),
     hiddenColumnsStorageKey: 'subsite-self-operated-account-hidden-columns',
     sortStorageKey: 'subsite-self-operated-account-table-sort',

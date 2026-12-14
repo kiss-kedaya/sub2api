@@ -1490,6 +1490,16 @@ export interface SubsiteSelfOperatedAccount {
   concurrency: number
   current_concurrency?: number | null
   load_factor?: number | null
+  proxy_id?: number | null
+  proxy?: {
+    id: number
+    name: string
+    protocol: string
+    host: string
+    port: number
+    username?: string | null
+    status: string
+  } | null
   priority: number
   rate_multiplier?: number | null
   status: 'active' | 'disabled' | 'error' | string
@@ -1526,6 +1536,7 @@ export interface CreateSubsiteSelfOperatedAccountRequest {
   priority?: number
   rate_multiplier?: number | null
   load_factor?: number | null
+  proxy_id?: number | null
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
@@ -1546,6 +1557,8 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   load_factor?: number | null
   status?: 'active' | 'disabled'
   schedulable?: boolean
+  proxy_id?: number | null
+  clear_proxy?: boolean
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
@@ -2357,6 +2370,8 @@ export interface BatchSelfOperatedAccountUpdates {
   priority?: number
   group_ids?: number[]
   schedulable?: boolean
+  proxy_id?: number | null
+  clear_proxy?: boolean
 }
 
 export interface BatchSelfOperatedAccountsRequest {
@@ -2784,6 +2799,147 @@ export async function fetchSubsiteWithdrawalAlipayQRBlob(
   return data
 }
 
+// ==================== Self-Operated Static Proxy Pool ====================
+
+export type SubsiteSelfOperatedProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
+export type SubsiteSelfOperatedProxyFallbackMode = 'none' | 'proxy' | 'direct'
+
+export interface SubsiteSelfOperatedProxy {
+  id: number
+  name: string
+  protocol: SubsiteSelfOperatedProxyProtocol | string
+  host: string
+  port: number
+  username: string
+  has_password: boolean
+  status: 'active' | 'inactive' | 'expired' | string
+  expires_at?: string | null
+  fallback_mode: SubsiteSelfOperatedProxyFallbackMode | string
+  backup_proxy_id?: number | null
+  expiry_warn_days: number
+  account_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface SubsiteSelfOperatedProxyQuery extends SubsiteListQuery {
+  protocol?: string
+  status?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
+export interface CreateSubsiteSelfOperatedProxyRequest {
+  name: string
+  protocol: SubsiteSelfOperatedProxyProtocol
+  host: string
+  port: number
+  username?: string
+  password?: string
+  expires_at?: number | null
+  fallback_mode?: SubsiteSelfOperatedProxyFallbackMode
+  backup_proxy_id?: number | null
+  expiry_warn_days?: number
+}
+
+export interface UpdateSubsiteSelfOperatedProxyRequest {
+  name?: string
+  protocol?: SubsiteSelfOperatedProxyProtocol
+  host?: string
+  port?: number
+  username?: string
+  password?: string
+  clear_password?: boolean
+  status?: 'active' | 'inactive'
+  expires_at?: number | null
+  fallback_mode?: SubsiteSelfOperatedProxyFallbackMode
+  backup_proxy_id?: number | null
+  expiry_warn_days?: number
+}
+
+export interface SubsiteSelfOperatedProxyPreviewRequest {
+  protocol: SubsiteSelfOperatedProxyProtocol
+  host: string
+  port: number
+  username?: string
+  password?: string
+}
+
+export interface SubsiteSelfOperatedProxyTestResult {
+  success: boolean
+  message: string
+  latency_ms?: number
+  ip_address?: string
+  city?: string
+  region?: string
+  country?: string
+  country_code?: string
+}
+
+export async function listSelfOperatedProxies(
+  params?: SubsiteSelfOperatedProxyQuery,
+): Promise<PaginatedResponse<SubsiteSelfOperatedProxy>> {
+  const { data } = await apiClient.get<PaginatedResponse<SubsiteSelfOperatedProxy>>(
+    '/subsite-admin/self-operated/proxies',
+    { params },
+  )
+  return data
+}
+
+export async function listAllSelfOperatedProxies(): Promise<SubsiteSelfOperatedProxy[]> {
+  const { data } = await apiClient.get<SubsiteSelfOperatedProxy[]>(
+    '/subsite-admin/self-operated/proxies/all',
+  )
+  return data
+}
+
+export async function createSelfOperatedProxy(
+  payload: CreateSubsiteSelfOperatedProxyRequest,
+): Promise<SubsiteSelfOperatedProxy> {
+  const { data } = await apiClient.post<SubsiteSelfOperatedProxy>(
+    '/subsite-admin/self-operated/proxies',
+    payload,
+  )
+  return data
+}
+
+export async function updateSelfOperatedProxy(
+  id: number,
+  payload: UpdateSubsiteSelfOperatedProxyRequest,
+): Promise<SubsiteSelfOperatedProxy> {
+  const { data } = await apiClient.put<SubsiteSelfOperatedProxy>(
+    `/subsite-admin/self-operated/proxies/${id}`,
+    payload,
+  )
+  return data
+}
+
+export async function deleteSelfOperatedProxy(id: number): Promise<{ deleted: boolean }> {
+  const { data } = await apiClient.delete<{ deleted: boolean }>(
+    `/subsite-admin/self-operated/proxies/${id}`,
+  )
+  return data
+}
+
+export async function testSelfOperatedProxy(
+  id: number,
+): Promise<SubsiteSelfOperatedProxyTestResult> {
+  const { data } = await apiClient.post<SubsiteSelfOperatedProxyTestResult>(
+    `/subsite-admin/self-operated/proxies/${id}/test`,
+  )
+  return data
+}
+
+export async function testSelfOperatedProxyPreview(
+  payload: SubsiteSelfOperatedProxyPreviewRequest,
+): Promise<SubsiteSelfOperatedProxyTestResult> {
+  const { data } = await apiClient.post<SubsiteSelfOperatedProxyTestResult>(
+    '/subsite-admin/self-operated/proxies/test-preview',
+    payload,
+  )
+  return data
+}
+
 export const subsiteAdminAPI = {
   getOverview,
   getBrand,
@@ -2920,6 +3076,13 @@ export const subsiteAdminAPI = {
   createSubsiteWithdrawal,
   cancelSubsiteWithdrawal,
   fetchSubsiteWithdrawalAlipayQRBlob,
+  listSelfOperatedProxies,
+  listAllSelfOperatedProxies,
+  createSelfOperatedProxy,
+  updateSelfOperatedProxy,
+  deleteSelfOperatedProxy,
+  testSelfOperatedProxy,
+  testSelfOperatedProxyPreview,
 }
 
 export default subsiteAdminAPI

@@ -33,6 +33,7 @@ type SubsiteSelfOperatedAccountCreateInput struct {
 	Priority           int
 	RateMultiplier     *float64
 	LoadFactor         *int
+	ProxyID            *int64
 	GroupIDs           []int64
 	ExpiresAt          *int64
 	AutoPauseOnExpired *bool
@@ -53,6 +54,8 @@ type SubsiteSelfOperatedAccountUpdateInput struct {
 	LoadFactor         *int
 	Status             *string
 	Schedulable        *bool
+	ProxyID            *int64
+	ClearProxy         bool
 	GroupIDs           *[]int64
 	ExpiresAt          *int64
 	AutoPauseOnExpired *bool
@@ -66,6 +69,8 @@ type SubsiteSelfOperatedAccountBatchUpdateFields struct {
 	Priority       *int
 	GroupIDs       *[]int64
 	Schedulable    *bool
+	ProxyID        *int64
+	ClearProxy     bool
 }
 
 type SubsiteSelfOperatedGroupCreateInput struct {
@@ -804,6 +809,14 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		}
 	}
 
+	var validatedProxyID *int64
+	if input.ProxyID != nil {
+		validatedProxyID, err = s.validateOwnedActiveSubsiteProxyID(ctx, subsite.ID, *input.ProxyID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var expiresAt *time.Time
 	if input.ExpiresAt != nil && *input.ExpiresAt > 0 {
 		t := time.Unix(*input.ExpiresAt, 0).UTC()
@@ -821,6 +834,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		Type:               strings.TrimSpace(input.Type),
 		Credentials:        creds,
 		Extra:              extra,
+		ProxyID:            validatedProxyID,
 		Concurrency:        concurrency,
 		Priority:           input.Priority,
 		RateMultiplier:     input.RateMultiplier,
@@ -1043,6 +1057,18 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	if requestedRateSyncEnabledUpdate != nil {
 		account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *requestedRateSyncEnabledUpdate
 	}
+	if input.ClearProxy {
+		account.ProxyID = nil
+		account.Proxy = nil
+	} else if input.ProxyID != nil {
+		validatedProxyID, pErr := s.validateOwnedActiveSubsiteProxyID(ctx, subsite.ID, *input.ProxyID)
+		if pErr != nil {
+			return nil, pErr
+		}
+		account.ProxyID = validatedProxyID
+		account.Proxy = nil
+	}
+
 	if !reflect.DeepEqual(previousProbeIdentity, upstreamBillingProbeIdentity(account)) && account.Extra != nil {
 		delete(account.Extra, UpstreamBillingProbeExtraKey)
 		resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
@@ -1402,6 +1428,13 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 		ownedGroupIDs = append(ownedGroupIDs, ag.GroupID)
 	}
 
+	var dupProxyID *int64
+	if source.ProxyID != nil {
+		if validID, pErr := s.validateOwnedActiveSubsiteProxyID(ctx, subsite.ID, *source.ProxyID); pErr == nil {
+			dupProxyID = validID
+		}
+	}
+
 	subID := subsite.ID
 	var createdBy *int64
 	if actorUserID > 0 {
@@ -1414,6 +1447,7 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 		Type:               source.Type,
 		Credentials:        credentials,
 		Extra:              extra,
+		ProxyID:            dupProxyID,
 		Concurrency:        source.Concurrency,
 		Priority:           source.Priority,
 		RateMultiplier:     cloneAccountValuePointer(source.RateMultiplier),
@@ -1580,8 +1614,16 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		return nil, err
 	}
 	if fields.RateMultiplier == nil && fields.Concurrency == nil && fields.Priority == nil &&
-		fields.GroupIDs == nil && fields.Schedulable == nil {
+		fields.GroupIDs == nil && fields.Schedulable == nil &&
+		fields.ProxyID == nil && !fields.ClearProxy {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "at least one batch_update field is required")
+	}
+	var validatedProxyID *int64
+	if !fields.ClearProxy && fields.ProxyID != nil {
+		validatedProxyID, err = s.validateOwnedActiveSubsiteProxyID(ctx, subsite.ID, *fields.ProxyID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if fields.RateMultiplier != nil && (math.IsNaN(*fields.RateMultiplier) || math.IsInf(*fields.RateMultiplier, 0) ||
 		*fields.RateMultiplier < 0 || *fields.RateMultiplier > subsiteMaxDBRateMultiplier) {
@@ -1626,7 +1668,9 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 	hasScalarUpdate := fields.RateMultiplier != nil ||
 		fields.Concurrency != nil ||
 		fields.Priority != nil ||
-		fields.Schedulable != nil
+		fields.Schedulable != nil ||
+		fields.ProxyID != nil ||
+		fields.ClearProxy
 
 	res := &SubsiteBatchUpdateResult{
 		Total:      len(ids),
@@ -1688,6 +1732,14 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			}
 			if fields.Schedulable != nil {
 				acc.Schedulable = *fields.Schedulable
+			}
+			if fields.ClearProxy {
+				acc.ProxyID = nil
+				acc.Proxy = nil
+			} else if validatedProxyID != nil {
+				pid := *validatedProxyID
+				acc.ProxyID = &pid
+				acc.Proxy = nil
 			}
 			acc.SubsiteID = &subID
 

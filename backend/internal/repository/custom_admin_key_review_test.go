@@ -159,7 +159,7 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 			parent_account_id BIGINT,
 			created_by BIGINT
 		);
-		CREATE TABLE proxies(id BIGSERIAL PRIMARY KEY,name VARCHAR(100) NOT NULL,protocol VARCHAR(20) NOT NULL,host VARCHAR(255) NOT NULL,port INT NOT NULL,username VARCHAR(100),password VARCHAR(512),password_cipher TEXT,status VARCHAR(20) NOT NULL DEFAULT 'active',expires_at TIMESTAMPTZ,fallback_mode VARCHAR(32) NOT NULL DEFAULT 'none',backup_proxy_id BIGINT,expiry_warn_days INT NOT NULL DEFAULT 7,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),deleted_at TIMESTAMPTZ);
+		CREATE TABLE proxies(id BIGSERIAL PRIMARY KEY,name VARCHAR(100) NOT NULL,protocol VARCHAR(20) NOT NULL,host VARCHAR(255) NOT NULL,port INT NOT NULL,username VARCHAR(100),password VARCHAR(512),password_cipher TEXT,status VARCHAR(20) NOT NULL DEFAULT 'active',expires_at TIMESTAMPTZ,fallback_mode VARCHAR(32) NOT NULL DEFAULT 'none',backup_proxy_id BIGINT,expiry_warn_days INT NOT NULL DEFAULT 7,subsite_id BIGINT,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),deleted_at TIMESTAMPTZ);
 		CREATE TABLE account_groups(account_id BIGINT NOT NULL,group_id BIGINT NOT NULL,priority INT NOT NULL DEFAULT 50,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(account_id,group_id));
 		CREATE TABLE scheduler_outbox(id BIGSERIAL PRIMARY KEY,event_type TEXT,account_id BIGINT,group_id BIGINT,payload JSONB,dedup_key TEXT,created_at TIMESTAMPTZ DEFAULT NOW());
 		CREATE UNIQUE INDEX review_outbox_dedup ON scheduler_outbox(dedup_key) WHERE dedup_key IS NOT NULL`)
