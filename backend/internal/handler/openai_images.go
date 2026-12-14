@@ -191,7 +191,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			failedAccountIDs,
 			requiredImageCapability,
 		)
+		imgRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			imgRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: routingModel, PricingAt: pricingAt,
@@ -271,7 +273,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		)
 
 		account := selection.Account
-		if deferImgPricingGuard {
+		if deferImgPricingGuard || imgRouteGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMapping, account, routingModel, service.BillingRequestKindImage, parsed.SizeTier, "",
 			)

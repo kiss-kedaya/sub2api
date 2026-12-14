@@ -268,7 +268,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			true,
 			requestPlatform,
 		)
+		ccRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			ccRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -334,7 +336,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
-		if deferCCPricingGuard {
+		if deferCCPricingGuard || ccRouteGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, ccPricingKind, "", "",
 			)

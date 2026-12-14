@@ -859,8 +859,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		routeGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
+			routeGroupChanged = changed
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -946,12 +948,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
-		if deferResponsesPricingGuard {
+		if deferResponsesPricingGuard || routeGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, responsesPricingKind, imageSize, "",
 			)
 			if postGuard.Reject {
 				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
 				writeOpenAIPricingUnavailableError(h, c, streamStarted)
 				return
 			}
@@ -1702,8 +1705,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			true,
 			requestPlatform,
 		)
+		msgRouteGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
+			msgRouteGroupChanged = changed
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMappingMsg, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -1767,12 +1772,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
-		if deferMsgPricingGuard {
+		if deferMsgPricingGuard || msgRouteGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMappingMsg, account, reqModel, service.BillingRequestKindToken, "", "",
 			)
 			if postGuard.Reject {
 				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
 				writeOpenAIAnthropicPricingUnavailableError(h, c, streamStarted)
 				return
 			}
@@ -3491,12 +3497,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
-	if wsPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+	wsPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
 		ctx, apiKey, subscription, channelMappingWS, nil, reqModel, service.BillingRequestKindToken, "", "",
-	); wsPricingGuard.Reject {
+	)
+	if wsPricingGuard.Reject {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage)
 		return
 	}
+	deferWSPricingGuard := wsPricingGuard.DeferToPostSelection
 	turn1InflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, firstMessage))
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_failed", zap.Error(inflightErr))
@@ -3669,7 +3677,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		wsRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			wsRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			isTurn1 := nextInitialTurn.Load() == 1
 			binding := keyRouteBinding{
 				Previous:     apiKey,
@@ -3732,6 +3742,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if deferWSPricingGuard || wsRouteGroupChanged {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				ctx, apiKey, subscription, channelMappingWS, account, reqModel, service.BillingRequestKindToken, "", "",
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage)
+				return
+			}
+		}
 		accountMaxConcurrency := account.Concurrency
 		if selection.WaitPlan != nil && selection.WaitPlan.MaxConcurrency > 0 {
 			accountMaxConcurrency = selection.WaitPlan.MaxConcurrency
@@ -4142,6 +4162,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+					}
+					turnPricingMapping := channelMappingWS
+					if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn {
+						turnPricingMapping = snap.mapping
+					} else if turn > 1 && turnKey != nil {
+						turnPricingMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(turnBillingCtx, turnKey.GroupID, turnModel)
+					}
+					turnPricingKind := service.BillingRequestKindToken
+					if turnImageIntent {
+						turnPricingKind = service.BillingRequestKindImage
+					}
+					if turnPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+						turnBillingCtx, turnKey, subscription, turnPricingMapping, account, turnModel, turnPricingKind, "", "",
+					); turnPricingGuard.Reject {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.BillingPricingUnavailableClientMessage, nil)
 					}
 					reservedInflightThisCall := false
 					if turn > 1 || !turnInflight.has(turn) {

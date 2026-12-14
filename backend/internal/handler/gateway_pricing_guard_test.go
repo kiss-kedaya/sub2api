@@ -68,3 +68,11 @@ func TestPricingGuardNeutral503Envelopes_ZeroInternalLeak(t *testing.T) {
 		assertNoLeak(t, rec.Body.String())
 	})
 }
+
+func TestRetainedOpenAIUsage_SettlesOnEarlyPricingGuardReject(t *testing.T) {
+	var settled bool
+	retained := &retainedOpenAIUsage{}
+	retained.retain(func() { settled = true })
+	retained.settle(nil)
+	require.True(t, settled, "Minor 2: retainedUsage.settle(nil) must flush retained prior attempt usage on reject")
+}

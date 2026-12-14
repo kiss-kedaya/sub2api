@@ -763,7 +763,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
 			return
 		}
+		geminiV1BetaRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			geminiV1BetaRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -815,7 +817,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
-		if deferGeminiPricingGuard && account != nil {
+		if (deferGeminiPricingGuard || geminiV1BetaRouteGroupChanged) && account != nil {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, geminiPricingKind, service.PlatformGemini,
 			)

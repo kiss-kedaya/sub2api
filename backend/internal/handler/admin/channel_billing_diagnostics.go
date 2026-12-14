@@ -93,6 +93,14 @@ func (h *ChannelHandler) PricingIntegrity(c *gin.Context) {
 	}
 	filter.Platform = strings.TrimSpace(c.Query("platform"))
 	filter.Status = strings.TrimSpace(c.Query("status"))
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			response.BadRequest(c, "Invalid limit")
+			return
+		}
+		filter.Limit = n
+	}
 
 	report, err := h.pricingIntegrityService.AuditPricingIntegrity(c.Request.Context(), filter)
 	if err != nil {

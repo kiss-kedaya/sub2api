@@ -37,11 +37,32 @@ func (s *diagGroupRepoStub) GetByID(_ context.Context, id int64) (*service.Group
 
 type diagAccountRepoStub struct {
 	service.AccountRepository
-	accounts []service.Account
+	accounts             []service.Account
+	listSchedulableCalls int
 }
 
 func (s *diagAccountRepoStub) ListSchedulable(context.Context) ([]service.Account, error) {
+	s.listSchedulableCalls++
 	return s.accounts, nil
+}
+func (s *diagAccountRepoStub) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, _ []string, _ bool) ([]service.Account, error) {
+	var out []service.Account
+	for _, a := range s.accounts {
+		if groupID != nil {
+			matched := false
+			for _, gid := range a.GroupIDs {
+				if gid == *groupID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 func (s *diagAccountRepoStub) GetByID(_ context.Context, id int64) (*service.Account, error) {
 	for i := range s.accounts {
@@ -81,10 +102,11 @@ func TestChannelBillingDiagnosticsHandlers_SkipAuditAndRedaction(t *testing.T) {
 
 	billingSvc := service.NewBillingService(&config.Config{}, nil)
 	resolver := service.NewModelPricingResolver(nil, billingSvc)
+	acctStub := &diagAccountRepoStub{accounts: accounts}
 	integritySvc := service.NewPricingIntegrityService(
 		nil,
 		&diagGroupRepoStub{groups: groups},
-		&diagAccountRepoStub{accounts: accounts},
+		acctStub,
 		billingSvc,
 		resolver,
 		nil,
@@ -118,12 +140,13 @@ func TestChannelBillingDiagnosticsHandlers_SkipAuditAndRedaction(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), secretValue)
 	require.Contains(t, rec.Body.String(), `"upstream_model":"claude-sonnet-4"`)
 
-	// 2. GET /api/v1/admin/channels/pricing/integrity redacts credentials.
+	// 2. GET /api/v1/admin/channels/pricing/integrity redacts credentials, avoids full ListSchedulable, supports limit.
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/channels/pricing/integrity?platform=anthropic", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/channels/pricing/integrity?platform=anthropic&limit=10", nil)
 	r.ServeHTTP(rec2, req2)
 
 	require.Equal(t, http.StatusOK, rec2.Code)
+	require.Equal(t, 0, acctStub.listSchedulableCalls)
 	require.NotContains(t, rec2.Body.String(), secretValue)
 	require.Contains(t, rec2.Body.String(), `"mapped_model":"claude-sonnet-4"`)
 }

@@ -31,11 +31,44 @@ func (s *integrityGroupRepoStub) GetByID(_ context.Context, id int64) (*Group, e
 
 type integrityAccountRepoStub struct {
 	AccountRepository
-	accounts []Account
+	accounts             []Account
+	listSchedulableCalls int
+	listProjectedCalls   int
 }
 
 func (s *integrityAccountRepoStub) ListSchedulable(context.Context) ([]Account, error) {
+	s.listSchedulableCalls++
 	return s.accounts, nil
+}
+func (s *integrityAccountRepoStub) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
+	s.listProjectedCalls++
+	var out []Account
+	for _, a := range s.accounts {
+		if groupID != nil {
+			matchedGroup := false
+			for _, gid := range a.GroupIDs {
+				if gid == *groupID {
+					matchedGroup = true
+					break
+				}
+			}
+			if !matchedGroup {
+				continue
+			}
+		}
+		matchedPlat := len(platforms) == 0
+		for _, p := range platforms {
+			if a.Platform == p {
+				matchedPlat = true
+				break
+			}
+		}
+		if !matchedPlat {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 func (s *integrityAccountRepoStub) GetByID(_ context.Context, id int64) (*Account, error) {
 	for i := range s.accounts {
@@ -130,10 +163,15 @@ func TestPricingIntegrityService_DetectsProdAnomaliesAndRedactsCredentials(t *te
 	chSvc := newTestChannelServiceFromChannels(channels, map[int64]string{32: PlatformOpenAI, 36: PlatformDeepseek})
 	resolver := NewModelPricingResolver(chSvc, billingSvc)
 	settingSvc := NewSettingService(&pricingGuardSettingRepoStub{}, &config.Config{})
+	settingSvc.publishBillingPricingGuardSettings(BillingPricingGuardSettings{
+		Mode:           BillingPricingGuardModeReject,
+		FallbackPolicy: BillingFallbackPolicyDefault,
+	})
+	acctStub := &integrityAccountRepoStub{accounts: accounts}
 	integritySvc := NewPricingIntegrityService(
 		chSvc,
 		&integrityGroupRepoStub{groups: groups},
-		&integrityAccountRepoStub{accounts: accounts},
+		acctStub,
 		billingSvc,
 		resolver,
 		settingSvc,
@@ -142,6 +180,23 @@ func TestPricingIntegrityService_DetectsProdAnomaliesAndRedactsCredentials(t *te
 	report, err := integritySvc.AuditPricingIntegrity(ctx, PricingIntegrityFilter{})
 	require.NoError(t, err)
 	require.NotNil(t, report)
+	require.Equal(t, 0, acctStub.listSchedulableCalls, "M5: must never call full ListSchedulable (avoids decrypting all credentials)")
+	require.Greater(t, acctStub.listProjectedCalls, 0, "M5: must use projected ListModelAvailabilityCandidates")
+
+	// M5: Second call with same filter hits short singleflight cache without extra repo calls.
+	callsBefore := acctStub.listProjectedCalls
+	reportCached, err := integritySvc.AuditPricingIntegrity(ctx, PricingIntegrityFilter{})
+	require.NoError(t, err)
+	require.Equal(t, callsBefore, acctStub.listProjectedCalls, "M5: second call within TTL must hit cache")
+	require.Equal(t, report.Summary, reportCached.Summary)
+
+	// M5: Limit bounds returned Items while preserving TotalItems & Truncated.
+	reportBounded, err := integritySvc.AuditPricingIntegrity(ctx, PricingIntegrityFilter{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, reportBounded.Items, 2)
+	require.True(t, reportBounded.Truncated)
+	require.Greater(t, reportBounded.TotalItems, 2)
+	require.Equal(t, reportBounded.TotalItems, reportBounded.Summary.Total)
 
 	// Verify anomalies are surfaced cleanly.
 	var foundDangling, foundEmptyCard, foundPerReqMismatch, foundExplicitFree, foundMissing bool
@@ -183,4 +238,14 @@ func TestPricingIntegrityService_DetectsProdAnomaliesAndRedactsCredentials(t *te
 	previewJSON, err := json.Marshal(preview)
 	require.NoError(t, err)
 	require.NotContains(t, string(previewJSON), secretMarker)
+
+	// Minor 4: Simulated account_mapped_model WITHOUT account_id must align guard_action with pricing_status.
+	simPreview, err := integritySvc.PreviewBillingResolution(ctx, BillingPreviewInput{
+		GroupID:            32,
+		RequestedModel:     "unpriced-alias-sim",
+		AccountMappedModel: "gpt-5.4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, PricingStatusOK, simPreview.PricingStatus)
+	require.Equal(t, "allow", simPreview.GuardAction, "Minor 4: guard_action must honor simulated account_mapped_model without account_id")
 }

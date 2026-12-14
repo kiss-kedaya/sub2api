@@ -386,7 +386,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 			// Firing-only enrichment: bounded top-3 unpriced (model, group) summary.
 			// Never executed on healthy ticks, active alerts, silenced rules, or cooldowns.
 			if isBillingZeroCostMetricType(rule.MetricType) {
-				s.enrichZeroCostFiringMetricDetail(ctx, rule.ID, windowStart, windowEnd)
+				s.enrichZeroCostFiringMetricDetail(ctx, rule.ID, windowStart, windowEnd, scopeGroupID)
 			}
 
 			firedEvent := &OpsAlertEvent{
@@ -1144,7 +1144,7 @@ func isBillingZeroCostMetricType(metricType string) bool {
 	}
 }
 
-func (s *OpsAlertEvaluatorService) enrichZeroCostFiringMetricDetail(ctx context.Context, ruleID int64, start, end time.Time) {
+func (s *OpsAlertEvaluatorService) enrichZeroCostFiringMetricDetail(ctx context.Context, ruleID int64, start, end time.Time, groupID *int64) {
 	if s == nil || s.opsRepo == nil || ruleID <= 0 {
 		return
 	}
@@ -1155,7 +1155,7 @@ func (s *OpsAlertEvaluatorService) enrichZeroCostFiringMetricDetail(ctx context.
 	if end.Sub(start) > opsBillingMetricMaxWindow {
 		start = end.Add(-opsBillingMetricMaxWindow)
 	}
-	items, err := reader.GetTopZeroCostModels(ctx, start, end, 3)
+	items, err := reader.GetTopZeroCostModels(ctx, start, end, groupID, 3)
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] top zero-cost summary failed (rule=%d): %v", ruleID, err)
 		return

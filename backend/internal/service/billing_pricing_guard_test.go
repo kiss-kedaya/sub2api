@@ -320,6 +320,7 @@ type zeroCostSummaryOpsRepoStub struct {
 	OpsRepository
 	snapshot     *BillingAnomalySnapshot
 	summaryCalls int
+	lastGroupID  *int64
 	summaryItems []BillingZeroCostSummaryItem
 	createdEvent *OpsAlertEvent
 }
@@ -357,8 +358,9 @@ func (s *zeroCostSummaryOpsRepoStub) CreateAlertEvent(_ context.Context, ev *Ops
 func (s *zeroCostSummaryOpsRepoStub) UpsertJobHeartbeat(context.Context, *OpsUpsertJobHeartbeatInput) error {
 	return nil
 }
-func (s *zeroCostSummaryOpsRepoStub) GetTopZeroCostModels(_ context.Context, _, _ time.Time, limit int) ([]BillingZeroCostSummaryItem, error) {
+func (s *zeroCostSummaryOpsRepoStub) GetTopZeroCostModels(_ context.Context, _, _ time.Time, groupID *int64, limit int) ([]BillingZeroCostSummaryItem, error) {
 	s.summaryCalls++
+	s.lastGroupID = groupID
 	if limit > len(s.summaryItems) {
 		return s.summaryItems, nil
 	}
@@ -405,4 +407,164 @@ func TestOpsAlertEvaluator_TopZeroCostSummaryOnlyQueriesWhenFiring(t *testing.T)
 	require.Equal(t, 1, firingRepo.summaryCalls, "firing tick must enrich alert with bounded top-3 summary")
 	require.NotNil(t, firingRepo.createdEvent)
 	require.Contains(t, firingRepo.createdEvent.Description, "top_unpriced=mystery-model(group=12):35, empty-card-model(group=36):15")
+}
+
+// C2 regression: catalogDegraded clears on 200 download and successful hash-match sync.
+type c2PricingRemoteStub struct {
+	hash string
+	data []byte
+	err  error
+}
+
+func (c *c2PricingRemoteStub) FetchPricingJSON(context.Context, string) ([]byte, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.data, nil
+}
+func (c *c2PricingRemoteStub) FetchHashText(context.Context, string) (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
+	return c.hash, nil
+}
+
+func TestPricingService_CatalogDegradedRecoveryOn200AndHashMatch(t *testing.T) {
+	dir := t.TempDir()
+	validJSON := []byte(`{"gpt-5.4":{"input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
+	remote := &c2PricingRemoteStub{hash: "abc12345hash", data: validJSON}
+	cfg := &config.Config{
+		Pricing: config.PricingConfig{
+			DataDir:   dir,
+			RemoteURL: "https://example.com/pricing.json",
+			HashURL:   "https://example.com/pricing.sha256",
+		},
+	}
+	ps := NewPricingService(cfg, remote)
+
+	// 1. Degraded -> 200 download succeeds -> catalogDegraded MUST clear!
+	ps.SetCatalogDegraded(true)
+	require.True(t, ps.IsCatalogDegraded())
+	require.NoError(t, ps.downloadPricingDataWithCondition(false))
+	require.False(t, ps.IsCatalogDegraded(), "200 download with non-empty catalog must clear catalogDegraded")
+
+	// 2. Degraded again -> hash matches existing loaded catalog -> syncWithRemote MUST clear!
+	ps.SetCatalogDegraded(true)
+	require.True(t, ps.IsCatalogDegraded())
+	require.NoError(t, ps.syncWithRemote())
+	require.False(t, ps.IsCatalogDegraded(), "successful remote hash-match must clear catalogDegraded when pricingData non-empty")
+}
+
+// M1 + M3 regressions: multi-group Key Routes deferral & real user/subsite effective rate multiplier.
+func TestPreRequestPricingGuard_MultiGroupDeferralAndEffectiveUserRate(t *testing.T) {
+	ctx := context.Background()
+	settingSvc := NewSettingService(&pricingGuardSettingRepoStub{}, &config.Config{})
+	settingSvc.publishBillingPricingGuardSettings(BillingPricingGuardSettings{
+		Mode:           BillingPricingGuardModeLegacy,
+		FallbackPolicy: BillingFallbackPolicyStrict,
+		GroupOverrides: map[int64]BillingPricingGuardGroupOverride{
+			10: {Mode: BillingPricingGuardModeReject, FallbackPolicy: BillingFallbackPolicyStrict},
+			20: {Mode: BillingPricingGuardModeLegacy},
+		},
+	})
+	deps, billingSvc := newResolverTestDeps(t, nil, nil)
+
+	gReject := &Group{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1.0}
+	gLegacy := &Group{ID: 20, Platform: PlatformOpenAI, RateMultiplier: 1.0}
+	gLegacy2 := &Group{ID: 30, Platform: PlatformOpenAI, RateMultiplier: 1.0}
+	gZero := &Group{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 0.0}
+	acct := &Account{ID: 1, Platform: PlatformOpenAI}
+
+	// M1a: Multi-group key starting on reject+strict group 10 with candidate group 20 MUST defer pre-selection!
+	keyA := &APIKey{ID: 1, GroupID: &gReject.ID, Group: gReject, RouteGroupIDs: []int64{10, 20}}
+	dA := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey: keyA, Mapping: ChannelMappingResult{MappedModel: "unpriced-m1"},
+		RequestedModel: "unpriced-m1", Protocol: PlatformOpenAI,
+		SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+	})
+	require.True(t, dA.Allow)
+	require.True(t, dA.DeferToPostSelection)
+	require.False(t, dA.Reject)
+
+	// M1b: Multi-group key starting on legacy group 20 with reject candidate group 10 MUST STILL defer pre-selection!
+	keyB := &APIKey{ID: 2, GroupID: &gLegacy.ID, Group: gLegacy, RouteGroupIDs: []int64{20, 10}}
+	dB := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey: keyB, Mapping: ChannelMappingResult{MappedModel: "unpriced-m1"},
+		RequestedModel: "unpriced-m1", Protocol: PlatformOpenAI,
+		SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+	})
+	require.True(t, dB.Allow)
+	require.True(t, dB.DeferToPostSelection)
+
+	// M1c: Multi-group key where ALL candidate groups are legacy -> fast O(1) legacy_noop (no defer).
+	keyAllLegacy := &APIKey{ID: 3, GroupID: &gLegacy.ID, Group: gLegacy, RouteGroupIDs: []int64{20, 30}}
+	dAllLegacy := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey: keyAllLegacy, Mapping: ChannelMappingResult{MappedModel: "unpriced-m1"},
+		RequestedModel: "unpriced-m1", Protocol: PlatformOpenAI,
+		SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+	})
+	require.Equal(t, "legacy_noop", dAllLegacy.Action)
+	require.False(t, dAllLegacy.DeferToPostSelection)
+
+	// M3a: User custom 0x rate overrides paid group 1.0x -> explicit_free, NEVER rejected!
+	zeroRate := 0.0
+	dUserFree := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey:  &APIKey{ID: 4, GroupID: &gReject.ID, Group: gReject},
+		Account: acct, Mapping: ChannelMappingResult{MappedModel: "unpriced-m3"},
+		RequestedModel: "unpriced-m3", Protocol: PlatformOpenAI, RateMultiplier: &zeroRate,
+		SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+	})
+	require.True(t, dUserFree.Allow)
+	require.False(t, dUserFree.Reject)
+	require.Equal(t, PricingStatusExplicitFree, dUserFree.Resolution.PricingStatus)
+
+	// M3b: User custom 1.5x rate overrides 0x group -> NOT explicit_free, rejected on unpriced model!
+	posRate := 1.5
+	dUserPaid := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+		APIKey:  &APIKey{ID: 5, GroupID: &gZero.ID, Group: gZero},
+		Account: acct, Mapping: ChannelMappingResult{MappedModel: "unpriced-m3"},
+		RequestedModel: "unpriced-m3", Protocol: PlatformOpenAI, RateMultiplier: &posRate,
+		SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+	})
+	require.True(t, dUserPaid.Reject)
+	require.Equal(t, PricingStatusMissingPrice, dUserPaid.Resolution.PricingStatus)
+	_ = gLegacy2
+}
+
+// M4 regression: LogBillingPricingMissing clamps model <= 256B and saturates without flushing active windows.
+func TestLogBillingPricingMissing_ClampAndNoFlushOnSaturation(t *testing.T) {
+	pricingMissingLogMu.Lock()
+	orig := pricingMissingLogEntries
+	pricingMissingLogEntries = make(map[pricingMissingLogKey]int64)
+	pricingMissingLogMu.Unlock()
+	t.Cleanup(func() {
+		pricingMissingLogMu.Lock()
+		pricingMissingLogEntries = orig
+		pricingMissingLogMu.Unlock()
+	})
+
+	longModel := "m" + string(make([]byte, 400))
+	clamped := clampBillingLogModel(longModel)
+	require.LessOrEqual(t, len(clamped), billingPricingMissingLogMaxModelBytes)
+
+	// Pre-populate 2048 active entries including a legitimate key.
+	now := time.Now().UnixNano()
+	legitKey := pricingMissingLogKey{groupID: 7, model: "legit-model"}
+	pricingMissingLogMu.Lock()
+	pricingMissingLogEntries[legitKey] = now
+	for i := 1; i < billingPricingMissingLogMaxKeys; i++ {
+		pricingMissingLogEntries[pricingMissingLogKey{groupID: 99, model: "spam-" + time.Duration(i).String()}] = now
+	}
+	pricingMissingLogMu.Unlock()
+
+	// Triggering a 2049th random model MUST saturate without wiping legitKey!
+	LogBillingPricingMissing("test", 99, 1, 1, "attacker-overflow-2049", PricingStatusMissingPrice, "")
+
+	pricingMissingLogMu.Lock()
+	_, legitStillPresent := pricingMissingLogEntries[legitKey]
+	sizeAfterOverflow := len(pricingMissingLogEntries)
+	pricingMissingLogMu.Unlock()
+
+	require.True(t, legitStillPresent, "active throttle window must NOT be flushed on cap saturation")
+	require.Equal(t, billingPricingMissingLogMaxKeys, sizeAfterOverflow)
 }

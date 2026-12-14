@@ -5,7 +5,17 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	pricingIntegrityDefaultLimit = 1000
+	pricingIntegrityMaxLimit     = 2000
+	pricingIntegrityCacheTTL     = 5 * time.Second
+	pricingIntegrityMaxCacheKeys = 32
 )
 
 // PricingIntegrityStatus extends PricingStatus with configuration anomaly
@@ -19,6 +29,7 @@ type PricingIntegrityFilter struct {
 	ChannelID *int64
 	Platform  string
 	Status    string
+	Limit     int
 }
 
 // PricingIntegritySummary aggregates counts per status.
@@ -60,6 +71,8 @@ type PricingIntegrityReport struct {
 	GuardMode       string                  `json:"guard_mode"`
 	FallbackPolicy  string                  `json:"fallback_policy"`
 	Summary         PricingIntegritySummary `json:"summary"`
+	TotalItems      int                     `json:"total_items,omitempty"`
+	Truncated       bool                    `json:"truncated,omitempty"`
 	Items           []PricingIntegrityItem  `json:"items"`
 }
 
@@ -133,6 +146,11 @@ type BillingPreviewResult struct {
 	Trace               []BillingResolutionStep       `json:"trace,omitempty"`
 }
 
+type cachedPricingIntegrityReport struct {
+	report    *PricingIntegrityReport
+	expiresAt time.Time
+}
+
 // PricingIntegrityService provides read-only billing resolution simulation and
 // cluster-wide pricing configuration integrity audits.
 type PricingIntegrityService struct {
@@ -142,6 +160,10 @@ type PricingIntegrityService struct {
 	billingService  *BillingService
 	pricingResolver *ModelPricingResolver
 	settingService  *SettingService
+
+	auditSF      singleflight.Group
+	auditCacheMu sync.RWMutex
+	auditCache   map[string]cachedPricingIntegrityReport
 }
 
 // NewPricingIntegrityService creates a PricingIntegrityService.
@@ -160,6 +182,7 @@ func NewPricingIntegrityService(
 		billingService:  billingService,
 		pricingResolver: pricingResolver,
 		settingService:  settingService,
+		auditCache:      make(map[string]cachedPricingIntegrityReport),
 	}
 }
 
@@ -288,6 +311,32 @@ func (s *PricingIntegrityService) PreviewBillingResolution(ctx context.Context, 
 	})
 
 	// Evaluate what the pre-request guard would do under the effective settings.
+	// Minor 4: honor a simulated account_mapped_model even when account_id is omitted
+	// so guard_action stays consistent with pricing_status in preview responses.
+	evalAccount := account
+	if strings.TrimSpace(in.AccountMappedModel) != "" {
+		simMapping := map[string]any{forwardModel: accountMappedModel}
+		if evalAccount == nil {
+			evalAccount = &Account{
+				Platform:    group.Platform,
+				Credentials: map[string]any{"model_mapping": simMapping},
+			}
+		} else {
+			cloned := *evalAccount
+			clonedCreds := make(map[string]any, len(evalAccount.Credentials)+1)
+			for k, v := range evalAccount.Credentials {
+				clonedCreds[k] = v
+			}
+			mergedMapping := make(map[string]any)
+			for k, v := range evalAccount.GetModelMapping() {
+				mergedMapping[k] = v
+			}
+			mergedMapping[forwardModel] = accountMappedModel
+			clonedCreds["model_mapping"] = mergedMapping
+			cloned.Credentials = clonedCreds
+			evalAccount = &cloned
+		}
+	}
 	guardDecision := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
 		APIKey: &APIKey{
 			GroupID: &group.ID,
@@ -299,7 +348,7 @@ func (s *PricingIntegrityService) PreviewBillingResolution(ctx context.Context, 
 			Mapped:             channelMapped,
 			BillingModelSource: mapping.BillingModelSource,
 		},
-		Account:         account,
+		Account:         evalAccount,
 		RequestedModel:  reqModel,
 		RequestKind:     kind,
 		SizeTier:        strings.TrimSpace(in.ImageSize),
@@ -349,13 +398,91 @@ func (s *PricingIntegrityService) PreviewBillingResolution(ctx context.Context, 
 	return out, nil
 }
 
+func pricingIntegrityCacheKey(filter PricingIntegrityFilter, limit int) string {
+	var gid, cid int64
+	if filter.GroupID != nil {
+		gid = *filter.GroupID
+	}
+	if filter.ChannelID != nil {
+		cid = *filter.ChannelID
+	}
+	return fmt.Sprintf("g=%d|c=%d|p=%s|s=%s|l=%d",
+		gid, cid,
+		strings.ToLower(strings.TrimSpace(filter.Platform)),
+		strings.ToLower(strings.TrimSpace(filter.Status)),
+		limit,
+	)
+}
+
+func normalizePricingIntegrityLimit(limit int) int {
+	if limit <= 0 {
+		return pricingIntegrityDefaultLimit
+	}
+	if limit > pricingIntegrityMaxLimit {
+		return pricingIntegrityMaxLimit
+	}
+	return limit
+}
+
 // AuditPricingIntegrity inspects active groups, active channels, and active
-// schedulable account mappings to surface missing prices, mode mismatches,
-// empty cards, and dangling mapping targets without ever exposing credentials.
+// schedulable account mappings (via projected non-secret queries, never
+// decrypting sealed credentials) with a short singleflight cache and bounded
+// item output.
 func (s *PricingIntegrityService) AuditPricingIntegrity(ctx context.Context, filter PricingIntegrityFilter) (*PricingIntegrityReport, error) {
 	if s == nil {
 		return nil, fmt.Errorf("pricing integrity service unavailable")
 	}
+	limit := normalizePricingIntegrityLimit(filter.Limit)
+	cacheKey := pricingIntegrityCacheKey(filter, limit)
+	now := time.Now()
+	s.auditCacheMu.RLock()
+	if s.auditCache != nil {
+		if entry, ok := s.auditCache[cacheKey]; ok && entry.report != nil && entry.expiresAt.After(now) {
+			s.auditCacheMu.RUnlock()
+			return entry.report, nil
+		}
+	}
+	s.auditCacheMu.RUnlock()
+
+	val, err, _ := s.auditSF.Do(cacheKey, func() (any, error) {
+		report, computeErr := s.computePricingIntegrity(ctx, filter, limit)
+		if computeErr != nil {
+			return nil, computeErr
+		}
+		exp := time.Now().Add(pricingIntegrityCacheTTL)
+		s.auditCacheMu.Lock()
+		if s.auditCache == nil {
+			s.auditCache = make(map[string]cachedPricingIntegrityReport)
+		}
+		if len(s.auditCache) >= pricingIntegrityMaxCacheKeys {
+			cur := time.Now()
+			for k, v := range s.auditCache {
+				if !v.expiresAt.After(cur) {
+					delete(s.auditCache, k)
+				}
+			}
+			if len(s.auditCache) >= pricingIntegrityMaxCacheKeys {
+				for k := range s.auditCache {
+					delete(s.auditCache, k)
+					break
+				}
+			}
+		}
+		s.auditCache[cacheKey] = cachedPricingIntegrityReport{report: report, expiresAt: exp}
+		s.auditCacheMu.Unlock()
+		return report, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	report, ok := val.(*PricingIntegrityReport)
+	if !ok {
+		return nil, fmt.Errorf("unexpected pricing integrity report type")
+	}
+	return report, nil
+}
+
+func (s *PricingIntegrityService) computePricingIntegrity(ctx context.Context, filter PricingIntegrityFilter, limit int) (*PricingIntegrityReport, error) {
 	guardCfg := DefaultBillingPricingGuardSettings()
 	if s.settingService != nil {
 		guardCfg = s.settingService.GetBillingPricingGuardSettings(ctx)
@@ -721,50 +848,50 @@ func (s *PricingIntegrityService) AuditPricingIntegrity(ctx context.Context, fil
 		}
 	}
 
-	// 5. Audit active schedulable accounts' model_mapping targets (credentials NEVER returned).
+	// 5. Audit active schedulable accounts' model_mapping targets using the
+	// projected ListModelAvailabilityCandidates query (pushed-down group &
+	// platform filters, reads only credentials->'model_mapping', NEVER decrypts
+	// sealed credentials_cipher).
 	if s.accountRepo != nil {
-		accounts, err := s.accountRepo.ListSchedulable(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("list schedulable accounts: %w", err)
-		}
-		for i := range accounts {
-			acct := &accounts[i]
-			mapping := acct.GetModelMapping()
-			if len(mapping) == 0 {
+		for i := range groups {
+			g := &groups[i]
+			if filter.GroupID != nil && *filter.GroupID > 0 && g.ID != *filter.GroupID {
 				continue
 			}
-			// Find bound active groups for this account (or nil if ungrouped).
-			var boundGroups []*Group
-			for _, ag := range acct.AccountGroups {
-				if g := groupByID[ag.GroupID]; g != nil {
-					boundGroups = append(boundGroups, g)
+			ch := channelByGroupID[g.ID]
+			chID := int64(0)
+			chName := ""
+			chSource := BillingModelSourceChannelMapped
+			if ch != nil {
+				chID = ch.ID
+				chName = ch.Name
+				if ch.BillingModelSource != "" {
+					chSource = ch.BillingModelSource
 				}
 			}
-			if len(boundGroups) == 0 {
-				for _, gid := range acct.GroupIDs {
-					if g := groupByID[gid]; g != nil {
-						boundGroups = append(boundGroups, g)
-					}
-				}
+			if filter.ChannelID != nil && *filter.ChannelID > 0 && chID != *filter.ChannelID {
+				continue
 			}
-			if len(boundGroups) == 0 {
-				boundGroups = []*Group{{Platform: acct.Platform, RateMultiplier: 1.0}}
+			queryPlatforms := pricingIntegrityAccountPlatforms(g.Platform, filterPlatform)
+			if len(queryPlatforms) == 0 {
+				continue
 			}
-
-			// Deduplicate target models per account + group.
-			for _, g := range boundGroups {
-				ch := channelByGroupID[g.ID]
-				chID := int64(0)
-				chName := ""
-				chSource := BillingModelSourceChannelMapped
-				if ch != nil {
-					chID = ch.ID
-					chName = ch.Name
-					if ch.BillingModelSource != "" {
-						chSource = ch.BillingModelSource
-					}
+			gid := g.ID
+			accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &gid, queryPlatforms, true)
+			if err != nil {
+				return nil, fmt.Errorf("list projected account mappings for group %d: %w", g.ID, err)
+			}
+			_, effFallback := guardCfg.EffectiveForGroup(g.ID)
+			for j := range accounts {
+				acct := &accounts[j]
+				mapping := acct.GetModelMapping()
+				if len(mapping) == 0 {
+					continue
 				}
-				_, effFallback := guardCfg.EffectiveForGroup(g.ID)
+				acctName := strings.TrimSpace(acct.Name)
+				if acctName == "" && acct.ID > 0 {
+					acctName = fmt.Sprintf("Account #%d", acct.ID)
+				}
 				seenTargets := map[string]struct{}{}
 				for src, dst := range mapping {
 					srcTrim := strings.TrimSpace(src)
@@ -778,7 +905,7 @@ func (s *PricingIntegrityService) AuditPricingIntegrity(ctx context.Context, fil
 							GroupID:            g.ID,
 							GroupName:          g.Name,
 							AccountID:          acct.ID,
-							AccountName:        acct.Name,
+							AccountName:        acctName,
 							Platform:           acct.Platform,
 							Model:              srcTrim,
 							BillingModelSource: chSource,
@@ -814,7 +941,7 @@ func (s *PricingIntegrityService) AuditPricingIntegrity(ctx context.Context, fil
 						GroupID:            g.ID,
 						GroupName:          g.Name,
 						AccountID:          acct.ID,
-						AccountName:        acct.Name,
+						AccountName:        acctName,
 						Platform:           acct.Platform,
 						Model:              srcTrim,
 						MappedModel:        dstTrim,
@@ -869,8 +996,28 @@ func (s *PricingIntegrityService) AuditPricingIntegrity(ctx context.Context, fil
 			report.Summary.ConfigWarning++
 		}
 	}
-	report.Items = allItems
+	report.TotalItems = len(allItems)
+	if len(allItems) > limit {
+		report.Truncated = true
+		report.Items = allItems[:limit]
+	} else {
+		report.Items = allItems
+	}
 	return report, nil
+}
+
+func pricingIntegrityAccountPlatforms(groupPlatform, filterPlatform string) []string {
+	candidates := matchingPlatforms(strings.TrimSpace(groupPlatform))
+	if filterPlatform == "" {
+		return candidates
+	}
+	var out []string
+	for _, p := range candidates {
+		if strings.EqualFold(p, filterPlatform) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func integrityStatusPriority(status PricingStatus) int {

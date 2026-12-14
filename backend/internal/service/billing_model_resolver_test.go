@@ -87,11 +87,23 @@ func TestResolvePrimaryBillingModel_AllSourcesAndProtocols(t *testing.T) {
 			want: "gpt-image-2",
 		},
 		{
-			name: "channel_mapped_identity_without_result_billing_uses_channel_mapped_across_anthropic_and_openai",
+			name: "channel_mapped_identity_unmapped_preserves_concrete_upstream",
+			in: BillingModelResolutionInput{
+				RequestedModel:     "my-alias",
+				ChannelMappedModel: "my-alias",
+				ChannelMapped:      false,
+				AccountMappedModel: "gpt-5.2",
+				UpstreamModel:      "gpt-5.2",
+				BillingModelSource: BillingModelSourceChannelMapped,
+			},
+			want: "gpt-5.2",
+		},
+		{
+			name: "channel_mapped_explicit_mapped_flag_uses_channel_mapped",
 			in: BillingModelResolutionInput{
 				RequestedModel:     "claude-sonnet-4",
 				ChannelMappedModel: "claude-sonnet-4",
-				ChannelMapped:      false,
+				ChannelMapped:      true,
 				AccountMappedModel: "claude-opus-4",
 				ForwardModel:       "claude-sonnet-4",
 				UpstreamModel:      "claude-opus-4",
@@ -122,14 +134,25 @@ func TestResolvePrimaryBillingModel_AllSourcesAndProtocols(t *testing.T) {
 			want: "gpt-image-2",
 		},
 		{
-			name: "response_model_baseline_follows_channel_mapped",
+			name: "response_model_baseline_preserves_concrete_over_channel_mapped",
+			in: BillingModelResolutionInput{
+				RequestedModel:     "alias-model",
+				ChannelMappedModel: "ch-model",
+				ChannelMapped:      true,
+				ForwardModel:       "concrete-model",
+				UpstreamModel:      "concrete-model",
+				BillingModelSource: BillingModelSourceResponse,
+			},
+			want: "concrete-model",
+		},
+		{
+			name: "response_model_prerequest_without_concrete_falls_back_to_channel_mapped",
 			in: BillingModelResolutionInput{
 				RequestedModel:     "alias-model",
 				ChannelMappedModel: "claude-opus-4",
 				ChannelMapped:      true,
-				ForwardModel:       "claude-opus-4",
-				UpstreamModel:      "claude-opus-4",
 				BillingModelSource: BillingModelSourceResponse,
+				PreRequest:         true,
 			},
 			want: "claude-opus-4",
 		},
@@ -192,6 +215,13 @@ func TestUnifiedResolver_PreauthInflightRestrictionAndWSParity(t *testing.T) {
 	require.Equal(t, "claude-opus-4", ResolveOpenAIWSTurnBillingModel(&OpenAIForwardResult{}, mappingUpstream, "alias-1", "claude-opus-4"))
 	require.Equal(t, "alias-1", ResolveOpenAIWSTurnBillingModel(&OpenAIForwardResult{}, mappingRequested, "alias-1", "claude-opus-4"))
 	require.Equal(t, "claude-sonnet-4", ResolveOpenAIWSTurnBillingModel(&OpenAIForwardResult{}, mappingMapped, "alias-1", "claude-opus-4"))
+	// C1 regression: unmapped identity channel mapping preserves upstream model on OpenAI WS.
+	require.Equal(t, "gpt-5.2", ResolveOpenAIWSTurnBillingModel(
+		&OpenAIForwardResult{},
+		ChannelMappingResult{Mapped: false, MappedModel: "alias-ws", BillingModelSource: BillingModelSourceChannelMapped},
+		"alias-ws",
+		"gpt-5.2",
+	))
 
 	// Inflight parity
 	gid := int64(11)
@@ -202,6 +232,89 @@ func TestUnifiedResolver_PreauthInflightRestrictionAndWSParity(t *testing.T) {
 	require.Equal(t, []string{"alias-1"}, primary)
 	require.Equal(t, []string{"claude-sonnet-4"}, fallbacks)
 	require.Equal(t, "claude-sonnet-4", upIn)
+}
+
+// C4 + M2 + Minor 5 regressions.
+func TestResolveBillingModel_C4BuiltinMedia_M2ClaudeAnchor_Minor5SearchPricing(t *testing.T) {
+	ctx := context.Background()
+	deps, billingSvc := newResolverTestDeps(t, nil, nil)
+
+	// C4: Built-in default image/video pricing -> runtime_resolved pre-request (never falsely missing_price).
+	imgStatus, imgFree := ClassifyResolvedPricing(PricingClassificationInput{
+		Model:          "gemini-3-pro-image-preview",
+		Group:          &Group{ID: 1, Platform: PlatformGemini, RateMultiplier: 1},
+		BillingService: billingSvc,
+		RateMultiplier: 1,
+		RequestKind:    BillingRequestKindImage,
+		SizeTier:       "2K",
+		PreRequest:     true,
+	})
+	require.Equal(t, PricingStatusRuntimeResolved, imgStatus)
+	require.False(t, imgFree)
+
+	vidStatus, vidFree := ClassifyResolvedPricing(PricingClassificationInput{
+		Model:          "minimax-hailuo-video-new",
+		Group:          &Group{ID: 2, Platform: PlatformOpenAI, RateMultiplier: 1},
+		BillingService: billingSvc,
+		RateMultiplier: 1,
+		RequestKind:    BillingRequestKindVideo,
+		PreRequest:     true,
+	})
+	require.Equal(t, PricingStatusRuntimeResolved, vidStatus)
+	require.False(t, vidFree)
+
+	// Minor 5: SearchPricePer1k > 0 with WebSearchPricePerCall == 0 must NOT be classified explicit_free.
+	searchPricePos := 5.0
+	searchPriceZero := 0.0
+	sMixed, sMixedFree := ClassifyResolvedPricing(PricingClassificationInput{
+		Model:          "gpt-5.4",
+		Group:          &Group{ID: 3, Platform: PlatformOpenAI, RateMultiplier: 1, SearchPricePer1k: &searchPricePos, WebSearchPricePerCall: &searchPriceZero},
+		BillingService: billingSvc,
+		RateMultiplier: 1,
+		RequestKind:    BillingRequestKindSearch,
+		PreRequest:     true,
+	})
+	require.Equal(t, PricingStatusRuntimeResolved, sMixed)
+	require.False(t, sMixedFree)
+
+	sBothZero, sBothZeroFree := ClassifyResolvedPricing(PricingClassificationInput{
+		Model:          "gpt-5.4",
+		Group:          &Group{ID: 3, Platform: PlatformOpenAI, RateMultiplier: 1, SearchPricePer1k: &searchPriceZero, WebSearchPricePerCall: &searchPriceZero},
+		BillingService: billingSvc,
+		RateMultiplier: 1,
+		RequestKind:    BillingRequestKindSearch,
+		PreRequest:     true,
+	})
+	require.Equal(t, PricingStatusExplicitFree, sBothZero)
+	require.True(t, sBothZeroFree)
+
+	// M2: Claude cross-catalog mispricing anchor exposes ClaudeAnchored + ClaudeAnchorGroup
+	// so OpenAI/Gateway paths do not lose multiplier rebase after candidate reordering.
+	nonAnthGroup := &Group{
+		ID:             55,
+		Platform:       PlatformDeepseek,
+		RateMultiplier: 0.12,
+		ModelPricing: []ChannelModelPricing{{
+			Platform:    PlatformDeepseek,
+			Models:      []string{"anthropic/custom-claude"},
+			BillingMode: BillingModeToken,
+			InputPrice:  floatPtrUnit(0.000001),
+			OutputPrice: floatPtrUnit(0.000002),
+		}},
+	}
+	resM2 := ResolveBillingModel(ctx, deps, BillingModelResolutionInput{
+		RequestedModel:     "anthropic/custom-claude",
+		ChannelMappedModel: "anthropic/custom-claude",
+		ChannelMapped:      true,
+		ForwardModel:       "anthropic/custom-claude",
+		UpstreamModel:      "claude-sonnet-4-5",
+		BillingModelSource: BillingModelSourceChannelMapped,
+		Platform:           PlatformDeepseek,
+		Group:              nonAnthGroup,
+		ProtocolHint:       PlatformOpenAI,
+	})
+	require.True(t, resM2.ClaudeAnchored, "must preserve ClaudeAnchored when cross-catalog mispricing triggers")
+	require.NotNil(t, resM2.ClaudeAnchorGroup)
 }
 
 func TestResolveBillingModel_MultiLevelChainAndFallbackPolicies(t *testing.T) {

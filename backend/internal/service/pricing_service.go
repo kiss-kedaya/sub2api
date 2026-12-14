@@ -620,12 +620,16 @@ func (s *PricingService) syncWithRemote() error {
 
 		s.mu.RLock()
 		localHash := s.localHash
+		hasPricingData := len(s.pricingData) > 0
 		s.mu.RUnlock()
 
 		if localHash == "" || remoteHash != localHash {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Remote hash differs (local=%s remote=%s), downloading new version...",
 				localHash[:min(8, len(localHash))], remoteHash[:min(8, len(remoteHash))])
 			return s.downloadPricingData()
+		}
+		if hasPricingData {
+			s.catalogDegraded.Store(false)
 		}
 		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Hash check passed, no update needed")
 		return nil
@@ -986,6 +990,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	s.customFilesHash = customFilesHash
 	s.resetImageFallbackLogCache()
 	s.mu.Unlock()
+	s.catalogDegraded.Store(len(data) == 0)
 
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloaded %d models successfully", len(data))
 	return nil

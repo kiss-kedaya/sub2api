@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -29,11 +28,12 @@ const (
 	// exposes internal group/channel/account/mapping topology.
 	BillingPricingUnavailableClientMessage = "Pricing is unavailable for the requested model."
 
-	billingPricingGuardCacheTTL      = 5 * time.Second
-	billingPricingMissingLogThrottle = 60 * time.Second
-	billingPricingMissingLogMaxKeys  = 2048
-	billingPricingGuardMaxFreeModels = 500
-	billingPricingGuardMaxOverrides  = 1000
+	billingPricingGuardCacheTTL           = 5 * time.Second
+	billingPricingMissingLogThrottle      = 60 * time.Second
+	billingPricingMissingLogMaxKeys       = 2048
+	billingPricingMissingLogMaxModelBytes = 256
+	billingPricingGuardMaxFreeModels      = 500
+	billingPricingGuardMaxOverrides       = 1000
 )
 
 // BillingPricingGuardGroupOverride overrides the global guard mode and/or
@@ -242,6 +242,10 @@ func NormalizeBillingPricingGuardSettings(in BillingPricingGuardSettings) (Billi
 // GetBillingPricingGuardSettings returns the active missing-price guard config
 // using a lock-free atomic.Pointer cache with 5s TTL. In RunModeSimple or when
 // SettingService is nil, it always returns legacy defaults.
+//
+// Read-only contract: the returned struct shares its underlying FreeModels slice
+// and GroupOverrides map with the immutable cached snapshot. Callers MUST treat
+// the returned value as read-only and never mutate its slice or map in place.
 func (s *SettingService) GetBillingPricingGuardSettings(ctx context.Context) BillingPricingGuardSettings {
 	defaults := DefaultBillingPricingGuardSettings()
 	if s == nil {
@@ -309,39 +313,66 @@ type pricingMissingLogKey struct {
 }
 
 var (
-	pricingMissingLogTimes sync.Map // pricingMissingLogKey -> int64 unix nano
-	pricingMissingLogCount atomic.Int32
+	pricingMissingLogMu      sync.Mutex
+	pricingMissingLogEntries = make(map[pricingMissingLogKey]int64)
 )
 
+func clampBillingLogModel(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) <= billingPricingMissingLogMaxModelBytes {
+		return strings.Clone(trimmed)
+	}
+	cut := billingPricingMissingLogMaxModelBytes
+	for cut > 0 && (trimmed[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return strings.Clone(trimmed[:cut])
+}
+
 // LogBillingPricingMissing emits a structured slog.Warn ("billing.pricing_missing")
-// throttled to once per 60s per (group_id, model).
+// throttled to once per 60s per (group_id, model). Model names are clamped and
+// cloned to <= 256 bytes, and map saturation only evicts expired entries without
+// flushing active throttle windows.
 func LogBillingPricingMissing(component string, groupID, accountID, apiKeyID int64, model string, status PricingStatus, fallbackReason string) {
+	clampedModel := clampBillingLogModel(model)
 	key := pricingMissingLogKey{
 		groupID: groupID,
-		model:   strings.ToLower(strings.TrimSpace(model)),
+		model:   strings.ToLower(clampedModel),
 	}
 	now := time.Now().UnixNano()
-	if prev, ok := pricingMissingLogTimes.Load(key); ok {
-		if lastNs, ok := prev.(int64); ok && now-lastNs < int64(billingPricingMissingLogThrottle) {
+	throttleNs := int64(billingPricingMissingLogThrottle)
+
+	pricingMissingLogMu.Lock()
+	if lastNs, exists := pricingMissingLogEntries[key]; exists {
+		if now-lastNs < throttleNs {
+			pricingMissingLogMu.Unlock()
 			return
 		}
+		pricingMissingLogEntries[key] = now
+	} else {
+		if len(pricingMissingLogEntries) >= billingPricingMissingLogMaxKeys {
+			for k, ts := range pricingMissingLogEntries {
+				if now-ts >= throttleNs {
+					delete(pricingMissingLogEntries, k)
+				}
+			}
+		}
+		if len(pricingMissingLogEntries) >= billingPricingMissingLogMaxKeys {
+			// Saturated with active throttle windows: drop new key without
+			// flushing legitimate active entries (CWE-400 protection).
+			pricingMissingLogMu.Unlock()
+			return
+		}
+		pricingMissingLogEntries[key] = now
 	}
-	if pricingMissingLogCount.Load() > billingPricingMissingLogMaxKeys {
-		pricingMissingLogTimes.Range(func(k, _ any) bool {
-			pricingMissingLogTimes.Delete(k)
-			return true
-		})
-		pricingMissingLogCount.Store(0)
-	}
-	if _, existed := pricingMissingLogTimes.Swap(key, now); !existed {
-		pricingMissingLogCount.Add(1)
-	}
+	pricingMissingLogMu.Unlock()
+
 	slog.Warn("billing.pricing_missing",
 		"component", component,
 		"group_id", groupID,
 		"account_id", accountID,
 		"api_key_id", apiKeyID,
-		"model", strings.TrimSpace(model),
+		"model", clampedModel,
 		"pricing_status", string(status),
 		"fallback_reason", fallbackReason,
 	)
@@ -395,6 +426,36 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 			groupID = group.ID
 		}
 	}
+	// Gate 0 (M1): Multi-group Key Routes cannot decide pre-selection because the
+	// actual routed group (which may have a different guard mode, channel pricing,
+	// or rate multiplier) is only known after SelectAccountAlongKeyRoutes.
+	if in.Account == nil && in.APIKey != nil {
+		candidateGroupIDs := in.APIKey.CandidateGroupIDs()
+		if len(candidateGroupIDs) > 1 {
+			anyNonLegacy := false
+			for _, cid := range candidateGroupIDs {
+				cmode, _ := guardCfg.EffectiveForGroup(cid)
+				if cmode != BillingPricingGuardModeLegacy {
+					anyNonLegacy = true
+					break
+				}
+			}
+			if !anyNonLegacy {
+				return PreRequestPricingGuardDecision{
+					Allow:  true,
+					Action: "legacy_noop",
+					Reason: "legacy_mode",
+				}
+			}
+			return PreRequestPricingGuardDecision{
+				Allow:                true,
+				DeferToPostSelection: true,
+				Action:               "defer",
+				Reason:               "multi_group_route_deferred_to_selection",
+			}
+		}
+	}
+
 	mode, fallbackPolicy := guardCfg.EffectiveForGroup(groupID)
 	if mode == BillingPricingGuardModeLegacy {
 		return PreRequestPricingGuardDecision{

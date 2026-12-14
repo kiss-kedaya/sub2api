@@ -1620,6 +1620,12 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		reqKind = BillingRequestKindSearch
 	}
 	rateForClassify := multiplier
+	switch reqKind {
+	case BillingRequestKindImage:
+		rateForClassify = imageMultiplier
+	case BillingRequestKindSearch:
+		rateForClassify = toolMultiplier
+	}
 	billingRes := ResolveBillingModel(ctx, BillingModelResolverDeps{
 		PricingResolver: s.resolver,
 		BillingService:  s.billingService,
@@ -1651,7 +1657,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// Claude 模型被非 Claude 分组服务（跨协议转换）时，必须优先命中 Claude
 	// 真价，不能停在组内供应商档价上；同时把渠道价查询锚到实际计费分组。
-	claudeFallbackPricing := claudeCatalogMispricingGroup(billingGroup, billingModel) != nil
+	claudeFallbackPricing := billingRes.ClaudeAnchored ||
+		claudeCatalogMispricingGroup(billingGroup, billingModel) != nil ||
+		(billingRes.PrimaryModel != "" && claudeCatalogMispricingGroup(billingGroup, billingRes.PrimaryModel) != nil)
 	if claudeFallbackPricing {
 		if fallbackModel := s.claudeFallbackBillingModel(
 			claudeBillingFallbackCandidates(billingModel, result.Model, result.UpstreamModel, concreteBillingModel),
@@ -2659,6 +2667,11 @@ func (s *GatewayService) CheckPreRequestPricingGuard(
 	if s == nil {
 		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
 	}
+	var effRatePtr *float64
+	if s.shouldResolvePreRequestGuardRate(ctx, apiKey, account) {
+		effRate := s.resolvePreRequestGuardEffectiveRateMultiplier(ctx, apiKey, requestKind)
+		effRatePtr = &effRate
+	}
 	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
 		APIKey:          apiKey,
 		Subscription:    subscription,
@@ -2667,11 +2680,58 @@ func (s *GatewayService) CheckPreRequestPricingGuard(
 		RequestedModel:  requestedModel,
 		RequestKind:     requestKind,
 		Protocol:        protocol,
+		RateMultiplier:  effRatePtr,
 		SettingService:  s.settingService,
 		ChannelService:  s.channelService,
 		BillingService:  s.billingService,
 		PricingResolver: s.resolver,
 	})
+}
+
+func (s *GatewayService) shouldResolvePreRequestGuardRate(ctx context.Context, apiKey *APIKey, account *Account) bool {
+	if s == nil || s.settingService == nil || apiKey == nil || apiKey.Group == nil {
+		return false
+	}
+	if account == nil && len(apiKey.CandidateGroupIDs()) > 1 {
+		return false
+	}
+	groupID := apiKey.Group.ID
+	if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		groupID = *apiKey.GroupID
+	}
+	mode, _ := s.settingService.GetBillingPricingGuardSettings(ctx).EffectiveForGroup(groupID)
+	return mode != BillingPricingGuardModeLegacy
+}
+
+func (s *GatewayService) resolvePreRequestGuardEffectiveRateMultiplier(ctx context.Context, apiKey *APIKey, requestKind BillingRequestKind) float64 {
+	baseRate := apiKey.Group.RateMultiplier
+	if apiKey.GroupID != nil {
+		userID := apiKey.UserID
+		if userID <= 0 && apiKey.User != nil {
+			userID = apiKey.User.ID
+		}
+		if userID > 0 {
+			baseRate, _ = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, apiKey.User, apiKey.Group, userID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		}
+	}
+	if subsiteSnap := SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil); subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
+		baseRate = *subsiteSnap.EffectiveRate
+	}
+	switch NormalizeBillingRequestKind(requestKind) {
+	case BillingRequestKindImage:
+		_, imgRate := computePeakAwareMultipliers(apiKey, baseRate, timezone.Now())
+		if subsiteImg := resolveAPIKeyImageConfigWithSubsite(ctx, s.subsiteService, apiKey, apiKey.User, apiKey.Group); subsiteImg.HasCustomImageRate {
+			imgRate = subsiteImg.EffectiveImageRate
+		}
+		return imgRate
+	case BillingRequestKindVideo:
+		return resolveVideoRateMultiplier(apiKey, baseRate)
+	case BillingRequestKindSearch:
+		return resolveToolRateMultiplier(apiKey, baseRate)
+	default:
+		tokRate, _ := computePeakAwareMultipliers(apiKey, baseRate, timezone.Now())
+		return tokRate
+	}
 }
 
 // buildRecordUsageLog 构建使用日志并设置计费模式。

@@ -113,5 +113,5 @@ type BillingZeroCostSummaryItem struct {
 // OpsBillingZeroCostSummaryReader is an optional OpsRepository extension
 // queried ONLY when a zero-cost alert rule is actively firing.
 type OpsBillingZeroCostSummaryReader interface {
-	GetTopZeroCostModels(ctx context.Context, start, end time.Time, limit int) ([]BillingZeroCostSummaryItem, error)
+	GetTopZeroCostModels(ctx context.Context, start, end time.Time, groupID *int64, limit int) ([]BillingZeroCostSummaryItem, error)
 }

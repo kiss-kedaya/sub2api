@@ -525,7 +525,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		for {
 			routingStart := time.Now()
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), apiKey, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0), service.PlatformGemini) // Gemini 不使用会话限制
+			geminiRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				geminiRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -589,7 +591,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
-			if deferPricingGuard {
+			if deferPricingGuard || geminiRouteGroupChanged {
 				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 					c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, pricingGuardKind, service.PlatformGemini,
 				)
@@ -970,7 +972,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), currentAPIKey, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID, platform)
+			mainRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				mainRouteGroupChanged = keyRouteGroupChanged(currentAPIKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: currentAPIKey, Selected: routedKey, Subscription: &currentSubscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -1034,7 +1038,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
-			if deferPricingGuard {
+			if deferPricingGuard || mainRouteGroupChanged || fallbackUsed {
 				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,
 				)

@@ -402,6 +402,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		openAIKind = BillingRequestKindSearch
 	}
 	rateForClassify := multiplier
+	switch openAIKind {
+	case BillingRequestKindImage:
+		rateForClassify = imageMultiplier
+	case BillingRequestKindVideo:
+		rateForClassify = videoMultiplier
+	case BillingRequestKindSearch:
+		rateForClassify = toolMultiplier
+	}
 	accountPlatform := ""
 	if account != nil {
 		accountPlatform = account.Platform
@@ -434,8 +442,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Claude 模型跨目录错配校正（见 claude_pricing_anchor.go）：命中时把计费锚点
 	// 钉在 Claude 真价与实际计费分组，并改用承载 Claude 的上游分组倍率。
 	// 正常场景两个条件都不满足，以下分支全部跳过，计费结果逐位一致。
-	claudeGroup := claudeCatalogMispricingGroup(apiKey.Group, firstUsageBillingModel(billingModels))
-	if claudeGroup != nil {
+	claudeGroup := billingRes.ClaudeAnchorGroup
+	if claudeGroup == nil {
+		claudeGroup = claudeCatalogMispricingGroup(apiKey.Group, firstUsageBillingModel(billingModels))
+	}
+	if claudeGroup == nil && billingRes.PrimaryModel != "" {
+		claudeGroup = claudeCatalogMispricingGroup(apiKey.Group, billingRes.PrimaryModel)
+	}
+	if claudeGroup != nil && !billingRes.ClaudeAnchored {
 		billingModels = claudeBillingModelCandidatesForGroup(claudeGroup, billingModels)
 	}
 	serviceTier := ""
@@ -570,6 +584,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			BillingMode: string(BillingModePerRequest),
 		}
 		isPerImageCharge = false
+		pricingCalcErr = nil
 	}
 
 	// A group can bill Fast / UltraFast at its own tier multiplier (on top of the
@@ -1574,6 +1589,11 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 	if s == nil {
 		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
 	}
+	var effRatePtr *float64
+	if s.shouldResolvePreRequestGuardRate(ctx, apiKey, account) {
+		effRate := s.resolvePreRequestGuardEffectiveRateMultiplier(ctx, apiKey, requestKind)
+		effRatePtr = &effRate
+	}
 	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
 		APIKey:          apiKey,
 		Subscription:    subscription,
@@ -1584,11 +1604,58 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 		SizeTier:        sizeTier,
 		VideoResolution: videoResolution,
 		Protocol:        PlatformOpenAI,
+		RateMultiplier:  effRatePtr,
 		SettingService:  s.settingService,
 		ChannelService:  s.channelService,
 		BillingService:  s.billingService,
 		PricingResolver: s.resolver,
 	})
+}
+
+func (s *OpenAIGatewayService) shouldResolvePreRequestGuardRate(ctx context.Context, apiKey *APIKey, account *Account) bool {
+	if s == nil || s.settingService == nil || apiKey == nil || apiKey.Group == nil {
+		return false
+	}
+	if account == nil && len(apiKey.CandidateGroupIDs()) > 1 {
+		return false
+	}
+	groupID := apiKey.Group.ID
+	if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+		groupID = *apiKey.GroupID
+	}
+	mode, _ := s.settingService.GetBillingPricingGuardSettings(ctx).EffectiveForGroup(groupID)
+	return mode != BillingPricingGuardModeLegacy
+}
+
+func (s *OpenAIGatewayService) resolvePreRequestGuardEffectiveRateMultiplier(ctx context.Context, apiKey *APIKey, requestKind BillingRequestKind) float64 {
+	baseRate := apiKey.Group.RateMultiplier
+	if apiKey.GroupID != nil {
+		userID := apiKey.UserID
+		if userID <= 0 && apiKey.User != nil {
+			userID = apiKey.User.ID
+		}
+		if userID > 0 {
+			baseRate, _ = s.resolveAPIKeyRateWithSubsite(ctx, apiKey, apiKey.User, apiKey.Group, userID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		}
+	}
+	if subsiteSnap := SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil); subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
+		baseRate = *subsiteSnap.EffectiveRate
+	}
+	switch NormalizeBillingRequestKind(requestKind) {
+	case BillingRequestKindImage:
+		_, imgRate := computePeakAwareMultipliers(apiKey, baseRate, timezone.Now())
+		if subsiteImg := resolveAPIKeyImageConfigWithSubsite(ctx, s.subsiteService, apiKey, apiKey.User, apiKey.Group); subsiteImg.HasCustomImageRate {
+			imgRate = subsiteImg.EffectiveImageRate
+		}
+		return imgRate
+	case BillingRequestKindVideo:
+		return resolveVideoRateMultiplier(apiKey, baseRate)
+	case BillingRequestKindSearch:
+		return resolveToolRateMultiplier(apiKey, baseRate)
+	default:
+		tokRate, _ := computePeakAwareMultipliers(apiKey, baseRate, timezone.Now())
+		return tokRate
+	}
 }
 
 // ParseCodexRateLimitHeaders extracts Codex usage limits from response headers.

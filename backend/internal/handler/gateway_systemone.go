@@ -108,6 +108,14 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		h.errorResponse(c, status, code, message)
 		return
 	}
+	sysOnePricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, model, service.BillingRequestKindToken, service.PlatformTypeSafe,
+	)
+	if sysOnePricingGuard.Reject {
+		writeAnthropicPricingUnavailableError(h, c, false)
+		return
+	}
+	deferSysOnePricingGuard := sysOnePricingGuard.DeferToPostSelection
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, model, body))
 	if err != nil {
@@ -181,6 +189,16 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if deferSysOnePricingGuard {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, model, service.BillingRequestKindToken, service.PlatformTypeSafe,
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				writeAnthropicPricingUnavailableError(h, c, false)
+				return
+			}
+		}
 
 		accountRelease := selection.ReleaseFunc
 		if !selection.Acquired {

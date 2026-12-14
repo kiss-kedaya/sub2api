@@ -150,19 +150,21 @@ type BillingModelResolutionInput struct {
 
 // BillingModelResolutionResult is the unified output of ResolveBillingModel.
 type BillingModelResolutionResult struct {
-	PrimaryModel    string                    `json:"primary_model"`
-	BillingModel    string                    `json:"billing_model"`
-	PricingModel    string                    `json:"pricing_model"`
-	Candidates      []string                  `json:"candidates,omitempty"`
-	CandidateList   BillingModelCandidateList `json:"-"`
-	PricingSource   string                    `json:"pricing_source"`
-	BillingMode     string                    `json:"billing_mode"`
-	FallbackApplied bool                      `json:"fallback_applied"`
-	FallbackReason  string                    `json:"fallback_reason,omitempty"`
-	PricingStatus   PricingStatus             `json:"pricing_status"`
-	ExplicitFree    bool                      `json:"explicit_free"`
-	ResolvedPricing *ResolvedPricing          `json:"-"`
-	Trace           []BillingResolutionStep   `json:"trace,omitempty"`
+	PrimaryModel      string                    `json:"primary_model"`
+	BillingModel      string                    `json:"billing_model"`
+	PricingModel      string                    `json:"pricing_model"`
+	Candidates        []string                  `json:"candidates,omitempty"`
+	CandidateList     BillingModelCandidateList `json:"-"`
+	PricingSource     string                    `json:"pricing_source"`
+	BillingMode       string                    `json:"billing_mode"`
+	FallbackApplied   bool                      `json:"fallback_applied"`
+	FallbackReason    string                    `json:"fallback_reason,omitempty"`
+	PricingStatus     PricingStatus             `json:"pricing_status"`
+	ExplicitFree      bool                      `json:"explicit_free"`
+	ClaudeAnchored    bool                      `json:"-"`
+	ClaudeAnchorGroup *Group                    `json:"-"`
+	ResolvedPricing   *ResolvedPricing          `json:"-"`
+	Trace             []BillingResolutionStep   `json:"trace,omitempty"`
 }
 
 // NormalizeBillingRequestKind canonicalizes a request kind string.
@@ -227,11 +229,8 @@ func ResolvePrimaryBillingModel(in BillingModelResolutionInput) (primary string,
 			primary = reqModel
 		}
 	case BillingModelSourceChannelMapped:
-		if chMapped != "" {
-			identity := reqModel != "" && chMapped == reqModel
-			if !identity || resBilling == "" {
-				primary = chMapped
-			}
+		if chMapped != "" && (in.ChannelMapped || (reqModel != "" && chMapped != reqModel) || concrete == "") {
+			primary = chMapped
 		}
 	case BillingModelSourceUpstream:
 		if resBilling != "" {
@@ -240,12 +239,10 @@ func ResolvePrimaryBillingModel(in BillingModelResolutionInput) (primary string,
 			primary = candidate
 		}
 	case BillingModelSourceResponse:
-		// Baseline before response_model adoption matches channel_mapped/concrete.
-		if chMapped != "" {
-			identity := reqModel != "" && chMapped == reqModel
-			if !identity || resBilling == "" {
-				primary = chMapped
-			}
+		// Baseline before response_model adoption preserves concrete forwarded model;
+		// only fall back to channel-mapped model when concrete is absent (e.g. PreRequest).
+		if primary == "" && chMapped != "" {
+			primary = chMapped
 		}
 	default:
 		// Empty source (no channel): keep concrete; if ChannelMapped explicitly true
@@ -411,6 +408,8 @@ func ResolveBillingModel(ctx context.Context, deps BillingModelResolverDeps, in 
 	// supplier catalog pricing for a Claude model, anchor pricing to Claude truth.
 	firstCand := candidates.First()
 	if claudeGroup := claudeCatalogMispricingGroup(in.Group, firstCand); claudeGroup != nil {
+		res.ClaudeAnchored = true
+		res.ClaudeAnchorGroup = claudeGroup
 		var claudeCands BillingModelCandidateList
 		if isOpenAIProto {
 			for _, c := range claudeBillingModelCandidatesForGroup(claudeGroup, candidates.Slice()) {
@@ -738,16 +737,19 @@ func classifyImagePricing(in PricingClassificationInput) (PricingStatus, bool) {
 		return classifyImageChannelCard(in.Resolved, in.PricingResolver, sizeTier, in.PreRequest)
 	}
 	// 4. Built-in / LiteLLM image pricing or token pricing for image-token models.
-	if in.BillingService != nil && in.BillingService.HasDefaultImagePricing(in.Model) {
+	// BillingService.getDefaultImagePrice always applies built-in default pricing
+	// ($0.134 * size multiplier) for unmapped image models, so never falsely reject
+	// unless an explicit channel/group card above was misconfigured.
+	if in.Resolved != nil && in.Resolved.BasePricing != nil && modelPricingIsAllZero(in.Resolved.BasePricing) {
+		return PricingStatusExplicitFree, true
+	}
+	if in.BillingService != nil {
 		if in.PreRequest {
 			return PricingStatusRuntimeResolved, false
 		}
 		return PricingStatusOK, false
 	}
 	if in.Resolved != nil && in.Resolved.BasePricing != nil {
-		if modelPricingIsAllZero(in.Resolved.BasePricing) {
-			return PricingStatusExplicitFree, true
-		}
 		if in.PreRequest {
 			return PricingStatusRuntimeResolved, false
 		}
@@ -829,7 +831,9 @@ func classifyVideoPricing(in PricingClassificationInput) (PricingStatus, bool) {
 			return PricingStatusOK, false
 		}
 	}
-	if in.BillingService != nil && in.BillingService.HasDefaultVideoPricing(in.Model) {
+	// BillingService.getDefaultVideoPrice always applies built-in default per-second
+	// pricing ($0.201/s) when no explicit card overrides it.
+	if in.BillingService != nil {
 		if in.PreRequest {
 			return PricingStatusRuntimeResolved, false
 		}
@@ -913,10 +917,11 @@ func classifyAudioPricing(in PricingClassificationInput) (PricingStatus, bool) {
 
 func classifySearchPricing(in PricingClassificationInput) (PricingStatus, bool) {
 	if in.Group != nil {
-		if in.Group.SearchPricePer1k != nil && *in.Group.SearchPricePer1k == 0 {
-			return PricingStatusExplicitFree, true
-		}
-		if in.Group.WebSearchPricePerCall != nil && *in.Group.WebSearchPricePerCall == 0 {
+		hasPositiveSearch := (in.Group.SearchPricePer1k != nil && *in.Group.SearchPricePer1k > 0) ||
+			(in.Group.WebSearchPricePerCall != nil && *in.Group.WebSearchPricePerCall > 0)
+		hasExplicitZeroSearch := (in.Group.SearchPricePer1k != nil && *in.Group.SearchPricePer1k == 0) ||
+			(in.Group.WebSearchPricePerCall != nil && *in.Group.WebSearchPricePerCall == 0)
+		if hasExplicitZeroSearch && !hasPositiveSearch {
 			return PricingStatusExplicitFree, true
 		}
 	}
