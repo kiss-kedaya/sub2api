@@ -2521,4 +2521,14 @@ describe('EditAccountModal section nav', () => {
     wrapper2.unmount()
   })
 
+  it('locks tabbed edit form minimum height to prevent centered modal bounce when deleting models', async () => {
+    const wrapper = mountModal(buildAccount())
+    await flushPromises()
+
+    const form = wrapper.get('form#edit-account-form')
+    expect(form.classes()).toContain('min-h-[min(680px,calc(95dvh_-_11rem))]')
+    expect(form.classes()).toContain('sm:min-h-[min(680px,calc(90dvh_-_9.75rem))]')
+    wrapper.unmount()
+  })
+
 })
