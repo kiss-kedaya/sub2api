@@ -24,12 +24,13 @@
 相对上游，这里围绕生产级网关调度、计费、支付与安全能力持续维护：
 
 - **API Key 智能路由**：一把钥匙可绑定多个分组，按可用率、缓存命中、首字延迟、倍率与分组顺序综合评分选组并 1 小时粘性绑定；协议不匹配的账号自动跳过，不跨协议硬打。
-- **内置法币支付与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT，以及主进程内置的链上加密货币充值与归集钱包（HD 充值地址 + 独立 Gas 钱包，AES-256-GCM 密文 Vault、可选 SLIP-39 / Shamir 2-of-3 签名分片保护、自动扫链与归集对账、渠道手续费与倍率配置）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)。
-- **多平台计费与模型广场**：覆盖 Anthropic（OAuth / Setup Token / API Key）、OpenAI（API Key / OAuth、Fast/UltraFast 档位倍率与长上下文阶梯价）、Gemini、Antigravity、Grok、DeepSeek（含 `/v1/tools/{search,fetch,ocr,asr,tts}` 按次工具计费与独立工具倍率），支持按次/按秒视频定价与模型广场比价展示。
-- **安全与权限体系**：支持 TOTP 与 Passkey（WebAuthn）双因素认证、5 分钟 2FA 授权、敏感管理路由 step-up 二次验证、受限管理员密钥（`adm_sc_`，见 [docs/admin-api-keys.md](docs/admin-api-keys.md)）、用户可配的创建 Key 身份验证开关与浏览器端密文封存、14 天滑动续期会话、操作审计日志、IP 风控，以及 `GET /v1/sub2api/account` Key 查余额与当日用量接口。
-- **用量看板、监控与工作台**：近 30 天用量与小时级 rollup 汇总、渠道监控 V2（被动分钟级聚合与质量事件）、带图片附件的工单系统、与邮箱验证解耦的 SMTP 通知提醒，以及无限画布工作台（`/canvas`）。
-- **诊断、运维与备份**：连接时间线、限时请求采集、缓存测试、流量统计、账号通知、渠道下钻、独立代理管理，以及支持全库或「只备份关键表」的 S3/R2 定时备份。见 [运维能力与配置边界](docs/operator-capabilities.md)。
-- **网关可靠性与热路径性能**：保持 `CGO_ENABLED=0` 纯 Go 单遍大请求体 JSON 处理、账号失败率自动熔断与自愈、客户端正常关 WS 不计账号故障、过大透传降级 HTTP bridge、转发失败立即释放会话槽。
+- **内置法币支付、电子发票与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT、电子发票与多笔部分退款/返利原子回冲，以及主进程内置的链上加密货币充值与归集钱包（HD 充值地址 + 独立 Gas 钱包，AES-256-GCM 密文 Vault、可选 SLIP-39 / Shamir 2-of-3 签名分片保护、自动扫链与归集对账、渠道手续费与倍率配置）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)。
+- **多租户白标分站与团队协作**：支持自定义域名 CNAME 接入与零痕迹白标隔离、分站自营账号/分组、独立定价与分组自定义排序、赠金钱包、分站发票及站长提现（USDT / 支付宝），并支持团队共享钱包与团队 API Key。
+- **多平台计费与模型广场**：覆盖 Anthropic（OAuth / Setup Token / API Key）、OpenAI（API Key / OAuth、Fast/UltraFast 档位倍率与长上下文阶梯价）、Gemini、Antigravity、Grok、DeepSeek（含 `/v1/tools/{search,fetch,ocr,asr,tts}` 按次工具计费与独立工具倍率），支持按次/按秒视频定价、零输出上游计费诊断与按账号可配撤单策略（`bill_after_accepted` / `waive_always` / `bill_always`），以及模型广场比价展示。
+- **安全与权限体系**：支持 TOTP 与 Passkey（WebAuthn）双因素认证、5 分钟 2FA 授权、敏感管理路由 step-up 二次验证、受限管理员密钥（`adm_sc_`，见 [docs/admin-api-keys.md](docs/admin-api-keys.md)）、个人 API 密钥（`uak_`）、凭据静态落库 AES-256-GCM 加密、上游报错推广/联系方式零分配自动脱敏、用户可配的创建 Key 身份验证开关与浏览器端密文封存、14 天滑动续期会话、操作审计日志、IP 风控，以及 `GET /v1/sub2api/account` Key 查余额与当日用量接口。
+- **用量看板、监控与工作台**：近 30 天用量与小时级 rollup 汇总、服务端持久化异步用量导出（CSV/XLSX）、渠道监控 V2（被动分钟级聚合与质量事件）、带图片附件的工单系统、多 SMTP + Cloudflare Email Sending 故障转移发信池，以及无限画布工作台（`/canvas`）。
+- **诊断、运维与备份**：连接时间线、限时请求采集、缓存测试、流量统计、账号通知、渠道下钻、独立代理管理，以及支持 S3/R2 或私有 GitHub Releases（`age` 离线公钥加密，全库或仅关键表快照）的定时备份。见 [运维能力与配置边界](docs/operator-capabilities.md)。
+- **网关可靠性与热路径性能**：纯 Go 参数化原生 PostgreSQL SQL 数据层（已彻底移除 Ent/Atlas ORM、`go-zero` 与 `gorilla/websocket`），保持 `CGO_ENABLED=0` 单遍大请求体 JSON 与零正则 SSE 扫描、指针化调度快照、分片 TTL 缓存、账号失败率自动熔断与自愈、客户端正常关 WS（`coder/websocket`）不计账号故障、过大透传降级 HTTP bridge、转发失败立即释放会话槽。
 - **Base URL 容错**：Anthropic 系填裸域名、OpenAI 系填 `/v1` 都可以；重复写多个 `/v1`（如 `/v1/v1/messages`）或完全不带 `/v1`（如 `/messages`）会被服务端自动折叠/补齐，鉴权、限流、计费与日志和规范路径一致。各客户端填法见 [docs/gateway-base-url.md](docs/gateway-base-url.md)。
 - **Nuxt UI 前端**：Vue 3 页面使用 `@nuxt/ui` 组件，运行方式为 Vite SPA。完整前端嵌入 Go 二进制，无需启动 Node、Nitro 或 BFF 服务。
 - **升级纪律**：线上主进程 `DATABASE_MIGRATION_MODE=validate`，迁移单独做。版本号只写在 `backend/cmd/server/VERSION`。GitHub Release 只在推语义化 `v*` 标签时触发。
@@ -42,9 +43,10 @@
 
 - 上游账号：Anthropic OAuth / Setup Token / API Key、OpenAI API Key / OAuth、Gemini、Grok、Antigravity、DeepSeek
 - API Key、多分组智能路由、粘性会话、并发与限流
-- Token 级、长上下文、服务档位、按次工具与按次/按秒视频用量与计费
-- 内置法币支付（EasyPay、支付宝官方、微信支付官方、Stripe、Airwallex、EPUSDT）与内置链上加密货币充值/归集钱包
-- 管理端 / 用户端后台、模型广场、渠道监控 V2、工单系统与无限画布
+- Token 级、长上下文、服务档位、按次工具、按次/按秒视频与零输出诊断用量与计费
+- 内置法币支付（EasyPay、支付宝官方、微信支付官方、Stripe、Airwallex、EPUSDT）、电子发票与内置链上加密货币充值/归集钱包
+- 多租户白标分站（自定义域名、自营账号/分组、赠金钱包、提现）与团队共享工作区
+- 管理端 / 用户端后台、异步 CSV/XLSX 用量导出、模型广场、渠道监控 V2、工单系统与无限画布
 - 复合分组多厂商路由（[docs/COMPOSITE_GROUPS.md](docs/COMPOSITE_GROUPS.md)）
 - TOTP + Passkey 双因素认证、step-up 二次验证、受限管理员密钥与审计日志
 - 用户页可直接生成 Codex / Claude Code / Gemini CLI / Grok CLI 配置
@@ -53,7 +55,7 @@
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Go 1.27.5、Gin、Ent |
+| 后端 | Go 1.27.5、Gin、`database/sql`（`lib/pq`）、Wire |
 | 前端 | Vue 3、@nuxt/ui 4、Vite SPA、TailwindCSS、pnpm |
 | UI 打包 | 完整 SPA 嵌入 Go 二进制（`-tags=embed`） |
 | 数据库 | PostgreSQL 15+ |
@@ -73,7 +75,7 @@ sub2api/
 │   ├── src/                 # Vue 视图、store、路由与 API 客户端
 │   └── scripts/             # 前端清单与产物校验工具
 ├── deploy/                  # systemd、Docker、安装与 SPA 反代模板
-└── docs/                    # 支付、复合分组、运维、插件
+└── docs/                    # 支付、复合分组、运维、发版说明
 ```
 
 ## 从源码编译
