@@ -1085,6 +1085,9 @@ func classifySMTPError(err error, recipients ...string) (class string, recipient
 	if err == nil {
 		return "", false, 0
 	}
+	if errors.Is(err, ErrEmailRecipientUnroutable) {
+		return "recipient_invalid", true, 0
+	}
 	if IsSMTPSecurityRejection(err) {
 		return "policy_blocked", false, 10 * time.Minute
 	}
@@ -1446,6 +1449,9 @@ func (s *EmailService) SendViaPlatformPool(ctx context.Context, to, subject, bod
 		return err
 	}
 	envelopeTo := recipientAddress.Address
+	if err := CheckRecipientDeliverability(ctx, envelopeTo, collectPlatformOutboundSMTPHosts(snap)); err != nil {
+		return err
+	}
 	recipientDomain := emailRecipientDomain(envelopeTo)
 
 	triedRanks := buildTriedRelayRank(deprioritizedRelayIDsFromContext(ctx))
