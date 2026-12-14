@@ -304,7 +304,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -460,8 +460,15 @@ function formatSubsiteLabel(row: Announcement): string {
 async function ensureSubsitesLoaded() {
   if (subsitesLoaded.value) return
   try {
-    const res = await adminAPI.subsites.list({ page: 1, page_size: 100 })
-    subsites.value = res.items || []
+    const collected: AdminSubsiteItem[] = []
+    const pageSize = 100
+    for (let page = 1; page <= 5; page++) {
+      const res = await adminAPI.subsites.list({ page, page_size: pageSize })
+      const items = res.items || []
+      collected.push(...items)
+      if (items.length < pageSize || (res.pages && page >= res.pages)) break
+    }
+    subsites.value = collected
     subsitesLoaded.value = true
   } catch (error) {
     console.error('Error loading subsites for announcement filter:', error)
@@ -568,6 +575,9 @@ function syncScopeQuery() {
 function handleScopeChange(scope: 'main' | 'subsite') {
   if (activeScope.value === scope) return
   activeScope.value = scope
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
   if (scope === 'main') {
     filters.subsite_id = ''
   } else {
@@ -579,6 +589,9 @@ function handleScopeChange(scope: 'main' | 'subsite') {
 }
 
 function handleSubsiteFilterChange() {
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
   pagination.page = 1
   syncScopeQuery()
   void loadAnnouncements()
@@ -588,6 +601,9 @@ function filterBySubsiteId(subsiteId: number) {
   if (subsiteId <= 0) return
   activeScope.value = 'subsite'
   filters.subsite_id = String(subsiteId)
+  announcements.value = []
+  pagination.total = 0
+  pagination.pages = 0
   void ensureSubsitesLoaded()
   pagination.page = 1
   syncScopeQuery()
@@ -831,16 +847,36 @@ function openReadStatus(row: Announcement) {
   showReadStatusDialog.value = true
 }
 
-onMounted(async () => {
+function applyScopeFromRouteQuery(): boolean {
   const rawScope = typeof route.query.scope === 'string' ? route.query.scope.trim().toLowerCase() : ''
   const rawSubsiteId = typeof route.query.subsite_id === 'string' ? route.query.subsite_id.trim() : ''
-  if (rawScope === 'subsite' || (/^\d+$/.test(rawSubsiteId) && Number(rawSubsiteId) > 0)) {
-    activeScope.value = 'subsite'
-    if (/^\d+$/.test(rawSubsiteId) && Number(rawSubsiteId) > 0) {
-      filters.subsite_id = rawSubsiteId
-    }
+  const validSubsite = /^\d+$/.test(rawSubsiteId) && Number(rawSubsiteId) > 0 ? rawSubsiteId : ''
+  const nextScope: 'main' | 'subsite' = (rawScope === 'subsite' || validSubsite !== '') ? 'subsite' : 'main'
+  const nextSubsite = nextScope === 'subsite' ? validSubsite : ''
+  const changed = activeScope.value !== nextScope || filters.subsite_id !== nextSubsite
+  activeScope.value = nextScope
+  filters.subsite_id = nextSubsite
+  if (nextScope === 'subsite') {
     void ensureSubsitesLoaded()
   }
+  return changed
+}
+
+watch(
+  [() => route.query.scope, () => route.query.subsite_id],
+  () => {
+    if (applyScopeFromRouteQuery()) {
+      announcements.value = []
+      pagination.total = 0
+      pagination.pages = 0
+      pagination.page = 1
+      void loadAnnouncements()
+    }
+  }
+)
+
+onMounted(async () => {
+  applyScopeFromRouteQuery()
   await loadSubscriptionGroups()
   await loadAnnouncements()
 })

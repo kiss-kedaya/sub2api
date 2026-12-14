@@ -2704,11 +2704,23 @@ type AdminSubsiteDisplayMeta struct {
 }
 
 func (s *SubsiteConsoleService) AdminResolveSubsiteNames(ctx context.Context, subsiteIDs []int64) map[int64]string {
-	meta := s.AdminResolveSubsiteDisplayMeta(ctx, subsiteIDs)
-	out := make(map[int64]string, len(meta))
-	for id, m := range meta {
-		if m.Name != "" {
-			out[id] = m.Name
+	out := make(map[int64]string)
+	repo := s.repo()
+	if repo == nil || len(subsiteIDs) == 0 {
+		return out
+	}
+	seen := make(map[int64]struct{}, len(subsiteIDs))
+	for _, id := range subsiteIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		sub, err := repo.GetSubsiteByID(ctx, id)
+		if err == nil && sub != nil && strings.TrimSpace(sub.SiteName) != "" {
+			out[id] = sub.SiteName
 		}
 	}
 	return out
