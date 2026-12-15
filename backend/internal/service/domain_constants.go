@@ -784,6 +784,17 @@ const SettingKeyUsageUserRankingEnabled = "usage_user_ranking_enabled"
 // custom subsite domains. Empty value falls back to cfg.Subsite.CnameTarget.
 const SettingKeySubsiteCnameTarget = "subsite_cname_target"
 
+// Isolated neutral wildcard base-domain provisioning settings for subsites (Issue #1034).
+const (
+	SettingKeySubsiteWildcardBaseDomains   = "subsite_wildcard_base_domains"
+	SettingKeySubsiteWildcardMaxPerSubsite = "subsite_wildcard_max_per_subsite"
+
+	SubsiteDefaultWildcardMaxPerSubsite = 1
+	SubsiteMinWildcardMaxPerSubsite     = 1
+	SubsiteMaxWildcardMaxPerSubsite     = 10
+	SubsiteMaxWildcardBaseDomains       = 10
+)
+
 // Subsite self-application configuration keys and defaults.
 const (
 	SettingKeySubsiteSelfApplyEnabled       = "subsite_self_apply_enabled"
@@ -844,3 +855,7 @@ const (
 	SettingKeyMaxOutputTokensCapEnabled = "max_output_tokens_cap_enabled"
 	SettingKeyMaxOutputTokensGlobalCap  = "max_output_tokens_global_cap"
 )
+
+// Sanitized in-app release changelog JSON override (Issue #1072).
+// Empty value falls back to the embedded sanitized release notes for the current build.
+const SettingKeyReleaseChangelog = "release_changelog"

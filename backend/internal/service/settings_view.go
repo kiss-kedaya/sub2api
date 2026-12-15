@@ -362,6 +362,9 @@ type SystemSettings struct {
 	// 出站 max_output_tokens 自动钳制保护
 	MaxOutputTokensCapEnabled bool
 	MaxOutputTokensGlobalCap  int
+
+	// 脱敏版应用内版本更新日志（JSON 字符串，空值回退内置摘要）
+	ReleaseChangelog string
 }
 
 type DefaultSubscriptionSetting struct {

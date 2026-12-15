@@ -176,22 +176,25 @@ type subsiteBrandDTO struct {
 }
 
 type subsiteDomainDTO struct {
-	ID              int64      `json:"id"`
-	SubsiteID       int64      `json:"subsite_id"`
-	Domain          string     `json:"domain"`
-	VerifyToken     string     `json:"verify_token"`
-	TXTRecordHost   string     `json:"txt_record_host,omitempty"`
-	CnameTarget     string     `json:"cname_target,omitempty"`
-	DNSVerifiedAt   *time.Time `json:"dns_verified_at,omitempty"`
-	CertStatus      string     `json:"cert_status"`
-	CertError       *string    `json:"cert_error,omitempty"`
-	CertErrorCode   string     `json:"cert_error_code,omitempty"`
-	CertErrorStatus int        `json:"cert_error_status,omitempty"`
-	CertCheckedAt   *time.Time `json:"cert_checked_at,omitempty"`
-	IsPrimary       bool       `json:"is_primary"`
-	Status          string     `json:"status"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID                 int64      `json:"id"`
+	SubsiteID          int64      `json:"subsite_id"`
+	Domain             string     `json:"domain"`
+	DomainType         string     `json:"domain_type"`
+	WildcardBaseDomain string     `json:"wildcard_base_domain,omitempty"`
+	WildcardPrefix     string     `json:"wildcard_prefix,omitempty"`
+	VerifyToken        string     `json:"verify_token"`
+	TXTRecordHost      string     `json:"txt_record_host,omitempty"`
+	CnameTarget        string     `json:"cname_target,omitempty"`
+	DNSVerifiedAt      *time.Time `json:"dns_verified_at,omitempty"`
+	CertStatus         string     `json:"cert_status"`
+	CertError          *string    `json:"cert_error,omitempty"`
+	CertErrorCode      string     `json:"cert_error_code,omitempty"`
+	CertErrorStatus    int        `json:"cert_error_status,omitempty"`
+	CertCheckedAt      *time.Time `json:"cert_checked_at,omitempty"`
+	IsPrimary          bool       `json:"is_primary"`
+	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type subsiteDomainCNAMECheckDTO struct {
@@ -447,23 +450,30 @@ func toSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) subsiteDoma
 		v := d.CertLastError
 		certErr = &v
 	}
+	txtRecordHost := "_kedaya-verify." + d.Domain
+	if d.IsWildcard() {
+		txtRecordHost = ""
+	}
 	return subsiteDomainDTO{
-		ID:              d.ID,
-		SubsiteID:       d.SubsiteID,
-		Domain:          d.Domain,
-		VerifyToken:     d.VerifyToken,
-		TXTRecordHost:   "_kedaya-verify." + d.Domain,
-		CnameTarget:     cnameTarget,
-		DNSVerifiedAt:   d.DNSVerifiedAt,
-		CertStatus:      d.CertStatus,
-		CertError:       certErr,
-		CertErrorCode:   certErrCode,
-		CertErrorStatus: certErrStatus,
-		CertCheckedAt:   d.CertCheckedAt,
-		IsPrimary:       d.IsPrimary,
-		Status:          mapSubsiteDomainStatusToDTO(d.Status),
-		CreatedAt:       d.CreatedAt,
-		UpdatedAt:       d.UpdatedAt,
+		ID:                 d.ID,
+		SubsiteID:          d.SubsiteID,
+		Domain:             d.Domain,
+		DomainType:         d.EffectiveDomainType(),
+		WildcardBaseDomain: d.WildcardBaseDomain,
+		WildcardPrefix:     d.WildcardPrefix,
+		VerifyToken:        d.VerifyToken,
+		TXTRecordHost:      txtRecordHost,
+		CnameTarget:        cnameTarget,
+		DNSVerifiedAt:      d.DNSVerifiedAt,
+		CertStatus:         d.CertStatus,
+		CertError:          certErr,
+		CertErrorCode:      certErrCode,
+		CertErrorStatus:    certErrStatus,
+		CertCheckedAt:      d.CertCheckedAt,
+		IsPrimary:          d.IsPrimary,
+		Status:             mapSubsiteDomainStatusToDTO(d.Status),
+		CreatedAt:          d.CreatedAt,
+		UpdatedAt:          d.UpdatedAt,
 	}
 }
 
@@ -857,14 +867,80 @@ func (h *SubsiteAdminHandler) ListDomains(c *gin.Context) {
 		return
 	}
 	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	wildcardCfg, _ := h.consoleSvc.SubsiteService().ResolveWildcardConfigStrict(c.Request.Context())
 	items := make([]subsiteDomainDTO, 0, len(domains))
+	wildcardUsedCount := 0
 	for _, dom := range domains {
+		if dom.IsWildcard() {
+			wildcardUsedCount++
+		}
 		items = append(items, toSubsiteDomainDTO(dom, cnameTarget))
 	}
+	baseDomains := wildcardCfg.BaseDomains
+	if baseDomains == nil {
+		baseDomains = []string{}
+	}
 	response.Success(c, gin.H{
-		"items":        items,
-		"cname_target": cnameTarget,
+		"items":                    items,
+		"cname_target":             cnameTarget,
+		"wildcard_base_domains":    baseDomains,
+		"wildcard_max_per_subsite": wildcardCfg.MaxPerSubsite,
+		"wildcard_used_count":      wildcardUsedCount,
 	})
+}
+
+// ClaimWildcardDomain POST /api/v1/subsite-admin/domains/wildcard
+func (h *SubsiteAdminHandler) ClaimWildcardDomain(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Prefix     string `json:"prefix" binding:"required"`
+		BaseDomain string `json:"base_domain"`
+		IsPrimary  bool   `json:"is_primary"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	dom, err := h.consoleSvc.ClaimOwnerWildcardDomain(c.Request.Context(), subsite, req.Prefix, req.BaseDomain, req.IsPrimary)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.domain.claim_wildcard", "domain", strconv.FormatInt(dom.ID, 10), map[string]any{
+		"domain":      dom.Domain,
+		"prefix":      dom.WildcardPrefix,
+		"base_domain": dom.WildcardBaseDomain,
+		"is_primary":  dom.IsPrimary,
+	}, ip.GetClientIP(c))
+
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, toSubsiteDomainDTO(*dom, cnameTarget))
+}
+
+// SetPrimaryDomain POST /api/v1/subsite-admin/domains/:id/primary
+func (h *SubsiteAdminHandler) SetPrimaryDomain(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	domainID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	dom, err := h.consoleSvc.SetOwnerPrimaryDomain(c.Request.Context(), subsite, domainID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.domain.set_primary", "domain", strconv.FormatInt(domainID, 10), map[string]any{
+		"domain": dom.Domain,
+	}, ip.GetClientIP(c))
+
+	cnameTarget, _, _ := h.consoleSvc.SubsiteService().ResolveCnameTarget(c.Request.Context())
+	response.Success(c, toSubsiteDomainDTO(*dom, cnameTarget))
 }
 
 // AddDomain POST /api/v1/subsite-admin/domains

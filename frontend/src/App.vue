@@ -8,6 +8,7 @@ import ConfirmHost from '@/components/common/ConfirmHost.vue'
 import StepUpGate from '@/components/auth/StepUpGate.vue'
 import AppUpdateBanner from '@/components/common/AppUpdateBanner.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { stepUpSkipVisible } from '@/composables/useStepUpSkip'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -27,6 +28,7 @@ const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayo
 const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
 const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
 const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
+const ReleaseChangelogModal = defineAsyncComponent(() => import('@/components/common/ReleaseChangelogModal.vue'))
 const StepUpSkipNotice = defineAsyncComponent(() => import('@/components/auth/StepUpSkipNotice.vue'))
 
 type SubscriptionStore = ReturnType<typeof import('@/stores/subscriptions').useSubscriptionStore>
@@ -45,6 +47,7 @@ useClientAnchorNavigation(router)
 useRouteIntentPrefetch(router)
 // 标签页开着不刷新会一直跑旧代码；发现服务端有新版前端就提示，并在下一次跳转时整页加载。
 const appUpdate = useAppUpdate()
+const releaseChangelog = useReleaseChangelog()
 let stopAppUpdate: (() => void) | null = null
 const nuxtUiLocale = useNuxtUiLocale()
 const route = useRoute()
@@ -113,6 +116,7 @@ const showAdminComplianceDialog = computed(
 const hasAnnouncementPopup = computed(() => Boolean(sessionStores.value?.announcements.currentPopup))
 const showStepUpSkipNotice = computed(() => stepUpSkipVisible.value)
 const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
+const showReleaseChangelogModal = computed(() => releaseChangelog.modalOpen.value)
 
 watch(
   [
@@ -402,8 +406,9 @@ onMounted(async () => {
     <StepUpGate />
     <!-- 5 分钟免授权窗口内跳过 2FA 时，右下角展示「已跳过 + 剩余倒计时」 -->
     <StepUpSkipNotice v-if="showStepUpSkipNotice" />
-    <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 -->
+    <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 + 脱敏更新日志弹窗 -->
     <AppUpdateBanner />
     <AppUpdateDialog v-if="showAppUpdateDialog" />
+    <ReleaseChangelogModal v-if="showReleaseChangelogModal" />
   </UApp>
 </template>

@@ -26,6 +26,9 @@ const (
 	SubsiteDomainStatusDisabled    = "disabled"
 	SubsiteDomainStatusRevoked     = "revoked"
 
+	SubsiteDomainTypeCustom   = "custom"
+	SubsiteDomainTypeWildcard = "wildcard"
+
 	SubsiteCertStatusPendingDNS  = "pending_dns"
 	SubsiteCertStatusPendingCert = "pending_cert"
 	SubsiteCertStatusActive      = "active"
@@ -114,6 +117,13 @@ var (
 	ErrSubsiteDomainExists                   = infraerrors.Conflict("SUBSITE_DOMAIN_EXISTS", "domain is already registered")
 	ErrSubsiteDomainNotFound                 = infraerrors.NotFound("SUBSITE_DOMAIN_NOT_FOUND", "subsite domain not found")
 	ErrSubsiteDomainNotVerified              = infraerrors.Forbidden("SUBSITE_DOMAIN_NOT_VERIFIED", "subsite domain dns ownership is not verified")
+	ErrSubsiteWildcardNotConfigured          = infraerrors.BadRequest("SUBSITE_WILDCARD_NOT_CONFIGURED", "wildcard subdomain provisioning is not enabled")
+	ErrSubsiteWildcardBaseDomainInvalid      = infraerrors.BadRequest("SUBSITE_WILDCARD_BASE_DOMAIN_INVALID", "invalid wildcard base domain")
+	ErrSubsiteWildcardBaseDomainMainSite     = infraerrors.BadRequest("SUBSITE_WILDCARD_BASE_DOMAIN_MAIN_SITE", "wildcard base domain must be isolated from main-site and reserved domains")
+	ErrSubsiteWildcardBaseDomainNotAllowed   = infraerrors.BadRequest("SUBSITE_WILDCARD_BASE_DOMAIN_NOT_ALLOWED", "selected wildcard base domain is not enabled")
+	ErrSubsiteWildcardPrefixInvalid          = infraerrors.BadRequest("SUBSITE_WILDCARD_PREFIX_INVALID", "prefix must be 3-32 lowercase letters, digits, or hyphens without leading/trailing hyphens")
+	ErrSubsiteWildcardPrefixReserved         = infraerrors.BadRequest("SUBSITE_WILDCARD_PREFIX_RESERVED", "prefix is reserved and cannot be claimed")
+	ErrSubsiteWildcardQuotaExceeded          = infraerrors.BadRequest("SUBSITE_WILDCARD_QUOTA_EXCEEDED", "wildcard subdomain quota exceeded for this subsite")
 	ErrSubsiteTLSAskDenied                   = infraerrors.Forbidden("SUBSITE_TLS_ASK_DENIED", "tls certificate issuance denied")
 	ErrSubsiteBrandURLInvalid                = infraerrors.BadRequest("SUBSITE_BRAND_URL_INVALID", "invalid subsite brand url")
 	ErrSubsiteOAuthTicketInvalid             = infraerrors.Unauthorized("OAUTH_TICKET_INVALID", "oauth exchange ticket is invalid or expired")

@@ -1,0 +1,28 @@
+{
+  "published_at": "2026-12-15",
+  "summary_zh": "本次更新带来了内置脱敏更新日志展示、控制台体验优化与多项稳定性修复。",
+  "summary_en": "This update brings in-app release notes, console experience improvements, and stability fixes.",
+  "items": [
+    {
+      "category": "feature",
+      "title_zh": "工作台内置版本更新日志",
+      "title_en": "In-app release changelog",
+      "detail_zh": "页面检测到新版本提示刷新时，可直接点击查看本次新增功能与修复摘要；刷新后也可随时在个人菜单中回顾。",
+      "detail_en": "Preview newly added features and fixes right from the version refresh banner before reloading, or revisit them anytime from the account menu."
+    },
+    {
+      "category": "improvement",
+      "title_zh": "控制台交互与加载性能持续优化",
+      "title_en": "Console responsiveness and loading optimizations",
+      "detail_zh": "优化面板首屏渲染、用量统计聚合与静态资源缓存，减少高峰期等待与重复请求。",
+      "detail_en": "Improved initial page rendering, usage aggregation, and static asset caching for smoother navigation during peak traffic."
+    },
+    {
+      "category": "fix",
+      "title_zh": "修复多场景边界展示与稳定性问题",
+      "title_en": "Edge-case display and reliability fixes",
+      "detail_zh": "修复若干界面暗浅色对比度、移动端布局适配与状态同步异常问题。",
+      "detail_en": "Resolved dark/light contrast inconsistencies, mobile layout clipping, and status sync edge cases across console views."
+    }
+  ]
+}

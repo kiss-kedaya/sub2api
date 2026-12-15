@@ -902,7 +902,8 @@ func scanSubsiteDomainRow(scanner interface{ Scan(...any) error }) (*service.Sub
 	var d service.SubsiteDomain
 	var dnsVerifiedAt, certCheckedAt sql.NullTime
 	err := scanner.Scan(
-		&d.ID, &d.SubsiteID, &d.Domain, &d.VerifyToken,
+		&d.ID, &d.SubsiteID, &d.Domain, &d.DomainType, &d.WildcardBaseDomain, &d.WildcardPrefix,
+		&d.VerifyToken,
 		&dnsVerifiedAt, &d.CertStatus, &d.CertLastError, &certCheckedAt,
 		&d.IsPrimary, &d.Status, &d.CreatedAt, &d.UpdatedAt,
 	)
@@ -911,6 +912,9 @@ func scanSubsiteDomainRow(scanner interface{ Scan(...any) error }) (*service.Sub
 			return nil, service.ErrSubsiteDomainNotFound
 		}
 		return nil, err
+	}
+	if strings.TrimSpace(d.DomainType) == "" {
+		d.DomainType = service.SubsiteDomainTypeCustom
 	}
 	if dnsVerifiedAt.Valid {
 		t := dnsVerifiedAt.Time
@@ -924,7 +928,8 @@ func scanSubsiteDomainRow(scanner interface{ Scan(...any) error }) (*service.Sub
 }
 
 const subsiteDomainSelectCols = `
-	SELECT id, subsite_id, domain, verify_token, dns_verified_at,
+	SELECT id, subsite_id, domain, domain_type, wildcard_base_domain, wildcard_prefix,
+	       verify_token, dns_verified_at,
 	       cert_status, cert_last_error, cert_checked_at,
 	       is_primary, status, created_at, updated_at
 	  FROM subsite_domains`
@@ -933,11 +938,12 @@ func (r *subsiteRepository) CreateDomain(ctx context.Context, d *service.Subsite
 	if r == nil || r.db == nil {
 		return errors.New("subsite repository unavailable")
 	}
+	domainType := d.EffectiveDomainType()
 	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_domains (subsite_id, domain, verify_token, cert_status, is_primary, status)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO subsite_domains (subsite_id, domain, domain_type, wildcard_base_domain, wildcard_prefix, verify_token, dns_verified_at, cert_status, is_primary, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id, created_at, updated_at`,
-		d.SubsiteID, d.Domain, d.VerifyToken, d.CertStatus, d.IsPrimary, d.Status,
+		d.SubsiteID, d.Domain, domainType, d.WildcardBaseDomain, d.WildcardPrefix, d.VerifyToken, d.DNSVerifiedAt, d.CertStatus, d.IsPrimary, d.Status,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		if isPGUniqueViolation(err) {
@@ -945,7 +951,87 @@ func (r *subsiteRepository) CreateDomain(ctx context.Context, d *service.Subsite
 		}
 		return fmt.Errorf("insert subsite domain: %w", err)
 	}
+	d.DomainType = domainType
 	return nil
+}
+
+// CreateWildcardDomainAtomic enforces per-subsite wildcard quota, global domain uniqueness,
+// and atomic primary-domain switching under a parent subsite FOR UPDATE row lock.
+func (r *subsiteRepository) CreateWildcardDomainAtomic(
+	ctx context.Context,
+	d *service.SubsiteDomain,
+	maxPerSubsite int,
+	setPrimaryIfEmpty bool,
+) error {
+	if r == nil || r.db == nil {
+		return errors.New("subsite repository unavailable")
+	}
+	if maxPerSubsite <= 0 {
+		maxPerSubsite = service.SubsiteDefaultWildcardMaxPerSubsite
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var lockedSubsiteID int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM subsites WHERE id = $1 FOR UPDATE`, d.SubsiteID).Scan(&lockedSubsiteID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrSubsiteNotFound
+		}
+		return err
+	}
+
+	var existingWildcardCount int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM subsite_domains WHERE subsite_id = $1 AND domain_type = $2`,
+		d.SubsiteID, service.SubsiteDomainTypeWildcard,
+	).Scan(&existingWildcardCount); err != nil {
+		return fmt.Errorf("count wildcard domains: %w", err)
+	}
+	if existingWildcardCount >= maxPerSubsite {
+		return service.ErrSubsiteWildcardQuotaExceeded
+	}
+
+	wantPrimary := d.IsPrimary
+	if !wantPrimary && setPrimaryIfEmpty {
+		var existingPrimaryCount int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM subsite_domains WHERE subsite_id = $1 AND is_primary = TRUE AND status = $2`,
+			d.SubsiteID, service.SubsiteDomainStatusActive,
+		).Scan(&existingPrimaryCount); err != nil {
+			return fmt.Errorf("check primary active domain: %w", err)
+		}
+		wantPrimary = existingPrimaryCount == 0
+	}
+	if wantPrimary {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE subsite_domains SET is_primary = FALSE, updated_at = NOW() WHERE subsite_id = $1 AND is_primary = TRUE`,
+			d.SubsiteID,
+		); err != nil {
+			return err
+		}
+	}
+
+	d.DomainType = service.SubsiteDomainTypeWildcard
+	d.IsPrimary = wantPrimary
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO subsite_domains (subsite_id, domain, domain_type, wildcard_base_domain, wildcard_prefix, verify_token, dns_verified_at, cert_status, is_primary, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		 RETURNING id, created_at, updated_at`,
+		d.SubsiteID, d.Domain, d.DomainType, d.WildcardBaseDomain, d.WildcardPrefix, d.VerifyToken, d.DNSVerifiedAt, d.CertStatus, d.IsPrimary, d.Status,
+	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		if isPGUniqueViolation(err) {
+			return service.ErrSubsiteDomainExists
+		}
+		return fmt.Errorf("insert wildcard subsite domain: %w", err)
+	}
+
+	return tx.Commit()
 }
 
 func (r *subsiteRepository) GetDomainByID(ctx context.Context, id int64) (*service.SubsiteDomain, error) {

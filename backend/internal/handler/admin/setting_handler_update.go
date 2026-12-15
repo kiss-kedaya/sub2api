@@ -422,8 +422,9 @@ type UpdateSettingsRequest struct {
 	ZeroOutputCancelGuardHourlyThreshold *int     `json:"zero_output_cancel_guard_hourly_threshold"`
 	ZeroOutputCancelGuardRatioThreshold  *float64 `json:"zero_output_cancel_guard_ratio_threshold"`
 
-	MaxOutputTokensCapEnabled *bool `json:"max_output_tokens_cap_enabled"`
-	MaxOutputTokensGlobalCap  *int  `json:"max_output_tokens_global_cap"`
+	MaxOutputTokensCapEnabled *bool   `json:"max_output_tokens_cap_enabled"`
+	MaxOutputTokensGlobalCap  *int    `json:"max_output_tokens_global_cap"`
+	ReleaseChangelog          *string `json:"release_changelog"`
 }
 
 // UpdateSettings 更新系统设置
@@ -773,6 +774,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		omitted[service.SettingKeyMaxOutputTokensGlobalCap] = struct{}{}
 	} else if *req.MaxOutputTokensGlobalCap < service.MinMaxOutputTokensGlobalCap || *req.MaxOutputTokensGlobalCap > service.MaxMaxOutputTokensGlobalCap {
 		response.BadRequest(c, fmt.Sprintf("max_output_tokens_global_cap must be between %d and %d", service.MinMaxOutputTokensGlobalCap, service.MaxMaxOutputTokensGlobalCap))
+		return
+	}
+	if req.ReleaseChangelog == nil {
+		omitted[service.SettingKeyReleaseChangelog] = struct{}{}
+	} else if _, err := service.NormalizeReleaseChangelogSettingJSON(*req.ReleaseChangelog); err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
@@ -2149,6 +2156,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.MaxOutputTokensGlobalCap
 		}(),
+		ReleaseChangelog: func() string {
+			if req.ReleaseChangelog != nil {
+				return strings.TrimSpace(*req.ReleaseChangelog)
+			}
+			return previousSettings.ReleaseChangelog
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -3012,6 +3025,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 		MaxOutputTokensCapEnabled: updatedSettings.MaxOutputTokensCapEnabled,
 		MaxOutputTokensGlobalCap:  updatedSettings.MaxOutputTokensGlobalCap,
+		ReleaseChangelog:          updatedSettings.ReleaseChangelog,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

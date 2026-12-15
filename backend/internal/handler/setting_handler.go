@@ -653,6 +653,23 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 	return snap, degraded, nil
 }
 
+// GetReleaseChangelog 获取脱敏版版本更新日志（分站域名下严格零痕迹过滤且省略平台版本号）
+// GET /api/v1/settings/release-changelog
+func (h *SettingHandler) GetReleaseChangelog(c *gin.Context) {
+	middleware2.AppendVaryHeader(c, "Host")
+	middleware2.AppendVaryHeader(c, "Accept-Encoding")
+	c.Header("Cache-Control", "public, max-age=30")
+
+	var changelog *service.ReleaseChangelog
+	if h != nil {
+		changelog = h.settingService.GetReleaseChangelog(c.Request.Context(), h.version)
+	} else {
+		var nilSvc *service.SettingService
+		changelog = nilSvc.GetReleaseChangelog(c.Request.Context(), "")
+	}
+	writeDynamicJSONWithETagAndGzip(c, changelog)
+}
+
 // GetCustomEndpoints returns admin-configured extra API endpoints only to users
 // whose cumulative successful recharge has reached the configured threshold.
 // Subsite domains and subsite-attributed users never receive main-site custom endpoints.

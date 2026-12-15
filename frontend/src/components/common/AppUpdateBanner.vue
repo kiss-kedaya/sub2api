@@ -3,9 +3,15 @@
 // 下一次页面跳转时会直接整页加载，所以用户最多看到它一小会儿（见 useAppUpdate）。
 import { useI18n } from 'vue-i18n'
 import { useAppUpdate } from '@/composables/useAppUpdate'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 
 const { t } = useI18n()
 const { updateAvailable, reloadNow } = useAppUpdate()
+const { openChangelog } = useReleaseChangelog()
+
+function handleViewChangelog() {
+  void openChangelog({ force: true })
+}
 </script>
 
 <template>
@@ -18,14 +24,24 @@ const { updateAvailable, reloadNow } = useAppUpdate()
       data-testid="app-update-banner"
     >
       <span class="app-update-text">{{ t('appUpdate.available') }}</span>
-      <button
-        type="button"
-        class="app-update-action"
-        data-testid="app-update-refresh"
-        @click="reloadNow"
-      >
-        {{ t('appUpdate.refresh') }}
-      </button>
+      <div class="app-update-actions">
+        <button
+          type="button"
+          class="app-update-changelog"
+          data-testid="app-update-changelog"
+          @click="handleViewChangelog"
+        >
+          {{ t('appUpdate.whatsNew') }}
+        </button>
+        <button
+          type="button"
+          class="app-update-action"
+          data-testid="app-update-refresh"
+          @click="reloadNow"
+        >
+          {{ t('appUpdate.refresh') }}
+        </button>
+      </div>
     </div>
   </Transition>
 </template>
@@ -39,8 +55,10 @@ const { updateAvailable, reloadNow } = useAppUpdate()
   bottom: 1rem;
   z-index: 60;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  justify-content: center;
+  gap: 0.5rem 0.75rem;
   width: max-content;
   max-width: calc(100vw - 2rem);
   margin-inline: auto;
@@ -59,6 +77,42 @@ const { updateAvailable, reloadNow } = useAppUpdate()
 .app-update-text {
   min-width: 0;
   color: var(--ui-text-highlighted);
+}
+
+.app-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+.app-update-changelog {
+  flex-shrink: 0;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ui-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-primary) 35%, transparent);
+  transition:
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.app-update-changelog:hover {
+  background: color-mix(in srgb, var(--ui-primary) 10%, transparent);
+}
+
+.app-update-changelog:active {
+  transform: scale(0.97);
+}
+
+.app-update-changelog:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
 }
 
 .app-update-action {
@@ -83,6 +137,13 @@ const { updateAvailable, reloadNow } = useAppUpdate()
   outline-offset: 2px;
 }
 
+@media (max-width: 639px) {
+  .app-update-bar {
+    border-radius: 1rem;
+    padding: 0.625rem 0.75rem;
+  }
+}
+
 /* 入场只淡入并上移 8px；它不会自己消失，所以没有离场动画。 */
 .app-update-enter-active {
   transition:
@@ -104,10 +165,12 @@ const { updateAvailable, reloadNow } = useAppUpdate()
     transform: none;
   }
 
+  .app-update-changelog,
   .app-update-action {
     transition: none;
   }
 
+  .app-update-changelog:active,
   .app-update-action:active {
     transform: none;
   }

@@ -132,6 +132,94 @@
           </div>
         </div>
 
+        <!-- Isolated Neutral Wildcard Base Domains Config Card -->
+        <div class="surface-card space-y-3 p-4" data-testid="admin-wildcard-config-card">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-semibold text-highlighted">{{ t('admin.subsites.wildcardConfig.title') }}</span>
+              <UBadge
+                :color="cnameConfig.wildcard_base_domains?.length ? 'success' : 'neutral'"
+                variant="subtle"
+                size="xs"
+                data-testid="admin-wildcard-status-badge"
+              >
+                {{
+                  cnameConfig.wildcard_base_domains?.length
+                    ? t('admin.subsites.wildcardConfig.configuredBadge', { count: cnameConfig.wildcard_base_domains.length })
+                    : t('admin.subsites.wildcardConfig.unconfiguredBadge')
+                }}
+              </UBadge>
+            </div>
+          </div>
+
+          <p class="text-xs text-muted">{{ t('admin.subsites.wildcardConfig.description') }}</p>
+
+          <UAlert
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-shield-alert"
+            :title="t('admin.subsites.wildcardConfig.securityWarningTitle')"
+            :description="t('admin.subsites.wildcardConfig.securityWarningDesc')"
+            data-testid="admin-wildcard-security-warning"
+          />
+
+          <form
+            class="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_14rem_auto] lg:items-end"
+            @submit.prevent="handleSaveWildcardConfig"
+          >
+            <UFormField
+              :label="t('admin.subsites.wildcardConfig.baseDomainsLabel')"
+              :hint="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+            >
+              <UTextarea
+                v-model="wildcardBaseDomainsInput"
+                :rows="2"
+                class="w-full font-mono text-xs"
+                :placeholder="t('admin.subsites.wildcardConfig.baseDomainsPlaceholder')"
+                data-testid="admin-wildcard-base-domains-input"
+              />
+            </UFormField>
+
+            <UFormField :label="t('admin.subsites.wildcardConfig.maxPerSubsiteLabel')">
+              <UInput
+                v-model="wildcardMaxPerSubsiteInput"
+                type="number"
+                min="1"
+                max="10"
+                step="1"
+                class="w-full"
+                data-testid="admin-wildcard-max-per-subsite-input"
+              />
+            </UFormField>
+
+            <UButton
+              type="submit"
+              color="primary"
+              class="shrink-0 justify-center"
+              :loading="savingWildcardConfig"
+              :label="t('admin.subsites.wildcardConfig.save')"
+              data-testid="admin-wildcard-config-save"
+            />
+          </form>
+
+          <div
+            v-if="cnameConfig.wildcard_base_domains?.length"
+            class="flex flex-wrap items-center gap-1.5"
+            data-testid="admin-wildcard-active-chips"
+          >
+            <UBadge
+              v-for="domain in cnameConfig.wildcard_base_domains"
+              :key="domain"
+              color="primary"
+              variant="outline"
+              size="xs"
+              class="font-mono"
+            >
+              *.{{ domain }}
+            </UBadge>
+          </div>
+        </div>
+
         <!-- Self-Service Application Config Card -->
         <div class="surface-card space-y-3 p-4" data-testid="admin-subsite-apply-config-card">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1469,6 +1557,15 @@
             <div class="min-w-0 space-y-1">
               <div class="flex flex-wrap items-center gap-2">
                 <code class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">{{ dom.domain }}</code>
+                <UBadge
+                  v-if="dom.domain_type === 'wildcard'"
+                  color="info"
+                  variant="subtle"
+                  size="xs"
+                  data-testid="admin-domain-wildcard-badge"
+                >
+                  {{ t('admin.subsites.domainsDialog.wildcardBadge') }}
+                </UBadge>
                 <UBadge :color="subsiteDomainStatusColor(dom.status)" variant="subtle" size="xs">
                   {{ t(`subsiteAdmin.domains.domainStatus.${dom.status}`) }}
                 </UBadge>
@@ -2358,8 +2455,11 @@ const cnameConfigLoaded = ref(false)
 const cnameGuideOpen = ref(false)
 const confirmClearCnameOpen = ref(false)
 const savingCnameConfig = ref(false)
+const savingWildcardConfig = ref(false)
 const savingSelfApplyConfig = ref(false)
 const cnameTargetInput = ref('')
+const wildcardBaseDomainsInput = ref('')
+const wildcardMaxPerSubsiteInput = ref('1')
 const cnameConfig = reactive<AdminSubsiteConfig>({
   cname_target: '',
   db_cname_target: '',
@@ -2371,6 +2471,8 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   min_total_recharged: 1000,
   balance_fee: 188,
   min_withdrawal_amount: 10,
+  wildcard_base_domains: [],
+  wildcard_max_per_subsite: 1,
 })
 
 const minWithdrawalInConfig = ref(false)
@@ -2409,6 +2511,61 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
   selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
 }
 
+function syncWildcardConfigState(cfg: AdminSubsiteConfig) {
+  const list = Array.isArray(cfg.wildcard_base_domains)
+    ? cfg.wildcard_base_domains.map((item) => item.trim().toLowerCase()).filter(Boolean)
+    : []
+  const maxPer =
+    typeof cfg.wildcard_max_per_subsite === 'number' && Number.isFinite(cfg.wildcard_max_per_subsite) && cfg.wildcard_max_per_subsite >= 1
+      ? Math.trunc(cfg.wildcard_max_per_subsite)
+      : 1
+  cnameConfig.wildcard_base_domains = list
+  cnameConfig.wildcard_max_per_subsite = maxPer
+  wildcardBaseDomainsInput.value = list.join('\n')
+  wildcardMaxPerSubsiteInput.value = String(maxPer)
+}
+
+async function handleSaveWildcardConfig() {
+  const rawEntries = wildcardBaseDomainsInput.value
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const entry of rawEntries) {
+    const clean = normalizeAndValidateSubsiteDomain(entry)
+    if (!clean) {
+      appStore.showError(t('admin.subsites.wildcardConfig.invalidDomain', { domain: entry }))
+      return
+    }
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      normalized.push(clean)
+    }
+  }
+  const rawMax = String(wildcardMaxPerSubsiteInput.value ?? '').trim()
+  const parsedMax = Number(rawMax)
+  if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 10) {
+    appStore.showError(t('admin.subsites.wildcardConfig.invalidMaxPerSubsite'))
+    return
+  }
+
+  savingWildcardConfig.value = true
+  try {
+    const cfg = await subsitesAPI.updateConfig({
+      wildcard_base_domains: normalized,
+      wildcard_max_per_subsite: parsedMax,
+    })
+    syncWildcardConfigState(cfg)
+    appStore.showSuccess(t('admin.subsites.wildcardConfig.saveSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingWildcardConfig.value = false
+  }
+}
+
 async function loadSubsiteConfig() {
   try {
     const cfg = await subsitesAPI.getConfig()
@@ -2421,6 +2578,7 @@ async function loadSubsiteConfig() {
       typeof cfg.edge_secret_configured === 'boolean' ? cfg.edge_secret_configured : undefined
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
     syncSelfApplyState(cfg)
+    syncWildcardConfigState(cfg)
     cnameConfigLoaded.value = true
   } catch (error) {
     // Do NOT mark cnameConfigLoaded = true on failure; avoids flashing a false-positive unset warning banner.

@@ -786,6 +786,7 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	maxOutCap := parseMaxOutputTokensCapSettings(settings)
 	result.MaxOutputTokensCapEnabled = maxOutCap.Enabled
 	result.MaxOutputTokensGlobalCap = maxOutCap.GlobalCap
+	result.ReleaseChangelog = strings.TrimSpace(settings[SettingKeyReleaseChangelog])
 
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{

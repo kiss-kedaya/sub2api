@@ -424,6 +424,29 @@ func (s *SubsiteConsoleService) AddOwnerDomain(ctx context.Context, subsite *Sub
 	return dom, nil
 }
 
+func (s *SubsiteConsoleService) ClaimOwnerWildcardDomain(
+	ctx context.Context,
+	subsite *Subsite,
+	prefix string,
+	baseDomain string,
+	isPrimary bool,
+) (*SubsiteDomain, error) {
+	if s == nil || s.subsiteService == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	return s.subsiteService.ClaimWildcardDomain(ctx, subsite.ID, prefix, baseDomain, isPrimary)
+}
+
+func (s *SubsiteConsoleService) SetOwnerPrimaryDomain(ctx context.Context, subsite *Subsite, domainID int64) (*SubsiteDomain, error) {
+	if s == nil || s.subsiteService == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if err := s.subsiteService.SetPrimaryDomain(ctx, subsite.ID, domainID); err != nil {
+		return nil, err
+	}
+	return s.repo().GetDomainByID(ctx, domainID)
+}
+
 func (s *SubsiteConsoleService) VerifyOwnerDomainDNS(ctx context.Context, subsite *Subsite, domainID int64) (*SubsiteDomain, bool, string, string, error) {
 	if s == nil || s.subsiteService == nil || subsite == nil {
 		return nil, false, "", "", ErrServiceUnavailable

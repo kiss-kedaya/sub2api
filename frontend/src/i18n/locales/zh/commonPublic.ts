@@ -569,6 +569,21 @@ export default {
   appUpdate: {
     available: '发现新版本，刷新后才能继续正常使用',
     refresh: '立即刷新',
+    whatsNew: '查看更新日志',
+    changelogTitle: '版本更新日志',
+    changelogDescription: '了解本次新增功能、体验优化与问题修复。',
+    changelogEmpty: '当前版本暂无额外更新说明。',
+    changelogLoadError: '加载更新日志失败，请稍后重试。',
+    changelogRetry: '重试',
+    changelogClose: '关闭',
+    changelogGotIt: '知道了',
+    changelogRefreshToApply: '立即刷新体验',
+    categories: {
+      feature: '新增',
+      improvement: '优化',
+      fix: '修复',
+      security: '安全'
+    },
     dialogTitle: '页面已更新，请先刷新',
     dialogDescription: '你打开的是旧版本页面，继续操作可能失败或看不到最新功能。刷新只需要一秒。',
     dialogHint: '刷新后仍看到这条？请强制刷新：Ctrl+F5，Mac 用 Cmd+Shift+R。',
