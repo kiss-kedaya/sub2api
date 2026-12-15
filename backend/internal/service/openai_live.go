@@ -941,7 +941,7 @@ func newLiveModelPresentation(record *LiveCallRecord) *liveModelPresentation {
 }
 
 func (p *liveModelPresentation) observeClient(payload []byte) error {
-	if !gjson.ValidBytes(payload) {
+	if !validJSON(payload) {
 		return nil
 	}
 	p.mu.Lock()

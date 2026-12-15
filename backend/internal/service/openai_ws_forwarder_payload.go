@@ -236,7 +236,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayloadRaw(reqBody []byte, acc
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	}
-	if !gjson.ValidBytes(payload) || !gjson.ParseBytes(payload).IsObject() {
+	if !validJSON(payload) || !gjson.ParseBytes(payload).IsObject() {
 		return nil, errors.New("openai websocket payload must be a JSON object")
 	}
 

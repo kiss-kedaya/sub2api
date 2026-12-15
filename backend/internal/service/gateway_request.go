@@ -25,6 +25,15 @@ import (
 // duplicate lets the upstream model diverge from the billed model.
 var ErrDuplicateModelField = errors.New("duplicate model field in request body")
 
+// MaxGatewayModelNameLength bounds inbound model identifiers accepted at gateway
+// ingress to prevent unbounded string retention across billing warnings, logs,
+// and per-model caches.
+const MaxGatewayModelNameLength = 256
+
+// ErrModelNameTooLong is returned when an inbound request specifies a model
+// name exceeding MaxGatewayModelNameLength bytes.
+var ErrModelNameTooLong = errors.New("model name exceeds maximum length of 256 bytes")
+
 // hasDuplicateTopLevelKey reports whether the top-level JSON object declares key
 // more than once (case-insensitively). Reuses the already-parsed gjson view, so
 // it costs no extra decode on the hot path.
@@ -311,9 +320,10 @@ func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) erro
 
 	bodyBytes := parsed.Body.Bytes()
 	// Keep the hard JSON validity gate: callers rely on rejecting malformed
-	// bodies before any downstream rewrite runs. validJSON is exact RFC 8259
-	// SWAR validation; fall back to gjson.ValidBytes only when validJSON rejects.
-	if !validJSON(bodyBytes) && !gjson.ValidBytes(bodyBytes) {
+	// or over-nested bodies before any downstream rewrite runs. validJSON is
+	// bounded iterative RFC 8259 SWAR validation (never fall back to recursive
+	// gjson.ValidBytes, which can stack-overflow on deeply nested payloads).
+	if !validJSON(bodyBytes) {
 		return DescribeInvalidJSON(bodyBytes)
 	}
 	clearGatewayRequestDerivedState(parsed)
@@ -336,7 +346,13 @@ func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) erro
 		if scan.modelType != '"' {
 			return fmt.Errorf("invalid model field type")
 		}
+		if len(scan.modelRaw) > MaxGatewayModelNameLength*6+2 {
+			return ErrModelNameTooLong
+		}
 		parsed.Model = rawJSONString(scan.modelRaw)
+		if len(parsed.Model) > MaxGatewayModelNameLength {
+			return ErrModelNameTooLong
+		}
 		if protocol == domain.PlatformAnthropic {
 			normalizedModel := normalizeClaudeCodeLongContextModel(parsed.Model)
 			if normalizedModel != parsed.Model {

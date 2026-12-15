@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -863,5 +864,80 @@ func TestCaptureGeminiPromptFeedbackBlockReasonAndPresetFiller(t *testing.T) {
 		require.NotNil(t, snap)
 		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
 		require.Zero(t, snap.DeliveredContentBytes)
+	})
+}
+
+func TestCapture_NonHTTPRequestWrittenAndFrames(t *testing.T) {
+	t.Run("relay keepalives stay none while sequenced keepalive and response.created advance to accepted", func(t *testing.T) {
+		cap := NewCapture()
+		cap.SetRelayKeepaliveEvents([]string{"vendor.custom_ping"})
+		ctx := WithCapture(context.Background(), cap)
+		ResetNonHTTPAttempt(ctx, 501)
+
+		// Before request write: RequestWritten=false, progress=none.
+		snap := cap.Snapshot(0, false)
+		require.False(t, snap.RequestWritten)
+		require.Equal(t, UpstreamProgressNone, snap.UpstreamProgress)
+
+		MarkNonHTTPRequestWritten(ctx)
+		ObserveNonHTTPFrame(ctx, "response.relay_ready", false)
+		ObserveNonHTTPFrame(ctx, "codex.client.keepalive", false)
+		ObserveNonHTTPFrame(ctx, "ping", false)
+		ObserveNonHTTPFrame(ctx, "keepalive", false)
+		ObserveNonHTTPFrame(ctx, "vendor.custom_ping", false)
+		ObserveNonHTTPPayload(ctx, "keepalive", []byte(`{"type":"keepalive"}`))
+
+		snap = cap.Snapshot(0, false)
+		require.True(t, snap.RequestWritten)
+		require.Equal(t, UpstreamProgressNone, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+
+		// Sequenced keepalive advances to accepted.
+		ObserveNonHTTPPayload(ctx, "keepalive", []byte(`{"type":"keepalive","sequence_number":1}`))
+		snap = cap.Snapshot(0, false)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Zero(t, snap.DeliveredContentBytes)
+
+		// Direct ObserveNonHTTPFrame with response.created on a fresh capture also advances to accepted.
+		cap2 := NewCapture()
+		cap2.ResetNonHTTPAttempt(502)
+		cap2.ObserveNonHTTPFrame("response.created", false)
+		snap2 := cap2.Snapshot(0, false)
+		require.True(t, snap2.RequestWritten)
+		require.Equal(t, UpstreamProgressAccepted, snap2.UpstreamProgress)
+		require.Zero(t, snap2.DeliveredContentBytes)
+
+		// Whitespace-only reasoning summary delta stays accepted, not delivered.
+		cap2.ObserveNonHTTPPayload("response.reasoning_summary_text.delta", []byte(`{"type":"response.reasoning_summary_text.delta","delta":"   "}`))
+		snap2 = cap2.Snapshot(0, false)
+		require.Equal(t, UpstreamProgressAccepted, snap2.UpstreamProgress)
+		require.Zero(t, snap2.DeliveredContentBytes)
+
+		// Delivered text advances to delivered.
+		cap2.ObserveNonHTTPFrame("response.output_text.delta", true)
+		snap2 = cap2.Snapshot(0, false)
+		require.Equal(t, UpstreamProgressDelivered, snap2.UpstreamProgress)
+		require.Positive(t, snap2.DeliveredContentBytes)
+	})
+
+	t.Run("concurrent mark and observe is race-free", func(t *testing.T) {
+		cap := NewCapture()
+		cap.ResetNonHTTPAttempt(777)
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cap.MarkNonHTTPRequestWritten()
+				cap.ObserveNonHTTPFrame("response.in_progress", false)
+				cap.ObserveNonHTTPPayload("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"ok"}`))
+				_ = cap.Snapshot(0, false)
+			}()
+		}
+		wg.Wait()
+		snap := cap.Snapshot(0, false)
+		require.True(t, snap.RequestWritten)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Positive(t, snap.DeliveredContentBytes)
 	})
 }

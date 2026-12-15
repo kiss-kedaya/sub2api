@@ -52,7 +52,7 @@ func prepareDeepSeekHostedSearchRequest(body []byte) ([]byte, bool, error) {
 // native search supported. Only the additional gateway-owned Fetch tool is
 // omitted; existing client functions and ordinary history are not removed.
 func prepareDeepSeekHostedSearchRequestWithToolInjection(body []byte, injectTools bool) ([]byte, bool, error) {
-	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+	if !validJSON(body) || !gjson.ParseBytes(body).IsObject() {
 		return body, false, fmt.Errorf("deepseek hosted search: request must be a JSON object")
 	}
 	disabled := gjson.GetBytes(body, "tool_choice").String() == "none"
@@ -345,7 +345,7 @@ func repairDeepSeekMissingToolOutputsCtx(c *gin.Context, body []byte) ([]byte, b
 		if !top.Valid() {
 			return body, false, nil
 		}
-	} else if !validJSON(body) && !gjson.ValidBytes(body) {
+	} else if !validJSON(body) {
 		return body, false, nil
 	}
 	next, changed := patch.apply()
@@ -910,7 +910,7 @@ func deepSeekHostedSearchHistoryMessage(item gjson.Result) map[string]any {
 // Build the next stateless model request without flattening native reasoning,
 // encrypted_content, function calls, or unrelated client tools into text.
 func deepSeekHostedSearchNextRequestWithFetch(request, response []byte, outputs map[string]string, ownFetch bool) ([]byte, error) {
-	if !gjson.ValidBytes(request) || !gjson.ParseBytes(request).IsObject() || !gjson.ValidBytes(response) {
+	if !validJSON(request) || !gjson.ParseBytes(request).IsObject() || !validJSON(response) {
 		return nil, fmt.Errorf("deepseek hosted search: invalid continuation JSON")
 	}
 	input := gjson.GetBytes(request, "input")

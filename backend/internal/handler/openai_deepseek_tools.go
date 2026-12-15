@@ -105,7 +105,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
-	if !mediaTool && !gjson.ValidBytes(body) {
+	if !mediaTool && !service.ValidJSONBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
@@ -429,7 +429,7 @@ func readDeepSeekToolBody(c *gin.Context, path string) ([]byte, error) {
 		return nil, &deepSeekToolBodyError{"Request body is empty"}
 	}
 	if path == service.DeepSeekToolsPathTTS {
-		if !gjson.ValidBytes(body) {
+		if !service.ValidJSONBytes(body) {
 			return nil, &deepSeekToolBodyError{"Invalid JSON request body"}
 		}
 		textFields := 0

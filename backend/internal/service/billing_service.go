@@ -8,7 +8,9 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -445,10 +447,13 @@ type BillingService struct {
 	pricingService *PricingService
 	fallbackPrices map[string]*ModelPricing // 硬编码回退价格
 
-	// fallbackWarnSeen 记录已打过 fallback 警告日志的(已小写化)模型名,
+	// fallbackWarnSeen 记录已打过 fallback 警告日志的(已小写化并截断至 <=128B 的)模型名,
 	// 让 "[Billing] Using fallback pricing" 每个模型每进程最多打一条,
 	// 避免热路径上每请求刷屏(issue #3394)。零值即可用,无需在构造函数初始化。
-	fallbackWarnSeen sync.Map
+	// 受 maxFallbackWarnSeen 原子条数上限保护，防止恶意超长/海量未知模型名导致进程 OOM。
+	fallbackWarnSeen      sync.Map
+	fallbackWarnSeenCount atomic.Int64
+	fallbackWarnCapLogged atomic.Bool
 
 	// now 是计费侧的可注入时间源；nil 时回退到 timezone.Now。时间敏感的定价
 	// 规则（如 GPT-6.2 Ultra Fast 促销/常规倍率切换）通过它取当前时刻，单测可
@@ -1823,13 +1828,46 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 	if fallback != nil {
 		// 按模型名去重:每个模型每进程最多打一条 warn,避免热路径每请求刷屏（issue #3394）。
 		// model 在函数入口已 ToLower,故 GLM-5.2 / glm-5.2 视为同一条目。
-		if _, seen := s.fallbackWarnSeen.LoadOrStore(model, struct{}{}); !seen {
-			log.Printf("[Billing] Using fallback pricing for model: %s", model)
-		}
+		s.logFallbackPricingOnce(model)
 		return s.applyModelSpecificPricingPolicy(model, fallback), nil
 	}
 
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
+}
+
+const (
+	maxFallbackWarnSeen      = 2048
+	maxFallbackWarnKeyLength = 128
+)
+
+func truncateFallbackWarnKey(model string) string {
+	if len(model) <= maxFallbackWarnKeyLength {
+		return strings.Clone(model)
+	}
+	cut := maxFallbackWarnKeyLength
+	for cut > 0 && !utf8.RuneStart(model[cut]) {
+		cut--
+	}
+	return strings.Clone(model[:cut])
+}
+
+func (s *BillingService) logFallbackPricingOnce(model string) {
+	key := truncateFallbackWarnKey(model)
+	if _, exists := s.fallbackWarnSeen.Load(key); exists {
+		return
+	}
+	if s.fallbackWarnSeenCount.Add(1) > maxFallbackWarnSeen {
+		s.fallbackWarnSeenCount.Add(-1)
+		if s.fallbackWarnCapLogged.CompareAndSwap(false, true) {
+			log.Printf("[Billing] Fallback pricing warn cache reached cap (%d); suppressing further distinct model warnings (latest: %q)", maxFallbackWarnSeen, key)
+		}
+		return
+	}
+	if _, loaded := s.fallbackWarnSeen.LoadOrStore(key, struct{}{}); loaded {
+		s.fallbackWarnSeenCount.Add(-1)
+		return
+	}
+	log.Printf("[Billing] Using fallback pricing for model: %q", key)
 }
 
 // GetModelPricingWithChannel 获取模型定价，渠道配置的价格覆盖默认值

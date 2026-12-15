@@ -44,10 +44,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 	// Reset any stale HTTP upstream capture from a prior failover attempt before
 	// forwarding over WebSocket V2 so HTTP >= 400 status/body cannot leak into WS billing.
-	if zerooutputdiag.CaptureFrom(ctx) != nil {
-		zerooutputdiag.ResetNonHTTPAttempt(ctx, account.ID)
+	var zoCap *zerooutputdiag.Capture
+	if zoCap = zerooutputdiag.CaptureFrom(ctx); zoCap != nil {
+		zoCap.ResetNonHTTPAttempt(account.ID)
 	} else if c != nil && c.Request != nil {
-		zerooutputdiag.ResetNonHTTPAttempt(c.Request.Context(), account.ID)
+		if zoCap = zerooutputdiag.CaptureFrom(c.Request.Context()); zoCap != nil {
+			zoCap.ResetNonHTTPAttempt(account.ID)
+		}
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 
@@ -370,6 +373,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		)
 		return nil, wrapOpenAIWSFallback("write_request", err)
 	}
+	if zoCap != nil {
+		zoCap.MarkNonHTTPRequestWritten()
+	}
 	if debugEnabled {
 		logOpenAIWSModeDebug(
 			"write_request_sent account_id=%d conn_id=%s stream=%v payload_bytes=%d previous_response_id=%s",
@@ -680,6 +686,9 @@ readLoop:
 		}
 		responseModelObserver.ObserveOpenAI(message, eventType)
 		turnOutput.ObserveEvent(eventType, message)
+		if zoCap != nil {
+			zoCap.ObserveNonHTTPPayload(eventType, message)
+		}
 		eventCount++
 		if firstEventType == "" {
 			firstEventType = eventType

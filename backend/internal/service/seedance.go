@@ -44,7 +44,7 @@ func seedanceDefaultWithAudio(model string) bool {
 
 func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	var info GrokMediaRequestInfo
-	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+	if !validJSON(body) || !gjson.ParseBytes(body).IsObject() {
 		return info, fmt.Errorf("request body must be a JSON object")
 	}
 	model := gjson.GetBytes(body, "model")
@@ -182,7 +182,7 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 		}
 		return nil, writeVideoProviderError(c, resp)
 	}
-	if endpoint != SeedanceEndpointDelete && (!gjson.ValidBytes(responseBody) || !gjson.ParseBytes(responseBody).IsObject()) {
+	if endpoint != SeedanceEndpointDelete && (!validJSON(responseBody) || !gjson.ParseBytes(responseBody).IsObject()) {
 		return nil, fmt.Errorf("invalid Seedance response")
 	}
 	result := &OpenAIForwardResult{ResponseID: taskID, Model: model, BillingModel: model, UpstreamModel: upstreamModel, Duration: time.Since(started), ResponseHeaders: resp.Header.Clone(), UpstreamHeaders: resp.Header.Clone()}

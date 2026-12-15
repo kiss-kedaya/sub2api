@@ -199,7 +199,7 @@ func responsesSpanMayBeDisplayUser(body []byte, start, end int) bool {
 
 func extractContentModerationInput(protocol string, body []byte, filterReminders bool) ContentModerationInput {
 	collector := moderationTextCollector{filterReminders: filterReminders}
-	if len(body) == 0 || (!validJSON(body) && !gjson.ValidBytes(body)) {
+	if len(body) == 0 || !validJSON(body) {
 		return ContentModerationInput{}
 	}
 	var parts []string
@@ -968,7 +968,7 @@ func normalizeContentModerationText(text string) string {
 // instead of concatenating every historical user message: an operator reading a
 // block wants the text that actually triggered it, not a wall of earlier turns.
 func ExtractContentModerationLastUserTurn(protocol string, body []byte) string {
-	if len(body) == 0 || (!validJSON(body) && !gjson.ValidBytes(body)) {
+	if len(body) == 0 || !validJSON(body) {
 		return ""
 	}
 	collector := moderationTextCollector{filterReminders: true}

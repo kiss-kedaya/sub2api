@@ -486,7 +486,7 @@ User query:
 // extractGrokWebSearchSources returns model-enriched results only when their URLs
 // are present in the actual web_search sources, then falls back to raw sources.
 func extractGrokWebSearchSources(body []byte, maxResults int) []websearch.SearchResult {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !service.ValidJSONBytes(body) {
 		return nil
 	}
 	maxResults = normalizeGrokWebSearchMaxResults(maxResults)

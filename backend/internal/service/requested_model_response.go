@@ -42,7 +42,7 @@ func RewriteRequestedModelResponse(payload []byte, protocol, model string) []byt
 
 func rewriteRequestedModelFallback(payload []byte, protocol, model string) []byte {
 	probe := requestedModelProbe{payload: payload}
-	if !probe.mayChange(protocol, model) || !gjson.ValidBytes(payload) {
+	if !probe.mayChange(protocol, model) || !validJSON(payload) {
 		return payload
 	}
 	root := gjson.ParseBytes(payload)
@@ -908,9 +908,9 @@ func (w *requestedModelResponseWriter) writeJSON(data []byte) (int, error) {
 	if w.jsonPassthrough {
 		return w.ResponseWriter.Write(data)
 	}
-	if len(w.pendingJSON) > 0 || (!validJSON(data) && !gjson.ValidBytes(data)) {
+	if len(w.pendingJSON) > 0 || !validJSON(data) {
 		w.pendingJSON = append(w.pendingJSON, data...)
-		if !validJSON(w.pendingJSON) && !gjson.ValidBytes(w.pendingJSON) {
+		if !validJSON(w.pendingJSON) {
 			if len(w.pendingJSON) > requestedModelPendingLimit {
 				body := w.pendingJSON
 				w.pendingJSON = nil

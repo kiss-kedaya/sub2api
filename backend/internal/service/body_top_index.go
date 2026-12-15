@@ -206,12 +206,13 @@ func (t BodyTop) Get(path string) gjson.Result {
 	return gjson.GetBytes(t.body, path)
 }
 
-// Valid is gjson.ValidBytes(body), computed once per indexed body.
+// Valid reports whether body is valid RFC 8259 JSON within jsonMaxDepth,
+// computed once per indexed body.
 func (t BodyTop) Valid() bool {
 	if t.idx != nil {
 		return t.idx.isValid()
 	}
-	return validJSON(t.body) || gjson.ValidBytes(t.body)
+	return validJSON(t.body)
 }
 
 // ForEachMemberFold visits all top-level object members whose key satisfies keyMatch,
@@ -248,7 +249,7 @@ func (x *bodyTopIndex) holds(body []byte) bool {
 }
 
 func (x *bodyTopIndex) isValid() bool {
-	x.validOnce.Do(func() { x.valid = validJSON(x.body) || gjson.ValidBytes(x.body) })
+	x.validOnce.Do(func() { x.valid = validJSON(x.body) })
 	return x.valid
 }
 

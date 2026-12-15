@@ -601,8 +601,8 @@ func TestZeroOutputWaive_Upstream200CompletedPoint3_WithAndWithoutUpstreamID(t *
 		})
 	}
 
-	t.Run("openai_ws_v2_zero_output_disconnect_and_completed_waived", func(t *testing.T) {
-		for _, disc := range []bool{true, false} {
+	t.Run("openai_ws_v2_zero_output_disconnect_and_completed", func(t *testing.T) {
+		runWSZeroOutput := func(ctx context.Context, disc bool, accountExtra map[string]any) (*zeroOutputWaiveUsageRepoStub, *openAIRecordUsageBillingRepoStub) {
 			usageRepo := &zeroOutputWaiveUsageRepoStub{
 				openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
 				assignedID:                   55022,
@@ -613,7 +613,7 @@ func TestZeroOutputWaive_Upstream200CompletedPoint3_WithAndWithoutUpstreamID(t *
 			)
 			svc.billingService = newZeroOutputWaiveBillingService()
 			groupID := int64(422)
-			require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
 				Result: &OpenAIForwardResult{
 					RequestID:        "req-ws-zero",
 					Model:            "gpt-5.1",
@@ -625,18 +625,66 @@ func TestZeroOutputWaive_Upstream200CompletedPoint3_WithAndWithoutUpstreamID(t *
 				},
 				APIKey:  &APIKey{ID: 222, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1}},
 				User:    &User{ID: 322},
-				Account: &Account{ID: 122, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+				Account: &Account{ID: 122, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: accountExtra},
 			}))
 			require.Equal(t, 1, usageRepo.calls)
-			require.Zero(t, usageRepo.lastLog.ActualCost)
-			require.Zero(t, billingRepo.lastCmd.BalanceCost)
-			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-			if disc {
-				require.Zero(t, *usageRepo.lastLog.AccountStatsCost, "none-progress client cancel clears account_stats_cost to 0")
-			} else {
-				require.InDelta(t, 900*2e-6, *usageRepo.lastLog.AccountStatsCost, 1e-12, "upstream zero-output keeps account_stats_cost for subsidy tracking")
-			}
+			return usageRepo, billingRepo
 		}
+
+		// 1. Upstream zero-output (non-disconnect) still waives user charge while keeping account_stats_cost.
+		usageRepo, billingRepo := runWSZeroOutput(context.Background(), false, nil)
+		require.Zero(t, usageRepo.lastLog.ActualCost)
+		require.Zero(t, billingRepo.lastCmd.BalanceCost)
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.InDelta(t, 900*2e-6, *usageRepo.lastLog.AccountStatsCost, 1e-12, "upstream zero-output keeps account_stats_cost for subsidy tracking")
+
+		// 2. Client disconnect with missing capture (Snapshot == nil) under default bill_after_accepted fails closed.
+		usageRepo, billingRepo = runWSZeroOutput(context.Background(), true, nil)
+		require.InDelta(t, 900*2e-6, usageRepo.lastLog.ActualCost, 1e-12, "WS client disconnect with nil snapshot must fail closed")
+		require.InDelta(t, 900*2e-6, billingRepo.lastCmd.BalanceCost, 1e-12)
+
+		// 3. Explicit waive_always account policy still waives even without snapshot.
+		usageRepo, billingRepo = runWSZeroOutput(context.Background(), true, map[string]any{
+			AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyWaiveAlways),
+		})
+		require.Zero(t, usageRepo.lastLog.ActualCost)
+		require.Zero(t, billingRepo.lastCmd.BalanceCost)
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.Zero(t, *usageRepo.lastLog.AccountStatsCost)
+
+		// 4. Client disconnect with non-HTTP capture confirming UpstreamProgressNone (only relay keepalive) waives.
+		noneCap := zerooutputdiag.NewCapture()
+		noneCap.ResetNonHTTPAttempt(122)
+		noneCap.MarkNonHTTPRequestWritten()
+		noneCap.ObserveNonHTTPPayload("response.relay_ready", []byte(`{"type":"response.relay_ready"}`))
+		noneCtx := zerooutputdiag.WithSnapshot(context.Background(), noneCap.Snapshot(0, false))
+		usageRepo, billingRepo = runWSZeroOutput(noneCtx, true, nil)
+		require.Zero(t, usageRepo.lastLog.ActualCost)
+		require.Zero(t, billingRepo.lastCmd.BalanceCost)
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.Zero(t, *usageRepo.lastLog.AccountStatsCost, "none-progress client cancel clears account_stats_cost to 0")
+
+		// 5. Client disconnect after response.created (UpstreamProgressAccepted) bills user in full.
+		accCap := zerooutputdiag.NewCapture()
+		accCap.ResetNonHTTPAttempt(122)
+		accCap.MarkNonHTTPRequestWritten()
+		accCap.ObserveNonHTTPPayload("response.created", []byte(`{"type":"response.created","response":{"id":"resp_1"}}`))
+		accCtx := zerooutputdiag.WithSnapshot(context.Background(), accCap.Snapshot(0, false))
+		usageRepo, billingRepo = runWSZeroOutput(accCtx, true, nil)
+		require.InDelta(t, 900*2e-6, usageRepo.lastLog.ActualCost, 1e-12, "accepted WS turn must bill on client disconnect")
+		require.InDelta(t, 900*2e-6, billingRepo.lastCmd.BalanceCost, 1e-12)
+
+		// 6. Client disconnect after delivered content (UpstreamProgressDelivered) hits delivered_content_guarded even under waive_always.
+		delCap := zerooutputdiag.NewCapture()
+		delCap.ResetNonHTTPAttempt(122)
+		delCap.MarkNonHTTPRequestWritten()
+		delCap.ObserveNonHTTPPayload("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"hello"}`))
+		delCtx := zerooutputdiag.WithSnapshot(context.Background(), delCap.Snapshot(0, false))
+		usageRepo, billingRepo = runWSZeroOutput(delCtx, true, map[string]any{
+			AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyWaiveAlways),
+		})
+		require.InDelta(t, 900*2e-6, usageRepo.lastLog.ActualCost, 1e-12, "delivered WS content must never waive")
+		require.InDelta(t, 900*2e-6, billingRepo.lastCmd.BalanceCost, 1e-12)
 	})
 }
 

@@ -224,7 +224,7 @@ func validateOpenAIJSONModel(
 			modelResult = top.Get("model")
 		}
 	} else {
-		valid = gjson.ValidBytes(body)
+		valid = service.ValidJSONBytes(body)
 		if valid {
 			modelResult = gjson.GetBytes(body, "model")
 		}
@@ -238,7 +238,8 @@ func validateOpenAIJSONModel(
 		writeErr(c, http.StatusBadRequest, "invalid_request_error", service.ErrDuplicateModelField.Error())
 		return "", false
 	}
-	modelVal := modelResult.String()
+	rawModel := modelResult.String()
+	modelVal := rawModel
 	if trimModel {
 		modelVal = strings.TrimSpace(modelVal)
 	}
@@ -246,7 +247,11 @@ func validateOpenAIJSONModel(
 		writeErr(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return "", false
 	}
-	return modelResult.String(), true
+	if len(rawModel) > service.MaxGatewayModelNameLength || len(modelVal) > service.MaxGatewayModelNameLength {
+		writeErr(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return "", false
+	}
+	return rawModel, true
 }
 
 // writeGatewayTypedErrorWithCode writes an OpenAI-style error carrying both type
@@ -313,7 +318,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 
 	setOpsRequestContext(c, "", false)
 
-	if !gjson.ValidBytes(body) {
+	if !service.ValidJSONBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		spec.writeErr(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
@@ -325,6 +330,10 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		return
 	}
 	reqModel := modelResult.String()
+	if len(reqModel) > service.MaxGatewayModelNameLength {
+		spec.writeErr(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return
+	}
 	finishModelResponse := service.InstallRequestedModelResponse(c, "openai", clientRequestedModel(c, reqModel), func() bool {
 		return service.ContextShouldReturnRequestedModel(c)
 	})
