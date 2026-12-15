@@ -497,6 +497,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	searchCount := 0
 	var imageOutputSizes []string
 	nonBillableUpstreamError := false
+	evictStickySession := false
 	clientDisconnect := false
 	incompleteStream := false
 	var serviceTier *string
@@ -543,6 +544,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			ClientDisconnect:              clientDisconnect,
 			IncompleteStream:              incompleteStream,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
+			EvictStickySession:            evictStickySession,
 			PolicyRefusalBilled:           usage != nil && usage.Refusal,
 		}
 		if imageCount > 0 {
@@ -775,6 +777,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					imageOutputSizes = result.imageOutputSizes
 					searchCount = result.searchCount
 					nonBillableUpstreamError = result.nonBillableUpstreamError
+					evictStickySession = result.evictStickySession
 					clientDisconnect = result.clientDisconnect
 					incompleteStream = result.incompleteStream
 				}
@@ -796,6 +799,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageOutputSizes = result.imageOutputSizes
 			searchCount = result.searchCount
 			nonBillableUpstreamError = result.nonBillableUpstreamError
+			evictStickySession = result.evictStickySession
 			clientDisconnect = result.clientDisconnect
 			incompleteStream = result.incompleteStream
 			if !nonBillableUpstreamError && usage != nil {
@@ -892,6 +896,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageOutputSizes = result.imageOutputSizes
 			searchCount = result.searchCount
 			nonBillableUpstreamError = result.nonBillableUpstreamError
+			evictStickySession = result.evictStickySession
 			if !nonBillableUpstreamError && usage != nil {
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
 				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamPassthroughModel, reqModel)
@@ -900,7 +905,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		break
 	}
 	defer func() { _ = resp.Body.Close() }()
-	s.bindHTTPResponseAccount(ctx, c, account, responseID)
+	if !nonBillableUpstreamError {
+		s.bindHTTPResponseAccount(ctx, c, account, responseID)
+	}
 
 	// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 	if !account.IsShadow() {
@@ -1549,6 +1556,7 @@ type openaiStreamingResultPassthrough struct {
 	imageOutputSizes         []string
 	searchCount              int
 	nonBillableUpstreamError bool
+	evictStickySession       bool
 	clientDisconnect         bool
 	// incompleteStream is true when the stream ended without any terminal frame, so
 	// no real usage was reported (unless an early frame carried some).
@@ -1569,6 +1577,7 @@ type openaiNonStreamingResultPassthrough struct {
 	imageOutputSizes         []string
 	searchCount              int
 	nonBillableUpstreamError bool
+	evictStickySession       bool
 	incompleteOutputTokens   int
 	hasFinalOutput           bool
 	balanceAborted           bool
@@ -2802,6 +2811,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	suppressCurrentEvent := false
 	responseFailedPending := false
 	nonBillableUpstreamError := false
+	evictStickySession := false
 	var bareErrorPayload []byte
 	bareErrorAccountSideEffectsPending := false
 	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
@@ -3016,6 +3026,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			imageOutputSizes:         imageCounter.Sizes(),
 			searchCount:              searchCounter,
 			nonBillableUpstreamError: nonBillable,
+			evictStickySession:       evictStickySession,
 			clientDisconnect:         clientDisconnected,
 			incompleteStream:         incompleteStream,
 			incompleteOutputTokens:   incompleteOutputTokens,
@@ -3263,7 +3274,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
 					usage.Refusal = true
 				}
-				if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+				if eventType == "response.incomplete" && isResponsesAgentTaskUnavailableIncompleteJSON(frame.root.Get("response")) &&
+					(usage == nil || (usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0)) {
+					nonBillableUpstreamError = true
+					evictStickySession = true
+					s.RecordOpenAISIWCAgentTaskUnavailable(ctx, account)
+				}
+				if !nonBillableUpstreamError && (eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete") {
 					if snapOut := estimateOpenAIResponsesNonStreamOutputTokens(dataBytes); snapOut > terminalSnapshotOutputTokens {
 						terminalSnapshotOutputTokens = snapOut
 					}
@@ -3705,11 +3722,18 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		usage = s.parseSSEUsageFromBody(string(body))
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	evictStickySession := false
 	if !nonBillableUpstreamError && usage != nil {
 		if openAIChatBodyHasPolicyRefusal(body) {
 			usage.Refusal = true
 		}
-		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if isResponsesAgentTaskUnavailableIncompleteJSON(gjson.ParseBytes(body)) &&
+			usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			nonBillableUpstreamError = true
+			evictStickySession = true
+			s.RecordOpenAISIWCAgentTaskUnavailable(ctx, account)
+		}
+		if !nonBillableUpstreamError && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
 			deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body)
 			if deliveredOut == 0 {
 				deliveredOut = estimateOpenAIChatNonStreamOutputTokens(body)
@@ -3773,6 +3797,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		OpenAIUsage:              usage,
 		usage:                    usage,
 		nonBillableUpstreamError: nonBillableUpstreamError,
+		evictStickySession:       evictStickySession,
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),

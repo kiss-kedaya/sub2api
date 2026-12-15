@@ -171,6 +171,7 @@ type openaiStreamingResult struct {
 	imageOutputSizes         []string
 	searchCount              int
 	nonBillableUpstreamError bool
+	evictStickySession       bool
 	clientDisconnect         bool
 	// incompleteStream is true when the stream ended without any terminal frame, so
 	// no real usage was reported (unless an early frame carried some).
@@ -192,6 +193,7 @@ type openaiNonStreamingResult struct {
 	imageOutputSizes         []string
 	searchCount              int
 	nonBillableUpstreamError bool
+	evictStickySession       bool
 	incompleteOutputTokens   int
 	hasFinalOutput           bool
 	balanceAborted           bool
@@ -461,6 +463,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var streamEarlyErr error
 	terminalFailurePending := false
 	nonBillableUpstreamError := false
+	evictStickySession := false
 	failureDelivered := false
 	suppressCurrentEvent := false
 	var bareErrorPayload []byte
@@ -755,6 +758,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			imageOutputSizes:         imageCounter.Sizes(),
 			searchCount:              searchCounter,
 			nonBillableUpstreamError: nonBillable,
+			evictStickySession:       evictStickySession,
 			clientDisconnect:         clientDisconnected,
 			incompleteStream:         incompleteStream,
 			incompleteOutputTokens:   incompleteOutputTokens,
@@ -1023,7 +1027,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
 					usage.Refusal = true
 				}
-				if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+				if eventType == "response.incomplete" && isResponsesAgentTaskUnavailableIncompleteJSON(frame.root.Get("response")) &&
+					(usage == nil || (usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0)) {
+					nonBillableUpstreamError = true
+					evictStickySession = true
+					s.RecordOpenAISIWCAgentTaskUnavailable(ctx, account)
+				}
+				if !nonBillableUpstreamError && (eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete") {
 					if snapOut := estimateOpenAIResponsesNonStreamOutputTokens(dataBytes); snapOut > terminalSnapshotOutputTokens {
 						terminalSnapshotOutputTokens = snapOut
 					}
@@ -2963,6 +2973,20 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 			}
 		}
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && account != nil && !IsResponseCommitted(c) {
+			if isResponsesAgentTaskUnavailableIncompleteJSON(gjson.ParseBytes(body)) {
+				s.RecordOpenAISIWCAgentTaskUnavailable(ctx, account)
+				message := s.recordOpenAIStreamUpstreamError(c, account, false,
+					resp.Header.Get("x-request-id"), "failover", nil, "upstream response incomplete: agent_task_unavailable")
+				errorBody, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "message": message}})
+				return nil, &UpstreamFailoverError{
+					StatusCode:             http.StatusBadGateway,
+					ResponseBody:           errorBody,
+					ResponseHeaders:        resp.Header.Clone(),
+					RetryableOnSameAccount: false,
+					RequestScopedTransient: true,
+					Scope:                  GatewayFailureScopeRequest,
+				}
+			}
 			// Invalid JSON or missing usage is not evidence of credential failure.
 			// Record a fixed error without classifying or retaining arbitrary body text.
 			message := s.recordOpenAIStreamUpstreamError(c, account, false,
@@ -2980,11 +3004,19 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		return nil, fmt.Errorf("parse response: invalid json response")
 	}
 	usage := &usageValue
+	evictStickySession := false
 	if !nonBillableUpstreamError {
-		if isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(body)) {
+		parsedResp := gjson.ParseBytes(body)
+		if isResponsesContentFilterIncompleteJSON(parsedResp) {
 			usage.Refusal = true
 		}
-		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if isResponsesAgentTaskUnavailableIncompleteJSON(parsedResp) &&
+			usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			nonBillableUpstreamError = true
+			evictStickySession = true
+			s.RecordOpenAISIWCAgentTaskUnavailable(ctx, account)
+		}
+		if !nonBillableUpstreamError && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
 			if deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body); deliveredOut > 0 {
 				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
 				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
@@ -3047,6 +3079,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
 		searchCount:              countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)),
 		nonBillableUpstreamError: nonBillableUpstreamError,
+		evictStickySession:       evictStickySession,
 	}, nil
 }
 
@@ -3167,11 +3200,21 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		body = []byte(bodyText)
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	evictStickySession := false
 	if !nonBillableUpstreamError && usage != nil {
-		if ok && terminalType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(body)) {
-			usage.Refusal = true
+		if ok && terminalType == "response.incomplete" {
+			parsedBody := gjson.ParseBytes(body)
+			if isResponsesContentFilterIncompleteJSON(parsedBody) {
+				usage.Refusal = true
+			}
+			if isResponsesAgentTaskUnavailableIncompleteJSON(parsedBody) &&
+				usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+				nonBillableUpstreamError = true
+				evictStickySession = true
+				s.RecordOpenAISIWCAgentTaskUnavailable(c.Request.Context(), account)
+			}
 		}
-		if ok && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if !nonBillableUpstreamError && ok && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
 			if deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body); deliveredOut > 0 {
 				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
 				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
@@ -3229,6 +3272,7 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		OpenAIUsage:              usage,
 		usage:                    usage,
 		nonBillableUpstreamError: nonBillableUpstreamError,
+		evictStickySession:       evictStickySession,
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIImageOutputsFromSSEBody(bodyText),
 		imageOutputSizes:         collectOpenAIImageOutputSizesFromSSEBody(bodyText),
@@ -3924,6 +3968,28 @@ func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.R
 func isResponsesContentFilterIncompleteJSON(resp gjson.Result) bool {
 	return resp.Get("status").String() == "incomplete" &&
 		resp.Get("incomplete_details.reason").String() == "content_filter"
+}
+
+// isResponsesAgentTaskUnavailableIncompleteJSON reports whether a Responses
+// object is a Codex/SIWC pre-execution unsupported-input rejection disguised as
+// HTTP 200 response.incomplete with reason "agent_task_unavailable" and zero
+// reported upstream token usage.
+func isResponsesAgentTaskUnavailableIncompleteJSON(resp gjson.Result) bool {
+	if !resp.Exists() {
+		return false
+	}
+	if resp.Get("status").String() != "incomplete" {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(resp.Get("incomplete_details.reason").String()), "agent_task_unavailable") {
+		return false
+	}
+	if u := resp.Get("usage"); u.Exists() && u.Type == gjson.JSON {
+		if u.Get("input_tokens").Int() > 0 || u.Get("output_tokens").Int() > 0 || u.Get("total_tokens").Int() > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeResponsesStreamingTerminalOutput(data []byte, acc *apicompat.BufferedResponseAccumulator, doneItems *responsesStreamOutputItems, imageOutputs []json.RawMessage) ([]byte, bool) {

@@ -304,6 +304,11 @@ type OpenAIForwardResult struct {
 	// returned after an upstream stream was opened. The provider may include
 	// input usage in response.failed, but this attempt must not charge the user.
 	NonBillableUpstreamError bool
+	// EvictStickySession requests the caller to clear session sticky affinity
+	// and skip clearing SIWC unsupported-capability state (e.g. when a Codex/SIWC
+	// upstream disguises an unsupported-input rejection as HTTP 200
+	// response.incomplete with reason="agent_task_unavailable").
+	EvictStickySession bool
 	// ForcedBillingCost replaces the computed usage cost when the provider
 	// rejected the request in a way that must still be charged once (e.g. Grok
 	// safety refusals). Zero means normal usage-based billing.

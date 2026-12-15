@@ -821,6 +821,41 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	}
 }
 
+// RecordOpenAISIWCAgentTaskUnavailable marks OpenAISIWCCapabilityUnsupportedInput
+// for an OpenAI-platform account after it disguises a Codex/SIWC unsupported-input
+// rejection as an HTTP 200 response.incomplete with reason="agent_task_unavailable"
+// and zero reported upstream usage.
+func (s *OpenAIGatewayService) RecordOpenAISIWCAgentTaskUnavailable(ctx context.Context, account *Account) {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return
+	}
+	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return
+	}
+	detected := OpenAISIWCCapabilityUnsupportedInput
+	cache := s.getOpenAISIWCCapabilityCache()
+	now := time.Now()
+	merged := cache.recordUnsupported(account.ID, detected, now)
+	slog.Info("openai_siwc_capability_auto_detected_agent_task_unavailable",
+		"account_id", account.ID,
+		"detected", detected.String(),
+		"merged", merged.String(),
+		"ttl", cache.ttl.String(),
+	)
+	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+		accountID := account.ID
+		ttl := cache.ttl
+		writeFn := func(opCtx context.Context) error {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), openAISIWCCapabilityRedisOpTimeout)
+			defer cancel()
+			return redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(merged), ttl)
+		}
+		if s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "siwc_cap", "set_siwc_unsupported_cap", writeFn) != nil {
+			_ = writeFn(context.Background())
+		}
+	}
+}
+
 // MarkOpenAIMultimodalUnsupportedInCache immediately records the multimodal
 // unsupported bit in memory + Redis (called by active multimodal probes).
 func (s *OpenAIGatewayService) MarkOpenAIMultimodalUnsupportedInCache(ctx context.Context, accountID int64) {
