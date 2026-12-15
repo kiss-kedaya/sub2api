@@ -589,15 +589,15 @@ func TestIsOpenAIAudioOrVideoContentPart_LargeBase64ZeroCopy(t *testing.T) {
 func TestExtractOpenAISIWCRequiredCapabilities_BoundedNestingDepth(t *testing.T) {
 	buildNested := func(levels int) []byte {
 		var sb strings.Builder
-		sb.WriteString(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":`)
+		_, _ = sb.WriteString(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":`)
 		for i := 0; i < levels; i++ {
-			sb.WriteString(`[{"type":"text","content":`)
+			_, _ = sb.WriteString(`[{"type":"text","content":`)
 		}
-		sb.WriteString(`[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]`)
+		_, _ = sb.WriteString(`[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]`)
 		for i := 0; i < levels; i++ {
-			sb.WriteString(`}]`)
+			_, _ = sb.WriteString(`}]`)
 		}
-		sb.WriteString(`}]}`)
+		_, _ = sb.WriteString(`}]}`)
 		return []byte(sb.String())
 	}
 
