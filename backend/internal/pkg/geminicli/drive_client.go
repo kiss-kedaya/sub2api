@@ -3,13 +3,16 @@ package geminicli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // DriveStorageInfo represents Google Drive storage quota information
@@ -23,11 +26,50 @@ type DriveClient interface {
 	GetStorageQuota(ctx context.Context, accessToken, proxyURL string) (*DriveStorageInfo, error)
 }
 
+type driveAllowPrivateProxyContextKey struct{}
+
+// WithDriveAllowPrivateProxy opts a Drive API call into allowing a private/loopback
+// proxy hop when the main-site deployment enables security.url_allowlist.allow_private_hosts.
+// Direct targets, proxied target hosts, and redirect blocking remain strictly public-only.
+func WithDriveAllowPrivateProxy(ctx context.Context, allow bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, driveAllowPrivateProxyContextKey{}, allow)
+}
+
+// DriveAllowPrivateProxyFromContext reports whether ctx allows a private proxy hop
+// for Google Drive API requests. Defaults to false (fail-closed).
+func DriveAllowPrivateProxyFromContext(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(driveAllowPrivateProxyContextKey{}) == true
+}
+
 type driveClient struct{}
 
 // NewDriveClient creates a new Drive API client
 func NewDriveClient() DriveClient {
 	return &driveClient{}
+}
+
+func (c *driveClient) newHTTPClient(ctx context.Context, proxyURL string) (*http.Client, error) {
+	// Get HTTP client with proxy support, strict public-IP dial validation, and no redirects.
+	// AllowPrivateProxy defaults to false (fail-closed) and is only enabled when explicitly
+	// opted in via WithDriveAllowPrivateProxy(ctx, true) on main-site non-public-only paths.
+	baseClient, err := httpclient.GetClient(httpclient.Options{
+		ProxyURL:           proxyURL,
+		Timeout:            10 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
+		AllowPrivateProxy:  DriveAllowPrivateProxyFromContext(ctx),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
+	}
+	client := *baseClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &client, nil
 }
 
 // GetStorageQuota fetches storage quota from Google Drive API
@@ -41,13 +83,9 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	// Get HTTP client with proxy support
-	client, err := httpclient.GetClient(httpclient.Options{
-		ProxyURL: proxyURL,
-		Timeout:  10 * time.Second,
-	})
+	client, err := c.newHTTPClient(ctx, proxyURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
+		return nil, err
 	}
 
 	sleepWithContext := func(d time.Duration) error {
@@ -72,6 +110,9 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 
 		resp, err = client.Do(req)
 		if err != nil {
+			if errors.Is(err, urlvalidator.ErrOutboundTargetNotAllowed) {
+				return nil, fmt.Errorf("request blocked: %w", err)
+			}
 			// Network error retry
 			if attempt < maxRetries-1 {
 				backoff := time.Duration(1<<uint(attempt)) * time.Second
@@ -133,7 +174,7 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 		} `json:"storageQuota"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 

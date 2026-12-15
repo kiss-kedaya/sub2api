@@ -147,6 +147,9 @@ func createGroupRequestTouchesPricing(req *CreateGroupRequest) bool {
 	if st := strings.TrimSpace(req.SubscriptionType); st != "" && !strings.EqualFold(st, service.SubscriptionTypeStandard) {
 		return true
 	}
+	if drm := strings.TrimSpace(req.DailyResetMode); drm != "" && !strings.EqualFold(drm, service.DailyResetModeCalendar) {
+		return true
+	}
 	if createOptionalLimitSet(req.DailyLimitUSD) ||
 		createOptionalLimitSet(req.WeeklyLimitUSD) ||
 		createOptionalLimitSet(req.MonthlyLimitUSD) {
@@ -227,6 +230,15 @@ func updateGroupRequestTouchesPricing(target *service.Group, req *UpdateGroupReq
 			targetSub = service.SubscriptionTypeStandard
 		}
 		if !strings.EqualFold(st, targetSub) {
+			return true
+		}
+	}
+	if req.DailyResetMode != nil {
+		reqMode := strings.TrimSpace(*req.DailyResetMode)
+		if reqMode == "" {
+			reqMode = service.DailyResetModeCalendar
+		}
+		if !strings.EqualFold(reqMode, target.EffectiveDailyResetMode()) {
 			return true
 		}
 	}

@@ -365,7 +365,8 @@ func (s *GeminiOAuthService) FetchGoogleOneTier(ctx context.Context, accessToken
 	// Use Drive API to infer tier from storage quota (requires drive.readonly scope)
 	logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] Calling Drive API for storage quota...")
 
-	storageInfo, err := s.driveClient.GetStorageQuota(ctx, accessToken, proxyURL)
+	driveCtx := geminicli.WithDriveAllowPrivateProxy(ctx, s.allowPrivateHostsForContext(ctx))
+	storageInfo, err := s.driveClient.GetStorageQuota(driveCtx, accessToken, proxyURL)
 	if err != nil {
 		// Check if it's a 403 (scope not granted)
 		if strings.Contains(err.Error(), "status 403") {
@@ -408,14 +409,14 @@ func (s *GeminiOAuthService) RefreshAccountGoogleOneTier(
 		return "", nil, nil, fmt.Errorf("missing access_token")
 	}
 
-	// 获取 proxy URL
-	var proxyURL string
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	// 获取 proxy URL（fail-closed）
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepo)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
 
 	// 调用 Drive API
-	tierID, storageInfo, err := s.FetchGoogleOneTier(ctx, accessToken, proxyURL)
+	tierID, storageInfo, err := s.FetchGoogleOneTier(WithSelfOperatedAccountOutboundGuard(ctx, account), accessToken, proxyURL)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -745,6 +746,8 @@ func (s *GeminiOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		oauthType = "code_assist"
 	}
 
+	ctx = WithSelfOperatedAccountOutboundGuard(ctx, account)
+
 	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepo)
 	if err != nil {
 		return nil, fmt.Errorf("resolve account proxy: %w", err)
@@ -950,7 +953,7 @@ func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, pr
 			logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] User has tier (%s) but no cloudaicompanionProject, trying Cloud Resource Manager...", registeredTierID)
 
 			// Try to get project from Cloud Resource Manager
-			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHosts())
+			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHostsForContext(ctx))
 			if fbErr == nil && strings.TrimSpace(fallback) != "" {
 				logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] Found project from Cloud Resource Manager: %s", fallback)
 				return strings.TrimSpace(fallback), tierID, nil
@@ -979,7 +982,7 @@ func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, pr
 		resp, err := s.codeAssist.OnboardUser(ctx, accessToken, proxyURL, req)
 		if err != nil {
 			// If Code Assist onboarding fails (e.g. INVALID_ARGUMENT), fallback to Cloud Resource Manager projects.
-			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHosts())
+			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHostsForContext(ctx))
 			if fbErr == nil && strings.TrimSpace(fallback) != "" {
 				return strings.TrimSpace(fallback), tierID, nil
 			}
@@ -997,7 +1000,7 @@ func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, pr
 				}
 			}
 
-			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHosts())
+			fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHostsForContext(ctx))
 			if fbErr == nil && strings.TrimSpace(fallback) != "" {
 				return strings.TrimSpace(fallback), tierID, nil
 			}
@@ -1006,7 +1009,7 @@ func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, pr
 		time.Sleep(2 * time.Second)
 	}
 
-	fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHosts())
+	fallback, fbErr := fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, s.allowPrivateHostsForContext(ctx))
 	if fbErr == nil && strings.TrimSpace(fallback) != "" {
 		return strings.TrimSpace(fallback), tierID, nil
 	}
@@ -1030,7 +1033,17 @@ func (s *GeminiOAuthService) allowPrivateHosts() bool {
 	return s != nil && s.cfg != nil && s.cfg.Security.URLAllowlist.AllowPrivateHosts
 }
 
+func (s *GeminiOAuthService) allowPrivateHostsForContext(ctx context.Context) bool {
+	if HTTPUpstreamPublicHostsOnly(ctx) {
+		return false
+	}
+	return s.allowPrivateHosts()
+}
+
 func fetchProjectIDFromResourceManagerWithPolicy(ctx context.Context, accessToken, proxyURL string, allowPrivateHosts bool) (string, error) {
+	if HTTPUpstreamPublicHostsOnly(ctx) {
+		allowPrivateHosts = false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudresourcemanager.googleapis.com/v1/projects", nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to create resource manager request: %w", err)
@@ -1047,6 +1060,9 @@ func fetchProjectIDFromResourceManagerWithPolicy(ctx context.Context, accessToke
 	})
 	if err != nil {
 		return "", fmt.Errorf("create http client failed: %w", err)
+	}
+	if HTTPUpstreamPublicHostsOnly(ctx) || HTTPUpstreamRedirectsDisabled(ctx) {
+		client = cloneHTTPClientWithoutRedirects(client)
 	}
 
 	resp, err := client.Do(req)

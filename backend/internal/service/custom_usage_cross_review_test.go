@@ -91,11 +91,12 @@ func TestCustomUsageExpandedRequestLimits(t *testing.T) {
 func TestCustomUsageInterpolationIsNotRecursive(t *testing.T) {
 	_, repo, config := customUsageFixture(t)
 	config.Request.Headers = map[string]string{"X-Usage": "{{apiKey}}"}
-	config.Request.URL = "{{baseUrl}}/balance?key={{apiKey}}"
+	config.Request.URL = "{{baseUrl}}/balance?uid={{userId}}"
+	config.UserID = "user-1"
 	prepared, err := prepareCustomUsage(repo.accounts[1], config, customUsageSecrets{APIKey: "literal-{{accessToken}}", AccessToken: "must-not-interpolate"})
 	require.NoError(t, err)
 	require.Equal(t, "literal-{{accessToken}}", prepared.request.Header.Get("X-Usage"))
-	require.Equal(t, "literal-{{accessToken}}", prepared.request.URL.Query().Get("key"))
+	require.Equal(t, "user-1", prepared.request.URL.Query().Get("uid"))
 	require.NotContains(t, prepared.request.Header.Get("X-Usage"), "must-not-interpolate")
 }
 
@@ -174,8 +175,10 @@ func TestCustomUsageRequestLimitBoundaries(t *testing.T) {
 					secrets.AccessToken = strings.Repeat("y", customUsageMaxHeaderBytes-baseBytes-3*8192+excess)
 				case "url":
 					config.Request.Headers = nil
-					config.Request.URL = "{{baseUrl}}/balance?key={{apiKey}}"
-					secrets.APIKey = strings.Repeat("x", customUsageMaxURLBytes-len("https://billing.example.com/balance?key=")+excess)
+					config.UserID = strings.Repeat("u", 128)
+					prefix := "https://billing.example.com/balance?u="
+					padLen := customUsageMaxURLBytes - len(prefix) - 63*len(config.UserID) + excess
+					config.Request.URL = "{{baseUrl}}/balance?u=" + strings.Repeat("a", padLen) + strings.Repeat("{{userId}}", 63)
 				}
 				prepared, err := prepareCustomUsage(repo.accounts[1], config, secrets)
 				if excess > 0 {

@@ -33,7 +33,11 @@ func (s *OpenAIGatewayService) ProbeCredentialGuard(ctx context.Context, a *Acco
 	if err != nil {
 		return "inspection_unavailable", 0
 	}
-	request := openAIModelsRequest{url: u.String(), headers: headers, proxyURL: upstreamModelsProxyURL(a), accountID: a.ID, credentialAccountID: a.ID, credentialAccount: a, accountConcurrency: a.Concurrency}
+	proxyURL, err := ResolveAccountProxyURL(ctx, a, s.proxyRepository())
+	if err != nil {
+		return "transport_error", 0
+	}
+	request := openAIModelsRequest{url: u.String(), headers: headers, proxyURL: proxyURL, accountID: a.ID, credentialAccountID: a.ID, credentialAccount: a, accountConcurrency: a.Concurrency}
 	_, err = s.fetchOpenAIModelsUpstream(ctx, request, "")
 	if err == nil {
 		return "healthy", 200

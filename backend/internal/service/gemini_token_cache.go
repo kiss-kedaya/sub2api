@@ -7,7 +7,8 @@ import (
 
 // GeminiTokenCache stores short-lived access tokens and coordinates refresh to avoid stampedes.
 type GeminiTokenCache interface {
-	// cacheKey should be stable for the token scope; for GeminiCli OAuth we primarily use project_id.
+	// cacheKey must be strictly scoped to the owning account (account ID + credential fingerprint);
+	// never share cache keys across accounts via project_id or client_email/private_key_id alone.
 	GetAccessToken(ctx context.Context, cacheKey string) (string, error)
 	SetAccessToken(ctx context.Context, cacheKey string, token string, ttl time.Duration) error
 	DeleteAccessToken(ctx context.Context, cacheKey string) error

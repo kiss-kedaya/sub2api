@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"strconv"
@@ -13,6 +16,7 @@ import (
 const (
 	geminiTokenRefreshSkew = 3 * time.Minute
 	geminiTokenCacheSkew   = 5 * time.Minute
+	geminiTokenMaxCacheTTL = 2 * time.Hour
 )
 
 // GeminiTokenProvider manages access_token for Gemini OAuth and Vertex service account accounts.
@@ -89,12 +93,14 @@ func (p *GeminiTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 		} else {
 			account = result.Account
 			expiresAt = account.GetCredentialAsTime("expires_at")
+			cacheKey = GeminiTokenCacheKey(account)
 		}
 	} else if needsRefresh && p.tokenCache != nil {
 		// Backward-compatible test path when refreshAPI is not injected.
-		locked, lockErr := p.tokenCache.AcquireRefreshLock(ctx, cacheKey, 30*time.Second)
+		lockKey := cacheKey
+		locked, lockErr := p.tokenCache.AcquireRefreshLock(ctx, lockKey, 30*time.Second)
 		if lockErr == nil && locked {
-			defer func() { _ = p.tokenCache.ReleaseRefreshLock(ctx, cacheKey) }()
+			defer func() { _ = p.tokenCache.ReleaseRefreshLock(ctx, lockKey) }()
 		} else if lockErr != nil {
 			slog.Warn("gemini_token_lock_failed", "account_id", account.ID, "error", lockErr)
 		}
@@ -116,14 +122,13 @@ func (p *GeminiTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 			return accessToken, nil
 		}
 
-		var proxyURL string
-		if account.ProxyID != nil && p.geminiOAuthService.proxyRepo != nil {
-			if proxy, err := p.geminiOAuthService.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-				proxyURL = proxy.URL()
-			}
+		proxyURL, proxyErr := ResolveAccountProxyURL(ctx, account, p.geminiOAuthService.proxyRepo)
+		if proxyErr != nil {
+			return "", fmt.Errorf("resolve account proxy: %w", proxyErr)
 		}
 
-		detected, tierID, err := p.geminiOAuthService.fetchProjectID(ctx, accessToken, proxyURL)
+		detectCtx := WithSelfOperatedAccountOutboundGuard(ctx, account)
+		detected, tierID, err := p.geminiOAuthService.fetchProjectID(detectCtx, accessToken, proxyURL)
 		if err != nil {
 			log.Printf("[GeminiTokenProvider] Auto-detect project_id failed: %v, fallback to AI Studio API mode", err)
 			return accessToken, nil
@@ -164,6 +169,9 @@ func (p *GeminiTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 					ttl = time.Minute
 				}
 			}
+			if ttl > geminiTokenMaxCacheTTL {
+				ttl = geminiTokenMaxCacheTTL
+			}
 			_ = p.tokenCache.SetAccessToken(ctx, cacheKey, accessToken, ttl)
 		}
 	}
@@ -179,15 +187,35 @@ func (p *GeminiTokenProvider) getServiceAccountAccessToken(ctx context.Context, 
 	return getVertexServiceAccountAccessTokenWithProxyRepo(ctx, p.tokenCache, account, proxyRepo)
 }
 
+func geminiOAuthCredentialFingerprint(account *Account) string {
+	if account == nil {
+		return "empty"
+	}
+	oauthType := strings.TrimSpace(account.GetCredential("oauth_type"))
+	clientID := strings.TrimSpace(account.GetCredential("client_id"))
+	// Prefer refresh_token so normal access_token refreshes keep hitting the same
+	// account-scoped cache key, while credential replacement immediately rotates
+	// the fingerprint. Fall back to access_token when no refresh_token is set.
+	secret := strings.TrimSpace(account.GetCredential("refresh_token"))
+	if secret == "" {
+		secret = strings.TrimSpace(account.GetCredential("access_token"))
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(oauthType))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(clientID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(secret))
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
 func GeminiTokenCacheKey(account *Account) string {
-	if account != nil && account.Type == AccountTypeServiceAccount {
-		if key, err := parseVertexServiceAccountKey(account); err == nil {
-			return vertexServiceAccountCacheKey(account, key)
-		}
+	if account == nil {
+		return "gemini:account:0"
 	}
-	projectID := strings.TrimSpace(account.GetCredential("project_id"))
-	if projectID != "" {
-		return "gemini:" + projectID
+	if account.Type == AccountTypeServiceAccount {
+		key, _ := parseVertexServiceAccountKey(account)
+		return vertexServiceAccountCacheKey(account, key)
 	}
-	return "gemini:account:" + strconv.FormatInt(account.ID, 10)
+	return "gemini:account:" + strconv.FormatInt(account.ID, 10) + ":" + geminiOAuthCredentialFingerprint(account)
 }

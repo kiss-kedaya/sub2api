@@ -234,7 +234,7 @@ func TestVertexProvider_CleanupRejectsUnsafePath(t *testing.T) {
 }
 
 func TestVertexProvider_ErrorsDoNotExposeServiceAccountSecrets(t *testing.T) {
-	privateKey := "-----BEGIN " + "PRIVATE KEY-----secret-----END " + "PRIVATE KEY-----"
+	privateKey := testValidVertexRSAPEM()
 	account := vertexServiceAccount()
 	account.Credentials["service_account_json"] = map[string]any{
 		"type":         "service_account",
@@ -307,7 +307,7 @@ func vertexServiceAccount() *Account {
 			"service_account_json": map[string]any{
 				"type":         "service_account",
 				"project_id":   "proj",
-				"private_key":  "-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END " + "PRIVATE KEY-----\n",
+				"private_key":  testValidVertexRSAPEM(),
 				"client_email": "svc@proj.iam.gserviceaccount.com",
 			},
 		},

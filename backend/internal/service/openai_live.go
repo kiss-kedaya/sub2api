@@ -617,7 +617,12 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	upstreamReq.Header.Set(liveAttestationHeader, attestation)
 	applyLiveUpstreamIdentityHeaders(upstreamReq.Header)
 
-	resp, err := s.doOpenAIUpstream(upstreamReq, resolveAccountProxyURL(account), account)
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		logLiveCreateStageFailure(ctx, account.ID, "proxy_resolve", err)
+		return nil, fmt.Errorf("resolve live account proxy: %w", err)
+	}
+	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
 		logLiveCreateStageFailure(ctx, account.ID, "upstream_transport", err)
 		return nil, err
@@ -764,8 +769,12 @@ func (s *OpenAIGatewayService) dialLiveSideband(ctx context.Context, record *Liv
 		return nil, err
 	}
 	target := strings.TrimRight(chatGPTLiveSidebandBaseURL, "/") + "/" + url.PathEscape(record.CallID)
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("resolve live sideband proxy: %w", err)
+	}
 	dialCtx := WithSelfOperatedAccountOutboundGuard(ctx, account)
-	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(dialCtx, target, headers, resolveAccountProxyURL(account))
+	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(dialCtx, target, headers, proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("dial live sideband (status %d): %w", status, err)
 	}

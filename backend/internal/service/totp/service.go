@@ -277,11 +277,27 @@ func (s *TotpService) RevokePersonalAPIKeyQuietly(ctx context.Context, userID in
 }
 
 func (s *TotpService) revokeTwoFactorGrantsQuietly(ctx context.Context, userID int64) {
-	if s != nil && s.hooks.RevokeTwoFactorGrantsQuietly != nil {
-		s.hooks.RevokeTwoFactorGrantsQuietly(ctx, userID)
+	if s == nil || userID <= 0 {
 		return
 	}
-	s.RevokePersonalAPIKeyQuietly(ctx, userID, "two-factor grants revoke")
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if s.hooks.RevokeTwoFactorGrantsQuietly != nil {
+		s.hooks.RevokeTwoFactorGrantsQuietly(revokeCtx, userID)
+	} else {
+		s.RevokePersonalAPIKeyQuietly(revokeCtx, userID, "two-factor grants revoke")
+	}
+	var sessionKeys []string
+	if s.hooks.ActiveSessionFamilyIDs != nil {
+		sessionKeys = s.hooks.ActiveSessionFamilyIDs(revokeCtx, userID)
+	}
+	if err := s.RevokeStepUpGrantsForSessions(revokeCtx, userID, sessionKeys); err != nil {
+		logger.LegacyPrintf("service.totp",
+			"revoke step-up grants after security change failed: user_id=%d err=%v", userID, err)
+	}
 }
 
 // GetStatus returns the TOTP status for a user.
@@ -479,20 +495,18 @@ func (s *TotpService) CompleteSetupForSession(ctx context.Context, userID int64,
 		return ErrTotpUnavailable
 	}
 	binding := ""
-	var consume func(int64) error
 	if user.IsAdmin() && s.cryptoSecurity != nil && s.cryptoSecurity.Ready() {
 		if sessionID == "" {
 			return ErrCryptoAdminRequired
 		}
 		binding = s.cryptoSecurity.Digest("session", userID, sessionID)
-		consume = func(counter int64) error { return s.cryptoSecurity.Consume(ctx, userID, counter, totpCode) }
 	}
 	unlock, err := s.lockEnrollment(ctx, userID, "enable", 10)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return s.CompleteSetupInternal(ctx, userID, totpCode, setupToken, binding, consume)
+	return s.CompleteSetupInternal(ctx, userID, totpCode, setupToken, binding, nil)
 }
 
 // CompleteSetupInternal commits an enrollment after validating session binding, TOTP code, and atomic DB preconditions.
@@ -519,8 +533,8 @@ func (s *TotpService) CompleteSetupInternal(ctx context.Context, userID int64, c
 	if (binding != "" || user.IsAdmin()) && (!user.IsAdmin() || !user.IsActive() || user.Deleted) {
 		return ErrCryptoAdminRequired
 	}
-	if user.IsAdmin() && consume == nil && s.cryptoSecurity != nil && s.cryptoSecurity.Ready() {
-		consume = func(counter int64) error { return s.cryptoSecurity.Consume(ctx, userID, counter, code) }
+	if consume == nil {
+		consume = func(counter int64) error { return s.consumeCode(ctx, userID, counter, code) }
 	}
 	secret := session.Secret
 	if session.SecretEncrypted {
@@ -561,6 +575,8 @@ func (s *TotpService) CompleteSetupInternal(ctx context.Context, userID int64, c
 	if err := binder.BindTotpIfDisabled(ctx, userID, encrypted); err != nil {
 		return fmt.Errorf("enable totp: %w", err)
 	}
+	// 绑定或重绑 TOTP 属于 2FA 状态变更：同步吊销旧的 5 分钟 2FA 凭证、step-up 授权与个人接口密钥。
+	s.revokeTwoFactorGrantsQuietly(ctx, userID)
 	return nil
 }
 
@@ -681,6 +697,13 @@ func (s *TotpService) VerifyLoginCode(ctx context.Context, userID int64, code st
 // 支付/敏感操作的安全重放标记（cryptoSecurity）仍然单独消费，避免同一个码
 // 既完成登录又完成资金操作。
 func (s *TotpService) ConsumeLoginCode(ctx context.Context, userID, counter int64, code string) error {
+	return s.consumeCode(ctx, userID, counter, code)
+}
+
+// consumeCode enforces single-use (userID, counter, code) replay prevention for ALL users,
+// independent of role and whether payment cryptoSecurity is configured. When cryptoSecurity
+// is ready, it also marks the payment replay key so a code cannot be reused across flows.
+func (s *TotpService) consumeCode(ctx context.Context, userID, counter int64, code string) error {
 	if s == nil || s.cache == nil || userID <= 0 {
 		return ErrTotpUnavailable
 	}
@@ -753,7 +776,7 @@ func (s *TotpService) reserveVerifyAttempt(ctx context.Context, userID int64) (l
 
 // Return the exact account snapshot whose secret was verified so security
 // mutations can use it as an atomic write precondition.
-func (s *TotpService) verifyCode(ctx context.Context, userID int64, code string, consume func(int64) error, consumeAdminCode bool) (*UserAccount, int64, error) {
+func (s *TotpService) verifyCode(ctx context.Context, userID int64, code string, consume func(int64) error, consumeDefault bool) (*UserAccount, int64, error) {
 	legacy, err := s.reserveVerifyAttempt(ctx, userID)
 	if err != nil {
 		return nil, 0, err
@@ -776,10 +799,12 @@ func (s *TotpService) verifyCode(ctx context.Context, userID int64, code string,
 	if !valid {
 		return nil, 0, ErrTotpInvalidCode
 	}
-	// Login and step-up must not provide reusable codes for payment operations,
-	// or reset the failure budget by replaying an already-consumed code.
-	if consume == nil && consumeAdminCode && user.IsAdmin() && s.cryptoSecurity != nil && s.cryptoSecurity.Ready() {
-		consume = func(counter int64) error { return s.cryptoSecurity.Consume(ctx, userID, counter, code) }
+	// Single-use replay prevention applies universally to every user and deployment
+	// (not only admins or sites with payment cryptoSecurity configured) so a TOTP code
+	// cannot be replayed across step-up, disable, login, or payment operations or used
+	// to reset the failure budget.
+	if consume == nil && consumeDefault {
+		consume = func(counter int64) error { return s.consumeCode(ctx, userID, counter, code) }
 	}
 	if consume != nil {
 		if err := consume(counter); err != nil {

@@ -8,20 +8,60 @@ import (
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 // CustomUsageHandler deliberately shares the existing billing probe repository.
 // Route construction creates exactly one cache per server, not one per request.
-type CustomUsageHandler struct{ usage *service.CustomUsageService }
+type CustomUsageHandler struct {
+	usage          *service.CustomUsageService
+	account        *AccountHandler
+	totpService    *service.TotpService
+	userService    *service.UserService
+	settingService *service.SettingService
+}
+
+// SetStepUpDependencies wires the step-up 2FA gate used when custom-usage-query
+// receives an inline draft config.
+func (h *CustomUsageHandler) SetStepUpDependencies(totp *service.TotpService, users *service.UserService, settings *service.SettingService) {
+	if h == nil {
+		return
+	}
+	h.totpService = totp
+	h.userService = users
+	h.settingService = settings
+}
+
+func (h *CustomUsageHandler) stepUpDeps() (*service.TotpService, *service.UserService, *service.SettingService) {
+	if h == nil {
+		return nil, nil, nil
+	}
+	totp, users, settings := h.totpService, h.userService, h.settingService
+	if h.account != nil {
+		if totp == nil {
+			totp = h.account.totpService
+		}
+		if users == nil {
+			users = h.account.userService
+		}
+		if settings == nil {
+			settings = h.account.settingService
+		}
+	}
+	return totp, users, settings
+}
 
 // NewCustomUsageHandler connects the dedicated admin endpoints without new Wire providers.
 func (h *AccountHandler) NewCustomUsageHandler() *CustomUsageHandler {
 	if h == nil {
 		return &CustomUsageHandler{usage: service.NewCustomUsageService(nil)}
 	}
-	return &CustomUsageHandler{usage: h.upstreamBillingProbe.NewCustomUsageService()}
+	return &CustomUsageHandler{
+		usage:   h.upstreamBillingProbe.NewCustomUsageService(),
+		account: h,
+	}
 }
 
 // NewCustomUsageHandlerWithService reuses the account-ops reader so the account
@@ -31,7 +71,10 @@ func (h *AccountHandler) NewCustomUsageHandlerWithService(usage *service.CustomU
 	if usage == nil {
 		return h.NewCustomUsageHandler()
 	}
-	return &CustomUsageHandler{usage: usage}
+	return &CustomUsageHandler{
+		usage:   usage,
+		account: h,
+	}
 }
 
 // SharedCustomUsageService exposes the account-ops service's process-wide custom
@@ -109,6 +152,15 @@ func (h *CustomUsageHandler) Query(c *gin.Context) {
 	}
 	if !customUsageBind(c, &input) {
 		return
+	}
+	// Inline draft configs can direct outbound requests to new endpoints/headers,
+	// so they carry the same risk as PUT /custom-usage-config and must pass
+	// step-up 2FA even though saved-config polling stays secret_free.
+	if input.Config != nil {
+		totp, users, settings := h.stepUpDeps()
+		if !middleware.EnforceStepUp(c, totp, users, settings) {
+			return
+		}
 	}
 	data, err := h.usage.Query(c.Request.Context(), id, input.Force, input.Config)
 	if err != nil {

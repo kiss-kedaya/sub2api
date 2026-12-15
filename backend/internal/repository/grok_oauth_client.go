@@ -13,16 +13,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	sharedhttp "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/imroc/req/v3"
 )
 
 type grokOAuthClient struct {
-	tokenURL string
+	tokenURL          string
+	allowPrivateProxy bool
 }
 
 const (
@@ -35,6 +38,10 @@ const (
 )
 
 func NewGrokOAuthClient() service.GrokOAuthClient {
+	return NewGrokOAuthClientWithConfig(nil)
+}
+
+func NewGrokOAuthClientWithConfig(cfg *config.Config) service.GrokOAuthClient {
 	// Fail closed: never fall back to an unvalidated EffectiveTokenURL (env can
 	// point at an attacker host and steal code/refresh tokens).
 	tokenURL, err := xai.ValidatedTokenURL()
@@ -42,7 +49,21 @@ func NewGrokOAuthClient() service.GrokOAuthClient {
 		// Official allowlisted endpoint only — never EffectiveTokenURL() (raw env).
 		tokenURL = xai.DefaultTokenURL
 	}
-	return &grokOAuthClient{tokenURL: tokenURL}
+	allowPrivateProxy := cfg != nil && cfg.Security.URLAllowlist.AllowPrivateHosts
+	return &grokOAuthClient{
+		tokenURL:          tokenURL,
+		allowPrivateProxy: allowPrivateProxy,
+	}
+}
+
+func (c *grokOAuthClient) allowPrivateProxyForContext(ctx context.Context) bool {
+	if c == nil || !c.allowPrivateProxy {
+		return false
+	}
+	if service.HTTPUpstreamPublicHostsOnly(ctx) {
+		return false
+	}
+	return true
 }
 
 func (c *grokOAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*xai.TokenResponse, error) {
@@ -118,7 +139,7 @@ func (c *grokOAuthClient) LoginWithPassword(ctx context.Context, email, password
 	if err != nil {
 		return nil, err
 	}
-	httpClient, err := createGrokHTTPClient(proxyURL, true)
+	httpClient, err := createGrokHTTPClient(proxyURL, true, c.allowPrivateProxyForContext(ctx))
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
@@ -137,7 +158,7 @@ func (c *grokOAuthClient) LoginWithPassword(ctx context.Context, email, password
 }
 
 func (c *grokOAuthClient) ConvertSSOToBuild(ctx context.Context, ssoToken, proxyURL string) (*xai.TokenResponse, error) {
-	client, err := createGrokSSOHTTPClient(proxyURL)
+	client, err := createGrokSSOHTTPClient(proxyURL, c.allowPrivateProxyForContext(ctx))
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_SSO_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
@@ -158,11 +179,14 @@ func createGrokReqClient(proxyURL string) (*req.Client, error) {
 	})
 }
 
-func createGrokSSOHTTPClient(proxyURL string) (*http.Client, error) {
+func createGrokSSOHTTPClient(proxyURL string, allowPrivateProxy bool) (*http.Client, error) {
 	client, err := sharedhttp.GetClient(sharedhttp.Options{
 		ProxyURL:              proxyURL,
 		Timeout:               xai.SSOConversionTimeout,
 		ResponseHeaderTimeout: 30 * time.Second,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
+		AllowPrivateProxy:     allowPrivateProxy,
 	})
 	if err != nil {
 		return nil, err
@@ -240,22 +264,30 @@ func grokOAuthHasExplicitEntitlementDenial(body string) bool {
 		strings.Contains(lower, "no active grok subscription")
 }
 
-func createGrokHTTPClient(proxyURL string, noRedirect bool) (*http.Client, error) {
-	transport := &http.Transport{}
-	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(proxyURL)
-		if err != nil {
-			return nil, err
-		}
-		transport.Proxy = http.ProxyURL(parsed)
+func createGrokHTTPClient(proxyURL string, noRedirect bool, allowPrivateProxy bool) (*http.Client, error) {
+	client, err := sharedhttp.GetClient(sharedhttp.Options{
+		ProxyURL:              proxyURL,
+		Timeout:               120 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
+		AllowPrivateProxy:     allowPrivateProxy,
+	})
+	if err != nil {
+		return nil, err
 	}
-	client := &http.Client{Timeout: 120 * time.Second, Transport: transport}
+	clone := *client
 	if noRedirect {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
+	} else {
+		clone.CheckRedirect = urlvalidator.NewRedirectGuard(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: false,
+		})
 	}
-	return client, nil
+	return &clone, nil
 }
 
 func solveTurnstile(ctx context.Context) (string, error) {

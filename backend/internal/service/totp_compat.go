@@ -457,6 +457,8 @@ type TotpService struct {
 	personalAPIKeyRevoker PersonalAPIKeyRevoker
 	// subsiteService 用于在 TOTP 绑定二维码与验证码邮件中解析分站品牌与发信路由。
 	subsiteService *SubsiteService
+	// sessionFamilyLister 枚举用户活跃会话族 ID，供 TOTP 关闭/重置/重绑时同步撤销各会话 step-up 授权。
+	sessionFamilyLister func(ctx context.Context, userID int64) []string
 }
 
 // NewTotpService creates a new TOTP service backed by internal/service/totp.
@@ -521,6 +523,7 @@ func (s *TotpService) core() *subtotp.TotpService {
 		},
 		WithoutSubsiteTenant:         WithoutSubsiteTenant,
 		RevokeTwoFactorGrantsQuietly: s.revokeTwoFactorGrantsQuietly,
+		ActiveSessionFamilyIDs:       s.sessionFamilyLister,
 		ConsumeAdminApproval: func(ctx context.Context, userID int64, code string) (*subtotp.UserAccount, error) {
 			if s.userRepo == nil || s.cache == nil {
 				return nil, ErrAdmin2FAApprovalUnavailable
@@ -570,6 +573,14 @@ func (s *TotpService) SetPersonalAPIKeyRevoker(revoker PersonalAPIKeyRevoker) {
 		return
 	}
 	s.personalAPIKeyRevoker = revoker
+}
+
+// SetSessionFamilyLister 注入活跃会话族列举器，供 TOTP 关闭/恢复码重置/重绑时撤销全部会话的 step-up 授权。
+func (s *TotpService) SetSessionFamilyLister(lister func(ctx context.Context, userID int64) []string) {
+	if s == nil {
+		return
+	}
+	s.sessionFamilyLister = lister
 }
 
 func (s *TotpService) revokePersonalAPIKeyQuietly(ctx context.Context, userID int64, reason string) {

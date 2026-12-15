@@ -86,6 +86,14 @@ func (h *AuthHandler) PersonalAPIKeyRevoker() service.PersonalAPIKeyRevoker {
 	return h.authService.PersonalAPIKeyRevoker()
 }
 
+// ActiveSessionFamilyIDs 列举目标用户全部活跃会话族 ID，供路由层同步给 TotpHandler/TotpService。
+func (h *AuthHandler) ActiveSessionFamilyIDs(ctx context.Context, userID int64) []string {
+	if h == nil || h.authService == nil {
+		return nil
+	}
+	return h.authService.ActiveSessionFamilyIDs(ctx, userID)
+}
+
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
 	Email                 string `json:"email" binding:"required,email"`

@@ -172,3 +172,116 @@ func TestLoginReplayMarkerKeepsPaymentReplayProtection(t *testing.T) {
 	require.ErrorIs(t, cs.Consume(ctx, 7, counter, code), ErrCryptoTotpReplayed)
 	require.ErrorIs(t, svc.ConsumeLoginCode(ctx, 7, counter, code), ErrTotpCodeReplayed)
 }
+
+type universalReplayTestCache struct {
+	*replayTestCache
+	setupSession *TotpSetupSession
+	stepUpGrants map[string]bool
+}
+
+func newUniversalReplayTestCache() *universalReplayTestCache {
+	return &universalReplayTestCache{
+		replayTestCache: newReplayTestCache(),
+		stepUpGrants:    make(map[string]bool),
+	}
+}
+
+func (c *universalReplayTestCache) GetSetupSession(context.Context, int64) (*TotpSetupSession, error) {
+	if c.setupSession == nil {
+		return nil, nil
+	}
+	cp := *c.setupSession
+	return &cp, nil
+}
+
+func (c *universalReplayTestCache) DeleteSetupSession(context.Context, int64) error {
+	c.setupSession = nil
+	return nil
+}
+
+func (c *universalReplayTestCache) SetStepUpGrant(_ context.Context, userID int64, sessionKey, factor string, _ time.Duration) error {
+	c.stepUpGrants[fmt.Sprintf("%d:%s:%s", userID, factor, sessionKey)] = true
+	return nil
+}
+
+func TestUniversalTOTPReplayPreventionForRegularUserAndAdminWithoutCrypto(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("regular user VerifyCode and VerifyStepUp reject replay across flows without cryptoSecurity", func(t *testing.T) {
+		encrypted := "encrypted:" + testReplaySecret
+		repo := &totpVMUserRepoStub{
+			user: &UserAccount{
+				ID:                  11,
+				Email:               "user@example.com",
+				Role:                "user",
+				Active:              true,
+				TotpEnabled:         true,
+				TotpSecretEncrypted: &encrypted,
+			},
+		}
+		cache := newUniversalReplayTestCache()
+		svc := NewTotpService(repo, totpDisableTestEncryptor{}, cache, &totpTestSettingsStub{totpEnabled: true}, nil, nil)
+		code := generateTestTOTPCode(t, testReplaySecret)
+
+		// First VerifyStepUp consumes the code.
+		ttl, err := svc.VerifyStepUp(ctx, 11, "sess-1", code)
+		require.NoError(t, err)
+		require.Equal(t, StepUpGrantTTL, ttl)
+
+		// Replaying the same code in VerifyStepUp, VerifyCode, Disable, or ConsumeLoginCode must fail.
+		_, err = svc.VerifyStepUp(ctx, 11, "sess-2", code)
+		require.ErrorIs(t, err, ErrTotpCodeReplayed)
+		require.ErrorIs(t, svc.VerifyCode(ctx, 11, code), ErrTotpCodeReplayed)
+		require.ErrorIs(t, svc.Disable(ctx, 11, "", "", code), ErrTotpCodeReplayed)
+		require.False(t, repo.disableCalled, "replayed code must not disable TOTP")
+
+		counter, err := svc.VerifyLoginCode(ctx, 11, code)
+		require.NoError(t, err)
+		require.ErrorIs(t, svc.ConsumeLoginCode(ctx, 11, counter, code), ErrTotpCodeReplayed)
+	})
+
+	t.Run("admin without cryptoSecurity rejects replay on VerifyCode and Disable", func(t *testing.T) {
+		encrypted := "encrypted:" + testReplaySecret
+		repo := &totpVMUserRepoStub{
+			user: &UserAccount{
+				ID:                  12,
+				Email:               "admin@example.com",
+				Role:                RoleAdmin,
+				Admin:               true,
+				Active:              true,
+				TotpEnabled:         true,
+				TotpSecretEncrypted: &encrypted,
+			},
+		}
+		cache := newUniversalReplayTestCache()
+		svc := NewTotpService(repo, totpDisableTestEncryptor{}, cache, &totpTestSettingsStub{totpEnabled: true}, nil, nil)
+		code := generateTestTOTPCode(t, testReplaySecret)
+
+		require.NoError(t, svc.VerifyCode(ctx, 12, code))
+		require.ErrorIs(t, svc.VerifyCode(ctx, 12, code), ErrTotpCodeReplayed)
+		require.ErrorIs(t, svc.Disable(ctx, 12, "", "", code), ErrCryptoTotpReplayed)
+		require.False(t, repo.disableCalled, "replayed code must not disable admin TOTP")
+	})
+
+	t.Run("regular user CompleteSetup consumes enrollment code against immediate replay", func(t *testing.T) {
+		repo := &atomicTotpSetupRepo{
+			user: UserAccount{ID: 13, Email: "enroll@example.com", Role: "user", Active: true},
+		}
+		cache := newUniversalReplayTestCache()
+		cache.setupSession = &TotpSetupSession{
+			Secret:     testReplaySecret,
+			SetupToken: "enroll-tok",
+			CreatedAt:  time.Now(),
+		}
+		svc := NewTotpService(repo, totpDisableTestEncryptor{}, cache, &totpTestSettingsStub{totpEnabled: true}, nil, nil)
+		code := generateTestTOTPCode(t, testReplaySecret)
+
+		require.NoError(t, svc.CompleteSetup(ctx, 13, code, "enroll-tok"))
+		require.True(t, repo.user.TotpEnabled)
+
+		// The exact code used to complete enrollment cannot be replayed immediately for step-up or VerifyCode.
+		require.ErrorIs(t, svc.VerifyCode(ctx, 13, code), ErrTotpCodeReplayed)
+		_, err := svc.VerifyStepUp(ctx, 13, "sess-enroll", code)
+		require.ErrorIs(t, err, ErrTotpCodeReplayed)
+	})
+}

@@ -1119,10 +1119,10 @@ func TestUpstreamBillingProbeRateBackoffHonoredOnBalanceWake(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int32(1), rateCalls.Load())
 		require.Equal(t, int32(0), usageCalls.Load())
-		require.True(t, !snap.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer NextProbeAt past 1200s")
+		require.True(t, !snap.NextProbeAt.Before(now.Add(upstreamBillingProbeMaxRetryAfter)), "429 Retry-After must defer NextProbeAt up to max Retry-After cap")
 		require.NotNil(t, snap.Balance)
 		require.NotNil(t, snap.Balance.NextProbeAt)
-		require.True(t, !snap.Balance.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer Balance.NextProbeAt too")
+		require.True(t, !snap.Balance.NextProbeAt.Before(now.Add(upstreamBillingProbeMaxRetryAfter)), "429 Retry-After must defer Balance.NextProbeAt too")
 
 		// Even if an automated wake runs 3 minutes later, neither rate nor balance fires early.
 		svc.now = func() time.Time { return now.Add(3 * time.Minute) }
@@ -1588,11 +1588,11 @@ func TestUpstreamBalanceSharedCache_PublishAfterPersistAndInvalidationGuard(t *t
 }
 
 func TestBoundedNewAPIBalanceAndStatusCaches_BoundsPacingTTLAndRace(t *testing.T) {
-	t.Run("boundedNewAPIBalanceCache preserves active reads and unexpired pacing deadlines then evicts idle entries", func(t *testing.T) {
+	t.Run("boundedNewAPIBalanceCache preserves active reads and enforces maxEntries cap by evicting oldest idle entries", func(t *testing.T) {
 		base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
 		cache := &boundedNewAPIBalanceCache{maxEntries: 2, idleTTL: 10 * time.Minute}
 
-		// 1. Site A has an active in-flight ref; Site B has an unexpired pacing deadline; Site C & D arrive.
+		// 1. Site A has an active in-flight ref; Site B has an unexpired pacing deadline; Site C arrives.
 		itemA := cache.checkout("https://site-a.example.invalid", base)
 		itemB := cache.checkout("https://site-b.example.invalid", base)
 		cache.checkin(itemB, base.Add(2*time.Minute), base)
@@ -1600,18 +1600,21 @@ func TestBoundedNewAPIBalanceAndStatusCaches_BoundsPacingTTLAndRace(t *testing.T
 		itemC := cache.checkout("https://site-c.example.invalid", base.Add(10*time.Second))
 		cache.checkin(itemC, base.Add(2*time.Minute), base.Add(10*time.Second))
 
-		// Neither A (refs=1) nor B (pacing until +2m) may be evicted while active/pacing!
-		require.Equal(t, 3, cache.Len())
+		// P1-V06: Active in-flight entry A (refs=1) MUST be preserved, while pass-2 eviction
+		// evicts the oldest idle entry (B) even with an unexpired pacing deadline to enforce maxEntries.
+		require.Equal(t, 2, cache.Len())
 		_, okA := cache.Load("https://site-a.example.invalid")
 		_, okB := cache.Load("https://site-b.example.invalid")
+		_, okC := cache.Load("https://site-c.example.invalid")
 		require.True(t, okA, "in-flight entry must not be evicted")
-		require.True(t, okB, "entry within active pacing deadline must not be evicted")
+		require.False(t, okB, "oldest idle entry must be evicted when over maxEntries even with future pacing deadline")
+		require.True(t, okC, "newest entry must remain cached")
 
-		// Release A with an already-elapsed deadline, advance past +2m pacing deadline -> new checkout evicts LRU evictable entries down to cap.
+		// Release A with an already-elapsed deadline, advance past +2m pacing deadline -> new checkout stays bounded at maxEntries.
 		cache.checkin(itemA, base.Add(30*time.Second), base.Add(3*time.Minute))
 		itemD := cache.checkout("https://site-d.example.invalid", base.Add(3*time.Minute))
 		cache.checkin(itemD, base.Add(4*time.Minute), base.Add(3*time.Minute))
-		require.LessOrEqual(t, cache.Len(), 2, "once pacing deadlines expire, cache must evict down to maxEntries")
+		require.LessOrEqual(t, cache.Len(), 2, "cache must remain bounded at maxEntries")
 
 		// Advance past idleTTL -> SweepExpired physically removes remaining idle entries.
 		removed := cache.SweepExpired(base.Add(20 * time.Minute))

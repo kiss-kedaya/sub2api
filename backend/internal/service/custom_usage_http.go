@@ -172,10 +172,15 @@ func prepareCustomUsage(a *Account, c CustomUsageConfig, secrets customUsageSecr
 	if qmark >= 0 {
 		prefix = raw[:qmark]
 	}
-	for _, k := range []string{"apiKey", "accessToken", "userId"} {
-		if strings.Contains(prefix, "{{"+k+"}}") {
+	// Never expand credential templates anywhere in the request URL (host, path,
+	// or query parameters) so secrets cannot leak via URL logs/referers/proxies.
+	for _, k := range []string{"apiKey", "accessToken"} {
+		if strings.Contains(raw, "{{"+k+"}}") {
 			return out, ErrCustomUsageConfig
 		}
+	}
+	if strings.Contains(prefix, "{{userId}}") {
+		return out, ErrCustomUsageConfig
 	}
 	expanded, err := customUsageExpand(raw, vars, true, customUsageMaxURLBytes)
 	if err != nil {
@@ -185,9 +190,28 @@ func prepareCustomUsage(a *Account, c CustomUsageConfig, secrets customUsageSecr
 	if err != nil {
 		return out, err
 	}
-	// Literal credentials are not allowed in host/path/base URL, only headers/query.
+	// Literal credentials are not allowed anywhere in the URL or base URL.
 	for _, v := range []string{apiKey, access} {
-		if v != "" && (strings.Contains(u.Host+u.Path, v) || strings.Contains(base, v)) {
+		if v != "" && (strings.Contains(u.Host+u.Path+u.RawQuery, v) || strings.Contains(base, v)) {
+			return out, ErrCustomUsageConfig
+		}
+	}
+	// Forbid HTTP downgrade from HTTPS account/base URLs, and bind inherited
+	// account secrets strictly to HTTPS requests matching account.base_url origin.
+	accountBase := strings.TrimRight(strings.TrimSpace(a.GetCredential("base_url")), "/")
+	accountScheme, accountOrigin, hasAccountOrigin := customUsageCanonicalOrigin(accountBase)
+	if hasAccountOrigin && accountScheme == "https" && u.Scheme != "https" {
+		return out, ErrCustomUsageConfig
+	}
+	if base != "" {
+		if baseScheme, _, ok := customUsageCanonicalOrigin(base); ok && baseScheme == "https" && u.Scheme != "https" {
+			return out, ErrCustomUsageConfig
+		}
+	}
+	usesAccountAPIKey := customUsageRequestReferencesVar(c.Request, "apiKey") && secrets.APIKey == ""
+	usesAccountAccessToken := customUsageRequestReferencesVar(c.Request, "accessToken") && secrets.AccessToken == ""
+	if usesAccountAPIKey || usesAccountAccessToken {
+		if u.Scheme != "https" || !hasAccountOrigin || accountScheme != "https" || customUsageURLOrigin(u) != accountOrigin {
 			return out, ErrCustomUsageConfig
 		}
 	}
@@ -241,6 +265,19 @@ func prepareCustomUsage(a *Account, c CustomUsageConfig, secrets customUsageSecr
 	}
 	out.request = req
 	return out, nil
+}
+
+func customUsageRequestReferencesVar(req CustomUsageRequest, key string) bool {
+	needle := "{{" + key + "}}"
+	if strings.Contains(req.URL, needle) {
+		return true
+	}
+	for _, v := range req.Headers {
+		if strings.Contains(v, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCustomUsage(body []byte, c CustomUsageConfig, sensitive []string) (CustomUsageResult, error) {

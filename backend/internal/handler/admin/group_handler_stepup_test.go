@@ -311,3 +311,80 @@ func TestGroupStepUpCoversAllThirteenSensitiveFields(t *testing.T) {
 		require.Contains(t, rec.Body.String(), "STEP_UP_REQUIRED", body)
 	}
 }
+
+func TestGroupStepUpCoversDailyResetMode(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+
+	// Create: anchored_24h triggers step-up; omitted or default calendar does not.
+	require.True(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:           "sub-anchored",
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+		DailyResetMode: service.DailyResetModeAnchored24h,
+	}))
+	require.False(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:           "plain-default",
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+		DailyResetMode: service.DailyResetModeCalendar,
+	}))
+	require.False(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:           "plain-empty",
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+	}))
+
+	calendarGroup := &service.Group{
+		ID:             1,
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+		DailyResetMode: service.DailyResetModeCalendar,
+	}
+	anchoredGroup := &service.Group{
+		ID:             2,
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+		DailyResetMode: service.DailyResetModeAnchored24h,
+	}
+
+	// Update: changing mode triggers step-up; echoing unchanged mode or omitting does not.
+	require.True(t, updateGroupRequestTouchesPricing(calendarGroup, &UpdateGroupRequest{
+		DailyResetMode: strPtr(service.DailyResetModeAnchored24h),
+	}))
+	require.True(t, updateGroupRequestTouchesPricing(anchoredGroup, &UpdateGroupRequest{
+		DailyResetMode: strPtr(service.DailyResetModeCalendar),
+	}))
+	require.True(t, updateGroupRequestTouchesPricing(anchoredGroup, &UpdateGroupRequest{
+		DailyResetMode: strPtr(""),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(calendarGroup, &UpdateGroupRequest{
+		Name:           "renamed",
+		DailyResetMode: strPtr(service.DailyResetModeCalendar),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(anchoredGroup, &UpdateGroupRequest{
+		Name:           "renamed",
+		DailyResetMode: strPtr(service.DailyResetModeAnchored24h),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(anchoredGroup, &UpdateGroupRequest{
+		Name: "renamed",
+	}))
+
+	// HTTP end-to-end assertions for POST and PUT.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/admin/groups", `{"name":"g1","platform":"anthropic","rate_multiplier":1,"daily_reset_mode":"anchored_24h"}`},
+		{http.MethodPut, "/api/v1/admin/groups/1", `{"name":"g1","daily_reset_mode":"anchored_24h"}`},
+	} {
+		router := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true})
+		rec := doGroupRequest(t, router, tc.method, tc.path, tc.body)
+		require.Equal(t, http.StatusForbidden, rec.Code, tc.body)
+		require.Contains(t, rec.Body.String(), "STEP_UP_REQUIRED", tc.body)
+
+		grantedRouter := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true, granted: true})
+		recOK := doGroupRequest(t, grantedRouter, tc.method, tc.path, tc.body)
+		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
+	}
+}
