@@ -47,6 +47,30 @@ func TestNormalizeCodexImportEntryAcceptsAgentIdentityAuthJSON(t *testing.T) {
 	require.NotEmpty(t, item.WarningTexts)
 }
 
+func TestNormalizeCodexImportEntryRejectsInvalidAgentRuntimeID(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	require.NoError(t, err)
+	privateKeyBase64 := base64.StdEncoding.EncodeToString(der)
+
+	for _, badID := range []string{"../admin", "rt/sub", "rt?foo=1", "rt#frag", ".", "..", "rt with space"} {
+		_, err := normalizeCodexImportEntry(codexImportEntry{
+			Index: 1,
+			Value: map[string]any{
+				"auth_mode": "agentIdentity",
+				"agent_identity": map[string]any{
+					"agent_runtime_id":  badID,
+					"agent_private_key": privateKeyBase64,
+					"account_id":        "account-import",
+					"chatgpt_user_id":   "user-import",
+				},
+			},
+		})
+		require.Error(t, err, "expected invalid runtime id %q to be rejected", badID)
+	}
+}
+
 func TestBuildCodexAgentIdentityKeysUseChatGPTAccountOnly(t *testing.T) {
 	keys := buildCodexAgentIdentityKeys("team-a")
 	require.Equal(t, []string{"account:team-a"}, keys)

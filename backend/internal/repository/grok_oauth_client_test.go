@@ -47,9 +47,10 @@ func TestGrokOAuthClientExchangeAndRefreshUseFormFields(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	// Tests inject a loopback token endpoint; allowlist requires unsafe override.
+	// Tests inject a synthetic public token endpoint routed via race-free
+	// reqClientSafeDialFactory after real ValidateOutboundHost checks.
 	t.Setenv(xai.EnvAllowUnsafeURLOverrides, "true")
-	t.Setenv(xai.EnvTokenURL, server.URL)
+	t.Setenv(xai.EnvTokenURL, withMockPublicReqServer(t, server))
 
 	client := NewGrokOAuthClient()
 	exchanged, err := client.ExchangeCode(context.Background(), "auth-code", "verifier", "http://127.0.0.1:56121/callback", "", "client-id")
@@ -83,7 +84,7 @@ func TestGrokOAuthClientRefreshForbiddenClassifiesOnlyExplicitEntitlement(t *tes
 			}))
 			defer server.Close()
 			t.Setenv(xai.EnvAllowUnsafeURLOverrides, "true")
-			t.Setenv(xai.EnvTokenURL, server.URL)
+			t.Setenv(xai.EnvTokenURL, withMockPublicReqServer(t, server))
 
 			client := NewGrokOAuthClient()
 			_, err := client.RefreshToken(context.Background(), "refresh-token", "", "client-id")
@@ -100,7 +101,7 @@ func TestGrokOAuthClientStatusErrorRedactsSensitiveResponseBody(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv(xai.EnvAllowUnsafeURLOverrides, "true")
-	t.Setenv(xai.EnvTokenURL, server.URL)
+	t.Setenv(xai.EnvTokenURL, withMockPublicReqServer(t, server))
 
 	client := NewGrokOAuthClient()
 	_, err := client.RefreshToken(context.Background(), "refresh-secret", "", "client-id")

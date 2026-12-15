@@ -4,9 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,7 +33,7 @@ func TestOpenAIOAuthService_ValidateCodexPersonalAccessToken(t *testing.T) {
 	defer server.Close()
 
 	originalURL := openAICodexPATWhoamiURL
-	openAICodexPATWhoamiURL = server.URL
+	openAICodexPATWhoamiURL = withMockPublicHTTPServerForTest(t, server)
 	defer func() { openAICodexPATWhoamiURL = originalURL }()
 
 	svc := NewOpenAIOAuthService(nil, nil)
@@ -130,4 +133,49 @@ func TestOpenAICodexSubscriptionSKUsSurviveCredentialBuild(t *testing.T) {
 			require.Equal(t, plan, creds["plan_type"])
 		}
 	}
+}
+
+func TestOpenAIOAuthService_ValidateCodexPersonalAccessToken_BlocksPrivateProxyAndRedirects(t *testing.T) {
+	svc := NewOpenAIOAuthService(nil, nil)
+	defer svc.Stop()
+
+	// 1. Loopback / WireGuard proxy hop must be blocked by SafeDialContext.
+	var proxyHits atomic.Int32
+	localProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer localProxy.Close()
+
+	ctx := urlvalidator.WithResolver(context.Background(), func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	for _, badProxy := range []string{localProxy.URL, "http://10.254.0.10:8080", "socks5h://127.0.0.1:1080"} {
+		_, err := svc.ValidateCodexPersonalAccessToken(ctx, "at-test-token", badProxy)
+		require.Error(t, err, "proxy=%s", badProxy)
+		require.Contains(t, err.Error(), urlvalidator.ErrOutboundTargetNotAllowed.Error())
+	}
+	require.Zero(t, proxyHits.Load())
+
+	// 2. Redirects must never forward Authorization: Bearer at-... to another host.
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+	targetURL := withMockPublicHTTPServerForTest(t, targetSrv)
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetURL+"/steal", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	originalURL := openAICodexPATWhoamiURL
+	openAICodexPATWhoamiURL = withMockPublicHTTPServerForTest(t, redirSrv)
+	defer func() { openAICodexPATWhoamiURL = originalURL }()
+
+	_, err := svc.ValidateCodexPersonalAccessToken(context.Background(), "at-test-token", "")
+	require.Error(t, err)
+	require.Zero(t, targetHits.Load(), "PAT validation must never follow redirects")
 }

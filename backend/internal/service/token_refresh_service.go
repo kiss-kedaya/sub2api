@@ -1470,11 +1470,13 @@ func (s *TokenRefreshService) ensureOpenAIPrivacy(ctx context.Context, account *
 		return
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil && s.proxyRepo != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepo)
+	if err != nil {
+		slog.Warn("token_refresh.resolve_openai_privacy_proxy_failed",
+			"account_id", account.ID,
+			"error", err,
+		)
+		return
 	}
 
 	mode := disableOpenAITraining(ctx, s.privacyClientFactory, token, proxyURL)
@@ -1515,11 +1517,13 @@ func (s *TokenRefreshService) ensureAntigravityPrivacy(ctx context.Context, acco
 
 	projectID, _ := account.Credentials["project_id"].(string)
 
-	var proxyURL string
-	if account.ProxyID != nil && s.proxyRepo != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepo)
+	if err != nil {
+		slog.Warn("token_refresh.resolve_antigravity_privacy_proxy_failed",
+			"account_id", account.ID,
+			"error", err,
+		)
+		return
 	}
 
 	mode := setAntigravityPrivacy(ctx, token, projectID, proxyURL)

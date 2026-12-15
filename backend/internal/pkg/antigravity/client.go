@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
@@ -233,9 +234,16 @@ var (
 		AllowPrivate:      false,
 		AllowInsecureHTTP: false,
 	}
-	sharedDirectTransport = &http.Transport{
-		Proxy:               nil,
-		DialContext:         urlvalidator.NewSafeDialContext(sharedDirectPolicy),
+	sharedDirectSafeDial = urlvalidator.NewSafeDialContext(sharedDirectPolicy)
+	// antigravitySafeDialFactory is a race-free package-private test hook allowing
+	// unit tests to map synthetic public IPs to local httptest listeners after real
+	// urlvalidator.ValidateOutboundHost checks without weakening prod SafeDialContext.
+	antigravitySafeDialFactory atomic.Pointer[func() func(ctx context.Context, network, addr string) (net.Conn, error)]
+	sharedDirectTransport      = &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return newAntigravitySafeDialContext()(ctx, network, addr)
+		},
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 16,
@@ -244,6 +252,23 @@ var (
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 )
+
+func newAntigravitySafeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, proxyDialTimeout)
+			defer cancel()
+		}
+		if factory := antigravitySafeDialFactory.Load(); factory != nil && *factory != nil {
+			return (*factory)()(ctx, network, addr)
+		}
+		return sharedDirectSafeDial(ctx, network, addr)
+	}
+}
 
 func NewClient(proxyURL string) (*Client, error) {
 	policy := sharedDirectPolicy
@@ -257,15 +282,15 @@ func NewClient(proxyURL string) (*Client, error) {
 		return nil, err
 	}
 	if parsed != nil {
+		safeDial := newAntigravitySafeDialContext()
 		transport := &http.Transport{
-			DialContext: (&net.Dialer{
-				Timeout: proxyDialTimeout,
-			}).DialContext,
+			DialContext:         safeDial,
 			MaxIdleConns:        16,
 			IdleConnTimeout:     directIdleConnTimeout,
 			TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 		}
-		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
+		if err := proxyutil.ConfigureTransportProxyWithDialer(transport, parsed, safeDial); err != nil {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
 		client.Transport = transport
