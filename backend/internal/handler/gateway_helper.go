@@ -442,6 +442,15 @@ func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64
 	return h.acquireUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted)
 }
 
+// AcquireUserSlotWithWaitForBilling acquires a user concurrency slot for a
+// billable request without registering wrapReleaseOnDone(c.Request.Context(), ...),
+// and attaches a ref-counted deferredUserSlotRelease to c.Request so async
+// UsageRecordWorkerPool tasks retain the slot until balance deduction commits.
+// Callers must still defer the returned release callback.
+func (h *ConcurrencyHelper) AcquireUserSlotWithWaitForBilling(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
+	return h.acquireUserSlotWithWaitTimeoutMode(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted, false)
+}
+
 func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool) (func(), error) {
 	return h.acquireUserSlotWithWaitTimeoutMode(c, userID, maxConcurrency, timeout, isStream, streamStarted, true)
 }
@@ -521,6 +530,11 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeoutMode(c *gin.Context, u
 		releaseAll := sync.OnceFunc(func() {
 			releaseConcurrent(userRelease, keyRelease)
 		})
+		if c != nil && c.Request != nil {
+			leasedCtx, leasedRelease := attachDeferredUserSlotRelease(c.Request.Context(), releaseAll)
+			c.Request = c.Request.WithContext(leasedCtx)
+			releaseAll = leasedRelease
+		}
 		if !releaseOnContextDone {
 			return releaseAll
 		}

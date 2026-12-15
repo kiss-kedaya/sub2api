@@ -78,13 +78,23 @@ func ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx context.Context, q subsit
 	)
 	if err := q.QueryRowContext(ctx, `
 		SELECT
-			EXISTS(
-				SELECT 1
-				  FROM media_billing_jobs j
-				  INNER JOIN api_keys k ON k.id = j.api_key_id
-				 WHERE j.user_id = $1
-				   AND k.team_id IS NULL
-				   AND j.status IN ('creating', 'submitted', 'reconciliation', 'ready', 'billed')
+			(
+				EXISTS(
+					SELECT 1
+					  FROM media_billing_jobs j
+					  INNER JOIN api_keys k ON k.id = j.api_key_id
+					 WHERE j.user_id = $1
+					   AND k.team_id IS NULL
+					   AND j.status IN ('submitted', 'ready', 'billed')
+				)
+				OR EXISTS(
+					SELECT 1
+					  FROM media_billing_jobs j
+					  INNER JOIN api_keys k ON k.id = j.api_key_id
+					 WHERE j.user_id = $1
+					   AND k.team_id IS NULL
+					   AND j.status IN ('creating', 'reconciliation')
+				)
 			),
 			EXISTS(
 				SELECT 1
@@ -93,7 +103,7 @@ func ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx context.Context, q subsit
 				 WHERE c.user_id = $1
 				   AND k.team_id IS NULL
 				   AND c.deleted_at IS NULL
-				   AND (c.charge_intent IS NOT NULL OR NOT c.billing_ready)
+				   AND (c.charge_intent IS NOT NULL OR c.mutation_token IS NOT NULL OR NOT c.billing_ready)
 			),
 			EXISTS(
 				SELECT 1

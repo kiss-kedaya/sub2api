@@ -582,3 +582,22 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestP02_SubsiteRepo_UnsettledAsyncGuardMatchesPartialIndexesAndMutationToken(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Verify the exact two partial-index predicates from migrations 244 & 477
+	// and the mutation_token lease guard from migration 279 are present verbatim
+	// so PG18 uses Index Only / Bitmap Index Scans instead of Seq Scan under FOR UPDATE.
+	mock.ExpectQuery(
+		`(?s)SELECT\s+\(\s*EXISTS\(\s*SELECT 1\s+FROM media_billing_jobs j\s+INNER JOIN api_keys k ON k\.id = j\.api_key_id\s+WHERE j\.user_id = \$1\s+AND k\.team_id IS NULL\s+AND j\.status IN \('submitted', 'ready', 'billed'\)\s*\)\s+OR EXISTS\(\s*SELECT 1\s+FROM media_billing_jobs j\s+INNER JOIN api_keys k ON k\.id = j\.api_key_id\s+WHERE j\.user_id = \$1\s+AND k\.team_id IS NULL\s+AND j\.status IN \('creating', 'reconciliation'\)\s*\)\s*\),\s+EXISTS\(\s*SELECT 1\s+FROM gemini_cached_contents c\s+INNER JOIN api_keys k ON k\.id = c\.api_key_id\s+WHERE c\.user_id = \$1\s+AND k\.team_id IS NULL\s+AND c\.deleted_at IS NULL\s+AND \(c\.charge_intent IS NOT NULL OR c\.mutation_token IS NOT NULL OR NOT c\.billing_ready\)\s*\)`,
+	).
+		WithArgs(int64(4242)).
+		WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
+
+	require.NoError(t, ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx, db, 4242))
+	require.NoError(t, mock.ExpectationsWereMet())
+}

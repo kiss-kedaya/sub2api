@@ -60,10 +60,9 @@ func (h *GatewayHandler) prepareNonStreamDisconnectDrain(c *gin.Context, reqLog 
 	}
 }
 
-// acquireUserSlotForRequest 获取用户（及 API Key）并发名额。
-// 当非流式断连续跑开启时，使用 acquireUserSlotWithWaitTimeoutHoldUntilReturn 避免
-// AcquireUserSlotWithWait 内部把释放回调直接绑定到 c.Request.Context()，改由调用方
-// 统一经 wrapReleaseOnDone(slotCtx, ...) 在 handler 返回时释放。
+// acquireUserSlotForRequest 获取用户（及 API Key）并发名额，并挂接引用计数的
+// 延迟释放租约（随异步计费任务完成后再释放 Redis 槽位，避免客户端断开或 handler
+// 返回后、异步扣费落库前形成双花空窗）。调用方只需 defer 返回的释放回调。
 func (h *GatewayHandler) acquireUserSlotForRequest(
 	c *gin.Context,
 	userID int64,
@@ -75,7 +74,7 @@ func (h *GatewayHandler) acquireUserSlotForRequest(
 	if nonStreamDrain != nil {
 		return h.concurrencyHelper.acquireUserSlotWithWaitTimeoutHoldUntilReturn(c, userID, maxConcurrency, maxConcurrencyWait)
 	}
-	return h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, maxConcurrency, reqStream, streamStarted)
+	return h.concurrencyHelper.AcquireUserSlotWithWaitForBilling(c, userID, maxConcurrency, reqStream, streamStarted)
 }
 
 func requestContextOrBackground(c *gin.Context) context.Context {

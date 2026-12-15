@@ -141,13 +141,12 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
 	geminiConcurrency := NewConcurrencyHelper(h.concurrencyHelper.concurrencyService, SSEPingFormatNone, 0)
 	streamStarted := false
-	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(c, authSubject.UserID, authSubject.Concurrency, false, &streamStarted)
+	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWaitForBilling(c, authSubject.UserID, authSubject.Concurrency, false, &streamStarted)
 	if err != nil {
 		reqLog.Warn("gemini.cached_content.user_slot_acquire_failed", zap.Error(err))
 		geminiCachedContentConcurrencyError(c, err, "user")
 		return
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -539,17 +538,22 @@ func (h *GatewayHandler) GeminiCachedContentsGet(c *gin.Context) {
 // 同一缓存的修改串行执行：上游修改、本地写回与计费都在修改意图的租约内完成，并发的修改返回 409。
 // 上游结果未知或本地写回失败的修改不计费，租约过期后由恢复流程把上游有效期回滚到修改前的到期时间。
 func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
-	apiKey, _, reqLog, ok := h.geminiCachedContentsPreamble(c, "handler.gemini_v1beta.cached_contents.patch")
+	apiKey, authSubject, reqLog, ok := h.geminiCachedContentsPreamble(c, "handler.gemini_v1beta.cached_contents.patch")
 	if !ok {
 		return
 	}
-	keyRelease, keyErr := h.concurrencyHelper.AcquireAPIKeySlot(c.Request.Context(), apiKey.ID, apiKey.ConcurrencyLimit)
-	if keyErr != nil {
-		geminiCachedContentConcurrencyError(c, keyErr, "API key")
-		return
-	}
-	if keyRelease != nil {
-		defer keyRelease()
+	if h.concurrencyHelper != nil {
+		geminiConcurrency := NewConcurrencyHelper(h.concurrencyHelper.concurrencyService, SSEPingFormatNone, 0)
+		streamStarted := false
+		userReleaseFunc, slotErr := geminiConcurrency.AcquireUserSlotWithWaitForBilling(c, authSubject.UserID, authSubject.Concurrency, false, &streamStarted)
+		if slotErr != nil {
+			reqLog.Warn("gemini.cached_content.user_slot_acquire_failed", zap.Error(slotErr))
+			geminiCachedContentConcurrencyError(c, slotErr, "user")
+			return
+		}
+		if userReleaseFunc != nil {
+			defer userReleaseFunc()
+		}
 	}
 	svc := h.geminiCachedContentService
 	body, ok := readGeminiCachedContentBody(c)

@@ -82,7 +82,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		userID, userConcurrency := resolveConcurrencyUserSubject(c, apiKey)
 		if userID > 0 {
 			var streamStarted bool
-			userRelease, slotErr := h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, userConcurrency, false, &streamStarted)
+			userRelease, slotErr := h.concurrencyHelper.AcquireUserSlotWithWaitForBilling(c, userID, userConcurrency, false, &streamStarted)
 			if slotErr != nil {
 				h.handleConcurrencyError(c, slotErr, "user", false)
 				return
