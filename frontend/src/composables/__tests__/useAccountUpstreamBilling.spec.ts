@@ -73,7 +73,7 @@ describe('useAccountUpstreamBilling startPolling visibility guard', () => {
     }
   })
 
-  it('refreshes clock on visibility resume and merges optional balance_pause / rate_guard_pause without wiping legacy keys', async () => {
+  it('refreshes clock on visibility resume, syncs schedulable/pause recovery, and preserves legacy omissions', async () => {
     const fetchRatesWithEtag = vi.fn()
       .mockResolvedValueOnce({
         notModified: false,
@@ -83,6 +83,7 @@ describe('useAccountUpstreamBilling startPolling visibility guard', () => {
           items: [
             {
               account_id: 1,
+              schedulable: false,
               snapshot: { status: 'ok', last_attempt_at: '2026-12-14T10:00:00.000Z', next_probe_at: '2026-12-14T10:30:00.000Z' },
               balance_pause: { at: '2026-12-14T10:00:00.000Z', reason: 'low_balance', threshold: 10 },
               rate_guard_pause: { at: '2026-12-14T10:00:00.000Z', reason: 'exceeded_selling_price', upstream_rate: 2, threshold: 1 }
@@ -98,12 +99,28 @@ describe('useAccountUpstreamBilling startPolling visibility guard', () => {
           items: [
             {
               account_id: 1,
+              // Legacy backend omits schedulable and pause keys.
               snapshot: { status: 'ok', last_attempt_at: '2026-12-14T10:05:00.000Z', next_probe_at: '2026-12-14T10:35:00.000Z' }
             }
           ]
         }
       })
-    const accounts = ref([{ id: 1, extra: {} } as Account])
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"e4"',
+        data: {
+          total: 1,
+          items: [
+            {
+              account_id: 1,
+              // New backend includes schedulable: true and omits cleared pause keys.
+              schedulable: true,
+              snapshot: { status: 'ok', last_attempt_at: '2026-12-14T10:10:00.000Z', next_probe_at: '2026-12-14T10:40:00.000Z' }
+            }
+          ]
+        }
+      })
+    const accounts = ref([{ id: 1, schedulable: true, extra: {} } as Account])
     const detailAccount = ref<Account | null>(accounts.value[0])
     let billing!: ReturnType<typeof useAccountUpstreamBilling>
 
@@ -148,14 +165,25 @@ describe('useAccountUpstreamBilling startPolling visibility guard', () => {
       expect(fetchRatesWithEtag).not.toHaveBeenCalled()
 
       await billing.refreshUpstreamBillingRates()
+      expect(accounts.value[0].schedulable).toBe(false)
       expect(accounts.value[0].extra?.upstream_balance_pause?.reason).toBe('low_balance')
       expect(accounts.value[0].extra?.upstream_rate_guard_pause?.reason).toBe('exceeded_selling_price')
+      expect(detailAccount.value?.schedulable).toBe(false)
       expect(detailAccount.value?.extra?.upstream_balance_pause?.reason).toBe('low_balance')
 
-      // Legacy response omitting balance_pause / rate_guard_pause keys must preserve existing fields.
+      // Legacy response omitting schedulable + pause keys must preserve existing fields.
       await billing.refreshUpstreamBillingRates()
+      expect(accounts.value[0].schedulable).toBe(false)
       expect(accounts.value[0].extra?.upstream_balance_pause?.reason).toBe('low_balance')
       expect(accounts.value[0].extra?.upstream_rate_guard_pause?.reason).toBe('exceeded_selling_price')
+
+      // New backend response carrying schedulable: true and omitting pause keys clears stale pauses.
+      await billing.refreshUpstreamBillingRates()
+      expect(accounts.value[0].schedulable).toBe(true)
+      expect(accounts.value[0].extra?.upstream_balance_pause).toBeUndefined()
+      expect(accounts.value[0].extra?.upstream_rate_guard_pause).toBeUndefined()
+      expect(detailAccount.value?.schedulable).toBe(true)
+      expect(detailAccount.value?.extra?.upstream_balance_pause).toBeUndefined()
     } finally {
       wrapper.unmount()
     }

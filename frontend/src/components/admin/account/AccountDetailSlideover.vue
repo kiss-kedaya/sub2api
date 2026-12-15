@@ -96,7 +96,7 @@
             </template>
             <template v-if="account.type === 'apikey'">
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <section class="detail-metric-card space-y-2 rounded-xl border border-default bg-elevated/35 p-3">
+                <section class="space-y-2 rounded-xl border border-default bg-elevated/35 p-3">
                   <div class="flex items-center justify-between gap-2">
                     <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.upstreamBillingRate') }}</h4>
                     <span class="font-mono text-[11px] tabular-nums text-dimmed">
@@ -114,10 +114,10 @@
                     @edit-account="emit('edit', account)"
                   />
                 </section>
-                <section class="detail-metric-card space-y-2 rounded-xl border border-default bg-elevated/35 p-3" data-testid="account-detail-upstream-balance">
+                <section class="space-y-2 rounded-xl border border-default bg-elevated/35 p-3" data-testid="account-detail-upstream-balance">
                   <div class="flex items-center justify-between gap-2">
                     <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.upstreamBalance') }}</h4>
-                    <UpstreamKindBadge v-if="upstreamKindOf(account)" :kind="upstreamKindOf(account)!" />
+                    <UpstreamKindBadge v-if="upstreamKindOf(account)" :kind="upstreamKindOf(account)!" :white-label="mode === 'subsite'" />
                   </div>
                   <UpstreamBalanceCell
                     :account="account"
@@ -427,9 +427,5 @@ const tabItems = computed(() => {
   color: var(--ui-text-muted);
   font-size: 0.75rem;
   line-height: 1.25rem;
-}
-
-.detail-metric-card {
-  corner-shape: inherit;
 }
 </style>

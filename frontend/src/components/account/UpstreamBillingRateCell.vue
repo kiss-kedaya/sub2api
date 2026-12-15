@@ -339,7 +339,9 @@ defineEmits<{
   (event: 'edit-account'): void
 }>()
 
-const { t } = useI18n()
+const i18n = useI18n()
+const t = i18n.t
+const locale = computed(() => (typeof i18n.locale?.value === 'string' && i18n.locale.value) || 'en')
 const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 // 探测资格已放宽到全部 API-key 平台（上游支持声明接口即可应答）。
 const eligible = computed(() => props.account.type === 'apikey')
@@ -756,7 +758,7 @@ const showFailureTimeline = computed(() => Boolean(
 ))
 
 const formatDate = (value?: string) => value && Number.isFinite(Date.parse(value))
-  ? new Date(value).toLocaleString(undefined, {
+  ? new Date(value).toLocaleString(locale.value, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -782,14 +784,6 @@ const ariaLabel = computed(() => {
 </script>
 
 <style scoped>
-.upstream-cell-trigger,
-.upstream-status-pill,
-.upstream-callout,
-.upstream-popover-action,
-.upstream-probe-action {
-  corner-shape: inherit;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .upstream-cell-trigger,
   .upstream-popover-action,

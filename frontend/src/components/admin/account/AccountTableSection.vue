@@ -131,7 +131,7 @@
               :subscription-expires-at="caps.allowOAuthCredActions ? (row.credentials?.subscription_expires_at || row.parent_subscription_expires_at) : undefined"
             />
             <div v-if="upstreamKindOf(row)" class="flex flex-wrap items-center gap-1">
-              <UpstreamKindBadge :kind="upstreamKindOf(row)!" />
+              <UpstreamKindBadge :kind="upstreamKindOf(row)!" :white-label="mode === 'subsite'" />
             </div>
           </div>
         </template>
@@ -517,7 +517,7 @@
                   {{ group.isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : group.host }}
                 </span>
               </button>
-              <UpstreamKindBadge v-if="group.upstreamKind" :kind="group.upstreamKind" class="shrink-0" />
+              <UpstreamKindBadge v-if="group.upstreamKind" :kind="group.upstreamKind" :white-label="mode === 'subsite'" class="shrink-0" />
               <a
                 v-if="group.origin"
                 :href="group.origin"

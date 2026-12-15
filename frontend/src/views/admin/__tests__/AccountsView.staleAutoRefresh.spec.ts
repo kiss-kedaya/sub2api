@@ -407,4 +407,55 @@ describe('admin AccountsView stale auto-refresh responses', () => {
     await flushPromises()
     wrapper.unmount()
   })
+
+  it('reconciles schedulable and pause recovery after manual probe regardless of current sort column', async () => {
+    const pausedRow = {
+      ...row,
+      id: 42,
+      schedulable: false,
+      extra: {
+        upstream_balance_pause: { reason: 'low_balance', threshold: 10, at: '2026-12-15T00:00:00Z' },
+        upstream_balance_alert_state: { alerting: true }
+      }
+    }
+    listAccounts.mockResolvedValue({ items: [pausedRow], total: 1, page: 1, page_size: 20, pages: 1 })
+    probeUpstreamBilling.mockResolvedValueOnce({
+      account_id: 42,
+      snapshot: { status: 'ok', last_attempt_at: '2026-12-15T01:00:00Z', next_probe_at: '2026-12-15T01:30:00Z' }
+    })
+    getUpstreamBillingRatesWithEtag.mockResolvedValueOnce({
+      notModified: false,
+      etag: '"after-probe"',
+      data: {
+        total: 1,
+        items: [
+          {
+            account_id: 42,
+            schedulable: true,
+            snapshot: { status: 'ok', last_attempt_at: '2026-12-15T01:00:00Z', next_probe_at: '2026-12-15T01:30:00Z' },
+            balance_alert_state: { alerting: false }
+          }
+        ]
+      }
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await (wrapper.vm as unknown as { handleProbeUpstreamBilling: (a: unknown) => Promise<void> }).handleProbeUpstreamBilling(pausedRow)
+    await flushPromises()
+
+    expect(getUpstreamBillingRatesWithEtag).toHaveBeenCalledTimes(1)
+    expect(getUpstreamBillingRatesWithEtag.mock.calls[0][3]?.etag).toBeNull()
+    const rows = wrapper.findComponent(DataTableStub).props('data') as Array<{
+      id: number
+      schedulable: boolean
+      extra?: Record<string, unknown>
+    }>
+    const updatedRow = rows.find(item => item.id === 42)
+    expect(updatedRow?.schedulable).toBe(true)
+    expect(updatedRow?.extra?.upstream_balance_pause).toBeUndefined()
+    expect((updatedRow?.extra?.upstream_balance_alert_state as { alerting?: boolean } | undefined)?.alerting).toBe(false)
+    wrapper.unmount()
+  })
 })

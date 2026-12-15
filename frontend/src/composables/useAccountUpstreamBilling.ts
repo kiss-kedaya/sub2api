@@ -20,6 +20,7 @@ export interface PendingAnomalyOverride {
 
 export interface UpstreamBillingRatesPageItem {
   account_id: number
+  schedulable?: boolean
   snapshot?: UpstreamBillingProbeSnapshot | null
   balance_alert_state?: NonNullable<Account['extra']>['upstream_balance_alert_state'] | null
   balance_pause?: UpstreamBalancePause | null
@@ -382,17 +383,22 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
           const prevSnapshot = acc.extra?.upstream_billing_probe ?? null
           const nextAlertState = item.balance_alert_state ?? null
           const prevAlertState = acc.extra?.upstream_balance_alert_state ?? null
-          const hasBalancePause = 'balance_pause' in item
-          const nextBalancePause = hasBalancePause ? (item.balance_pause ?? null) : (acc.extra?.upstream_balance_pause ?? null)
+          const hasSchedulable = typeof item.schedulable === 'boolean'
+          const schedulableChanged = hasSchedulable && acc.schedulable !== item.schedulable
+          // When the backend includes `schedulable`, omitted pause fields explicitly mean cleared
+          // (supports auto-pause recovery). Older backends omit `schedulable` and pause fields, so
+          // we only mutate pauses when the key is explicitly present in the item.
+          const syncBalancePause = hasSchedulable || 'balance_pause' in item
+          const nextBalancePause = syncBalancePause ? (item.balance_pause ?? null) : (acc.extra?.upstream_balance_pause ?? null)
           const prevBalancePause = acc.extra?.upstream_balance_pause ?? null
-          const hasRateGuardPause = 'rate_guard_pause' in item
-          const nextRateGuardPause = hasRateGuardPause ? (item.rate_guard_pause ?? null) : (acc.extra?.upstream_rate_guard_pause ?? null)
+          const syncRateGuardPause = hasSchedulable || 'rate_guard_pause' in item
+          const nextRateGuardPause = syncRateGuardPause ? (item.rate_guard_pause ?? null) : (acc.extra?.upstream_rate_guard_pause ?? null)
           const prevRateGuardPause = acc.extra?.upstream_rate_guard_pause ?? null
           const snapshotChanged = JSON.stringify(prevSnapshot) !== JSON.stringify(nextSnapshot)
           const alertStateChanged = JSON.stringify(prevAlertState) !== JSON.stringify(nextAlertState)
-          const balancePauseChanged = hasBalancePause && JSON.stringify(prevBalancePause) !== JSON.stringify(nextBalancePause)
-          const rateGuardPauseChanged = hasRateGuardPause && JSON.stringify(prevRateGuardPause) !== JSON.stringify(nextRateGuardPause)
-          if (!snapshotChanged && !alertStateChanged && !balancePauseChanged && !rateGuardPauseChanged) return acc
+          const balancePauseChanged = syncBalancePause && JSON.stringify(prevBalancePause) !== JSON.stringify(nextBalancePause)
+          const rateGuardPauseChanged = syncRateGuardPause && JSON.stringify(prevRateGuardPause) !== JSON.stringify(nextRateGuardPause)
+          if (!snapshotChanged && !alertStateChanged && !schedulableChanged && !balancePauseChanged && !rateGuardPauseChanged) return acc
           if (
             acc.extra?.upstream_billing_rate_sync_enabled === true &&
             nextSnapshot?.synced_rate_multiplier !== prevSnapshot?.synced_rate_multiplier
@@ -404,16 +410,20 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
           else delete nextExtra.upstream_billing_probe
           if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
           else delete nextExtra.upstream_balance_alert_state
-          if (hasBalancePause) {
+          if (syncBalancePause) {
             if (nextBalancePause) nextExtra.upstream_balance_pause = nextBalancePause
             else delete nextExtra.upstream_balance_pause
           }
-          if (hasRateGuardPause) {
+          if (syncRateGuardPause) {
             if (nextRateGuardPause) nextExtra.upstream_rate_guard_pause = nextRateGuardPause
             else delete nextExtra.upstream_rate_guard_pause
           }
           changed = true
-          return { ...acc, extra: nextExtra }
+          return {
+            ...acc,
+            ...(hasSchedulable ? { schedulable: item.schedulable! } : {}),
+            extra: nextExtra
+          }
         })
         if (changed) {
           adapter.accounts.value = nextAccounts

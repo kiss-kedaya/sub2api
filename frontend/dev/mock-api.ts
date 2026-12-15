@@ -2535,6 +2535,7 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           return page(data.adminAccounts.map(account => ({
             account_id: account.id,
+            schedulable: Boolean(account.schedulable),
             snapshot: account.extra?.upstream_billing_probe ?? null,
             balance_alert_state: account.extra?.upstream_balance_alert_state ?? null,
             ...(account.extra?.upstream_balance_pause ? { balance_pause: account.extra.upstream_balance_pause } : {}),

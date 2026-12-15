@@ -9,7 +9,7 @@
     size="sm"
     class="h-[22px] shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
     :class="kind === 'unknown' ? 'text-dimmed' : ''"
-    :title="t(`admin.accounts.upstreamKind.hint.${kind}`)"
+    :title="hintText"
     :data-upstream-kind="kind"
     data-testid="upstream-kind-badge"
   >
@@ -29,16 +29,34 @@
         <path v-else :d="shape.d" />
       </template>
     </svg>
-    {{ t(`admin.accounts.upstreamKind.label.${kind}`) }}
+    {{ labelText }}
   </UBadge>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { UPSTREAM_KIND_COLOR, type UpstreamKindKey } from './upstreamBalance'
 import { UPSTREAM_KIND_SHAPES } from './upstreamKindIcon'
 
-defineProps<{ kind: UpstreamKindKey }>()
+const props = withDefaults(defineProps<{
+  kind: UpstreamKindKey
+  whiteLabel?: boolean
+}>(), {
+  whiteLabel: false
+})
 
 const { t } = useI18n()
+
+const labelText = computed(() =>
+  props.whiteLabel && props.kind === 'sub2api'
+    ? t('admin.accounts.upstreamBalance.kindStandardRelay')
+    : t(`admin.accounts.upstreamKind.label.${props.kind}`)
+)
+
+const hintText = computed(() =>
+  props.whiteLabel && props.kind === 'sub2api'
+    ? t('admin.accounts.upstreamKind.hint.standardRelay')
+    : t(`admin.accounts.upstreamKind.hint.${props.kind}`)
+)
 </script>

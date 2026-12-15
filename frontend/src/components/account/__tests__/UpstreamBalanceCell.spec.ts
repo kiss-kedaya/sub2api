@@ -93,6 +93,19 @@ describe('UpstreamKindBadge', () => {
     expect(badge.text()).toBe(`admin.accounts.upstreamKind.label.${kind}`)
     expect(badge.attributes('title')).toBe(`admin.accounts.upstreamKind.hint.${kind}`)
   })
+  it('uses white-label standard relay label and hint for sub2api when whiteLabel is true', () => {
+    const sub2Wrapper = mount(UpstreamKindBadge, { props: { kind: 'sub2api', whiteLabel: true } })
+    const sub2Badge = sub2Wrapper.get('[data-testid="upstream-kind-badge"]')
+    expect(sub2Badge.text()).toBe('admin.accounts.upstreamBalance.kindStandardRelay')
+    expect(sub2Badge.attributes('title')).toBe('admin.accounts.upstreamKind.hint.standardRelay')
+    expect(sub2Badge.text()).not.toMatch(/sub2api/i)
+    expect(sub2Badge.attributes('title')).not.toMatch(/sub2api/i)
+
+    const newApiWrapper = mount(UpstreamKindBadge, { props: { kind: 'newapi', whiteLabel: true } })
+    const newApiBadge = newApiWrapper.get('[data-testid="upstream-kind-badge"]')
+    expect(newApiBadge.text()).toBe('admin.accounts.upstreamKind.label.newapi')
+    expect(newApiBadge.attributes('title')).toBe('admin.accounts.upstreamKind.hint.newapi')
+  })
 })
 
 describe('formatUpstreamAmount', () => {
@@ -231,6 +244,37 @@ describe('UpstreamBalanceCell', () => {
     const detail = wrapper.get('[data-testid="upstream-balance-details"]')
     expect(detail.find('[data-detail="remaining"]').exists()).toBe(false)
     expect(detail.get('[data-detail="wallet"]').text()).toContain('$4,780.34')
+  })
+
+  it('keeps quota breakdown details when a quota_limited key coincidentally equals the account wallet balance', () => {
+    const quotaCoincide = makeAccount({
+      upstream_kind: 'sub2api',
+      balance: ok({
+        is_valid: true,
+        mode: 'quota_limited',
+        balance_scope: 'key_quota',
+        unit: 'USD',
+        remaining: 50,
+        quota_limit: 50,
+        quota_used: 0,
+        wallet_balance: 50
+      })
+    })
+    const view = upstreamBalanceView(quotaCoincide, NOW)
+    expect(view.amountScope).toBe('key')
+    expect(view.walletSameAsRemaining).toBe(true)
+    expect(view.walletBalance).toBeUndefined()
+    const wrapper = mountCell(quotaCoincide)
+    // Main table cell stays clean without repeating "$50.00" twice.
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$50.00')
+    expect(wrapper.find('[data-testid="upstream-balance-wallet-state"]').exists()).toBe(false)
+    // Popover preserves the full key quota breakdown (remaining / limit / used / usedPercent / wallet).
+    const detail = wrapper.get('[data-testid="upstream-balance-details"]')
+    expect(detail.get('[data-detail="remaining"]').text()).toContain('$50.00')
+    expect(detail.get('[data-detail="limit"]').text()).toContain('$50.00')
+    expect(detail.get('[data-detail="used"]').text()).toContain('$0.00')
+    expect(detail.get('[data-detail="usedPercent"]').text()).toContain('0%')
+    expect(detail.get('[data-detail="wallet"]').text()).toContain('$50.00')
   })
 
   it('surfaces wallet balance cleanly as single headline when balance_scope is wallet on unlimited keys', () => {

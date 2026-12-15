@@ -433,6 +433,7 @@ export default {
         },
         hint: {
           sub2api: 'The upstream is Sub2API: it answered /v1/usage',
+          standardRelay: 'Standard relay upstream: it answered /v1/usage',
           newapi: 'The upstream is New API: it carries a new-api fingerprint (x-new-api-version / x-oneapi-request-id / /api/status), answered /api/usage/token/, or returned the 1e8 unlimited sentinel from the billing endpoint',
           openai_compatible: 'The upstream only serves the legacy OpenAI billing endpoints (/v1/dashboard/billing) and carries no New API fingerprint',
           official: "The provider's own API. No balance is read",

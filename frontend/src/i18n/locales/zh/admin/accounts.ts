@@ -318,6 +318,7 @@ export default {
         },
         hint: {
           sub2api: '上游是 Sub2API：应答了 /v1/usage',
+          standardRelay: '标准中转上游：应答了 /v1/usage',
           newapi: '上游是 New API：带 new-api 指纹（x-new-api-version / x-oneapi-request-id / /api/status）、应答了 /api/usage/token/，或账单接口返回 1e8 无限额度哨兵值',
           openai_compatible: '上游只提供 OpenAI 旧版账单接口（/v1/dashboard/billing），且没有任何 New API 指纹',
           official: '服务商官方接口，不读取余额',

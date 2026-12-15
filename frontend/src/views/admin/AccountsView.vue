@@ -2119,6 +2119,7 @@ const applyUpstreamBillingRateSnapshots = async (
     const item = itemsByID.get(account.id)
     if (!item) return account
     const itemExt = item as typeof item & {
+      schedulable?: boolean
       balance_pause?: UpstreamBalancePause | null
       rate_guard_pause?: UpstreamRateGuardPause | null
     }
@@ -2126,33 +2127,36 @@ const applyUpstreamBillingRateSnapshots = async (
     const previousSnapshot = account.extra?.upstream_billing_probe ?? null
     const nextAlertState = itemExt.balance_alert_state ?? null
     const previousAlertState = account.extra?.upstream_balance_alert_state ?? null
-    const hasBalancePause = 'balance_pause' in itemExt
-    const nextBalancePause = hasBalancePause ? (itemExt.balance_pause ?? null) : (account.extra?.upstream_balance_pause ?? null)
+    const hasSchedulable = typeof itemExt.schedulable === 'boolean'
+    const schedulableChanged = hasSchedulable && account.schedulable !== itemExt.schedulable
+    const syncBalancePause = hasSchedulable || 'balance_pause' in itemExt
+    const nextBalancePause = syncBalancePause ? (itemExt.balance_pause ?? null) : (account.extra?.upstream_balance_pause ?? null)
     const previousBalancePause = account.extra?.upstream_balance_pause ?? null
-    const hasRateGuardPause = 'rate_guard_pause' in itemExt
-    const nextRateGuardPause = hasRateGuardPause ? (itemExt.rate_guard_pause ?? null) : (account.extra?.upstream_rate_guard_pause ?? null)
+    const syncRateGuardPause = hasSchedulable || 'rate_guard_pause' in itemExt
+    const nextRateGuardPause = syncRateGuardPause ? (itemExt.rate_guard_pause ?? null) : (account.extra?.upstream_rate_guard_pause ?? null)
     const previousRateGuardPause = account.extra?.upstream_rate_guard_pause ?? null
     const snapshotChanged = JSON.stringify(previousSnapshot) !== JSON.stringify(nextSnapshot)
     const alertStateChanged = JSON.stringify(previousAlertState) !== JSON.stringify(nextAlertState)
-    const balancePauseChanged = hasBalancePause && JSON.stringify(previousBalancePause) !== JSON.stringify(nextBalancePause)
-    const rateGuardPauseChanged = hasRateGuardPause && JSON.stringify(previousRateGuardPause) !== JSON.stringify(nextRateGuardPause)
-    if (!snapshotChanged && !alertStateChanged && !balancePauseChanged && !rateGuardPauseChanged) return account
+    const balancePauseChanged = syncBalancePause && JSON.stringify(previousBalancePause) !== JSON.stringify(nextBalancePause)
+    const rateGuardPauseChanged = syncRateGuardPause && JSON.stringify(previousRateGuardPause) !== JSON.stringify(nextRateGuardPause)
+    if (!snapshotChanged && !alertStateChanged && !schedulableChanged && !balancePauseChanged && !rateGuardPauseChanged) return account
 
     const nextExtra = { ...(account.extra ?? {}) }
     if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
     else delete nextExtra.upstream_billing_probe
     if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
     else delete nextExtra.upstream_balance_alert_state
-    if (hasBalancePause) {
+    if (syncBalancePause) {
       if (nextBalancePause) nextExtra.upstream_balance_pause = nextBalancePause
       else delete nextExtra.upstream_balance_pause
     }
-    if (hasRateGuardPause) {
+    if (syncRateGuardPause) {
       if (nextRateGuardPause) nextExtra.upstream_rate_guard_pause = nextRateGuardPause
       else delete nextExtra.upstream_rate_guard_pause
     }
     const nextAccount = {
       ...account,
+      ...(hasSchedulable ? { schedulable: itemExt.schedulable! } : {}),
       ...(snapshotChanged && typeof nextSnapshot?.synced_rate_multiplier === 'number'
         ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
         : {}),
@@ -2171,8 +2175,15 @@ const applyUpstreamBillingRateSnapshots = async (
 
 const refreshUpstreamBillingRates = async (force = false) => {
   if (typeof adminAPI.accounts.getUpstreamBillingRatesWithEtag !== 'function') return
-  if (upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
-  if (!force && (
+  if (loading.value || accounts.value.length === 0) return
+  if (force) {
+    if (upstreamBillingRateAbortController) {
+      upstreamBillingRateAbortController.abort()
+      upstreamBillingRateAbortController = null
+      upstreamBillingRateRefreshing.value = false
+    }
+  } else if (
+    upstreamBillingRateRefreshing.value ||
     probingUpstreamBilling.size > 0 ||
     isAnyModalOpen.value ||
     menu.show ||
@@ -2180,7 +2191,7 @@ const refreshUpstreamBillingRates = async (force = false) => {
     showColumnsDropdown.value ||
     showAutoRefreshDropdown.value ||
     (typeof document !== 'undefined' && document.hidden)
-  )) return
+  ) return
 
   const requestEpoch = listMutationEpoch
   const controller = new AbortController()
@@ -2214,14 +2225,6 @@ const refreshUpstreamBillingRates = async (force = false) => {
       upstreamBillingRateRefreshing.value = false
     }
   }
-}
-
-const isUpstreamSortedColumn = (key: string) =>
-  key === 'upstream_billing_rate' || key === 'upstream_declared_rate' || key === 'upstream_balance'
-
-const refreshUpstreamBillingSortedList = async (force = false) => {
-  if (!force && !isUpstreamSortedColumn(sortState.sort_by)) return
-  await refreshUpstreamBillingRates(true)
 }
 
 useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: true, immediateCallback: false })
@@ -3834,7 +3837,7 @@ const patchUpstreamBillingSnapshot = (accountID: number, snapshot: UpstreamBilli
   })
 }
 const refreshAccountsAfterUpstreamBillingProbe = async () => {
-  await refreshUpstreamBillingSortedList(false)
+  await refreshUpstreamBillingRates(true)
 }
 const handleProbeUpstreamBilling = async (account: Account) => {
   if (probingUpstreamBilling.has(account.id)) return

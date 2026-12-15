@@ -529,13 +529,15 @@ const diagnosticBanner = computed(() => {
     const title = reason
       ? `${reason}${httpSuffix}`
       : `${t('admin.accounts.upstreamBalance.lastReadFailedShort')}${httpSuffix}`
-    const subtitleParts = [t('admin.accounts.upstreamBalance.keptLastValueNote')]
-    if (retryPart) subtitleParts.push(retryPart)
+    const baseNote = t('admin.accounts.upstreamBalance.keptLastValueNote')
+    const subtitle = retryPart
+      ? `${baseNote.replace(/[。.]+$/, '')} · ${retryPart}`
+      : baseNote
     return {
       icon: 'i-lucide-triangle-alert',
       className: 'border-error/25 bg-error/8 text-error',
       title,
-      subtitle: subtitleParts.join(' · ')
+      subtitle
     }
   }
   if (v.freshness === 'failed') {
@@ -649,10 +651,11 @@ const detailRows = computed<DetailRow[]>(() => {
   push('source', sourceText(balance?.source))
   push('plan', data?.plan_name)
 
-  // Deduplicated amount details: when remaining and wallet_balance are identical wallet mirrors,
-  // show one clean account-balance row instead of duplicating the exact same number twice.
-  if (v.walletSameAsRemaining && v.amount !== undefined) {
-    push('wallet', money(v.amount, walletUnit.value), true, 'font-medium text-highlighted')
+  // Deduplicated amount details: only pure wallet mirrors merge remaining + wallet_balance into
+  // one account-balance row; quota-limited keys keep their full remaining/limit/used breakdown
+  // even when remaining coincidentally equals wallet_balance.
+  if (v.amountScope === 'wallet' && v.walletSameAsRemaining && v.amount !== undefined) {
+    push('wallet', money(v.amount, amountUnit.value), true, 'font-medium text-highlighted')
   } else {
     if (data?.unlimited) {
       push('remaining', t('admin.accounts.upstreamBalance.unlimited'))
@@ -741,14 +744,6 @@ const ariaLabel = computed(() => {
 </script>
 
 <style scoped>
-.upstream-cell-trigger,
-.upstream-status-pill,
-.upstream-callout,
-.upstream-popover-action,
-.upstream-probe-action {
-  corner-shape: inherit;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .upstream-cell-trigger,
   .upstream-popover-action,
