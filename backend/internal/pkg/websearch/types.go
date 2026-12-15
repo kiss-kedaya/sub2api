@@ -12,7 +12,8 @@ type SearchResult struct {
 type SearchRequest struct {
 	Query      string
 	MaxResults int    // defaults to defaultMaxResults if <= 0
-	ProxyURL   string // optional HTTP proxy URL
+	ProxyURL   string // optional HTTP/SOCKS proxy URL
+	PublicOnly bool   // enforce SafeDialContext on proxy hops (e.g. subsite self-operated accounts)
 }
 
 // SearchResponse holds the results of a web search.

@@ -156,7 +156,7 @@ func queryAllowVertexAccount() *Account {
 			"location":   "us-east5",
 			"service_account_json": map[string]any{
 				"type": "service_account", "project_id": "vertex-proj",
-				"client_email": "svc@vertex-proj.example", "private_key": "placeholder",
+				"client_email": "svc@vertex-proj.example", "private_key": testValidVertexRSAPEM(),
 			},
 		},
 	}

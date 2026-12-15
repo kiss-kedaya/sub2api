@@ -520,13 +520,37 @@ func upstreamProbeResolvedBaseURL(account *Account) string {
 	return strings.TrimSpace(baseURL)
 }
 
-// upstreamProbeSiteKey returns a canonical origin key (scheme://host[:port])
-// used to serialize and stagger probes aimed at the same upstream host.
+// upstreamProbeProxyHash returns a tenant-safe proxy route discriminator so
+// accounts targeting the same host through different proxies stay isolated in
+// siteGates and New API balanceCache buckets.
+func upstreamProbeProxyHash(proxyURL string, proxyID *int64) string {
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed != "" {
+		sum := sha256.Sum256([]byte(trimmed))
+		return "proxy:" + hex.EncodeToString(sum[:8])
+	}
+	if proxyID != nil && *proxyID > 0 {
+		return "proxy_id:" + strconv.FormatInt(*proxyID, 10)
+	}
+	return "direct"
+}
+
+// upstreamProbeSiteKey returns a tenant- and proxy-isolated canonical site key
+// (subsite|proxy_scope|scheme://host[:port]) used to serialize and stagger
+// probes aimed at the same upstream host without cross-tenant interference.
 func upstreamProbeSiteKey(account *Account) string {
 	if account == nil {
 		return ""
 	}
-	return upstreamProbeSiteKeyFromURL(upstreamProbeResolvedBaseURL(account), account.ID)
+	site := upstreamProbeSiteKeyFromURL(upstreamProbeResolvedBaseURL(account), account.ID)
+	if site == "" {
+		return ""
+	}
+	proxyURL := ""
+	if account.ProxyID != nil && account.Proxy != nil {
+		proxyURL = account.Proxy.URL()
+	}
+	return upstreamProbeSubsiteScope(account) + "|" + upstreamProbeProxyHash(proxyURL, account.ProxyID) + "|" + site
 }
 
 func upstreamProbeSiteKeyFromURL(rawBaseURL string, fallbackAccountID int64) string {

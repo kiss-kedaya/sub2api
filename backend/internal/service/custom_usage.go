@@ -142,7 +142,7 @@ func (s *CustomUsageService) PutConfig(ctx context.Context, id int64, c CustomUs
 		return nil, err
 	}
 	old, secrets, _ := readCustomUsage(a)
-	c, secrets = mergeCustomUsage(c, old, secrets)
+	c, secrets = mergeCustomUsageWithAccountBase(c, old, secrets, a.GetCredential("base_url"))
 	prepared, err := prepareCustomUsage(a, c, secrets)
 	if err != nil {
 		return nil, err
@@ -252,7 +252,7 @@ func (s *CustomUsageService) Query(ctx context.Context, id int64, force bool, dr
 	}
 	c, secrets, configured := readCustomUsage(a)
 	if draft != nil {
-		c, secrets = mergeCustomUsage(*draft, c, secrets)
+		c, secrets = mergeCustomUsageWithAccountBase(*draft, c, secrets, a.GetCredential("base_url"))
 		configured = true
 	}
 	empty := customUsageEmpty(c, configured)
@@ -329,7 +329,7 @@ func (s *CustomUsageService) Query(ctx context.Context, id int64, force bool, dr
 	} else {
 		latest, creds, exists := readCustomUsage(fresh)
 		if draft != nil {
-			latest, creds = mergeCustomUsage(*draft, latest, creds)
+			latest, creds = mergeCustomUsageWithAccountBase(*draft, latest, creds, fresh.GetCredential("base_url"))
 			exists = true
 		}
 		prepared, err := prepareCustomUsage(fresh, latest, creds)

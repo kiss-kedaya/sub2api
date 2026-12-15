@@ -182,11 +182,12 @@ func writeEmulatedWebSearch(
 
 	resp, providerName, err := doWebSearch(ctx, account, query)
 	if err != nil {
-		// Proxy unavailable → trigger account switch via UpstreamFailoverError
+		// Proxy unavailable → trigger account switch via UpstreamFailoverError.
+		// Never expose raw dial/proxy errors in the client-facing 502 body.
 		if errors.Is(err, websearch.ErrProxyUnavailable) {
 			return nil, &UpstreamFailoverError{
 				StatusCode:   http.StatusBadGateway,
-				ResponseBody: []byte(err.Error()),
+				ResponseBody: []byte(`{"type":"error","error":{"type":"api_error","message":"Web search service temporarily unavailable"}}`),
 			}
 		}
 		return nil, err
@@ -206,26 +207,24 @@ func writeEmulatedWebSearch(
 }
 
 func doWebSearch(ctx context.Context, account *Account, query string) (*websearch.SearchResponse, string, error) {
-	proxyURL := resolveAccountProxyURL(account)
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, nil)
+	if err != nil {
+		slog.Error("web search emulation: resolve account proxy failed", "error", err)
+		return nil, "", fmt.Errorf("%w: resolve account proxy failed", websearch.ErrProxyUnavailable)
+	}
 	mgr := getWebSearchManager()
 	if mgr == nil {
 		return nil, "", fmt.Errorf("web search emulation: manager not initialized")
 	}
+	publicOnly := (account != nil && account.SubsiteID != nil) || HTTPUpstreamPublicHostsOnly(ctx)
 	resp, providerName, err := mgr.SearchWithBestProvider(ctx, websearch.SearchRequest{
-		Query: query, MaxResults: webSearchDefaultMaxResults, ProxyURL: proxyURL,
+		Query: query, MaxResults: webSearchDefaultMaxResults, ProxyURL: proxyURL, PublicOnly: publicOnly,
 	})
 	if err != nil {
 		slog.Error("web search emulation: search failed", "error", err)
 		return nil, "", fmt.Errorf("web search emulation: %w", err)
 	}
 	return resp, providerName, nil
-}
-
-func resolveAccountProxyURL(account *Account) string {
-	if account.ProxyID != nil && account.Proxy != nil {
-		return account.Proxy.URL()
-	}
-	return ""
 }
 
 // --- SSE streaming response ---

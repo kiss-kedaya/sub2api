@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -45,11 +44,9 @@ func (h *OpenAIGatewayHandler) handleGrokModerationRefusalWithPrecomputedKeys(c 
 		if !c.Writer.Written() {
 			var upstreamErr *service.UpstreamFailoverError
 			if billable && errors.As(forwardErr, &upstreamErr) && len(upstreamErr.ResponseBody) > 0 {
-				contentType := strings.TrimSpace(upstreamErr.ResponseHeaders.Get("Content-Type"))
-				if contentType == "" {
-					contentType = "application/json"
-				}
-				c.Data(http.StatusForbidden, contentType, upstreamErr.ResponseBody)
+				contentType := service.ResolvePassthroughJSONContentType(upstreamErr.ResponseHeaders)
+				sanitizedBody := service.SanitizeClientUpstreamErrorBodyForContext(c, http.StatusForbidden, upstreamErr.ResponseBody)
+				c.Data(http.StatusForbidden, contentType, sanitizedBody)
 				return true
 			}
 			h.errorResponse(c, http.StatusForbidden, "permission_error", service.GlobalIPBlacklistSessionBlockedMessage())

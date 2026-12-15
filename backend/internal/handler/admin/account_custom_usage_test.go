@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -61,7 +62,7 @@ func customUsageHTTP(router *gin.Engine, method, path, body string) *httptest.Re
 }
 func TestAccountCustomUsageConfigLifecycleAndDTO(t *testing.T) {
 	router, repo := customUsageHandlerRouter(t)
-	payload := `{"enabled":true,"template":"custom","base_url":"","api_key":"private-custom-key","access_token":"private-access","timeout_seconds":10,"interval_minutes":0,"request":{"url":"{{baseUrl}}/balance?token={{apiKey}}&secret=hidden-query","method":"GET","headers":{"Authorization":"Bearer {{apiKey}}","X-Vendor":"hidden-header"}},"extractor":{"remaining":{"path":"data.balance"},"unit":{"value":"USD"}}}`
+	payload := `{"enabled":true,"template":"custom","base_url":"","api_key":"private-custom-key","access_token":"private-access","timeout_seconds":10,"interval_minutes":0,"request":{"url":"{{baseUrl}}/balance?secret=hidden-query","method":"GET","headers":{"Authorization":"Bearer {{apiKey}}","X-Vendor":"hidden-header"}},"extractor":{"remaining":{"path":"data.balance"},"unit":{"value":"USD"}}}`
 	w := customUsageHTTP(router, http.MethodPut, "/api/v1/admin/accounts/1/custom-usage-config", payload)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	for _, path := range []string{"/api/v1/admin/accounts/1/custom-usage-config"} {
@@ -149,4 +150,75 @@ func TestAccountCustomUsageHandlerValidation(t *testing.T) {
 			require.NotContains(t, w.Body.String(), "do-not-echo")
 		})
 	}
+}
+
+func TestAccountCustomUsageQueryInlineConfigRequiresStepUp(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	inlineDraft := `{"force":false,"config":{"enabled":false,"template":"custom","timeout_seconds":10,"interval_minutes":0,"request":{"url":"","method":"GET","headers":{}},"extractor":{}}}`
+
+	setup := func(stepUpEnabled, granted, adminAPIKey, wireDeps bool) *gin.Engine {
+		repo := &customUsageHandlerRepo{a: &service.Account{
+			ID: 1, Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI,
+			Credentials: map[string]any{"api_key": "inherited-key", "base_url": "https://billing.example.com"},
+			Extra:       map[string]any{},
+		}}
+		h := &CustomUsageHandler{usage: service.NewCustomUsageService(repo)}
+		if wireDeps {
+			actorRepo := &totpDemotionActorRepo{actor: &service.User{
+				ID: 41, Role: service.RoleAdmin, Status: service.StatusActive, TotpEnabled: true,
+			}}
+			cache := &totpDemotionGrantCache{}
+			if granted {
+				cache.grantUserID = 41
+				cache.grantSession = "admin-session"
+			}
+			enabled := "false"
+			if stepUpEnabled {
+				enabled = "true"
+			}
+			h.SetStepUpDependencies(
+				service.NewTotpService(actorRepo, nil, cache, nil, nil, nil),
+				service.NewUserService(actorRepo, nil, nil, nil),
+				service.NewSettingService(&settingHandlerRepoStub{values: map[string]string{
+					service.SettingKeyStepUpEnabled: enabled,
+				}}, nil),
+			)
+		}
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 41})
+			c.Set(middleware.ContextKeySessionID, "admin-session")
+			if adminAPIKey {
+				c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
+			} else {
+				c.Set("auth_method", service.AuditAuthMethodJWT)
+			}
+			c.Next()
+		})
+		router.POST("/api/v1/admin/accounts/:id/custom-usage-query", h.Query)
+		return router
+	}
+
+	// 1. Saved-config query without inline config remains secret_free (no TOTP required).
+	w := customUsageHTTP(setup(true, false, false, true), http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", `{}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// 2. Inline config without step-up grant MUST be blocked (403 STEP_UP_REQUIRED).
+	w = customUsageHTTP(setup(true, false, false, true), http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", inlineDraft)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "STEP_UP_REQUIRED")
+
+	// 3. Inline config via machine admin API key MUST be blocked (403 STEP_UP_ADMIN_API_KEY_FORBIDDEN).
+	w = customUsageHTTP(setup(true, false, true, true), http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", inlineDraft)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "STEP_UP_ADMIN_API_KEY_FORBIDDEN")
+
+	// 4. Inline config with missing step-up dependencies MUST fail closed (503 STEP_UP_UNAVAILABLE).
+	w = customUsageHTTP(setup(true, false, false, false), http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", inlineDraft)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "STEP_UP_UNAVAILABLE")
+
+	// 5. Inline config with valid step-up grant succeeds.
+	w = customUsageHTTP(setup(true, true, false, true), http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", inlineDraft)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }

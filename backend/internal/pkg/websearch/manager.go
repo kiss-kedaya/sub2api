@@ -9,12 +9,12 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/redis/go-redis/v9"
@@ -379,7 +379,7 @@ func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req Sea
 	if req.ProxyURL != "" {
 		proxyURL = req.ProxyURL
 	}
-	client, err := m.getOrCreateHTTPClient(proxyURL)
+	client, err := m.getOrCreateHTTPClient(proxyURL, req.PublicOnly)
 	if err != nil {
 		return nil, fmt.Errorf("websearch: %w", err)
 	}
@@ -389,55 +389,71 @@ func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req Sea
 
 // --- HTTP client cache ---
 
-func (m *Manager) getOrCreateHTTPClient(proxyURL string) (*http.Client, error) {
+func webSearchClientCacheKey(proxyURL string, publicOnly bool) string {
+	if publicOnly {
+		return proxyURL + "|public_only"
+	}
+	return proxyURL
+}
+
+func (m *Manager) getOrCreateHTTPClient(proxyURL string, publicOnly bool) (*http.Client, error) {
 	m.clientMu.Lock()
 	defer m.clientMu.Unlock()
 
-	if c, ok := m.clientCache[proxyURL]; ok {
+	cacheKey := webSearchClientCacheKey(proxyURL, publicOnly)
+	if c, ok := m.clientCache[cacheKey]; ok {
 		return c, nil
 	}
 	if len(m.clientCache) >= maxCachedClients {
 		m.clientCache = make(map[string]*http.Client)
 	}
-	c, err := newHTTPClient(proxyURL)
+	c, err := newHTTPClientWithPolicy(proxyURL, publicOnly)
 	if err != nil {
 		return nil, err
 	}
-	m.clientCache[proxyURL] = c
+	m.clientCache[cacheKey] = c
 	return c, nil
 }
 
 // newHTTPClient creates an HTTP client with proper timeout settings.
-// Uses proxyutil.ConfigureTransportProxy for unified proxy protocol support
+// Uses proxyutil.ConfigureTransportProxyWithDialer for unified proxy protocol support
 // (HTTP/HTTPS/SOCKS5/SOCKS5H).
 // Returns error if proxyURL is invalid — never falls back to direct connection.
 func newHTTPClient(proxyURL string) (*http.Client, error) {
+	return newHTTPClientWithPolicy(proxyURL, false)
+}
+
+func newHTTPClientWithPolicy(proxyURL string, publicOnly bool) (*http.Client, error) {
 	policy := urlvalidator.OutboundPolicy{
 		AllowPrivate:      false,
 		AllowInsecureHTTP: false,
 	}
+	safeDial := urlvalidator.NewSafeDialContext(policy)
 	transport := &http.Transport{
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   proxyTLSTimeout,
 		ResponseHeaderTimeout: searchDataTimeout,
 	}
-	if proxyURL != "" {
-		// Proxy mode dials the configured proxy endpoint (which may legitimately live
-		// on loopback or a private network); keep URL validation and redirect guards on
-		// the target request without blocking the proxy hop itself.
-		transport.DialContext = (&net.Dialer{
-			Timeout:   proxyDialTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext
-		parsed, err := url.Parse(proxyURL)
-		if err != nil {
-			return nil, fmt.Errorf("invalid proxy URL %q: %w", proxyURL, err)
+	_, parsed, err := proxyurl.Parse(proxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	if parsed != nil {
+		var proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
+		if publicOnly {
+			transport.DialContext = safeDial
+			proxyDialer = safeDial
+		} else {
+			transport.DialContext = (&net.Dialer{
+				Timeout:   proxyDialTimeout,
+				KeepAlive: 30 * time.Second,
+			}).DialContext
 		}
-		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
+		if err := proxyutil.ConfigureTransportProxyWithDialer(transport, parsed, proxyDialer); err != nil {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
 	} else {
-		transport.DialContext = urlvalidator.NewSafeDialContext(policy)
+		transport.DialContext = safeDial
 	}
 	return &http.Client{
 		Transport:     transport,

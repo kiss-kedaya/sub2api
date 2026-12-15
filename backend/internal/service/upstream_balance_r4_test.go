@@ -224,11 +224,12 @@ func TestR4NewAPIBalanceCacheSeparatesActualProxyRoute(t *testing.T) {
 	target := upstreamBillingProbeTarget{apiKey: "synthetic-r4-route", proxyURL: "http://first.example.invalid"}
 	first := probe.fetchNewAPIBalance(context.Background(), a, target, "https://example.invalid")
 	require.Equal(t, http.StatusOK, first.statusCode)
+	// Different proxy route uses an isolated balanceCache bucket (cannot starve or reuse proxy A).
 	target.proxyURL = "http://second.example.invalid"
 	second := probe.fetchNewAPIBalance(context.Background(), a, target, "https://example.invalid")
-	require.Empty(t, second.body)
-	require.Equal(t, "rate_limited", second.failure)
-	require.Len(t, upstream.requested(), 1)
+	require.Equal(t, http.StatusOK, second.statusCode)
+	require.Empty(t, second.failure)
+	require.Len(t, upstream.requested(), 2)
 }
 func TestR4NewAPIWaitingProbeCancels(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})

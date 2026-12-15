@@ -304,3 +304,35 @@ func TestGrokGlobalIPBlacklistFeeRequiresReal403(t *testing.T) {
 		})
 	}
 }
+
+func TestGrokModerationRefusalClampsContentTypeAndSanitizesBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	price := 0.25
+	key := &service.APIKey{UserID: 77, Group: &service.Group{GrokModerationRefusalPrice: &price}}
+	account := &service.Account{Platform: service.PlatformGrok}
+	cache := &grokRefusalCache{blocked: map[string]bool{}}
+	svc := service.NewOpenAIGatewayService(nil, nil, nil, nil, nil, nil, cache, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &OpenAIGatewayHandler{gatewayService: svc}
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Session_id", "xss-content-type-fixture")
+	c.Set(service.ForceRedactUpstreamErrorsGinKey, true)
+
+	err := &service.UpstreamFailoverError{
+		StatusCode: http.StatusForbidden,
+		ResponseHeaders: http.Header{
+			"Content-Type": {"text/html; charset=utf-8"},
+		},
+		ResponseBody: []byte(`{"error":{"message":"blocked by global ip blacklist via https://secret-relay.example.com/v1 (10.254.0.1:8080)"}}`),
+	}
+	body := []byte(`{"model":"grok-4.7","input":"hello"}`)
+	handled := h.handleGrokModerationRefusalWithPrecomputedKeys(c, key, account, body, nil, false, "grok-4.7", false, nil, err, func(*service.OpenAIForwardResult) {})
+	require.True(t, handled)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	require.NotContains(t, recorder.Body.String(), "secret-relay.example.com")
+	require.NotContains(t, recorder.Body.String(), "10.254.0.1")
+}

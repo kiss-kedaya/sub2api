@@ -84,7 +84,7 @@ type customUsageRoundTrip func(*http.Request) (*http.Response, error)
 func (f customUsageRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func customUsageFixture(t *testing.T) (*CustomUsageService, *customUsageTestRepo, CustomUsageConfig) {
 	t.Helper()
-	repo := &customUsageTestRepo{accounts: map[int64]*Account{1: {ID: 1, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{"api_key": "sk-inherited-credential", "base_url": "https://billing.example.com", "model_mapping": map[string]any{"x": "y"}}, Extra: map[string]any{"quota_used": 7.0}}}}
+	repo := &customUsageTestRepo{accounts: map[int64]*Account{1: {ID: 1, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{"api_key": "inherited-api-key", "base_url": "https://billing.example.com", "model_mapping": map[string]any{"x": "y"}}, Extra: map[string]any{"quota_used": 7.0}}}}
 	s := NewCustomUsageService(repo)
 	c := customUsageDefaults()
 	c.Enabled = true
@@ -111,7 +111,7 @@ func TestCustomUsageDefaultsFollowAccountCredential(t *testing.T) {
 	require.Empty(t, secrets.APIKey)
 	prepared, err := prepareCustomUsage(repo.accounts[1], c, secrets)
 	require.NoError(t, err)
-	require.Equal(t, "Bearer sk-inherited-credential", prepared.request.Header.Get("Authorization"))
+	require.Equal(t, "Bearer inherited-api-key", prepared.request.Header.Get("Authorization"))
 }
 
 func TestCustomUsagePublicAddresses(t *testing.T) {
@@ -252,7 +252,7 @@ func TestCustomUsageSecretStorageAndMerge(t *testing.T) {
 	c.APIKey = "sk-custom-private"
 	c.AccessToken = "access-private"
 	c.Request.Headers["X-Vendor"] = "vendor-private"
-	c.Request.URL = "{{baseUrl}}/usage?secret=query-private&token={{apiKey}}"
+	c.Request.URL = "{{baseUrl}}/usage?secret=query-private"
 	view, err := s.PutConfig(t.Context(), 1, c)
 	require.NoError(t, err)
 	require.True(t, view.HasAPIKey)
@@ -264,7 +264,7 @@ func TestCustomUsageSecretStorageAndMerge(t *testing.T) {
 		require.NotContains(t, string(extra), secret)
 	}
 	require.Equal(t, 7.0, repo.accounts[1].Extra["quota_used"])
-	require.Equal(t, "sk-inherited-credential", repo.accounts[1].GetCredential("api_key"))
+	require.Equal(t, "inherited-api-key", repo.accounts[1].GetCredential("api_key"))
 	require.Contains(t, repo.accounts[1].Credentials, "model_mapping")
 	view, err = s.PutConfig(t.Context(), 1, view.CustomUsageConfig)
 	require.NoError(t, err)
@@ -286,7 +286,7 @@ func TestCustomUsageSecretStorageAndMerge(t *testing.T) {
 	stored, secrets, _ = readCustomUsage(repo.accounts[1])
 	p, err = prepareCustomUsage(repo.accounts[1], stored, secrets)
 	require.NoError(t, err)
-	require.Equal(t, "Bearer sk-inherited-credential", p.request.Header.Get("Authorization"))
+	require.Equal(t, "Bearer inherited-api-key", p.request.Header.Get("Authorization"))
 }
 func TestCustomUsageCacheManualBatchDraftAndFailure(t *testing.T) {
 	s, repo, c := customUsageFixture(t)
@@ -635,7 +635,7 @@ func TestCustomUsagePutConfigDuringQuery(t *testing.T) {
 			}()
 			select {
 			case authorization := <-started:
-				require.Equal(t, "Bearer sk-inherited-credential", authorization)
+				require.Equal(t, "Bearer inherited-api-key", authorization)
 			case <-time.After(5 * time.Second):
 				t.Fatal("query did not start")
 			}
@@ -694,16 +694,23 @@ func TestCustomUsageUnlimitedAndBusinessError(t *testing.T) {
 }
 func TestCustomUsagePlaceholdersAndClientPolicy(t *testing.T) {
 	_, repo, c := customUsageFixture(t)
-	c.Request.URL = "{{baseUrl}}/balance?key={{apiKey}}&token={{accessToken}}&uid={{userId}}"
+	c.Request.URL = "{{baseUrl}}/balance?uid={{userId}}"
 	c.UserID = "user 123"
 	c.Request.Headers = map[string]string{"Authorization": "Bearer {{accessToken}}", "X-Key": "{{apiKey}}", "New-Api-User": "{{userId}}"}
 	p, err := prepareCustomUsage(repo.accounts[1], c, customUsageSecrets{APIKey: "key+&?", AccessToken: "token+&?"})
 	require.NoError(t, err)
-	require.Equal(t, "key+&?", p.request.URL.Query().Get("key"))
-	require.Equal(t, "token+&?", p.request.URL.Query().Get("token"))
 	require.Equal(t, "user 123", p.request.URL.Query().Get("uid"))
 	require.Equal(t, "Bearer token+&?", p.request.Header.Get("Authorization"))
+	require.Equal(t, "key+&?", p.request.Header.Get("X-Key"))
 	require.Equal(t, "user 123", p.request.Header.Get("New-Api-User"))
+	// Expanding secret templates into URL query params must be rejected.
+	cBad := c
+	cBad.Request.URL = "{{baseUrl}}/balance?key={{apiKey}}"
+	_, err = prepareCustomUsage(repo.accounts[1], cBad, customUsageSecrets{APIKey: "key+&?", AccessToken: "token+&?"})
+	require.ErrorIs(t, err, ErrCustomUsageConfig)
+	cBad.Request.URL = "{{baseUrl}}/balance?token={{accessToken}}"
+	_, err = prepareCustomUsage(repo.accounts[1], cBad, customUsageSecrets{APIKey: "key+&?", AccessToken: "token+&?"})
+	require.ErrorIs(t, err, ErrCustomUsageConfig)
 	client := newCustomUsageClient()
 	require.ErrorIs(t, client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
 	transport, ok := client.Transport.(*http.Transport)
@@ -771,7 +778,7 @@ func TestCustomUsageNewAPICustomTokenMode(t *testing.T) {
 	p, err := prepareCustomUsage(repo.accounts[1], c, customUsageSecrets{})
 	require.NoError(t, err)
 	require.Equal(t, "/api/usage/token/", p.request.URL.Path)
-	require.Equal(t, "Bearer sk-inherited-credential", p.request.Header.Get("Authorization"))
+	require.Equal(t, "Bearer inherited-api-key", p.request.Header.Get("Authorization"))
 	body := []byte(`{"code":true,"data":{"total_granted":1500000,"total_available":1000000,"total_used":500000,"unlimited_quota":false}}`)
 	r, err := parseCustomUsage(body, p.config, p.sensitive)
 	require.NoError(t, err)

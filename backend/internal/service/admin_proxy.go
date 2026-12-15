@@ -362,11 +362,7 @@ func (s *adminServiceImpl) checkProxyURLQuality(ctx context.Context, proxyURL st
 	})
 	result.PassedCount++
 
-	client, err := httpclient.GetClient(httpclient.Options{
-		ProxyURL:              proxyURL,
-		Timeout:               proxyQualityRequestTimeout,
-		ResponseHeaderTimeout: proxyQualityResponseHeaderTimeout,
-	})
+	client, err := s.newProxyQualityHTTPClient(ctx, proxyURL)
 	if err != nil {
 		result.Items = append(result.Items, ProxyQualityCheckItem{
 			Target:  "http_client",
@@ -395,6 +391,22 @@ func (s *adminServiceImpl) checkProxyURLQuality(ctx context.Context, proxyURL st
 
 	finalizeProxyQualityResult(result)
 	return result, exitInfo
+}
+
+func (s *adminServiceImpl) newProxyQualityHTTPClient(ctx context.Context, proxyURL string) (*http.Client, error) {
+	allowPrivateProxy := s.cfg != nil && s.cfg.Security.URLAllowlist.AllowPrivateHosts && !HTTPUpstreamPublicHostsOnly(ctx)
+	client, err := httpclient.GetClient(httpclient.Options{
+		ProxyURL:              proxyURL,
+		Timeout:               proxyQualityRequestTimeout,
+		ResponseHeaderTimeout: proxyQualityResponseHeaderTimeout,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
+		AllowPrivateProxy:     allowPrivateProxy,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneHTTPClientWithoutRedirects(client), nil
 }
 
 func runProxyQualityTarget(ctx context.Context, client *http.Client, target proxyQualityTarget) ProxyQualityCheckItem {

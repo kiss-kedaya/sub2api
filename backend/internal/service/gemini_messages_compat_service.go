@@ -14,6 +14,7 @@ import (
 	"log"
 	"math"
 	mathrand "math/rand"
+	"mime"
 	"net/http"
 	"regexp"
 	"sort"
@@ -82,6 +83,25 @@ type GeminiMessagesCompatService struct {
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
 	asyncSessionWrites        gatewayAsyncWritePool
+}
+
+func (s *GeminiMessagesCompatService) proxyRepository() ProxyRepository {
+	if s != nil && s.tokenProvider != nil && s.tokenProvider.geminiOAuthService != nil {
+		return s.tokenProvider.geminiOAuthService.proxyRepo
+	}
+	return nil
+}
+
+func resolvePassthroughSSEContentType(headers http.Header) string {
+	if headers != nil {
+		if ct := strings.TrimSpace(headers.Get("Content-Type")); ct != "" && !strings.ContainsAny(ct, "\r\n") {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err == nil && mediaType == "text/event-stream" {
+				return ct
+			}
+		}
+	}
+	return "text/event-stream; charset=utf-8"
 }
 
 // EnableAsyncSessionWrites starts the bounded sharded background pool for
@@ -765,9 +785,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	geminiReq = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, geminiReq, incompleteProtocolGemini, mappedModel, originalModel)
 	originalClaudeBody := body
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Account proxy unavailable")
 	}
 
 	var requestIDHeader string
@@ -1487,9 +1507,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, body, incompleteProtocolGemini, mappedModel, originalModel)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Account proxy unavailable")
 	}
 
 	useUpstreamStream := stream
@@ -2314,10 +2334,7 @@ func (s *GeminiMessagesCompatService) writeGeminiNativeUpstreamError(c *gin.Cont
 		}
 		return fmt.Errorf("gemini upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
+	contentType := ResolvePassthroughJSONContentType(resp.Header)
 	MarkResponseCommitted(c)
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 	if upstreamMsg == "" {
@@ -3536,10 +3553,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
+	contentType := ResolvePassthroughJSONContentType(resp.Header)
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 
 	if u := extractGeminiUsage(respBody); u != nil {
@@ -3806,10 +3820,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponseWithIntervals
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "text/event-stream; charset=utf-8"
-	}
+	contentType := resolvePassthroughSSEContentType(resp.Header)
 	c.Header("Content-Type", contentType)
 
 	flusher, ok := c.Writer.(http.Flusher)
@@ -4221,9 +4232,9 @@ func (s *GeminiMessagesCompatService) ForwardAIStudioGET(ctx context.Context, ac
 	}
 	fullURL := strings.TrimRight(normalizedBaseURL, "/") + path
 
-	var proxyURL string
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)

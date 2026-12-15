@@ -9,75 +9,41 @@ import (
 )
 
 func TestGeminiTokenCacheKey(t *testing.T) {
-	tests := []struct {
-		name     string
-		account  *Account
-		expected string
-	}{
-		{
-			name: "with_project_id",
-			account: &Account{
-				ID: 100,
-				Credentials: map[string]any{
-					"project_id": "my-project-123",
-				},
-			},
-			expected: "gemini:my-project-123",
-		},
-		{
-			name: "project_id_with_whitespace",
-			account: &Account{
-				ID: 101,
-				Credentials: map[string]any{
-					"project_id": "  project-with-spaces  ",
-				},
-			},
-			expected: "gemini:project-with-spaces",
-		},
-		{
-			name: "empty_project_id_fallback_to_account_id",
-			account: &Account{
-				ID: 102,
-				Credentials: map[string]any{
-					"project_id": "",
-				},
-			},
-			expected: "gemini:account:102",
-		},
-		{
-			name: "whitespace_only_project_id_fallback_to_account_id",
-			account: &Account{
-				ID: 103,
-				Credentials: map[string]any{
-					"project_id": "   ",
-				},
-			},
-			expected: "gemini:account:103",
-		},
-		{
-			name: "no_project_id_key_fallback_to_account_id",
-			account: &Account{
-				ID:          104,
-				Credentials: map[string]any{},
-			},
-			expected: "gemini:account:104",
-		},
-		{
-			name: "nil_credentials_fallback_to_account_id",
-			account: &Account{
-				ID:          105,
-				Credentials: nil,
-			},
-			expected: "gemini:account:105",
+	accA := &Account{
+		ID: 100,
+		Credentials: map[string]any{
+			"project_id":    "shared-project-123",
+			"refresh_token": "refresh-a",
 		},
 	}
+	accB := &Account{
+		ID: 101,
+		Credentials: map[string]any{
+			"project_id":    "shared-project-123",
+			"refresh_token": "refresh-a",
+		},
+	}
+	accARotated := &Account{
+		ID: 100,
+		Credentials: map[string]any{
+			"project_id":    "shared-project-123",
+			"refresh_token": "refresh-rotated",
+		},
+	}
+	accNilCreds := &Account{ID: 105, Credentials: nil}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := GeminiTokenCacheKey(tt.account)
-			require.Equal(t, tt.expected, result)
-		})
-	}
+	keyA := GeminiTokenCacheKey(accA)
+	keyB := GeminiTokenCacheKey(accB)
+	keyARotated := GeminiTokenCacheKey(accARotated)
+	keyNil := GeminiTokenCacheKey(accNilCreds)
+
+	require.Contains(t, keyA, "gemini:account:100:")
+	require.NotContains(t, keyA, "shared-project-123", "project_id must never be used in cache key")
+	require.Contains(t, keyB, "gemini:account:101:")
+	require.NotEqual(t, keyA, keyB, "distinct accounts sharing project_id must never collide")
+	require.NotEqual(t, keyA, keyARotated, "rotating refresh_token must change credential fingerprint")
+	require.Contains(t, keyNil, "gemini:account:105:")
+	require.Equal(t, "gemini:account:0", GeminiTokenCacheKey(nil))
 }
 
 func TestAntigravityTokenCacheKey(t *testing.T) {

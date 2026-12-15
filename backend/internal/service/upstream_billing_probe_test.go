@@ -823,7 +823,10 @@ func TestUpstreamBillingProbeFailurePreservesLastSuccessAndRetryAfter(t *testing
 	require.Equal(t, receivedAt.Add(time.Hour), *snapshot.FreshUntil)
 	require.Equal(t, 2, snapshot.FailureCount)
 	require.Equal(t, "http_error", snapshot.LastError)
-	require.False(t, snapshot.NextProbeAt.Before(fixedNow.Add(4*time.Hour)))
+	// Retry-After is capped at upstreamBillingProbeMaxRetryAfter (15m) so malicious
+	// upstream headers cannot pin probing indefinitely.
+	require.False(t, snapshot.NextProbeAt.Before(fixedNow.Add(upstreamBillingProbeMaxRetryAfter)))
+	require.True(t, snapshot.NextProbeAt.Before(fixedNow.Add(time.Hour)))
 	require.NotContains(t, snapshot.LastError, "do not persist")
 	require.NotNil(t, account.RateMultiplier)
 	require.Equal(t, initialRate, *account.RateMultiplier)
