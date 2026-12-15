@@ -87,8 +87,9 @@ func (u *probeCapturingHTTPUpstream) DoWithTLS(req *http.Request, _ string, _ in
 }
 
 func TestAccountTestService_AppliesGroupReasoningEffortPolicy(t *testing.T) {
+	prevAllowPrivate := accountTestAllowPrivateTargets.Load()
 	SetAccountTestAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { SetAccountTestAllowPrivateTargetsForTest(false) })
+	t.Cleanup(func() { SetAccountTestAllowPrivateTargetsForTest(prevAllowPrivate) })
 
 	openAISSE := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"
 	chatSSE := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"
