@@ -60,10 +60,14 @@
         placeholder="123456"
         :disabled="isSubmitting"
       />
-      <button
+      <UButton
         :data-testid="`${testIdPrefix}-create-account-send-code`"
         type="button"
-        class="btn btn-secondary shrink-0"
+        color="neutral"
+        variant="outline"
+        size="md"
+        class="shrink-0"
+        :loading="isSendingCode"
         :disabled="isSubmitting || isSendingCode || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
         @click="handleSendCode"
       >
@@ -74,9 +78,9 @@
               ? t('auth.resendCountdown', { countdown })
               : t('auth.sendCode')
         }}
-      </button>
+      </UButton>
     </div>
-    <p v-if="sendCodeSuccess" class="text-sm text-green-600 dark:text-green-400">
+    <p v-if="sendCodeSuccess" class="text-sm text-success">
       {{ t('auth.codeSentSuccess') }}
     </p>
     <p v-else class="text-xs text-muted">
@@ -100,23 +104,32 @@
       :placeholder="`${t('auth.invitationCodePlaceholder')} (${t('common.optional')})`"
       :disabled="isSubmitting"
     />
-    <button
+    <UButton
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
-      class="btn btn-primary w-full"
+      color="primary"
+      variant="solid"
+      size="lg"
+      block
+      class="justify-center"
+      :loading="isSubmitting"
       :disabled="isSubmitting || !email.trim() || passwordLength < 8 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
       @click="handleSubmit"
     >
       {{ isSubmitting ? t('common.processing') : t('auth.createAccount') }}
-    </button>
-    <button
+    </UButton>
+    <UButton
       type="button"
-      class="btn btn-secondary w-full"
+      color="neutral"
+      variant="outline"
+      size="lg"
+      block
+      class="justify-center"
       :disabled="isSubmitting"
       @click="emitSwitchToBind"
     >
       {{ t('auth.alreadyHaveAccount') }}
-    </button>
+    </UButton>
   </form>
 </template>
 

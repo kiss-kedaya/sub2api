@@ -8,7 +8,7 @@
     @select="startLogin"
   >
     <template #icon-oidc>
-      <OidcMark class="size-5 text-sky-600 dark:text-sky-400" />
+      <OidcMark class="size-5 text-info" />
     </template>
   </SocialLoginButtons>
 </template>

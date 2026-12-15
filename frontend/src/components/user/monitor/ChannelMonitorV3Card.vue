@@ -1,8 +1,8 @@
 <template>
-  <article class="channel-signal-card group relative z-0 flex flex-col overflow-visible rounded-[20px] p-5 text-left transition-[border-color,box-shadow] duration-150">
+  <article class="channel-signal-card group relative z-0 flex flex-col overflow-visible rounded-xl border border-default bg-default p-5 text-left shadow-(--app-shadow-card) transition-[border-color,box-shadow] duration-150 hover:border-accented dark:border-accented/85 dark:hover:border-accented">
     <header class="channel-signal-card__header flex items-start gap-3">
       <span
-        class="channel-signal-card__provider grid h-10 w-10 shrink-0 place-items-center rounded-[12px] ring-1 ring-black/6 dark:ring-white/[0.08]"
+        class="channel-signal-card__provider grid h-10 w-10 shrink-0 place-items-center rounded-xl ring-1 ring-default dark:ring-accented/85"
         :class="providerGradient(row.platform)"
       >
         <ProviderIcon :provider="row.platform" :size="20" />
@@ -22,7 +22,7 @@
           >
             {{ providerLabel(row.platform) }}
           </span>
-          <span class="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] leading-4 font-medium tabular-nums text-slate-700 ring-1 ring-slate-200/80 dark:bg-white/[0.06] dark:text-neutral-300 dark:ring-white/[0.08]">
+          <span class="rounded-md bg-elevated px-2 py-0.5 font-mono text-[11px] leading-4 font-medium tabular-nums text-toned ring-1 ring-default dark:ring-accented/85">
             {{ t('channelMonitorV3.userRate') }} {{ formattedUserRate }}
           </span>
           <GroupRateSignals :signals="signals" />
@@ -45,15 +45,15 @@
     </header>
 
     <div class="channel-signal-card__metrics mt-4 grid grid-cols-3 gap-2 sm:gap-2.5">
-      <div class="channel-signal-card__metric rounded-[14px] border border-slate-200/80 bg-slate-50/95 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-white/[0.07] dark:bg-black/35">
+      <div class="channel-signal-card__metric rounded-xl border border-default bg-muted/85 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-accented/85 dark:bg-muted">
         <div class="text-[11px] font-medium tracking-wide text-dimmed">{{ t('channelMonitorV3.cacheRate') }}</div>
         <div class="mt-1.5 font-mono text-[16px] leading-tight font-bold tabular-nums sm:text-[18px]" :class="cacheRateClass">{{ cacheRate }}</div>
       </div>
-      <div class="channel-signal-card__metric rounded-[14px] border border-slate-200/80 bg-slate-50/95 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-white/[0.07] dark:bg-black/35">
+      <div class="channel-signal-card__metric rounded-xl border border-default bg-muted/85 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-accented/85 dark:bg-muted">
         <div class="text-[11px] font-medium tracking-wide text-dimmed">{{ t('channelMonitorV3.successRate') }}</div>
         <div class="mt-1.5 font-mono text-[16px] leading-tight font-bold tabular-nums sm:text-[18px]" :class="availabilityClass">{{ successRate }}</div>
       </div>
-      <div class="channel-signal-card__metric rounded-[14px] border border-slate-200/80 bg-slate-50/95 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-white/[0.07] dark:bg-black/35">
+      <div class="channel-signal-card__metric rounded-xl border border-default bg-muted/85 px-2.5 py-2 sm:px-3 sm:py-2.5 dark:border-accented/85 dark:bg-muted">
         <div class="text-[11px] font-medium tracking-wide text-dimmed">{{ t('channelMonitorV3.ttft') }}</div>
         <div class="mt-1.5 font-mono text-[16px] leading-tight font-bold tabular-nums text-highlighted sm:text-[18px]">{{ ttft }}</div>
       </div>
@@ -67,32 +67,27 @@
       :bucket-seconds="bucketSeconds"
     >
       <template v-if="canShowQualityCheck" #legend-extra>
-        <button
+        <UButton
           type="button"
+          color="success"
+          :variant="qualityExpanded ? 'subtle' : 'soft'"
+          size="xs"
           data-testid="quality-history-toggle"
           :aria-expanded="qualityExpanded"
-          class="channel-quality-toggle inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] leading-4 font-medium transition-colors"
+          class="channel-quality-toggle rounded-md px-2 py-0.5 text-[11px] leading-4 font-medium ring-1 ring-inset"
           :class="qualityExpanded
-            ? 'border-emerald-500/45 bg-emerald-500/18 text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-500/20 dark:text-emerald-200'
-            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/50 hover:bg-emerald-500/15 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:border-emerald-400/50 dark:hover:bg-emerald-500/18'"
+            ? 'ring-emerald-500/45 dark:ring-emerald-400/45'
+            : 'ring-emerald-500/30 hover:ring-emerald-500/50 dark:ring-emerald-400/30 dark:hover:ring-emerald-400/50'"
           @click="qualityExpanded = !qualityExpanded"
         >
-          <svg
-            class="h-2.5 w-2.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none"
+          <UIcon
+            name="i-lucide-chevron-right"
+            class="size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none"
             :class="{ 'rotate-90': qualityExpanded }"
-            viewBox="0 0 10 10"
-            fill="none"
             aria-hidden="true"
-          >
-            <path
-              d="M3 2.1L7.6 5L3 7.9V2.1Z"
-              stroke="currentColor"
-              stroke-width="1.25"
-              stroke-linejoin="round"
-            />
-          </svg>
+          />
           <span>{{ t('channelMonitorV3.qualityCheckToggle') }}</span>
-        </button>
+        </UButton>
       </template>
       <template #legend-right>
         <ChannelMonitorCardCountdown />
@@ -103,7 +98,7 @@
       <div
         v-if="qualityExpanded && canShowQualityCheck"
         data-testid="quality-history-panel"
-        class="channel-signal-quality-panel mt-3 rounded-[14px] border border-slate-200/80 bg-slate-50/90 p-3 dark:border-white/[0.08] dark:bg-black/30"
+        class="channel-signal-quality-panel mt-3 rounded-xl border border-default bg-muted/85 p-3 dark:border-accented/85 dark:bg-muted"
       >
         <ChannelMonitorV3QualityHistory
           :group-id="row.group_id ?? undefined"

@@ -17,13 +17,13 @@
     <!-- No Data Warning -->
     <div
       v-if="!hasRegisterData"
-      class="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800/50 dark:bg-amber-900/20"
+      class="rounded-xl border border-warning/25 bg-warning/10 p-4"
     >
       <div class="flex items-start gap-3">
-        <div class="flex-shrink-0">
-          <Icon name="exclamationCircle" size="md" class="text-amber-500" />
+        <div class="shrink-0">
+          <UIcon name="i-lucide-circle-alert" class="size-5 text-warning" aria-hidden="true" />
         </div>
-        <div class="text-sm text-amber-700 dark:text-amber-400">
+        <div class="text-sm text-warning">
           <p class="font-medium">{{ t('auth.sessionExpired') }}</p>
           <p class="mt-1">{{ t('auth.sessionExpiredDesc') }}</p>
         </div>
@@ -81,13 +81,13 @@
       <!-- Code Status -->
       <div
         v-if="codeSent"
-        class="rounded-xl border border-green-200 bg-green-50 p-4 dark:border-green-800/50 dark:bg-green-900/20"
+        class="rounded-xl border border-success/25 bg-success/10 p-4"
       >
         <div class="flex items-start gap-3">
-          <div class="flex-shrink-0">
-            <Icon name="checkCircle" size="md" class="text-green-500" />
+          <div class="shrink-0">
+            <UIcon name="i-lucide-circle-check" class="size-5 text-success" aria-hidden="true" />
           </div>
-          <p class="text-sm text-green-700 dark:text-green-400">
+          <p class="text-sm text-success">
             {{ t('auth.codeSentSuccess') }}
           </p>
         </div>
@@ -151,7 +151,6 @@
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import VerificationCodeInput from '@/components/auth/VerificationCodeInput.vue'
 import { useAuthStore, useAppStore } from '@/stores'
