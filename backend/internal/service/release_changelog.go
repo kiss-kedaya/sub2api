@@ -112,13 +112,13 @@ func stripControlCharsAndTrim(raw string) string {
 	b.Grow(len(raw))
 	for _, r := range raw {
 		if r == '\n' || r == '\r' || r == '\t' {
-			b.WriteByte(' ')
+			_ = b.WriteByte(' ')
 			continue
 		}
 		if unicode.IsControl(r) {
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -133,7 +133,7 @@ func truncateChangelogRunes(s string, maxRunes int) string {
 		if count >= maxRunes {
 			break
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		count++
 	}
 	return strings.TrimSpace(b.String())
@@ -198,13 +198,20 @@ func sanitizeChangelogDate(raw string) string {
 	return s
 }
 
+func isAllowedChangelogVersionRune(r rune) bool {
+	return (r >= '0' && r <= '9') ||
+		(r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		r == '.' || r == '-'
+}
+
 func sanitizeChangelogVersion(raw string) string {
 	s := strings.TrimPrefix(stripControlCharsAndTrim(raw), "v")
 	if s == "" || len(s) > 32 {
 		return ""
 	}
 	for _, r := range s {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-') {
+		if !isAllowedChangelogVersionRune(r) {
 			return ""
 		}
 	}
