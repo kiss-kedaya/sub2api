@@ -296,13 +296,26 @@ func TestCryptoSecurityOrdinaryLoginTotpWithoutPaymentKey(t *testing.T) {
 	ctx := context.Background()
 	setup, err := svc.InitiateSetup(ctx, 7, "", "setup-password")
 	require.NoError(t, err)
-	code := cryptoSecurityTestCode(t, setup.Secret)
-	require.NoError(t, svc.CompleteSetup(ctx, 7, code, setup.SetupToken))
-	require.NoError(t, svc.VerifyCode(ctx, 7, code))
-	require.ErrorIs(t, security.VerifyRisk(ctx, 7, code), ErrCryptoTotpUnavailable)
+	now := time.Now()
+	setupCode, err := totp.GenerateCode(setup.Secret, now.Add(-30*time.Second))
+	require.NoError(t, err)
+	verifyCode, err := totp.GenerateCode(setup.Secret, now)
+	require.NoError(t, err)
+	disableCode, err := totp.GenerateCode(setup.Secret, now.Add(30*time.Second))
+	require.NoError(t, err)
+
+	require.NoError(t, svc.CompleteSetup(ctx, 7, setupCode, setup.SetupToken))
+	// Single-use replay protection applies even without payment verification configured.
+	require.ErrorIs(t, svc.VerifyCode(ctx, 7, setupCode), ErrTotpCodeReplayed)
+	require.NoError(t, svc.VerifyCode(ctx, 7, verifyCode))
+	require.ErrorIs(t, svc.VerifyCode(ctx, 7, verifyCode), ErrTotpCodeReplayed)
+	require.ErrorIs(t, security.VerifyRisk(ctx, 7, verifyCode), ErrCryptoTotpUnavailable)
 	// Without payment verification configured, an administrator must still be
-	// able to remove ordinary login TOTP using the current authenticator code.
-	require.NoError(t, svc.Disable(ctx, 7, "", "", code))
+	// able to remove ordinary login TOTP using a fresh current authenticator code,
+	// while replaying a previously used code is rejected.
+	require.ErrorIs(t, svc.Disable(ctx, 7, "", "", verifyCode), ErrCryptoTotpReplayed)
+	require.True(t, repo.user.TotpEnabled)
+	require.NoError(t, svc.Disable(ctx, 7, "", "", disableCode))
 	require.False(t, repo.user.TotpEnabled)
 }
 

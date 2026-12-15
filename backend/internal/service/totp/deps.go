@@ -193,6 +193,7 @@ type RuntimeHooks struct {
 	SubsiteTenantFromContext     func(ctx context.Context) (*SubsiteTenantInfo, bool)
 	WithoutSubsiteTenant         func(ctx context.Context) context.Context
 	RevokeTwoFactorGrantsQuietly func(ctx context.Context, userID int64)
+	ActiveSessionFamilyIDs       func(ctx context.Context, userID int64) []string
 	ConsumeAdminApproval         func(ctx context.Context, userID int64, code string) (*UserAccount, error)
 	ResolveSubsite               func() SubsiteResolver
 }
@@ -267,7 +268,7 @@ func mapCryptoTotpError(err error) error {
 		return ErrCryptoTotpRateLimited
 	case errors.Is(err, ErrTotpInvalidCode), errors.Is(err, ErrTotpSetupExpired):
 		return ErrCryptoTotpRequired
-	case errors.Is(err, ErrTotpAlreadyEnabled):
+	case errors.Is(err, ErrTotpAlreadyEnabled), errors.Is(err, ErrTotpCodeReplayed):
 		return ErrCryptoTotpReplayed
 	case errors.Is(err, ErrTotpUnavailable):
 		return ErrCryptoTotpUnavailable

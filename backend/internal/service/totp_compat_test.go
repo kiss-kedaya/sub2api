@@ -33,6 +33,9 @@ func (*totpDisableTestCache) IncrementVerifyAttempts(context.Context, int64) (in
 	return 1, nil
 }
 func (*totpDisableTestCache) ClearVerifyAttempts(context.Context, int64) error { return nil }
+func (*totpDisableTestCache) MarkLoginCodeUsed(context.Context, int64, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 type totpDisableTestEncryptor struct{}
 

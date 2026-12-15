@@ -50,6 +50,9 @@ func (totpSecretRaceCache) IncrementVerifyAttempts(context.Context, int64) (int,
 	return 1, nil
 }
 func (totpSecretRaceCache) ClearVerifyAttempts(context.Context, int64) error { return nil }
+func (totpSecretRaceCache) MarkLoginCodeUsed(context.Context, int64, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 type totpSecretRaceEncryptor struct{ onDecrypt func() }
 

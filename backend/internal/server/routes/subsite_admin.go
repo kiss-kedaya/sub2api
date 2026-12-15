@@ -32,11 +32,12 @@ func RegisterSubsiteAdminRoutes(
 //
 // Security layers:
 //  1. JWTAuthMiddleware: interactive user authentication
-//  2. PanelRateLimiter: per-user panel rate limiting
-//  3. AuditLogMiddleware: global platform audit trail on mutations
-//  4. SubsiteOwnerAuthMiddleware: rejects uak_/machine keys, verifies subsite ownership
+//  2. BackendModeUserGuard: blocks non-admin users when backend mode is active
+//  3. PanelRateLimiter: per-user panel rate limiting
+//  4. AuditLogMiddleware: global platform audit trail on mutations
+//  5. SubsiteOwnerAuthMiddleware: rejects uak_/machine keys, verifies subsite ownership
 //     (403 SUBSITE_NOT_OWNER), and enforces lifecycle write gating (pending/suspended/closed)
-//  5. SubsiteOwnerStepUpMiddleware: mandatory 2FA + 5-min step-up grant on Tier-4 & money mutations
+//  6. SubsiteOwnerStepUpMiddleware: mandatory 2FA + 5-min step-up grant on Tier-4 & money mutations
 func RegisterSubsiteAdminRoutesWithSettings(
 	v1 *gin.RouterGroup,
 	h *handler.Handlers,
@@ -54,6 +55,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group := v1.Group("/subsite-admin")
 	group.Use(middleware.NewMainSiteOnlyMiddleware())
 	group.Use(gin.HandlerFunc(jwtAuth))
+	group.Use(middleware.BackendModeUserGuard(settingService))
 	if panelRateLimiter != nil {
 		group.Use(panelRateLimiter.Global())
 	}
@@ -273,7 +275,6 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	// Self-Operated Channel Monitoring V2 (R5 Part B)
 	// Decoupled from main-site channel_monitor_mode / global enabled toggle:
 	// subsite self-operated monitoring runs purely on tenant-owned self-operated groups.
-	_ = settingService
 	selfMonitorV2 := group.Group("/self-operated/channel-monitor-v2")
 	if panelRateLimiter != nil {
 		selfMonitorV2.Use(panelRateLimiter.Heavy())

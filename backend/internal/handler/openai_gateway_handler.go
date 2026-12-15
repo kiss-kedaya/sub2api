@@ -2749,6 +2749,15 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 		if checkGroup == nil {
 			checkGroup = conn.Group
 		}
+		if checkGroup != nil && !checkGroup.IsSubscriptionType() && turnKey.User != nil {
+			checkGroupID := checkGroup.ID
+			if checkGroupID <= 0 {
+				checkGroupID = boundGroupID
+			}
+			if !turnKey.User.CanBindGroup(checkGroupID, checkGroup.IsExclusive) {
+				return nil, errOpenAIWSGroupUnauthorized
+			}
+		}
 		if subsiteAuth, ok := lookup.(interface {
 			IsGroupAllowedForSubsiteAPIKey(context.Context, *service.APIKey, *service.Group) bool
 		}); ok && checkGroup != nil && !subsiteAuth.IsGroupAllowedForSubsiteAPIKey(ctx, &turnKey, checkGroup) {
