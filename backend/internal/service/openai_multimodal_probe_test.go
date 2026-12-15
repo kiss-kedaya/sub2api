@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
@@ -433,4 +434,363 @@ func TestRunDueMultimodalProbes_LeaderLockCooldownAndRecovery(t *testing.T) {
 	require.Equal(t, true, recovered.Extra[OpenAIMultimodalSupportedExtraKey])
 	_, stillCached := redisCache.siwcMap[dueUnsupported.ID]
 	require.False(t, stillCached)
+}
+
+func TestSelectOpenAIMultimodalProbeModel_RankingAndSnapshotFallback(t *testing.T) {
+	t.Run("0_07x_8_model_mapping_picks_vision_model_over_codex_auto_review", func(t *testing.T) {
+		acc := &Account{
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"codex-auto-review":      "codex-auto-review",
+					"gpt-5.4-openai-compact": "gpt-5.4-openai-compact",
+					"gpt-5.6-sol":            "gpt-5.6-sol",
+					"gpt-6-sol":              "gpt-6-sol",
+					"gpt-6.1-sol":            "gpt-6.1-sol",
+					"gpt-6.2-sol":            "gpt-6.2-sol",
+					"gpt-6.2-astra":          "gpt-6.2-astra",
+					"gpt-6.3-astra":          "gpt-6.3-astra",
+				},
+			},
+		}
+		require.Equal(t, "gpt-6.3-astra", selectOpenAIMultimodalProbeModel(acc))
+	})
+
+	t.Run("general_gpt_ranks_ahead_of_specialized_review_and_compact", func(t *testing.T) {
+		acc := &Account{
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"codex-auto-review":      "codex-auto-review",
+					"gpt-5.4-openai-compact": "gpt-5.4-openai-compact",
+					"gpt-5.3-codex":          "gpt-5.3-codex",
+				},
+			},
+		}
+		require.Equal(t, "gpt-5.3-codex", selectOpenAIMultimodalProbeModel(acc))
+
+		accCustom := &Account{
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"gpt-5.4": "custom-vision-upstream",
+				},
+			},
+		}
+		require.Equal(t, "custom-vision-upstream", selectOpenAIMultimodalProbeModel(accCustom))
+
+		accSpecializedOnly := &Account{
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"codex-auto-review": "codex-auto-review",
+				},
+			},
+		}
+		require.Equal(t, "codex-auto-review", selectOpenAIMultimodalProbeModel(accSpecializedOnly))
+	})
+
+	t.Run("metadata_snapshot_fallback_when_mapping_empty_or_wildcards", func(t *testing.T) {
+		acc := &Account{
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"gpt-*": "gpt-*",
+				},
+			},
+		}
+		acc.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+			Models: map[string]UpstreamModelMetadata{
+				"whisper-1":              {ID: "whisper-1", InputModalities: []string{"audio"}},
+				"codex-auto-review":      {ID: "codex-auto-review", InputModalities: []string{"text"}},
+				"gpt-5.4-openai-compact": {ID: "gpt-5.4-openai-compact", InputModalities: []string{"text", "image"}},
+				"gpt-6.2-sol":            {ID: "gpt-6.2-sol", InputModalities: []string{"text", "image"}},
+				"gpt-4o":                 {ID: "gpt-4o", InputModalities: []string{"text", "image"}},
+			},
+		})
+		require.Equal(t, "gpt-6.2-sol", selectOpenAIMultimodalProbeModel(acc))
+
+		// Explicit image input modality signal beats text-only and unknown custom models.
+		accCustomMeta := &Account{}
+		accCustomMeta.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+			Models: map[string]UpstreamModelMetadata{
+				"alpha-text":   {ID: "alpha-text", InputModalities: []string{"text"}},
+				"beta-unknown": {ID: "beta-unknown"},
+				"zeta-vision":  {ID: "zeta-vision", InputModalities: []string{"text", "image"}},
+			},
+		})
+		require.Equal(t, "zeta-vision", selectOpenAIMultimodalProbeModel(accCustomMeta))
+	})
+
+	t.Run("falls_back_to_default_test_model_when_no_candidates", func(t *testing.T) {
+		require.Equal(t, openai.DefaultTestModel, selectOpenAIMultimodalProbeModel(nil))
+		require.Equal(t, openai.DefaultTestModel, selectOpenAIMultimodalProbeModel(&Account{}))
+	})
+}
+
+func TestProbeOpenAIMultimodalSupport_EndpointAndStreamingFallback(t *testing.T) {
+	t.Run("chat_to_responses_endpoint_mismatch_fallback", func(t *testing.T) {
+		acc := Account{
+			ID:          21,
+			Name:        "chat-mismatch-fallback",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://relay.example.com",
+				"model_mapping": map[string]any{
+					"codex-auto-review": "codex-auto-review",
+					"gpt-6.3-astra":     "gpt-6.3-astra",
+				},
+			},
+			Extra: map[string]any{
+				openai_compat.ExtraKeyResponsesSupported: false,
+				OpenAIMultimodalSupportedExtraKey:        false,
+			},
+		}
+		repo := newMultimodalProbeTestAccountRepo(acc)
+		upstream := &multimodalProbeCaptureUpstream{
+			handler: func(req *http.Request, _ []byte) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/v1/chat/completions") {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Model is not supported on the chat completions endpoint. Please use /v1/responses instead.","type":"invalid_request_error"}}`)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"resp_ok","status":"completed"}`)),
+				}, nil
+			},
+		}
+		redisCache := newStubSIWCRedisGatewayCache(nil)
+		gw := &OpenAIGatewayService{accountRepo: repo, cache: redisCache}
+		gw.MarkOpenAIMultimodalUnsupportedInCache(context.Background(), acc.ID)
+
+		testSvc := &AccountTestService{
+			accountRepo:          repo,
+			httpUpstream:         upstream,
+			cfg:                  &config.Config{},
+			openaiGatewayService: gw,
+		}
+		res, err := testSvc.ProbeOpenAIMultimodalSupport(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, OpenAIMultimodalProbeStatusSupported, res.Status)
+		require.NotNil(t, res.Supported)
+		require.True(t, *res.Supported)
+		require.Equal(t, http.StatusOK, res.HTTPStatus)
+		require.Len(t, upstream.reqs, 2)
+		require.Equal(t, "https://relay.example.com/v1/chat/completions", upstream.reqs[0].URL.String())
+		require.Contains(t, upstream.bodies[0], `"image_url"`)
+		require.Contains(t, upstream.bodies[0], `"model":"gpt-6.3-astra"`)
+		require.Equal(t, "https://relay.example.com/v1/responses", upstream.reqs[1].URL.String())
+		require.Contains(t, upstream.bodies[1], `"input_image"`)
+		require.Contains(t, upstream.bodies[1], `"model":"gpt-6.3-astra"`)
+		_, stillInRedis := redisCache.siwcMap[acc.ID]
+		require.False(t, stillInRedis)
+	})
+
+	t.Run("responses_to_chat_404_endpoint_mismatch_fallback", func(t *testing.T) {
+		acc := Account{
+			ID:          22,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://chat-only.example.com",
+			},
+		}
+		repo := newMultimodalProbeTestAccountRepo(acc)
+		upstream := &multimodalProbeCaptureUpstream{
+			handler: func(req *http.Request, _ []byte) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/v1/responses") {
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Header:     http.Header{"Content-Type": []string{"text/plain"}},
+						Body:       io.NopCloser(strings.NewReader("404 page not found")),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"chatcmpl_1","choices":[{"message":{"content":"OK"}}]}`)),
+				}, nil
+			},
+		}
+		testSvc := &AccountTestService{
+			accountRepo:  repo,
+			httpUpstream: upstream,
+			cfg:          &config.Config{},
+		}
+		res, err := testSvc.ProbeOpenAIMultimodalSupport(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, OpenAIMultimodalProbeStatusSupported, res.Status)
+		require.NotNil(t, res.Supported)
+		require.True(t, *res.Supported)
+		require.Len(t, upstream.reqs, 2)
+		require.Equal(t, "https://chat-only.example.com/v1/responses", upstream.reqs[0].URL.String())
+		require.Equal(t, "https://chat-only.example.com/v1/chat/completions", upstream.reqs[1].URL.String())
+	})
+
+	t.Run("responses_stream_false_to_stream_true_sse_supported", func(t *testing.T) {
+		acc := Account{
+			ID:          23,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://codex-relay.example.com",
+			},
+		}
+		repo := newMultimodalProbeTestAccountRepo(acc)
+		sseOK := strings.Join([]string{
+			`event: response.created`,
+			`data: {"type":"response.created","response":{"id":"resp_sse_1","status":"in_progress","error":null}}`,
+			``,
+			`event: response.output_text.delta`,
+			`data: {"type":"response.output_text.delta","delta":"OK"}`,
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"id":"resp_sse_1","status":"completed","error":null}}`,
+			``,
+			`data: [DONE]`,
+		}, "\n")
+		upstream := &multimodalProbeCaptureUpstream{
+			handler: func(_ *http.Request, body []byte) (*http.Response, error) {
+				if strings.Contains(string(body), `"stream":false`) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Stream must be set to true","type":"invalid_request_error"}}`)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sseOK)),
+				}, nil
+			},
+		}
+		testSvc := &AccountTestService{
+			accountRepo:  repo,
+			httpUpstream: upstream,
+			cfg:          &config.Config{},
+		}
+		res, err := testSvc.ProbeOpenAIMultimodalSupport(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, OpenAIMultimodalProbeStatusSupported, res.Status)
+		require.NotNil(t, res.Supported)
+		require.True(t, *res.Supported)
+		require.Len(t, upstream.reqs, 2)
+		require.Equal(t, "https://codex-relay.example.com/v1/responses", upstream.reqs[0].URL.String())
+		require.Equal(t, "application/json", upstream.reqs[0].Header.Get("Accept"))
+		require.Equal(t, "https://codex-relay.example.com/v1/responses", upstream.reqs[1].URL.String())
+		require.Equal(t, "text/event-stream", upstream.reqs[1].Header.Get("Accept"))
+		require.Contains(t, upstream.bodies[1], `"stream":true`)
+		require.Contains(t, upstream.bodies[1], `"instructions":"Reply with OK."`)
+		require.Contains(t, upstream.bodies[1], `"store":false`)
+		require.NotContains(t, upstream.bodies[1], `"max_output_tokens"`)
+	})
+
+	t.Run("chat_to_responses_chained_with_instructions_required_and_sse_failed", func(t *testing.T) {
+		acc := Account{
+			ID:          24,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://chained.example.com",
+			},
+			Extra: map[string]any{
+				openai_compat.ExtraKeyResponsesSupported: false,
+			},
+		}
+		repo := newMultimodalProbeTestAccountRepo(acc)
+		sseUnsupported := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fail\",\"status\":\"failed\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"This upstream does not support image input\"}}}\n\n"
+		upstream := &multimodalProbeCaptureUpstream{
+			handler: func(req *http.Request, body []byte) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/v1/chat/completions") {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Model is only supported in v1/responses"}}`)),
+					}, nil
+				}
+				if strings.Contains(string(body), `"stream":false`) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Instructions are required"}}`)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sseUnsupported)),
+				}, nil
+			},
+		}
+		redisCache := newStubSIWCRedisGatewayCache(nil)
+		gw := &OpenAIGatewayService{accountRepo: repo, cache: redisCache}
+		testSvc := &AccountTestService{
+			accountRepo:          repo,
+			httpUpstream:         upstream,
+			cfg:                  &config.Config{},
+			openaiGatewayService: gw,
+		}
+		res, err := testSvc.ProbeOpenAIMultimodalSupport(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, OpenAIMultimodalProbeStatusUnsupported, res.Status)
+		require.NotNil(t, res.Supported)
+		require.False(t, *res.Supported)
+		require.Len(t, upstream.reqs, 3)
+		require.Equal(t, "https://chained.example.com/v1/chat/completions", upstream.reqs[0].URL.String())
+		require.Equal(t, "https://chained.example.com/v1/responses", upstream.reqs[1].URL.String())
+		require.Equal(t, "https://chained.example.com/v1/responses", upstream.reqs[2].URL.String())
+		require.Equal(t, "text/event-stream", upstream.reqs[2].Header.Get("Accept"))
+		require.Equal(t, uint32(OpenAISIWCCapabilityMultimodal), redisCache.siwcMap[acc.ID])
+	})
+
+	t.Run("model_not_found_404_and_sse_error_inconclusive_preserve_supported", func(t *testing.T) {
+		acc := Account{
+			ID:          25,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://missing-model.example.com",
+			},
+			Extra: map[string]any{
+				OpenAIMultimodalSupportedExtraKey: true,
+			},
+		}
+		repo := newMultimodalProbeTestAccountRepo(acc)
+		upstream := &multimodalProbeCaptureUpstream{
+			handler: func(_ *http.Request, _ []byte) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"model_not_found","message":"The model gpt-5.4 does not exist"}}`)),
+				}, nil
+			},
+		}
+		testSvc := &AccountTestService{
+			accountRepo:  repo,
+			httpUpstream: upstream,
+			cfg:          &config.Config{},
+		}
+		res, err := testSvc.ProbeOpenAIMultimodalSupport(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, OpenAIMultimodalProbeStatusInconclusive, res.Status)
+		require.NotNil(t, res.Supported)
+		require.True(t, *res.Supported, "inconclusive error must never overwrite existing supported=true")
+		require.Len(t, upstream.reqs, 1, "pure model_not_found must not trigger endpoint fallback")
+	})
 }
