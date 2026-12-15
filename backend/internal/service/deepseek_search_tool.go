@@ -218,11 +218,12 @@ func buildDeepSeekSearchToolResult(raw []byte) (string, error) {
 // 因此一轮上游请求只会产生一次搜索，不存在多轮循环。
 func (s *OpenAIGatewayService) executeDeepSeekSearchCalls(
 	ctx context.Context, c *gin.Context, account *Account, group *Group, calls []apicompat.DeepSeekCall,
-) map[string]string {
+) (map[string]string, int) {
 	if s == nil || account == nil || len(calls) == 0 {
-		return nil
+		return nil, 0
 	}
 	results := make(map[string]string, len(calls))
+	billableCalls := 0
 	for _, call := range calls {
 		if !isDeepSeekSearchCall(call.Name) {
 			continue
@@ -240,11 +241,13 @@ func (s *OpenAIGatewayService) executeDeepSeekSearchCalls(
 			results[call.CallID] = `{"error":"invalid_query","message":"search query could not be encoded"}`
 			continue
 		}
-		content, ok := s.runDeepSeekSearchCall(ctx, c, account, group, payload)
+		content, billed, ok := s.runDeepSeekSearchCall(ctx, c, account, group, payload)
+		billableCalls += billed
 		if !ok {
 			// Retry once: hosted search failures are often transient.
 			_ = sleepWithContext(ctx, deepSeekSearchRetryDelay)
-			content, ok = s.runDeepSeekSearchCall(ctx, c, account, group, payload)
+			content, billed, ok = s.runDeepSeekSearchCall(ctx, c, account, group, payload)
+			billableCalls += billed
 		}
 		if !ok {
 			content = `{"error":"search_unavailable","message":"search tool failed after retry"}`
@@ -252,15 +255,15 @@ func (s *OpenAIGatewayService) executeDeepSeekSearchCalls(
 		results[call.CallID] = content
 	}
 	if len(results) == 0 {
-		return nil
+		return nil, billableCalls
 	}
-	return results
+	return results, billableCalls
 }
 
 // runDeepSeekSearchCall executes one injected search call with its own timeout.
 func (s *OpenAIGatewayService) runDeepSeekSearchCall(
 	ctx context.Context, c *gin.Context, account *Account, group *Group, payload []byte,
-) (string, bool) {
+) (string, int, bool) {
 	searchCtx, cancel := context.WithTimeout(ctx, deepSeekSearchToolTimeout)
 	defer cancel()
 	recorder := httptest.NewRecorder()
@@ -272,15 +275,20 @@ func (s *OpenAIGatewayService) runDeepSeekSearchCall(
 	} else {
 		shadow.Request = httptest.NewRequest("POST", "/v1/tools/search", nil).WithContext(searchCtx)
 	}
-	if _, err := s.ForwardDeepSeekTools(searchCtx, shadow, account, group, DeepSeekToolsPathSearch, "", payload); err != nil {
+	res, err := s.ForwardDeepSeekTools(searchCtx, shadow, account, group, DeepSeekToolsPathSearch, "", payload)
+	if err != nil {
 		slog.Warn("deepseek search tool call failed", "account_id", account.ID, "error", err)
-		return "", false
+		return "", 0, false
+	}
+	billed := 0
+	if res != nil && res.WebSearchCalls > 0 {
+		billed = res.WebSearchCalls
 	}
 	content, err := buildDeepSeekSearchToolResult(recorder.Body.Bytes())
 	if err != nil {
-		return "", false
+		return "", billed, false
 	}
-	return content, true
+	return content, billed, true
 }
 
 const deepSeekSearchRetryDelay = 150 * time.Millisecond
@@ -346,24 +354,24 @@ func deepSeekSearchGroupEnabled(c *gin.Context, account *Account) (*Group, bool)
 // tool_call 原样保留，客户端自己的工具不受影响。
 func (s *OpenAIGatewayService) applyDeepSeekSearchResults(
 	c *gin.Context, account *Account, group *Group, body []byte,
-) ([]byte, bool) {
+) ([]byte, int, bool) {
 	if len(body) == 0 || account == nil || account.Platform != PlatformDeepseek || !deepSeekToolInjectionEnabled(c) ||
 		(c != nil && c.Request != nil && c.Request.Context().Value(deepSeekHostedSearchSkipContextKey{}) == true) {
-		return body, false
+		return body, 0, false
 	}
 	calls := collectDeepSeekSearchCalls(body)
 	if len(calls) == 0 {
-		return body, false
+		return body, 0, false
 	}
-	results := s.executeDeepSeekSearchCalls(c.Request.Context(), c, account, group, calls)
+	results, billableCalls := s.executeDeepSeekSearchCalls(c.Request.Context(), c, account, group, calls)
 	if len(results) == 0 {
-		return body, false
+		return body, billableCalls, false
 	}
 	next, changed := attachDeepSeekSearchResults(body, results)
 	if !changed {
-		return body, false
+		return body, billableCalls, false
 	}
-	return next, true
+	return next, billableCalls, true
 }
 
 // collectDeepSeekSearchCalls 从响应体里收集注入工具的调用。

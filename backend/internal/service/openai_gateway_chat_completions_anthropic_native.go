@@ -103,10 +103,10 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 			anthropicBody = nil
 		},
 		handleStreaming: func(resp *http.Response) (*OpenAIForwardResult, error) {
-			return s.handleCCStreamingFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, includeUsage, account.Platform == PlatformDeepseek)
+			return s.handleCCStreamingFromNativeAnthropicForAccount(resp, c, account, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, includeUsage, account.Platform == PlatformDeepseek)
 		},
 		handleBuffered: func(resp *http.Response) (*OpenAIForwardResult, error) {
-			return s.handleCCBufferedFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, account.Platform == PlatformDeepseek)
+			return s.handleCCBufferedFromNativeAnthropicForAccount(resp, c, account, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, account.Platform == PlatformDeepseek)
 		},
 	})
 }
@@ -123,8 +123,23 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	startTime time.Time,
 	requireReasoningContent ...bool,
 ) (*OpenAIForwardResult, error) {
+	return s.handleCCBufferedFromNativeAnthropicForAccount(resp, c, nil, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, requireReasoningContent...)
+}
+
+func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropicForAccount(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	requireReasoningContent ...bool,
+) (*OpenAIForwardResult, error) {
 	reqReasoning := len(requireReasoningContent) > 0 && requireReasoningContent[0]
 	return s.handleNativeAnthropicBufferedCommon(resp, c, openAINativeAnthropicBufferedSpec{
+		account:         account,
 		logPrefix:       "openai cc via native anthropic buffered",
 		incompletePath:  "cc_native_anthropic_buffered",
 		originalModel:   originalModel,
@@ -145,6 +160,21 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	resp *http.Response,
 	c *gin.Context,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	includeUsage bool,
+	requireReasoningContent ...bool,
+) (*OpenAIForwardResult, error) {
+	return s.handleCCStreamingFromNativeAnthropicForAccount(resp, c, nil, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, includeUsage, requireReasoningContent...)
+}
+
+func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropicForAccount(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
 	originalModel string,
 	billingModel string,
 	upstreamModel string,
@@ -177,6 +207,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	return s.handleNativeAnthropicStreamingCommon(resp, c, openAINativeAnthropicStreamSpec{
+		account:         account,
 		logPrefix:       "openai cc via native anthropic stream",
 		incompletePath:  "cc_native_anthropic_stream",
 		errorStreamKind: "chat",

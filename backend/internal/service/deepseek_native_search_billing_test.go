@@ -208,4 +208,50 @@ func TestDeepSeekNativeSearchBillingDefenseInDepth(t *testing.T) {
 		require.InDelta(t, baseline.TotalCost+0.010, cost.TotalCost, 1e-12)
 		require.InDelta(t, baseline.ActualCost+0.003, cost.ActualCost, 1e-12)
 	})
+
+	t.Run("OpenAI native Anthropic /v1/messages result zeros DeepSeek SearchCount while keeping Kimi/Claude", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": {"req-native-anth"}}}
+		usage := &ClaudeUsage{InputTokens: 50, OutputTokens: 20, WebSearchRequests: 2}
+
+		dsRes := svc.nativeAnthropicStreamResult(c, resp, dsAccount, usage, nil, false, "deepseek-flash", "deepseek-flash", "deepseek-flash", nil, time.Now())
+		require.Zero(t, dsRes.SearchCount)
+
+		kimiRes := svc.nativeAnthropicStreamResult(c, resp, &Account{ID: 902, Platform: PlatformKimi, Type: AccountTypeAPIKey}, usage, nil, false, "kimi-k2", "kimi-k2", "kimi-k2", nil, time.Now())
+		require.Equal(t, 2, kimiRes.SearchCount)
+	})
+
+	t.Run("partialStreamUsageResultForAccount ignores DeepSeek WebSearchRequests when zero tokens observed", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": {"req-partial"}}}
+		sr := &streamingResult{usage: &ClaudeUsage{WebSearchRequests: 1}}
+
+		require.Nil(t, partialStreamUsageResultForAccount(c, resp, dsAccount, sr, "deepseek-flash", "deepseek-flash", time.Now(), io.ErrUnexpectedEOF))
+		antPartial := partialStreamUsageResultForAccount(c, resp, &Account{ID: 903, Platform: PlatformAnthropic}, sr, "claude-sonnet-4", "claude-sonnet-4", time.Now(), io.ErrUnexpectedEOF)
+		require.NotNil(t, antPartial)
+		require.Equal(t, 1, antPartial.SearchCount)
+	})
+
+	t.Run("legacy applyDeepSeekSearchResults propagates billable search count and FixedToolBilling", func(t *testing.T) {
+		upstream := &hostedSearchUpstream{
+			searchResponse: `{"results":[{"title":"Example","url":"https://example.com","snippet":"ok"}]}`,
+		}
+		svc, c, _, account, _ := hostedSearchFixture(t, upstream, false, "auto", false)
+		svc.cfg = &config.Config{Gateway: config.GatewayConfig{DeepSeekResponseCompatEnabled: true}}
+		respBody := hostedSearchResponse("resp_compat_search", 10, 2, hostedSearchCall())
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(respBody))),
+		}
+		res, err := svc.handleNonStreamingResponsePassthrough(context.Background(), resp, c, account, "deepseek-chat", "deepseek-chat")
+		require.NoError(t, err)
+		require.Equal(t, 1, res.searchCount)
+		require.True(t, res.fixedToolBilling)
+	})
 }

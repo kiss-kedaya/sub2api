@@ -367,7 +367,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			// 完全漏记漏计费（issue #5148）。上游没有 usage 上报的部分按已产出内容
 			// 和请求体估算，并按模型与请求 max_tokens 上限钳制防止上游异常狂吐天价计费。
 			applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, sentBody, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, input.OriginalModel, resp.Header.Get("x-request-id"), err)
-			if partial := partialStreamUsageResult(c, resp, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
+			if partial := partialStreamUsageResultForAccount(c, resp, account, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
 				return partial, err
 			}
 			return nil, err

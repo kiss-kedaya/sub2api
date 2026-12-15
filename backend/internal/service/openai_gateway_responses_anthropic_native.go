@@ -177,6 +177,7 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 	sawExplicitCacheCreationBuckets := false
 
 	return s.handleNativeAnthropicBufferedCommon(resp, c, openAINativeAnthropicBufferedSpec{
+		account:            account,
 		logPrefix:          "openai responses via native anthropic buffered",
 		incompletePath:     "responses_native_anthropic_buffered",
 		originalModel:      originalModel,
@@ -323,6 +324,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 	}
 
 	return s.handleNativeAnthropicStreamingCommon(resp, c, openAINativeAnthropicStreamSpec{
+		account:         account,
 		logPrefix:       "openai responses via native anthropic stream",
 		incompletePath:  "responses_native_anthropic_stream",
 		errorStreamKind: "responses",
