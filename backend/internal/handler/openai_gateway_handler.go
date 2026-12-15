@@ -4463,7 +4463,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return nil
 					}
 					c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, c.Request.Context()))
-					accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
+					accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(c.Request.Context(), account.ID, accountMaxConcurrency)
 					if err != nil {
 						releaseReservedOnErr()
 						return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)

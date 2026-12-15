@@ -29,8 +29,46 @@ func (s *promoGuardPromoRepoSpy) GetByCodeForUpdate(_ context.Context, code stri
 
 type promoGuardUserRepo struct {
 	mainHostCompatUserRepo
+	client     *dbent.Client
 	extraUsers map[int64]*User
 	getByIDErr error
+}
+
+func (r *promoGuardUserRepo) insertSQLiteUser(ctx context.Context, u *User) error {
+	if r.client == nil || u == nil {
+		return nil
+	}
+	execClient := r.client
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		execClient = tx.Client()
+	}
+	var subID any
+	if u.SubsiteID != nil {
+		subID = *u.SubsiteID
+	}
+	_, err := execClient.ExecContext(
+		ctx,
+		`INSERT OR REPLACE INTO users (id, email, password_hash, subsite_id) VALUES (?, ?, ?, ?)`,
+		u.ID,
+		u.Email,
+		"test-hash",
+		subID,
+	)
+	return err
+}
+
+func (r *promoGuardUserRepo) Create(ctx context.Context, u *User) error {
+	if err := r.mainHostCompatUserRepo.Create(ctx, u); err != nil {
+		return err
+	}
+	return r.insertSQLiteUser(ctx, u)
+}
+
+func (r *promoGuardUserRepo) CreateWithEmailAliasGuard(ctx context.Context, u *User) error {
+	if err := r.mainHostCompatUserRepo.CreateWithEmailAliasGuard(ctx, u); err != nil {
+		return err
+	}
+	return r.insertSQLiteUser(ctx, u)
 }
 
 func (r *promoGuardUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
@@ -92,6 +130,7 @@ func TestAuthService_BlocksPromoCodeForSubsiteAndAutoBindRegistrations(t *testin
 	}
 
 	userRepo := &promoGuardUserRepo{
+		client:     client,
 		extraUsers: map[int64]*User{},
 	}
 
@@ -191,6 +230,8 @@ func TestAuthService_BlocksPromoCodeForSubsiteAndAutoBindRegistrations(t *testin
 		mainUser := &User{ID: 8802, Email: "persisted-main@example.test", SubsiteID: nil}
 		userRepo.extraUsers[subUser.ID] = subUser
 		userRepo.extraUsers[mainUser.ID] = mainUser
+		require.NoError(t, userRepo.insertSQLiteUser(ctx, subUser))
+		require.NoError(t, userRepo.insertSQLiteUser(ctx, mainUser))
 
 		// Even on main-host ctx (cross-origin callback host), persisted SubsiteID blocks promo.
 		promoSpy.appliedCalls = nil
