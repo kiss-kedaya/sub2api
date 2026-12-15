@@ -346,6 +346,11 @@ func (e *EPUSDT) VerifyNotification(_ context.Context, rawBody string, _ map[str
 		status = payment.NotificationStatusSuccess
 	}
 
+	notifyCurrency := strings.ToUpper(rawString(raw, "currency"))
+	if notifyCurrency == "" {
+		notifyCurrency = e.config["currency"]
+	}
+
 	// Keep webhook audit data minimal: signatures and wallet addresses are not persisted.
 	return &payment.PaymentNotification{
 		TradeNo: tradeID,
@@ -355,6 +360,7 @@ func (e *EPUSDT) VerifyNotification(_ context.Context, rawBody string, _ map[str
 		RawData: fmt.Sprintf(`{"order_id":%q,"trade_id":%q,"status":%d}`, orderID, tradeID, upstreamStatus),
 		Metadata: map[string]string{
 			"pid":                  e.config["pid"],
+			"currency":             notifyCurrency,
 			"token":                rawString(raw, "token"),
 			"block_transaction_id": rawString(raw, "block_transaction_id"),
 		},

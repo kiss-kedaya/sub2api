@@ -195,8 +195,23 @@ func TestEPUSDTVerifyNotificationBindsPIDAndSignature(t *testing.T) {
 	require.Equal(t, "trade-123", notification.TradeNo)
 	require.Equal(t, "order-123", notification.OrderID)
 	require.Equal(t, payment.NotificationStatusSuccess, notification.Status)
+	require.Equal(t, "1000", notification.Metadata["pid"])
+	require.Equal(t, "CNY", notification.Metadata["currency"])
 	require.NotContains(t, notification.RawData, epusdtTestSecret)
 	require.NotContains(t, notification.RawData, "0xabc")
+
+	// When webhook payload carries an explicit currency field, metadata must propagate it uppercased.
+	payloadWithCurrency := map[string]any{
+		"pid": "1000", "trade_id": "trade-usd", "order_id": "order-usd",
+		"amount": 12.34, "token": "USDT", "currency": "usd", "status": 2,
+	}
+	payloadWithCurrency["signature"] = expectedEPUSDTSignature(payloadWithCurrency, epusdtTestSecret)
+	bodyWithCurrency, err := json.Marshal(payloadWithCurrency)
+	require.NoError(t, err)
+	notificationUSD, err := prov.VerifyNotification(context.Background(), string(bodyWithCurrency), nil)
+	require.NoError(t, err)
+	require.Equal(t, "1000", notificationUSD.Metadata["pid"])
+	require.Equal(t, "USD", notificationUSD.Metadata["currency"])
 
 	payload["pid"] = "9999"
 	body, err = json.Marshal(payload)

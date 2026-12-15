@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -440,6 +441,7 @@ func TestP1V07EnsurePaymentSubscriptionAssignedDetectsSubsiteDriftInsideTx(t *te
 func TestP1V07GwRefundBlocksMissingTradeNoOnProviderBackedOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
 	instID := "42"
 	order := &PaymentOrder{
@@ -460,6 +462,87 @@ func TestP1V07GwRefundBlocksMissingTradeNoOnProviderBackedOrder(t *testing.T) {
 		Reason:        "missing trade no must fail closed",
 	})
 	require.ErrorContains(t, err, "missing payment_trade_no")
+	require.ErrorIs(t, err, errGatewayRefundConfirmedFailed)
+
+	t.Run("ExecuteRefund blocks missing trade no before deduction or REFUND_ATTEMPT and keeps retry clean", func(t *testing.T) {
+		user, err := CreateUserSQL(ctx, client, &User{
+			Email:        "refund-missing-trade@example.com",
+			PasswordHash: "hash",
+			Username:     "refund-missing-trade-user",
+			Balance:      100,
+		})
+		require.NoError(t, err)
+
+		dbOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			Amount:             50,
+			PayAmount:          50,
+			FeeRate:            0,
+			RechargeCode:       "RC-REFUND-NO-TRADE-1",
+			OutTradeNo:         "OUT-REFUND-NO-TRADE-1",
+			PaymentType:        payment.TypeAlipay,
+			PaymentTradeNo:     "",
+			ProviderInstanceID: &instID,
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			PaidAt:             testPtr(time.Now().UTC()),
+			ExpiresAt:          time.Now().Add(time.Hour),
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "api.example.com",
+		})
+		require.NoError(t, err)
+
+		deductCalls := 0
+		repo := &mockUserRepo{
+			deductAvailableBalanceFn: func(_ context.Context, _ int64, _ float64) (float64, error) {
+				deductCalls++
+				return 50, nil
+			},
+		}
+		execSvc := &PaymentService{entClient: client, userRepo: repo}
+		plan := &RefundPlan{
+			OrderID:         dbOrder.ID,
+			Order:           dbOrder,
+			RefundAmount:    50,
+			GatewayAmount:   50,
+			Reason:          "missing trade no before attempt",
+			Force:           true,
+			DeductionType:   payment.DeductionTypeBalance,
+			BalanceToDeduct: 50,
+		}
+
+		res, err := execSvc.ExecuteRefund(ctx, plan)
+		require.Nil(t, res)
+		require.ErrorIs(t, err, errGatewayRefundConfirmedFailed)
+		require.ErrorContains(t, err, "missing payment_trade_no")
+		require.Zero(t, deductCalls, "must block before deducting user balance")
+
+		reloaded, err := GetPaymentOrderByID(ctx, client, dbOrder.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusCompleted, reloaded.Status, "order status must be restored to original status")
+
+		noTradeAudits, err := testListPaymentAuditLogsByAction(ctx, client, dbOrder.ID, "REFUND_NO_TRADE_NO")
+		require.NoError(t, err)
+		require.Len(t, noTradeAudits, 1)
+
+		// Must NOT leave an unresolved REFUND_ATTEMPT row behind, so a retry with a different amount
+		// never fails with REFUND_UNRESOLVED_ATTEMPT_MISMATCH.
+		_, hasUnresolved, err := findUnresolvedRefundAttemptWithClient(ctx, client, dbOrder.ID)
+		require.NoError(t, err)
+		require.False(t, hasUnresolved, "must not write REFUND_ATTEMPT before missing trade no guard")
+
+		retryPlan := &RefundPlan{
+			OrderID:       dbOrder.ID,
+			Order:         reloaded,
+			RefundAmount:  25,
+			GatewayAmount: 25,
+			Reason:        "retry with different amount after backfill",
+		}
+		_, unresolvedErr := execSvc.resolveUnresolvedRefundAttempt(ctx, retryPlan)
+		require.NoError(t, unresolvedErr)
+	})
 }
 
 func TestM5EpusdtProviderSnapshotAndZeroAmountPaidQuerySafety(t *testing.T) {
@@ -476,6 +559,44 @@ func TestM5EpusdtProviderSnapshotAndZeroAmountPaidQuerySafety(t *testing.T) {
 		require.Equal(t, "merchant-ep-01", snap["merchant_id"])
 		require.Equal(t, "USD", snap["currency"])
 		require.Equal(t, "USD", PaymentOrderCurrency(&PaymentOrder{ProviderSnapshot: snap}))
+	})
+
+	t.Run("validateProviderSnapshotMetadata enforces epusdt pid and currency while preserving legacy compatibility", func(t *testing.T) {
+		snap := buildPaymentOrderProviderSnapshot(&payment.InstanceSelection{
+			InstanceID:  "7",
+			ProviderKey: payment.TypeEpusdt,
+			Config: map[string]string{
+				"pid":      "merchant-ep-01",
+				"currency": "USD",
+			},
+		}, CreateOrderRequest{PaymentType: payment.TypeEpusdt})
+		order := &PaymentOrder{ProviderSnapshot: snap}
+
+		require.NoError(t, validateProviderSnapshotMetadata(order, payment.TypeEpusdt, map[string]string{
+			"pid":      "merchant-ep-01",
+			"currency": "usd",
+		}))
+		require.ErrorContains(t, validateProviderSnapshotMetadata(order, payment.TypeEpusdt, map[string]string{
+			"currency": "USD",
+		}), "epusdt pid missing")
+		require.ErrorContains(t, validateProviderSnapshotMetadata(order, payment.TypeEpusdt, map[string]string{
+			"pid":      "other-merchant",
+			"currency": "USD",
+		}), "epusdt pid mismatch")
+		require.ErrorContains(t, validateProviderSnapshotMetadata(order, payment.TypeEpusdt, map[string]string{
+			"pid": "merchant-ep-01",
+		}), "epusdt notification missing currency")
+		require.ErrorContains(t, validateProviderSnapshotMetadata(order, payment.TypeEpusdt, map[string]string{
+			"pid":      "merchant-ep-01",
+			"currency": "CNY",
+		}), "epusdt currency mismatch")
+
+		// Legacy EPUSDT orders with empty merchant_id/currency snapshot fields remain compatible.
+		legacyOrder := &PaymentOrder{ProviderSnapshot: map[string]any{
+			"instance_id":  "7",
+			"provider_key": payment.TypeEpusdt,
+		}}
+		require.NoError(t, validateProviderSnapshotMetadata(legacyOrder, payment.TypeEpusdt, map[string]string{}))
 	})
 
 	t.Run("paid query with zero amount returns query_failed instead of expiring or cancelling order", func(t *testing.T) {
@@ -533,6 +654,22 @@ func TestM5EpusdtProviderSnapshotAndZeroAmountPaidQuerySafety(t *testing.T) {
 		require.Zero(t, expired, "must not expire order within retry window when Paid query lacks positive amount")
 
 		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusPending, reloaded.Status)
+
+		// User and admin cancel must also fail closed with 409 PAYMENT_STATUS_UNCERTAIN instead of cancelling.
+		_, err = svc.CancelOrder(ctx, order.ID, user.ID)
+		require.Error(t, err)
+		require.Equal(t, http.StatusConflict, infraerrors.Code(err))
+		require.Equal(t, "PAYMENT_STATUS_UNCERTAIN", infraerrors.Reason(err))
+
+		_, err = svc.AdminCancelOrder(ctx, order.ID)
+		require.Error(t, err)
+		require.Equal(t, http.StatusConflict, infraerrors.Code(err))
+		require.Equal(t, "PAYMENT_STATUS_UNCERTAIN", infraerrors.Reason(err))
+		require.Zero(t, prov.cancelCalls, "cancelCore must never close upstream order on uncertain/zero-amount paid status")
+
+		reloaded, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusPending, reloaded.Status)
 	})
@@ -688,6 +825,31 @@ func TestP1V03GeminiCacheQuoteUsageCostAlignsWithSubsiteL2Rates(t *testing.T) {
 	require.InDelta(t, quoted, usageRepo.lastLog.ActualCost, 1e-12, "QuoteUsageCost must match recordUsageCore ActualCost")
 }
 
+type p1v03BonusInflightCacheStub struct {
+	*fixedChargeCacheStub
+	heldTotal float64
+	heldErr   error
+}
+
+func (c *p1v03BonusInflightCacheStub) ReserveSubsiteBonusHold(context.Context, int64, int64, string, float64, float64, time.Duration) (bool, float64, error) {
+	return true, c.heldTotal, nil
+}
+
+func (c *p1v03BonusInflightCacheStub) TopUpSubsiteBonusHold(context.Context, int64, int64, string, float64, float64, time.Duration) (bool, error) {
+	return true, nil
+}
+
+func (c *p1v03BonusInflightCacheStub) ReleaseSubsiteBonusHold(context.Context, int64, int64, string) error {
+	return nil
+}
+
+func (c *p1v03BonusInflightCacheStub) SubsiteBonusHeldTotal(context.Context, int64, int64) (float64, error) {
+	if c.heldErr != nil {
+		return 0, c.heldErr
+	}
+	return c.heldTotal, nil
+}
+
 func TestP1V03ReserveFixedChargeSupportsSelfOperatedBonusOnly(t *testing.T) {
 	ctx := context.Background()
 	subID := int64(55)
@@ -723,6 +885,48 @@ func TestP1V03ReserveFixedChargeSupportsSelfOperatedBonusOnly(t *testing.T) {
 	second, err := svc.ReserveFixedCharge(ctx, user, apiKey, group, nil, 5.0)
 	require.NoError(t, err)
 	second.Release()
+
+	// Create -> preauth -> TopUp -> delta flow must NOT double-count SubsiteBonusHeldTotal + inflight scope.
+	t.Run("does not double-count Create+TopUp+delta when SubsiteBonusInflightCache is active", func(t *testing.T) {
+		inflightCache := &p1v03BonusInflightCacheStub{
+			fixedChargeCacheStub: &fixedChargeCacheStub{balance: 0},
+		}
+		bcs := NewBillingCacheService(inflightCache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+		t.Cleanup(bcs.Stop)
+		bcs.SetSubsiteBonusRepository(&p1v03SubsiteBonusRepoStub{balance: decimal.RequireFromString("8.00")})
+
+		// 1) Initial ReserveFixedCharge($6) before preauth.
+		estRes, err := bcs.ReserveFixedCharge(ctx, user, apiKey, group, nil, 6.0)
+		require.NoError(t, err)
+		defer estRes.Release()
+
+		// 2) preauthorizeFixedAmountGatewayRequest($6) + TopUpFixedAmount($8) updates SubsiteBonusHeldTotal to $8.
+		inflightCache.heldTotal = 8.0
+
+		// 3) Delta ReserveFixedCharge($2) brings scope pending to $8 (matching held=$8) on $8 balance -> must SUCCEED.
+		deltaRes, err := bcs.ReserveFixedCharge(ctx, user, apiKey, group, nil, 2.0)
+		require.NoError(t, err)
+		estRes.Attach(deltaRes)
+
+		// 4) Additional concurrent ReserveFixedCharge($1) pushes scope pending to $9 > $8 -> must FAIL.
+		_, err = bcs.ReserveFixedCharge(ctx, user, apiKey, group, nil, 1.0)
+		require.ErrorIs(t, err, ErrSubsiteBonusInsufficient)
+	})
+
+	// Redis SubsiteBonusHeldTotal failure must fail closed with ErrBillingServiceUnavailable and release scope.
+	t.Run("fails closed when SubsiteBonusHeldTotal errors", func(t *testing.T) {
+		errCache := &p1v03BonusInflightCacheStub{
+			fixedChargeCacheStub: &fixedChargeCacheStub{balance: 0},
+			heldErr:              errors.New("redis unavailable"),
+		}
+		bcs := NewBillingCacheService(errCache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+		t.Cleanup(bcs.Stop)
+		bcs.SetSubsiteBonusRepository(&p1v03SubsiteBonusRepoStub{balance: decimal.RequireFromString("10.00")})
+
+		_, err := bcs.ReserveFixedCharge(ctx, user, apiKey, group, nil, 4.0)
+		require.ErrorIs(t, err, ErrBillingServiceUnavailable)
+		require.Empty(t, errCache.reserved["subsite_bonus:55:7001"], "failed reservation must release inflight scope")
+	})
 
 	// Fail closed when bonus repository is missing.
 	svcNoRepo := NewBillingCacheService(&fixedChargeCacheStub{balance: 100}, nil, nil, nil, nil, nil, &config.Config{}, nil)

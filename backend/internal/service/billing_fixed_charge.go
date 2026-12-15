@@ -88,14 +88,28 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 					bonusBal, _ := balDec.Float64()
 					held := 0.0
 					if rc, ok := s.cache.(SubsiteBonusInflightCache); ok && rc != nil {
-						if v, hErr := rc.SubsiteBonusHeldTotal(ctx, selfOperatedSnap.SubsiteID, user.ID); hErr == nil {
+						v, hErr := rc.SubsiteBonusHeldTotal(ctx, selfOperatedSnap.SubsiteID, user.ID)
+						if hErr != nil {
+							err = ErrBillingServiceUnavailable.WithCause(hErr)
+						} else {
 							held = v
 						}
 					} else if s.bonusHolds != nil {
 						held = s.bonusHolds.HeldTotal(selfOperatedSnap.SubsiteID, user.ID)
 					}
-					if bonusBal-held < pending {
-						err = ErrSubsiteBonusInsufficient
+					if err == nil {
+						// preauthorizeFixedAmountGatewayRequest tracks the same bonus_only
+						// request in SubsiteBonusHeldTotal while ReserveFixedCharge tracks
+						// fixed-charge commitments in the inflight scope. Use max(pending, held)
+						// instead of summing both ledgers so Create+TopUp+delta never double-counts
+						// a single request's hold while still enforcing both ceilings.
+						committed := pending
+						if held > committed {
+							committed = held
+						}
+						if bonusBal <= 0 || bonusBal+1e-12 < committed {
+							err = ErrSubsiteBonusInsufficient
+						}
 					}
 				}
 			}

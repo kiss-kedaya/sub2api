@@ -132,6 +132,9 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *PaymentOrder, fs, op
 		case checkPaidResultAlreadyPaid:
 			return checkPaidResultAlreadyPaid, nil
 		case checkPaidResultQueryFailed:
+			if fs == OrderStatusCancelled {
+				return "", infraerrors.Conflict("PAYMENT_STATUS_UNCERTAIN", "upstream payment status could not be confirmed as unpaid; please retry or wait for callback")
+			}
 			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
 				return checkPaidResultQueryFailed, nil
 			}
