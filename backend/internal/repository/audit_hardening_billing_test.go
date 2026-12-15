@@ -160,6 +160,8 @@ func TestSubsiteRepoClawback_DisableAndReclaim_BoundsBonusHeldLookupDeadline(t *
 	mock.ExpectQuery(`(?s)FROM subsite_disable_reclaims`).
 		WithArgs(int64(7), "k-deadline-1").
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+		WithArgs(int64(101)).WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 	mock.ExpectExec(`UPDATE users\s+SET status = \$1, updated_at = NOW\(\)`).
 		WithArgs(service.StatusDisabled, int64(101), int64(7)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -168,7 +170,7 @@ func TestSubsiteRepoClawback_DisableAndReclaim_BoundsBonusHeldLookupDeadline(t *
 	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
 		WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("0.00000000"))
 	mock.ExpectQuery(`(?s)FROM redeem_codes`).
-		WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("0.00000000"))
+		WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("0.00000000", "0.00000000"))
 	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 		WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
 	mock.ExpectQuery(`(?s)SELECT balance::text\s+FROM subsite_bonus_wallets\s+WHERE subsite_id = \$1 AND user_id = \$2\s+FOR UPDATE`).

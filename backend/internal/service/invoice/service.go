@@ -1458,7 +1458,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	candidateIDs := make([]int64, 0, len(codes))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) > 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
@@ -1491,7 +1491,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	out := make(map[int64]RedeemInvoiceEnrichment, len(candidateIDs))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) > 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {

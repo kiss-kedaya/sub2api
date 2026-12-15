@@ -746,7 +746,8 @@ func IsPaymentOrCryptoShadowRedeemCode(code, codePrefix, sourceRef string) bool 
 			strings.HasPrefix(lowerSrc, "payment:") ||
 			strings.HasPrefix(lowerSrc, "payment_order:") ||
 			strings.HasPrefix(lowerSrc, "invoice_fee:") ||
-			strings.HasPrefix(lowerSrc, "invoice_fee_refund:") {
+			strings.HasPrefix(lowerSrc, "invoice_fee_refund:") ||
+			strings.HasPrefix(lowerSrc, "subsite:") {
 			return true
 		}
 	}
@@ -767,6 +768,11 @@ func ValidateRedeemCodeForInvoice(userID, userSubsiteID int64, rc InvoiceEligibl
 	}
 	if normalizeSubsiteID(rc.SubsiteID) != normalizeSubsiteID(userSubsiteID) {
 		return decimal.Zero, ErrInvoiceDisabled
+	}
+	// H-01: Subsite-issued redeem codes are funded by owner balance/commission and
+	// can be clawed back; never allow VAT invoicing against them.
+	if normalizeSubsiteID(rc.SubsiteID) > 0 {
+		return decimal.Zero, ErrRedeemTypeUnsupported
 	}
 	if rc.ActiveInvoiceID > 0 {
 		return decimal.Zero, ErrInvoiceOrderAlreadyUsed

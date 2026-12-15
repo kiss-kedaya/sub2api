@@ -211,6 +211,8 @@ func (r *invoiceRepository) GetRedeemCodesForInvoicePreview(ctx context.Context,
 			ON irrc.redeem_code_id = rc.id AND irrc.active = TRUE
 		WHERE rc.id = ANY($1)
 		  AND rc.used_by = $2
+		  AND (rc.subsite_id IS NULL OR rc.subsite_id <= 0)
+		  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'subsite:%'
 		ORDER BY rc.id ASC
 	`, pq.Array(sortedIDs), userID)
 	if err != nil {
@@ -439,7 +441,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				COALESCE(source_ref, ''),
 				subsite_id
 			FROM redeem_codes
-			WHERE id = ANY($1) AND used_by = $2
+			WHERE id = ANY($1)
+			  AND used_by = $2
+			  AND (subsite_id IS NULL OR subsite_id <= 0)
+			  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'subsite:%'
 			ORDER BY id ASC
 			FOR UPDATE
 		`, pq.Array(sortedRedeemIDs), input.UserID)

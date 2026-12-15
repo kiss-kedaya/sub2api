@@ -179,6 +179,8 @@ var (
 	ErrSubsiteInviteRateInvalid              = infraerrors.BadRequest("SUBSITE_INVITE_RATE_INVALID", "invalid subsite invite rebate rate")
 	ErrSubsiteAffiliateCycle                 = infraerrors.BadRequest("SUBSITE_AFFILIATE_CYCLE", "subsite owner cannot invite themselves or form a circular invite chain")
 	ErrSubsiteOrderNotFound                  = infraerrors.NotFound("ORDER_NOT_FOUND", "order not found")
+	ErrSubsiteUnsettledPersonalBilling       = infraerrors.Conflict("UNSETTLED_ASYNC_BILLING", "user has unsettled async media or batch billing jobs; please retry shortly")
+	ErrSubsiteProvisionalDepositPending      = infraerrors.Conflict("PROVISIONAL_DEPOSIT_PENDING", "unconfirmed deposit must be finalized before modifying balance")
 )
 
 // IsSubsiteLoginForbiddenError reports whether err is a subsite-domain login
@@ -223,6 +225,8 @@ type SubsiteTenant struct {
 	Status                    string   `json:"status"`
 	Domain                    string   `json:"domain"`
 	DomainStatus              string   `json:"domain_status"`
+	DomainType                string   `json:"-"`
+	WildcardBaseDomain        string   `json:"-"`
 	SiteName                  string   `json:"site_name"`
 	SiteSubtitle              string   `json:"site_subtitle"`
 	LogoURL                   string   `json:"logo_url"`

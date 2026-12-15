@@ -554,6 +554,21 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 	}, nil
 }
 
+// GetUserConcurrency returns the number of active in-flight gateway slots
+// (both regular and live/WebSocket slots) currently held by userID.
+func (s *ConcurrencyService) GetUserConcurrency(ctx context.Context, userID int64) (int, error) {
+	if s == nil || s.cache == nil || userID <= 0 {
+		return 0, nil
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = ctx
+	}
+	redisCtx, cancel := context.WithTimeout(baseCtx, accountLoadBatchFetchTimeout)
+	defer cancel()
+	return s.cache.GetUserConcurrency(redisCtx, userID)
+}
+
 // TrackAPIKeySlot records one active request slot for an API key without
 // applying key-level concurrency limits. It is fail-open: Redis errors are
 // logged without rejecting business traffic. The release still compensates the

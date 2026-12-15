@@ -238,6 +238,50 @@ func (s *SubsiteConsoleService) GetOwnerUserClawbackPreview(
 	return repo.GetSubsiteUserClawbackPreview(ctx, subsite.ID, subsite.OwnerUserID, targetUserID)
 }
 
+// SubsiteUserConcurrencyReader reads live in-flight gateway request counts for a user.
+type SubsiteUserConcurrencyReader interface {
+	GetUserConcurrency(ctx context.Context, userID int64) (int, error)
+}
+
+// acquireUserInflightBalanceFence atomically installs a short-lived user inflight
+// balance fence (blocking concurrent wallet mutations and new gateway balance
+// admissions even when BILLING_BALANCE_PREAUTHORIZATION_ENABLED=false) and then
+// verifies the debited user holds zero active gateway concurrency slots in Redis.
+// Fails closed on any Redis/fence error or active request/fence conflict.
+func (s *SubsiteConsoleService) acquireUserInflightBalanceFence(ctx context.Context, userID int64) (func(), error) {
+	noop := func() {}
+	if s == nil || userID <= 0 {
+		return noop, nil
+	}
+	release := noop
+	if s.billingCache != nil {
+		acquired, rel, err := s.billingCache.AcquireUserInflightBalanceFence(ctx, userID, defaultInflightBalanceFenceTTL)
+		if err != nil {
+			return noop, ErrServiceUnavailable.WithCause(err)
+		}
+		if !acquired {
+			return noop, ErrUserInflightRequestsActive
+		}
+		if rel != nil {
+			release = rel
+		}
+	}
+	if s.concurrencySvc != nil {
+		if userReader, ok := s.concurrencySvc.(SubsiteUserConcurrencyReader); ok && userReader != nil {
+			activeSlots, err := userReader.GetUserConcurrency(ctx, userID)
+			if err != nil {
+				release()
+				return noop, ErrServiceUnavailable.WithCause(err)
+			}
+			if activeSlots > 0 {
+				release()
+				return noop, ErrUserInflightRequestsActive
+			}
+		}
+	}
+	return release, nil
+}
+
 func (s *SubsiteConsoleService) newSubsiteBonusHeldLookup(subsiteID, targetUserID int64) func(context.Context) (decimal.Decimal, error) {
 	if s == nil || s.billingCache == nil {
 		return nil
@@ -384,6 +428,12 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 	if err != nil {
 		return nil, err
 	}
+
+	releaseFence, err := s.acquireUserInflightBalanceFence(ctx, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFence()
 
 	res, err := repo.ClawbackUserBalanceAtomic(ctx, SubsiteBalanceClawbackAtomicInput{
 		SubsiteID:      subsite.ID,
@@ -533,6 +583,14 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	bcRepo, err := s.balanceControlRepo()
 	if err != nil {
 		return nil, err
+	}
+
+	if mode == SubsiteDisableReclaimModeOwnerFunded || mode == SubsiteDisableReclaimModeAllAvailable {
+		releaseFence, fenceErr := s.acquireUserInflightBalanceFence(ctx, targetUserID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
 	}
 
 	var bonusHeldLookup func(context.Context) (decimal.Decimal, error)

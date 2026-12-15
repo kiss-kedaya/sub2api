@@ -24,6 +24,11 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 
 	// 1. Quota exceeded -> rolls back without inserting.
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["sites.neutral.net"]`))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE id = $1 FOR UPDATE`)).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
@@ -47,6 +52,11 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 
 	// 2. Under quota + no primary -> clears existing primary & inserts active wildcard primary.
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["sites.neutral.net"]`))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE id = $1 FOR UPDATE`)).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
@@ -78,5 +88,27 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 	require.NoError(t, repo.CreateWildcardDomainAtomic(ctx, dom, 1, true))
 	require.Equal(t, int64(55), dom.ID)
 	require.True(t, dom.IsPrimary)
+
+	// 3. Concurrently revoked wildcard base domain -> rejected under advisory lock without inserting.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["other.neutral.net"]`))
+	mock.ExpectRollback()
+
+	revokedErr := repo.CreateWildcardDomainAtomic(ctx, &service.SubsiteDomain{
+		SubsiteID:          10,
+		Domain:             "late.sites.neutral.net",
+		DomainType:         service.SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral.net",
+		WildcardPrefix:     "late",
+		VerifyToken:        "wc-2",
+		DNSVerifiedAt:      &now,
+		CertStatus:         service.SubsiteCertStatusPendingCert,
+		Status:             service.SubsiteDomainStatusActive,
+	}, 2, true)
+	require.ErrorIs(t, revokedErr, service.ErrSubsiteWildcardBaseDomainNotAllowed)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

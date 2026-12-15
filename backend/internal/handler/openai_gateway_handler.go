@@ -2308,14 +2308,33 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	streamStarted *bool,
 	reqLog *zap.Logger,
 ) (func(), bool) {
-	ctx := c.Request.Context()
-	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, userConcurrency, reqStream, streamStarted)
+	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWaitForBilling(c, userID, userConcurrency, reqStream, streamStarted)
 	if err != nil {
 		reqLog.Warn("openai.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", *streamStarted)
 		return nil, false
 	}
-	return wrapReleaseOnDone(ctx, userReleaseFunc), true
+	return userReleaseFunc, true
+}
+
+func wrapDeferredWSUserRelease(c *gin.Context, release func()) func() {
+	if release == nil {
+		return nil
+	}
+	onceRelease := sync.OnceFunc(release)
+	if c == nil || c.Request == nil {
+		return onceRelease
+	}
+	leasedCtx, leasedRelease := attachDeferredUserSlotRelease(c.Request.Context(), onceRelease)
+	c.Request = c.Request.WithContext(leasedCtx)
+	return leasedRelease
+}
+
+func setWSRequestContextPreservingSlotLease(c *gin.Context, next context.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	c.Request = c.Request.WithContext(preserveDeferredUserSlotRelease(next, c.Request.Context()))
 }
 
 // openAISlotAcquireResult 是账号槽位获取的四态结果。
@@ -3566,7 +3585,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "too many concurrent requests, please retry later")
 		return
 	}
-	currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
+	currentUserRelease = wrapDeferredWSUserRelease(c, userReleaseFunc)
 	ensureUserSlotHeld := func() bool {
 		if currentUserRelease != nil {
 			return true
@@ -3582,7 +3601,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "too many concurrent requests, please retry later")
 			return false
 		}
-		currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
+		currentUserRelease = wrapDeferredWSUserRelease(c, userReleaseFunc)
 		return true
 	}
 
@@ -3615,7 +3634,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer turnInflight.releaseAll()
 
 	ctx, wsPricingAt := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
-	c.Request = c.Request.WithContext(ctx)
+	setWSRequestContextPreservingSlotLease(c, ctx)
 	turnPreauth := newOpenAIWSTurnPreauth("")
 	defer turnPreauth.refundAll(reqLog)
 	turn1PreauthReqID := turnPreauth.nextRequestID(1)
@@ -3956,7 +3975,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		// 准入完成：门并入连接 ctx，turn 级复核与 failover 重选共用。
 		ctx = admissionCtx
-		c.Request = c.Request.WithContext(ctx)
+		setWSRequestContextPreservingSlotLease(c, ctx)
 		// Account selection starts a fresh upstream attempt. Clear any model
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
@@ -4057,7 +4076,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnPermissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
 				}
 				ctx = service.WithAPIKeyQueueRequestPermissions(ctx, turnPermissions)
-				c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, ctx))
+				setWSRequestContextPreservingSlotLease(c, turnPreauth.contextForTurn(turn, ctx))
 				if err := h.concurrencyHelper.RevalidateTurnAuth(ctx); err != nil {
 					return nil, openAIWSUserSlotAcquireError(err)
 				}
@@ -4192,9 +4211,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn > 1 {
 						ctx = h.gatewayService.RefreshSchedulerRequestContext(ctx)
 						if turnCap != nil {
-							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
 						} else {
-							c.Request = c.Request.WithContext(ctx)
+							setWSRequestContextPreservingSlotLease(c, ctx)
 						}
 						turnCtx = ctx
 					}
@@ -4229,23 +4248,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							return soErr
 						}
 						if turnCap != nil {
-							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
 						} else {
-							c.Request = c.Request.WithContext(ctx)
-						}
-						if err := h.billingCacheService.CheckBillingEligibility(
-							turnBillingCtx,
-							turnUser,
-							turnKey,
-							turnKey.Group,
-							subscription,
-							service.QuotaPlatform(turnBillingCtx, turnKey),
-						); err != nil {
-							reqLog.Info("openai.websocket_turn_billing_eligibility_check_failed",
-								zap.Int("turn", turn),
-								zap.Error(err),
-							)
-							return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+							setWSRequestContextPreservingSlotLease(c, ctx)
 						}
 					}
 					turnBody := readCyberTurnBody(turn)
@@ -4279,6 +4284,57 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+					}
+					var pendingTurnUserRelease func()
+					committedTurnUserSlot := false
+					defer func() {
+						if !committedTurnUserSlot && pendingTurnUserRelease != nil {
+							pendingTurnUserRelease()
+						}
+					}()
+					if turn > 1 {
+						turnPermissions := service.APIKeyQueueRequestPermissions{Models: []string{turnModel}, Capabilities: service.APIKeyQueueCapabilityForbiddenWhenClaudeCodeOnly}
+						if service.IsExplicitImageGenerationIntent(nil, "/v1/responses", turnModel, turnBody) {
+							turnPermissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+						}
+						ctx = service.WithAPIKeyQueueRequestPermissions(ctx, turnPermissions)
+						if turnCap != nil {
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
+						} else {
+							setWSRequestContextPreservingSlotLease(c, ctx)
+						}
+						// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
+						releaseTurnSlots()
+						// Dekker 屏障：非首轮 turn 必须先重新抢占用户并发槽位，再检查余额与互斥栅栏，
+						// 避免与并发钱包扣款形成无互斥空窗；若后续任何校验拒绝，defer 会立即归还槽位。
+						turnUserConcurrency := subject.Concurrency
+						if turnUser != nil && turnUser.Concurrency > 0 {
+							turnUserConcurrency = turnUser.Concurrency
+						}
+						userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlotWithLimit(c, subject.UserID, turnUserConcurrency, turnKey.ID, turnKey.ConcurrencyLimit)
+						if err != nil {
+							return openAIWSUserSlotAcquireError(err)
+						}
+						if !userAcquired {
+							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", nil)
+						}
+						if userReleaseFunc != nil {
+							pendingTurnUserRelease = sync.OnceFunc(userReleaseFunc)
+						}
+						if err := h.billingCacheService.CheckBillingEligibility(
+							turnBillingCtx,
+							turnUser,
+							turnKey,
+							turnKey.Group,
+							subscription,
+							service.QuotaPlatform(turnBillingCtx, turnKey),
+						); err != nil {
+							reqLog.Info("openai.websocket_turn_billing_eligibility_check_failed",
+								zap.Int("turn", turn),
+								zap.Error(err),
+							)
+							return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+						}
 					}
 					turnPricingMapping := channelMappingWS
 					if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn {
@@ -4413,44 +4469,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, c.Request.Context()))
 						return nil
 					}
-					turnPermissions := service.APIKeyQueueRequestPermissions{Models: []string{turnModel}, Capabilities: service.APIKeyQueueCapabilityForbiddenWhenClaudeCodeOnly}
-					if service.IsExplicitImageGenerationIntent(nil, "/v1/responses", turnModel, turnBody) {
-						turnPermissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
-					}
-					ctx = service.WithAPIKeyQueueRequestPermissions(ctx, turnPermissions)
-					c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, ctx))
-					// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
-					releaseTurnSlots()
-					// 非首轮 turn 需要重新抢占并发槽位，使用实时刷新的 Key/User 并发上限，避免长连接空闲占槽。
-					turnUserConcurrency := subject.Concurrency
-					if turnUser != nil && turnUser.Concurrency > 0 {
-						turnUserConcurrency = turnUser.Concurrency
-					}
-					userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlotWithLimit(c, subject.UserID, turnUserConcurrency, turnKey.ID, turnKey.ConcurrencyLimit)
+					c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, c.Request.Context()))
+					accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(c.Request.Context(), account.ID, accountMaxConcurrency)
 					if err != nil {
 						releaseReservedOnErr()
-						return openAIWSUserSlotAcquireError(err)
-					}
-					if !userAcquired {
-						releaseReservedOnErr()
-						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", nil)
-					}
-					accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
-					if err != nil {
-						releaseReservedOnErr()
-						if userReleaseFunc != nil {
-							userReleaseFunc()
-						}
 						return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
 					}
 					if !accountAcquired {
 						releaseReservedOnErr()
-						if userReleaseFunc != nil {
-							userReleaseFunc()
-						}
 						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
 					}
-					currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
+					currentUserRelease = wrapDeferredWSUserRelease(c, pendingTurnUserRelease)
+					committedTurnUserSlot = true
 					currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
 					return nil
 				})
@@ -4459,17 +4489,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnZOCap := turnZeroOutputCaptures.take(turn)
 				var settleTurn func(context.Context) error
 				defer func() {
-					if err := turnBilling.FinishTurn(ctx, turn, settleTurn); err != nil {
+					if err := turnBilling.FinishTurnWithCleanup(ctx, turn, settleTurn, func() {
+						if turnZOCap != nil {
+							turnZOCap.Discard()
+						}
+						turnPreauth.refund(reqLog, turn)
+						turnInflight.release(turn)
+						releaseTurnSlots()
+					}); err != nil {
 						reqLog.Error("openai.websocket_turn_billing_failed",
 							zap.Int("turn", turn),
 							zap.Error(err),
 						)
 					}
-					if turnZOCap != nil {
-						turnZOCap.Discard()
-					}
-					turnPreauth.refund(reqLog, turn)
-					turnInflight.release(turn)
 				}()
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
@@ -4479,7 +4511,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				defer func() {
 					clearCyberPolicyAttemptState(c, !cyberBlockPendingAfterFailover)
 				}()
-				releaseTurnSlots()
 				if takeGrokIPBlacklistTurn(turn) {
 					return
 				}
@@ -4669,7 +4700,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		for {
 			turn1Cap := turnZeroOutputCaptures.reset(attemptInitialTurn, account)
-			proxyCallCtx := zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap)
+			proxyCallCtx := preserveDeferredUserSlotRelease(
+				zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap),
+				c.Request.Context(),
+			)
 			c.Request = c.Request.WithContext(proxyCallCtx)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCallCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {

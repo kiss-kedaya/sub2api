@@ -59,7 +59,37 @@ func (r *stubSubsiteRepo) GetTenantByDomain(_ context.Context, domain string) (*
 	if !ok {
 		return nil, ErrSubsiteNotFound
 	}
-	return sub.ToTenant(d.Domain, d.Status), nil
+	tenant := sub.ToTenant(d.Domain, d.Status)
+	tenant.DomainType = d.DomainType
+	tenant.WildcardBaseDomain = d.WildcardBaseDomain
+	return tenant, nil
+}
+
+func (r *stubSubsiteRepo) DeactivateWildcardDomainsNotInBasesAtomic(_ context.Context, allowedBases []string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	allowed := make(map[string]struct{}, len(allowedBases))
+	for _, b := range allowedBases {
+		if nb, err := NormalizeSubsiteDomain(b); err == nil && nb != "" {
+			allowed[nb] = struct{}{}
+		}
+	}
+	var affected int64
+	for _, d := range r.domainsByName {
+		if d.DomainType != SubsiteDomainTypeWildcard {
+			continue
+		}
+		if d.Status == SubsiteDomainStatusDisabled || d.Status == SubsiteDomainStatusRevoked {
+			continue
+		}
+		base, _ := NormalizeSubsiteDomain(d.WildcardBaseDomain)
+		if _, ok := allowed[base]; !ok {
+			d.Status = SubsiteDomainStatusDisabled
+			d.IsPrimary = false
+			affected++
+		}
+	}
+	return affected, nil
 }
 
 func (r *stubSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {

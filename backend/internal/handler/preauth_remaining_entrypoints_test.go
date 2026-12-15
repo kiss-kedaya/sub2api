@@ -1756,25 +1756,23 @@ func TestP0_3_OpenAIResponsesWS_Turn2PreservesGuardOnRequestContext(t *testing.T
 	)
 	defer gateway.CloseOpenAIWSPool()
 
-	// TryAcquireUserSlotForAPIKeyWithLimit forwards c.Request.Context() directly into
-	// acquireUserSlotFn right after BeforeTurn(2) updates c.Request.Context().
-	var userSlotCalls atomic.Int32
+	// TryAcquireAccountSlot receives c.Request.Context() right after BeforeTurn(2)
+	// attaches Turn 2's preauthorization guard (user slot is acquired earlier before
+	// CheckBillingEligibility to satisfy the Dekker balance-fence barrier).
 	var turn2GuardMu sync.Mutex
 	var turn2GuardReqID string
 	var turn2GuardOwner bool
 	concurrency := &concurrencyCacheMock{
-		acquireUserSlotFn: func(ctx context.Context, _ int64, _ int, _ string) (bool, error) {
-			if userSlotCalls.Add(1) == 2 {
-				if g, ok := service.BalancePreauthorizationGuardFromContext(ctx); ok {
-					turn2GuardMu.Lock()
-					turn2GuardReqID = g.RequestID()
-					turn2GuardOwner = g.IsCurrentOwner()
-					turn2GuardMu.Unlock()
-				}
+		acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		acquireAccountSlotFn: func(ctx context.Context, _ int64, _ int, _ string) (bool, error) {
+			if g, ok := service.BalancePreauthorizationGuardFromContext(ctx); ok {
+				turn2GuardMu.Lock()
+				turn2GuardReqID = g.RequestID()
+				turn2GuardOwner = g.IsCurrentOwner()
+				turn2GuardMu.Unlock()
 			}
 			return true, nil
 		},
-		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
 	}
 	h := &OpenAIGatewayHandler{
 		gatewayService:      gateway,

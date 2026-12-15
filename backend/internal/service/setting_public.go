@@ -610,6 +610,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.Version = ""
 		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
 		pub.PasskeyEnabled = false
+		// V-02: Promo codes are main-site-only; disable promo UI on active subsite hosts.
+		pub.PromoCodeEnabled = false
 		// Isolate main-site legal agreements from subsites (they contain main-site brand/entity/URLs).
 		pub.LoginAgreementEnabled = false
 		pub.LoginAgreementDocuments = []LoginAgreementDocument{}

@@ -69,11 +69,24 @@ func (g *openAIWSTurnBillingGuard) BeforeTurn(ctx context.Context, turn int, adm
 }
 
 func (g *openAIWSTurnBillingGuard) FinishTurn(parent context.Context, turn int, settle func(context.Context) error) error {
+	return g.FinishTurnWithCleanup(parent, turn, settle, nil)
+}
+
+// FinishTurnWithCleanup settles the turn and runs cleanup strictly after settle
+// finishes while still holding g.mu so the next turn's BeforeTurn cannot race
+// with slot release or observe the previous turn's slot still occupied.
+func (g *openAIWSTurnBillingGuard) FinishTurnWithCleanup(parent context.Context, turn int, settle func(context.Context) error, cleanup func()) error {
 	if g == nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return errors.New("websocket billing guard is unavailable")
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if cleanup != nil {
+		defer cleanup()
+	}
 
 	if turn <= g.finishedTurn {
 		return g.settlementErr

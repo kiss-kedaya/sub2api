@@ -143,6 +143,15 @@ var (
 		return 0
 	`)
 
+	// KEYS: [1]=fence  ARGV: [1]=token [2]=fence_ttl_ms
+	// 仅续期属于当前持有者的栅栏，绝不触碰他人新持有的同名键。
+	renewInflightFenceScript = redis.NewScript(`
+		if redis.call('GET', KEYS[1]) == ARGV[1] then
+			return redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+		end
+		return 0
+	`)
+
 	// KEYS: [1]=zset [2]=hash  ARGV: [1]=member [2]=expire_at_ms [3]=key_ttl_ms [4]=now_ms
 	// 仅当成员仍存在且尚未过期（score > now）时续期（XX），并把两个 key 的 TTL 至少延长到 key_ttl_ms。
 	// 已过期但尚未被惰性清理的成员不得被复活：顺手清掉并返回 0。
@@ -314,6 +323,19 @@ func (c *billingCache) releaseScopedInflightBalanceFence(ctx context.Context, sc
 	return releaseInflightFenceScript.Run(ctx, c.rdb, []string{fkey}, token).Err()
 }
 
+func (c *billingCache) renewScopedInflightBalanceFence(ctx context.Context, scope billingInflightScope, entityID int64, token string, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || entityID <= 0 || token == "" {
+		return false, nil
+	}
+	fkey := scope.fenceKey(entityID)
+	ttlMs := clampInflightTTLMs(ttl)
+	n, err := renewInflightFenceScript.Run(ctx, c.rdb, []string{fkey}, token, ttlMs).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // ReserveInflightBalance 实现 service.InflightBalanceReservationCache。
 func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
 	return c.reserveScopedInflightBalance(ctx, userBillingInflightScope, userID, requestID, amount, balance, ttl)
@@ -344,11 +366,30 @@ func (c *billingCache) ReleaseInflightBalanceFence(ctx context.Context, userID i
 	return c.releaseScopedInflightBalanceFence(ctx, userBillingInflightScope, userID, token)
 }
 
+// RenewInflightBalanceFence 实现 service.InflightBalanceFenceRenewer。
+func (c *billingCache) RenewInflightBalanceFence(ctx context.Context, userID int64, token string, ttl time.Duration) (bool, error) {
+	return c.renewScopedInflightBalanceFence(ctx, userBillingInflightScope, userID, token, ttl)
+}
+
+// HasActiveInflightBalanceFence 实现 service.InflightBalanceFenceChecker。
+func (c *billingCache) HasActiveInflightBalanceFence(ctx context.Context, userID int64) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, nil
+	}
+	n, err := c.rdb.Exists(ctx, userBillingInflightScope.fenceKey(userID)).Result()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
 	_ service.InflightBalanceActivityChecker    = (*billingCache)(nil)
 	_ service.InflightBalanceFence              = (*billingCache)(nil)
+	_ service.InflightBalanceFenceRenewer       = (*billingCache)(nil)
+	_ service.InflightBalanceFenceChecker       = (*billingCache)(nil)
 	_ service.SubsiteBonusInflightCache         = (*billingCache)(nil)
 )
 

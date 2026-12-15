@@ -142,16 +142,19 @@ type cacheWriteTask struct {
 // balance-mode admission checks (balance + optional user×platform quota +
 // optional API key rate-limit hash) obtained in a single round-trip.
 type BillingEligibilityPrefetchResult struct {
-	Balance          float64
-	BalanceErr       error
-	BalanceFetched   bool
-	QuotaEntry       *UserPlatformQuotaCacheEntry
-	QuotaFound       bool
-	QuotaErr         error
-	QuotaFetched     bool
-	RateLimit        *APIKeyRateLimitCacheData
-	RateLimitErr     error
-	RateLimitFetched bool
+	Balance              float64
+	BalanceErr           error
+	BalanceFetched       bool
+	InflightFenceActive  bool
+	InflightFenceChecked bool
+	InflightFenceErr     error
+	QuotaEntry           *UserPlatformQuotaCacheEntry
+	QuotaFound           bool
+	QuotaErr             error
+	QuotaFetched         bool
+	RateLimit            *APIKeyRateLimitCacheData
+	RateLimitErr         error
+	RateLimitFetched     bool
 }
 
 // billingEligibilityPrefetchCache is an optional capability implemented by the
@@ -1263,7 +1266,7 @@ func (s *BillingCacheService) checkBalanceModeEligibility(
 		if apiKey != nil && apiKey.HasRateLimits() {
 			rateLimitKeyID = apiKey.ID
 		}
-		if !useLiveBalance && (quotaPlatform != "" || rateLimitKeyID > 0) {
+		if !useLiveBalance {
 			if prefetcher, ok := s.cache.(billingEligibilityPrefetchCache); ok {
 				res := prefetcher.PrefetchBillingEligibility(ctx, user.ID, quotaPlatform, rateLimitKeyID)
 				prefetched = &res
@@ -1444,11 +1447,47 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 	return s.checkBalanceEligibilityWithPrefetch(ctx, userID, nil)
 }
 
+func (s *BillingCacheService) checkUserInflightBalanceFence(
+	ctx context.Context,
+	userID int64,
+	prefetched *BillingEligibilityPrefetchResult,
+) error {
+	if s == nil || s.cache == nil || userID <= 0 {
+		return nil
+	}
+	if prefetched != nil && prefetched.InflightFenceChecked {
+		if prefetched.InflightFenceErr != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: inflight balance fence check failed for user %d: %v", userID, prefetched.InflightFenceErr)
+			return ErrServiceUnavailable.WithCause(prefetched.InflightFenceErr)
+		}
+		if prefetched.InflightFenceActive {
+			return ErrInsufficientBalance
+		}
+		return nil
+	}
+	checker, ok := s.cache.(InflightBalanceFenceChecker)
+	if !ok || checker == nil {
+		return nil
+	}
+	fenced, err := checker.HasActiveInflightBalanceFence(nonNilContext(ctx), userID)
+	if err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: inflight balance fence check failed for user %d: %v", userID, err)
+		return ErrServiceUnavailable.WithCause(err)
+	}
+	if fenced {
+		return ErrInsufficientBalance
+	}
+	return nil
+}
+
 func (s *BillingCacheService) checkBalanceEligibilityWithPrefetch(
 	ctx context.Context,
 	userID int64,
 	prefetched *BillingEligibilityPrefetchResult,
 ) error {
+	if err := s.checkUserInflightBalanceFence(ctx, userID, prefetched); err != nil {
+		return err
+	}
 	var ownHold float64
 	if ctx != nil && (s.cfg == nil || s.BalanceHoldEnabled(ctx)) {
 		if keyID, ok := ctx.Value(apiKeyRouteBalanceEligibilityKey{}).(int64); ok {
