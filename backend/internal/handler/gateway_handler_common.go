@@ -749,7 +749,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 				submitForwardUsage(result)
 				return
 			}
-			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, selectionSessionHash, account, err)
+			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, selectionSessionHash, account, err)
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if service.IsGrokModerationRefusalResponse(account.Platform, failoverErr.StatusCode, failoverErr.ResponseBody) {

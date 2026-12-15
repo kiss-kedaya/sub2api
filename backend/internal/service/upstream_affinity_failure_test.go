@@ -3,24 +3,37 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type failedAffinityCall struct {
+	groupID   int64
+	userID    int64
+	key       string
+	accountID int64
+}
 
 type failedAffinityCacheStub struct {
 	GatewayCache
 	ids         []int64
 	invalidated []string
+	calls       []failedAffinityCall
 	canceled    bool
 }
 
 func (s *failedAffinityCacheStub) FailedUserAccounts(context.Context, int64, int64) ([]int64, error) {
 	return s.ids, nil
 }
-func (s *failedAffinityCacheStub) InvalidateFailedSession(ctx context.Context, _, _ int64, key string, _ int64) error {
+func (s *failedAffinityCacheStub) InvalidateFailedSession(ctx context.Context, groupID, userID int64, key string, accountID int64) error {
 	s.invalidated = append(s.invalidated, key)
+	s.calls = append(s.calls, failedAffinityCall{groupID: groupID, userID: userID, key: key, accountID: accountID})
 	s.canceled = ctx.Err() != nil
 	return nil
 }
@@ -133,10 +146,143 @@ func TestUpstreamAffinityCleanupSurvivesCanceledRequest(t *testing.T) {
 	cancel()
 	cache := &failedAffinityCacheStub{}
 	svc := &OpenAIGatewayService{cache: cache}
-	svc.InvalidateUpstreamAffinity(ctx, nil, "current", &Account{ID: 1}, errors.New("stream failed"))
+	svc.InvalidateUpstreamAffinity(ctx, nil, nil, "current", &Account{ID: 1}, errors.New("stream failed"))
 	require.Equal(t, []string{"openai:current", "openai:legacy"}, cache.invalidated)
 	require.False(t, cache.canceled)
 	state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
 	require.True(t, ok)
 	require.Contains(t, state.failed, int64(1))
+}
+
+func TestRequestScopedClient4xxSkipsAffinityInvalidationAndReleasesProbe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newProbingTracker := func(groupID int64, model string) (*RouteGroupHealthTracker, uint64) {
+		tracker := NewRouteGroupHealthTracker()
+		now := time.Unix(1_700_000_000, 0)
+		tracker.now = func() time.Time { return now }
+		for i := 0; i < routeHealthConsecutiveTrip; i++ {
+			tracker.RecordFailure(groupID, model)
+		}
+		now = now.Add(routeHealthCooldownBase)
+		st, _, probeGen := tracker.Evaluate(groupID, model)
+		require.Equal(t, routeGroupHealthy, st)
+		require.NotZero(t, probeGen)
+		return tracker, probeGen
+	}
+
+	t.Run("OpenAIGatewayService preserves sticky and upstream_failed_user on MarkOpsRequestScopedError", func(t *testing.T) {
+		gid := int64(11)
+		tracker, probeGen := newProbingTracker(gid, "gpt-5.4")
+		cache := &failedAffinityCacheStub{}
+		svc := &OpenAIGatewayService{cache: cache}
+		svc.SetRouteGroupHealthTracker(tracker)
+
+		ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(77)))
+		recordActiveRouteSelection(ctx, 1, "gpt-5.4", "sess-bad-param", gid, gid, tracker, probeGen)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+
+		svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-bad-param", &Account{ID: 101, Platform: PlatformOpenAI}, errors.New("upstream error: 400 invalid temperature"))
+
+		require.Empty(t, cache.calls, "request-scoped client 4xx must not invalidate session or write upstream_failed_user")
+		state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+		require.True(t, ok)
+		require.NotContains(t, state.failed, int64(101))
+		require.Empty(t, state.failedGroups)
+
+		// Half-open probe must be released immediately without tripping another cooldown.
+		st, _, nextGen := tracker.Evaluate(gid, "gpt-5.4")
+		require.Equal(t, routeGroupHealthy, st, "probe slot must be released on skipped invalidation")
+		require.NotZero(t, nextGen)
+		tracker.ReleaseProbe(gid, "gpt-5.4", nextGen)
+	})
+
+	t.Run("GatewayService preserves affinity on RequestScoped OpsStreamError and releases probe", func(t *testing.T) {
+		gid := int64(12)
+		tracker, probeGen := newProbingTracker(gid, "gemini-2.5-pro")
+		cache := &failedAffinityCacheStub{}
+		svc := &GatewayService{cache: cache}
+		svc.SetRouteGroupHealthTracker(tracker)
+
+		ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(88)))
+		recordActiveRouteSelection(ctx, 2, "gemini-2.5-pro", "sess-gemini", gid, gid, tracker, probeGen)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        "permission_error",
+			Message:        GeminiCachedContentNotFoundMessage,
+			IntendedStatus: http.StatusForbidden,
+			RequestScoped:  true,
+			NonStream:      true,
+		})
+
+		svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-gemini", &Account{ID: 202, Platform: PlatformGemini}, errors.New("gemini cached content unavailable: 403"))
+
+		require.Empty(t, cache.calls)
+		state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+		require.True(t, ok)
+		require.NotContains(t, state.failed, int64(202))
+
+		st, _, nextGen := tracker.Evaluate(gid, "gemini-2.5-pro")
+		require.Equal(t, routeGroupHealthy, st, "probe slot must be released on skipped invalidation")
+		require.NotZero(t, nextGen)
+		tracker.ReleaseProbe(gid, "gemini-2.5-pro", nextGen)
+	})
+
+	t.Run("upstream 502/503/429/401 failover errors still invalidate affinity even if context had stale mark", func(t *testing.T) {
+		gid := int64(13)
+		for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusTooManyRequests, http.StatusUnauthorized} {
+			cache := &failedAffinityCacheStub{}
+			svc := &OpenAIGatewayService{cache: cache}
+			ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(99)))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+
+			svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-failover", &Account{ID: 303, Platform: PlatformOpenAI}, &UpstreamFailoverError{StatusCode: status})
+			require.Len(t, cache.calls, 1, "UpstreamFailoverError status=%d must still invalidate affinity", status)
+			require.Equal(t, int64(99), cache.calls[0].userID)
+			require.Equal(t, int64(303), cache.calls[0].accountID)
+		}
+	})
+
+	t.Run("non-failover upstream error without request-scoped mark still invalidates affinity", func(t *testing.T) {
+		gid := int64(14)
+		cache := &failedAffinityCacheStub{}
+		svc := &GatewayService{cache: cache}
+		ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(100)))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+		svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-502", &Account{ID: 404, Platform: PlatformAnthropic}, errors.New("upstream error: 502 bad gateway"))
+		require.Len(t, cache.calls, 1)
+		require.Equal(t, int64(100), cache.calls[0].userID)
+		require.Equal(t, int64(404), cache.calls[0].accountID)
+	})
+
+	t.Run("WS multi-turn resets request-scoped marker on BeginOpsStreamTurn so next turn upstream failure invalidates", func(t *testing.T) {
+		gid := int64(15)
+		cache := &failedAffinityCacheStub{}
+		svc := &OpenAIGatewayService{cache: cache}
+		ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(101)))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		SetOpenAIClientTransport(c, OpenAIClientTransportWS)
+
+		// Turn 1: client request-scoped 400 error.
+		BeginOpsStreamTurn(c, 1)
+		MarkOpsRequestScopedError(c, "invalid_request_error")
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        "invalid_request_error",
+			Message:        "bad param",
+			IntendedStatus: http.StatusBadRequest,
+			RequestScoped:  true,
+		})
+		svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-ws", &Account{ID: 505, Platform: PlatformOpenAI}, errors.New("upstream response failed: bad param"))
+		require.Empty(t, cache.calls, "turn 1 client 400 must not invalidate affinity")
+
+		// Turn 2: genuine upstream stream failure must invalidate affinity.
+		BeginOpsStreamTurn(c, 2)
+		svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-ws", &Account{ID: 505, Platform: PlatformOpenAI}, errors.New("stream read error: unexpected EOF"))
+		require.Len(t, cache.calls, 1, "turn 2 upstream failure must invalidate affinity")
+		require.Equal(t, int64(101), cache.calls[0].userID)
+		require.Equal(t, int64(505), cache.calls[0].accountID)
+	})
 }

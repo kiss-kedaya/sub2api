@@ -65,7 +65,7 @@ func TestModelTransientFallbackPreservesSameAccountRetry(t *testing.T) {
 					recordModelTransientFailures(svc, account)
 				}
 				failure := &UpstreamFailoverError{StatusCode: http.StatusBadGateway, RetryableOnSameAccount: true}
-				svc.InvalidateUpstreamAffinity(ctx, &group.ID, "", account, failure)
+				svc.InvalidateUpstreamAffinity(ctx, nil, &group.ID, "", account, failure)
 				key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
 				svc.storeGroupModelsCatalog(&group.ID, groupModelsCatalog{
 					byPlatform: map[string][]string{PlatformAnthropic: {"model-a"}},
