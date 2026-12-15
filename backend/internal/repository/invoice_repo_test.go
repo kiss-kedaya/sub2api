@@ -31,8 +31,8 @@ func TestInvoiceRepoCreateAtomicDuplicateOrderConflict(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 			AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
 
-	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
-		WithArgs(pq.Array([]int64{10, 11})).
+	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{10, 11}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
 		}).
@@ -83,8 +83,8 @@ func TestInvoiceRepoCreateAtomicDeductsBalanceAndWritesLedger(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
-	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
-		WithArgs(pq.Array([]int64{10})).
+	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{10}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
 		}).
@@ -148,8 +148,8 @@ func TestInvoiceRepoCreateAtomicRejectsEPUSDTOrderWithoutSnapshotCurrency(t *tes
 		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
-	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
-		WithArgs(pq.Array([]int64{15})).
+	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{15}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
 		}).
@@ -387,9 +387,9 @@ func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
-	// Lock 2 skipped (empty PaymentOrderIDs); Lock 3: redeem_codes ORDER BY id ASC FOR UPDATE
-	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
-		WithArgs(pq.Array([]int64{301, 302})).
+	// Lock 2 skipped (empty PaymentOrderIDs); Lock 3: redeem_codes ORDER BY id ASC FOR UPDATE scoped to used_by = $2
+	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\) AND used_by = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{301, 302}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
 		}).
@@ -463,8 +463,8 @@ func TestInvoiceRepoCreateAtomicDuplicateRedeemConflict(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
-	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes`).
-		WithArgs(pq.Array([]int64{301})).
+	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\) AND used_by = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{301}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
 		}).
@@ -758,8 +758,8 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 				WithArgs(int64(7)).
 				WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 					AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
-			mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
-				WithArgs(pq.Array([]int64{tc.id})).
+			mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\) AND used_by = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+				WithArgs(pq.Array([]int64{tc.id}), int64(7)).
 				WillReturnRows(sqlmock.NewRows([]string{
 					"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
 				}).AddRow(tc.id, int64(7), tc.code, tc.codePrefix, service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", nil))
@@ -831,13 +831,13 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 				AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
-		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
-			WithArgs(pq.Array([]int64{501})).
+		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{501}), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
 			}).AddRow(int64(501), int64(42), "ord_sub_501", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10)))
-		mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes`).
-			WithArgs(pq.Array([]int64{601})).
+		mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\) AND used_by = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{601}), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
 			}).AddRow(int64(601), int64(42), "", "SUBR1234", service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", int64(10)))
@@ -912,8 +912,8 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
 				AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
-		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
-			WithArgs(pq.Array([]int64{502})).
+		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{502}), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
 			}).AddRow(int64(502), int64(42), "ord_main", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil))
@@ -984,4 +984,87 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 		require.Equal(t, "star.example.com", items[1].SubsiteDomain)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestInvoiceRepoCreateAtomicScopesPaymentOrderLockToOwner(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user7@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
+
+	// Cross-user order 999 is filtered out BEFORE FOR UPDATE via AND user_id = $2,
+	// so the foreign row is never locked and 0 rows are returned.
+	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{999}), int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+		}))
+	mock.ExpectRollback()
+
+	_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+		InvoiceNo:        "INV-CROSS-USER-LOCK",
+		UserID:           7,
+		PaymentOrderIDs:  []int64{999},
+		UpstreamFeeRate:  decimal.NewFromInt(3),
+		SurchargeFeeRate: decimal.NewFromInt(1),
+		MinAmountCNY:     decimal.RequireFromString("0.01"),
+		BuyerName:        "测试公司",
+		Category:         "normal",
+		Seller:           "default",
+		TaxRate:          "EXEMPT",
+		ItemName:         "技术服务费",
+	})
+	require.Error(t, err)
+	require.Equal(t, "ORDER_NOT_FOUND", infraerrors.Reason(err))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestInvoiceRepoCreateAtomicScopesRedeemCodeLockToOwner(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user7@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
+
+	// Foreign or unused redeem code 888 is filtered out BEFORE FOR UPDATE via AND used_by = $2,
+	// so it is never locked and 0 rows are returned.
+	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\) AND used_by = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{888}), int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+		}))
+	mock.ExpectRollback()
+
+	_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+		InvoiceNo:           "INV-CROSS-USER-REDEEM-LOCK",
+		UserID:              7,
+		RedeemCodeIDs:       []int64{888},
+		RedeemBalancePerCNY: decimal.NewFromInt(1),
+		UpstreamFeeRate:     decimal.NewFromInt(3),
+		SurchargeFeeRate:    decimal.NewFromInt(1),
+		MinAmountCNY:        decimal.RequireFromString("0.01"),
+		BuyerName:           "测试公司",
+		Category:            "normal",
+		Seller:              "default",
+		TaxRate:             "EXEMPT",
+		ItemName:            "技术服务费",
+	})
+	require.Error(t, err)
+	require.Equal(t, "ORDER_NOT_FOUND", infraerrors.Reason(err))
+	require.NoError(t, mock.ExpectationsWereMet())
 }

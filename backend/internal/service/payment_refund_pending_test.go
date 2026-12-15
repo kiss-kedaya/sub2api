@@ -1167,3 +1167,44 @@ func TestQueryAndFinalizeRefundUsesGatewayCurrencyAmountAndValidatesSnapshot(t *
 		require.Equal(t, 1, mismatchAuditCount)
 	})
 }
+
+// M7 回归：退款完结事务在 Postgres 下必须先锁 users(id) FOR NO KEY UPDATE，
+// 再更新 payment_orders，与 CreateInvoiceRequestAtomic 保持全局一致的
+// users -> payment_orders 锁序，消除并发 AB-BA 死锁。
+func TestRefundFinalizersLockUserBeforePaymentOrderOnPostgres(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("finalizePendingRefundSuccessWithDeduction locks users before payment_orders", func(t *testing.T) {
+		drv := &postgresLockSpyDriver{}
+		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
+		plan := &RefundPlan{
+			OrderID: 501,
+			Order: &PaymentOrder{
+				ID:           501,
+				UserID:       77,
+				Status:       OrderStatusRefundPending,
+				RefundAmount: 50,
+			},
+			RefundAmount: 50,
+		}
+		_, err := svc.finalizePendingRefundSuccessWithDeduction(ctx, plan, true)
+		require.ErrorIs(t, err, errStopAfterLockProbe)
+		require.Len(t, drv.queries, 1)
+		require.Contains(t, drv.queries[0], "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+	})
+
+	t.Run("finalizeRefundFailed locks users before payment_orders", func(t *testing.T) {
+		drv := &postgresLockSpyDriver{}
+		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
+		order := &PaymentOrder{
+			ID:           502,
+			UserID:       88,
+			Status:       OrderStatusRefundPending,
+			RefundAmount: 50,
+		}
+		_, err := svc.finalizeRefundFailed(ctx, order, refundPendingAuditDetail{AuditID: 1}, errors.New("provider failed"))
+		require.ErrorIs(t, err, errStopAfterLockProbe)
+		require.Len(t, drv.queries, 1)
+		require.Contains(t, drv.queries[0], "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+	})
+}

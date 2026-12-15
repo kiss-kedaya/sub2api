@@ -1437,7 +1437,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 				ELSE extra
 			END,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL
+		WHERE id = $2 AND deleted_at IS NULL AND NOT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')
 	`, string(payload), id)
 	if err != nil {
 		return err
@@ -1447,6 +1447,33 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 		return err
 	}
 	if affected == 0 {
+		// Distinguish sealed accounts from missing accounts so rollback windows
+		// fail closed instead of dropping custom_usage_secrets or silently
+		// downgrading a sealed row to plaintext.
+		checkRows, checkErr := client.QueryContext(ctx, `
+			SELECT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')
+			FROM accounts
+			WHERE id = $1 AND deleted_at IS NULL
+		`, id)
+		if checkErr != nil {
+			return checkErr
+		}
+		var sealed bool
+		hasRow := checkRows.Next()
+		if hasRow {
+			if scanErr := checkRows.Scan(&sealed); scanErr != nil {
+				_ = checkRows.Close()
+				return scanErr
+			}
+		}
+		rowsErr := checkRows.Err()
+		_ = checkRows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
+		if hasRow && sealed {
+			return fmt.Errorf("refusing to overwrite sealed credentials on account %d while sealing is disabled (would drop custom_usage_secrets and downgrade row to plaintext): %w", id, atrest.ErrSealingDisabled)
+		}
 		return service.ErrAccountNotFound
 	}
 	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {

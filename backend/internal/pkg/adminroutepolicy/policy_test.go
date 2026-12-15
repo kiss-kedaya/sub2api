@@ -737,3 +737,67 @@ func TestGroupAutoPriorityPolicy(t *testing.T) {
 		t.Fatal("POST auto-priority 不得进入机器白名单")
 	}
 }
+
+// H5 + M2 回归：分组删除/复制/复合路由写/RPM 覆盖写，以及返利码删除、用量/系统日志
+// 清理与全站用量导出/下载必须归类为 step_up_required 且不得进入机器白名单；
+// 对应的只读查询与预览继续保持 secret_free。
+func TestHardenedGroupAndDestructiveExportRoutesRequireStepUp(t *testing.T) {
+	mustStepUp := []struct {
+		method string
+		path   string
+	}{
+		// H5 group lifecycle / routing / quota mutations
+		{"DELETE", "/api/v1/admin/groups/:id"},
+		{"POST", "/api/v1/admin/groups/:id/duplicate"},
+		{"POST", "/api/v1/admin/groups/:id/composite-routes"},
+		{"PUT", "/api/v1/admin/groups/:id/composite-routes/:route_id"},
+		{"DELETE", "/api/v1/admin/groups/:id/composite-routes/:route_id"},
+		{"PUT", "/api/v1/admin/groups/:id/rpm-overrides"},
+		{"DELETE", "/api/v1/admin/groups/:id/rpm-overrides"},
+		// M2 destructive cleanup / affiliate code deletion / bulk usage export
+		{"DELETE", "/api/v1/admin/affiliates/users/:user_id/codes"},
+		{"POST", "/api/v1/admin/usage/cleanup-tasks"},
+		{"POST", "/api/v1/admin/ops/system-logs/cleanup"},
+		{"POST", "/api/v1/admin/usage/exports"},
+		{"GET", "/api/v1/admin/usage/exports/:id/download"},
+	}
+	for _, route := range mustStepUp {
+		resolved, ok := Resolve(route.method, route.path)
+		if !ok {
+			t.Fatalf("%s %s 未归类", route.method, route.path)
+		}
+		if resolved.Class != ClassStepUpRequired {
+			t.Fatalf("%s %s 必须要求 step-up，实际 %s/%s (%s)", route.method, route.path, resolved.Class, resolved.Reason, resolved.Rule)
+		}
+		if resolved.Resource == ResourceNone {
+			t.Fatalf("%s %s 必须标注敏感资源", route.method, route.path)
+		}
+		if IsMachineAllowlisted(route.method, route.path) {
+			t.Fatalf("%s %s 不得进入机器白名单", route.method, route.path)
+		}
+		if route.method == "GET" {
+			justification, hasJust := StepUpReadRuleJustification(resolved.Rule)
+			if !hasJust || justification == "" {
+				t.Fatalf("GET %s 缺少只读 step-up 理由（rule=%s）", route.path, resolved.Rule)
+			}
+		}
+	}
+
+	// 只读列表与预览保持 secret_free，避免页面加载误弹 2FA。
+	staySecretFree := []struct {
+		method string
+		path   string
+	}{
+		{"GET", "/api/v1/admin/groups/:id/composite-routes"},
+		{"POST", "/api/v1/admin/groups/:id/composite-routes/preview"},
+		{"GET", "/api/v1/admin/usage/cleanup-tasks"},
+		{"POST", "/api/v1/admin/usage/cleanup-tasks/preview"},
+		{"GET", "/api/v1/admin/usage/exports"},
+	}
+	for _, route := range staySecretFree {
+		resolved, ok := Resolve(route.method, route.path)
+		if !ok || resolved.Class != ClassSecretFree || IsStepUpRequired(route.method, route.path) {
+			t.Fatalf("%s %s 应保持 secret_free，实际 %+v ok=%v", route.method, route.path, resolved, ok)
+		}
+	}
+}

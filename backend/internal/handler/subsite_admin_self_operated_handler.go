@@ -1358,6 +1358,18 @@ func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Con
 			return
 		}
 	}
+	if req.ConfirmRateAnomaly {
+		// confirm_rate_anomaly=true bypasses the anomaly guard and writes the probed
+		// upstream multiplier directly to accounts.rate_multiplier; require mandatory
+		// subsite owner step-up 2FA (matching SubsiteOwnerStepUpMiddleware).
+		if h.totpSvc == nil || h.userSvc == nil {
+			middleware2.AbortWithError(c, http.StatusServiceUnavailable, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
+			return
+		}
+		if !middleware2.EnforceStepUpAlways(c, h.totpSvc, h.userSvc) {
+			return
+		}
+	}
 	snapshot, err := h.consoleSvc.ProbeOwnerSelfOperatedAccountBilling(
 		c.Request.Context(),
 		subsite,

@@ -3,9 +3,11 @@ package admin
 import (
 	"errors"
 	"io"
+	"net/http"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -104,6 +106,15 @@ func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
 	}
 	var snapshot *service.UpstreamBillingProbeSnapshot
 	if req.ConfirmRateAnomaly {
+		// confirm_rate_anomaly=true bypasses the anomaly guard and writes the probed
+		// upstream multiplier directly to accounts.rate_multiplier; require step-up 2FA.
+		if h.totpService == nil || h.userService == nil {
+			middleware.AbortWithError(c, http.StatusServiceUnavailable, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
+			return
+		}
+		if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+			return
+		}
 		snapshot, err = h.upstreamBillingProbe.ProbeAccountWithOptions(c.Request.Context(), accountID, service.UpstreamBillingProbeOptions{
 			ConfirmRateAnomaly:     true,
 			ExpectedRateMultiplier: req.ExpectedRateMultiplier,

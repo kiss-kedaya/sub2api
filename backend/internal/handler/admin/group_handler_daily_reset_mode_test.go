@@ -15,6 +15,9 @@ func TestGroupHandler_DailyResetModeBindingAndPassThrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newStubAdminService()
 	h := NewGroupHandler(svc, nil, nil)
+	// 本用例只验证 daily_reset_mode 绑定与透传：step-up 关闭时保持既有行为，
+	// 敏感字段门控由 group_handler_stepup_test.go 覆盖。
+	disableGroupStepUpForTest(h)
 	r := gin.New()
 	r.POST("/groups", h.Create)
 	r.PUT("/groups/:id", h.Update)

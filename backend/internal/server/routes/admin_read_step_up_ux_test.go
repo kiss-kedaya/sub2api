@@ -153,6 +153,8 @@ func TestAdminGetStepUpRoutesStaySecretOnly(t *testing.T) {
 		"GET /api/v1/admin/redeem-codes/export": {},
 		// 0 输出上游原始响应诊断可能包含上游回显片段与脱敏响应头，仅主管理员通过 step-up 可查看。
 		"GET /api/v1/admin/usage/:id/zero-output-diagnostic": {},
+		// 全站用量明细批量导出文件包含租户用量与计费记录，与卡密/备份导出同口径要求 step-up。
+		"GET /api/v1/admin/usage/exports/:id/download": {},
 	}
 
 	router := buildFullAdminRouteTree(t, stepUpProbe())

@@ -63,6 +63,17 @@ func setupGroupStepUpRouter(t *testing.T, h groupStepUpHarness) *gin.Engine {
 	return router
 }
 
+func disableGroupStepUpForTest(h *GroupHandler) {
+	actorRepo := &totpDemotionActorRepo{}
+	h.SetStepUpDependencies(
+		service.NewTotpService(actorRepo, nil, &totpDemotionGrantCache{}, nil, nil, nil),
+		service.NewUserService(actorRepo, nil, nil, nil),
+		service.NewSettingService(&settingHandlerRepoStub{values: map[string]string{
+			service.SettingKeyStepUpEnabled: "false",
+		}}, nil),
+	)
+}
+
 func doGroupRequest(t *testing.T, router *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -177,4 +188,126 @@ func TestUpdateGroupRequestTouchesPricing_PlatformNullSemantics(t *testing.T) {
 		SearchPricePer1k: &price,
 	}
 	require.True(t, updateGroupRequestTouchesPricing(ds, reqNull), "DeepSeek null clears search_price_per_1k and must trigger step-up")
+}
+
+// H5 回归：补齐全部 13 个遗漏字段（OpenAI Fast/Ultrafast 开关与倍率、订阅类型与
+// 日/周/月配额、独享/分站专属暴露面、跨组复制账号、降级/兜底分组）在建组与编辑时的
+// step-up 判定，同时确保未改动的回显字段不误触发 2FA。
+func TestGroupStepUpCoversAllThirteenSensitiveFields(t *testing.T) {
+	floatPtr := func(v float64) *float64 { return &v }
+	int64Ptr := func(v int64) *int64 { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+
+	createTriggered := []struct {
+		name string
+		req  CreateGroupRequest
+	}{
+		{"free_openai_fast", CreateGroupRequest{FreeOpenAIFast: true}},
+		{"force_openai_fast", CreateGroupRequest{ForceOpenAIFast: true}},
+		{"openai_fast_multiplier", CreateGroupRequest{OpenAIFastMultiplier: floatPtr(1.5)}},
+		{"openai_ultrafast_multiplier", CreateGroupRequest{OpenAIUltrafastMultiplier: floatPtr(2.5)}},
+		{"subscription_type", CreateGroupRequest{SubscriptionType: service.SubscriptionTypeSubscription}},
+		{"daily_limit_usd", CreateGroupRequest{DailyLimitUSD: optionalLimitField{set: true, value: floatPtr(10)}}},
+		{"weekly_limit_usd_zero", CreateGroupRequest{WeeklyLimitUSD: optionalLimitField{set: true, value: floatPtr(0)}}},
+		{"monthly_limit_usd", CreateGroupRequest{MonthlyLimitUSD: optionalLimitField{set: true, value: floatPtr(100)}}},
+		{"is_exclusive", CreateGroupRequest{IsExclusive: true}},
+		{"subsite_only", CreateGroupRequest{SubsiteOnly: true}},
+		{"copy_accounts_from_group_ids", CreateGroupRequest{CopyAccountsFromGroupIDs: []int64{9}}},
+		{"fallback_group_id", CreateGroupRequest{FallbackGroupID: int64Ptr(5)}},
+		{"fallback_group_id_on_invalid_request", CreateGroupRequest{FallbackGroupIDOnInvalidRequest: int64Ptr(6)}},
+	}
+	for _, tc := range createTriggered {
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			require.True(t, createGroupRequestTouchesPricing(&tc.req))
+		})
+	}
+
+	// 建组默认值/显式 null 限额/0 清除哨兵不误触发 step-up。
+	require.False(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:                      "plain",
+		Platform:                  service.PlatformOpenAI,
+		RateMultiplier:            1,
+		SubscriptionType:          service.SubscriptionTypeStandard,
+		DailyLimitUSD:             optionalLimitField{set: true, value: nil},
+		WeeklyLimitUSD:            optionalLimitField{set: true, value: floatPtr(-1)},
+		OpenAIFastMultiplier:      floatPtr(0),
+		OpenAIUltrafastMultiplier: floatPtr(0),
+	}))
+
+	baseTarget := &service.Group{
+		ID:                              1,
+		Platform:                        service.PlatformOpenAI,
+		RateMultiplier:                  1,
+		SubscriptionType:                service.SubscriptionTypeStandard,
+		FreeOpenAIFast:                  false,
+		ForceOpenAIFast:                 false,
+		OpenAIFastMultiplier:            floatPtr(1.5),
+		OpenAIUltrafastMultiplier:       floatPtr(2.5),
+		DailyLimitUSD:                   floatPtr(20),
+		WeeklyLimitUSD:                  floatPtr(100),
+		MonthlyLimitUSD:                 floatPtr(300),
+		IsExclusive:                     false,
+		SubsiteOnly:                     false,
+		FallbackGroupID:                 int64Ptr(7),
+		FallbackGroupIDOnInvalidRequest: int64Ptr(8),
+	}
+
+	// 回显全部未修改值不得误触发 step-up。
+	require.False(t, updateGroupRequestTouchesPricing(baseTarget, &UpdateGroupRequest{
+		Name:                            "renamed",
+		RateMultiplier:                  floatPtr(1),
+		SubscriptionType:                service.SubscriptionTypeStandard,
+		FreeOpenAIFast:                  boolPtr(false),
+		ForceOpenAIFast:                 boolPtr(false),
+		OpenAIFastMultiplier:            floatPtr(1.5),
+		OpenAIUltrafastMultiplier:       floatPtr(2.5),
+		DailyLimitUSD:                   optionalLimitField{set: true, value: floatPtr(20)},
+		WeeklyLimitUSD:                  optionalLimitField{set: true, value: floatPtr(100)},
+		MonthlyLimitUSD:                 optionalLimitField{set: true, value: floatPtr(300)},
+		IsExclusive:                     boolPtr(false),
+		SubsiteOnly:                     boolPtr(false),
+		FallbackGroupID:                 int64Ptr(7),
+		FallbackGroupIDOnInvalidRequest: int64Ptr(8),
+	}))
+
+	updateTriggered := []struct {
+		name string
+		req  UpdateGroupRequest
+	}{
+		{"free_openai_fast", UpdateGroupRequest{FreeOpenAIFast: boolPtr(true)}},
+		{"force_openai_fast", UpdateGroupRequest{ForceOpenAIFast: boolPtr(true)}},
+		{"openai_fast_multiplier_change", UpdateGroupRequest{OpenAIFastMultiplier: floatPtr(1.2)}},
+		{"openai_fast_multiplier_clear", UpdateGroupRequest{OpenAIFastMultiplier: floatPtr(0)}},
+		{"openai_ultrafast_multiplier_change", UpdateGroupRequest{OpenAIUltrafastMultiplier: floatPtr(3.0)}},
+		{"openai_ultrafast_multiplier_clear", UpdateGroupRequest{OpenAIUltrafastMultiplier: floatPtr(0)}},
+		{"subscription_type", UpdateGroupRequest{SubscriptionType: service.SubscriptionTypeSubscription}},
+		{"daily_limit_change", UpdateGroupRequest{DailyLimitUSD: optionalLimitField{set: true, value: floatPtr(50)}}},
+		{"daily_limit_clear", UpdateGroupRequest{DailyLimitUSD: optionalLimitField{set: true, value: nil}}},
+		{"weekly_limit_change", UpdateGroupRequest{WeeklyLimitUSD: optionalLimitField{set: true, value: floatPtr(200)}}},
+		{"monthly_limit_clear", UpdateGroupRequest{MonthlyLimitUSD: optionalLimitField{set: true, value: floatPtr(-1)}}},
+		{"is_exclusive", UpdateGroupRequest{IsExclusive: boolPtr(true)}},
+		{"subsite_only", UpdateGroupRequest{SubsiteOnly: boolPtr(true)}},
+		{"copy_accounts_from_group_ids", UpdateGroupRequest{CopyAccountsFromGroupIDs: []int64{9}}},
+		{"fallback_group_id_change", UpdateGroupRequest{FallbackGroupID: int64Ptr(12)}},
+		{"fallback_group_id_clear", UpdateGroupRequest{FallbackGroupID: int64Ptr(0)}},
+		{"fallback_invalid_change", UpdateGroupRequest{FallbackGroupIDOnInvalidRequest: int64Ptr(13)}},
+		{"fallback_invalid_clear", UpdateGroupRequest{FallbackGroupIDOnInvalidRequest: int64Ptr(0)}},
+	}
+	for _, tc := range updateTriggered {
+		t.Run("update/"+tc.name, func(t *testing.T) {
+			require.True(t, updateGroupRequestTouchesPricing(baseTarget, &tc.req))
+		})
+	}
+
+	// HTTP 端到端断言：未过 2FA 改 free_openai_fast / copy_accounts_from_group_ids 被 403 拦截。
+	for _, body := range []string{
+		`{"name":"fixture","free_openai_fast":true}`,
+		`{"name":"fixture","is_exclusive":true}`,
+		`{"name":"fixture","copy_accounts_from_group_ids":[9]}`,
+	} {
+		router := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true})
+		rec := doGroupRequest(t, router, http.MethodPut, "/api/v1/admin/groups/1", body)
+		require.Equal(t, http.StatusForbidden, rec.Code, body)
+		require.Contains(t, rec.Body.String(), "STEP_UP_REQUIRED", body)
+	}
 }

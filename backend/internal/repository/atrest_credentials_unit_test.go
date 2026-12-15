@@ -368,6 +368,45 @@ func TestSettingValueCodec(t *testing.T) {
 	require.Error(t, err)
 }
 
+// E13 回归：
+//  1. 非白名单配置写入 enc:v2: 前缀文本不得触发解密，避免拖垮全局 GetAll()；
+//  2. 白名单敏感键在 sealing 开启时不因 enc:v2: 前缀跳过加密，往返完全无损；
+//  3. 白名单敏感键在 sealing 关闭时拒绝写入以 enc:v2: 开头的歧义明文。
+func TestSettingValueCodecEncV2PrefixEdgeCases(t *testing.T) {
+	const literalPrefixed = "enc:v2:not-a-real-ciphertext"
+
+	// 1. Non-sensitive setting key with enc:v2: prefix works regardless of at-rest state.
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+	encNonSens, err := encodeSettingValue("site_announcement", literalPrefixed)
+	require.NoError(t, err)
+	require.Equal(t, literalPrefixed, encNonSens)
+	decNonSens, err := decodeSettingValue("site_announcement", literalPrefixed)
+	require.NoError(t, err)
+	require.Equal(t, literalPrefixed, decNonSens)
+
+	configureRepositoryAtRestSealing(t, false)
+	decNonSens, err = decodeSettingValue("site_announcement", literalPrefixed)
+	require.NoError(t, err)
+	require.Equal(t, literalPrefixed, decNonSens)
+
+	// 2. Sensitive key with enc:v2: prefix while sealing is disabled is rejected on write.
+	_, err = encodeSettingValue("smtp_password", literalPrefixed)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), atrest.Prefix)
+
+	// 3. Sensitive key with enc:v2: prefix while sealing is enabled is genuinely encrypted (no bypass)
+	//    and round-trips losslessly through decodeSettingValue.
+	configureRepositoryAtRest(t)
+	encrypted, err := encodeSettingValue("smtp_password", literalPrefixed)
+	require.NoError(t, err)
+	require.True(t, atrest.IsEncrypted(encrypted))
+	require.NotEqual(t, literalPrefixed, encrypted)
+	roundTripped, err := decodeSettingValue("smtp_password", encrypted)
+	require.NoError(t, err)
+	require.Equal(t, literalPrefixed, roundTripped)
+}
+
 // 总开关关闭但密钥仍在时，历史 enc:v2: 设置值必须仍能解密（读取路径与开关解耦）。
 func TestSettingValueDecodesHistoricalCipherWhenSealingDisabled(t *testing.T) {
 	configureRepositoryAtRestSealing(t, false)

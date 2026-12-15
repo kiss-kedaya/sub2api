@@ -93,6 +93,8 @@ const (
 	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
 	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
 	ReasonTeamAdminWrite       Reason = "team_admin_mutations_and_wallet_adjustments"
+	ReasonUsageDataLifecycle   Reason = "usage_data_cleanup_and_bulk_export"
+	ReasonOpsSystemLogCleanup  Reason = "ops_system_log_cleanup"
 
 	// secret_free reasons
 	ReasonUsageAnalytics           Reason = "usage_analytics_no_secrets"
@@ -215,6 +217,8 @@ const (
 	ResourceSecurityPenalties Resource = "security_penalties"
 	ResourceSubsites          Resource = "subsites"
 	ResourceTeams             Resource = "teams"
+	ResourceUsageData         Resource = "usage_data"
+	ResourceOpsSystemLogs     Resource = "ops_system_logs"
 )
 
 // Resolved is the classification of one route.
@@ -330,9 +334,15 @@ var stepUpExact = []exactRule{
 	{method: "DELETE", path: "/api/v1/admin/subscriptions/:id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:subscriptions.delete"}},
 	// 返利金额与用户费率
 	{method: "POST", path: "/api/v1/admin/affiliates/users/:user_id/codes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.codes"}},
+	{method: "DELETE", path: "/api/v1/admin/affiliates/users/:user_id/codes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.codes.delete"}},
 	{method: "POST", path: "/api/v1/admin/affiliates/users/batch-rate", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.batch-rate"}},
 	{method: "PUT", path: "/api/v1/admin/affiliates/users/:user_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.update"}},
 	{method: "DELETE", path: "/api/v1/admin/affiliates/users/:user_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.delete"}},
+	// 用量清理、系统日志清理与全站用量导出（破坏性删除 / 批量导出）
+	{method: "POST", path: "/api/v1/admin/usage/cleanup-tasks", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.cleanup-tasks.create"}},
+	{method: "POST", path: "/api/v1/admin/ops/system-logs/cleanup", res: Resolved{ClassStepUpRequired, ReasonOpsSystemLogCleanup, ResourceOpsSystemLogs, "exact:ops.system-logs.cleanup"}},
+	{method: "POST", path: "/api/v1/admin/usage/exports", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.exports.create"}},
+	{method: "GET", path: "/api/v1/admin/usage/exports/:id/download", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.exports.download"}},
 	// 批量权限/配额变更与改价（与 #499 的路由级门控双保险）
 	{method: "POST", path: "/api/v1/admin/users/:id/replace-group", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.replace-group"}},
 	{method: "POST", path: "/api/v1/admin/users/batch-concurrency", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.batch-concurrency"}},
@@ -340,8 +350,15 @@ var stepUpExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/users/batch-disable", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.batch-disable"}},
 	{method: "PUT", path: "/api/v1/admin/users/:id/platform-quotas", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.platform-quotas"}},
 	{method: "POST", path: "/api/v1/admin/users/:id/platform-quotas/reset", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.platform-quotas-reset"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.delete"}},
+	{method: "POST", path: "/api/v1/admin/groups/:id/duplicate", res: Resolved{ClassStepUpRequired, ReasonUpstreamCredentials, ResourceUpstreamAccounts, "exact:groups.duplicate"}},
+	{method: "POST", path: "/api/v1/admin/groups/:id/composite-routes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.create"}},
+	{method: "PUT", path: "/api/v1/admin/groups/:id/composite-routes/:route_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.update"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id/composite-routes/:route_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.delete"}},
 	{method: "PUT", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers"}},
 	{method: "DELETE", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers.clear"}},
+	{method: "PUT", path: "/api/v1/admin/groups/:id/rpm-overrides", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rpm-overrides"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id/rpm-overrides", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rpm-overrides.clear"}},
 	// 按倍率批量重写同组上游账号优先级：涉及多账号调度权重变更，要求 step-up 2FA（只读预览 GET /:id/auto-priority/preview 走 free:groups 免弹码）。
 	{method: "POST", path: "/api/v1/admin/groups/:id/auto-priority", res: Resolved{ClassStepUpRequired, ReasonUpstreamCredentials, ResourceUpstreamAccounts, "exact:groups.auto-priority"}},
 	// 破玻璃重置 2FA：管理员可清空任意用户（含管理员自己）的 TOTP，是一次
@@ -605,6 +622,7 @@ var stepUpReadRuleJustifications = map[string]string{
 	"exact:backups.s3-config":            "GET returns the S3 object-storage credentials",
 	"exact:debug-dumps.payload":          "GET returns captured request/response bodies",
 	"exact:usage.zero-output-diagnostic": "GET returns captured raw upstream response headers and body snippets for zero-output requests",
+	"exact:usage.exports.download":       "GET streams bulk usage export archives containing full tenant usage and billing records",
 	"exact:proxies.data":                 "GET exports proxy username/password in plaintext",
 	"exact:redeem-codes.export":          "GET streams up to 10000 business records as CSV (masked, but bulk)",
 	"prefix:promo-codes":                 "read model returns promo grant values",
