@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -167,4 +168,36 @@ func TestGetSharedReqClient_ForceHTTP2DoesNotBypassSafeDialOnPublicOnly(t *testi
 	require.Equal(t, "", forceHTTPVersion(t, clientProxied))
 	_, err = clientProxied.R().SetContext(context.Background()).Get("https://93.184.216.34/v1")
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+}
+
+// withMockPublicReqServer exposes a local httptest.Server under a synthetic
+// public IP literal (93.184.216.34:<port>) via the race-free package-private
+// atomic.Pointer dialer factory AFTER real urlvalidator.ValidateOutboundHost
+// checks, without weakening production SafeDialContext.
+func withMockPublicReqServer(tb testing.TB, srv *httptest.Server) string {
+	tb.Helper()
+	parsed, err := url.Parse(srv.URL)
+	require.NoError(tb, err)
+	_, port, err := net.SplitHostPort(parsed.Host)
+	require.NoError(tb, err)
+	syntheticAddr := net.JoinHostPort("93.184.216.34", port)
+
+	prev := reqClientSafeDialFactory.Load()
+	factory := func() func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == syntheticAddr {
+				if err := urlvalidator.ValidateOutboundHost(ctx, "93.184.216.34", false); err != nil {
+					return nil, err
+				}
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsed.Host)
+			}
+			if prev != nil && *prev != nil {
+				return (*prev)()(ctx, network, addr)
+			}
+			return defaultReqClientSafeDial(ctx, network, addr)
+		}
+	}
+	reqClientSafeDialFactory.Store(&factory)
+	tb.Cleanup(func() { reqClientSafeDialFactory.Store(prev) })
+	return "http://" + syntheticAddr
 }

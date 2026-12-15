@@ -5,46 +5,14 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
-	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
-
-func withMockPublicReqServer(t *testing.T, srv *httptest.Server) string {
-	t.Helper()
-	parsed, err := url.Parse(srv.URL)
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(parsed.Host)
-	require.NoError(t, err)
-	syntheticAddr := net.JoinHostPort("93.184.216.34", port)
-
-	prev := reqClientSafeDialFactory.Load()
-	factory := func() func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if addr == syntheticAddr {
-				if err := urlvalidator.ValidateOutboundHost(ctx, "93.184.216.34", false); err != nil {
-					return nil, err
-				}
-				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsed.Host)
-			}
-			if prev != nil && *prev != nil {
-				return (*prev)()(ctx, network, addr)
-			}
-			return defaultReqClientSafeDial(ctx, network, addr)
-		}
-	}
-	reqClientSafeDialFactory.Store(&factory)
-	t.Cleanup(func() { reqClientSafeDialFactory.Store(prev) })
-	return "http://" + syntheticAddr
-}
 
 func TestGrokOAuthClientExchangeAndRefreshUseFormFields(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
