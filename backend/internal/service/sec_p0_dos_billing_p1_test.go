@@ -87,11 +87,69 @@ func TestP04DeepNestedJSONWalkersBounded(t *testing.T) {
 			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
 				start := time.Now()
-				_ = ExtractContentModerationInput(tc.protocol, tc.body)
+				got := ExtractContentModerationInput(tc.protocol, tc.body)
 				elapsed := time.Since(start)
+				require.True(t, got.DepthExceeded, "%s deep nested payload must flag DepthExceeded", tc.name)
 				require.Less(t, elapsed, 100*time.Millisecond, "%s moderation walk took too long: %v", tc.name, elapsed)
 			})
 		}
+	})
+
+	t.Run("system_one payload nested deeper than 64 arrays blocks in PreBlock mode while shallow payload passes", func(t *testing.T) {
+		rawCfg, err := json.Marshal(&ContentModerationConfig{
+			Enabled:             true,
+			Mode:                ContentModerationModePreBlock,
+			AllGroups:           true,
+			BlockStatus:         http.StatusForbidden,
+			BlockMessage:        "blocked by moderation",
+			KeywordBlockingMode: ContentModerationKeywordModeKeywordOnly,
+			BlockedKeywords:     []string{"forbidden-secret-term"},
+		})
+		require.NoError(t, err)
+		modSvc := NewContentModerationService(
+			&contentModerationTestSettingRepo{values: map[string]string{
+				SettingKeyRiskControlEnabled:      "true",
+				SettingKeyContentModerationConfig: string(rawCfg),
+			}},
+			&contentModerationTestRepo{},
+			&contentModerationTestHashCache{},
+			nil, nil, nil, nil, nil,
+		)
+		t.Cleanup(modSvc.Stop)
+
+		deepBody := []byte(`{"questions":{"q1":{"instructions":` + buildDeepNestedArrayJSON(70, `"forbidden-secret-term"`) + `}}}`)
+		extracted := ExtractContentModerationInput(ContentModerationProtocolTypeSafeSystemOne, deepBody)
+		require.True(t, extracted.DepthExceeded, "nested >64 System One payload must set DepthExceeded=true")
+
+		decision, err := modSvc.Check(context.Background(), ContentModerationCheckInput{
+			RequestID: "req-deep-s1",
+			UserID:    1,
+			APIKeyID:  1,
+			Protocol:  ContentModerationProtocolTypeSafeSystemOne,
+			Body:      deepBody,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, decision)
+		require.False(t, decision.Allowed, "deeply nested payload must NOT bypass PreBlock moderation")
+		require.True(t, decision.Blocked)
+		require.True(t, decision.Flagged)
+		require.Equal(t, http.StatusForbidden, decision.StatusCode)
+		require.Equal(t, ContentModerationActionKeywordBlock, decision.Action)
+
+		// Shallow benign payload still passes normally.
+		shallowBenign := []byte(`{"questions":{"q1":{"instructions":"summarize this benign paragraph"}}}`)
+		benignExtracted := ExtractContentModerationInput(ContentModerationProtocolTypeSafeSystemOne, shallowBenign)
+		require.False(t, benignExtracted.DepthExceeded)
+		benignDecision, err := modSvc.Check(context.Background(), ContentModerationCheckInput{
+			RequestID: "req-shallow-s1",
+			UserID:    1,
+			APIKeyID:  1,
+			Protocol:  ContentModerationProtocolTypeSafeSystemOne,
+			Body:      shallowBenign,
+		})
+		require.NoError(t, err)
+		require.True(t, benignDecision.Allowed)
+		require.False(t, benignDecision.Blocked)
 	})
 
 	t.Run("shallow legitimate payloads still extract text and detect empty base64 image", func(t *testing.T) {
@@ -103,6 +161,7 @@ func TestP04DeepNestedJSONWalkersBounded(t *testing.T) {
 			ContentModerationProtocolAnthropicMessages,
 			[]byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hello world"}]}]}`),
 		)
+		require.False(t, modIn.DepthExceeded)
 		require.Equal(t, "hello world", modIn.Text)
 	})
 }
@@ -386,6 +445,22 @@ func TestP1V07NonLateToPaidDoesNotBypassLateRecoveryWhenConcurrentlyExpired(t *t
 	require.Equal(t, OrderStatusFailed, reloaded.Status)
 	require.NotNil(t, reloaded.PaidAt)
 	require.Equal(t, "TRADE-RACE-1", reloaded.PaymentTradeNo)
+}
+
+func TestP1V07ToPaidReturnsReloadErrorInsteadOfSwallowingWebhookRetry(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	// Order ID does not exist in DB: UPDATE WHERE status='PENDING' affects 0 rows,
+	// and GetPaymentOrderByID returns an error. toPaid MUST return that error so
+	// payment gateways retry instead of treating the webhook as already processed.
+	svc := &PaymentService{entClient: client}
+	err := svc.toPaid(ctx, &PaymentOrder{
+		ID:     987654321,
+		Status: OrderStatusPending,
+	}, "TRADE-MISSING-ROW", 50, payment.TypeAlipay)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "reload order after unmatched PAID update")
 }
 
 func TestP1V07EnsurePaymentSubscriptionAssignedDetectsSubsiteDriftInsideTx(t *testing.T) {
@@ -733,6 +808,47 @@ func TestP1V08MatchByModelFamilyDeterministicOpus4Pricing(t *testing.T) {
 			require.InDeltaf(t, 25e-6, got.OutputCostPerToken, 1e-12, "iter %d model %s", iter, m)
 		}
 	}
+}
+
+func TestP1V08MatchByModelFamilySonnet46And47Isolation(t *testing.T) {
+	sonnet46Price := &LiteLLMModelPricing{
+		InputCostPerToken:  4e-6,
+		OutputCostPerToken: 20e-6,
+		LiteLLMProvider:    "anthropic",
+		Mode:               "chat",
+	}
+	sonnet47Price := &LiteLLMModelPricing{
+		InputCostPerToken:  4.5e-6,
+		OutputCostPerToken: 22.5e-6,
+		LiteLLMProvider:    "anthropic",
+		Mode:               "chat",
+	}
+
+	pricingMap := map[string]*LiteLLMModelPricing{
+		"claude-sonnet-4-6": sonnet46Price,
+		"claude-sonnet-4-7": sonnet47Price,
+	}
+	ps := &PricingService{
+		pricingData:          pricingMap,
+		pricingKeys:          buildSortedPricingKeys(pricingMap),
+		pricingKeysSourceLen: len(pricingMap),
+	}
+
+	for _, m := range []string{"claude-sonnet-4-6", "claude-sonnet-4-6-custom"} {
+		got := ps.GetModelPricing(m)
+		require.NotNilf(t, got, "model %s must match claude-sonnet-4-6 catalog card", m)
+		require.InDeltaf(t, 4e-6, got.InputCostPerToken, 1e-12, "model %s", m)
+		require.InDeltaf(t, 20e-6, got.OutputCostPerToken, 1e-12, "model %s", m)
+	}
+	for _, m := range []string{"claude-sonnet-4-7", "claude-sonnet-4-7-custom"} {
+		got := ps.GetModelPricing(m)
+		require.NotNilf(t, got, "model %s must match claude-sonnet-4-7 catalog card", m)
+		require.InDeltaf(t, 4.5e-6, got.InputCostPerToken, 1e-12, "model %s", m)
+		require.InDeltaf(t, 22.5e-6, got.OutputCostPerToken, 1e-12, "model %s", m)
+	}
+
+	// claude-sonnet-4-20250514 belongs to sonnet-4 whose exclude list blocks 4.6/4.7 cards.
+	require.Nil(t, ps.GetModelPricing("claude-sonnet-4-20250514"), "sonnet-4 must NOT match claude-sonnet-4-6 or 4-7 cards")
 }
 
 // --- P1-V03: Gemini cachedContents multipliers & bonus_only fixed charge ---

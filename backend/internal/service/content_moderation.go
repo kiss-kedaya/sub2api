@@ -361,8 +361,9 @@ type ContentModerationCheckInput struct {
 }
 
 type ContentModerationInput struct {
-	Text   string
-	Images []string
+	Text          string
+	Images        []string
+	DepthExceeded bool
 }
 
 func (in *ContentModerationInput) Normalize() {
@@ -939,6 +940,32 @@ func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestCo
 	return &TestContentModerationAPIKeysResult{Items: items, AuditResult: auditResult, ImageCount: imageCount}, nil
 }
 
+func (s *ContentModerationService) depthExceededPreBlockDecision(input ContentModerationCheckInput, cfg *ContentModerationConfig) *ContentModerationDecision {
+	s.recordPreBlockSyncMetric(0, ContentModerationActionKeywordBlock)
+	statusCode := cfg.BlockStatus
+	if statusCode == 0 {
+		statusCode = http.StatusBadRequest
+	}
+	scores := map[string]float64{contentModerationKeywordCategory: 1.0}
+	slog.Info("content_moderation.depth_exceeded_block",
+		"user_id", input.UserID,
+		"api_key_id", input.APIKeyID,
+		"group_id", contentModerationLogGroupID(input.GroupID),
+		"endpoint", input.Endpoint,
+		"protocol", input.Protocol)
+	return &ContentModerationDecision{
+		Allowed:         false,
+		Blocked:         true,
+		Flagged:         true,
+		Message:         cfg.BlockMessage,
+		StatusCode:      statusCode,
+		HighestCategory: contentModerationKeywordCategory,
+		HighestScore:    1.0,
+		CategoryScores:  scores,
+		Action:          ContentModerationActionKeywordBlock,
+	}
+}
+
 func (s *ContentModerationService) Check(ctx context.Context, input ContentModerationCheckInput) (*ContentModerationDecision, error) {
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	if s == nil || s.settingRepo == nil || s.repo == nil {
@@ -1044,6 +1071,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		return allow, nil
 	}
 	content := ExtractContentModerationInput(input.Protocol, input.Body)
+	if content.DepthExceeded && cfg.Mode == ContentModerationModePreBlock {
+		return s.depthExceededPreBlockDecision(input, cfg), nil
+	}
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
 			"user_id", input.UserID,
@@ -1065,7 +1095,11 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"image_count", len(content.Images))
 	hashText := moderationDecisionHash(content.Hash(), cfg)
 	if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
-		if keyword, hit := runtimeSnapshot.matchBlockedKeyword(extractContentModerationKeywordText(input.Protocol, input.Body)); hit {
+		keywordInput := extractContentModerationInput(input.Protocol, input.Body, false)
+		if keywordInput.DepthExceeded && cfg.Mode == ContentModerationModePreBlock {
+			return s.depthExceededPreBlockDecision(input, cfg), nil
+		}
+		if keyword, hit := runtimeSnapshot.matchBlockedKeyword(keywordInput.Text); hit {
 			scores := map[string]float64{contentModerationKeywordCategory: 1.0}
 			if cfg.Mode == ContentModerationModePreBlock {
 				s.recordPreBlockSyncMetric(0, ContentModerationActionKeywordBlock)

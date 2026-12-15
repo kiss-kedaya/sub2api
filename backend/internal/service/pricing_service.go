@@ -2245,6 +2245,8 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 				"claude-opus-4-9", "claude-opus-4.9",
 			},
 		},
+		{name: "sonnet-4.7", match: []string{"claude-sonnet-4-7", "claude-sonnet-4.7"}},
+		{name: "sonnet-4.6", match: []string{"claude-sonnet-4-6", "claude-sonnet-4.6"}},
 		{name: "sonnet-4.5", match: []string{"claude-sonnet-4-5", "claude-sonnet-4.5"}},
 		{
 			name:  "sonnet-4",
@@ -2297,6 +2299,10 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 			}
 		case strings.Contains(model, "sonnet"):
 			switch {
+			case strings.Contains(model, "4.7") || strings.Contains(model, "4-7"):
+				fallbackName = "sonnet-4.7"
+			case strings.Contains(model, "4.6") || strings.Contains(model, "4-6"):
+				fallbackName = "sonnet-4.6"
 			case strings.Contains(model, "4.5") || strings.Contains(model, "4-5"):
 				fallbackName = "sonnet-4.5"
 			case strings.Contains(model, "3-5") || strings.Contains(model, "3.5"):

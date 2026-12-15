@@ -405,7 +405,10 @@ func (s *PaymentService) toPaid(ctx context.Context, o *PaymentOrder, tradeNo st
 		}
 		if c == 0 {
 			cur, reloadErr := GetPaymentOrderByID(ctx, s.entClient, o.ID)
-			if reloadErr == nil && cur != nil {
+			if reloadErr != nil {
+				return fmt.Errorf("reload order after unmatched PAID update: %w", reloadErr)
+			}
+			if cur != nil {
 				if cur.Status == OrderStatusCancelled || cur.Status == OrderStatusExpired ||
 					(cur.Status == OrderStatusFailed && cur.PaidAt == nil && !isSubsiteDriftBlockedReasonPtr(cur.FailedReason)) {
 					return s.toPaid(ctx, cur, tradeNo, paid, pk)

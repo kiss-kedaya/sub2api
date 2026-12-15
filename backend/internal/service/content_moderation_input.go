@@ -25,6 +25,13 @@ func extractContentModerationKeywordText(protocol string, body []byte) string {
 
 type moderationTextCollector struct {
 	filterReminders bool
+	depthExceeded   *bool
+}
+
+func (collector moderationTextCollector) markDepthExceeded() {
+	if collector.depthExceeded != nil {
+		*collector.depthExceeded = true
+	}
 }
 
 type moderationTopFields struct {
@@ -198,7 +205,8 @@ func responsesSpanMayBeDisplayUser(body []byte, start, end int) bool {
 }
 
 func extractContentModerationInput(protocol string, body []byte, filterReminders bool) ContentModerationInput {
-	collector := moderationTextCollector{filterReminders: filterReminders}
+	var depthExceeded bool
+	collector := moderationTextCollector{filterReminders: filterReminders, depthExceeded: &depthExceeded}
 	if len(body) == 0 || !validJSON(body) {
 		return ContentModerationInput{}
 	}
@@ -207,7 +215,7 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 	if protocol == ContentModerationProtocolTypeSafeSystemOne {
 		// System One carries no client-harness reminder blocks, so a literal
 		// <system-reminder> is ordinary user text and must never be skipped.
-		moderationTextCollector{}.collectSystemOneInput(body, &parts)
+		moderationTextCollector{depthExceeded: &depthExceeded}.collectSystemOneInput(body, &parts)
 	} else if fields, ok := scanModerationTopFields(body, protocol, true); ok {
 		switch protocol {
 		case ContentModerationProtocolAnthropicMessages:
@@ -269,8 +277,9 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 		text = strings.Clone(text)
 	}
 	out := ContentModerationInput{
-		Text:   text,
-		Images: normalizeModerationImages(images),
+		Text:          text,
+		Images:        normalizeModerationImages(images),
+		DepthExceeded: depthExceeded,
 	}
 	if filterReminders {
 		out.Normalize()
@@ -326,7 +335,11 @@ func (collector moderationTextCollector) collectSystemOneText(value gjson.Result
 }
 
 func (collector moderationTextCollector) collectSystemOneTextDepth(value gjson.Result, parts *[]string, depth int) {
-	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
+	if !value.Exists() {
+		return
+	}
+	if depth >= maxContentModerationJSONWalkDepth {
+		collector.markDepthExceeded()
 		return
 	}
 	switch {
@@ -450,7 +463,11 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 }
 
 func (collector moderationTextCollector) collectAnthropicUserContentValueDepth(value gjson.Result, parts *[]string, images *[]string, depth int) {
-	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
+	if !value.Exists() {
+		return
+	}
+	if depth >= maxContentModerationJSONWalkDepth {
+		collector.markDepthExceeded()
 		return
 	}
 	switch {
@@ -728,7 +745,11 @@ func (collector moderationTextCollector) collectContentValue(value gjson.Result,
 }
 
 func (collector moderationTextCollector) collectContentValueDepth(value gjson.Result, parts *[]string, images *[]string, depth int) {
-	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
+	if !value.Exists() {
+		return
+	}
+	if depth >= maxContentModerationJSONWalkDepth {
+		collector.markDepthExceeded()
 		return
 	}
 	switch {

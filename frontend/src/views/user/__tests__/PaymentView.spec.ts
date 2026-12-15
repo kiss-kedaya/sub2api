@@ -969,6 +969,45 @@ describe('PaymentView subscription confirmation amounts', () => {
     expect(text).toContain(total)
     expect(wrapper.findAll('button').some(button => button.text().includes(total))).toBe(true)
   })
+
+  it('does not multiply CNY plan price on CNY gateway when subscription FX rate is enabled', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+      },
+      method: {
+        currency: 'CNY',
+      },
+      plan: {
+        price: 99,
+        currency: 'CNY',
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain(formatPaymentAmount(99, 'CNY'))
+    expect(text).not.toContain(formatPaymentAmount(707.85, 'CNY'))
+    const submitBtn = wrapper.findAll('button').find(button => button.text().includes('payment.createOrder'))
+    expect(submitBtn?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('marks incompatible currency payment methods unavailable and disables submit', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+      },
+      method: {
+        currency: 'JPY',
+      },
+      plan: {
+        price: 29,
+        currency: 'USD',
+      },
+    })
+
+    const submitBtn = wrapper.findAll('button').find(button => button.text().includes('payment.createOrder'))
+    expect(submitBtn?.attributes('disabled')).toBeDefined()
+  })
 })
 
 describe('PaymentView payment recovery', () => {

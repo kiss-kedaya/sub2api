@@ -1092,10 +1092,31 @@ function ceilPaymentAmount(value: number, currency: string): number {
   return Math.ceil(value * factor) / factor
 }
 
-function subscriptionPaymentAmountForCurrency(value: number, currency: string): number {
+function effectiveSubscriptionPlanCurrency(planCurrency?: string | null): string | null {
+  const raw = String(planCurrency || '').trim().toUpperCase()
+  if (!raw) {
+    return subscriptionUsdToCnyRate.value > 0 ? 'USD' : DEFAULT_PAYMENT_CURRENCY
+  }
+  return /^[A-Z]{3}$/.test(raw) ? raw : null
+}
+
+function isSubscriptionCurrencyCompatible(gatewayCurrency: string, planCurrency?: string | null): boolean {
+  const effectivePlan = effectiveSubscriptionPlanCurrency(planCurrency)
+  if (!effectivePlan) return false
+  const normGateway = normalizePaymentCurrency(gatewayCurrency)
+  if (effectivePlan === normGateway) return true
+  return effectivePlan === 'USD' && normGateway === DEFAULT_PAYMENT_CURRENCY && subscriptionUsdToCnyRate.value > 0
+}
+
+function subscriptionPaymentAmountForCurrency(value: number, currency: string, planCurrency?: string | null): number {
+  const normGateway = normalizePaymentCurrency(currency)
+  const effectivePlan = effectiveSubscriptionPlanCurrency(planCurrency)
   const rate = subscriptionUsdToCnyRate.value
-  if (rate <= 0 || currency !== DEFAULT_PAYMENT_CURRENCY) return roundPaymentAmount(value, currency)
-  return roundPaymentAmount(value * rate, currency)
+  if (effectivePlan === normGateway) return roundPaymentAmount(value, normGateway)
+  if (effectivePlan === 'USD' && normGateway === DEFAULT_PAYMENT_CURRENCY && rate > 0) {
+    return roundPaymentAmount(value * rate, normGateway)
+  }
+  return roundPaymentAmount(value, normGateway)
 }
 
 function formatSelectedPaymentAmount(value: number): string {
@@ -1103,7 +1124,9 @@ function formatSelectedPaymentAmount(value: number): string {
 }
 
 function formatSelectedSubscriptionPaymentAmount(value: number): string {
-  return formatSelectedPaymentAmount(subscriptionPaymentAmountForCurrency(value, selectedCurrency.value))
+  return formatSelectedPaymentAmount(
+    subscriptionPaymentAmountForCurrency(value, selectedCurrency.value, selectedPlan.value?.currency)
+  )
 }
 
 const methodOptions = computed<PaymentMethodOption[]>(() =>
@@ -1153,7 +1176,7 @@ const canSubmit = computed(() =>
 
 const subPaymentAmount = computed(() => {
   const price = selectedPlan.value?.price ?? 0
-  return subscriptionPaymentAmountForCurrency(price, selectedCurrency.value)
+  return subscriptionPaymentAmountForCurrency(price, selectedCurrency.value, selectedPlan.value?.currency)
 })
 
 const subFeeAmount = computed(() => {
@@ -1166,16 +1189,17 @@ const subTotalAmount = computed(() => {
   return roundPaymentAmount(subPaymentAmount.value + subFeeAmount.value, selectedCurrency.value)
 })
 
-function subscriptionTotalAmountForCurrency(value: number, currency: string): number {
-  const paymentAmount = subscriptionPaymentAmountForCurrency(value, currency)
+function subscriptionTotalAmountForCurrency(value: number, currency: string, planCurrency?: string | null): number {
+  const paymentAmount = subscriptionPaymentAmountForCurrency(value, currency, planCurrency)
   if (feeRate.value <= 0 || paymentAmount <= 0) return paymentAmount
   const fee = ceilPaymentAmount((paymentAmount * feeRate.value) / 100, currency)
   return roundPaymentAmount(paymentAmount + fee, currency)
 }
 
-// Subscription-specific: method options based on gateway pay amount
+// Subscription-specific: method options based on gateway currency compatibility and pay amount
 const subMethodOptions = computed<PaymentMethodOption[]>(() => {
   const price = selectedPlan.value?.price ?? 0
+  const planCurrency = selectedPlan.value?.currency
   return enabledMethods.value.map((type) => {
     const ml = visibleMethods.value[type]
     const currency = normalizePaymentCurrency(ml?.currency)
@@ -1183,13 +1207,16 @@ const subMethodOptions = computed<PaymentMethodOption[]>(() => {
       type,
       display_name: ml?.display_name,
       fee_rate: methodRechargeFeeRate(type),
-      available: ml?.available !== false && amountFitsMethod(subscriptionTotalAmountForCurrency(price, currency), type),
+      available: ml?.available !== false
+        && isSubscriptionCurrencyCompatible(currency, planCurrency)
+        && amountFitsMethod(subscriptionTotalAmountForCurrency(price, currency, planCurrency), type),
     }
   })
 })
 
 const canSubmitSubscription = computed(() =>
   selectedPlan.value !== null
+    && isSubscriptionCurrencyCompatible(selectedCurrency.value, selectedPlan.value.currency)
     && amountFitsMethod(subTotalAmount.value, selectedMethod.value)
     && selectedLimit.value?.available !== false
 )
@@ -1260,7 +1287,7 @@ async function handleSubmitRecharge() {
 }
 
 async function confirmSubscribe() {
-  if (!subscriptionTabAllowed.value || !selectedPlan.value || submitting.value) return
+  if (!subscriptionTabAllowed.value || !canSubmitSubscription.value || !selectedPlan.value || submitting.value) return
   await createOrder(selectedPlan.value.price, 'subscription', selectedPlan.value.id)
 }
 
