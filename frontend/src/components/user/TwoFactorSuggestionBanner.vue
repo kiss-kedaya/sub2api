@@ -7,8 +7,6 @@
       color: 'neutral',
       variant: 'ghost',
       size: 'sm',
-      title: t('twoFactorSuggestion.dismiss'),
-      'aria-label': t('twoFactorSuggestion.dismiss'),
     }"
     data-test="two-factor-suggestion"
     :ui="{

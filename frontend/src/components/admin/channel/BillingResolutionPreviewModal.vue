@@ -285,7 +285,7 @@ const form = reactive({
   response_model: '',
   image_size: '',
   video_resolution: '',
-  account_id: '' as string | number,
+  account_id: '',
 })
 
 const loading = ref(false)
