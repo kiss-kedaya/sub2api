@@ -527,7 +527,7 @@ func TestOpenAIStreamTerminalEvents_SIWCRelayRouteAndPreOutputBreak(t *testing.T
 	status, shouldDisable := svc.handleOpenAIStreamTerminalAccountSideEffects(c, acc, codexCapSSE, "User codex supports text, image, and file input.", nil, "gpt-6.3-astra")
 	require.Equal(t, http.StatusBadRequest, status)
 	require.False(t, shouldDisable)
-	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+	require.Equal(t, uint32(OpenAISIWCCapabilityAudioVideo), cache.siwcMap[acc.ID])
 	require.Zero(t, repo.setErrorCalls)
 
 	statusRoute, disableRoute := svc.handleOpenAIStreamTerminalAccountSideEffects(c, acc, codexRouteSSE, "当前账号的请求路径已关闭", nil, "gpt-6.3-astra")
