@@ -3509,19 +3509,11 @@ func (r *subsiteRepository) IssueSubsiteRedeemCodesAtomic(ctx context.Context, i
 }
 
 func parseSubsiteRedeemCodeFundingSource(subsiteID int64, sourceRef string) (string, error) {
-	if subsiteID <= 0 {
+	funding, ok := service.ParseSubsiteRedeemCodeFundingSource(subsiteID, sourceRef)
+	if !ok {
 		return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
 	}
-	ref := strings.TrimSpace(sourceRef)
-	balPrefix := fmt.Sprintf("subsite:%d:fund:balance:", subsiteID)
-	if strings.HasPrefix(ref, balPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, balPrefix)) != "" {
-		return "balance", nil
-	}
-	commPrefix := fmt.Sprintf("subsite:%d:fund:commission:", subsiteID)
-	if strings.HasPrefix(ref, commPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, commPrefix)) != "" {
-		return "commission", nil
-	}
-	return "", infraerrors.BadRequest("INVALID_REDEEM_FUNDING_SOURCE", "redeem code has unrecognized funding source")
+	return funding, nil
 }
 
 func (r *subsiteRepository) RevokeUnusedSubsiteRedeemCodeAtomic(ctx context.Context, subsiteID, ownerUserID, codeID int64, refundTarget string, refID string) (decimal.Decimal, error) {
