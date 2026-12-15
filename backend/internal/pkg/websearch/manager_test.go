@@ -298,9 +298,21 @@ func TestNewHTTPClient_NoProxy(t *testing.T) {
 }
 
 func TestNewHTTPClient_InvalidProxy(t *testing.T) {
-	_, err := newHTTPClient("://bad-url")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "invalid proxy URL")
+	for _, bad := range []string{
+		"://bad-url",
+		"ftp://proxy.example.com:8080",
+		"file:///etc/passwd",
+		"http://",
+		"enc:v1:opaque-secret",
+		"mh_token_not_url",
+		"http://proxy.example.com:8080\r\nX-Inject: 1",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			_, err := newHTTPClient(bad)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "invalid proxy URL")
+		})
+	}
 }
 
 func TestNewHTTPClient_ValidHTTPProxy(t *testing.T) {

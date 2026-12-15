@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
@@ -146,28 +148,76 @@ func TestCreateGrokHTTPAndSSOClients_BlockPrivateHostsProxySSRFAndRedirects(t *t
 	defer privateServer.Close()
 
 	// Direct private target blocked + noRedirect blocks redirects.
-	directClient, err := createGrokHTTPClient("", true)
+	directClient, err := createGrokHTTPClient("", true, false)
 	require.NoError(t, err)
 	require.ErrorIs(t, directClient.CheckRedirect(nil, nil), http.ErrUseLastResponse)
 	_, err = directClient.Get(privateServer.URL)
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
 	require.Zero(t, hits)
 
-	// Private proxy hop blocked + redirect guard enforced when noRedirect=false.
-	proxiedClient, err := createGrokHTTPClient(privateServer.URL, false)
+	// Private proxy hop blocked when allowPrivateProxy=false + redirect guard enforced when noRedirect=false.
+	proxiedClient, err := createGrokHTTPClient(privateServer.URL, false, false)
 	require.NoError(t, err)
 	require.NotNil(t, proxiedClient.CheckRedirect)
 	privReq := httptest.NewRequest(http.MethodGet, "https://127.0.0.1/steal", nil)
 	require.ErrorIs(t, proxiedClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
-	_, err = proxiedClient.Get("https://accounts.x.ai/api/rpc")
+	_, err = proxiedClient.Get("http://93.184.216.34/api/rpc")
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
 	require.Zero(t, hits)
 
-	// SSO HTTP client blocks private proxy hop and redirects.
-	ssoClient, err := createGrokSSOHTTPClient(privateServer.URL)
+	// SSO HTTP client blocks private proxy hop when allowPrivateProxy=false and blocks redirects.
+	ssoClient, err := createGrokSSOHTTPClient(privateServer.URL, false)
 	require.NoError(t, err)
 	require.ErrorIs(t, ssoClient.CheckRedirect(nil, nil), http.ErrUseLastResponse)
-	_, err = ssoClient.Get("https://accounts.x.ai/api/rpc")
+	_, err = ssoClient.Get("http://93.184.216.34/api/rpc")
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
 	require.Zero(t, hits)
+}
+
+func TestGrokOAuthClient_AllowPrivateProxyPolicyAndPublicOnlyOverride(t *testing.T) {
+	hits := 0
+	privateProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer privateProxy.Close()
+
+	// Policy helper honors allow_private_hosts for main site and forces false on HTTPUpstreamPublicHostsOnly.
+	mainClient := repoMustType[*grokOAuthClient](t, NewGrokOAuthClientWithConfig(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true},
+		},
+	}))
+	require.True(t, mainClient.allowPrivateProxyForContext(context.Background()))
+	require.False(t, mainClient.allowPrivateProxyForContext(service.WithHTTPUpstreamPublicHostsOnly(context.Background())))
+
+	strictClient := repoMustType[*grokOAuthClient](t, NewGrokOAuthClientWithConfig(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: false},
+		},
+	}))
+	require.False(t, strictClient.allowPrivateProxyForContext(context.Background()))
+
+	// With allowPrivateProxy=true, both createGrokHTTPClient and createGrokSSOHTTPClient allow
+	// a private proxy hop to a public target, while still blocking private targets and redirects.
+	httpClient, err := createGrokHTTPClient(privateProxy.URL, false, true)
+	require.NoError(t, err)
+	resp, err := httpClient.Get("http://93.184.216.34/public")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, 1, hits)
+	_, err = httpClient.Get("http://127.0.0.1:9999/internal")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, 1, hits)
+
+	ssoClient, err := createGrokSSOHTTPClient(privateProxy.URL, true)
+	require.NoError(t, err)
+	require.ErrorIs(t, ssoClient.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+	resp2, err := ssoClient.Get("http://93.184.216.34/public")
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, 2, hits)
+	_, err = ssoClient.Get("http://169.254.169.254/latest/meta-data")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, 2, hits)
 }

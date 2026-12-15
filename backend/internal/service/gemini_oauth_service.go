@@ -365,7 +365,8 @@ func (s *GeminiOAuthService) FetchGoogleOneTier(ctx context.Context, accessToken
 	// Use Drive API to infer tier from storage quota (requires drive.readonly scope)
 	logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] Calling Drive API for storage quota...")
 
-	storageInfo, err := s.driveClient.GetStorageQuota(ctx, accessToken, proxyURL)
+	driveCtx := geminicli.WithDriveAllowPrivateProxy(ctx, s.allowPrivateHostsForContext(ctx))
+	storageInfo, err := s.driveClient.GetStorageQuota(driveCtx, accessToken, proxyURL)
 	if err != nil {
 		// Check if it's a 403 (scope not granted)
 		if strings.Contains(err.Error(), "status 403") {

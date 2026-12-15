@@ -22,6 +22,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
@@ -413,22 +414,54 @@ func TestP0_6_GeminiOAuthPublicHostsOnlyAndFailClosedProxy(t *testing.T) {
 
 type p0SecurityRecordingUpstream struct {
 	HTTPUpstream
-	calls int
-	reqs  []*http.Request
-	resp  *http.Response
+	calls    int
+	reqs     []*http.Request
+	proxies  []string
+	resp     *http.Response
+	respBody string
 }
 
-func (r *p0SecurityRecordingUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (r *p0SecurityRecordingUpstream) Do(req *http.Request, proxyURL string, _ int64, _ int) (*http.Response, error) {
 	r.calls++
 	r.reqs = append(r.reqs, req)
+	r.proxies = append(r.proxies, proxyURL)
 	if r.resp != nil {
 		return r.resp, nil
+	}
+	body := r.respBody
+	if body == "" {
+		body = `{"success":true,"result":[{"name":"@cf/meta/llama-3"}],"result_info":{"total_count":1,"count":1}}`
 	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": {"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"success":true,"result":[{"name":"@cf/meta/llama-3"}],"result_info":{"total_count":1,"count":1}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
+}
+
+func (r *p0SecurityRecordingUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return r.Do(req, proxyURL, accountID, concurrency)
+}
+
+type p0RecordingDriveClient struct {
+	allowPrivateFlags []bool
+}
+
+func (d *p0RecordingDriveClient) GetStorageQuota(ctx context.Context, _, _ string) (*geminicli.DriveStorageInfo, error) {
+	d.allowPrivateFlags = append(d.allowPrivateFlags, geminicli.DriveAllowPrivateProxyFromContext(ctx))
+	return &geminicli.DriveStorageInfo{Limit: StorageTierAIPremium, Usage: 1024}, nil
+}
+
+type p0StubProxyRepo struct {
+	ProxyRepository
+	proxies map[int64]*Proxy
+}
+
+func (r *p0StubProxyRepo) GetByID(_ context.Context, id int64) (*Proxy, error) {
+	if p, ok := r.proxies[id]; ok {
+		return p, nil
+	}
+	return nil, ErrProxyNotFound
 }
 
 func TestP0_6_CloudflareModelSyncGuardsAndFailClosedProxy(t *testing.T) {
@@ -557,6 +590,165 @@ func TestP0_6_ContentTypeClamping(t *testing.T) {
 	require.Equal(t, "audio/wav", resolveDeepSeekMediaStreamContentType(DeepSeekToolsPathTTS, http.Header{"Content-Type": {"audio/wav"}}))
 	require.Equal(t, "application/json", resolveDeepSeekMediaStreamContentType(DeepSeekToolsPathOCR, http.Header{"Content-Type": {"image/svg+xml"}}))
 	require.Equal(t, "text/event-stream", resolveDeepSeekMediaStreamContentType(DeepSeekToolsPathOCR, http.Header{"Content-Type": {"text/event-stream"}}))
+}
+
+func TestP0_6_AdminProxyQualityAllowsMainSitePrivateProxyAndBlocksPrivateTarget(t *testing.T) {
+	hits := 0
+	privateProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer privateProxy.Close()
+
+	// Main-site allow_private_hosts=true permits private proxy hop for public targets,
+	// while still blocking private/loopback targets and redirects.
+	mainSvc := &adminServiceImpl{
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true},
+			},
+		},
+	}
+	client, err := mainSvc.newProxyQualityHTTPClient(context.Background(), privateProxy.URL)
+	require.NoError(t, err)
+	require.ErrorIs(t, client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+
+	pubReq, err := http.NewRequest(http.MethodGet, "http://93.184.216.34/public", nil)
+	require.NoError(t, err)
+	resp, err := client.Do(pubReq)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, 1, hits)
+
+	privReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/internal", nil)
+	require.NoError(t, err)
+	_, err = client.Do(privReq)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, 1, hits)
+
+	// HTTPUpstreamPublicHostsOnly overrides AllowPrivateHosts and blocks the private proxy hop.
+	publicOnlyClient, err := mainSvc.newProxyQualityHTTPClient(WithHTTPUpstreamPublicHostsOnly(context.Background()), privateProxy.URL)
+	require.NoError(t, err)
+	_, err = publicOnlyClient.Do(pubReq)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, 1, hits)
+
+	// AllowPrivateHosts=false blocks the private proxy hop.
+	strictSvc := &adminServiceImpl{
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: false},
+			},
+		},
+	}
+	strictClient, err := strictSvc.newProxyQualityHTTPClient(context.Background(), privateProxy.URL)
+	require.NoError(t, err)
+	_, err = strictClient.Do(pubReq)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Equal(t, 1, hits)
+}
+
+func TestP0_6_GeminiOAuthDriveAllowPrivateProxyPolicy(t *testing.T) {
+	driveStub := &p0RecordingDriveClient{}
+	mainSvc := NewGeminiOAuthService(nil, nil, nil, driveStub, &config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true},
+		},
+	})
+
+	// 1. Main-site account with AllowPrivateHosts=true -> AllowPrivateProxy=true.
+	mainAcc := &Account{
+		ID:       510,
+		Platform: PlatformGemini,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"oauth_type":   "google_one",
+			"access_token": "tok-main",
+		},
+	}
+	_, _, _, err := mainSvc.RefreshAccountGoogleOneTier(context.Background(), mainAcc)
+	require.NoError(t, err)
+
+	// 2. Subsite account (SubsiteID != nil) -> AllowPrivateProxy=false even when main site allows private hosts.
+	subID := int64(12)
+	subAcc := &Account{
+		ID:        511,
+		SubsiteID: &subID,
+		Platform:  PlatformGemini,
+		Type:      AccountTypeOAuth,
+		Credentials: map[string]any{
+			"oauth_type":   "google_one",
+			"access_token": "tok-sub",
+		},
+	}
+	_, _, _, err = mainSvc.RefreshAccountGoogleOneTier(context.Background(), subAcc)
+	require.NoError(t, err)
+
+	// 3. Explicit HTTPUpstreamPublicHostsOnly(ctx) -> AllowPrivateProxy=false.
+	_, _, err = mainSvc.FetchGoogleOneTier(WithHTTPUpstreamPublicHostsOnly(context.Background()), "tok-pub", "")
+	require.NoError(t, err)
+
+	// 4. AllowPrivateHosts=false -> AllowPrivateProxy=false.
+	strictSvc := NewGeminiOAuthService(nil, nil, nil, driveStub, &config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: false},
+		},
+	})
+	_, _, err = strictSvc.FetchGoogleOneTier(context.Background(), "tok-strict", "")
+	require.NoError(t, err)
+
+	require.Equal(t, []bool{true, false, false, false}, driveStub.allowPrivateFlags)
+}
+
+func TestP0_6_SyncUpstreamModelCatalogResolvesProxyFromRepo(t *testing.T) {
+	proxyID := int64(77)
+	proxyRepo := &p0StubProxyRepo{
+		proxies: map[int64]*Proxy{
+			proxyID: {ID: proxyID, Protocol: "http", Host: "proxy.example.com", Port: 8080},
+		},
+	}
+	upstream := &p0SecurityRecordingUpstream{
+		respBody: `{"data":[{"id":"gpt-5"}]}`,
+	}
+	svc := &AccountTestService{
+		cfg:          &config.Config{},
+		httpUpstream: upstream,
+		geminiTokenProvider: &GeminiTokenProvider{
+			geminiOAuthService: &GeminiOAuthService{proxyRepo: proxyRepo},
+		},
+	}
+	acc := &Account{
+		ID:       610,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		ProxyID:  &proxyID, // Proxy == nil, must resolve via proxyRepo
+		Credentials: map[string]any{
+			"api_key":  "openai-test-key",
+			"base_url": "https://api.example.com",
+		},
+	}
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), acc)
+	require.NoError(t, err)
+	require.Contains(t, catalog.Models, "gpt-5")
+	require.GreaterOrEqual(t, upstream.calls, 1)
+	require.Equal(t, "http://proxy.example.com:8080", upstream.proxies[0])
+	callsAfterFirst := upstream.calls
+
+	// Unknown ProxyID must still fail closed before calling upstream.
+	missingID := int64(999)
+	accMissing := &Account{
+		ID:       611,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		ProxyID:  &missingID,
+		Credentials: map[string]any{
+			"api_key":  "openai-test-key",
+			"base_url": "https://api.example.com",
+		},
+	}
+	_, err = svc.SyncUpstreamModelCatalog(context.Background(), accMissing)
+	require.Error(t, err)
+	require.Equal(t, callsAfterFirst, upstream.calls)
 }
 
 // --- P1-V06 Regression Tests ---

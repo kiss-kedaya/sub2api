@@ -259,7 +259,7 @@ func (s *AccountTestService) FetchUpstreamSupportedModels(ctx context.Context, a
 // untouched.
 func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
 	if account != nil && account.ProxyID != nil {
-		if _, err := ResolveAccountProxyURL(ctx, account, nil); err != nil {
+		if _, err := s.resolveUpstreamModelsProxyURL(ctx, account); err != nil {
 			return nil, newUpstreamModelSyncUpstreamError("Failed to resolve account proxy", err)
 		}
 	}
