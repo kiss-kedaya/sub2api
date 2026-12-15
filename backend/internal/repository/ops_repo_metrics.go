@@ -339,21 +339,21 @@ ORDER BY 1 ASC`
 	loaded := make([]*service.OpsSystemMetricsTrendPoint, 0, 128)
 	for rows.Next() {
 		var (
-			bucket        time.Time
-			cpuAvg        sql.NullFloat64
-			cpuPeak       sql.NullFloat64
-			memPctAvg     sql.NullFloat64
-			memPctPeak    sql.NullFloat64
-			memUsedMB     sql.NullInt64
-			memTotalMB    sql.NullInt64
-			goroutines    sql.NullInt64
-			dbActive      sql.NullInt64
-			dbIdle        sql.NullInt64
-			dbWaiting     sql.NullInt64
-			redisTotal    sql.NullInt64
-			redisIdle     sql.NullInt64
-			queueDepth    sql.NullInt64
-			sampleCount   int64
+			bucket      time.Time
+			cpuAvg      sql.NullFloat64
+			cpuPeak     sql.NullFloat64
+			memPctAvg   sql.NullFloat64
+			memPctPeak  sql.NullFloat64
+			memUsedMB   sql.NullInt64
+			memTotalMB  sql.NullInt64
+			goroutines  sql.NullInt64
+			dbActive    sql.NullInt64
+			dbIdle      sql.NullInt64
+			dbWaiting   sql.NullInt64
+			redisTotal  sql.NullInt64
+			redisIdle   sql.NullInt64
+			queueDepth  sql.NullInt64
+			sampleCount int64
 		)
 		if err := rows.Scan(
 			&bucket,
