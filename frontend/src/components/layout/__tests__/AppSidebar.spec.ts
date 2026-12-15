@@ -1232,4 +1232,20 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(svgIcon.html()).not.toContain('alert(1)')
     wrapper.unmount()
   })
+
+  it('defines distinct three-step depth for light active pills while preserving dark matte-carbon active styling', () => {
+    // Light mode active pill: elevated white surface, crisp shadow/ring, primary accent bar & icon, mirrored to mobile drawer
+    expect(componentSource).toContain("html:not(.dark) .console-sidebar [data-slot='link'][aria-current='page']")
+    expect(componentSource).toContain("html:not(.dark) .console-sidebar-drawer [data-slot='link'][aria-current='page']")
+    expect(componentSource).toContain('background-color: var(--signal-nav-active, #ffffff) !important;')
+    expect(componentSource).toContain("html:not(.dark) .console-sidebar:not([data-collapsed='true']) [data-slot='link'][aria-current='page']::after")
+    expect(componentSource).toContain('color: var(--ui-primary) !important;')
+
+    // Hover feedback stays gated behind fine-pointer hover capability
+    expect(componentSource).toMatch(/@media \(hover: hover\) and \(pointer: fine\)[\s\S]*?:not\(\[aria-current='page'\]\):not\(\[data-active\]\):hover/)
+
+    // Dark mode preserves matte-carbon elevated pill and highlighted icon
+    expect(componentSource).toContain("html.dark .console-sidebar [data-slot='link'][aria-current='page']")
+    expect(componentSource).toContain('box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.055), inset 0 0 0 1px rgb(255 255 255 / 0.05);')
+  })
 })

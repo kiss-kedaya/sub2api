@@ -42,9 +42,9 @@
   --ui-error: #bc3b3b;
   --ui-info: #2f63cf;
 
-  /* Frame surfaces: soft studio canvas + gently recessed sidebar rail. */
+  /* Frame surfaces: soft studio canvas + gently recessed sidebar rail so elevated white active pills read immediately. */
   --app-page-bg: color-mix(in oklab, var(--ui-color-neutral-100) 86%, #ffffff);
-  --app-sidebar-bg: color-mix(in oklab, var(--ui-color-neutral-100) 86%, var(--ui-color-neutral-200));
+  --app-sidebar-bg: color-mix(in oklab, var(--ui-color-neutral-100) 68%, var(--ui-color-neutral-200));
 
   /* Quiet depth, not a glow: hairline border defines the edge, subtle shadow separates planes. */
   --app-shadow-card: 0 1px 2px rgb(15 23 42 / 0.03), 0 4px 12px -8px rgb(15 23 42 / 0.07);
@@ -89,15 +89,15 @@
   --ui-bg-accented: #27272b;
   --ui-bg-inverted: #ededef;
 
-  --ui-border: #242427;
+  --ui-border: #2a2a2e;
   --ui-border-muted: #1c1c1e;
   --ui-border-accented: #343438;
   --ui-border-inverted: #ededef;
 
   --app-page-bg: #090909;
   --app-sidebar-bg: #0c0c0c;
-  /* Whisper top hairline rim + deep ambient shadow separates matte black planes cleanly. */
-  --app-shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.35), 0 8px 20px -12px rgb(0 0 0 / 0.65);
+  /* Crisp top hairline rim + deep ambient shadow separates matte black card planes cleanly. */
+  --app-shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.055), 0 1px 2px rgb(0 0 0 / 0.42), 0 10px 24px -12px rgb(0 0 0 / 0.72);
   --app-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 0.055), 0 8px 20px -4px rgb(0 0 0 / 0.55), 0 20px 44px -12px rgb(0 0 0 / 0.72);
   --app-shadow-dialog: inset 0 1px 0 rgb(255 255 255 / 0.065), 0 16px 36px -10px rgb(0 0 0 / 0.62), 0 36px 80px -20px rgb(0 0 0 / 0.80);
 

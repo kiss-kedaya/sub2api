@@ -41,7 +41,7 @@
           </router-link>
         </div>
 
-        <div class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card)">
+        <div class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85">
           <div class="p-4 sm:p-6">
             <div class="flex flex-col justify-between gap-3.5 sm:flex-row sm:items-start sm:gap-4">
               <div class="min-w-0">
@@ -231,8 +231,13 @@
           </div>
         </div>
 
-        <div v-if="showRechargesSkeleton" class="space-y-2.5">
-          <div v-for="i in 2" :key="i" class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
+        <div
+          v-if="showRechargesSkeleton"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) divide-y divide-default/80 dark:border-accented/85"
+        >
+          <div v-for="i in 2" :key="i" class="px-4 py-3.5 sm:px-6">
+            <div class="h-10 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60" />
+          </div>
         </div>
 
         <div v-else-if="loadingRecharges && !rechargesHydrated" class="min-h-24" aria-busy="true" />
@@ -261,7 +266,7 @@
         <div
           v-else-if="visibleRechargeItems.length === 0"
           data-testid="billing-recharges-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
           <UIcon name="i-lucide-wallet" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.rechargeRecords.empty') }}</p>
@@ -283,12 +288,16 @@
             </UButton>
           </div>
 
-          <ul class="divide-y divide-default border-y border-default">
-          <li
-            v-for="item in visibleRechargeItems"
-            :key="item.key"
-            class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px]"
+          <div
+            data-testid="billing-recharges-card"
+            class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
           >
+            <ul class="divide-y divide-default/80">
+            <li
+              v-for="item in visibleRechargeItems"
+              :key="item.key"
+              class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-[13.5px] transition-colors hover:bg-elevated/45 sm:px-6"
+            >
             <div class="flex min-w-0 flex-1 items-start gap-3">
               <div v-if="invoiceEnabled && item.order && canSelectOrderForInvoice(item.order)" class="pt-0.5">
                 <UCheckbox
@@ -404,18 +413,34 @@
                 </UButton>
               </div>
             </div>
-          </li>
-          </ul>
+            </li>
+            </ul>
+
+            <Pagination
+              v-if="paymentEnabled && orderPagination.total > 0"
+              class="bg-muted/35"
+              :page="orderPagination.page"
+              :total="orderPagination.total"
+              :page-size="orderPagination.page_size"
+              @update:page="handleOrderPageChange"
+              @update:pageSize="handleOrderPageSizeChange"
+            />
+          </div>
         </template>
 
-        <Pagination
-          v-if="paymentEnabled && orderPagination.total > 0"
-          :page="orderPagination.page"
-          :total="orderPagination.total"
-          :page-size="orderPagination.page_size"
-          @update:page="handleOrderPageChange"
-          @update:pageSize="handleOrderPageSizeChange"
-        />
+        <div
+          v-if="visibleRechargeItems.length === 0 && !showRechargesSkeleton && !(loadingRecharges && !rechargesHydrated) && paymentEnabled && orderPagination.total > 0"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
+        >
+          <Pagination
+            class="border-t-0 bg-muted/35"
+            :page="orderPagination.page"
+            :total="orderPagination.total"
+            :page-size="orderPagination.page_size"
+            @update:page="handleOrderPageChange"
+            @update:pageSize="handleOrderPageSizeChange"
+          />
+        </div>
       </section>
 
       <!-- Section 3: Invoices (rendered only while invoice_enabled is on) -->
@@ -458,8 +483,13 @@
           </div>
         </div>
 
-        <div v-if="showInvoicesSkeleton" class="space-y-2.5">
-          <div class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
+        <div
+          v-if="showInvoicesSkeleton"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) divide-y divide-default/80 dark:border-accented/85"
+        >
+          <div class="px-4 py-3.5 sm:px-6">
+            <div class="h-10 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60" />
+          </div>
         </div>
 
         <div v-else-if="loadingInvoices && !invoicesHydrated" class="min-h-14" aria-busy="true" />
@@ -488,18 +518,23 @@
         <div
           v-else-if="invoiceRecords.length === 0"
           data-testid="billing-invoices-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
           <UIcon name="i-lucide-receipt-text" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.invoices.empty') }}</p>
         </div>
 
-        <ul v-else class="divide-y divide-default border-y border-default">
-          <li
-            v-for="inv in invoiceRecords"
-            :key="inv.id"
-            class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px]"
-          >
+        <div
+          v-else
+          data-testid="billing-invoices-card"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
+        >
+          <ul class="divide-y divide-default/80">
+            <li
+              v-for="inv in invoiceRecords"
+              :key="inv.id"
+              class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-[13.5px] transition-colors hover:bg-elevated/45 sm:px-6"
+            >
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-medium text-highlighted">{{ inv.buyer_name || inv.invoice_no }}</span>
@@ -564,17 +599,33 @@
                 {{ t('billing.invoices.downloadOriginal') }}
               </UButton>
             </div>
-          </li>
-        </ul>
+            </li>
+          </ul>
 
-        <Pagination
-          v-if="invoicePagination.total > invoicePagination.page_size"
-          :page="invoicePagination.page"
-          :total="invoicePagination.total"
-          :page-size="invoicePagination.page_size"
-          @update:page="handleInvoicePageChange"
-          @update:pageSize="handleInvoicePageSizeChange"
-        />
+          <Pagination
+            v-if="invoicePagination.total > invoicePagination.page_size"
+            class="bg-muted/35"
+            :page="invoicePagination.page"
+            :total="invoicePagination.total"
+            :page-size="invoicePagination.page_size"
+            @update:page="handleInvoicePageChange"
+            @update:pageSize="handleInvoicePageSizeChange"
+          />
+        </div>
+
+        <div
+          v-if="invoiceRecords.length === 0 && !showInvoicesSkeleton && !(loadingInvoices && !invoicesHydrated) && invoicePagination.total > invoicePagination.page_size"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
+        >
+          <Pagination
+            class="border-t-0 bg-muted/35"
+            :page="invoicePagination.page"
+            :total="invoicePagination.total"
+            :page-size="invoicePagination.page_size"
+            @update:page="handleInvoicePageChange"
+            @update:pageSize="handleInvoicePageSizeChange"
+          />
+        </div>
       </section>
 
       <!-- Section 4: Full-Channel Ledger & Multi-Select Invoicing -->
@@ -599,8 +650,13 @@
           </div>
         </div>
 
-        <div v-if="showLedgerSkeleton" class="space-y-2.5">
-          <div v-for="i in 2" :key="i" class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
+        <div
+          v-if="showLedgerSkeleton"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) divide-y divide-default/80 dark:border-accented/85"
+        >
+          <div v-for="i in 2" :key="i" class="px-4 py-3.5 sm:px-6">
+            <div class="h-10 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60" />
+          </div>
         </div>
 
         <div v-else-if="loadingLedger && !ledgerHydrated" class="min-h-24" aria-busy="true" />
@@ -629,7 +685,7 @@
         <div
           v-else-if="filteredLedgerItems.length === 0"
           data-testid="billing-ledger-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
           <UIcon name="i-lucide-receipt" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.ledger.empty') }}</p>
@@ -651,13 +707,17 @@
             </UButton>
           </div>
 
-          <ul class="divide-y divide-default border-y border-default">
-          <li
-            v-for="entry in filteredLedgerItems"
-            :key="entry.key"
-            class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px] transition-colors"
-            :class="highlightEligibleRows && entry.eligible ? 'bg-primary/5 px-2 -mx-2 rounded-lg' : ''"
+          <div
+            data-testid="billing-ledger-card"
+            class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
           >
+            <ul class="divide-y divide-default/80">
+            <li
+              v-for="entry in filteredLedgerItems"
+              :key="entry.key"
+              class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-[13.5px] transition-colors hover:bg-elevated/45 sm:px-6"
+              :class="highlightEligibleRows && entry.eligible ? 'bg-primary/[0.06]' : ''"
+            >
             <div class="flex min-w-0 flex-1 items-start gap-3">
               <div v-if="invoiceEnabled && entry.eligible" class="pt-0.5">
                 <UCheckbox
@@ -717,27 +777,54 @@
                 {{ t('invoice.actions.applySingle') }}
               </UButton>
             </div>
-          </li>
-          </ul>
+            </li>
+            </ul>
+
+            <Pagination
+              v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
+              class="bg-muted/35"
+              :page="ledgerOrderPagination.page"
+              :total="ledgerOrderPagination.total"
+              :page-size="ledgerOrderPagination.page_size"
+              @update:page="handleLedgerOrderPageChange"
+              @update:pageSize="handleLedgerOrderPageSizeChange"
+            />
+
+            <Pagination
+              v-if="!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')"
+              class="bg-muted/35"
+              :page="redeemPagination.page"
+              :total="redeemPagination.total"
+              :page-size="redeemPagination.page_size"
+              @update:page="handleRedeemPageChange"
+              @update:pageSize="handleRedeemPageSizeChange"
+            />
+          </div>
         </template>
 
-        <Pagination
-          v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
-          :page="ledgerOrderPagination.page"
-          :total="ledgerOrderPagination.total"
-          :page-size="ledgerOrderPagination.page_size"
-          @update:page="handleLedgerOrderPageChange"
-          @update:pageSize="handleLedgerOrderPageSizeChange"
-        />
-
-        <Pagination
-          v-if="!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')"
-          :page="redeemPagination.page"
-          :total="redeemPagination.total"
-          :page-size="redeemPagination.page_size"
-          @update:page="handleRedeemPageChange"
-          @update:pageSize="handleRedeemPageSizeChange"
-        />
+        <div
+          v-if="filteredLedgerItems.length === 0 && !showLedgerSkeleton && !(loadingLedger && !ledgerHydrated) && ((paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment') || (!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')))"
+          class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card) dark:border-accented/85"
+        >
+          <Pagination
+            v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
+            class="border-t-0 bg-muted/35"
+            :page="ledgerOrderPagination.page"
+            :total="ledgerOrderPagination.total"
+            :page-size="ledgerOrderPagination.page_size"
+            @update:page="handleLedgerOrderPageChange"
+            @update:pageSize="handleLedgerOrderPageSizeChange"
+          />
+          <Pagination
+            v-if="!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')"
+            class="border-t-0 bg-muted/35"
+            :page="redeemPagination.page"
+            :total="redeemPagination.total"
+            :page-size="redeemPagination.page_size"
+            @update:page="handleRedeemPageChange"
+            @update:pageSize="handleRedeemPageSizeChange"
+          />
+        </div>
       </section>
     </div>
 

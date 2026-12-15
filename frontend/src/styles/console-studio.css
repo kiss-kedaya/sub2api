@@ -31,8 +31,8 @@
   --signal-command-hover: color-mix(in oklab, var(--ui-primary) 85%, #000000);
   --signal-nav-text: var(--ui-text-muted);
   --signal-nav-muted: var(--ui-text-dimmed);
-  --signal-nav-hover: color-mix(in oklab, var(--ui-bg-elevated) 60%, var(--ui-bg));
-  --signal-nav-active: var(--ui-bg-elevated);
+  --signal-nav-hover: color-mix(in oklab, var(--ui-color-neutral-200) 70%, transparent);
+  --signal-nav-active: #ffffff;
   --signal-nav-active-text: var(--ui-text-highlighted);
   --signal-nav-line: var(--ui-border);
   --signal-nav-strong: var(--ui-text-highlighted);
@@ -58,7 +58,7 @@
   --signal-surface: #121213;
   --signal-raised: #171719;
   --signal-sidebar: #0c0c0c;
-  --signal-line: #242427;
+  --signal-line: #2a2a2e;
   --signal-text: #d1d1d6;
   --signal-muted: #9e9ea4;
   --signal-accent: #61a3f5;
