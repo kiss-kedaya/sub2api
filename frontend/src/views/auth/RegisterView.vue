@@ -1423,13 +1423,20 @@ async function handleRegister(): Promise<void> {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
-  if (extractApiErrorCode(error) === 'EMAIL_FORMAT_INVALID') {
+  const code = extractApiErrorCode(error)
+  if (code === 'EMAIL_FORMAT_INVALID') {
     return t('auth.emailFormatInvalid')
   }
-  if (extractApiErrorCode(error) === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
+  if (code === 'EMAIL_SUFFIX_NOT_ALLOWED') {
+    return buildEmailSuffixNotAllowedMessage()
+  }
+  if (code === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
     return t('auth.emailDomainRegistrationLimit')
   }
-  if (extractApiErrorCode(error) === 'EMAIL_BLOCKED') {
+  if (code === 'REGISTRATION_IP_LIMIT_EXCEEDED') {
+    return t('auth.registrationIpLimitExceeded')
+  }
+  if (code === 'EMAIL_BLOCKED') {
     return t('auth.errors.EMAIL_BLOCKED')
   }
   return buildAuthErrorMessage(error, { fallback })

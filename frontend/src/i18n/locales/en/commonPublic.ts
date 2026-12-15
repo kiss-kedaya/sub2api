@@ -294,6 +294,8 @@ export default {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       EMAIL_FORMAT_INVALID: 'Invalid email address: check the length or special characters.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
+      EMAIL_SUFFIX_NOT_ALLOWED: 'This email domain is not allowed for registration.',
+      REGISTRATION_IP_LIMIT_EXCEEDED: 'Registration limit reached for this IP address. Please try again later or contact support.',
       OAUTH_BROKER_REQUIRED: 'Please restart this third-party sign-in from the login page.',
       OAUTH_DISABLED: 'This third-party sign-in method is currently disabled on this site.',
       OAUTH_CUSTOM_DIRECT_REQUIRED: 'Please start this third-party sign-in directly from this site’s login page.',
@@ -307,6 +309,8 @@ export default {
     emailSuffixNotAllowedWithAllowed:
       'This email domain is not allowed. Allowed domains: {suffixes}',
     emailSuffixAllowedMore: 'and {count} more',
+    registrationIpLimitExceeded:
+      'Registration limit reached for this IP address. Please try again later or contact support.',
     loginSuccess: 'Login successful! Welcome back.',
     accountCreatedSuccess: 'Account created successfully! Welcome to {siteName}.',
     reloginRequired: 'Session expired. Please log in again.',

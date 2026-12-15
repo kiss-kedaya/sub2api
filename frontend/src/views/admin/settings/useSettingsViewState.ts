@@ -983,6 +983,9 @@ export function useSettingsViewState() {
     registration_email_suffix_whitelist: [],
     registration_email_domain_quota_enabled: false,
     registration_email_alias_block_enabled: false,
+    registration_ip_limit_enabled: false,
+    registration_ip_limit_count: 3,
+    registration_ip_limit_window_hours: 24,
     promo_code_enabled: true,
     invitation_code_enabled: false,
     password_reset_enabled: false,
@@ -1794,13 +1797,38 @@ export function useSettingsViewState() {
     ];
   }
 
+  function getEffectiveRegistrationEmailSuffixWhitelistTags(): string[] {
+    const merged = [...registrationEmailSuffixWhitelistTags.value];
+    const draft = registrationEmailSuffixWhitelistDraft.value;
+    if (!draft) {
+      return merged;
+    }
+    const tokens = parseRegistrationEmailSuffixWhitelistInput(draft);
+    const candidates =
+      tokens.length > 0
+        ? tokens
+        : [normalizeRegistrationEmailSuffixDomain(draft)];
+    for (const suffix of candidates) {
+      if (isRegistrationEmailSuffixDomainValid(suffix) && !merged.includes(suffix)) {
+        merged.push(suffix);
+      }
+    }
+    return merged;
+  }
+
   function commitRegistrationEmailSuffixWhitelistDraft() {
-    if (!registrationEmailSuffixWhitelistDraft.value) {
+    const draft = registrationEmailSuffixWhitelistDraft.value;
+    if (!draft) {
       return;
     }
-    addRegistrationEmailSuffixWhitelistTag(
-      registrationEmailSuffixWhitelistDraft.value,
-    );
+    const tokens = parseRegistrationEmailSuffixWhitelistInput(draft);
+    if (tokens.length > 0) {
+      for (const token of tokens) {
+        addRegistrationEmailSuffixWhitelistTag(token);
+      }
+    } else {
+      addRegistrationEmailSuffixWhitelistTag(draft);
+    }
     registrationEmailSuffixWhitelistDraft.value = "";
   }
 
@@ -2481,6 +2509,20 @@ export function useSettingsViewState() {
       normalizeRegistrationEmailSuffixDomains(
         settings.registration_email_suffix_whitelist,
       );
+    form.registration_ip_limit_enabled =
+      settings.registration_ip_limit_enabled === true;
+    form.registration_ip_limit_count =
+      typeof settings.registration_ip_limit_count === "number" &&
+      Number.isFinite(settings.registration_ip_limit_count) &&
+      settings.registration_ip_limit_count >= 1
+        ? Math.min(1000, Math.trunc(settings.registration_ip_limit_count))
+        : 3;
+    form.registration_ip_limit_window_hours =
+      typeof settings.registration_ip_limit_window_hours === "number" &&
+      Number.isFinite(settings.registration_ip_limit_window_hours) &&
+      settings.registration_ip_limit_window_hours >= 0
+        ? Math.min(8760, Math.trunc(settings.registration_ip_limit_window_hours))
+        : 24;
     form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
       settings.forwarded_client_ip_headers,
     );
@@ -2728,12 +2770,19 @@ export function useSettingsViewState() {
         registration_enabled: form.registration_enabled,
         email_verify_enabled: form.email_verify_enabled,
         registration_email_suffix_whitelist:
-          registrationEmailSuffixWhitelistTags.value.map((suffix) =>
+          getEffectiveRegistrationEmailSuffixWhitelistTags().map((suffix) =>
             suffix.startsWith("*.") ? suffix : `@${suffix}`,
           ),
         registration_email_domain_quota_enabled:
           form.registration_email_domain_quota_enabled,
         registration_email_alias_block_enabled: form.registration_email_alias_block_enabled,
+        registration_ip_limit_enabled: form.registration_ip_limit_enabled,
+        registration_ip_limit_count: Number.isFinite(form.registration_ip_limit_count)
+          ? Math.min(1000, Math.max(1, Math.trunc(form.registration_ip_limit_count)))
+          : 3,
+        registration_ip_limit_window_hours: Number.isFinite(form.registration_ip_limit_window_hours)
+          ? Math.min(8760, Math.max(0, Math.trunc(form.registration_ip_limit_window_hours)))
+          : 24,
         promo_code_enabled: form.promo_code_enabled,
         invitation_code_enabled: form.invitation_code_enabled,
         password_reset_enabled: form.password_reset_enabled,
@@ -3304,6 +3353,21 @@ export function useSettingsViewState() {
       form.claude_oauth_system_prompt_blocks =
         claudeOAuthSystemPromptBlocksJSON;
 
+      // Auto-commit any uncommitted domain whitelist draft before building payload
+      // so typing a domain and immediately clicking Save never silently drops it.
+      commitRegistrationEmailSuffixWhitelistDraft();
+      if (form.registration_ip_limit_enabled) {
+        const rawCount = Number(form.registration_ip_limit_count);
+        if (!Number.isFinite(rawCount) || !Number.isInteger(rawCount) || rawCount < 1 || rawCount > 1000) {
+          appStore.showError(t("admin.settings.registration.ipLimitCountRangeError"));
+          return;
+        }
+        const rawWindowHours = Number(form.registration_ip_limit_window_hours);
+        if (!Number.isFinite(rawWindowHours) || !Number.isInteger(rawWindowHours) || rawWindowHours < 0 || rawWindowHours > 8760) {
+          appStore.showError(t("admin.settings.registration.ipLimitWindowRangeError"));
+          return;
+        }
+      }
       const payload = buildSettingsPayload();
 
       const changedPayload = Object.fromEntries(

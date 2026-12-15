@@ -35,6 +35,9 @@ type UpdateSettingsRequest struct {
 	RegistrationEmailSuffixWhitelist    []string                     `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled *bool                        `json:"registration_email_domain_quota_enabled"` // 非白名单域名限量注册开关（省略=保持现值）
 	RegistrationEmailAliasBlockEnabled  *bool                        `json:"registration_email_alias_block_enabled"`  // 邮箱别名格式拒绝开关（省略=保持现值）
+	RegistrationIPLimitEnabled          *bool                        `json:"registration_ip_limit_enabled"`           // 同 IP 限制注册数量开关（省略=保持现值）
+	RegistrationIPLimitCount            *int                         `json:"registration_ip_limit_count"`             // 同 IP 允许注册上限（1-1000，省略=保持现值）
+	RegistrationIPLimitWindowHours      *int                         `json:"registration_ip_limit_window_hours"`      // 同 IP 注册统计窗口小时数（0=永久，0-8760，省略=保持现值）
 	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
 	FrontendURL                         string                       `json:"frontend_url"`
@@ -793,6 +796,32 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	registrationEmailAliasBlockEnabled := previousSettings.RegistrationEmailAliasBlockEnabled
 	if req.RegistrationEmailAliasBlockEnabled != nil {
 		registrationEmailAliasBlockEnabled = *req.RegistrationEmailAliasBlockEnabled
+	}
+	registrationIPLimitEnabled := previousSettings.RegistrationIPLimitEnabled
+	if req.RegistrationIPLimitEnabled == nil {
+		omitted[service.SettingKeyRegistrationIPLimitEnabled] = struct{}{}
+	} else {
+		registrationIPLimitEnabled = *req.RegistrationIPLimitEnabled
+	}
+	registrationIPLimitCount := previousSettings.RegistrationIPLimitCount
+	if req.RegistrationIPLimitCount == nil {
+		omitted[service.SettingKeyRegistrationIPLimitCount] = struct{}{}
+	} else {
+		if *req.RegistrationIPLimitCount < service.MinRegistrationIPLimitCount || *req.RegistrationIPLimitCount > service.MaxRegistrationIPLimitCount {
+			response.BadRequest(c, fmt.Sprintf("registration_ip_limit_count must be between %d and %d", service.MinRegistrationIPLimitCount, service.MaxRegistrationIPLimitCount))
+			return
+		}
+		registrationIPLimitCount = *req.RegistrationIPLimitCount
+	}
+	registrationIPLimitWindowHours := previousSettings.RegistrationIPLimitWindowHours
+	if req.RegistrationIPLimitWindowHours == nil {
+		omitted[service.SettingKeyRegistrationIPLimitWindowHours] = struct{}{}
+	} else {
+		if *req.RegistrationIPLimitWindowHours < service.MinRegistrationIPLimitWindowHours || *req.RegistrationIPLimitWindowHours > service.MaxRegistrationIPLimitWindowHours {
+			response.BadRequest(c, fmt.Sprintf("registration_ip_limit_window_hours must be between %d and %d", service.MinRegistrationIPLimitWindowHours, service.MaxRegistrationIPLimitWindowHours))
+			return
+		}
+		registrationIPLimitWindowHours = *req.RegistrationIPLimitWindowHours
 	}
 	if passkeyEnabled {
 		configured, _, _ := h.settingService.PasskeyConfiguration()
@@ -1909,6 +1938,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		RegistrationEmailSuffixWhitelist:    req.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled: registrationEmailDomainQuotaEnabled,
 		RegistrationEmailAliasBlockEnabled:  registrationEmailAliasBlockEnabled,
+		RegistrationIPLimitEnabled:          registrationIPLimitEnabled,
+		RegistrationIPLimitCount:            registrationIPLimitCount,
+		RegistrationIPLimitWindowHours:      registrationIPLimitWindowHours,
 		PromoCodeEnabled:                    req.PromoCodeEnabled,
 		PasswordResetEnabled:                req.PasswordResetEnabled,
 		FrontendURL:                         req.FrontendURL,
@@ -2734,6 +2766,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		RegistrationEmailSuffixWhitelist:                       updatedSettings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled:                    updatedSettings.RegistrationEmailDomainQuotaEnabled,
 		RegistrationEmailAliasBlockEnabled:                     updatedSettings.RegistrationEmailAliasBlockEnabled,
+		RegistrationIPLimitEnabled:                             updatedSettings.RegistrationIPLimitEnabled,
+		RegistrationIPLimitCount:                               updatedSettings.RegistrationIPLimitCount,
+		RegistrationIPLimitWindowHours:                         updatedSettings.RegistrationIPLimitWindowHours,
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,

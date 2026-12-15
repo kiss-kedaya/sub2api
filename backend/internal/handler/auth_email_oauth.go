@@ -15,6 +15,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -223,7 +224,7 @@ func (h *AuthHandler) emailOAuthCallbackWithProfile(
 	redirectTo string,
 	profile *emailOAuthProfile,
 ) {
-	oauthCtx := h.applyCookieOAuthSubsiteContext(c)
+	oauthCtx := service.WithRegistrationClientIP(h.applyCookieOAuthSubsiteContext(c), ip.GetTrustedClientIP(c))
 	providerKey := scopedOAuthProviderKey(oauthCtx, provider)
 	input := service.EmailOAuthIdentityInput{
 		ProviderType:     provider,
@@ -712,6 +713,7 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		response.ErrorFrom(c, err)
 		return
 	}
+	regCtx = service.WithRegistrationClientIP(regCtx, ip.GetTrustedClientIP(c))
 	tokenPair, user, err := h.authService.RegisterVerifiedOAuthEmailAccount(
 		regCtx,
 		strings.TrimSpace(session.ResolvedEmail),

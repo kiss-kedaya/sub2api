@@ -237,6 +237,9 @@ const (
 	// 默认 false：非白名单域名直接拒绝（白名单严格模式）。
 	SettingKeyRegistrationEmailDomainQuotaEnabled = "registration_email_domain_quota_enabled"
 	SettingKeyRegistrationEmailBlacklist          = "registration_email_blacklist"     // 注册邮箱精确黑名单（JSON 数组，按收件箱身份匹配；不进 SystemSettings，由专用接口读写）
+	SettingKeyRegistrationIPLimitEnabled          = "registration_ip_limit_enabled"      // 是否开启同 IP 注册数量限制
+	SettingKeyRegistrationIPLimitCount            = "registration_ip_limit_count"        // 同 IP 允许注册账号数量上限（1-1000，默认 3）
+	SettingKeyRegistrationIPLimitWindowHours      = "registration_ip_limit_window_hours" // 同 IP 注册统计时间窗口（小时，0=永久，默认 24）
 	SettingKeyPromoCodeEnabled                    = "promo_code_enabled"               // 是否启用优惠码功能
 	SettingKeyPasswordResetEnabled                = "password_reset_enabled"           // 是否启用忘记密码功能（需要先开启邮件验证）
 	SettingKeyFrontendURL                         = "frontend_url"                     // 前端基础URL，用于生成邮件中的重置密码链接

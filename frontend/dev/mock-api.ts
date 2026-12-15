@@ -609,6 +609,11 @@ export function createMockApi(now = new Date()) {
     max_output_tokens_cap_enabled: true,
     max_output_tokens_global_cap: 1100000,
   }
+  const demoRegistrationIPLimitSettings = {
+    registration_ip_limit_enabled: false,
+    registration_ip_limit_count: 3,
+    registration_ip_limit_window_hours: 24,
+  }
   const demoBillingPricingGuardSettings: {
     mode: 'legacy' | 'allow_warn' | 'reject'
     fallback_policy: 'default' | 'strict' | 'mapping_chain'
@@ -628,6 +633,7 @@ export function createMockApi(now = new Date()) {
     ...demoInvoiceConfig,
     ...demoZeroOutputSettings,
     ...demoMaxOutputTokensCapSettings,
+    ...demoRegistrationIPLimitSettings,
     billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
@@ -4429,8 +4435,18 @@ export function createMockApi(now = new Date()) {
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
         const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
+        const hasRegistrationIPLimitPatch = Object.keys(body).some(k => k.startsWith('registration_ip_limit_'))
         const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (typeof body.registration_ip_limit_enabled === 'boolean') {
+          demoRegistrationIPLimitSettings.registration_ip_limit_enabled = body.registration_ip_limit_enabled
+        }
+        if (typeof body.registration_ip_limit_count === 'number' && Number.isFinite(body.registration_ip_limit_count)) {
+          demoRegistrationIPLimitSettings.registration_ip_limit_count = Math.min(1000, Math.max(1, Math.trunc(body.registration_ip_limit_count)))
+        }
+        if (typeof body.registration_ip_limit_window_hours === 'number' && Number.isFinite(body.registration_ip_limit_window_hours)) {
+          demoRegistrationIPLimitSettings.registration_ip_limit_window_hours = Math.min(8760, Math.max(0, Math.trunc(body.registration_ip_limit_window_hours)))
+        }
         if (hasPricingGuardPatch && body.billing_pricing_guard_settings && typeof body.billing_pricing_guard_settings === 'object') {
           const next = body.billing_pricing_guard_settings as Record<string, unknown>
           if (next.mode === 'legacy' || next.mode === 'allow_warn' || next.mode === 'reject') {

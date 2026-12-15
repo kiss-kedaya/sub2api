@@ -134,6 +134,21 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		normalizedWhitelist = []string{}
 	}
 	settings.RegistrationEmailSuffixWhitelist = normalizedWhitelist
+	if settings.RegistrationIPLimitCount == 0 && !settings.RegistrationIPLimitEnabled {
+		settings.RegistrationIPLimitCount = DefaultRegistrationIPLimitCount
+	}
+	if settings.RegistrationIPLimitCount < MinRegistrationIPLimitCount || settings.RegistrationIPLimitCount > MaxRegistrationIPLimitCount {
+		return nil, infraerrors.BadRequest(
+			"INVALID_REGISTRATION_IP_LIMIT_COUNT",
+			fmt.Sprintf("registration_ip_limit_count must be between %d and %d", MinRegistrationIPLimitCount, MaxRegistrationIPLimitCount),
+		)
+	}
+	if settings.RegistrationIPLimitWindowHours < MinRegistrationIPLimitWindowHours || settings.RegistrationIPLimitWindowHours > MaxRegistrationIPLimitWindowHours {
+		return nil, infraerrors.BadRequest(
+			"INVALID_REGISTRATION_IP_LIMIT_WINDOW_HOURS",
+			fmt.Sprintf("registration_ip_limit_window_hours must be between %d and %d", MinRegistrationIPLimitWindowHours, MaxRegistrationIPLimitWindowHours),
+		)
+	}
 	normalizedForwardedClientIPHeaders, err := config.NormalizeForwardedClientIPHeaders(settings.ForwardedClientIPHeaders)
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_FORWARDED_CLIENT_IP_HEADERS", err.Error())
@@ -195,6 +210,9 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyRegistrationEmailSuffixWhitelist] = string(registrationEmailSuffixWhitelistJSON)
 	updates[SettingKeyRegistrationEmailDomainQuotaEnabled] = strconv.FormatBool(settings.RegistrationEmailDomainQuotaEnabled)
 	updates[SettingKeyRegistrationEmailAliasBlockEnabled] = strconv.FormatBool(settings.RegistrationEmailAliasBlockEnabled)
+	updates[SettingKeyRegistrationIPLimitEnabled] = strconv.FormatBool(settings.RegistrationIPLimitEnabled)
+	updates[SettingKeyRegistrationIPLimitCount] = strconv.Itoa(settings.RegistrationIPLimitCount)
+	updates[SettingKeyRegistrationIPLimitWindowHours] = strconv.Itoa(settings.RegistrationIPLimitWindowHours)
 	updates[SettingKeyPromoCodeEnabled] = strconv.FormatBool(settings.PromoCodeEnabled)
 	updates[SettingKeyPasswordResetEnabled] = strconv.FormatBool(settings.PasswordResetEnabled)
 	updates[SettingKeyFrontendURL] = settings.FrontendURL

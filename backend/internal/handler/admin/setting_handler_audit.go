@@ -92,6 +92,15 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RegistrationEmailAliasBlockEnabled != after.RegistrationEmailAliasBlockEnabled {
 		changed = append(changed, "registration_email_alias_block_enabled")
 	}
+	if before.RegistrationIPLimitEnabled != after.RegistrationIPLimitEnabled {
+		changed = append(changed, "registration_ip_limit_enabled")
+	}
+	if before.RegistrationIPLimitCount != after.RegistrationIPLimitCount {
+		changed = append(changed, "registration_ip_limit_count")
+	}
+	if before.RegistrationIPLimitWindowHours != after.RegistrationIPLimitWindowHours {
+		changed = append(changed, "registration_ip_limit_window_hours")
+	}
 	if before.PromoCodeEnabled != after.PromoCodeEnabled {
 		changed = append(changed, "promo_code_enabled")
 	}

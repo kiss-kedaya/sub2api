@@ -71,6 +71,9 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 		RegistrationEmailSuffixWhitelist:       ParseRegistrationEmailSuffixWhitelist(settings[SettingKeyRegistrationEmailSuffixWhitelist]),
 		RegistrationEmailDomainQuotaEnabled:    settings[SettingKeyRegistrationEmailDomainQuotaEnabled] == "true",
 		RegistrationEmailAliasBlockEnabled:     settings[SettingKeyRegistrationEmailAliasBlockEnabled] == "true",
+		RegistrationIPLimitEnabled:             settings[SettingKeyRegistrationIPLimitEnabled] == "true",
+		RegistrationIPLimitCount:               parseRegistrationIPLimitCount(settings[SettingKeyRegistrationIPLimitCount]),
+		RegistrationIPLimitWindowHours:         parseRegistrationIPLimitWindowHours(settings[SettingKeyRegistrationIPLimitWindowHours]),
 		PromoCodeEnabled:                       settings[SettingKeyPromoCodeEnabled] != "false", // 默认启用
 		PasswordResetEnabled:                   emailVerifyEnabled && settings[SettingKeyPasswordResetEnabled] == "true",
 		FrontendURL:                            settings[SettingKeyFrontendURL],

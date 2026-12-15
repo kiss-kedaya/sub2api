@@ -134,9 +134,7 @@
                       {{ t("admin.settings.registration.emailSuffixWhitelistHint") }}
                     </span>
                     <span class="block mt-1">
-                      {{ t( "admin.settings.registration.emailSuffixWhitelistInputHint", ) }}
-              <!-- Exact Email Blacklist -->
-              <RegistrationEmailBlacklistEditor />
+                      {{ t("admin.settings.registration.emailSuffixWhitelistInputHint") }}
                     </span>
                   </template>
                   <template #fields>
@@ -185,6 +183,8 @@
                     </div>
                   </template>
                 </SettingRow>
+                <!-- Exact Email Blacklist -->
+                <RegistrationEmailBlacklistEditor />
                 <!-- Email Domain Quota -->
                 <SettingRow
                   :label="t('admin.settings.registration.emailDomainQuota')"
@@ -200,6 +200,52 @@
                   :on="form.registration_email_alias_block_enabled">
                   <template #control>
                     <Toggle v-model="form.registration_email_alias_block_enabled" />
+                  </template>
+                </SettingRow>
+                <!-- Same-IP Registration Limit -->
+                <SettingRow
+                  :label="t('admin.settings.registration.ipLimit')"
+                  :hint="t('admin.settings.registration.ipLimitHint')"
+                  :on="form.registration_ip_limit_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.registration_ip_limit_enabled"
+                      data-testid="registration-ip-limit-toggle"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.registration_ip_limit_enabled"
+                  :label="t('admin.settings.registration.ipLimitCount')"
+                  :hint="t('admin.settings.registration.ipLimitCountHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model.number="form.registration_ip_limit_count"
+                      type="number"
+                      min="1"
+                      max="1000"
+                      class="w-28 text-right tabular-nums"
+                      data-testid="registration-ip-limit-count-input"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.registration_ip_limit_enabled"
+                  :label="t('admin.settings.registration.ipLimitWindowHours')"
+                  :hint="t('admin.settings.registration.ipLimitWindowHoursHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model.number="form.registration_ip_limit_window_hours"
+                      type="number"
+                      min="0"
+                      max="8760"
+                      class="w-28 text-right tabular-nums"
+                      data-testid="registration-ip-limit-window-hours-input"
+                    />
                   </template>
                 </SettingRow>
                 <!-- Promo Code -->

@@ -225,7 +225,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			return
 		}
 		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-			oauthCtx,
+			service.WithRegistrationClientIP(oauthCtx, ip.GetTrustedClientIP(c)),
 			email,
 			username,
 			"",

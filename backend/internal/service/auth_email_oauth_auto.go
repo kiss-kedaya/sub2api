@@ -212,6 +212,9 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
 		return nil, err
 	}
+	if err := s.validateRegistrationIPLimit(ctx); err != nil {
+		return nil, err
+	}
 	invitationRedeemCode, err := s.validateOAuthRegistrationInvitation(ctx, invitationCode)
 	if err != nil {
 		if errors.Is(err, ErrInvitationCodeRequired) {
@@ -246,14 +249,22 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	}
 	autoBoundSubsite := s.applySubsiteAttributionForRegistration(ctx, user, affiliateCode)
 	if err := s.createOAuthRegisteredUser(ctx, user); err != nil {
-		if errors.Is(err, ErrEmailExists) {
+		switch {
+		case errors.Is(err, ErrEmailExists):
 			existing, loadErr := s.userRepo.GetByEmail(ctx, email)
 			if loadErr != nil {
 				return nil, ErrServiceUnavailable
 			}
 			return existing, nil
+		case errors.Is(err, ErrRegistrationIPLimitExceeded):
+			return nil, ErrRegistrationIPLimitExceeded
+		case errors.Is(err, ErrEmailDomainRegistrationLimit):
+			return nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrEmailSuffixNotAllowed):
+			return nil, err
+		default:
+			return nil, ErrServiceUnavailable
 		}
-		return nil, ErrServiceUnavailable
 	}
 	s.postAuthUserBootstrap(ctx, user, providerType, false)
 	if autoBoundSubsite == nil {
