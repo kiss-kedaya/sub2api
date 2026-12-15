@@ -480,4 +480,18 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     expect(styleCss).toContain('.base-dialog-panel')
     expect(styleCss).toContain('.v3-timeline-tooltip')
   })
+
+  it('keeps tabular-nums inheriting into form controls and avoids duplicate base border-color or keyframes', () => {
+    const compatCss = readCss('src/styles/tailwind-v3-compat.css')
+    expect(compatCss).not.toMatch(/font-variant\s*:\s*revert-layer/)
+    expect(compatCss).toContain('--color-slate-50: #f8fafc;')
+
+    expect(styleCss).not.toContain('border-color: var(--color-gray-200, currentcolor);')
+    expect(styleCss).toContain('border-color: var(--ui-border);')
+    expect(styleCss).not.toContain('@keyframes fadeIn')
+    expect(styleCss).not.toContain('@keyframes scaleIn')
+    expect(styleCss).not.toContain('@keyframes shimmer')
+    expect(styleCss).toContain('--animate-scale-in: scale-in 0.2s ease-out;')
+    expect(studioCss).toContain(".console-signal [data-slot='root']:is(.rounded-lg, .rounded-xl).ring.bg-default")
+  })
 })

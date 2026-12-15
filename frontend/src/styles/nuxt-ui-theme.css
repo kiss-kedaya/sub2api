@@ -42,6 +42,14 @@
   --ui-error: #bc3b3b;
   --ui-info: #2f63cf;
 
+  /* 6-step categorical chart series (Light 500 OKLCH; Dark swaps to 400 below). */
+  --ui-chart-1: oklch(62.3% 0.214 259.815);
+  --ui-chart-2: oklch(69.6% 0.17 162.48);
+  --ui-chart-3: oklch(76.9% 0.188 70.08);
+  --ui-chart-4: oklch(60.6% 0.25 292.717);
+  --ui-chart-5: oklch(71.5% 0.143 215.221);
+  --ui-chart-6: oklch(64.5% 0.246 16.439);
+
   /* Frame surfaces: soft studio canvas + gently recessed sidebar rail so elevated white active pills read immediately. */
   --app-page-bg: color-mix(in oklab, var(--ui-color-neutral-100) 86%, #ffffff);
   --app-sidebar-bg: color-mix(in oklab, var(--ui-color-neutral-100) 68%, var(--ui-color-neutral-200));
@@ -74,6 +82,14 @@
   --ui-info: #7ab8e8;
   --ui-warning: #e0b35c;
   --ui-error: #e38282;
+
+  /* 6-step categorical chart series (Dark 400 OKLCH for balanced luminance on matte carbon surfaces). */
+  --ui-chart-1: oklch(70.7% 0.165 254.624);
+  --ui-chart-2: oklch(76.5% 0.177 163.223);
+  --ui-chart-3: oklch(82.8% 0.189 84.429);
+  --ui-chart-4: oklch(70.2% 0.183 293.541);
+  --ui-chart-5: oklch(78.9% 0.154 211.53);
+  --ui-chart-6: oklch(71.2% 0.194 13.428);
 
   --ui-text-dimmed: #8e8e93;
   --ui-text-muted: #9e9ea4;

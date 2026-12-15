@@ -63,10 +63,46 @@ describe('useSiteTheme', () => {
     expect(dark).toContain(`--ui-color-neutral-950:${paletteColor('neutral', 950)};`)
     expect(dark).toContain(`--ui-color-primary-400:${paletteColor('blue', 400)};`)
     expect(dark).toContain('--ui-primary:color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400));')
+    // Shipped default `neutral` preserves exact PR #1201 matte carbon black surfaces from nuxt-ui-theme.css.
+    for (const token of ['--app-page-bg', '--ui-bg:', '--ui-border:']) {
+      expect(dark).not.toContain(token)
+    }
     for (const token of ['--ui-radius', '--font-sans', 'font-family']) {
       expect(out).not.toContain(token)
     }
     expectNoFontDownload(out)
+  })
+
+  it('links non-default theme_neutral palettes to dark --ui-* and console --signal-* surfaces while keeping default carbon black untouched', () => {
+    const slateCss = buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_neutral: 'slate' })
+    const slateDark = block(slateCss, 'html:root.dark{')
+    expect(slateDark).toContain('--app-page-bg:color-mix(in oklab, var(--ui-color-neutral-950) 32%, #090909);')
+    expect(slateDark).toContain('--ui-bg:color-mix(in oklab, var(--ui-color-neutral-950) 38%, #121213);')
+    expect(slateDark).toContain('--ui-bg-elevated:color-mix(in oklab, var(--ui-color-neutral-900) 36%, #1e1e21);')
+    expect(slateDark).toContain('--ui-border:color-mix(in oklab, var(--ui-color-neutral-700) 32%, #2a2a2e);')
+    const slateConsoleDark = block(slateCss, 'html:root.dark :is(.console-signal,')
+    expect(slateConsoleDark).toContain('--signal-nav-active:var(--ui-bg-elevated);')
+    expect(slateConsoleDark).toContain('--signal-on-accent:var(--ui-text-inverted);')
+
+    const studioCss = readFileSync(resolve(process.cwd(), 'src/styles/console-studio.css'), 'utf8')
+    const studioDark = block(studioCss, '.dark :is(.console-signal,')
+    expect(studioDark).toContain('--signal-bg: var(--app-page-bg);')
+    expect(studioDark).toContain('--signal-surface: var(--ui-bg);')
+    expect(studioDark).toContain('--signal-line: var(--ui-border);')
+    expect(studioDark).toContain('--signal-nav-active: var(--ui-bg-elevated);')
+  })
+
+  it('declares 6-step OKLCH chart semantic tokens (--ui-chart-1..6) for both light and dark modes', () => {
+    const stylesheet = readFileSync(resolve(process.cwd(), 'src/styles/nuxt-ui-theme.css'), 'utf8')
+    const lightRoot = block(stylesheet, ':root {')
+    const darkRoot = block(stylesheet, '.dark {')
+    for (let step = 1; step <= 6; step += 1) {
+      const lightMatch = lightRoot.match(new RegExp(`--ui-chart-${step}:\\s*(oklch\\([^;]+\\));`))
+      const darkMatch = darkRoot.match(new RegExp(`--ui-chart-${step}:\\s*(oklch\\([^;]+\\));`))
+      expect(lightMatch?.[1], `light --ui-chart-${step}`).toBeTruthy()
+      expect(darkMatch?.[1], `dark --ui-chart-${step}`).toBeTruthy()
+      expect(darkMatch?.[1], `--ui-chart-${step} adapts between light and dark`).not.toBe(lightMatch?.[1])
+    }
   })
 
   it('keeps black primary monochrome and glare-free in both light and dark modes', () => {

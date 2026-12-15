@@ -176,7 +176,14 @@ export default defineConfig(({ mode }) => {
       // Icons are bundled from @iconify-json/* at build time (see src/plugins/nuxtUi.ts).
       // The theme (incl. the switch state matrix) is shared with vitest.config.ts via
       // nuxt-ui.config.ts, so specs assert the classes production actually ships.
-      ui(nuxtUiOptions),
+      // Enable on-demand component CSS tree-shaking for production/dev builds only
+      // (vitest.config.ts stays unscoped so isolated component specs always see full themes).
+      ui({
+        ...nuxtUiOptions,
+        experimental: {
+          componentDetection: true,
+        },
+      }),
       checker({
         vueTsc: true,
         // `pnpm run build` already runs `vue-tsc -b` before `vite build`; avoid spawning a second full typecheck.

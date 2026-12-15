@@ -1,3 +1,5 @@
+import type { NuxtUIOptions } from '@nuxt/ui/vite'
+
 /**
  * Shared Nuxt UI theme for the Vite app and for Vitest.
  *
@@ -29,9 +31,60 @@ export const nuxtUiOptions = {
     // The site theme (useSiteTheme) owns the actual palettes through --ui-primary
     // and --ui-color-*; these aliases only keep Nuxt UI's variant generation happy.
     colors: { primary: 'neutral', neutral: 'neutral' },
+    card: {
+      slots: {
+        root: 'rounded-xl shadow-none',
+        title: 'text-pretty',
+        description: 'text-pretty',
+      },
+    },
+    modal: {
+      slots: {
+        title: 'text-pretty',
+        description: 'text-pretty',
+      },
+      variants: {
+        fullscreen: {
+          false: {
+            content: 'rounded-2xl shadow-none ring-1 ring-default',
+          },
+        },
+      },
+    },
+    slideover: {
+      slots: {
+        content: 'sm:ring-1 ring-default sm:shadow-none',
+        title: 'text-pretty',
+        description: 'text-pretty',
+      },
+      variants: {
+        inset: {
+          true: {
+            content: 'rounded-2xl',
+          },
+        },
+      },
+    },
+    empty: {
+      slots: {
+        root: 'rounded-xl shadow-none',
+        title: 'text-pretty',
+        description: 'text-pretty',
+      },
+    },
+    badge: {
+      slots: {
+        base: 'tabular-nums shadow-none',
+      },
+    },
+    input: {
+      slots: {
+        base: 'rounded-lg shadow-none',
+      },
+    },
     switch: {
       slots: {
-        base: 'focus-visible:outline-offset-2 data-[state=unchecked]:border-accented motion-reduce:transition-none',
+        base: 'cursor-pointer focus-visible:outline-offset-2 data-[state=unchecked]:border-accented motion-reduce:transition-none',
         // `bg-default` is white in light and ink in dark; the dark unchecked state
         // needs the inverted surface or the thumb disappears into the dark track.
         thumb: 'shadow-sm ring-1 ring-black/5 dark:shadow-none dark:ring-white/10 dark:data-[state=unchecked]:bg-inverted',
@@ -53,4 +106,4 @@ export const nuxtUiOptions = {
   },
   icon: { clientBundle: { scan: true } },
   components: { globs: [] },
-}
+} satisfies NuxtUIOptions

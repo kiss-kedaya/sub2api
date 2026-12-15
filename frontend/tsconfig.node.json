@@ -7,7 +7,11 @@
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "allowSyntheticDefaultImports": true
+    "allowSyntheticDefaultImports": true,
+    "paths": {
+      "#build/ui": ["./node_modules/.nuxt-ui/ui/index.ts"],
+      "#build/ui/*": ["./node_modules/.nuxt-ui/ui/*"]
+    }
   },
   "include": ["vite.config.ts", "nuxt-ui.config.ts"]
 }

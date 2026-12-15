@@ -112,11 +112,6 @@ html {
   .page-enter-from {
     transform: none;
   }
-
-  .animate-pulse-slow,
-  .animate-shimmer {
-    animation: none;
-  }
 }
 
 /* A short, low-contrast cross-fade keeps the Studio Blue day/night switch from
@@ -313,79 +308,10 @@ html[data-theme-switching]::view-transition-new(root) {
     radial-gradient(at 80% 0%, rgba(99, 102, 241, 0.07) 0px, transparent 50%),
     radial-gradient(at 0% 50%, rgba(14, 165, 233, 0.05) 0px, transparent 50%);
 
-  --animate-fade-in: fadeIn 0.3s ease-out;
-  --animate-slide-up: slideUp 0.3s ease-out;
-  --animate-slide-down: slideDown 0.3s ease-out;
-  --animate-scale-in: scaleIn 0.2s ease-out;
-  --animate-pulse-slow: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-  --animate-shimmer: shimmer 2s linear infinite;
+  /* Reuses `@keyframes scale-in` from @nuxt/ui/dist/runtime/keyframes.css (incl. reduced-motion). */
+  --animate-scale-in: scale-in 0.2s ease-out;
 
   --radius-4xl: 2rem;
-
-  @keyframes fadeIn {
-    0% {
-      opacity: 0;
-    }
-    100% {
-      opacity: 1;
-    }
-  }
-  @keyframes slideUp {
-    0% {
-      opacity: 0;
-      transform: translateY(10px);
-    }
-    100% {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-  @keyframes slideDown {
-    0% {
-      opacity: 0;
-      transform: translateY(-10px);
-    }
-    100% {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-  @keyframes scaleIn {
-    0% {
-      opacity: 0;
-      transform: scale(0.95);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-  @keyframes shimmer {
-    0% {
-      background-position: -200% 0;
-    }
-    100% {
-      background-position: 200% 0;
-    }
-  }
-}
-
-/*
-  The default border color has changed to `currentcolor` in Tailwind CSS v4,
-  so we've added these compatibility styles to make sure everything still
-  looks the same as it did with Tailwind CSS v3.
-
-  If we ever want to remove these styles, we need to add an explicit border
-  color utility to any element that depends on these defaults.
-*/
-@layer base {
-  *,
-  ::after,
-  ::before,
-  ::backdrop,
-  ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
-  }
 }
 
 /*
@@ -414,24 +340,9 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply shadow-none hover:bg-elevated;
 }
 
-@utility btn-ghost {
-  @apply bg-transparent text-default;
-  @apply hover:bg-elevated;
-}
-
 @utility btn-danger {
   @apply bg-red-600 text-white shadow-none;
   @apply hover:bg-red-700;
-}
-
-@utility btn-success {
-  @apply bg-emerald-600 text-white shadow-none;
-  @apply hover:bg-emerald-700;
-}
-
-@utility btn-warning {
-  @apply bg-amber-600 text-white shadow-none;
-  @apply hover:bg-amber-700;
 }
 
 @utility btn-stripe {
@@ -464,18 +375,6 @@ html[data-theme-switching]::view-transition-new(root) {
 
 @utility btn-sm {
   @apply rounded-md px-3 py-1.5 text-xs;
-}
-
-@utility btn-md {
-  @apply rounded-md px-4 py-2 text-sm;
-}
-
-@utility btn-lg {
-  @apply rounded-md px-6 py-3 text-base;
-}
-
-@utility btn-icon {
-  @apply rounded-md p-2.5;
 }
 
 @utility input {
@@ -542,28 +441,10 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply mt-1 text-xs text-error;
 }
 
-/* Former glass effects: plain surfaces now (no blur, no tinted shadow). */
-@utility glass {
-  /* ============ 玻璃效果 ============ */
-  @apply bg-default;
-}
-
-@utility glass-card {
-  @apply bg-default rounded-lg border border-default;
-}
-
 @utility card {
   /* ============ 卡片样式 ============ */
   @apply bg-default rounded-lg border border-default;
   @apply transition-colors duration-150;
-}
-
-@utility card-hover {
-  @apply hover:border-accented;
-}
-
-@utility card-glass {
-  @apply bg-default border border-default;
 }
 
 @utility card-header {
@@ -575,37 +456,10 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply p-6;
 }
 
-@utility card-footer {
-  @apply border-t border-default;
-  @apply px-6 py-4;
-}
-
 @utility stat-card {
   /* ============ 统计卡片 ============ */
   @apply card p-5;
   @apply flex items-start gap-4;
-}
-
-@utility stat-icon {
-  @apply h-12 w-12 rounded-xl;
-  @apply flex items-center justify-center;
-  @apply text-xl;
-}
-
-@utility stat-icon-primary {
-  @apply bg-primary-100 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400;
-}
-
-@utility stat-icon-success {
-  @apply bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400;
-}
-
-@utility stat-icon-warning {
-  @apply bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400;
-}
-
-@utility stat-icon-danger {
-  @apply bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400;
 }
 
 @utility stat-value {
@@ -614,18 +468,6 @@ html[data-theme-switching]::view-transition-new(root) {
 
 @utility stat-label {
   @apply text-sm text-muted;
-}
-
-@utility stat-trend {
-  @apply mt-1 flex items-center gap-1 text-xs font-medium;
-}
-
-@utility stat-trend-up {
-  @apply text-emerald-600 dark:text-emerald-400;
-}
-
-@utility stat-trend-down {
-  @apply text-red-600 dark:text-red-400;
 }
 
 /* ============ Shared record / ledger patterns ============ */
@@ -791,211 +633,11 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply flex items-center justify-center p-2 sm:p-4;
 }
 
-@utility modal-content {
-  @apply w-full;
-  /* dvh, not vh: with the URL bar showing, 95vh is taller than the visible area, so a tall dialog's
-     own footer sat under the browser chrome. max-height only clamps, so nothing shifts. */
-  @apply max-h-[95dvh] sm:max-h-[90dvh];
-  @apply bg-default;
-  @apply rounded-lg;
-  @apply ring ring-default;
-  @apply flex flex-col overflow-hidden;
-  @apply shadow-lg;
-
-  .modal-enter-active & {
-    transition:
-      transform 240ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      opacity 220ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-
-  .modal-leave-active & {
-    transition:
-      transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      opacity 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-
-  .modal-enter-from & {
-    transform: scale(0.96) translateY(8px);
-    opacity: 0;
-  }
-
-  .modal-leave-to & {
-    transform: scale(0.97) translateY(4px);
-    opacity: 0;
-  }
-
-  .modal-enter-to & {
-    transform: scale(1);
-    opacity: 1;
-  }
-
-  .modal-leave-from & {
-    transform: scale(1);
-    opacity: 1;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .modal-enter-active & {
-      transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-      transition-delay: 0ms;
-    }
-
-    .modal-leave-active & {
-      transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-      transition-delay: 0ms;
-    }
-
-    .modal-enter-from & {
-      transform: none;
-    }
-
-    .modal-leave-to & {
-      transform: none;
-    }
-  }
-}
-
-@utility modal-header {
-  @apply px-5 pb-4 pt-5;
-  @apply sm:px-6;
-  @apply flex items-center justify-between gap-3;
-  @apply flex-shrink-0;
-  @apply border-b border-default;
-}
-
-@utility modal-title {
-  @apply text-base font-semibold text-highlighted;
-}
-
-@utility modal-body {
-  @apply px-5 py-4;
-  @apply sm:px-6 sm:py-5;
-  @apply flex-1 overflow-y-auto;
-}
-
-@utility modal-footer {
-  @apply px-5 pb-5 pt-4;
-  @apply sm:px-6;
-  @apply flex items-center justify-end gap-3;
-  @apply flex-shrink-0;
-  @apply border-t border-default;
-}
-
 @utility modal-open {
   /* 防止body滚动的工具类 */
   &:is(body) {
     overflow: hidden;
   }
-}
-
-@utility modal-enter-active {
-  transition: opacity 220ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-
-  & .modal-content {
-    transition:
-      transform 240ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      opacity 220ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-    transition-delay: 0ms;
-    & .modal-content {
-      transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-      transition-delay: 0ms;
-    }
-  }
-}
-
-@utility modal-leave-active {
-  transition: opacity 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-
-  & .modal-content {
-    transition:
-      transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-      opacity 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-    transition-delay: 0ms;
-    & .modal-content {
-      transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-      transition-delay: 0ms;
-    }
-  }
-}
-
-@utility modal-enter-from {
-  opacity: 0;
-
-  & .modal-content {
-    transform: scale(0.96) translateY(8px);
-    opacity: 0;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    & .modal-content {
-      transform: none;
-    }
-  }
-}
-
-@utility modal-leave-to {
-  opacity: 0;
-
-  & .modal-content {
-    transform: scale(0.97) translateY(4px);
-    opacity: 0;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    & .modal-content {
-      transform: none;
-    }
-  }
-}
-
-@utility modal-enter-to {
-  & .modal-content {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-@utility modal-leave-from {
-  & .modal-content {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-@utility dialog-overlay {
-  /* ============ Dialog ============ */
-  @apply fixed inset-0 z-50;
-  @apply bg-elevated/75 dark:bg-black/60;
-  @apply flex items-center justify-center p-4;
-}
-
-@utility dialog-container {
-  @apply flex w-full flex-col;
-  @apply max-h-[90dvh];
-  @apply rounded-lg bg-default ring ring-default;
-  @apply shadow-lg;
-}
-
-@utility dialog-header {
-  @apply border-b border-default px-6 py-4;
-  @apply flex items-center justify-between;
-}
-
-@utility dialog-body {
-  @apply overflow-y-auto px-6 py-4;
-}
-
-@utility dialog-footer {
-  @apply border-t border-default px-6 py-4;
-  @apply flex items-center justify-end gap-3;
 }
 
 @utility toast {
@@ -1016,44 +658,10 @@ html[data-theme-switching]::view-transition-new(root) {
   }
 }
 
-@utility toast-success {
-  @apply border-l-emerald-500;
-}
-
-@utility toast-error {
-  @apply border-l-red-500;
-}
-
-@utility toast-warning {
-  @apply border-l-amber-500;
-}
-
-@utility toast-info {
-  @apply border-l-primary-500;
-}
-
-@utility page-header {
-  /* ============ 页面头部 ============ */
-  @apply mb-6;
-}
-
-@utility page-title {
-  @apply text-xl font-semibold text-highlighted;
-}
-
-@utility page-description {
-  @apply mt-1 text-sm text-muted;
-}
-
 @utility empty-state {
   /* ============ 空状态 ============ */
   @apply flex flex-col items-center justify-center px-4 py-12;
   @apply text-center;
-}
-
-@utility empty-state-icon {
-  @apply mb-4 h-16 w-16;
-  @apply text-dimmed;
 }
 
 @utility empty-state-title {
@@ -1064,127 +672,18 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply max-w-sm text-sm text-muted;
 }
 
-@utility spinner {
-  /* ============ 加载状态 ============ */
-  @apply h-5 w-5 rounded-full border-2 border-current border-t-transparent;
-  @apply animate-spin;
-}
-
 @utility skeleton {
+  /* ============ 加载状态 ============ */
   @apply animate-pulse rounded-sm bg-elevated;
 }
 
-@utility divider {
-  /* ============ 分隔线 ============ */
-  @apply my-4 h-px bg-border;
-}
-
-@utility tabs {
-  /* ============ 标签页 ============ */
-  @apply flex gap-1 p-1;
-  @apply rounded-lg bg-elevated;
-}
-
-@utility tab {
-  @apply rounded-md px-4 py-2 text-sm font-medium;
-  @apply text-muted;
-  @apply transition-colors duration-150;
-  @apply hover:text-highlighted;
-}
-
-@utility tab-active {
-  @apply bg-default;
-  @apply text-highlighted;
-  @apply shadow-xs;
-}
-
-@utility progress {
-  /* ============ 进度条 ============ */
-  @apply h-2 overflow-hidden rounded-full bg-accented;
-}
-
 @utility progress-bar {
+  /* ============ 进度条 ============ */
   @apply h-full w-full bg-primary;
   transform-origin: left;
   transition-property: transform;
   transition-duration: 240ms;
   transition-timing-function: var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-@utility switch {
-  /* ============ 开关 ============ */
-  @apply relative h-6 w-11 cursor-pointer rounded-full;
-  @apply bg-accented;
-  @apply transition-colors duration-200;
-}
-
-@utility switch-active {
-  @apply bg-primary;
-
-  & .switch-thumb {
-    @apply translate-x-5;
-  }
-}
-
-@utility switch-thumb {
-  @apply absolute left-0.5 top-0.5 h-5 w-5 rounded-full;
-  @apply bg-white shadow-xs;
-  @apply transition-transform duration-200;
-
-  .switch-active & {
-    @apply translate-x-5;
-  }
-}
-
-@utility code {
-  /* ============ 代码块 ============ */
-  @apply font-mono text-sm;
-  @apply bg-muted ring ring-inset ring-muted;
-  @apply rounded-md px-1.5 py-0.5;
-  @apply text-highlighted;
-}
-
-@utility code-block {
-  @apply font-mono text-sm;
-  @apply bg-gray-900 text-gray-100;
-  @apply overflow-x-auto rounded-xl p-4;
-}
-
-@utility tour-step-description {
-  /* ============ Tour Description ============ */
-  @apply space-y-3 text-sm leading-relaxed text-gray-700 dark:text-gray-200;
-
-  & ul {
-    @apply list-disc pl-5;
-  }
-
-  & ol {
-    @apply list-decimal pl-5;
-  }
-
-  & li + li {
-    @apply mt-1;
-  }
-}
-
-@utility tour-info-box {
-  @apply rounded-md border-l-4 border-blue-500 bg-blue-50 px-3 py-2 text-xs text-blue-900;
-  @apply dark:border-blue-400 dark:bg-blue-950/40 dark:text-blue-200;
-}
-
-@utility tour-success-box {
-  @apply rounded-md border-l-4 border-emerald-500 bg-emerald-50 px-3 py-2 text-xs text-emerald-900;
-  @apply dark:border-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-200;
-}
-
-@utility tour-warning-box {
-  @apply rounded-md border-l-4 border-amber-500 bg-amber-50 px-3 py-2 text-xs text-amber-900;
-  @apply dark:border-amber-400 dark:bg-amber-950/40 dark:text-amber-200;
-}
-
-@utility tour-error-box {
-  @apply rounded-md border-l-4 border-red-500 bg-red-50 px-3 py-2 text-xs text-red-900;
-  @apply dark:border-red-400 dark:bg-red-950/40 dark:text-red-200;
 }
 
 @utility table-wrapper {
@@ -1198,11 +697,6 @@ html[data-theme-switching]::view-transition-new(root) {
   }
 }
 
-@utility text-gradient {
-  /* Formerly a gradient; plain highlighted text now. */
-  @apply text-highlighted;
-}
-
 @utility scrollbar-hide {
   /* 隐藏滚动条 */
   -ms-overflow-style: none;
@@ -1210,15 +704,6 @@ html[data-theme-switching]::view-transition-new(root) {
   &::-webkit-scrollbar {
     display: none;
   }
-}
-
-@utility safe-top {
-  /* 安全区域 */
-  padding-top: env(safe-area-inset-top);
-}
-
-@utility safe-bottom {
-  padding-bottom: env(safe-area-inset-bottom);
 }
 
 @layer base {
@@ -1246,7 +731,11 @@ html[data-theme-switching]::view-transition-new(root) {
     --c-primary-950: 22 36 86;
   }
 
-  * {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
     border-color: var(--ui-border);
   }
 
