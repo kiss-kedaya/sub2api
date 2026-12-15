@@ -151,6 +151,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
+	if responsesReq.MaxOutputTokens == nil {
+		responsesReq.MaxOutputTokens = fallbackResponsesMaxOutputTokens(body)
+	}
 	originalModel := strings.TrimSpace(responsesReq.Model)
 	if originalModel == "" {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -216,6 +219,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		PreserveThinkingSwitch:     account.Platform == PlatformDeepseek,
 		PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
 		PreservePromptCacheOptions: account.Platform == PlatformKimi,
+		UseMaxTokens:               account.Platform == PlatformDeepseek || isDeepSeekModelID(upstreamModel),
 	})
 	if err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())

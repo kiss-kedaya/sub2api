@@ -717,6 +717,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 	if !isCodexCLI {
 		maxOutputTokens := requestTop.Get("max_output_tokens")
+		hasMaxOutputTokens := maxOutputTokens.Exists() && maxOutputTokens.Type != gjson.Null
 		if maxOutputTokens.Exists() {
 			switch account.Platform {
 			case PlatformOpenAI, PlatformDeepseek:
@@ -739,19 +740,26 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 		}
 		// /v1/responses 的规范输出上限字段是 max_output_tokens；部分客户端仍按
-		// Chat Completions 习惯发送 max_tokens，兼容 Responses 上游会拒绝该字段（#4417）。
-		// 仅对 OpenAI 平台归一化：Anthropic 合法使用 max_tokens，其 max_output_tokens
+		// Chat Completions 习惯发送 max_tokens，兼容 Responses 上游会拒绝或忽略该字段（#4417）。
+		// 对 OpenAI / DeepSeek 平台归一化：Anthropic 合法使用 max_tokens，其 max_output_tokens
 		// 反向转换已在上方 switch 中处理。
-		if account.Platform == PlatformOpenAI {
+		if account.Platform == PlatformOpenAI || account.Platform == PlatformDeepseek {
 			if maxTokens := requestTop.Get("max_tokens"); maxTokens.Exists() {
-				if !maxOutputTokens.Exists() {
-					markPatchSet("max_output_tokens", maxTokens.Value())
+				if !hasMaxOutputTokens && maxTokens.Type != gjson.Null {
+					markPatchSet("max_output_tokens", openAIJSONPatchValue(maxTokens))
+					hasMaxOutputTokens = true
 				}
 				markPatchDelete("max_tokens")
 			}
 		}
-		if requestTop.Get("max_completion_tokens").Exists() && (account.Type == AccountTypeAPIKey || account.Platform != PlatformOpenAI) {
-			markPatchDelete("max_completion_tokens")
+		if maxCompletionTokens := requestTop.Get("max_completion_tokens"); maxCompletionTokens.Exists() {
+			if (account.Platform == PlatformDeepseek || (account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey && isDeepSeekModelID(upstreamModel))) &&
+				!hasMaxOutputTokens && maxCompletionTokens.Type != gjson.Null {
+				markPatchSet("max_output_tokens", openAIJSONPatchValue(maxCompletionTokens))
+			}
+			if account.Type == AccountTypeAPIKey || account.Platform != PlatformOpenAI {
+				markPatchDelete("max_completion_tokens")
+			}
 		}
 		for _, unsupportedField := range []string{"prompt_cache_retention", "safety_identifier", "prompt_cache_options"} {
 			if unsupportedField == "prompt_cache_options" && account.Platform == PlatformKimi {

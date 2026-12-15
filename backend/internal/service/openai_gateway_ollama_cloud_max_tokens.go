@@ -63,8 +63,11 @@ func ollamaCloudResponsesMaxOutputTokensClamp(account *Account, upstreamModel st
 		return 0, false
 	}
 	value := gjson.GetBytes(body, "max_output_tokens")
-	if !value.Exists() && account.Platform == PlatformOpenAI {
+	if (!value.Exists() || value.Type == gjson.Null) && (account.Platform == PlatformOpenAI || account.Platform == PlatformDeepseek) {
 		value = gjson.GetBytes(body, "max_tokens")
+		if (!value.Exists() || value.Type == gjson.Null) && (account.Platform == PlatformDeepseek || isDeepSeekModelID(upstreamModel)) {
+			value = gjson.GetBytes(body, "max_completion_tokens")
+		}
 	}
 	cap := ollamaCloudMaxTokensCap(account)
 	if cap <= 0 || !value.Exists() || value.Type != gjson.Number || value.Int() <= cap {

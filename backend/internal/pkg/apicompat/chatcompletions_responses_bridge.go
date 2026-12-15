@@ -30,6 +30,10 @@ type ResponsesToChatOptions struct {
 	// PreservePromptCacheOptions forwards Kimi-compatible prompt_cache_options
 	// (or derives it from top-level cache_control.ttl) onto Chat Completions.
 	PreservePromptCacheOptions bool
+	// UseMaxTokens maps Responses max_output_tokens onto Chat Completions
+	// max_tokens instead of max_completion_tokens for upstreams (such as
+	// DeepSeek) that silently ignore max_completion_tokens.
+	UseMaxTokens bool
 	// ReasoningContentByID looks up the cached reasoning text for a reasoning
 	// item id. Codex histories may carry reasoning items with no plaintext
 	// summary (empty summary + opaque encrypted_content, e.g. after remote
@@ -62,14 +66,18 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 	}
 
 	out := &ChatCompletionsRequest{
-		Model:               req.Model,
-		Messages:            messages,
-		MaxCompletionTokens: req.MaxOutputTokens,
-		Temperature:         req.Temperature,
-		TopP:                req.TopP,
-		Stream:              req.Stream,
-		ServiceTier:         req.ServiceTier,
-		ParallelToolCalls:   req.ParallelToolCalls,
+		Model:             req.Model,
+		Messages:          messages,
+		Temperature:       req.Temperature,
+		TopP:              req.TopP,
+		Stream:            req.Stream,
+		ServiceTier:       req.ServiceTier,
+		ParallelToolCalls: req.ParallelToolCalls,
+	}
+	if opts != nil && opts.UseMaxTokens {
+		out.MaxTokens = req.MaxOutputTokens
+	} else {
+		out.MaxCompletionTokens = req.MaxOutputTokens
 	}
 	if req.Reasoning != nil {
 		out.ReasoningEffort = req.Reasoning.Effort

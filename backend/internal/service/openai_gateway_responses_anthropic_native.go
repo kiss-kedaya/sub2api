@@ -52,6 +52,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
+	if responsesReq.MaxOutputTokens == nil {
+		responsesReq.MaxOutputTokens = fallbackResponsesMaxOutputTokens(adaptedBody)
+	}
 	originalModel := responsesReq.Model
 	if strings.TrimSpace(originalModel) == "" {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
