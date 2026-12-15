@@ -4257,10 +4257,6 @@ func openAIRawMayContainEmptyBase64InputImageWalk(raw string, depth int) bool {
 	}
 }
 
-func openAIJSONValueMayContainEmptyBase64InputImageGJSON(value gjson.Result) bool {
-	return openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(value, 0)
-}
-
 func openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(value gjson.Result, depth int) bool {
 	if !value.Exists() {
 		return false

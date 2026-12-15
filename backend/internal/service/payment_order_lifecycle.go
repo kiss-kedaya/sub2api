@@ -526,6 +526,9 @@ func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *P
 	if inst == nil {
 		return nil, fmt.Errorf("payment provider instance is missing")
 	}
+	if s.providerFactory != nil {
+		return s.providerFactory(ctx, inst)
+	}
 
 	cfg, err := s.loadBalancer.GetInstanceConfig(ctx, int64(inst.ID))
 	if err != nil {

@@ -112,10 +112,6 @@ func addCacheStorageToAccountStatsCost(usageLog *UsageLog, storageCost float64) 
 	usageLog.AccountStatsCost = &cost
 }
 
-func (s *GatewayService) geminiCacheUsageMultipliers(ctx context.Context, key *APIKey, user *User, pricingAt time.Time) (float64, float64, time.Time) {
-	return s.geminiCacheUsageMultipliersWithSnapshot(ctx, key, user, nil, pricingAt)
-}
-
 func (s *GatewayService) geminiCacheUsageMultipliersWithSnapshot(
 	ctx context.Context,
 	key *APIKey,
