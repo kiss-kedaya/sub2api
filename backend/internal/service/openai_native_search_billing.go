@@ -31,7 +31,7 @@ const (
 // DeepSeek 自 2026-11-18 起模型内置联网搜索/网页阅读（Responses web_search_call /
 // Anthropic server_tool_use）不再单独按次收费，仅按回传上下文 Token 计费；
 // 只有独立 /v1/tools/{search,fetch} 与网关代跑的 forwardDeepSeekHostedSearch
-//（显式标记 FixedToolBilling=true）才产生按次工具费。因此 DeepSeek 账号
+// （显式标记 FixedToolBilling=true）才产生按次工具费。因此 DeepSeek 账号
 // 不参与被动检索次数计费。
 func openAINativeSearchBillingApplies(account *Account) bool {
 	return account != nil && account.Platform != PlatformDeepseek
