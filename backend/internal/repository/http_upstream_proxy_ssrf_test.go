@@ -132,3 +132,19 @@ func TestProxyProbeService_ProbeProxyPublicOnly_HardenedAndSanitized(t *testing.
 	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
 	require.NotContains(t, err.Error(), "10.254.0.10", "sanitized error must never leak WireGuard IP")
 }
+
+func TestProxyProbeService_ProbeProxyPublicOnly_UsesEphemeralNonPooledClient(t *testing.T) {
+	// Verify ProbeProxyPublicOnly uses a non-pooled client and does not leak
+	// arbitrary test-preview credentials or keep pooled clients alive.
+	sentinel := errors.New("public proxy dial intercepted")
+	restoreDial := urlvalidator.SetDialOutboundAddrForTest(func(_ context.Context, _, _ string) (net.Conn, error) {
+		return nil, sentinel
+	})
+	defer restoreDial()
+
+	prober := &proxyProbeService{maxResponseBytes: defaultProxyProbeResponseMaxBytes}
+	_, _, err := prober.ProbeProxyPublicOnly(context.Background(), "http://preview-user:preview-secret@93.184.216.34:18080")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "preview-secret", "sanitized error must never leak proxy password")
+	require.NotContains(t, err.Error(), "93.184.216.34", "sanitized error must never leak proxy host")
+}

@@ -1459,6 +1459,30 @@ func TestGeminiOAuthService_ExchangeCode_EmptyState(t *testing.T) {
 	}
 }
 
+func TestGeminiOAuthService_AllowPrivateHostsPolicyForResourceManagerProxy(t *testing.T) {
+	var allowSvc = NewGeminiOAuthService(nil, nil, nil, nil, &config.Config{
+		Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+	})
+	defer allowSvc.Stop()
+	if !allowSvc.allowPrivateHosts() {
+		t.Fatal("expected allowPrivateHosts() == true when configured")
+	}
+
+	var denySvc = NewGeminiOAuthService(nil, nil, nil, nil, &config.Config{
+		Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: false}},
+	})
+	defer denySvc.Stop()
+	if denySvc.allowPrivateHosts() {
+		t.Fatal("expected allowPrivateHosts() == false when disabled")
+	}
+
+	// Verify loopback proxy is rejected when allowPrivateHosts=false before any dial.
+	_, err := fetchProjectIDFromResourceManagerWithPolicy(context.Background(), "tok", "http://127.0.0.1:18080", false)
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected outbound target not allowed error for private proxy when disabled, got: %v", err)
+	}
+}
+
 // =====================
 // 辅助函数
 // =====================

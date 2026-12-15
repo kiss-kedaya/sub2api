@@ -25,6 +25,7 @@ import (
 type memSubsiteProxyRepo struct {
 	ProxyRepository
 	txMu            sync.Mutex
+	txCalls         atomic.Int64
 	mu              sync.Mutex
 	nextID          int64
 	proxies         map[int64]*Proxy
@@ -35,6 +36,7 @@ type memSubsiteProxyRepo struct {
 func (m *memSubsiteProxyRepo) WithSubsiteProxyTx(ctx context.Context, _ int64, fn func(txCtx context.Context) error) error {
 	m.txMu.Lock()
 	defer m.txMu.Unlock()
+	m.txCalls.Add(1)
 	return fn(ctx)
 }
 
@@ -777,4 +779,43 @@ func TestQuotaAndObservedModelServices_SubsiteProxyResolutionAndFailClosed(t *te
 			require.Empty(t, badURL)
 		}
 	})
+}
+
+func TestSubsiteSelfOperatedProxy_UpdateRunsInsideWithSubsiteProxyTx(t *testing.T) {
+	ctx := publicDNSContext()
+	repo := newMemSubsiteProxyRepo()
+	svc := NewSubsiteConsoleService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc.SetSelfOperatedProxyDeps(repo, nil)
+
+	subA := &Subsite{ID: 10, OwnerUserID: 1001, Status: SubsiteStatusActive}
+	p1, err := svc.CreateOwnerSelfOperatedProxy(ctx, subA, SubsiteSelfOperatedProxyCreateInput{
+		Name:     "A-primary",
+		Protocol: "socks5h",
+		Host:     "proxy.public.example",
+		Port:     1080,
+		Username: "alice",
+		Password: "secret",
+	})
+	require.NoError(t, err)
+	p2, err := svc.CreateOwnerSelfOperatedProxy(ctx, subA, SubsiteSelfOperatedProxyCreateInput{
+		Name:     "A-backup",
+		Protocol: "socks5h",
+		Host:     "proxy2.public.example",
+		Port:     1080,
+	})
+	require.NoError(t, err)
+
+	txBefore := repo.txCalls.Load()
+	newName := "A-primary-updated"
+	modeProxy := FallbackModeProxy
+	updated, err := svc.UpdateOwnerSelfOperatedProxy(ctx, subA, p1.ID, SubsiteSelfOperatedProxyUpdateInput{
+		Name:          &newName,
+		FallbackMode:  &modeProxy,
+		BackupProxyID: &p2.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "A-primary-updated", updated.Name)
+	require.NotNil(t, updated.BackupProxyID)
+	require.Equal(t, p2.ID, *updated.BackupProxyID)
+	require.Equal(t, txBefore+1, repo.txCalls.Load(), "UpdateOwnerSelfOperatedProxy must execute inside withSubsiteProxyTx")
 }

@@ -1104,3 +1104,15 @@ func (r *concurrencyTrackingSubsiteRepo) GetSubsiteByID(_ context.Context, id in
 	}
 	return nil, ErrSubsiteNotFound
 }
+
+func TestSanitizeSubsiteQualityMessage_RedactsChineseBrandToken(t *testing.T) {
+	cleaned := SanitizeSubsiteQualityMessage("上游报错：可达鸭中转检测失败（chanshui / kedaya / sub2api）")
+	require.NotContains(t, cleaned, "可达鸭")
+	require.NotContains(t, cleaned, "chanshui")
+	require.NotContains(t, cleaned, "kedaya")
+	require.NotContains(t, cleaned, "sub2api")
+
+	jsonCleaned := SanitizeSubsiteQualityResponseText(`{"provider":"chanshui","summary":"来自可达鸭的检测响应"}`)
+	require.NotContains(t, jsonCleaned, "可达鸭")
+	require.Contains(t, jsonCleaned, `"provider":"quality_audit"`)
+}

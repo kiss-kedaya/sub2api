@@ -307,7 +307,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	securityPenaltyService := service.ProvideSecurityPenaltyService(db, settingRepository)
 	auditLogRepository := repository.NewAuditLogRepository(db)
 	auditLogService := service.ProvideAuditLogService(auditLogRepository, settingService)
-	contentModerationService := service.ProvideContentModerationWithPenalties(settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, apiKeyRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService, securityPenaltyService, opsService, auditLogService)
+	contentModerationService := service.ProvideContentModerationWithPenalties(configConfig, settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, apiKeyRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService, securityPenaltyService, opsService, auditLogService)
 	contentModerationHandler := admin.NewContentModerationHandler(contentModerationService)
 	configManager := securityaudit.NewConfigManager(db, settingRepository, redisClient, secretEncryptor, configConfig)
 	postgreSQLRepository := securityaudit.NewPostgreSQLRepository(db)

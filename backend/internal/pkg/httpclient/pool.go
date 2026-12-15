@@ -85,6 +85,14 @@ func GetClient(opts Options) (*http.Client, error) {
 	return client, nil
 }
 
+// NewClient creates a short-lived non-pooled HTTP client without caching it in
+// sharedClients. Use this for untrusted/unpersisted proxy probes (such as
+// subsite test-preview) so credential-bearing proxy URLs are never permanently
+// retained in process memory. Callers should defer client.CloseIdleConnections().
+func NewClient(opts Options) (*http.Client, error) {
+	return buildClient(opts)
+}
+
 func buildClient(opts Options) (*http.Client, error) {
 	transport, err := buildTransport(opts)
 	if err != nil {

@@ -395,6 +395,10 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 		s.completePlanRun(ctx, plan, result)
 		return
 	}
+	if s.accountTestSvc == nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d skipped: account test service unavailable", plan.ID)
+		return
+	}
 	var (
 		result *ScheduledTestResult
 		err    error

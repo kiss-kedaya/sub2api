@@ -51,7 +51,7 @@ var subsiteAllowedQualitySections = map[string]bool{
 var (
 	subsiteQualityBrandURLPattern  = regexp.MustCompile(`(?i)https?://[^\s"'<>]*(?:chanshui|kedaya|sub2api)[^\s"'<>]*`)
 	subsiteQualityBrandHostPattern = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)*(?:chanshui\.dev|kedaya\.ai)\b`)
-	subsiteQualityBrandWordPattern = regexp.MustCompile(`(?i)\b(?:chanshui|kedaya|sub2api)\b`)
+	subsiteQualityBrandWordPattern = regexp.MustCompile(`(?i)\b(?:chanshui|kedaya|sub2api)\b|可达鸭`)
 	subsiteQualityAuditURLKeys     = map[string]bool{"base_url": true, "service_url": true, "poll_url": true}
 	subsiteQualityChineseReplacer  = strings.NewReplacer(
 		"掺水检测", "质量审计",

@@ -181,3 +181,80 @@ func TestGetClient_DirectValidateResolvedIP_BlocksDNSRebindingAt0sAndSetsRedirec
 	require.ErrorIs(t, client.CheckRedirect(privRedirect, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
 	require.ErrorIs(t, client.CheckRedirect(downgradeRedirect, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
 }
+
+func TestNewClient_NonPooledDoesNotCacheInSharedClients(t *testing.T) {
+	opts := Options{
+		ProxyURL:           "http://ephemeral-user:ephemeral-pass@93.184.216.34:18080",
+		Timeout:            5 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
+	}
+	key := buildClientKey(opts)
+	sharedClients.Delete(key)
+
+	c1, err := NewClient(opts)
+	require.NoError(t, err)
+	defer c1.CloseIdleConnections()
+
+	c2, err := NewClient(opts)
+	require.NoError(t, err)
+	defer c2.CloseIdleConnections()
+
+	require.NotSame(t, c1, c2, "NewClient must return a fresh non-pooled client per call")
+	_, cached := sharedClients.Load(key)
+	require.False(t, cached, "NewClient must never insert secret-bearing proxy URLs into sharedClients")
+	require.NotNil(t, c1.CheckRedirect, "NewClient with ValidateResolvedIP=true & AllowPrivateHosts=false must preserve redirect guard")
+}
+
+func TestGetClient_AllowPrivateHostsPermitsLocalProxyWhilePublicOnlyBlocks(t *testing.T) {
+	var hits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	blockedOpts := Options{
+		ProxyURL:           proxySrv.URL,
+		Timeout:            5 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
+	}
+	blockedClient, err := GetClient(blockedOpts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		blockedClient.CloseIdleConnections()
+		sharedClients.Delete(buildClientKey(blockedOpts))
+	})
+
+	reqBlocked, err := http.NewRequest(http.MethodGet, "http://93.184.216.34/test", nil)
+	require.NoError(t, err)
+	resp, err := blockedClient.Do(reqBlocked)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Zero(t, hits.Load())
+
+	allowedOpts := Options{
+		ProxyURL:           proxySrv.URL,
+		Timeout:            5 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  true,
+	}
+	allowedClient, err := GetClient(allowedOpts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		allowedClient.CloseIdleConnections()
+		sharedClients.Delete(buildClientKey(allowedOpts))
+	})
+
+	reqAllowed, err := http.NewRequest(http.MethodGet, "http://93.184.216.34/test", nil)
+	require.NoError(t, err)
+	resp2, err := allowedClient.Do(reqAllowed)
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	require.Equal(t, int32(1), hits.Load())
+}

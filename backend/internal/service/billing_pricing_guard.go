@@ -29,6 +29,7 @@ const (
 	BillingPricingUnavailableClientMessage = "Pricing is unavailable for the requested model."
 
 	billingPricingGuardCacheTTL           = 5 * time.Second
+	billingPricingGuardDBTimeout          = 5 * time.Second
 	billingPricingMissingLogThrottle      = 60 * time.Second
 	billingPricingMissingLogMaxKeys       = 2048
 	billingPricingMissingLogMaxModelBytes = 256
@@ -261,20 +262,33 @@ func (s *SettingService) GetBillingPricingGuardSettings(ctx context.Context) Bil
 	if s.settingRepo == nil {
 		return defaults
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	raw, err := s.settingRepo.GetValue(ctx, SettingKeyBillingPricingGuardSettings)
-	if err != nil {
-		if !errors.Is(err, ErrSettingNotFound) {
-			slog.Warn("failed to read billing_pricing_guard_settings; caching legacy defaults", "error", err)
+	result, _, _ := s.billingPricingGuardSF.Do("billing_pricing_guard_settings", func() (any, error) {
+		now := time.Now()
+		if cached := s.billingPricingGuardCache.Load(); cached != nil && cached.expiresAt.After(now) {
+			return cached.settings, nil
 		}
-		s.storeBillingPricingGuardSettings(defaults, now)
-		return defaults
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), billingPricingGuardDBTimeout)
+		defer cancel()
+
+		raw, err := s.settingRepo.GetValue(dbCtx, SettingKeyBillingPricingGuardSettings)
+		if err != nil {
+			if !errors.Is(err, ErrSettingNotFound) {
+				slog.Warn("failed to read billing_pricing_guard_settings; caching legacy defaults", "error", err)
+			}
+			s.storeBillingPricingGuardSettings(defaults, time.Now())
+			return defaults, nil
+		}
+		parsed := ParseBillingPricingGuardSettings(raw)
+		s.storeBillingPricingGuardSettings(parsed, time.Now())
+		return parsed, nil
+	})
+	if settings, ok := result.(BillingPricingGuardSettings); ok {
+		return settings
 	}
-	parsed := ParseBillingPricingGuardSettings(raw)
-	s.storeBillingPricingGuardSettings(parsed, now)
-	return parsed
+	return defaults
 }
 
 func (s *SettingService) storeBillingPricingGuardSettings(settings BillingPricingGuardSettings, now time.Time) {
