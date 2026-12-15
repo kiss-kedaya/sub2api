@@ -70,6 +70,15 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 		}
 		body = rewritten
 	}
+	if policyBody, changed, policyErr := ApplyAnthropicReasoningEffortPolicyFromContext(ctx, body); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			writeAnthropicError(c, http.StatusForbidden, "forbidden_error", policyErr.Error())
+		}
+		return nil, policyErr
+	} else if changed {
+		body = policyBody
+	}
 	if normalized, changed := NormalizeGLM53AnthropicThinking(body, upstreamModel); changed {
 		body = normalized
 	}

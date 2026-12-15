@@ -430,4 +430,59 @@ describe('AccountTestModal', () => {
     expect(sfc).toContain('@media (hover: hover) and (pointer: fine)')
     expect(sfc).toContain('.account-test-settings-toggle:hover')
   })
+
+  it('includes optional policy group_id in buildRequestBody and resets on reopen', async () => {
+    const wrapper = mount(AccountTestModal, {
+      props: {
+        show: true,
+        account: {
+          id: 55,
+          name: 'OpenAI Multi',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          group_ids: [20]
+        },
+        groups: [
+          { id: 10, name: 'Other Group', platform: 'openai' },
+          { id: 20, name: 'Bound Policy Group', platform: 'composite' },
+          { id: 30, name: 'Gemini Ignored', platform: 'gemini' }
+        ]
+      } as any,
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Select: {
+            props: ['modelValue', 'options', 'disabled'],
+            emits: ['update:modelValue'],
+            template: '<select class="select-stub" :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>'
+          },
+          TextArea: {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template: '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
+          },
+          Icon: true
+        }
+      }
+    })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      selectedGroupId: string
+      buildRequestBody: (modelId: string) => Record<string, unknown>
+    }
+    expect(vm.buildRequestBody('gpt-5.4').group_id).toBeUndefined()
+
+    const policySelect = wrapper.get('[data-test="policy-group-select"]')
+    const optionValues = policySelect.findAll('option').map((o) => o.attributes('value'))
+    expect(optionValues).toEqual(['', '20', '10'])
+    await policySelect.setValue('20')
+    expect(vm.buildRequestBody('gpt-5.4')).toMatchObject({ model_id: 'gpt-5.4', group_id: 20 })
+
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(vm.selectedGroupId).toBe('')
+    expect(vm.buildRequestBody('gpt-5.4').group_id).toBeUndefined()
+  })
 })

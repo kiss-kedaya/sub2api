@@ -10,6 +10,7 @@ type ScheduledTestPlan struct {
 	ID             int64  `json:"id"`
 	AccountID      int64  `json:"account_id"`
 	SubsiteID      *int64 `json:"subsite_id,omitempty"`
+	GroupID        *int64 `json:"group_id,omitempty"`
 	ModelID        string `json:"model_id"`
 	PromptText     string `json:"prompt_text"`
 	CronExpression string `json:"cron_expression"`

@@ -28,16 +28,16 @@ func (r *scheduledTestPlanRepository) Create(ctx context.Context, plan *service.
 		return nil, err
 	}
 	row := r.db.QueryRowContext(ctx, `
-		INSERT INTO scheduled_test_plans (account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, next_run_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
-		RETURNING id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
-	`, plan.AccountID, plan.SubsiteID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
+		INSERT INTO scheduled_test_plans (account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, next_run_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+	`, plan.AccountID, plan.SubsiteID, plan.GroupID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
 	return scanPlan(row)
 }
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
 	row := r.db.QueryRowContext(ctx, `
-		SELECT id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+		SELECT id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
 		FROM scheduled_test_plans WHERE id = $1
 	`, id)
 	return scanPlan(row)
@@ -45,7 +45,7 @@ func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*s
 
 func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accountID int64) ([]*service.ScheduledTestPlan, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+		SELECT id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
 		FROM scheduled_test_plans WHERE account_id = $1
 		ORDER BY created_at DESC, id DESC
 	`, accountID)
@@ -58,7 +58,7 @@ func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accou
 
 func (r *scheduledTestPlanRepository) ListDue(ctx context.Context, now time.Time) ([]*service.ScheduledTestPlan, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+		SELECT id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
 		FROM scheduled_test_plans
 		WHERE enabled = true AND next_run_at <= $1
 		ORDER BY (subsite_id IS NOT NULL) ASC, next_run_at ASC, id ASC
@@ -78,10 +78,10 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	}
 	row := r.db.QueryRowContext(ctx, `
 		UPDATE scheduled_test_plans
-		SET model_id = $2, prompt_text = $3, cron_expression = $4, enabled = $5, max_results = $6, auto_recover = $7, quality_check_enabled = $8, quality_provider = $9, quality_config = $10, next_run_at = $11, updated_at = NOW()
+		SET group_id = $2, model_id = $3, prompt_text = $4, cron_expression = $5, enabled = $6, max_results = $7, auto_recover = $8, quality_check_enabled = $9, quality_provider = $10, quality_config = $11, next_run_at = $12, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
-	`, plan.ID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
+		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+	`, plan.ID, plan.GroupID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
 	return scanPlan(row)
 }
 
@@ -179,10 +179,10 @@ func (r *scheduledTestPlanRepository) CreateSubsitePlanWithQuota(
 	}
 
 	row := tx.QueryRowContext(ctx, `
-		INSERT INTO scheduled_test_plans (account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, next_run_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
-		RETURNING id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
-	`, plan.AccountID, plan.SubsiteID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
+		INSERT INTO scheduled_test_plans (account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, next_run_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+	`, plan.AccountID, plan.SubsiteID, plan.GroupID, plan.ModelID, plan.PromptText, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.QualityCheckEnabled, plan.QualityProvider, string(config), plan.NextRunAt)
 	saved, err := scanPlan(row)
 	if err != nil {
 		if isScheduledTestAccountQualityUniqueViolation(err) {
@@ -252,10 +252,10 @@ func (r *scheduledTestPlanRepository) UpdateSubsitePlanWithQuota(
 
 	row := tx.QueryRowContext(ctx, `
 		UPDATE scheduled_test_plans
-		SET model_id = $3, prompt_text = $4, cron_expression = $5, enabled = $6, max_results = $7, auto_recover = $8, quality_check_enabled = $9, quality_provider = $10, quality_config = $11, next_run_at = $12, updated_at = NOW()
+		SET group_id = $3, model_id = $4, prompt_text = $5, cron_expression = $6, enabled = $7, max_results = $8, auto_recover = $9, quality_check_enabled = $10, quality_provider = $11, quality_config = $12, next_run_at = $13, updated_at = NOW()
 		WHERE id = $1 AND subsite_id = $2
-		RETURNING id, account_id, subsite_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
-	`, updated.ID, subsiteID, updated.ModelID, updated.PromptText, updated.CronExpression, updated.Enabled, updated.MaxResults, updated.AutoRecover, updated.QualityCheckEnabled, updated.QualityProvider, string(config), updated.NextRunAt)
+		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
+	`, updated.ID, subsiteID, updated.GroupID, updated.ModelID, updated.PromptText, updated.CronExpression, updated.Enabled, updated.MaxResults, updated.AutoRecover, updated.QualityCheckEnabled, updated.QualityProvider, string(config), updated.NextRunAt)
 	saved, err := scanPlan(row)
 	if err != nil {
 		if isScheduledTestAccountQualityUniqueViolation(err) {
@@ -356,10 +356,10 @@ type scannable interface {
 
 func scanPlan(row scannable) (*service.ScheduledTestPlan, error) {
 	p := &service.ScheduledTestPlan{}
-	var subsiteID sql.NullInt64
+	var subsiteID, groupID sql.NullInt64
 	var config, audit []byte
 	if err := row.Scan(
-		&p.ID, &p.AccountID, &subsiteID, &p.ModelID, &p.PromptText, &p.CronExpression, &p.Enabled, &p.MaxResults, &p.AutoRecover, &p.QualityCheckEnabled, &p.QualityProvider, &config, &audit,
+		&p.ID, &p.AccountID, &subsiteID, &groupID, &p.ModelID, &p.PromptText, &p.CronExpression, &p.Enabled, &p.MaxResults, &p.AutoRecover, &p.QualityCheckEnabled, &p.QualityProvider, &config, &audit,
 		&p.LastRunAt, &p.NextRunAt, &p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -367,6 +367,10 @@ func scanPlan(row scannable) (*service.ScheduledTestPlan, error) {
 	if subsiteID.Valid {
 		v := subsiteID.Int64
 		p.SubsiteID = &v
+	}
+	if groupID.Valid {
+		v := groupID.Int64
+		p.GroupID = &v
 	}
 	if err := json.Unmarshal(config, &p.QualityConfig); err != nil {
 		return nil, err

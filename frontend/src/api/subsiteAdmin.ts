@@ -3013,6 +3013,7 @@ export interface SubsiteScheduledTestActiveAudit {
 export interface SubsiteScheduledTestPlan {
   id: number
   account_id: number
+  group_id?: number | null
   model_id: string
   cron_expression: string
   enabled: boolean
@@ -3056,6 +3057,7 @@ export interface SubsiteScheduledTestResult {
 
 export interface CreateSubsiteScheduledTestPlanRequest {
   account_id: number
+  group_id?: number | null
   model_id: string
   cron_expression: string
   enabled?: boolean
@@ -3067,6 +3069,7 @@ export interface CreateSubsiteScheduledTestPlanRequest {
 }
 
 export interface UpdateSubsiteScheduledTestPlanRequest {
+  group_id?: number | null
   model_id?: string
   cron_expression?: string
   enabled?: boolean

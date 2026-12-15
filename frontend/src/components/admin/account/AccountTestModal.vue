@@ -47,6 +47,19 @@
                 />
               </div>
 
+              <div v-if="policyGroupOptions.length > 1" class="account-test-field">
+                <label>{{ t('admin.accounts.policyGroup') }}</label>
+                <Select
+                  v-model="selectedGroupId"
+                  :options="policyGroupOptions"
+                  :placeholder="t('admin.accounts.policyGroupAuto')"
+                  :searchable="policyGroupOptions.length > 6"
+                  :disabled="standaloneBusy"
+                  data-test="policy-group-select"
+                />
+                <p>{{ t('admin.accounts.policyGroupHint') }}</p>
+              </div>
+
               <TextArea
                 v-model="testPrompt"
                 class="account-test-prompt"
@@ -140,6 +153,7 @@ import {
 const props = defineProps<{
   show: boolean
   account: Account | BatchTestAccount | null
+  groups?: Array<{ id: number; name: string; platform?: string }>
   fetchModels?: (accountId: number) => Promise<ClaudeModel[]>
   buildTestUrl?: (accountId: number) => string
   onFixAccount?: (accountId: number) => void
@@ -154,6 +168,7 @@ const settingsOpen = ref(false)
 
 const testPrompt = ref('')
 const testMode = ref<'default' | 'compact'>('default')
+const selectedGroupId = ref('')
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -173,6 +188,23 @@ let audioReadVersion = 0
 
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
+const policyGroupOptions = computed(() => {
+  const acc = props.account as Account | null
+  const sourceGroups = props.groups?.length ? props.groups : (acc?.groups ?? [])
+  const policyGroups = sourceGroups.filter(
+    (g) => !g.platform || g.platform === 'openai' || g.platform === 'anthropic' || g.platform === 'composite'
+  )
+  if (policyGroups.length === 0) return []
+  const boundSet = new Set(acc?.group_ids ?? acc?.groups?.map((g) => g.id) ?? [])
+  const ordered = [
+    ...policyGroups.filter((g) => boundSet.has(g.id)),
+    ...policyGroups.filter((g) => !boundSet.has(g.id))
+  ]
+  return [
+    { value: '', label: t('admin.accounts.policyGroupAuto') },
+    ...ordered.map((g) => ({ value: String(g.id), label: g.name }))
+  ]
+})
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
   { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
@@ -331,11 +363,16 @@ const buildRequestBody = (modelId: string, _account?: BatchTestAccount) => {
     model_id: string
     prompt: string
     mode?: string
+    group_id?: number
     image_data_url?: string
     audio_data_url?: string
   } = {
     model_id: modelId,
     prompt: promptForModel(modelId)
+  }
+  const parsedGroupId = Number(selectedGroupId.value)
+  if (Number.isInteger(parsedGroupId) && parsedGroupId > 0) {
+    requestBody.group_id = parsedGroupId
   }
   if (isOpenAIAccount.value) {
     requestBody.mode = testMode.value
@@ -422,6 +459,7 @@ watch(
     stopStandalone()
     if (!show) return
     testMode.value = 'default'
+    selectedGroupId.value = ''
     grokTestMode.value = 'text'
     testPrompt.value = ''
     standaloneOutput.value = ''
@@ -445,6 +483,7 @@ onBeforeUnmount(stopStandalone)
 
 defineExpose({
   testMode,
+  selectedGroupId,
   grokTestMode,
   testPrompt,
   buildRequestBody

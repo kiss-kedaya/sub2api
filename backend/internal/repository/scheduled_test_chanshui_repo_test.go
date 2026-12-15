@@ -23,12 +23,12 @@ func TestScheduledChanshuiPlanConfigAndPrivateStateRoundTrip(t *testing.T) {
 	config := service.ChanshuiConfig{BaseURL: "https://audit.example", Protocol: "auto", Timeout: 360, Sections: []string{"tools", "cache"}}
 	raw, err := json.Marshal(config)
 	require.NoError(t, err)
-	columns := []string{"id", "account_id", "subsite_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
+	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
 	rows := func(state string) *sqlmock.Rows {
-		return sqlmock.NewRows(columns).AddRow(1, 2, nil, "gpt-test", "", "*/5 * * * *", true, 20, false, true, "chanshui", string(raw), state, nil, next, now, now)
+		return sqlmock.NewRows(columns).AddRow(1, 2, nil, nil, "gpt-test", "", "*/5 * * * *", true, 20, false, true, "chanshui", string(raw), state, nil, next, now, now)
 	}
 	plan := &service.ScheduledTestPlan{AccountID: 2, ModelID: "gpt-test", CronExpression: "*/5 * * * *", Enabled: true, MaxResults: 20, QualityCheckEnabled: true, QualityProvider: "chanshui", QualityConfig: config, NextRunAt: &next}
-	mock.ExpectQuery("INSERT INTO scheduled_test_plans").WithArgs(int64(2), (*int64)(nil), "gpt-test", "", "*/5 * * * *", true, 20, false, true, "chanshui", string(raw), next).WillReturnRows(rows(`{}`))
+	mock.ExpectQuery("INSERT INTO scheduled_test_plans").WithArgs(int64(2), (*int64)(nil), (*int64)(nil), "gpt-test", "", "*/5 * * * *", true, 20, false, true, "chanshui", string(raw), next).WillReturnRows(rows(`{}`))
 	saved, err := repo.Create(context.Background(), plan)
 	require.NoError(t, err)
 	require.Equal(t, config, saved.QualityConfig)
@@ -77,19 +77,23 @@ func TestScheduledTestSubsiteScopeRepoQueriesAndGate(t *testing.T) {
 	now := time.Now().UTC()
 	next := now.Add(30 * time.Minute)
 	subID := int64(42)
-	columns := []string{"id", "account_id", "subsite_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
+	groupID := int64(77)
+	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
 	mock.ExpectQuery(`ORDER BY \(subsite_id IS NOT NULL\) ASC, next_run_at ASC, id ASC\s+LIMIT 100`).
 		WithArgs(now).
 		WillReturnRows(sqlmock.NewRows(columns).
-			AddRow(10, 100, nil, "gpt-main", "", "*/5 * * * *", true, 20, false, true, "chanshui", `{}`, `{}`, nil, next, now, now).
-			AddRow(11, 200, subID, "gpt-sub", "Reply with OK.", "*/30 * * * *", true, 20, false, true, "chanshui", `{}`, `{}`, nil, next, now, now))
+			AddRow(10, 100, nil, nil, "gpt-main", "", "*/5 * * * *", true, 20, false, true, "chanshui", `{}`, `{}`, nil, next, now, now).
+			AddRow(11, 200, subID, groupID, "gpt-sub", "Reply with OK.", "*/30 * * * *", true, 20, false, true, "chanshui", `{}`, `{}`, nil, next, now, now))
 
 	due, err := repo.ListDue(context.Background(), now)
 	require.NoError(t, err)
 	require.Len(t, due, 2)
 	require.Nil(t, due[0].SubsiteID)
+	require.Nil(t, due[0].GroupID)
 	require.NotNil(t, due[1].SubsiteID)
 	require.Equal(t, subID, *due[1].SubsiteID)
+	require.NotNil(t, due[1].GroupID)
+	require.Equal(t, groupID, *due[1].GroupID)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM scheduled_test_plans WHERE subsite_id = \$1`).
 		WithArgs(subID).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(4))
@@ -135,14 +139,16 @@ func TestScheduledTestSubsiteQuotaTx_AdvisoryLockAndUniqueViolation(t *testing.T
 	now := time.Now().UTC()
 	next := now.Add(30 * time.Minute)
 	subID := int64(42)
+	groupID := int64(88)
 	cfg := service.ChanshuiConfig{BaseURL: service.DefaultChanshuiBaseURL, Protocol: "auto", Timeout: 180, Sections: []string{"fingerprint"}}
 	rawCfg, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	columns := []string{"id", "account_id", "subsite_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
+	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
 	limits := service.ScheduledTestSubsiteQuotaLimits{MaxPlans: 5, MaxEnabledQualityPlans: 3, MaxQualityPerAccount: 1}
 	plan := &service.ScheduledTestPlan{
 		AccountID:           200,
 		SubsiteID:           &subID,
+		GroupID:             &groupID,
 		ModelID:             "gpt-5",
 		PromptText:          service.SubsiteScheduledTestDefaultPrompt,
 		CronExpression:      "*/30 * * * *",
@@ -166,13 +172,15 @@ func TestScheduledTestSubsiteQuotaTx_AdvisoryLockAndUniqueViolation(t *testing.T
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM scheduled_test_plans WHERE subsite_id = \$1 AND enabled = true AND quality_check_enabled = true`).
 		WithArgs(subID).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(`INSERT INTO scheduled_test_plans`).
-		WithArgs(int64(200), &subID, "gpt-5", service.SubsiteScheduledTestDefaultPrompt, "*/30 * * * *", true, 20, false, true, service.QualityProviderChanshui, string(rawCfg), next).
-		WillReturnRows(sqlmock.NewRows(columns).AddRow(55, 200, subID, "gpt-5", service.SubsiteScheduledTestDefaultPrompt, "*/30 * * * *", true, 20, false, true, service.QualityProviderChanshui, string(rawCfg), `{}`, nil, next, now, now))
+		WithArgs(int64(200), &subID, &groupID, "gpt-5", service.SubsiteScheduledTestDefaultPrompt, "*/30 * * * *", true, 20, false, true, service.QualityProviderChanshui, string(rawCfg), next).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow(55, 200, subID, groupID, "gpt-5", service.SubsiteScheduledTestDefaultPrompt, "*/30 * * * *", true, 20, false, true, service.QualityProviderChanshui, string(rawCfg), `{}`, nil, next, now, now))
 	mock.ExpectCommit()
 
 	saved, err := txRepo.CreateSubsitePlanWithQuota(context.Background(), subID, plan, limits)
 	require.NoError(t, err)
 	require.Equal(t, int64(55), saved.ID)
+	require.NotNil(t, saved.GroupID)
+	require.Equal(t, groupID, *saved.GroupID)
 
 	// 2. Partial unique index violation maps cleanly to ErrSubsiteAccountQualityPlanLimit.
 	mock.ExpectBegin()

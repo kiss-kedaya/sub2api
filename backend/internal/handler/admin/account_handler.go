@@ -1492,6 +1492,9 @@ type TestAccountRequest struct {
 	ModelID string `json:"model_id"`
 	Prompt  string `json:"prompt"`
 	Mode    string `json:"mode"`
+	// Optional policy group ID to apply reasoning_effort_mappings &
+	// max_reasoning_effort consistently during manual account testing.
+	GroupID *int64 `json:"group_id,omitempty"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1525,7 +1528,25 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	// Allow empty body, model_id is optional
 	_ = c.ShouldBindJSON(&req)
 
+	var policyGroupID *int64
+	if req.GroupID != nil && *req.GroupID != 0 {
+		if *req.GroupID < 0 {
+			response.BadRequest(c, "Invalid group ID")
+			return
+		}
+		if h.adminService != nil {
+			grp, grpErr := h.adminService.GetGroup(c.Request.Context(), *req.GroupID)
+			if grpErr != nil || grp == nil {
+				response.BadRequest(c, "Group not found")
+				return
+			}
+		}
+		gid := *req.GroupID
+		policyGroupID = &gid
+	}
+
 	opts := service.AccountTestOptions{
+		GroupID:      policyGroupID,
 		ImageDataURL: req.ImageDataURL,
 		AudioDataURL: req.AudioDataURL,
 	}

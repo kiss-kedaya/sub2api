@@ -1153,7 +1153,21 @@ func (h *SubsiteAdminHandler) TestSelfOperatedAccount(c *gin.Context) {
 	}
 	var req admin.TestAccountRequest
 	_ = c.ShouldBindJSON(&req)
+	var policyGroupID *int64
+	if req.GroupID != nil && *req.GroupID != 0 {
+		if *req.GroupID < 0 {
+			response.BadRequest(c, "invalid group id")
+			return
+		}
+		grp, grpOK := h.resolveOwnedGroupForQualityCheck(c, subsite, *req.GroupID)
+		if !grpOK {
+			return
+		}
+		gid := grp.ID
+		policyGroupID = &gid
+	}
 	opts := service.AccountTestOptions{
+		GroupID:      policyGroupID,
 		ImageDataURL: req.ImageDataURL,
 		AudioDataURL: req.AudioDataURL,
 	}

@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +29,7 @@ type subsiteQualityConfigDTO struct {
 type subsiteScheduledTestPlanDTO struct {
 	ID                  int64                      `json:"id"`
 	AccountID           int64                      `json:"account_id"`
+	GroupID             *int64                     `json:"group_id,omitempty"`
 	ModelID             string                     `json:"model_id"`
 	CronExpression      string                     `json:"cron_expression"`
 	Enabled             bool                       `json:"enabled"`
@@ -67,8 +71,36 @@ type subsiteQualityConfigInput struct {
 	StopCondition *service.ChanshuiStopCondition `json:"stop_condition"`
 }
 
+type subsiteOptionalNullableInt64 struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *subsiteOptionalNullableInt64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	if v < 0 {
+		return fmt.Errorf("invalid group_id")
+	}
+	if v == 0 {
+		o.Value = nil
+		return nil
+	}
+	o.Value = &v
+	return nil
+}
+
 type createSubsiteScheduledTestPlanRequest struct {
 	AccountID           int64                      `json:"account_id" binding:"required"`
+	GroupID             *int64                     `json:"group_id"`
 	ModelID             string                     `json:"model_id" binding:"required"`
 	CronExpression      string                     `json:"cron_expression" binding:"required"`
 	Enabled             *bool                      `json:"enabled"`
@@ -80,14 +112,15 @@ type createSubsiteScheduledTestPlanRequest struct {
 }
 
 type updateSubsiteScheduledTestPlanRequest struct {
-	ModelID             *string                    `json:"model_id"`
-	CronExpression      *string                    `json:"cron_expression"`
-	Enabled             *bool                      `json:"enabled"`
-	MaxResults          *int                       `json:"max_results"`
-	AutoRecover         *bool                      `json:"auto_recover"`
-	QualityCheckEnabled *bool                      `json:"quality_check_enabled"`
-	QualityProvider     *string                    `json:"quality_provider"`
-	QualityConfig       *subsiteQualityConfigInput `json:"quality_config"`
+	GroupID             subsiteOptionalNullableInt64 `json:"group_id"`
+	ModelID             *string                      `json:"model_id"`
+	CronExpression      *string                      `json:"cron_expression"`
+	Enabled             *bool                        `json:"enabled"`
+	MaxResults          *int                         `json:"max_results"`
+	AutoRecover         *bool                        `json:"auto_recover"`
+	QualityCheckEnabled *bool                        `json:"quality_check_enabled"`
+	QualityProvider     *string                      `json:"quality_provider"`
+	QualityConfig       *subsiteQualityConfigInput   `json:"quality_config"`
 }
 
 type setSubsiteGroupQualityCheckRequest struct {
@@ -137,6 +170,7 @@ func toSubsiteScheduledTestPlanDTO(plan *service.ScheduledTestPlan) subsiteSched
 	return subsiteScheduledTestPlanDTO{
 		ID:                  plan.ID,
 		AccountID:           plan.AccountID,
+		GroupID:             plan.GroupID,
 		ModelID:             plan.ModelID,
 		CronExpression:      plan.CronExpression,
 		Enabled:             plan.Enabled,
@@ -301,8 +335,22 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedScheduledTestPlan(c *gin.Context
 	if !ok {
 		return
 	}
+	var policyGroupID *int64
+	if req.GroupID != nil && *req.GroupID != 0 {
+		if *req.GroupID < 0 {
+			response.BadRequest(c, "invalid group id")
+			return
+		}
+		grp, grpOK := h.resolveOwnedGroupForQualityCheck(c, subsite, *req.GroupID)
+		if !grpOK {
+			return
+		}
+		gid := grp.ID
+		policyGroupID = &gid
+	}
 	plan := &service.ScheduledTestPlan{
 		AccountID:       acc.ID,
+		GroupID:         policyGroupID,
 		ModelID:         req.ModelID,
 		CronExpression:  req.CronExpression,
 		Enabled:         true,
@@ -348,6 +396,18 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedScheduledTestPlan(c *gin.Context
 		return
 	}
 	updated := *existing
+	if req.GroupID.Set {
+		if req.GroupID.Value == nil {
+			updated.GroupID = nil
+		} else {
+			grp, grpOK := h.resolveOwnedGroupForQualityCheck(c, subsite, *req.GroupID.Value)
+			if !grpOK {
+				return
+			}
+			gid := grp.ID
+			updated.GroupID = &gid
+		}
+	}
 	if req.ModelID != nil && strings.TrimSpace(*req.ModelID) != "" {
 		updated.ModelID = *req.ModelID
 	}

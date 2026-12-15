@@ -5,13 +5,14 @@ import ScheduledTestsPanel from '../ScheduledTestsPanel.vue'
 
 enableAutoUnmount(afterEach)
 
-const { listByAccount, listResults, update } = vi.hoisted(() => ({
+const { listByAccount, listResults, create, update } = vi.hoisted(() => ({
   listByAccount: vi.fn(),
   listResults: vi.fn(),
+  create: vi.fn(),
   update: vi.fn(),
 }))
 
-vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults, update } } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults, create, update } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -210,5 +211,54 @@ describe('ScheduledTestsPanel quality results', () => {
     await flushPromises()
     const badges = wrapper.findAll('span').filter(el => el.text() === 'admin.scheduledTests.qualityCheck')
     expect(badges).toHaveLength(1)
+  })
+
+  it('displays bound policy group badge and submits group_id on edit', async () => {
+    const plan = {
+      id: 9,
+      account_id: 2,
+      group_id: 42,
+      model_id: 'claude-opus-5-5',
+      cron_expression: '*/15 * * * *',
+      enabled: true,
+      max_results: 50,
+      auto_recover: false,
+      quality_check_enabled: false,
+      quality_provider: 'chanshui'
+    }
+    listByAccount.mockReset().mockResolvedValue([plan])
+    update.mockReset().mockResolvedValue({ ...plan, group_id: 77 })
+    const wrapper = mount(ScheduledTestsPanel, {
+      props: {
+        show: true,
+        accountId: 2,
+        modelOptions: [{ value: 'claude-opus-5-5', label: 'claude-opus-5-5' }],
+        groupOptions: [
+          { value: '42', label: 'Primary Claude Group' },
+          { value: '77', label: 'Mandatory Thinking Group' }
+        ]
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          ConfirmDialog: true,
+          Select: {
+            props: ['modelValue', 'options'],
+            emits: ['update:modelValue'],
+            template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="scheduled-test-policy-group-badge"]').text()).toBe('Primary Claude Group')
+
+    await wrapper.get('button[title="admin.scheduledTests.editPlan"]').trigger('click')
+    const editSelect = wrapper.get('[data-testid="scheduled-test-edit-policy-group"]')
+    expect((editSelect.element as HTMLSelectElement).value).toBe('42')
+    await editSelect.setValue('77')
+    await wrapper.findAll('button').find(button => button.text() === 'common.save')!.trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(9, expect.objectContaining({ group_id: 77 }))
   })
 })

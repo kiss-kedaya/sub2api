@@ -2237,6 +2237,9 @@ export default {
       deletePlan: 'Delete Plan',
       model: 'Target Model',
       modelPlaceholder: 'Select or enter model ID',
+      policyGroup: 'Policy Group (Optional)',
+      policyGroupAuto: 'Auto (follow single bound group)',
+      policyGroupHint: 'Applies this group\'s reasoning effort mapping and ceiling policy to scheduled probes.',
       interval: 'Probe Interval',
       intervals: {
         every15m: 'Every 15 minutes (connectivity only)',

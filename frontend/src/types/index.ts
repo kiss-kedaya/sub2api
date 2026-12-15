@@ -3123,6 +3123,7 @@ export interface ChanshuiStopCondition {
 export interface ScheduledTestPlan {
   id: number
   account_id: number
+  group_id?: number | null
   model_id: string
   prompt_text: string
   cron_expression: string
@@ -3153,6 +3154,7 @@ export interface ScheduledTestResult {
 
 export interface CreateScheduledTestPlanRequest {
   account_id: number
+  group_id?: number | null
   model_id: string
   prompt_text?: string
   cron_expression: string
@@ -3165,6 +3167,7 @@ export interface CreateScheduledTestPlanRequest {
 }
 
 export interface UpdateScheduledTestPlanRequest {
+  group_id?: number | null
   model_id?: string
   prompt_text?: string
   cron_expression?: string

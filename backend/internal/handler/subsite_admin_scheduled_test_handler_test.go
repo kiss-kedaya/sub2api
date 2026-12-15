@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,4 +403,64 @@ func TestSubsiteAdminScheduledTestHandler_IDORWhiteLabelAndGroupQualityCheck(t *
 	h.GetSelfOperatedGroup(c)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NotContains(t, w.Body.String(), `"quality_check_enabled"`)
+
+	// 8. Policy group_id tenant ownership (anti-IDOR) on create & update.
+	// Cross-tenant group 102 (belongs to subsite 2) and main-site group 103 must 404.
+	for _, badGroupID := range []int64{102, 103} {
+		c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/scheduled-test-plans", map[string]any{
+			"account_id":      10,
+			"group_id":        badGroupID,
+			"model_id":        "claude-sonnet-4-5",
+			"cron_expression": "*/15 * * * *",
+		}, subsite, 101)
+		h.CreateSelfOperatedScheduledTestPlan(c)
+		require.Equal(t, http.StatusNotFound, w.Code, "cross-tenant/main group_id %d must fail closed with 404", badGroupID)
+	}
+
+	// Owned group 101 succeeds on create, preserves on toggle, rejects cross-tenant on update, and clears via null.
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/scheduled-test-plans", map[string]any{
+		"account_id":      10,
+		"group_id":        101,
+		"model_id":        "claude-sonnet-4-5",
+		"cron_expression": "*/15 * * * *",
+	}, subsite, 101)
+	h.CreateSelfOperatedScheduledTestPlan(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var grpPlanEnv struct {
+		Data struct {
+			ID      int64  `json:"id"`
+			GroupID *int64 `json:"group_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &grpPlanEnv))
+	require.NotNil(t, grpPlanEnv.Data.GroupID)
+	require.Equal(t, int64(101), *grpPlanEnv.Data.GroupID)
+
+	planIDParam := gin.Params{{Key: "id", Value: strconv.FormatInt(grpPlanEnv.Data.ID, 10)}}
+	// Toggle enabled without group_id preserves group_id=101.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/scheduled-test-plans/12", map[string]any{
+		"enabled": false,
+	}, subsite, 101)
+	c.Params = planIDParam
+	h.UpdateSelfOperatedScheduledTestPlan(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotNil(t, planRepo.plans[grpPlanEnv.Data.ID].GroupID)
+	require.Equal(t, int64(101), *planRepo.plans[grpPlanEnv.Data.ID].GroupID)
+
+	// Cross-tenant update to group 102 is blocked with 404.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/scheduled-test-plans/12", map[string]any{
+		"group_id": 102,
+	}, subsite, 101)
+	c.Params = planIDParam
+	h.UpdateSelfOperatedScheduledTestPlan(c)
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	// Explicit null clears group_id.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/scheduled-test-plans/12", map[string]any{
+		"group_id": nil,
+	}, subsite, 101)
+	c.Params = planIDParam
+	h.UpdateSelfOperatedScheduledTestPlan(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Nil(t, planRepo.plans[grpPlanEnv.Data.ID].GroupID)
 }

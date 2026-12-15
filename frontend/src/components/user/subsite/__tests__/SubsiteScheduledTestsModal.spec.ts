@@ -268,4 +268,78 @@ describe('SubsiteScheduledTestsModal', () => {
     expect(errBlock.text()).toContain('Upstream audit gateway timed out')
     expect(wrapper.text()).not.toContain('Stale plan 11 error')
   })
+
+  it('renders policy group badge and submits selected group_id on create and update', async () => {
+    apiMock.createSelfOperatedScheduledTestPlan.mockResolvedValue({ id: 99 })
+    apiMock.listSelfOperatedScheduledTestPlans.mockResolvedValue({
+      plans: [
+        {
+          id: 11,
+          account_id: 10,
+          group_id: 101,
+          model_id: 'claude-sonnet-4-5',
+          cron_expression: '*/30 * * * *',
+          enabled: true,
+          max_results: 20,
+          auto_recover: false,
+          quality_check_enabled: false,
+          quality_provider: 'quality_audit',
+          quality_config: { protocol: 'auto', timeout: 180, sections: ['fingerprint'] },
+          last_run_at: null,
+          next_run_at: null,
+          created_at: '2026-12-14T10:00:00Z',
+          updated_at: '2026-12-14T10:00:00Z',
+        },
+      ],
+      quota: {
+        total_plans: 1,
+        max_plans: 5,
+        enabled_quality_plans: 0,
+        max_enabled_quality_plans: 3,
+        account_quality_plans: 0,
+        max_account_quality_plans: 1,
+      },
+    })
+
+    const wrapper = mount(SubsiteScheduledTestsModal, {
+      props: {
+        show: true,
+        account: sampleAccount,
+        groups: [
+          { id: 101, name: 'Owned Claude Group', platform: 'anthropic' },
+          { id: 102, name: 'Owned Composite Group', platform: 'composite' },
+        ],
+        readOnly: false,
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          ConfirmDialog: { template: '<div />' },
+          UBadge: { template: '<span><slot /></span>' },
+          UButton: { props: ['label', 'disabled'], template: '<button :disabled="disabled" @click="$emit(\'click\')">{{ label }}<slot /></button>' },
+          UInput: { template: '<input />' },
+          UFormField: { template: '<div><slot /></div>' },
+          UCheckbox: { template: '<input type="checkbox" />' },
+          UIcon: { template: '<span />' },
+          Select: {
+            props: ['modelValue', 'options'],
+            emits: ['update:modelValue'],
+            template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
+          },
+          Toggle: { template: '<input type="checkbox" />' },
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.get('[data-testid="subsite-scheduled-policy-group-badge"]').text()).toBe('Owned Claude Group')
+
+    await wrapper.get('[data-testid="subsite-scheduled-tests-add-btn"]').trigger('click')
+    await wrapper.get('[data-testid="subsite-scheduled-create-policy-group"]').setValue('102')
+    await wrapper.get('[data-testid="subsite-scheduled-tests-save-create-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedScheduledTestPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ account_id: 10, group_id: 102 }),
+    )
+  })
 })

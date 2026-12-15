@@ -3112,6 +3112,14 @@ func (s *SubsiteConsoleService) TestOwnerSelfOperatedAccount(
 	if err != nil {
 		return err
 	}
+	if opts.GroupID != nil {
+		if *opts.GroupID <= 0 {
+			return infraerrors.BadRequest("INVALID_GROUP_ID", "invalid group id")
+		}
+		if _, grpErr := s.GetOwnerSelfOperatedGroup(ctx, subsite, *opts.GroupID); grpErr != nil {
+			return grpErr
+		}
+	}
 	if err := s.accountTestSvc.TestAccountConnection(c, acc.ID, modelID, prompt, mode, opts); err != nil {
 		return err
 	}
