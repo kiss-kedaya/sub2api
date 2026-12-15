@@ -484,7 +484,7 @@ func TestDeepSeekResponsesNativeAnthropic_LegacyMaxTokensClampsThinkingBudget(t 
 		require.Equal(t, int64(1024), gjson.GetBytes(upstream.lastBody, "thinking.budget_tokens").Int())
 	})
 
-	t.Run("legacy max_tokens 512 with high effort keeps max_tokens and omits invalid thinking budget", func(t *testing.T) {
+	t.Run("legacy max_tokens 512 with high effort keeps max_tokens and disables invalid thinking budget", func(t *testing.T) {
 		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
 		svc := &OpenAIGatewayService{
 			cfg:            rawChatCompletionsTestConfig(),
@@ -495,7 +495,8 @@ func TestDeepSeekResponsesNativeAnthropic_LegacyMaxTokensClampsThinkingBudget(t 
 		_, err := svc.forwardResponsesViaNativeAnthropic(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body, "")
 		require.Error(t, err)
 		require.Equal(t, int64(512), gjson.GetBytes(upstream.lastBody, "max_tokens").Int())
-		require.False(t, gjson.GetBytes(upstream.lastBody, "thinking").Exists())
+		require.Equal(t, "disabled", gjson.GetBytes(upstream.lastBody, "thinking.type").String())
+		require.False(t, gjson.GetBytes(upstream.lastBody, "thinking.budget_tokens").Exists())
 		require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "output_config.effort").String())
 	})
 }

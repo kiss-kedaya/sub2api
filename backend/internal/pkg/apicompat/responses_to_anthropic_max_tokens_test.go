@@ -229,12 +229,11 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 
 		// Explicit max_output_tokens keeps max_tokens unchanged and clamps
 		// synthesized thinking budget so Anthropic's 1024 <= budget_tokens < max_tokens
-		// constraint always holds (or omits thinking when max_tokens <= 1024).
+		// constraint always holds (or sets thinking.type="disabled" when max_tokens <= 1024).
 		explicitCases := []struct {
 			name       string
 			maxTokens  int
 			effort     string
-			wantNil    bool
 			wantType   string
 			wantBudget int
 			wantEffort string
@@ -264,17 +263,19 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 				wantEffort: "high",
 			},
 			{
-				name:       "explicit 1024 with high effort omits invalid thinking budget",
+				name:       "explicit 1024 with high effort disables thinking instead of sending invalid budget",
 				maxTokens:  1024,
 				effort:     "high",
-				wantNil:    true,
+				wantType:   "disabled",
+				wantBudget: 0,
 				wantEffort: "high",
 			},
 			{
-				name:       "explicit 32 with high effort omits invalid thinking budget",
+				name:       "explicit 32 with high effort disables thinking instead of sending invalid budget",
 				maxTokens:  32,
 				effort:     "high",
-				wantNil:    true,
+				wantType:   "disabled",
+				wantBudget: 0,
 				wantEffort: "high",
 			},
 			{
@@ -299,16 +300,12 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 				require.NotNil(t, expOut.OutputConfig, tc.name)
 				require.Equal(t, tc.wantEffort, expOut.OutputConfig.Effort, tc.name)
 			}
-			if tc.wantNil {
-				require.Nil(t, expOut.Thinking, tc.name)
-			} else {
-				require.NotNil(t, expOut.Thinking, tc.name)
-				require.Equal(t, tc.wantType, expOut.Thinking.Type, tc.name)
-				require.Equal(t, tc.wantBudget, expOut.Thinking.BudgetTokens, tc.name)
-				if tc.wantType == "enabled" {
-					require.GreaterOrEqual(t, expOut.Thinking.BudgetTokens, minAnthropicThinkingBudget, tc.name)
-					require.Less(t, expOut.Thinking.BudgetTokens, expOut.MaxTokens, tc.name)
-				}
+			require.NotNil(t, expOut.Thinking, tc.name)
+			require.Equal(t, tc.wantType, expOut.Thinking.Type, tc.name)
+			require.Equal(t, tc.wantBudget, expOut.Thinking.BudgetTokens, tc.name)
+			if tc.wantType == "enabled" {
+				require.GreaterOrEqual(t, expOut.Thinking.BudgetTokens, minAnthropicThinkingBudget, tc.name)
+				require.Less(t, expOut.Thinking.BudgetTokens, expOut.MaxTokens, tc.name)
 			}
 		}
 	})
