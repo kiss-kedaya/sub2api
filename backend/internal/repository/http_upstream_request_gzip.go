@@ -773,7 +773,7 @@ func (g *upstreamRequestGzipState) markSupported(cacheKey string) {
 		return
 	}
 	g.evictIfFullLocked(cacheKey, nowNano)
-	canonicalKey := cacheKey
+	var canonicalKey string
 	if existing, ok := g.entries[cacheKey]; ok && existing != nil && existing.key != "" {
 		canonicalKey = existing.key
 	} else {
@@ -809,7 +809,7 @@ func (g *upstreamRequestGzipState) markUnsupported(cacheKey string, allowlisted 
 	g.mu.Lock()
 	nowNano := g.now().UnixNano()
 	g.evictIfFullLocked(cacheKey, nowNano)
-	canonicalKey := cacheKey
+	var canonicalKey string
 	if existing, ok := g.entries[cacheKey]; ok && existing != nil && existing.key != "" {
 		canonicalKey = existing.key
 	} else {
