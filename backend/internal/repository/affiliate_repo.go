@@ -52,48 +52,100 @@ LEFT JOIN (
            )::double precision AS matured_frozen_quota
     FROM user_affiliates ua_cap
     LEFT JOIN (
-        SELECT a.user_id,
-               COALESCE(SUM(
-                   CASE
-                       WHEN a.source_order_id IS NULL THEN a.matured_amount
-                       ELSE GREATEST(a.matured_amount - COALESCE(rev.reversed_amount, 0), 0)
-                   END
-               ), 0) AS matured_net
-        FROM (
-            SELECT user_id, source_order_id, SUM(amount) AS matured_amount
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW()
-            GROUP BY user_id, source_order_id
-        ) a
-        LEFT JOIN (
-            SELECT user_id, source_order_id, SUM(ABS(amount)) AS reversed_amount
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
-            GROUP BY user_id, source_order_id
-        ) rev ON rev.user_id = a.user_id AND rev.source_order_id = a.source_order_id
-        GROUP BY a.user_id
+        SELECT $1::bigint AS user_id,
+               (
+                   COALESCE((
+                       SELECT SUM(GREATEST(a.matured_amount - COALESCE(rev.reversed_amount, 0), 0))
+                       FROM (
+                           SELECT source_order_id, SUM(amount) AS matured_amount
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW() AND source_order_id IS NOT NULL
+                           GROUP BY source_order_id
+                       ) a
+                       LEFT JOIN (
+                           SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
+                           GROUP BY source_order_id
+                       ) rev ON rev.source_order_id = a.source_order_id
+                   ), 0)
+                   + COALESCE((
+                       SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
+                       FROM user_affiliate_ledger ual
+                       JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                   ), 0)
+                   + GREATEST(
+                       COALESCE((
+                           SELECT SUM(ual.amount)
+                           FROM user_affiliate_ledger ual
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                             )
+                       ), 0) - GREATEST(
+                           COALESCE((
+                               SELECT SUM(ABS(amount))
+                               FROM user_affiliate_ledger
+                               WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+                           ), 0) - COALESCE((
+                               SELECT SUM(reversed_rebate)
+                               FROM subsite_owner_funding_rebates
+                               WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+                           ), 0),
+                           0
+                       ),
+                       0
+                   )
+               ) AS matured_net
     ) m ON m.user_id = ua_cap.user_id
     LEFT JOIN (
-        SELECT l.user_id,
-               COALESCE(SUM(
-                   CASE
-                       WHEN l.source_order_id IS NULL THEN l.locked_amount
-                       ELSE GREATEST(l.locked_amount - COALESCE(rev.reversed_amount, 0), 0)
-                   END
-               ), 0) AS still_locked_net
-        FROM (
-            SELECT user_id, source_order_id, SUM(amount) AS locked_amount
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until > NOW()
-            GROUP BY user_id, source_order_id
-        ) l
-        LEFT JOIN (
-            SELECT user_id, source_order_id, SUM(ABS(amount)) AS reversed_amount
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
-            GROUP BY user_id, source_order_id
-        ) rev ON rev.user_id = l.user_id AND rev.source_order_id = l.source_order_id
-        GROUP BY l.user_id
+        SELECT $1::bigint AS user_id,
+               (
+                   COALESCE((
+                       SELECT SUM(GREATEST(l.locked_amount - COALESCE(rev.reversed_amount, 0), 0))
+                       FROM (
+                           SELECT source_order_id, SUM(amount) AS locked_amount
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until > NOW() AND source_order_id IS NOT NULL
+                           GROUP BY source_order_id
+                       ) l
+                       LEFT JOIN (
+                           SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
+                           GROUP BY source_order_id
+                       ) rev ON rev.source_order_id = l.source_order_id
+                   ), 0)
+                   + COALESCE((
+                       SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
+                       FROM user_affiliate_ledger ual
+                       JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                   ), 0)
+                   + GREATEST(
+                       COALESCE((
+                           SELECT SUM(ual.amount)
+                           FROM user_affiliate_ledger ual
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                             )
+                       ), 0) - GREATEST(
+                           COALESCE((
+                               SELECT SUM(ABS(amount))
+                               FROM user_affiliate_ledger
+                               WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+                           ), 0) - COALESCE((
+                               SELECT SUM(reversed_rebate)
+                               FROM subsite_owner_funding_rebates
+                               WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+                           ), 0),
+                           0
+                       ),
+                       0
+                   )
+               ) AS still_locked_net
     ) locked ON locked.user_id = ua_cap.user_id
     WHERE ua_cap.user_id = $1
 ) matured ON matured.user_id = ua.user_id
@@ -812,6 +864,641 @@ RETURNING id`,
 	return result, nil
 }
 
+var errSubsiteOwnerOfflineRebateDuplicate = errors.New("subsite owner offline rebate already recorded")
+
+func parseAffiliateDecimal(raw string) decimal.Decimal {
+	d, err := decimal.NewFromString(strings.TrimSpace(raw))
+	if err != nil {
+		return decimal.Zero
+	}
+	return d.Truncate(8)
+}
+
+func querySingleAffiliateDecimalText(ctx context.Context, q affiliateQueryExecer, query string, args ...any) (decimal.Decimal, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	var raw string
+	if rows.Next() {
+		if scanErr := rows.Scan(&raw); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, scanErr
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, rErr
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return decimal.Zero, closeErr
+	}
+	return parseAffiliateDecimal(raw), nil
+}
+
+// AccrueSubsiteOwnerOfflineRebate atomically accrues a platform-funded baseline
+// invite rebate for a subsite owner's balance-funded offline customer funding
+// (balance redeem code or direct sub-user transfer) under the owner's
+// user_affiliates row lock, enforcing:
+//   - Lock #1c: owner has no upstream inviter (no 3%+3% double-rebate)
+//   - Idempotency: unique (source_type, source_ref_id)
+//   - Lock #2: owner cumulative external cash net cap (completed/partially-refunded
+//     balance payment_orders excluding provisional/revoked crypto deposits +
+//     non-shadow main-site balance redeem_codes, minus net already-rebated principal)
+//   - Per-invitee lifetime rebate cap (with proportional principal scaling)
+func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
+	ctx context.Context,
+	input service.AffiliateSubsiteOwnerOfflineRebateRepoInput,
+) (service.SubsiteOwnerOfflineRebateResult, error) {
+	principalDec := input.Principal.Truncate(8)
+	if input.SubsiteID <= 0 || input.OwnerUserID <= 0 || input.TargetUserID <= 0 || input.OwnerUserID == input.TargetUserID {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	if !principalDec.IsPositive() || input.RatePercent <= 0 || math.IsNaN(input.RatePercent) || math.IsInf(input.RatePercent, 0) {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	rateDec := decimal.NewFromFloat(input.RatePercent).Truncate(4)
+	if !rateDec.IsPositive() {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	sourceType := strings.TrimSpace(strings.ToLower(input.SourceType))
+	sourceRefID := strings.TrimSpace(input.SourceRefID)
+	if (sourceType != service.SubsiteOwnerRebateSourceRedeemCode && sourceType != service.SubsiteOwnerRebateSourceSubUserTransfer) || sourceRefID == "" {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+
+	var result service.SubsiteOwnerOfflineRebateResult
+	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
+		// Step 1: Lock owner's user_affiliates row first (canonical lock order)
+		// and re-verify Lock #1c (owner has no upstream inviter).
+		lockRows, err := txClient.QueryContext(txCtx,
+			`SELECT inviter_id FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
+			input.OwnerUserID,
+		)
+		if err != nil {
+			return fmt.Errorf("lock subsite owner affiliate row: %w", err)
+		}
+		var ownerInviterID sql.NullInt64
+		hasOwner := lockRows.Next()
+		if hasOwner {
+			if scanErr := lockRows.Scan(&ownerInviterID); scanErr != nil {
+				_ = lockRows.Close()
+				return fmt.Errorf("scan subsite owner inviter_id: %w", scanErr)
+			}
+		}
+		if rErr := lockRows.Err(); rErr != nil {
+			_ = lockRows.Close()
+			return fmt.Errorf("lock subsite owner affiliate row: %w", rErr)
+		}
+		if closeErr := lockRows.Close(); closeErr != nil {
+			return fmt.Errorf("close subsite owner affiliate lock: %w", closeErr)
+		}
+		if !hasOwner || (ownerInviterID.Valid && ownerInviterID.Int64 > 0) {
+			return nil
+		}
+
+		// Step 2: Idempotency check under owner lock.
+		dupRows, dupErr := txClient.QueryContext(txCtx,
+			`SELECT 1 FROM subsite_owner_funding_rebates WHERE source_type = $1 AND source_ref_id = $2 LIMIT 1`,
+			sourceType, sourceRefID,
+		)
+		if dupErr != nil {
+			return fmt.Errorf("check offline rebate idempotency: %w", dupErr)
+		}
+		alreadyRecorded := dupRows.Next()
+		if rErr := dupRows.Err(); rErr != nil {
+			_ = dupRows.Close()
+			return fmt.Errorf("check offline rebate idempotency: %w", rErr)
+		}
+		if closeErr := dupRows.Close(); closeErr != nil {
+			return fmt.Errorf("close offline rebate idempotency rows: %w", closeErr)
+		}
+		if alreadyRecorded {
+			return nil
+		}
+
+		// Step 3 (Lock #2): Compute owner's cumulative external cash net inflow:
+		//  (a) Completed / partially-refunded balance payment_orders (covers fiat +
+		//      confirmed dedicated/shared crypto deposits; excludes subscription
+		//      orders, pending/refunded orders, and provisional/revoked crypto deposits).
+		//  (b) Main-site used balance redeem_codes (excludes subsite codes,
+		//      payment_balance/admin_balance/crypto_revoke/etc., and legacy
+		//      PAY-*/crypto-* payment shadow rows so payment_orders are never double-counted).
+		//  Strictly excludes subsite commission transfer_to_balance, affiliate quota
+		//  transfers, admin_balance adjustments, and offline clawback refunds.
+		paymentNet, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+SELECT COALESCE(SUM(GREATEST(po.amount - COALESCE(po.refund_amount, 0), 0)), 0)::text
+FROM payment_orders po
+WHERE po.user_id = $1
+  AND po.order_type = 'balance'
+  AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM deposit_transactions d
+      WHERE d.order_id = po.id
+        AND (d.status = 'reverted' OR d.revoked_at IS NOT NULL OR d.provisional = TRUE)
+  )`, input.OwnerUserID)
+		if err != nil {
+			return fmt.Errorf("query owner external payment cash: %w", err)
+		}
+
+		redeemNet, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+SELECT COALESCE(SUM(value), 0)::text
+FROM redeem_codes
+WHERE used_by = $1
+  AND status = 'used'
+  AND subsite_id IS NULL
+  AND type = 'balance'
+  AND value > 0
+  AND LOWER(COALESCE(code, '')) NOT LIKE 'pay-%'
+  AND LOWER(COALESCE(code, '')) NOT LIKE 'crypto-%'
+  AND LOWER(COALESCE(code_prefix, '')) NOT LIKE 'pay-%'
+  AND LOWER(COALESCE(code_prefix, '')) NOT LIKE 'crypto-%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'crypto_deposit:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'crypto:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'payment:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'payment_order:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'invoice_fee:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'invoice_fee_refund:%'
+  AND LOWER(COALESCE(source_ref, '')) NOT LIKE 'subsite:%'`, input.OwnerUserID)
+		if err != nil {
+			return fmt.Errorf("query owner external redeem cash: %w", err)
+		}
+
+		alreadyRebatedPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
+FROM subsite_owner_funding_rebates
+WHERE owner_user_id = $1`, input.OwnerUserID)
+		if err != nil {
+			return fmt.Errorf("query owner already-rebated offline principal: %w", err)
+		}
+
+		ownerExtCash := paymentNet.Add(redeemNet).Truncate(8)
+		headroom := ownerExtCash.Sub(alreadyRebatedPrincipal).Truncate(8)
+		if !headroom.IsPositive() {
+			return nil
+		}
+
+		effectivePrincipal := principalDec
+		if headroom.LessThan(effectivePrincipal) {
+			effectivePrincipal = headroom
+		}
+
+		hundred := decimal.NewFromInt(100)
+		rebateDec := effectivePrincipal.Mul(rateDec).Div(hundred).Truncate(8)
+		if !rebateDec.IsPositive() {
+			return nil
+		}
+
+		// Step 4: Enforce per-invitee lifetime rebate cap atomically under lock.
+		if input.PerInviteeCap > 0 && !math.IsNaN(input.PerInviteeCap) && !math.IsInf(input.PerInviteeCap, 0) {
+			existingDec, capErr := querySingleAffiliateDecimalText(txCtx, txClient,
+				`SELECT COALESCE(SUM(amount), 0)::text FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action = 'accrue'`,
+				input.OwnerUserID, input.TargetUserID,
+			)
+			if capErr != nil {
+				return fmt.Errorf("query accrued rebate under lock: %w", capErr)
+			}
+			remainingCap := decimal.NewFromFloat(input.PerInviteeCap).Sub(existingDec).Truncate(8)
+			if !remainingCap.IsPositive() {
+				return nil
+			}
+			if rebateDec.GreaterThan(remainingCap) {
+				rebateDec = remainingCap
+				cappedPrincipal := remainingCap.Mul(hundred).Div(rateDec).Truncate(8)
+				if cappedPrincipal.LessThan(effectivePrincipal) {
+					effectivePrincipal = cappedPrincipal
+				}
+			}
+		}
+		if !effectivePrincipal.IsPositive() || !rebateDec.IsPositive() {
+			return nil
+		}
+
+		// Step 5: Credit owner's user_affiliates (pure platform-funded; owner_excess = 0).
+		var updateSQL string
+		if input.FreezeHours > 0 {
+			updateSQL = "UPDATE user_affiliates SET aff_frozen_quota = aff_frozen_quota + $1, aff_history_quota = aff_history_quota + $1, updated_at = NOW() WHERE user_id = $2"
+		} else {
+			updateSQL = "UPDATE user_affiliates SET aff_quota = aff_quota + $1, aff_history_quota = aff_history_quota + $1, updated_at = NOW() WHERE user_id = $2"
+		}
+		res, err := txClient.ExecContext(txCtx, updateSQL, rebateDec.StringFixed(8), input.OwnerUserID)
+		if err != nil {
+			return fmt.Errorf("credit owner affiliate quota: %w", err)
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return nil
+		}
+
+		// Step 6: Record accrual in user_affiliate_ledger (source_order_id = NULL).
+		var (
+			affLedgerID int64
+			frozenUntil sql.NullTime
+			lRows       *sql.Rows
+			lErr        error
+		)
+		if input.FreezeHours > 0 {
+			lRows, lErr = txClient.QueryContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id, action, amount, source_user_id, source_order_id, frozen_until,
+    platform_amount, subsite_owner_excess_amount, subsite_id, owner_commission_deducted, owner_balance_deducted,
+    created_at, updated_at
+) VALUES ($1, 'accrue', $2, $3, NULL, NOW() + make_interval(hours => $4), $2, '0.00000000', $5, '0.00000000', '0.00000000', NOW(), NOW())
+RETURNING id, frozen_until`,
+				input.OwnerUserID, rebateDec.StringFixed(8), input.TargetUserID, input.FreezeHours, input.SubsiteID,
+			)
+		} else {
+			lRows, lErr = txClient.QueryContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id, action, amount, source_user_id, source_order_id,
+    platform_amount, subsite_owner_excess_amount, subsite_id, owner_commission_deducted, owner_balance_deducted,
+    created_at, updated_at
+) VALUES ($1, 'accrue', $2, $3, NULL, $2, '0.00000000', $4, '0.00000000', '0.00000000', NOW(), NOW())
+RETURNING id, frozen_until`,
+				input.OwnerUserID, rebateDec.StringFixed(8), input.TargetUserID, input.SubsiteID,
+			)
+		}
+		if lErr != nil {
+			return fmt.Errorf("insert owner offline affiliate accrue ledger: %w", lErr)
+		}
+		if lRows.Next() {
+			if scanErr := lRows.Scan(&affLedgerID, &frozenUntil); scanErr != nil {
+				_ = lRows.Close()
+				return fmt.Errorf("scan owner offline affiliate accrue ledger: %w", scanErr)
+			}
+		}
+		if rErr := lRows.Err(); rErr != nil {
+			_ = lRows.Close()
+			return fmt.Errorf("insert owner offline affiliate accrue ledger: %w", rErr)
+		}
+		if closeErr := lRows.Close(); closeErr != nil {
+			return fmt.Errorf("close owner offline affiliate accrue ledger rows: %w", closeErr)
+		}
+
+		// Step 7: Record ledger row in subsite_owner_funding_rebates (unique per source).
+		var frozenArg any
+		if frozenUntil.Valid {
+			frozenArg = frozenUntil.Time
+		}
+		var ledgerIDArg any
+		if affLedgerID > 0 {
+			ledgerIDArg = affLedgerID
+		}
+		insRows, insErr := txClient.QueryContext(txCtx, `
+INSERT INTO subsite_owner_funding_rebates (
+    subsite_id, owner_user_id, target_user_id,
+    source_type, source_ref_id,
+    principal_amount, rebate_rate_percent, rebate_amount,
+    reversed_principal, reversed_rebate,
+    affiliate_ledger_id, frozen_until,
+    created_at, updated_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '0.00000000', '0.00000000', $9, $10, NOW(), NOW())
+ON CONFLICT (source_type, source_ref_id) DO NOTHING
+RETURNING id`,
+			input.SubsiteID, input.OwnerUserID, input.TargetUserID,
+			sourceType, sourceRefID,
+			effectivePrincipal.StringFixed(8), rateDec.StringFixed(4), rebateDec.StringFixed(8),
+			ledgerIDArg, frozenArg,
+		)
+		if insErr != nil {
+			return fmt.Errorf("insert subsite_owner_funding_rebates: %w", insErr)
+		}
+		inserted := insRows.Next()
+		if rErr := insRows.Err(); rErr != nil {
+			_ = insRows.Close()
+			return fmt.Errorf("insert subsite_owner_funding_rebates: %w", rErr)
+		}
+		if closeErr := insRows.Close(); closeErr != nil {
+			return fmt.Errorf("close subsite_owner_funding_rebates rows: %w", closeErr)
+		}
+		if !inserted {
+			return errSubsiteOwnerOfflineRebateDuplicate
+		}
+
+		result.Applied = true
+		result.RebatedPrincipal, _ = effectivePrincipal.Float64()
+		result.RebateAmount, _ = rebateDec.Float64()
+		result.RatePercent, _ = rateDec.Float64()
+		result.Frozen = input.FreezeHours > 0
+		result.AffiliateLedgerID = affLedgerID
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errSubsiteOwnerOfflineRebateDuplicate) {
+			return service.SubsiteOwnerOfflineRebateResult{}, nil
+		}
+		return service.SubsiteOwnerOfflineRebateResult{}, err
+	}
+	return result, nil
+}
+
+type activeSubsiteOwnerFundingRebateRow struct {
+	id                int64
+	principalAmount   decimal.Decimal
+	rebateAmount      decimal.Decimal
+	reversedPrincipal decimal.Decimal
+	reversedRebate    decimal.Decimal
+	affiliateLedgerID int64
+}
+
+// reverseSubsiteOwnerOfflineRebatesTx atomically reverses proportional Option A
+// offline funding rebates inside an existing clawback transaction when
+// returnedAmount (= debt_offset + owner_refunded, NEVER Tier-2 forfeited amount) > 0.
+//
+// Caller MUST already hold FOR UPDATE locks in canonical order:
+//
+//	user_affiliates(ownerUserID) -> subsite_wallets(subsiteID) -> users(owner, target).
+//
+// Deducts clawed-back rebate in exact order:
+//
+//	aff_frozen_quota -> aff_quota -> users.balance.
+func reverseSubsiteOwnerOfflineRebatesTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID, ownerUserID, targetUserID int64,
+	returnedAmount decimal.Decimal,
+	ownerAvailQuota, ownerFrozenQuota, ownerHistoryQuota float64,
+) (rebateReversed decimal.Decimal, balanceDeducted decimal.Decimal, err error) {
+	returned := returnedAmount.Truncate(8)
+	if subsiteID <= 0 || ownerUserID <= 0 || targetUserID <= 0 || !returned.IsPositive() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+
+	// Lock active unreversed offline rebate rows in deterministic LIFO order (id DESC)
+	// so most recent accruals (and any higher-rate accruals) unwind first.
+	rows, err := tx.QueryContext(ctx, `
+SELECT id,
+       principal_amount::text,
+       rebate_amount::text,
+       reversed_principal::text,
+       reversed_rebate::text,
+       COALESCE(affiliate_ledger_id, 0)
+FROM subsite_owner_funding_rebates
+WHERE subsite_id = $1
+  AND owner_user_id = $2
+  AND target_user_id = $3
+  AND reversed_principal < principal_amount
+ORDER BY id DESC
+FOR UPDATE`, subsiteID, ownerUserID, targetUserID)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("lock active subsite owner funding rebates: %w", err)
+	}
+	var active []activeSubsiteOwnerFundingRebateRow
+	for rows.Next() {
+		var (
+			r                                      activeSubsiteOwnerFundingRebateRow
+			prinStr, rebStr, revPrinStr, revRebStr string
+		)
+		if scanErr := rows.Scan(&r.id, &prinStr, &rebStr, &revPrinStr, &revRebStr, &r.affiliateLedgerID); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, decimal.Zero, fmt.Errorf("scan subsite owner funding rebate: %w", scanErr)
+		}
+		r.principalAmount = parseAffiliateDecimal(prinStr)
+		r.rebateAmount = parseAffiliateDecimal(rebStr)
+		r.reversedPrincipal = parseAffiliateDecimal(revPrinStr)
+		r.reversedRebate = parseAffiliateDecimal(revRebStr)
+		active = append(active, r)
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, decimal.Zero, fmt.Errorf("iterate subsite owner funding rebates: %w", rErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("close subsite owner funding rebate rows: %w", closeErr)
+	}
+	if len(active) == 0 {
+		return decimal.Zero, decimal.Zero, nil
+	}
+
+	// Settle already-matured frozen accruals before reversing so every remaining
+	// frozen row is strictly unmatured (mirrors ReverseQuotaForOrderDetailed).
+	if thawed, tErr := thawFrozenQuotaTxLocked(ctx, tx, ownerUserID, ownerFrozenQuota); tErr != nil {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("thaw matured quota before offline rebate reversal: %w", tErr)
+	} else if thawed > 0 {
+		ownerAvailQuota = roundAffiliateQuota(ownerAvailQuota + thawed)
+		ownerFrozenQuota = roundAffiliateQuota(math.Max(ownerFrozenQuota-thawed, 0))
+	}
+
+	remainingPrincipal := returned
+	totalRebateToClawback := decimal.Zero
+	for _, row := range active {
+		if !remainingPrincipal.IsPositive() {
+			break
+		}
+		rowRemPrincipal := row.principalAmount.Sub(row.reversedPrincipal).Truncate(8)
+		rowRemRebate := row.rebateAmount.Sub(row.reversedRebate).Truncate(8)
+		if !rowRemPrincipal.IsPositive() || !rowRemRebate.IsPositive() {
+			continue
+		}
+
+		takePrincipal := decimal.Min(remainingPrincipal, rowRemPrincipal).Truncate(8)
+		var takeRebate decimal.Decimal
+		if takePrincipal.GreaterThanOrEqual(rowRemPrincipal) {
+			// Full reversal of remaining principal clears 100% of remaining rebate with zero dust.
+			takeRebate = rowRemRebate
+		} else {
+			newCumPrincipal := row.reversedPrincipal.Add(takePrincipal).Truncate(8)
+			targetCumRebate := row.rebateAmount.Mul(newCumPrincipal).Div(row.principalAmount).Truncate(8)
+			if targetCumRebate.GreaterThan(row.rebateAmount) {
+				targetCumRebate = row.rebateAmount
+			}
+			takeRebate = targetCumRebate.Sub(row.reversedRebate).Truncate(8)
+			if takeRebate.IsNegative() {
+				takeRebate = decimal.Zero
+			}
+			if takeRebate.GreaterThan(rowRemRebate) {
+				takeRebate = rowRemRebate
+			}
+		}
+
+		newReversedPrincipal := row.reversedPrincipal.Add(takePrincipal).Truncate(8)
+		newReversedRebate := row.reversedRebate.Add(takeRebate).Truncate(8)
+		if _, err := tx.ExecContext(ctx, `
+UPDATE subsite_owner_funding_rebates
+SET reversed_principal = $1,
+    reversed_rebate = $2,
+    updated_at = NOW()
+WHERE id = $3`,
+			newReversedPrincipal.StringFixed(8),
+			newReversedRebate.StringFixed(8),
+			row.id,
+		); err != nil {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("update subsite owner funding rebate reversal: %w", err)
+		}
+
+		// Once a row's entire rebate has been reversed, clear frozen_until immediately
+		// so the ledger accrual row can never resurrect on future thaw.
+		if row.affiliateLedgerID > 0 && newReversedRebate.GreaterThanOrEqual(row.rebateAmount) {
+			if _, err := tx.ExecContext(ctx, `
+UPDATE user_affiliate_ledger
+SET frozen_until = NULL, updated_at = NOW()
+WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NULL`,
+				row.affiliateLedgerID, ownerUserID,
+			); err != nil {
+				return decimal.Zero, decimal.Zero, fmt.Errorf("clear reversed offline frozen accrual: %w", err)
+			}
+		}
+
+		totalRebateToClawback = totalRebateToClawback.Add(takeRebate).Truncate(8)
+		remainingPrincipal = remainingPrincipal.Sub(takePrincipal).Truncate(8)
+	}
+
+	if !totalRebateToClawback.IsPositive() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+
+	// Deduct in exact order: aff_frozen_quota -> aff_quota -> users.balance.
+	ownerFrozenDec := decimal.NewFromFloat(ownerFrozenQuota).Truncate(8)
+	if ownerFrozenDec.IsNegative() {
+		ownerFrozenDec = decimal.Zero
+	}
+	ownerAvailDec := decimal.NewFromFloat(ownerAvailQuota).Truncate(8)
+	if ownerAvailDec.IsNegative() {
+		ownerAvailDec = decimal.Zero
+	}
+	ownerHistoryDec := decimal.NewFromFloat(ownerHistoryQuota).Truncate(8)
+	if ownerHistoryDec.IsNegative() {
+		ownerHistoryDec = decimal.Zero
+	}
+
+	rem := totalRebateToClawback
+	frozenTake := decimal.Min(rem, ownerFrozenDec).Truncate(8)
+	rem = rem.Sub(frozenTake).Truncate(8)
+
+	availTake := decimal.Min(rem, ownerAvailDec).Truncate(8)
+	rem = rem.Sub(availTake).Truncate(8)
+
+	balanceTake := decimal.Zero
+	var balanceAfter sql.NullFloat64
+	if rem.IsPositive() {
+		uRows, uErr := tx.QueryContext(ctx, `
+UPDATE users
+SET balance = balance - $1, updated_at = NOW()
+WHERE id = $2 AND deleted_at IS NULL
+RETURNING balance::double precision`,
+			rem.StringFixed(8), ownerUserID,
+		)
+		if uErr != nil {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", uErr)
+		}
+		if uRows.Next() {
+			var nextBal float64
+			if scanErr := uRows.Scan(&nextBal); scanErr != nil {
+				_ = uRows.Close()
+				return decimal.Zero, decimal.Zero, fmt.Errorf("scan owner balance after offline rebate reversal: %w", scanErr)
+			}
+			balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
+			balanceTake = rem
+		} else {
+			rErr := uRows.Err()
+			_ = uRows.Close()
+			if rErr != nil {
+				return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
+			}
+			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: owner %d not found", ownerUserID)
+		}
+		if rErr := uRows.Err(); rErr != nil {
+			_ = uRows.Close()
+			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
+		}
+		if closeErr := uRows.Close(); closeErr != nil {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("close owner balance rows after offline rebate reversal: %w", closeErr)
+		}
+	} else {
+		balRows, bErr := tx.QueryContext(ctx,
+			`SELECT balance::double precision FROM users WHERE id = $1 LIMIT 1`,
+			ownerUserID,
+		)
+		if bErr != nil {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", bErr)
+		}
+		if balRows.Next() {
+			var curBal float64
+			if scanErr := balRows.Scan(&curBal); scanErr != nil {
+				_ = balRows.Close()
+				return decimal.Zero, decimal.Zero, fmt.Errorf("scan owner balance snapshot for offline rebate reversal: %w", scanErr)
+			}
+			balanceAfter = sql.NullFloat64{Float64: curBal, Valid: true}
+		}
+		if rErr := balRows.Err(); rErr != nil {
+			_ = balRows.Close()
+			return decimal.Zero, decimal.Zero, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", rErr)
+		}
+		if closeErr := balRows.Close(); closeErr != nil {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("close owner balance snapshot rows: %w", closeErr)
+		}
+	}
+
+	totalReversed := frozenTake.Add(availTake).Add(balanceTake).Truncate(8)
+	if !totalReversed.IsPositive() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+
+	nextAvail := ownerAvailDec.Sub(availTake).Truncate(8)
+	if nextAvail.IsNegative() {
+		nextAvail = decimal.Zero
+	}
+	nextFrozen := ownerFrozenDec.Sub(frozenTake).Truncate(8)
+	if nextFrozen.IsNegative() {
+		nextFrozen = decimal.Zero
+	}
+	nextHistory := ownerHistoryDec.Sub(totalReversed).Truncate(8)
+	if nextHistory.IsNegative() {
+		nextHistory = decimal.Zero
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE user_affiliates
+SET aff_quota = $2,
+    aff_frozen_quota = $3,
+    aff_history_quota = GREATEST(aff_history_quota - $4, 0),
+    updated_at = NOW()
+WHERE user_id = $1`,
+		ownerUserID,
+		nextAvail.StringFixed(8),
+		nextFrozen.StringFixed(8),
+		totalReversed.StringFixed(8),
+	); err != nil {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner affiliate quota on offline rebate reversal: %w", err)
+	}
+
+	var balanceAfterArg any
+	if balanceAfter.Valid {
+		balanceAfterArg = balanceAfter.Float64
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO user_affiliate_ledger (
+    user_id,
+    action,
+    amount,
+    source_user_id,
+    source_order_id,
+    balance_after,
+    aff_quota_after,
+    aff_frozen_quota_after,
+    aff_history_quota_after,
+    subsite_id,
+    owner_commission_deducted,
+    owner_balance_deducted,
+    created_at,
+    updated_at
+)
+VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '0.00000000', NOW(), NOW())`,
+		ownerUserID,
+		totalReversed.Neg().StringFixed(8),
+		targetUserID,
+		balanceAfterArg,
+		nextAvail.StringFixed(8),
+		nextFrozen.StringFixed(8),
+		nextHistory.StringFixed(8),
+		subsiteID,
+	); err != nil {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("insert owner offline affiliate reversal ledger: %w", err)
+	}
+
+	return totalReversed, balanceTake, nil
+}
+
 // ReverseQuotaForOrder claws back the rebate accrued for one payment order.
 // ratio is the cumulative refunded share of the order (1 for a full refund).
 // Multiple partial refunds deduct only the incremental delta beyond prior
@@ -1439,10 +2126,11 @@ func thawFrozenQuotaTx(txCtx context.Context, txClient *dbent.Client, userID int
 }
 
 // thawFrozenQuotaTxLocked assumes the caller holds FOR UPDATE on user_affiliates
-// for userID. It subtracts prior refund_reversals per source_order_id and caps
-// the thawed amount against the inviter's remaining unencumbered aff_frozen_quota
-// so refunded rebates can never resurrect into withdrawable quota.
-func thawFrozenQuotaTxLocked(txCtx context.Context, txClient *dbent.Client, userID int64, currentFrozenQuota float64) (float64, error) {
+// for userID. It subtracts prior refund_reversals per source_order_id and per
+// subsite_owner_funding_rebates row (plus any unattributed null-order reversals)
+// and caps the thawed amount against the inviter's remaining unencumbered
+// aff_frozen_quota so refunded/clawed-back rebates can never resurrect.
+func thawFrozenQuotaTxLocked(txCtx context.Context, txClient affiliateQueryExecer, userID int64, currentFrozenQuota float64) (float64, error) {
 	rows, err := txClient.QueryContext(txCtx, `
 WITH matured_rows AS (
     UPDATE user_affiliate_ledger
@@ -1451,11 +2139,12 @@ WITH matured_rows AS (
       AND action = 'accrue'
       AND frozen_until IS NOT NULL
       AND frozen_until <= NOW()
-    RETURNING source_order_id, amount
+    RETURNING id, source_order_id, amount
 ),
-matured_by_order AS (
+order_matured AS (
     SELECT source_order_id, SUM(amount) AS matured_amount
     FROM matured_rows
+    WHERE source_order_id IS NOT NULL
     GROUP BY source_order_id
 ),
 order_reversals AS (
@@ -1465,15 +2154,45 @@ order_reversals AS (
       AND action = 'refund_reversal'
       AND source_order_id IS NOT NULL
     GROUP BY source_order_id
+),
+order_net AS (
+    SELECT COALESCE(SUM(GREATEST(m.matured_amount - COALESCE(r.reversed_amount, 0), 0)), 0) AS amt
+    FROM order_matured m
+    LEFT JOIN order_reversals r ON r.source_order_id = m.source_order_id
+),
+sofr_matured AS (
+    SELECT COALESCE(SUM(GREATEST(mr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt
+    FROM matured_rows mr
+    JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = mr.id
+    WHERE mr.source_order_id IS NULL
+),
+unlinked_null_matured AS (
+    SELECT COALESCE(SUM(mr.amount), 0) AS amt
+    FROM matured_rows mr
+    WHERE mr.source_order_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = mr.id
+      )
+),
+unattributed_null_reversals AS (
+    SELECT GREATEST(
+        COALESCE((
+            SELECT SUM(ABS(amount))
+            FROM user_affiliate_ledger
+            WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+        ), 0) - COALESCE((
+            SELECT SUM(reversed_rebate)
+            FROM subsite_owner_funding_rebates
+            WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+        ), 0),
+        0
+    ) AS amt
 )
-SELECT COALESCE(SUM(
-    CASE
-        WHEN m.source_order_id IS NULL THEN m.matured_amount
-        ELSE GREATEST(m.matured_amount - COALESCE(r.reversed_amount, 0), 0)
-    END
-), 0)::double precision
-FROM matured_by_order m
-LEFT JOIN order_reversals r ON r.source_order_id = m.source_order_id`, userID)
+SELECT (
+    (SELECT amt FROM order_net)
+    + (SELECT amt FROM sofr_matured)
+    + GREATEST((SELECT amt FROM unlinked_null_matured) - (SELECT amt FROM unattributed_null_reversals), 0)
+)::double precision`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("thaw frozen quota: %w", err)
 	}
@@ -1498,13 +2217,18 @@ LEFT JOIN order_reversals r ON r.source_order_id = m.source_order_id`, userID)
 	}
 
 	lockedRows, err := txClient.QueryContext(txCtx, `
-WITH locked_by_order AS (
-    SELECT source_order_id, SUM(amount) AS locked_amount
+WITH locked_rows AS (
+    SELECT id, source_order_id, amount
     FROM user_affiliate_ledger
     WHERE user_id = $1
       AND action = 'accrue'
       AND frozen_until IS NOT NULL
       AND frozen_until > NOW()
+),
+order_locked AS (
+    SELECT source_order_id, SUM(amount) AS locked_amount
+    FROM locked_rows
+    WHERE source_order_id IS NOT NULL
     GROUP BY source_order_id
 ),
 order_reversals AS (
@@ -1514,15 +2238,45 @@ order_reversals AS (
       AND action = 'refund_reversal'
       AND source_order_id IS NOT NULL
     GROUP BY source_order_id
+),
+order_net AS (
+    SELECT COALESCE(SUM(GREATEST(l.locked_amount - COALESCE(r.reversed_amount, 0), 0)), 0) AS amt
+    FROM order_locked l
+    LEFT JOIN order_reversals r ON r.source_order_id = l.source_order_id
+),
+sofr_locked AS (
+    SELECT COALESCE(SUM(GREATEST(lr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt
+    FROM locked_rows lr
+    JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = lr.id
+    WHERE lr.source_order_id IS NULL
+),
+unlinked_null_locked AS (
+    SELECT COALESCE(SUM(lr.amount), 0) AS amt
+    FROM locked_rows lr
+    WHERE lr.source_order_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = lr.id
+      )
+),
+unattributed_null_reversals AS (
+    SELECT GREATEST(
+        COALESCE((
+            SELECT SUM(ABS(amount))
+            FROM user_affiliate_ledger
+            WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+        ), 0) - COALESCE((
+            SELECT SUM(reversed_rebate)
+            FROM subsite_owner_funding_rebates
+            WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+        ), 0),
+        0
+    ) AS amt
 )
-SELECT COALESCE(SUM(
-    CASE
-        WHEN l.source_order_id IS NULL THEN l.locked_amount
-        ELSE GREATEST(l.locked_amount - COALESCE(r.reversed_amount, 0), 0)
-    END
-), 0)::double precision
-FROM locked_by_order l
-LEFT JOIN order_reversals r ON r.source_order_id = l.source_order_id`, userID)
+SELECT (
+    (SELECT amt FROM order_net)
+    + (SELECT amt FROM sofr_locked)
+    + GREATEST((SELECT amt FROM unlinked_null_locked) - (SELECT amt FROM unattributed_null_reversals), 0)
+)::double precision`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("query remaining locked frozen quota: %w", err)
 	}

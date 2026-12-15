@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -647,6 +648,12 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	}
 	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID == nil && reqSubsiteID == 0 && !isSubsiteUser && !membershipUnknown {
 		s.tryAccrueAffiliateRebateForRedeem(ctx, userID, redeemCode.Value)
+	} else if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && redeemCode.SubsiteID != nil && *redeemCode.SubsiteID > 0 {
+		// Option A: Balance-funded subsite balance redeem codes in hybrid mode accrue
+		// pure platform-funded baseline invite rebate to the subsite owner subject to
+		// all 3 anti-arbitrage locks (funding_source == 'balance', no upstream inviter,
+		// owner external cash net cap, and Channel B clawback reversal).
+		s.tryAccrueSubsiteOwnerOfflineRebateForRedeem(ctx, *redeemCode.SubsiteID, userID, redeemCode)
 	}
 
 	// 重新获取更新后的兑换码
@@ -734,6 +741,53 @@ func (s *RedeemService) tryAccrueAffiliateRebateForRedeem(ctx context.Context, u
 	}
 	if rebate > 0 {
 		logger.LegacyPrintf("service.redeem", "[Redeem] affiliate rebate accrued %.8f for inviter of user %d", rebate, userID)
+	}
+}
+
+// ParseSubsiteRedeemCodeFundingSource parses the structured funding source tag
+// written by IssueSubsiteRedeemCodesAtomic ("subsite:<id>:fund:<balance|commission>:<ref>").
+// Returns ("", false) fail-closed for missing, mismatched, or legacy unrecognized tags.
+func ParseSubsiteRedeemCodeFundingSource(subsiteID int64, sourceRef string) (string, bool) {
+	if subsiteID <= 0 {
+		return "", false
+	}
+	ref := strings.TrimSpace(sourceRef)
+	balPrefix := fmt.Sprintf("subsite:%d:fund:balance:", subsiteID)
+	if strings.HasPrefix(ref, balPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, balPrefix)) != "" {
+		return "balance", true
+	}
+	commPrefix := fmt.Sprintf("subsite:%d:fund:commission:", subsiteID)
+	if strings.HasPrefix(ref, commPrefix) && strings.TrimSpace(strings.TrimPrefix(ref, commPrefix)) != "" {
+		return "commission", true
+	}
+	return "", false
+}
+
+func (s *RedeemService) tryAccrueSubsiteOwnerOfflineRebateForRedeem(ctx context.Context, subsiteID, userID int64, redeemCode *RedeemCode) {
+	if ctx.Value(ctxKeySkipRedeemAffiliate{}) != nil || redeemCode == nil || redeemCode.ID <= 0 {
+		return
+	}
+	if s.affiliateService == nil || !s.affiliateService.IsEnabled(ctx) {
+		return
+	}
+	fundingSource, ok := ParseSubsiteRedeemCodeFundingSource(subsiteID, redeemCode.SourceRef)
+	if !ok || fundingSource != "balance" {
+		return
+	}
+	res, err := s.affiliateService.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+		SubsiteID:     subsiteID,
+		TargetUserID:  userID,
+		FundingSource: fundingSource,
+		SourceType:    SubsiteOwnerRebateSourceRedeemCode,
+		SourceRefID:   strconv.FormatInt(redeemCode.ID, 10),
+		Principal:     decimal.NewFromFloat(redeemCode.Value).Truncate(8),
+	})
+	if err != nil {
+		logger.LegacyPrintf("service.redeem", "[Redeem] subsite owner offline rebate failed for subsite %d user %d code %d: %v", subsiteID, userID, redeemCode.ID, err)
+		return
+	}
+	if res.Applied && res.RebateAmount > 0 {
+		logger.LegacyPrintf("service.redeem", "[Redeem] subsite owner offline rebate accrued %.8f (principal %.8f) for subsite %d user %d code %d", res.RebateAmount, res.RebatedPrincipal, subsiteID, userID, redeemCode.ID)
 	}
 }
 

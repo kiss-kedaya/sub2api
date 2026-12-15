@@ -1567,6 +1567,9 @@ func ProvideSubsiteConsoleService(
 	svc.SetPaymentService(paymentService)
 	svc.SetConcurrencyService(concurrencyService)
 	svc.SetSelfOperatedProxyDeps(proxyRepo, proxyProber)
+	if subsiteService != nil {
+		svc.SetAffiliateService(subsiteService.AffiliateService())
+	}
 	return svc
 }
 

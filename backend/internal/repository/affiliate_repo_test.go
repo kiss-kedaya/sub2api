@@ -216,7 +216,7 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(3.0))
-	mock.ExpectQuery(`(?s)WITH locked_by_order AS`).
+	mock.ExpectQuery(`(?s)WITH locked_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"still_locked"}).AddRow(0.0))
 	mock.ExpectExec(`(?s)UPDATE user_affiliates.*SET aff_quota = aff_quota \+ \$1`).
@@ -245,7 +245,7 @@ func TestAffiliateRepository_ThawFrozenQuota_CrossOrderClawbackCapsAtUnencumbere
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(10.0))
-	mock.ExpectQuery(`(?s)WITH locked_by_order AS`).
+	mock.ExpectQuery(`(?s)WITH locked_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"still_locked"}).AddRow(10.0))
 	mock.ExpectCommit()

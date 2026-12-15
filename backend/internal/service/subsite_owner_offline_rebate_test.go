@@ -1,0 +1,609 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+)
+
+type optionAAffiliateRepoStub struct {
+	*paymentFulfillmentAffiliateRepoStub
+	summaries     map[int64]*AffiliateSummary
+	offlineCalls  []AffiliateSubsiteOwnerOfflineRebateRepoInput
+	offlineResult SubsiteOwnerOfflineRebateResult
+	offlineErr    error
+}
+
+func (r *optionAAffiliateRepoStub) EnsureUserAffiliate(_ context.Context, userID int64) (*AffiliateSummary, error) {
+	if s, ok := r.summaries[userID]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return &AffiliateSummary{UserID: userID, AffCode: "AFF" + strconv.FormatInt(userID, 10), CreatedAt: time.Now().UTC()}, nil
+}
+
+func (r *optionAAffiliateRepoStub) AccrueSubsiteOwnerOfflineRebate(_ context.Context, input AffiliateSubsiteOwnerOfflineRebateRepoInput) (SubsiteOwnerOfflineRebateResult, error) {
+	r.offlineCalls = append(r.offlineCalls, input)
+	if r.offlineErr != nil {
+		return SubsiteOwnerOfflineRebateResult{}, r.offlineErr
+	}
+	if r.offlineResult.Applied {
+		return r.offlineResult, nil
+	}
+	rebate, _ := input.Principal.Mul(decimal.NewFromFloat(input.RatePercent)).Div(decimal.NewFromInt(100)).Truncate(8).Float64()
+	prin, _ := input.Principal.Float64()
+	return SubsiteOwnerOfflineRebateResult{
+		Applied:           rebate > 0,
+		RebatedPrincipal:  prin,
+		RebateAmount:      rebate,
+		RatePercent:       input.RatePercent,
+		Frozen:            input.FreezeHours > 0,
+		AffiliateLedgerID: 999,
+	}, nil
+}
+
+type optionAClawbackStubRepo struct {
+	SubsiteRepository
+	balResult     *SubsiteBalanceClawbackResult
+	disableResult *SubsiteDisableAndReclaimResult
+	audits        []*SubsiteAuditLog
+}
+
+func (r *optionAClawbackStubRepo) GetSubsiteUserByID(_ context.Context, subsiteID, userID int64) (*SubsiteUserSummary, error) {
+	return &SubsiteUserSummary{ID: userID, SubsiteID: subsiteID, Status: StatusActive}, nil
+}
+
+func (r *optionAClawbackStubRepo) GetSubsiteByOwnerUserID(_ context.Context, _ int64) (*Subsite, error) {
+	return nil, ErrSubsiteNotFound
+}
+
+func (r *optionAClawbackStubRepo) ListDistributableGroups(_ context.Context) ([]SubsiteDistributableGroup, error) {
+	return nil, nil
+}
+
+func (r *optionAClawbackStubRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]SubsiteGroupConfig, error) {
+	return nil, nil
+}
+
+func (r *optionAClawbackStubRepo) GetSubsiteUserClawbackPreview(_ context.Context, _, _, _ int64) (*SubsiteUserClawbackPreview, error) {
+	return &SubsiteUserClawbackPreview{}, nil
+}
+
+func (r *optionAClawbackStubRepo) ClawbackUserBonusAtomic(_ context.Context, _ SubsiteBonusClawbackAtomicInput) (*SubsiteBonusClawbackResult, error) {
+	return &SubsiteBonusClawbackResult{}, nil
+}
+
+func (r *optionAClawbackStubRepo) ClawbackUserBalanceAtomic(_ context.Context, _ SubsiteBalanceClawbackAtomicInput) (*SubsiteBalanceClawbackResult, error) {
+	cp := *r.balResult
+	return &cp, nil
+}
+
+func (r *optionAClawbackStubRepo) UpdateSubsiteUserBalanceDisabled(_ context.Context, _, _ int64, _ bool) error {
+	return nil
+}
+
+func (r *optionAClawbackStubRepo) DisableSubsiteUserAndReclaimAtomic(_ context.Context, _ SubsiteDisableAndReclaimAtomicInput) (*SubsiteDisableAndReclaimResult, error) {
+	cp := *r.disableResult
+	return &cp, nil
+}
+
+func (r *optionAClawbackStubRepo) CreateAuditLog(_ context.Context, log *SubsiteAuditLog) error {
+	if log != nil {
+		cp := *log
+		r.audits = append(r.audits, &cp)
+	}
+	return nil
+}
+
+func TestParseSubsiteRedeemCodeFundingSource(t *testing.T) {
+	t.Parallel()
+
+	src, ok := ParseSubsiteRedeemCodeFundingSource(7, "subsite:7:fund:balance:subsite-redeem:7:abcd1234")
+	require.True(t, ok)
+	require.Equal(t, "balance", src)
+
+	src, ok = ParseSubsiteRedeemCodeFundingSource(7, "subsite:7:fund:commission:subsite-redeem:7:abcd1234")
+	require.True(t, ok)
+	require.Equal(t, "commission", src)
+
+	// Fail-closed for empty, legacy, wrong subsite, or empty ref suffix.
+	for _, raw := range []string{
+		"",
+		"subsite:7:fund:balance:",
+		"subsite:7:fund:commission:   ",
+		"subsite:8:fund:balance:subsite-redeem:8:abcd",
+		"subsite:7:fund:bonus:abc",
+		"legacy-ref",
+	} {
+		src, ok = ParseSubsiteRedeemCodeFundingSource(7, raw)
+		require.False(t, ok, "expected fail-closed for %q", raw)
+		require.Empty(t, src)
+	}
+	src, ok = ParseSubsiteRedeemCodeFundingSource(0, "subsite:0:fund:balance:abc")
+	require.False(t, ok)
+	require.Empty(t, src)
+}
+
+func TestAffiliateService_AccrueSubsiteOwnerOfflineRebate_EligibilityAndLock1(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+	ownerID := int64(10)
+	targetID := int64(101)
+	otherInviterID := int64(202)
+	upstreamInviterID := int64(1)
+	now := time.Now().UTC()
+	ownerCustomRate := 25.0
+	subInviteRate := 15.0
+	inviteOn := true
+
+	newFixture := func(
+		sub *Subsite,
+		settings map[string]string,
+		summaries map[int64]*AffiliateSummary,
+		targetSubID *int64,
+	) (*AffiliateService, *optionAAffiliateRepoStub) {
+		subRepo := &advSubsiteRepo{
+			subsites:    map[int64]*Subsite{sub.ID: sub},
+			userSubsite: map[int64]*int64{},
+		}
+		if targetSubID != nil {
+			subRepo.userSubsite[targetID] = targetSubID
+		}
+		settingSvc := NewSettingService(&paymentFulfillmentSettingRepoStub{values: settings}, nil)
+		affRepo := &optionAAffiliateRepoStub{
+			paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+			summaries:                           summaries,
+		}
+		affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
+		subSvc := NewSubsiteService(subRepo, nil, settingSvc, nil, nil, affSvc)
+		affSvc.SetSubsiteService(subSvc)
+		return affSvc, affRepo
+	}
+
+	baseSettings := func() map[string]string {
+		return map[string]string{
+			SettingKeyAffiliateEnabled:             "true",
+			SettingKeyAffiliateRebateRate:          "3",
+			SettingKeyAffiliateRebateFreezeHours:   "72",
+			SettingKeyAffiliateRebateDurationDays:  "30",
+			SettingKeyAffiliateRebatePerInviteeCap: "50",
+		}
+	}
+
+	baseSummaries := func() map[int64]*AffiliateSummary {
+		return map[int64]*AffiliateSummary{
+			ownerID: {
+				UserID:               ownerID,
+				AffCode:              "OWNER10",
+				AffRebateRatePercent: &ownerCustomRate, // must be IGNORED; platform baseline applies
+				InviterID:            nil,
+				CreatedAt:            now.Add(-90 * 24 * time.Hour),
+			},
+			targetID: {
+				UserID:    targetID,
+				AffCode:   "TARGET101",
+				InviterID: &ownerID,
+				CreatedAt: now.Add(-5 * 24 * time.Hour),
+			},
+		}
+	}
+
+	baseSub := func() *Subsite {
+		return &Subsite{
+			ID:                      subID,
+			OwnerUserID:             ownerID,
+			Status:                  SubsiteStatusActive,
+			RebateMode:              SubsiteRebateModeHybrid,
+			InviteRebateEnabled:     &inviteOn,
+			InviteRebateRatePercent: &subInviteRate, // must be IGNORED; pure platform baseline applies
+		}
+	}
+
+	t.Run("eligible hybrid balance transfer accrues pure platform baseline rate", func(t *testing.T) {
+		affSvc, affRepo := newFixture(baseSub(), baseSettings(), baseSummaries(), &subID)
+		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			OwnerUserID:   ownerID,
+			TargetUserID:  targetID,
+			FundingSource: "balance",
+			SourceType:    SubsiteOwnerRebateSourceSubUserTransfer,
+			SourceRefID:   "subsite-xfer:7:101:ref1",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.True(t, res.Applied)
+		require.InDelta(t, 3.0, res.RebateAmount, 1e-9)
+		require.Len(t, affRepo.offlineCalls, 1)
+		require.InDelta(t, 3.0, affRepo.offlineCalls[0].RatePercent, 1e-9, "must use platform baseline 3%, ignoring owner/subsite custom rates")
+		require.Equal(t, 72, affRepo.offlineCalls[0].FreezeHours)
+		require.InDelta(t, 50.0, affRepo.offlineCalls[0].PerInviteeCap, 1e-9)
+	})
+
+	t.Run("Lock #1: commission funding is blocked", func(t *testing.T) {
+		affSvc, affRepo := newFixture(baseSub(), baseSettings(), baseSummaries(), &subID)
+		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			OwnerUserID:   ownerID,
+			TargetUserID:  targetID,
+			FundingSource: "commission",
+			SourceType:    SubsiteOwnerRebateSourceSubUserTransfer,
+			SourceRefID:   "subsite-xfer:7:101:comm",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+	})
+
+	t.Run("Lock #1: owner with upstream inviter is blocked (no 3%+3% double-rebate)", func(t *testing.T) {
+		sums := baseSummaries()
+		sums[ownerID].InviterID = &upstreamInviterID
+		affSvc, affRepo := newFixture(baseSub(), baseSettings(), sums, &subID)
+		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			OwnerUserID:   ownerID,
+			TargetUserID:  targetID,
+			FundingSource: "balance",
+			SourceType:    SubsiteOwnerRebateSourceRedeemCode,
+			SourceRefID:   "5001",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+	})
+
+	t.Run("spread_only mode is blocked even if invite_rebate_enabled is true", func(t *testing.T) {
+		sub := baseSub()
+		sub.RebateMode = SubsiteRebateModeSpreadOnly
+		affSvc, affRepo := newFixture(sub, baseSettings(), baseSummaries(), &subID)
+		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			TargetUserID:  targetID,
+			FundingSource: "balance",
+			SourceType:    SubsiteOwnerRebateSourceRedeemCode,
+			SourceRefID:   "5002",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+	})
+
+	t.Run("closed, suspended, and pending subsites are blocked", func(t *testing.T) {
+		for _, status := range []string{SubsiteStatusClosed, SubsiteStatusSuspended, SubsiteStatusPending} {
+			sub := baseSub()
+			sub.Status = status
+			affSvc, affRepo := newFixture(sub, baseSettings(), baseSummaries(), &subID)
+			res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+				SubsiteID:     subID,
+				TargetUserID:  targetID,
+				FundingSource: "balance",
+				SourceType:    SubsiteOwnerRebateSourceRedeemCode,
+				SourceRefID:   "5003-" + status,
+				Principal:     decimal.NewFromInt(100),
+			})
+			require.NoError(t, err)
+			require.False(t, res.Applied, "status %s must accrue 0", status)
+			require.Empty(t, affRepo.offlineCalls)
+		}
+	})
+
+	t.Run("self-transfer, non-direct inviter, expired duration, disabled affiliate, and non-member are blocked", func(t *testing.T) {
+		// Self-transfer
+		affSvc, affRepo := newFixture(baseSub(), baseSettings(), baseSummaries(), &subID)
+		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID: subID, TargetUserID: ownerID, FundingSource: "balance",
+			SourceType: SubsiteOwnerRebateSourceSubUserTransfer, SourceRefID: "self-1", Principal: decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+
+		// Non-direct inviter (downstream user invited target)
+		sums := baseSummaries()
+		sums[targetID].InviterID = &otherInviterID
+		affSvc, affRepo = newFixture(baseSub(), baseSettings(), sums, &subID)
+		res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID: subID, TargetUserID: targetID, FundingSource: "balance",
+			SourceType: SubsiteOwnerRebateSourceRedeemCode, SourceRefID: "indirect-1", Principal: decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+
+		// Past rebate duration days
+		sums = baseSummaries()
+		sums[targetID].CreatedAt = now.Add(-31 * 24 * time.Hour)
+		affSvc, affRepo = newFixture(baseSub(), baseSettings(), sums, &subID)
+		res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID: subID, TargetUserID: targetID, FundingSource: "balance",
+			SourceType: SubsiteOwnerRebateSourceRedeemCode, SourceRefID: "expired-dur", Principal: decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+
+		// Affiliate disabled
+		sets := baseSettings()
+		sets[SettingKeyAffiliateEnabled] = "false"
+		affSvc, affRepo = newFixture(baseSub(), sets, baseSummaries(), &subID)
+		res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID: subID, TargetUserID: targetID, FundingSource: "balance",
+			SourceType: SubsiteOwnerRebateSourceRedeemCode, SourceRefID: "aff-off", Principal: decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+
+		// Target user not a member of this subsite
+		affSvc, affRepo = newFixture(baseSub(), baseSettings(), baseSummaries(), nil)
+		res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID: subID, TargetUserID: targetID, FundingSource: "balance",
+			SourceType: SubsiteOwnerRebateSourceRedeemCode, SourceRefID: "non-member", Principal: decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepo.offlineCalls)
+	})
+}
+
+func TestRedeemService_SubsiteBalanceCodeTriggersOptionARebateWithLock1(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+	ownerID := int64(10)
+	targetID := int64(101)
+	now := time.Now().UTC()
+
+	client := newPaymentConfigServiceTestClient(t)
+	settingSvc := NewSettingService(&paymentFulfillmentSettingRepoStub{values: map[string]string{
+		SettingKeyAffiliateEnabled:           "true",
+		SettingKeyAffiliateRebateRate:        "3",
+		SettingKeyAffiliateRebateFreezeHours: "72",
+	}}, nil)
+	affRepo := &optionAAffiliateRepoStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		summaries: map[int64]*AffiliateSummary{
+			ownerID:  {UserID: ownerID, AffCode: "OWNER10", CreatedAt: now.Add(-10 * 24 * time.Hour)},
+			targetID: {UserID: targetID, AffCode: "TARGET101", InviterID: &ownerID, CreatedAt: now.Add(-1 * 24 * time.Hour)},
+		},
+	}
+	subRepo := &advSubsiteRepo{
+		subsites: map[int64]*Subsite{
+			subID: {ID: subID, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
+		},
+		userSubsite: map[int64]*int64{targetID: &subID},
+	}
+	affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
+	subSvc := NewSubsiteService(subRepo, nil, settingSvc, nil, nil, affSvc)
+	affSvc.SetSubsiteService(subSvc)
+
+	balCode := &RedeemCode{
+		ID: 301, Code: "SUB-BAL-001", Type: RedeemTypeBalance, Value: 100, Status: StatusUnused,
+		SubsiteID: &subID, SourceRef: "subsite:7:fund:balance:subsite-redeem:7:abc1",
+	}
+	commCode := &RedeemCode{
+		ID: 302, Code: "SUB-COMM-001", Type: RedeemTypeBalance, Value: 100, Status: StatusUnused,
+		SubsiteID: &subID, SourceRef: "subsite:7:fund:commission:subsite-redeem:7:abc2",
+	}
+	legacyCode := &RedeemCode{
+		ID: 303, Code: "SUB-LEG-001", Type: RedeemTypeBalance, Value: 100, Status: StatusUnused,
+		SubsiteID: &subID, SourceRef: "",
+	}
+	redeemRepo := &paymentFulfillmentRedeemRepo{
+		paymentOrderLifecycleRedeemRepo: paymentOrderLifecycleRedeemRepo{
+			codesByCode: map[string]*RedeemCode{
+				balCode.Code:    balCode,
+				commCode.Code:   commCode,
+				legacyCode.Code: legacyCode,
+			},
+		},
+	}
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: targetID, SubsiteID: &subID, Balance: 0}}
+	userRepo.updateBalanceFn = func(context.Context, int64, float64) error { return nil }
+	cache := &paymentFulfillmentRedeemCacheStub{}
+
+	svc := NewRedeemService(redeemRepo, userRepo, nil, cache, nil, client, nil, affSvc)
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: subID, OwnerUserID: ownerID, Status: SubsiteStatusActive, Domain: "sub7.example.test", DomainStatus: SubsiteDomainStatusActive,
+	})
+
+	// 1. Balance-funded subsite balance code triggers Option A rebate.
+	got, err := svc.Redeem(subCtx, targetID, balCode.Code)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Len(t, affRepo.offlineCalls, 1)
+	require.Equal(t, SubsiteOwnerRebateSourceRedeemCode, affRepo.offlineCalls[0].SourceType)
+	require.Equal(t, "301", affRepo.offlineCalls[0].SourceRefID)
+	require.Equal(t, "100.00000000", affRepo.offlineCalls[0].Principal.StringFixed(8))
+
+	// 2. Commission-funded subsite balance code NEVER triggers rebate, redeem still succeeds.
+	got, err = svc.Redeem(subCtx, targetID, commCode.Code)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Len(t, affRepo.offlineCalls, 1)
+
+	// 3. Legacy/empty source_ref code fails closed (0 rebate), redeem still succeeds.
+	got, err = svc.Redeem(subCtx, targetID, legacyCode.Code)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Len(t, affRepo.offlineCalls, 1)
+
+	// 4. Rebate repo error never breaks already-committed redeem.
+	errCode := &RedeemCode{
+		ID: 304, Code: "SUB-BAL-ERR", Type: RedeemTypeBalance, Value: 50, Status: StatusUnused,
+		SubsiteID: &subID, SourceRef: "subsite:7:fund:balance:subsite-redeem:7:abc4",
+	}
+	redeemRepo.codesByCode[errCode.Code] = errCode
+	affRepo.offlineErr = errors.New("transient db timeout")
+	got, err = svc.Redeem(subCtx, targetID, errCode.Code)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Len(t, affRepo.offlineCalls, 2)
+}
+
+func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLock1(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+	ownerID := int64(10)
+	targetID := int64(101)
+	now := time.Now().UTC()
+
+	settingSvc := NewSettingService(&paymentFulfillmentSettingRepoStub{values: map[string]string{
+		SettingKeyAffiliateEnabled:           "true",
+		SettingKeyAffiliateRebateRate:        "3",
+		SettingKeyAffiliateRebateFreezeHours: "72",
+	}}, nil)
+	affRepo := &optionAAffiliateRepoStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		summaries: map[int64]*AffiliateSummary{
+			ownerID:  {UserID: ownerID, AffCode: "OWNER10", CreatedAt: now.Add(-10 * 24 * time.Hour)},
+			targetID: {UserID: targetID, AffCode: "TARGET101", InviterID: &ownerID, CreatedAt: now.Add(-1 * 24 * time.Hour)},
+		},
+	}
+	sub := &Subsite{
+		ID:                 subID,
+		OwnerUserID:        ownerID,
+		Status:             SubsiteStatusActive,
+		RebateMode:         SubsiteRebateModeHybrid,
+		DailyTransferLimit: 1000,
+	}
+	subRepo := &advSubsiteRepo{
+		subsites:    map[int64]*Subsite{subID: sub},
+		subUsers:    map[int64]*SubsiteUserSummary{targetID: {ID: targetID, SubsiteID: subID, Status: StatusActive}},
+		userSubsite: map[int64]*int64{targetID: &subID},
+		wallets:     map[int64]*SubsiteWallet{subID: {SubsiteID: subID, AvailableCommission: 500, DebtBalance: 0}},
+	}
+	affSvc := NewAffiliateService(affRepo, settingSvc, nil, nil)
+	// Wiring via NewSubsiteService (matching ProvideSubsiteService) automatically exposes AffiliateService.
+	subSvc := NewSubsiteService(subRepo, nil, settingSvc, nil, nil, affSvc)
+	affSvc.SetSubsiteService(subSvc)
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+
+	// 1. Balance-funded transfer triggers Option A rebate via shared AffiliateService core.
+	res, err := consoleSvc.TransferOwnerToSubUser(ctx, sub, targetID, 200.0, "balance", "offline topup")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, affRepo.offlineCalls, 1)
+	require.Equal(t, SubsiteOwnerRebateSourceSubUserTransfer, affRepo.offlineCalls[0].SourceType)
+	require.Equal(t, "200.00000000", affRepo.offlineCalls[0].Principal.StringFixed(8))
+	require.Contains(t, affRepo.offlineCalls[0].SourceRefID, "subsite-xfer:7:101:")
+
+	// 2. Commission-funded transfer NEVER triggers Option A rebate.
+	res, err = consoleSvc.TransferOwnerToSubUser(ctx, sub, targetID, 200.0, "commission", "commission topup")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, affRepo.offlineCalls, 1)
+}
+
+func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+	ownerID := int64(10)
+	targetID := int64(101)
+	sub := &Subsite{ID: subID, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid}
+
+	t.Run("ClawbackUserBalance syncs negative owner balance adjustment and invalidates auth cache even when ownerRefunded is 0", func(t *testing.T) {
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:                targetID,
+				DeductedAmount:        100,
+				BeforeBalance:         100,
+				AfterBalance:          0,
+				DebtOffset:            100, // all $100 offset debt -> OwnerRefunded == 0
+				OwnerRefunded:         0,
+				RebateReversed:        3.0,
+				RebateBalanceDeducted: 1.5, // remaining $1.50 clawed back from owner users.balance
+				IdempotentReplay:      false,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cache: liveCache}, invalidator, nil)
+
+		res, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "debt offset clawback", IdempotencyKey: "k-rev-1",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.InDelta(t, 3.0, res.RebateReversed, 1e-9)
+		require.InDelta(t, 1.5, res.RebateBalanceDeducted, 1e-9)
+
+		// Live cache synced target (-100) AND owner (-1.5)
+		require.Equal(t, 2, liveCache.invalidateCalls)
+		require.Contains(t, liveCache.invalidatedUserIDs, ownerID)
+		require.Contains(t, liveCache.invalidatedUserIDs, targetID)
+		require.Contains(t, invalidator.userIDs, ownerID)
+		require.Contains(t, invalidator.userIDs, targetID)
+		require.Len(t, repo.audits, 1)
+		require.InDelta(t, 3.0, repo.audits[0].DetailJSON["rebate_reversed"], 1e-9)
+		require.InDelta(t, 1.5, repo.audits[0].DetailJSON["rebate_balance_deducted"], 1e-9)
+	})
+
+	t.Run("DisableOwnerUserAndReclaim syncs owner refund and rebate balance deduction", func(t *testing.T) {
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			disableResult: &SubsiteDisableAndReclaimResult{
+				UserID:                targetID,
+				Status:                StatusDisabled,
+				ReclaimMode:           SubsiteDisableReclaimModeOwnerFunded,
+				BalanceDeducted:       100,
+				DebtOffset:            0,
+				OwnerRefunded:         100,
+				RebateReversed:        3.0,
+				RebateBalanceDeducted: 3.0,
+				IdempotentReplay:      false,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cache: liveCache}, invalidator, nil)
+
+		res, err := consoleSvc.DisableOwnerUserAndReclaim(ctx, sub, ownerID, targetID, SubsiteDisableAndReclaimInput{
+			ReclaimMode: SubsiteDisableReclaimModeOwnerFunded, Reason: "ban + reclaim", IdempotencyKey: "k-dr-1",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.InDelta(t, 3.0, res.RebateReversed, 1e-9)
+		// Target (-100), owner (+100), owner rebate reversal (-3) = 3 live balance sync calls.
+		require.Equal(t, 3, liveCache.invalidateCalls)
+		require.Contains(t, liveCache.invalidatedUserIDs, ownerID)
+		require.Contains(t, invalidator.userIDs, ownerID)
+		require.Len(t, repo.audits, 1)
+		require.InDelta(t, 3.0, repo.audits[0].DetailJSON["rebate_reversed"], 1e-9)
+	})
+
+	t.Run("IdempotentReplay does not re-sync rebate balance deduction or duplicate audit", func(t *testing.T) {
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:                targetID,
+				DeductedAmount:        0,
+				DebtOffset:            100,
+				OwnerRefunded:         0,
+				RebateReversed:        3.0,
+				RebateBalanceDeducted: 3.0,
+				IdempotentReplay:      true,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cache: liveCache}, invalidator, nil)
+
+		res, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "replay", IdempotencyKey: "k-rev-replay",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.True(t, res.IdempotentReplay)
+		require.Zero(t, liveCache.invalidateCalls)
+		require.Zero(t, liveCache.adjustCalls)
+		require.NotContains(t, invalidator.userIDs, ownerID)
+		require.Empty(t, repo.audits)
+	})
+}

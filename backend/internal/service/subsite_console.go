@@ -59,6 +59,29 @@ type SubsiteConsoleService struct {
 	paymentSvc               SubsitePaymentRefundService
 	proxyRepo                ProxyRepository
 	proxyProber              ProxyExitInfoProber
+	affiliateService         *AffiliateService
+}
+
+// SetAffiliateService attaches AffiliateService for Option A subsite owner offline
+// transfer invite rebate accrual.
+func (s *SubsiteConsoleService) SetAffiliateService(svc *AffiliateService) {
+	if s == nil {
+		return
+	}
+	s.affiliateService = svc
+}
+
+func (s *SubsiteConsoleService) affiliate() *AffiliateService {
+	if s == nil {
+		return nil
+	}
+	if s.affiliateService != nil {
+		return s.affiliateService
+	}
+	if s.subsiteService != nil {
+		return s.subsiteService.AffiliateService()
+	}
+	return nil
 }
 
 // SetSelfOperatedProxyDeps attaches the proxy repository and exit-info prober
@@ -2586,6 +2609,7 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 	if fundingSource == "balance" {
 		syncCommittedLiveBalanceAdjustment(s.billingCache, subsite.OwnerUserID, refID+":debit", -amtFloat)
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
+		s.tryAccrueSubsiteOwnerOfflineRebateForTransfer(ctx, subsite, targetUserID, amtDec, fundingSource, refID)
 	}
 
 	res := &SubsiteBalanceTransferResult{
@@ -2607,6 +2631,41 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 		res.AvailableCommissionAfter = &avail
 	}
 	return res, nil
+}
+
+func (s *SubsiteConsoleService) tryAccrueSubsiteOwnerOfflineRebateForTransfer(
+	ctx context.Context,
+	subsite *Subsite,
+	targetUserID int64,
+	amount decimal.Decimal,
+	fundingSource, refID string,
+) {
+	if s == nil || subsite == nil {
+		return
+	}
+	affSvc := s.affiliate()
+	if affSvc == nil || !affSvc.IsEnabled(ctx) {
+		return
+	}
+	res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+		SubsiteID:     subsite.ID,
+		OwnerUserID:   subsite.OwnerUserID,
+		TargetUserID:  targetUserID,
+		FundingSource: fundingSource,
+		SourceType:    SubsiteOwnerRebateSourceSubUserTransfer,
+		SourceRefID:   refID,
+		Principal:     amount,
+	})
+	if err != nil {
+		slog.Warn("subsite owner offline transfer rebate failed",
+			"subsite_id", subsite.ID, "owner_user_id", subsite.OwnerUserID, "target_user_id", targetUserID, "ref_id", refID, "error", err)
+		return
+	}
+	if res.Applied && res.RebateAmount > 0 {
+		slog.Info("subsite owner offline transfer rebate accrued",
+			"subsite_id", subsite.ID, "owner_user_id", subsite.OwnerUserID, "target_user_id", targetUserID,
+			"ref_id", refID, "principal", res.RebatedPrincipal, "rebate", res.RebateAmount)
+	}
 }
 
 type SubsiteIssueRedeemResult struct {

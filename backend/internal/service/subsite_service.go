@@ -1081,6 +1081,15 @@ func (s *SubsiteService) SetAffiliateBinder(binder SubsiteAffiliateBinder) {
 	s.affiliateBinder = binder
 }
 
+// AffiliateService returns the attached *AffiliateService when wired via SetAffiliateBinder/NewSubsiteService.
+func (s *SubsiteService) AffiliateService() *AffiliateService {
+	if s == nil || s.affiliateBinder == nil {
+		return nil
+	}
+	svc, _ := s.affiliateBinder.(*AffiliateService)
+	return svc
+}
+
 // SetAuthCacheInvalidator attaches an optional APIKeyAuthCacheInvalidator so
 // membership changes (e.g. clearing prior owner subsite_id) evict stale gateway auth caches.
 func (s *SubsiteService) SetAuthCacheInvalidator(invalidator APIKeyAuthCacheInvalidator) {
