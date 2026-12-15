@@ -2232,9 +2232,10 @@ func (s *AccountTestService) buildOpenAIOAuthUpstreamModelsRequest(ctx context.C
 	}
 
 	if credentialAccount.IsOpenAIAgentIdentity() {
-		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(
+		authHeaders, authErr := buildAgentIdentityAuthenticationHeadersWithProxyRepo(
 			ctx,
 			s.accountRepo,
+			s.proxyRepository(),
 			s.agentIdentityWS,
 			&s.agentIdentityTaskMu,
 			credentialAccount,

@@ -563,9 +563,17 @@ func TestE9_SecondaryNilProxySitesFailClosed(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/minimax-h3:123", nil)
-		acc := miniMaxH3TestAccount()
-		acc.ProxyID = &proxyID
-		acc.Proxy = nil
+		acc := &Account{
+			ID:       9,
+			Platform: PlatformMiniMax,
+			Type:     AccountTypeAPIKey,
+			ProxyID:  &proxyID,
+			Credentials: map[string]any{
+				"api_key":      "test-upstream-key",
+				"base_url":     "https://relay.example/v1",
+				"account_mode": AccountModePayG,
+			},
+		}
 		_, err := gatewaySvc.ForwardMiniMaxH3(context.Background(), c, acc, MiniMaxH3EndpointStatus, "minimax-h3:123", nil)
 		require.ErrorIs(t, err, ErrProxyNotFound)
 		require.Zero(t, upstream.calls.Load())
@@ -635,4 +643,86 @@ func TestH2_ProbeOpenAICodexSnapshot_SubsiteNeverAllowsPrivateProxy(t *testing.T
 		Credentials: map[string]any{"access_token": "tok"},
 	})
 	require.ErrorIs(t, err, ErrProxyNotFound)
+}
+
+func TestM8_OpenAIQuotaService_BuildCodexQuotaHeadersPassesProxyRepo(t *testing.T) {
+	_, privateKey := newTestAgentIdentityKey(t)
+	subsiteID := int64(31)
+	proxyID := int64(61)
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task_id":"task-via-subsite-proxy"}`))
+	}))
+	defer proxySrv.Close()
+	syntheticProxyURL := withMockPublicHTTPServerForTest(t, proxySrv)
+	parsedProxy, err := url.Parse(syntheticProxyURL)
+	require.NoError(t, err)
+	proxyHost, proxyPortStr, err := net.SplitHostPort(parsedProxy.Host)
+	require.NoError(t, err)
+	proxyPort, err := net.LookupPort("tcp", proxyPortStr)
+	require.NoError(t, err)
+
+	// Target URL is a synthetic public host so validatedTransport passes offline.
+	oldBase := openAIAgentIdentityAuthAPIBaseURL
+	openAIAgentIdentityAuthAPIBaseURL = "http://93.184.216.34"
+	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
+
+	acc := &Account{
+		ID:        305,
+		Platform:  PlatformOpenAI,
+		Type:      AccountTypeOAuth,
+		SubsiteID: &subsiteID,
+		ProxyID:   &proxyID,
+		Proxy:     nil, // not preloaded; buildCodexQuotaHeaders must resolve via s.proxyRepo
+		Credentials: map[string]any{
+			"auth_mode":          OpenAIAuthModeAgentIdentity,
+			"agent_runtime_id":   "runtime-quota-proxy",
+			"agent_private_key":  privateKey,
+			"chatgpt_account_id": "acct-305",
+		},
+	}
+	accRepo := &agentIdentityCredentialsRepo{account: acc}
+	proxyRepo := &failClosedSubsiteProxyRepoStub{
+		subsiteProxies: map[int64]map[int64]*Proxy{
+			subsiteID: {
+				proxyID: {
+					ID:        proxyID,
+					Protocol:  "http",
+					Host:      proxyHost,
+					Port:      proxyPort,
+					SubsiteID: &subsiteID,
+				},
+			},
+		},
+	}
+	quotaSvc := NewOpenAIQuotaService(accRepo, proxyRepo, nil, nil)
+	headers, taskID, err := quotaSvc.buildCodexQuotaHeaders(context.Background(), acc.ID, "", "acct-305", false)
+	require.NoError(t, err)
+	require.Equal(t, "task-via-subsite-proxy", taskID)
+	require.True(t, strings.HasPrefix(headers["authorization"], "AgentAssertion "))
+	require.Equal(t, int32(1), proxyHits.Load())
+}
+
+func TestH3_ParseMiniMaxH3Request_RejectsDeeplyNestedJSONWithoutStackOverflow(t *testing.T) {
+	deep := []byte(strings.Repeat("[", 10005) + strings.Repeat("]", 10005))
+	_, err := ParseMiniMaxH3Request(deep)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "JSON object")
+}
+
+func TestProvideAccountUsageService_WiresConfigExplicitly(t *testing.T) {
+	cfg := &config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				AllowPrivateHosts: true,
+			},
+		},
+	}
+	svc := ProvideAccountUsageService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg)
+	require.True(t, svc.allowPrivateHostsForProbe(&Account{ID: 1}))
+	subID := int64(5)
+	require.False(t, svc.allowPrivateHostsForProbe(&Account{ID: 2, SubsiteID: &subID}))
 }

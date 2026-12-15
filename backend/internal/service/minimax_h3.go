@@ -62,7 +62,7 @@ func ParseMiniMaxH3RequestWithContentType(contentType string, body []byte) (Grok
 		return parseMiniMaxH3MultipartRequest(params["boundary"], body)
 	}
 	info := GrokMediaRequestInfo{N: 1, Resolution: "768p"}
-	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+	if !validJSON(body) || !gjson.ParseBytes(body).IsObject() {
 		return info, fmt.Errorf("request body must be a JSON object")
 	}
 	model, prompt, seconds := gjson.GetBytes(body, "model"), gjson.GetBytes(body, "prompt"), gjson.GetBytes(body, "seconds")

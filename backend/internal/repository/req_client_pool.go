@@ -154,7 +154,11 @@ func getSharedReqClient(opts reqClientOptions) (*req.Client, error) {
 	}
 
 	client := req.C().SetTimeout(opts.Timeout)
-	if opts.ForceHTTP2 {
+	if opts.ForceHTTP2 && opts.AllowPrivateHosts {
+		// imroc/req's EnableForceHTTP2 routes directly through internal/http2.Transport,
+		// bypassing Transport.DialContext and Transport.Proxy. Never enable it on
+		// public-only SSRF-guarded clients (HTTP/2 is still negotiated over ALPN via
+		// the SafeDialContext + proxy bridge).
 		client = client.EnableForceHTTP2()
 	}
 	if opts.Impersonate {

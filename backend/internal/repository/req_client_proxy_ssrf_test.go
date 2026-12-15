@@ -137,3 +137,34 @@ func TestGetSharedReqClient_PublicOnlyPoolKeyIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotSame(t, publicClient, privateClient)
 }
+
+func TestGetSharedReqClient_ForceHTTP2DoesNotBypassSafeDialOnPublicOnly(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	t.Cleanup(func() { sharedReqClients = sync.Map{} })
+
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(localSrv.Close)
+
+	// Public-only client with ForceHTTP2=true MUST NOT enable imroc/req's
+	// internal/http2.Transport shortcut (which bypasses DialContext & Proxy).
+	clientDirect, err := getSharedReqClient(reqClientOptions{
+		Timeout:    5 * time.Second,
+		ForceHTTP2: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "", forceHTTPVersion(t, clientDirect))
+	_, err = clientDirect.R().SetContext(context.Background()).Get(localSrv.URL)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	clientProxied, err := getSharedReqClient(reqClientOptions{
+		ProxyURL:   localSrv.URL,
+		Timeout:    5 * time.Second,
+		ForceHTTP2: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "", forceHTTPVersion(t, clientProxied))
+	_, err = clientProxied.R().SetContext(context.Background()).Get("https://93.184.216.34/v1")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+}
