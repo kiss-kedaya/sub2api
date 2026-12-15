@@ -512,11 +512,12 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 		return false
 	}
 	if isOpenAICapabilityMismatchUpstreamError(statusCode, upstreamBody) ||
-		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) {
+		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) ||
+		isOpenAICodexUpstreamRelayRouteError(statusCode, upstreamBody) {
 		// Mirror UpstreamFailureModelMissing: bare single-account callers
 		// without an account repository keep the direct upstream error, while
-		// managed gateway instances rotate to a non-SIWC account without
-		// penalizing the healthy subscription-sharing account.
+		// managed gateway instances rotate to another account without
+		// penalizing healthy subscription-sharing or relay accounts.
 		return s != nil && s.accountRepo != nil && (account == nil || account.Platform != PlatformGrok)
 	}
 	if isOpenAIDeterministicClientErrorMessage(upstreamMsg, upstreamBody) {
@@ -605,7 +606,43 @@ func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body 
 			return true
 		}
 	}
+	if openAIStructuredUpstreamErrorCodeMatches(body, "bad_request") {
+		msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+		if msg == "invalid configuration_update reasoning.effort" {
+			return true
+		}
+	}
 	return false
+}
+
+// isOpenAICodexUpstreamRelayRouteError reports whether an OpenAI upstream HTTP
+// 400 carries a structured Codex relay routing/session/account-eligibility code
+// (such as codex_upstream_route_unavailable or codex_root_account_wait_timeout).
+// These errors describe upstream relay state rather than an invalid client
+// payload, so managed gateways should fail over to another account and never
+// leak upstream admin guidance to downstream users.
+func isOpenAICodexUpstreamRelayRouteError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	for _, code := range []string{
+		"codex_upstream_route_unavailable",
+		"codex_root_account_wait_timeout",
+		"codex_session_continuity_ownership_unavailable",
+		"codex_session_identity_unavailable",
+		"codex_user_not_eligible",
+	} {
+		if openAIStructuredUpstreamErrorCodeMatches(body, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenAICodexUpstreamRelayRouteError exposes the structured Codex relay
+// route/session error classifier for tests and handlers.
+func IsOpenAICodexUpstreamRelayRouteError(statusCode int, body []byte) bool {
+	return isOpenAICodexUpstreamRelayRouteError(statusCode, body)
 }
 
 // IsOpenAISubscriptionSharingUnsupportedCapabilityError reports whether an
@@ -774,6 +811,15 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	} else if isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageInference
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = OpenAICodexUpstreamRouteUnavailableReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = "Upstream service temporarily unavailable"
 	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -895,6 +941,11 @@ const (
 	// HTTP 424 siwc_search_incomplete so a managed gateway can fail over to a
 	// non-SIWC account without replaying on the same account or cooling it down.
 	OpenAISIWCSearchIncompleteReason = GatewayFailureReason("openai_siwc_search_incomplete")
+	// OpenAICodexUpstreamRouteUnavailableReason marks an OpenAI Codex relay
+	// returning an upstream route/session/eligibility 400 (e.g.
+	// codex_upstream_route_unavailable, codex_root_account_wait_timeout) so the
+	// gateway rotates to another account and sanitizes exhausted responses as 502.
+	OpenAICodexUpstreamRouteUnavailableReason = GatewayFailureReason("openai_codex_upstream_route_unavailable")
 )
 
 // openAIResponsesFeatureUnsupportedMessage is the client-visible explanation

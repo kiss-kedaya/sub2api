@@ -312,6 +312,11 @@ func isOpenAIStreamNonClientProviderCode(lowerCode string) bool {
 		"model_not_supported",
 		"subscription_sharing_unsupported_capability",
 		"codex_unsupported_capability",
+		"codex_upstream_route_unavailable",
+		"codex_root_account_wait_timeout",
+		"codex_session_continuity_ownership_unavailable",
+		"codex_session_identity_unavailable",
+		"codex_user_not_eligible",
 		"siwc_search_incomplete",
 		"codex_search_incomplete",
 		"codex_usage_limit_exceeded",
@@ -410,6 +415,10 @@ func isOpenAIStreamDeterministicClientError(payload []byte, message string) bool
 	lowerType := strings.ToLower(errType)
 	lowerCode := strings.ToLower(code)
 	if isOpenAIStreamNonClientProviderCode(lowerCode) || isOpenAIStreamNonClientProviderCode(lowerType) {
+		return false
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return false
 	}
 	combinedLower := strings.ToLower(strings.TrimSpace(message + " " + lowerCode + " " + lowerType))

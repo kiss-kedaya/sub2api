@@ -2159,6 +2159,16 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		h.anthropicStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
 		return
 	}
+	if failoverErr != nil && failoverErr.Reason == service.OpenAICodexUpstreamRouteUnavailableReason {
+		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, upstreamMsg, "")
+		clientMsg := strings.TrimSpace(failoverErr.ClientMessage)
+		if clientMsg == "" {
+			clientMsg = "Upstream service temporarily unavailable"
+		}
+		h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", clientMsg, streamStarted)
+		return
+	}
 	if failoverErr != nil && failoverErr.Reason == service.OpenAISubscriptionSharingUnsupportedCapabilityReason {
 		message := strings.TrimSpace(failoverErr.ClientMessage)
 		if message == "" {
@@ -4921,6 +4931,16 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			message = "This model requires the Responses API for tool calls; this account only supports Chat Completions"
 		}
 		h.handleStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAICodexUpstreamRouteUnavailableReason {
+		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, upstreamMsg, "")
+		clientMsg := strings.TrimSpace(failoverErr.ClientMessage)
+		if clientMsg == "" {
+			clientMsg = "Upstream service temporarily unavailable"
+		}
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", clientMsg, streamStarted)
 		return
 	}
 	if failoverErr.Reason == service.OpenAISubscriptionSharingUnsupportedCapabilityReason {

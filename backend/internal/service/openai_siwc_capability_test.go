@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type stubSIWCRedisGatewayCache struct {
@@ -407,4 +409,200 @@ func TestOpenAISIWCCapabilityAutoDetectRoutingStickySwitchAndToggle(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, accCodex.ID, selReplicaB.Account.ID)
 	require.Equal(t, accCodex.ID, cache.sessionBindings["openai:replica-b-session"])
+}
+
+func TestExtractOpenAISIWCRequiredCapabilities_CodexItemsAndAudioVideoFiles(t *testing.T) {
+	// Standard Codex CLI session items must NOT be flagged as UnsupportedInput,
+	// otherwise normal Codex sessions would clear UnsupportedInput on success.
+	codexStandard := `{"model":"gpt-6.3-astra","input":[` +
+		`{"type":"compaction_summary","summary":"earlier turn"},` +
+		`{"type":"local_shell_call","call_id":"c1","action":{"command":["ls"]}},` +
+		`{"type":"local_shell_call_output","call_id":"c1","output":"ok"},` +
+		`{"type":"shell_call","call_id":"c2","action":{"command":["pwd"]}},` +
+		`{"type":"shell_call_output","call_id":"c2","output":"/work"},` +
+		`{"type":"apply_patch_call","call_id":"c3","operation":{"type":"update_file"}},` +
+		`{"type":"apply_patch_call_output","call_id":"c3","output":"applied"}` +
+		`]}`
+	require.Equal(t, OpenAISIWCCapabilityMask(0), ExtractOpenAISIWCRequiredCapabilities([]byte(codexStandard)))
+
+	// Audio/video payloads carried inside input_file/file/image_url, top-level
+	// audio params, or object-shaped output/content must classify as UnsupportedInput.
+	unsupportedBodies := []string{
+		`{"model":"gpt-6.3-astra","audio":{"voice":"alloy","format":"wav"},"messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"data:audio/mpeg;base64,AA=="}]}]}`,
+		`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","filename":"meeting.mp3","file_data":"AA=="}]}]}`,
+		`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_url":"https://example.com/clip.mp4?sig=1"}]}]}`,
+		`{"model":"gpt-6.3-astra","messages":[{"role":"user","content":[{"type":"file","file":{"mime_type":"audio/wav","file_data":"AA=="}}]}]}`,
+		`{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","call_id":"c1","output":{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}}]}`,
+		`{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","call_id":"c1","output":{"content":[{"type":"input_video","video_url":"https://example.com/a.mov"}]}}]}`,
+	}
+	for _, body := range unsupportedBodies {
+		require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities([]byte(body)), body)
+	}
+
+	// Standard PDF/image multimodal inputs must still classify as Multimodal only.
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities([]byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","filename":"doc.pdf","file_data":"data:application/pdf;base64,AA=="}]}]}`)))
+}
+
+func TestRecordOpenAISIWCUnsupportedCapability_DoesNotPoisonMultimodal(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	cases := []struct {
+		name     string
+		reqBody  string
+		errBody  string
+		wantMask OpenAISIWCCapabilityMask
+	}{
+		{
+			name:     "mixed_image_and_audio_input_audio_error",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}`,
+			errBody:  `{"error":{"code":"codex_unsupported_capability","message":"input_audio 缺少有效的 audio_url 或音频数据，无法转发","param":"input","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityUnsupportedInput,
+		},
+		{
+			name:     "supports_text_image_and_file_input_even_with_multimodal_only_req",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","filename":"archive.bin"}]}]}`,
+			errBody:  `{"error":{"code":"codex_unsupported_capability","message":"User codex supports text, image, and file input. Remove unsupported content or use an API key instead.","param":"input","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityUnsupportedInput,
+		},
+		{
+			name:     "mixed_image_and_zh_audio_video_error",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_video","video_url":"https://example.com/a.mp4"}]}]}`,
+			errBody:  `{"error":{"code":"codex_unsupported_capability","message":"codex 暂不支持音频或视频输入","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityUnsupportedInput,
+		},
+		{
+			name:     "mixed_image_and_agent_message_error",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]},{"type":"agent_message","content":"run"}]}`,
+			errBody:  `{"error":{"code":"codex_unsupported_capability","message":"input[5]: 智能体任务正文缺失，本轮未执行。","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityUnsupportedInput,
+		},
+		{
+			name:     "mixed_image_and_tool_search_error",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}],"tools":[{"type":"tool_search"}]}`,
+			errBody:  `{"error":{"code":"codex_unsupported_capability","message":"尚未完成的 tool_search 不受支持","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityHostedTools,
+		},
+		{
+			name:     "mixed_image_and_bad_request_configuration_update",
+			reqBody:  `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`,
+			errBody:  `{"error":{"code":"bad_request","message":"Invalid configuration_update reasoning.effort","type":"invalid_request_error"}}`,
+			wantMask: OpenAISIWCCapabilityUnsupportedInput,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := Account{
+				ID:          int64(400 + i),
+				Name:        "codex-relay",
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+			}
+			extraRepo := newMultimodalProbeTestAccountRepo(acc)
+			accountRepo := &multimodalSchedulerTestRepo{
+				schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{acc}},
+				extraRepo:                      extraRepo,
+			}
+			settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+				values: map[string]string{
+					SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+				},
+			}
+			cache := newStubSIWCRedisGatewayCache(nil)
+			svc := &OpenAIGatewayService{
+				accountRepo:      accountRepo,
+				cache:            cache,
+				rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+			}
+
+			ctx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(tc.reqBody))
+			svc.RecordOpenAISIWCUnsupportedCapability(ctx, &acc, http.StatusBadRequest, []byte(tc.errBody))
+
+			require.Equal(t, uint32(tc.wantMask), cache.siwcMap[acc.ID])
+			require.Zero(t, cache.siwcMap[acc.ID]&uint32(OpenAISIWCCapabilityMultimodal), "must not poison Multimodal bit")
+			persisted, err := extraRepo.GetByID(context.Background(), acc.ID)
+			require.NoError(t, err)
+			_, poisoned := persisted.Extra[OpenAIMultimodalSupportedExtraKey]
+			require.False(t, poisoned, "must not persist openai_multimodal_supported=false in PG extra")
+		})
+	}
+}
+
+func TestObserveOpenAISIWCCapabilitySuccess_CodexShellDoesNotClearUnsupportedInput(t *testing.T) {
+	acc := Account{ID: 501, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive}
+	cache := newStubSIWCRedisGatewayCache(nil)
+	svc := &OpenAIGatewayService{cache: cache}
+
+	audioCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}`))
+	svc.RecordOpenAISIWCUnsupportedCapability(audioCtx, &acc, http.StatusBadRequest, []byte(`{"error":{"code":"codex_unsupported_capability","message":"User codex supports text, image, and file input.","type":"invalid_request_error"}}`))
+	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+
+	// Normal Codex CLI request with local_shell_call/compaction_summary succeeding must not wipe UnsupportedInput.
+	codexTurnCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","input":[{"type":"compaction_summary","summary":"ok"},{"type":"local_shell_call","call_id":"1"},{"type":"local_shell_call_output","call_id":"1","output":"ok"}]}`))
+	svc.ObserveOpenAISIWCCapabilitySuccess(codexTurnCtx, &acc)
+	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+}
+
+func TestIsOpenAIAudioOrVideoContentPart_LargeBase64ZeroCopy(t *testing.T) {
+	largeB64 := strings.Repeat("A", 2*1024*1024)
+	largeImgBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + largeB64 + `"}]}]}`)
+	largeAudioBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"data:audio/mpeg;base64,` + largeB64 + `"}]}]}`)
+	largeEscapedVideoBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"DATA:VIDEO\/MP4;base64,` + largeB64 + `"}]}]}`)
+	largeRawB64Body := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"` + largeB64 + `"}]}]}`)
+
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities(largeImgBody))
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(largeAudioBody))
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(largeEscapedVideoBody))
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities(largeRawB64Body))
+
+	// Hot-path allocation guard: scanning a 2MB base64 data:image URI must not
+	// allocate or copy the base64 payload. Use Benchmark bytes/op with a generous
+	// 64KB ceiling rather than AllocsPerRun == 0 so concurrent background
+	// goroutines in full-package integration runs cannot cause false positives.
+	largeImgPart := gjson.GetBytes(largeImgBody, "input.0.content.0")
+	require.True(t, largeImgPart.Exists())
+	partBench := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if isOpenAIAudioOrVideoContentPart(largeImgPart) {
+				b.Fatal("unexpected audio/video match for PNG image")
+			}
+		}
+	})
+	require.Less(t, partBench.AllocedBytesPerOp(), int64(64*1024), "isOpenAIAudioOrVideoContentPart must not copy 2MB base64 data:image")
+
+	br := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if got := ExtractOpenAISIWCRequiredCapabilities(largeImgBody); got != OpenAISIWCCapabilityMultimodal {
+				b.Fatalf("unexpected mask: %v", got)
+			}
+		}
+	})
+	require.Less(t, br.AllocedBytesPerOp(), int64(64*1024), "ExtractOpenAISIWCRequiredCapabilities must not copy 2MB base64 payload")
+}
+
+func TestExtractOpenAISIWCRequiredCapabilities_BoundedNestingDepth(t *testing.T) {
+	buildNested := func(levels int) []byte {
+		var sb strings.Builder
+		_, _ = sb.WriteString(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":`)
+		for i := 0; i < levels; i++ {
+			_, _ = sb.WriteString(`[{"type":"text","content":`)
+		}
+		_, _ = sb.WriteString(`[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]`)
+		for i := 0; i < levels; i++ {
+			_, _ = sb.WriteString(`}]`)
+		}
+		_, _ = sb.WriteString(`}]}`)
+		return []byte(sb.String())
+	}
+
+	// Valid shallow nesting (< maxOpenAISIWCContentNestingDepth) still detects audio.
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(buildNested(3)))
+	// Maliciously deep nesting (>= maxOpenAISIWCContentNestingDepth) stops cleanly without stack overflow.
+	require.Equal(t, OpenAISIWCCapabilityMask(0), ExtractOpenAISIWCRequiredCapabilities(buildNested(64)))
 }
