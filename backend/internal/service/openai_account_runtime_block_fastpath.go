@@ -120,7 +120,8 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 			}
 			return false
 		}
-		if isOpenAISIWCSearchIncompleteError(statusCode, responseBody) {
+		if isOpenAISIWCSearchIncompleteError(statusCode, responseBody) ||
+			isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody) {
 			return false
 		}
 	}

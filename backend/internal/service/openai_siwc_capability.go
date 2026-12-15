@@ -94,6 +94,12 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 		}
 	}
 
+	if bytes.Contains(body, []byte(`"audio"`)) {
+		if audio := gjson.GetBytes(body, "audio"); audio.Exists() && audio.Type != gjson.Null {
+			mask |= OpenAISIWCCapabilityUnsupportedInput
+		}
+	}
+
 	if bytes.Contains(body, []byte(`"modalities"`)) {
 		if modalities := gjson.GetBytes(body, "modalities"); modalities.IsArray() {
 			modalities.ForEach(func(_, item gjson.Result) bool {
@@ -134,13 +140,13 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 				}
 				const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 				if mask&inputContentBits != inputContentBits {
-					if content := item.Get("content"); content.IsArray() {
-						mask |= openAIContentArrayCapabilityMask(content)
+					if content := item.Get("content"); content.Exists() {
+						mask |= openAIContentValueCapabilityMask(content)
 					}
 				}
 				if mask&inputContentBits != inputContentBits {
-					if output := item.Get("output"); output.IsArray() {
-						mask |= openAIContentArrayCapabilityMask(output)
+					if output := item.Get("output"); output.Exists() {
+						mask |= openAIContentValueCapabilityMask(output)
 					}
 				}
 				const allInputBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMultimodal
@@ -153,8 +159,8 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	if mask&msgContentBits != msgContentBits && bytes.Contains(body, []byte(`"messages"`)) && bytes.Contains(body, []byte(`"type"`)) {
 		if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
 			messages.ForEach(func(_, msg gjson.Result) bool {
-				if content := msg.Get("content"); content.IsArray() {
-					mask |= openAIContentArrayCapabilityMask(content)
+				if content := msg.Get("content"); content.Exists() {
+					mask |= openAIContentValueCapabilityMask(content)
 				}
 				return mask&msgContentBits != msgContentBits
 			})
@@ -242,9 +248,16 @@ func isOpenAISIWCSupportedInputItemType(lowerType string) bool {
 		"function_call_output",
 		"custom_tool_call",
 		"custom_tool_call_output",
+		"local_shell_call",
+		"local_shell_call_output",
+		"shell_call",
+		"shell_call_output",
+		"apply_patch_call",
+		"apply_patch_call_output",
 		"reasoning",
 		"web_search_call",
-		"compaction":
+		"compaction",
+		"compaction_summary":
 		return true
 	default:
 		return false
@@ -279,15 +292,91 @@ func isOpenAISIWCSupportedContentPartType(lowerType string) bool {
 	}
 }
 
+func openAIContentValueCapabilityMask(val gjson.Result) OpenAISIWCCapabilityMask {
+	if val.IsArray() {
+		return openAIContentArrayCapabilityMask(val)
+	}
+	if !val.IsObject() {
+		return 0
+	}
+	var mask OpenAISIWCCapabilityMask
+	if partType := strings.ToLower(strings.TrimSpace(val.Get("type").String())); partType != "" {
+		mask |= openAIContentPartCapabilityMask(partType, val)
+	}
+	if nested := val.Get("content"); nested.IsArray() {
+		mask |= openAIContentArrayCapabilityMask(nested)
+	}
+	return mask
+}
+
+func openAIContentPartCapabilityMask(partType string, part gjson.Result) OpenAISIWCCapabilityMask {
+	if isOpenAIMultimodalContentPartType(partType) {
+		if isOpenAIAudioOrVideoContentPart(part) {
+			return OpenAISIWCCapabilityUnsupportedInput
+		}
+		return OpenAISIWCCapabilityMultimodal
+	}
+	if !isOpenAISIWCSupportedContentPartType(partType) {
+		return OpenAISIWCCapabilityUnsupportedInput
+	}
+	return 0
+}
+
+func isOpenAIAudioOrVideoContentPart(part gjson.Result) bool {
+	for _, path := range []string{
+		"file_data", "file_url", "url", "image_url", "image_url.url",
+		"file.file_data", "file.file_url", "file.url",
+	} {
+		v := strings.ToLower(strings.TrimSpace(part.Get(path).String()))
+		if strings.HasPrefix(v, "data:audio/") || strings.HasPrefix(v, "data:video/") {
+			return true
+		}
+		if hasOpenAIAudioOrVideoExtension(v) {
+			return true
+		}
+	}
+	for _, path := range []string{"mime_type", "media_type", "file.mime_type", "file.media_type"} {
+		v := strings.ToLower(strings.TrimSpace(part.Get(path).String()))
+		if strings.HasPrefix(v, "audio/") || strings.HasPrefix(v, "video/") {
+			return true
+		}
+	}
+	for _, path := range []string{"filename", "file.filename"} {
+		if hasOpenAIAudioOrVideoExtension(strings.ToLower(strings.TrimSpace(part.Get(path).String()))) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOpenAIAudioOrVideoExtension(raw string) bool {
+	if raw == "" || strings.HasPrefix(raw, "data:") {
+		return false
+	}
+	if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+		raw = raw[:idx]
+	}
+	for _, ext := range []string{
+		".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".flac", ".pcm",
+		".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v",
+	} {
+		if strings.HasSuffix(raw, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 func openAIContentArrayCapabilityMask(content gjson.Result) OpenAISIWCCapabilityMask {
 	var mask OpenAISIWCCapabilityMask
 	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 	content.ForEach(func(_, part gjson.Result) bool {
 		partType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
-		if isOpenAIMultimodalContentPartType(partType) {
-			mask |= OpenAISIWCCapabilityMultimodal
-		} else if !isOpenAISIWCSupportedContentPartType(partType) {
-			mask |= OpenAISIWCCapabilityUnsupportedInput
+		mask |= openAIContentPartCapabilityMask(partType, part)
+		if mask&allParts != allParts {
+			if nested := part.Get("content"); nested.IsArray() {
+				mask |= openAIContentArrayCapabilityMask(nested)
+			}
 		}
 		return mask&allParts != allParts
 	})
@@ -409,41 +498,59 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	}
 
 	mask := reqMask
-	// "supports text, image, and file input" explicitly confirms image & file
-	// ARE supported when non-text/image/file content (audio/video/agent_message)
-	// caused the rejection; strip Multimodal in that mixed-content case.
-	if strings.Contains(msg, "supports text, image, and file input") {
-		if reqMask&OpenAISIWCCapabilityUnsupportedInput != 0 || reqMask&OpenAISIWCCapabilityMultimodal == 0 {
-			mask &^= OpenAISIWCCapabilityMultimodal
-			mask |= OpenAISIWCCapabilityUnsupportedInput
-		} else {
-			// Request ONLY had image/file (no audio/video) yet upstream rejected it.
-			mask |= OpenAISIWCCapabilityMultimodal
-		}
-	}
+	explicitNonMultimodal := false
 
 	if strings.Contains(msg, "item_reference") {
 		mask |= OpenAISIWCCapabilityItemReference
+		explicitNonMultimodal = true
 	}
 	if strings.Contains(msg, "max_tool_calls") || param == "max_tool_calls" {
 		mask |= OpenAISIWCCapabilityMaxToolCalls
+		explicitNonMultimodal = true
 	}
 	if param == "tools" ||
 		strings.Contains(msg, "hosted tool") ||
+		strings.Contains(msg, "tool_search") ||
 		strings.Contains(msg, "supports only 'web_search'") ||
 		(strings.Contains(msg, "tool '") && strings.Contains(msg, "not supported")) {
 		mask |= OpenAISIWCCapabilityHostedTools
+		explicitNonMultimodal = true
 	}
-	if strings.Contains(msg, "unsupported content") ||
-		strings.Contains(msg, "input_audio") ||
+	if strings.Contains(msg, "input_audio") ||
 		strings.Contains(msg, "audio_url") ||
+		strings.Contains(msg, "input_video") ||
+		strings.Contains(msg, "video_url") ||
 		strings.Contains(msg, "音频") ||
 		strings.Contains(msg, "视频") ||
 		strings.Contains(msg, "agent_message") ||
-		strings.Contains(msg, "智能体任务") {
-		if reqMask&OpenAISIWCCapabilityMultimodal == 0 || reqMask&OpenAISIWCCapabilityUnsupportedInput != 0 {
+		strings.Contains(msg, "智能体任务") ||
+		strings.Contains(msg, "configuration_update") {
+		mask |= OpenAISIWCCapabilityUnsupportedInput
+		explicitNonMultimodal = true
+	}
+
+	// "supports text, image, and file input" explicitly confirms text, image,
+	// and file ARE supported; the rejection came from unsupported non-image
+	// content, so record UnsupportedInput and never poison Multimodal (or
+	// persisted openai_multimodal_supported=false).
+	if strings.Contains(msg, "supports text, image, and file input") {
+		mask |= OpenAISIWCCapabilityUnsupportedInput
+		explicitNonMultimodal = true
+	}
+
+	if strings.Contains(msg, "unsupported content") {
+		if explicitNonMultimodal || reqMask&OpenAISIWCCapabilityMultimodal == 0 || reqMask&OpenAISIWCCapabilityUnsupportedInput != 0 {
 			mask |= OpenAISIWCCapabilityUnsupportedInput
 		}
+	}
+
+	// Never poison Multimodal (and persisted openai_multimodal_supported=false)
+	// when a codex/SIWC rejection explicitly cites audio/video/agent_message/
+	// tool_search/configuration_update/item_reference/max_tool_calls or when
+	// the request carried any non-multimodal SIWC capability alongside an image.
+	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls
+	if explicitNonMultimodal || mask&nonMultimodalBits != 0 {
+		mask &^= OpenAISIWCCapabilityMultimodal
 	}
 	return mask
 }

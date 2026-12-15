@@ -1220,7 +1220,8 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	}
 	if (account == nil || account.Platform != PlatformGrok) &&
 		(isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) ||
-			isOpenAISIWCSearchIncompleteError(statusCode, responseBody)) {
+			isOpenAISIWCSearchIncompleteError(statusCode, responseBody) ||
+			isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody)) {
 		return true
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
@@ -2210,6 +2211,10 @@ func openAIStreamFailureStatus(payload []byte, message string) int {
 	if len(bytes.TrimSpace(payload)) == 0 || !gjson.ValidBytes(payload) {
 		return http.StatusBadGateway
 	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+		return http.StatusBadRequest
+	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
 	if semanticStatus >= http.StatusInternalServerError {
 		return semanticStatus
@@ -2352,6 +2357,10 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isOpenAIUpstreamAccessStateError(message, payload) {
 		return true
 	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+		return true
+	}
 	semanticStatus := openAIStreamFailureStatus(payload, message)
 	if semanticStatus == http.StatusForbidden {
 		return openAIStream403AccountFailure(payload, message)
@@ -2412,6 +2421,10 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAIUpstreamAccessStateError(message, payload) {
 		return true
 	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+		return true
+	}
 	relayErrorType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()))
 	if relayErrorType == "" {
 		relayErrorType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
@@ -2432,8 +2445,13 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 		return false
 	}
 	for _, path := range []string{"error.code", "response.error.code", "code"} {
-		if code := strings.TrimSpace(gjson.GetBytes(payload, path).String()); code != "" {
-			if code == "request_timeout" {
+		if code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String())); code != "" {
+			switch code {
+			case "request_timeout",
+				OpenAIUpstreamStreamReadErrorCode,
+				OpenAIUpstreamHTTP2StreamErrorCode,
+				OpenAIUpstreamStreamTruncatedCode,
+				"upstream_stream_break":
 				return true
 			}
 			break
@@ -2464,6 +2482,19 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 			s.excelBPSChannel.grants.Invalidate(account.ID)
 		}
 		return statusCode, false
+	}
+	if account != nil && account.Platform == PlatformOpenAI {
+		if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) {
+			ctx := context.Background()
+			if c != nil && c.Request != nil {
+				ctx = c.Request.Context()
+			}
+			s.RecordOpenAISIWCUnsupportedCapability(ctx, account, http.StatusBadRequest, payload)
+			return http.StatusBadRequest, false
+		}
+		if isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+			return http.StatusBadRequest, false
+		}
 	}
 	switch statusCode {
 	case http.StatusForbidden:
@@ -2510,6 +2541,10 @@ func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, 
 		}
 	}
 	if !account.IsPoolMode() {
+		return false
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return false
 	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
@@ -2635,7 +2670,10 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		classificationHeaders = nil
 	}
 	failoverErr := s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, headers, classificationHeaders, payload, message, shouldDisable, retryableOnSameAccount)
-	if failoverErr.IsCredentialFailure() || failoverErr.RequestScopedTransient {
+	if failoverErr.IsCredentialFailure() ||
+		failoverErr.RequestScopedTransient ||
+		failoverErr.Reason == OpenAISubscriptionSharingUnsupportedCapabilityReason ||
+		failoverErr.Reason == OpenAICodexUpstreamRouteUnavailableReason {
 		return failoverErr
 	}
 	// Preserve the existing generic envelope for unclassified stream failures;
