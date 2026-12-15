@@ -412,8 +412,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	defer releaseWSBody()
 
 	imageCounter := newOpenAIImageOutputCounter()
-	// 内置检索按次计费（issue #491）：WebSocket Responses 通道同样是 Codex/GPT
-	// 家族主要出流路径，必须与 SSE 通道同一口径统计。
+	// 内置检索按次计费（issue #491）：WebSocket Responses 通道与 SSE 通道同一口径统计
+	// （DeepSeek 原生内置搜索/读网页免工具费，由 openAINativeSearchBillingApplies 统一排除）。
+	isNativeSearchBilled := openAINativeSearchBillingApplies(account)
 	searchCounter := 0
 	searchSeen := make(map[string]struct{})
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
@@ -732,7 +733,7 @@ readLoop:
 			parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)
 		}
 		imageCounter.AddSSEData(message)
-		if openAIWSTerminalEventMayContainNativeSearch(eventType) {
+		if isNativeSearchBilled && openAIWSTerminalEventMayContainNativeSearch(eventType) {
 			searchCounter += countNativeSearchCallsInSSEDataDedup(message, searchSeen, searchSkipFunctionTools)
 		}
 

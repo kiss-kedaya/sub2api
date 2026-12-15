@@ -168,8 +168,8 @@ func TestSplitOpenAIConcatenatedJSONDocumentsPrefilterPreservesRepairSemantics(t
 	require.Nil(t, documents)
 }
 
-// 内置检索工具的按次计费对所有平台成立（issue #491）：账号平台不再决定是否计数，
-// 只有“写不写进计费结果”由 openAINativeSearchBillingApplies 决定。
+// 内置检索工具的按次计费由 openAINativeSearchBillingApplies 决定：
+// OpenAI / Grok / Anthropic 通道计数收费；DeepSeek 原生内置搜索/读网页不单独收工具费（0）。
 func TestOpenAIStreamingCountsNativeSearchForEveryPlatform(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tt := range []struct {
@@ -178,7 +178,7 @@ func TestOpenAIStreamingCountsNativeSearchForEveryPlatform(t *testing.T) {
 	}{
 		{platform: PlatformOpenAI, want: 1},
 		{platform: PlatformGrok, want: 1},
-		{platform: PlatformDeepseek, want: 1},
+		{platform: PlatformDeepseek, want: 0},
 		{platform: PlatformAnthropic, want: 1},
 	} {
 		t.Run(tt.platform, func(t *testing.T) {

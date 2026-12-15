@@ -25,10 +25,37 @@ const (
 	openAINativeSearchSkipFunctionToolsBodyKey    = "openai_native_search_skip_function_tools_body"
 )
 
-// openAINativeSearchBillingApplies 报告本次请求是否把内置检索次数写进计费结果。
-// 只按账号是否存在判断（没有账号就没有计费主体），不再按平台过滤。
+// openAINativeSearchBillingApplies 报告本次请求是否把上游 Responses/Messages
+// 回包里的内置检索条目写进按次计费的 SearchCount。
+//
+// DeepSeek 自 2026-11-18 起模型内置联网搜索/网页阅读（Responses web_search_call /
+// Anthropic server_tool_use）不再单独按次收费，仅按回传上下文 Token 计费；
+// 只有独立 /v1/tools/{search,fetch} 与网关代跑的 forwardDeepSeekHostedSearch
+// （显式标记 FixedToolBilling=true）才产生按次工具费。因此 DeepSeek 账号
+// 不参与被动检索次数计费。
 func openAINativeSearchBillingApplies(account *Account) bool {
-	return account != nil
+	return account != nil && account.Platform != PlatformDeepseek
+}
+
+// anthropicNativeSearchCount 返回 Anthropic /v1/messages 路径应纳入按次计费的
+// 内置检索次数。DeepSeek 原生 /v1/messages（含 /anthropic）内置搜索/阅读网页
+// 不单独收工具费，故归零；Claude 等仍按上游上报的 web_search_requests 计费。
+func anthropicNativeSearchCount(account *Account, webSearchRequests int) int {
+	if webSearchRequests <= 0 || (account != nil && account.Platform == PlatformDeepseek) {
+		return 0
+	}
+	return webSearchRequests
+}
+
+// isDeepSeekUnbilledNativeSearch 报告本次 DeepSeek 请求携带的 SearchCount/FetchCount
+// 是否来自模型原生内置工具（而非网关实际调用 /v1/tools/{search,fetch} 并显式打标
+// FixedToolBilling=true 的按次收费调用）。
+func isDeepSeekUnbilledNativeSearch(account *Account, group *Group, fixedToolBilling bool) bool {
+	if fixedToolBilling {
+		return false
+	}
+	return (account != nil && account.Platform == PlatformDeepseek) ||
+		(group != nil && group.Platform == PlatformDeepseek)
 }
 
 type openAINativeSearchBodyIdentity struct {

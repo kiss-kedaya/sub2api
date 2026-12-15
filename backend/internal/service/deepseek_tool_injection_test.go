@@ -190,8 +190,9 @@ func TestDeepSeekToolInjectionDisabledLeavesLegacyClientSearchOutputUntouched(t 
 	group, enabled := deepSeekSearchGroupEnabled(c, account)
 	require.True(t, enabled, "the key setting controls injection, not group search permission")
 	body := hostedSearchResponse("resp_client_search", 10, 2, hostedSearchCall())
-	next, changed := svc.applyDeepSeekSearchResults(c, account, group, body)
+	next, calls, changed := svc.applyDeepSeekSearchResults(c, account, group, body)
 	require.False(t, changed)
+	require.Zero(t, calls)
 	require.Equal(t, body, next)
 	require.Empty(t, upstream.searchRequests, "do not run a client-owned tool merely because its name is web_search")
 }

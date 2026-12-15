@@ -1523,6 +1523,12 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	clampNonNegativeClaudeUsage(&result.Usage)
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
+	if isDeepSeekUnbilledNativeSearch(account, apiKeyGroup(apiKey), result.FixedToolBilling) && (result.SearchCount > 0 || result.FetchCount > 0) {
+		localResult := *result
+		localResult.SearchCount = 0
+		localResult.FetchCount = 0
+		result = &localResult
+	}
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens
 	// 用于粘性会话切换时的特殊计费处理
@@ -2438,42 +2444,44 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 	}
 	if searchCount > 0 || result.FetchCount > 0 {
 		group := apiKeyGroup(apiKey)
-		isDeepSeekHosted := result.FixedToolBilling || (group != nil && group.Platform == PlatformDeepseek)
-		var surchargeTotal, surchargeActual float64
-		if searchCount > 0 {
-			var sc *CostBreakdown
-			if isDeepSeekHosted {
-				sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(searchCount), toolMultiplier)
-				if searchPrice != nil && *searchPrice == 0 && (sc == nil || sc.TotalCost == 0) {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+		if !isDeepSeekUnbilledNativeSearch(nil, group, result.FixedToolBilling) {
+			isDeepSeekHosted := result.FixedToolBilling
+			var surchargeTotal, surchargeActual float64
+			if searchCount > 0 {
+				var sc *CostBreakdown
+				if isDeepSeekHosted {
+					sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(searchCount), toolMultiplier)
+					if searchPrice != nil && *searchPrice == 0 && (sc == nil || sc.TotalCost == 0) {
+						logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+					}
+				} else if s.billingService != nil {
+					if searchPrice != nil && *searchPrice == 0 {
+						logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+					}
+					sc = s.billingService.CalculateSearchCost(searchCount, searchPrice, multiplier)
 				}
-			} else if s.billingService != nil {
-				if searchPrice != nil && *searchPrice == 0 {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+				if sc != nil {
+					surchargeTotal += sc.TotalCost
+					surchargeActual += sc.ActualCost
 				}
-				sc = s.billingService.CalculateSearchCost(searchCount, searchPrice, multiplier)
 			}
-			if sc != nil {
-				surchargeTotal += sc.TotalCost
-				surchargeActual += sc.ActualCost
+			if result.FetchCount > 0 {
+				if fc := CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelFetch, float64(result.FetchCount), toolMultiplier); fc != nil {
+					surchargeTotal += fc.TotalCost
+					surchargeActual += fc.ActualCost
+				}
 			}
-		}
-		if result.FetchCount > 0 {
-			if fc := CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelFetch, float64(result.FetchCount), toolMultiplier); fc != nil {
-				surchargeTotal += fc.TotalCost
-				surchargeActual += fc.ActualCost
+			if surchargeTotal > 0 || surchargeActual > 0 {
+				if tokenCost == nil {
+					return &CostBreakdown{
+						TotalCost:   surchargeTotal,
+						ActualCost:  surchargeActual,
+						BillingMode: string(BillingModePerRequest),
+					}, tokenErr
+				}
+				tokenCost.TotalCost += surchargeTotal
+				tokenCost.ActualCost += surchargeActual
 			}
-		}
-		if surchargeTotal > 0 || surchargeActual > 0 {
-			if tokenCost == nil {
-				return &CostBreakdown{
-					TotalCost:   surchargeTotal,
-					ActualCost:  surchargeActual,
-					BillingMode: string(BillingModePerRequest),
-				}, tokenErr
-			}
-			tokenCost.TotalCost += surchargeTotal
-			tokenCost.ActualCost += surchargeActual
 		}
 	}
 	if storageCost := s.cacheStorageCost(result, billingModel); storageCost > 0 {

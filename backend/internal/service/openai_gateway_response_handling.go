@@ -192,6 +192,7 @@ type openaiNonStreamingResult struct {
 	imageCount               int
 	imageOutputSizes         []string
 	searchCount              int
+	fixedToolBilling         bool
 	nonBillableUpstreamError bool
 	evictStickySession       bool
 	incompleteOutputTokens   int
@@ -3071,13 +3072,17 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
+	searchCount := 0
+	if openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
+	}
 	return &openaiNonStreamingResult{
 		OpenAIUsage:              usage,
 		usage:                    usage,
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
 		nonBillableUpstreamError: nonBillableUpstreamError,
 		evictStickySession:       evictStickySession,
 	}, nil
@@ -3236,15 +3241,18 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		}
 	}
 	logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, usage, terminalType, false)
+	executedSearchCalls := 0
 	if passthrough {
 		if account != nil && account.Platform == PlatformDeepseek && s.deepSeekResponseCompatEnabled() {
 			body = rewriteDeepSeekResponseBody(c, body)
 			// 模型的 web_search tool_call 由网关执行一次，把结果直接交给客户端。
 			// 不回填上游，所以这一轮不会再有第二次上游请求。
 			if group, enabled := deepSeekSearchGroupEnabled(c, account); enabled {
-				if executed, ok := s.applyDeepSeekSearchResults(c, account, group, body); ok {
+				executed, calls, ok := s.applyDeepSeekSearchResults(c, account, group, body)
+				if ok {
 					body = executed
 				}
+				executedSearchCalls += calls
 			}
 		}
 		if normalized, changed := normalizeFractionalCreatedAtForClient(body); changed {
@@ -3268,6 +3276,11 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
+	searchCount := executedSearchCalls
+	fixedToolBilling := executedSearchCalls > 0
+	if !fixedToolBilling && openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromSSEBody(bodyText, openAINativeSearchSkipFunctionTools(c))
+	}
 	return &openaiNonStreamingResult{
 		OpenAIUsage:              usage,
 		usage:                    usage,
@@ -3276,7 +3289,8 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIImageOutputsFromSSEBody(bodyText),
 		imageOutputSizes:         collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		searchCount:              countNativeSearchCallsFromSSEBody(bodyText, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
+		fixedToolBilling:         fixedToolBilling,
 	}, nil
 }
 
