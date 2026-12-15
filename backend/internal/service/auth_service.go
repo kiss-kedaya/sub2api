@@ -1190,20 +1190,16 @@ func isSignupPromoCodeBlockedForUser(ctx context.Context, user *User) bool {
 
 func (s *AuthService) ApplyOAuthSignupPromoCode(ctx context.Context, userID int64, promoCode string) {
 	promoCode = strings.TrimSpace(promoCode)
-	if s == nil || userID <= 0 || promoCode == "" || s.promoService == nil || s.settingService == nil || !s.settingService.IsPromoCodeEnabled(ctx) {
+	if s == nil || userID <= 0 || promoCode == "" || s.userRepo == nil || s.promoService == nil || s.settingService == nil || !s.settingService.IsPromoCodeEnabled(ctx) {
 		return
 	}
 	if isSignupPromoCodeBlockedForUser(ctx, nil) {
 		return
 	}
-	user := &User{ID: userID}
-	if s.userRepo != nil {
-		loaded, err := s.userRepo.GetByID(ctx, userID)
-		if err != nil || loaded == nil {
-			logger.LegacyPrintf("service.auth", "[Auth] Skip oauth signup promo code for user %d: failed to inspect user subsite attribution: %v", userID, err)
-			return
-		}
-		user = loaded
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil || user == nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Skip oauth signup promo code for user %d: failed to inspect user subsite attribution: %v", userID, err)
+		return
 	}
 	s.applyOAuthSignupPromoCode(ctx, user, promoCode)
 }

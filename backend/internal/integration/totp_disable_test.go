@@ -92,9 +92,19 @@ func TestAdminTotpHTTPEnableWithoutServerApprovalAndDisableWithCurrentTotp(t *te
 		Data service.TotpSetupResponse `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(setup.Body.Bytes(), &data))
-	code, err := totp.GenerateCode(data.Data.Secret, time.Now())
+	now := time.Now()
+	enableCode, err := totp.GenerateCode(data.Data.Secret, now)
 	require.NoError(t, err)
-	enabled := call("/user/totp/enable", map[string]string{"totp_code": code, "setup_token": data.Data.SetupToken}, h.Enable)
+	// Use an adjacent +30s TOTP slot for disable so both codes stay within +/-1
+	// window even across a 30s boundary and never replay the enable code.
+	disableCode, err := totp.GenerateCode(data.Data.Secret, now.Add(30*time.Second))
+	require.NoError(t, err)
+	if disableCode == enableCode {
+		disableCode, err = totp.GenerateCode(data.Data.Secret, now.Add(-30*time.Second))
+		require.NoError(t, err)
+	}
+	require.NotEqual(t, enableCode, disableCode)
+	enabled := call("/user/totp/enable", map[string]string{"totp_code": enableCode, "setup_token": data.Data.SetupToken}, h.Enable)
 	require.Equal(t, http.StatusOK, enabled.Code, enabled.Body.String())
 	require.True(t, users.user.TotpEnabled)
 	// A cached step-up grant and the correct password still cannot replace the
@@ -113,19 +123,23 @@ func TestAdminTotpHTTPEnableWithoutServerApprovalAndDisableWithCurrentTotp(t *te
 	for range 5 {
 		_, _ = cache.IncrementVerifyAttempts(context.Background(), 42)
 	}
-	blocked := call("/user/totp/disable", map[string]string{"totp_code": code}, h.Disable)
+	blocked := call("/user/totp/disable", map[string]string{"totp_code": disableCode}, h.Disable)
 	require.Equal(t, http.StatusTooManyRequests, blocked.Code)
 	require.True(t, users.user.TotpEnabled)
 	require.NoError(t, cache.ClearVerifyAttempts(context.Background(), 42))
-	expired, err := totp.GenerateCode(data.Data.Secret, time.Now().Add(-10*time.Minute))
+	expired, err := totp.GenerateCode(data.Data.Secret, now.Add(-10*time.Minute))
 	require.NoError(t, err)
 	// Avoid the negligible chance of equal six-digit values in different slots.
-	if expired != code {
+	if expired != enableCode && expired != disableCode {
 		rejected := call("/user/totp/disable", map[string]string{"totp_code": expired}, h.Disable)
 		require.NotEqual(t, http.StatusOK, rejected.Code)
 		require.True(t, users.user.TotpEnabled)
 	}
-	disabled := call("/user/totp/disable", map[string]string{"totp_code": code}, h.Disable)
+	// Replaying the code already consumed during enable must be rejected.
+	replayed := call("/user/totp/disable", map[string]string{"totp_code": enableCode}, h.Disable)
+	require.Equal(t, http.StatusConflict, replayed.Code, replayed.Body.String())
+	require.True(t, users.user.TotpEnabled)
+	disabled := call("/user/totp/disable", map[string]string{"totp_code": disableCode}, h.Disable)
 	require.Equal(t, http.StatusOK, disabled.Code, disabled.Body.String())
 	require.False(t, users.user.TotpEnabled)
 	require.Nil(t, users.user.TotpSecretEncrypted)

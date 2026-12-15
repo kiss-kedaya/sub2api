@@ -209,6 +209,26 @@ func TestAuthService_BlocksPromoCodeForSubsiteAndAutoBindRegistrations(t *testin
 		userRepo.getByIDErr = nil
 		require.Empty(t, promoSpy.appliedCalls, "ApplyOAuthSignupPromoCode must fail closed when user lookup errors")
 
+		// Nil userRepo fails closed without applying promo code.
+		promoSpy.appliedCalls = nil
+		authSvcNoUserRepo := NewAuthService(
+			client,
+			nil,
+			nil,
+			&refreshTokenCacheStub{},
+			cfg,
+			settingSvc,
+			nil,
+			nil,
+			nil,
+			promoSvc,
+			nil,
+			affSvc,
+			nil,
+		)
+		authSvcNoUserRepo.ApplyOAuthSignupPromoCode(ctx, mainUser.ID, "MAINPROMO")
+		require.Empty(t, promoSpy.appliedCalls, "ApplyOAuthSignupPromoCode must fail closed when userRepo is nil")
+
 		// Normal main-site user still applies promo.
 		promoSpy.appliedCalls = nil
 		authSvc.ApplyOAuthSignupPromoCode(ctx, mainUser.ID, "MAINPROMO")
