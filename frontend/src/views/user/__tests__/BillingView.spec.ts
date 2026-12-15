@@ -997,4 +997,76 @@ describe('BillingView', () => {
     expect(second.wrapper.find('[data-testid="billing-crypto-cta"]').exists()).toBe(false)
     expect(second.wrapper.find('[data-testid="billing-redeem-cta"]').exists()).toBe(true)
   })
+
+  it('wraps recharge, invoice, and ledger lists with their pagination inside elevated rounded-2xl cards', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: true,
+    }
+    const order = {
+      id: 61001,
+      out_trade_no: 'ORD-CARD-61001',
+      amount: 100,
+      pay_amount: 100,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-10T08:00:00Z',
+    }
+    getMyOrdersMock.mockResolvedValue({ data: { items: [order], total: 1 } })
+    getRedeemHistoryMock.mockResolvedValue({
+      items: [
+        {
+          id: 9201,
+          code: 'CARD-REDEEM-01',
+          type: 'balance',
+          value: 50,
+          used_at: '2026-12-10T09:00:00Z',
+        },
+      ],
+      total: 1,
+    })
+    apiGetMock.mockImplementation((url: string) => {
+      if (url === '/payment/invoices/options') {
+        return Promise.resolve({
+          data: {
+            enabled: true,
+            user_rates: { default_normal: 0 },
+            tax_rates: { default_normal: ['EXEMPT'] },
+            cny_to_balance_rate: 7.2,
+            default_item: '技术服务费',
+          },
+        })
+      }
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: 8101,
+              invoice_no: 'INV-CARD-8101',
+              buyer_name: 'Card Corp',
+              invoice_amount_cny: 100,
+              status: 'ISSUED',
+              created_at: '2026-12-10T10:00:00Z',
+            },
+          ],
+          total: 1,
+        },
+      })
+    })
+
+    const { wrapper } = await mountBilling()
+    for (const testId of ['billing-recharges-card', 'billing-invoices-card', 'billing-ledger-card']) {
+      const card = wrapper.get(`[data-testid="${testId}"]`)
+      expect(card.classes()).toContain('rounded-2xl')
+      expect(card.classes()).toContain('border')
+      expect(card.classes()).toContain('bg-default')
+      expect(card.find('ul').exists()).toBe(true)
+      expect(card.find('ul').classes()).not.toContain('border-y')
+    }
+    // Pagination for Section 2 sits inside the recharge records card
+    expect(wrapper.get('[data-testid="billing-recharges-card"]').findComponent({ name: 'Pagination' }).exists()).toBe(true)
+  })
 })
