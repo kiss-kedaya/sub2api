@@ -216,14 +216,14 @@ func TestSelectorFallbackDoesNotRetryAccountPausedByBreaker(t *testing.T) {
 	failoverErr := &UpstreamFailoverError{StatusCode: 502, RetryableOnSameAccount: true}
 
 	ctx := withUpstreamAttempts(context.Background())
-	svc.InvalidateUpstreamAffinity(ctx, nil, "", pool, failoverErr)
+	svc.InvalidateUpstreamAffinity(ctx, nil, nil, "", pool, failoverErr)
 	state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
 	require.True(t, ok)
 	require.True(t, state.failed[1], "breaker closed: the account keeps its single fallback attempt")
 
 	tripAccount(breaker, 1)
 	ctx2 := withUpstreamAttempts(context.Background())
-	svc.InvalidateUpstreamAffinity(ctx2, nil, "", pool, failoverErr)
+	svc.InvalidateUpstreamAffinity(ctx2, nil, nil, "", pool, failoverErr)
 	state2, ok := ctx2.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
 	require.True(t, ok)
 	eligible, recorded := state2.failed[1]

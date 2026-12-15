@@ -1128,7 +1128,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				retainedUsage.discard()
 				return
 			}
-			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, sessionHash, account, err)
+			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, sessionHash, account, err)
 			if result != nil && result.ClientDisconnect {
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
@@ -1920,7 +1920,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				retainedUsage.discard()
 				return
 			}
-			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, sessionHash, account, err)
+			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, sessionHash, account, err)
 			if result != nil && result.ImageCount > 0 {
 				reqLog.Warn("openai_messages.forward_partial_error_with_image_result",
 					zap.Int64("account_id", account.ID),
@@ -3606,7 +3606,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 	}
 	handleWSFailover := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
-		h.gatewayService.InvalidateUpstreamAffinity(ctx, apiKey.GroupID, sessionHash, account, failoverErr)
+		h.gatewayService.InvalidateUpstreamAffinity(ctx, c, apiKey.GroupID, sessionHash, account, failoverErr)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -4413,7 +4413,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if turnErr != nil {
 					balanceHoldAborted := service.IsBalanceHoldTopUpError(turnErr)
 					if !balanceHoldAborted {
-						h.gatewayService.InvalidateUpstreamAffinity(ctx, apiKey.GroupID, sessionHash, account, turnErr)
+						h.gatewayService.InvalidateUpstreamAffinity(ctx, c, apiKey.GroupID, sessionHash, account, turnErr)
 					}
 					clientDisconnectedWithResult := result != nil && result.ClientDisconnect
 					balanceAbortedWithResult := result != nil && balanceHoldAborted
