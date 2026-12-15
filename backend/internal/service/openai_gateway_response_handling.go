@@ -1625,7 +1625,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if invalidDelta {
 			if bytes.Equal(bytes.TrimSpace(data), openAISSEDoneBytes) {
 				sawTerminalEvent = true
-			} else if valid && (validJSON(data) || gjson.ValidBytes(data)) {
+			} else if valid && validJSON(data) {
 				kind := effectiveOpenAISSEEventType(data, jsonView(event.nameBytes()))
 				if openAIStreamEventTypeIsTerminal(kind) {
 					s.parseSSEUsageBytesWithType(data, kind, usage)
@@ -2328,7 +2328,7 @@ func extractOpenAIUsageFromJSONBytesWithPreference(body []byte, preferChatFields
 	if !bytes.Contains(body, []byte(`"usage"`)) && !bytes.Contains(body, []byte(`\u`)) {
 		return OpenAIUsage{}, false
 	}
-	if !validJSON(body) && !gjson.ValidBytes(body) {
+	if !validJSON(body) {
 		return OpenAIUsage{}, false
 	}
 	root := parseRawJSONView(body)

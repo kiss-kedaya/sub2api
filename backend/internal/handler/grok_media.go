@@ -182,6 +182,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 	requestModel := requestInfo.Model
+	if len(requestModel) > service.MaxGatewayModelNameLength {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return
+	}
 	finishModelResponse := service.InstallRequestedModelResponse(c, "openai", clientRequestedModel(c, requestModel), func() bool {
 		return service.ContextShouldReturnRequestedModel(c)
 	})

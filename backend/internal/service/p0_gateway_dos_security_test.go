@@ -44,21 +44,25 @@ func TestH3_BoundedJSONValidationRejectsDeepNestingWithoutStackOverflow(t *testi
 
 	pres := newLiveModelPresentation(&LiveCallRecord{RequestedModel: "gpt-realtime"})
 	require.NoError(t, pres.observeClient(deepObj))
+
+	// Grok media & TTS/STT ingress paths also reject deep nesting without stack overflow.
+	require.Empty(t, ParseGrokMediaRequest("application/json", deepObj).Model)
+	require.Empty(t, GrokTTSText(deepObj))
 }
 
 func TestH3_AnthropicSIWCMultimodalRecursionDepthCapped(t *testing.T) {
 	// Build a deeply nested tool_result chain (> maxOpenAISIWCContentNestingDepth=8).
 	buildNested := func(depth int) []byte {
 		var b strings.Builder
-		b.WriteString(`{"messages":[{"role":"user","content":[`)
+		_, _ = b.WriteString(`{"messages":[{"role":"user","content":[`)
 		for i := 0; i < depth; i++ {
-			b.WriteString(`{"type":"tool_result","content":[`)
+			_, _ = b.WriteString(`{"type":"tool_result","content":[`)
 		}
-		b.WriteString(`{"type":"image","source":{"type":"base64","data":"AA=="}}`)
+		_, _ = b.WriteString(`{"type":"image","source":{"type":"base64","data":"AA=="}}`)
 		for i := 0; i < depth; i++ {
-			b.WriteString(`]}`)
+			_, _ = b.WriteString(`]}`)
 		}
-		b.WriteString(`]}]}`)
+		_, _ = b.WriteString(`]}]}`)
 		return []byte(b.String())
 	}
 

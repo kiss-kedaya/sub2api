@@ -95,6 +95,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	}
 
 	model := c.Query("model")
+	if len(model) > service.MaxGatewayModelNameLength {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return
+	}
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}

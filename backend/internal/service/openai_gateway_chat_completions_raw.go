@@ -1006,7 +1006,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				validJSONChecked := false
 				checkValidJSON := func() bool {
 					if !validJSONChecked {
-						validJSON = validJSONStringBytes(payload) || gjson.Valid(payload)
+						validJSON = validJSONStringBytes(payload)
 						validJSONChecked = true
 					}
 					return validJSON

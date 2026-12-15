@@ -48,8 +48,12 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 		return info, fmt.Errorf("request body must be a JSON object")
 	}
 	model := gjson.GetBytes(body, "model")
-	if model.Type != gjson.String || strings.TrimSpace(model.String()) == "" {
+	rawModel := model.String()
+	if model.Type != gjson.String || strings.TrimSpace(rawModel) == "" {
 		return info, fmt.Errorf("model is required")
+	}
+	if len(rawModel) > MaxGatewayModelNameLength {
+		return info, ErrModelNameTooLong
 	}
 	content := gjson.GetBytes(body, "content")
 	if !content.IsArray() || len(content.Array()) == 0 {

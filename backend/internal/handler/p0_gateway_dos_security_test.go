@@ -44,17 +44,34 @@ func TestH3H4_ValidateOpenAIJSONModelRejectsDeepNestingAndOverlongModel(t *testi
 
 	// H4: boundary 256 bytes allowed; 257 bytes rejected with HTTP 400.
 	okModel := strings.Repeat("a", service.MaxGatewayModelNameLength)
-	okBody, _ := json.Marshal(map[string]any{"model": okModel})
+	okBody, err := json.Marshal(map[string]any{"model": okModel})
+	require.NoError(t, err)
 	gotModel, ok, _, _ := callValidate(okBody, false)
 	require.True(t, ok)
 	require.Equal(t, okModel, gotModel)
 
 	tooLongModel := strings.Repeat("a", service.MaxGatewayModelNameLength+1)
-	tooLongBody, _ := json.Marshal(map[string]any{"model": tooLongModel})
+	tooLongBody, err := json.Marshal(map[string]any{"model": tooLongModel})
+	require.NoError(t, err)
 	_, ok, status, msg := callValidate(tooLongBody, false)
 	require.False(t, ok)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, service.ErrModelNameTooLong.Error(), msg)
+}
+
+func TestH4_AsyncImageHandlerGrokRejectsOverlongModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &AsyncImageHandler{openAI: &OpenAIGatewayHandler{gatewayService: &service.OpenAIGatewayService{}}}
+	tooLongModel := strings.Repeat("g", service.MaxGatewayModelNameLength+1)
+	body, err := json.Marshal(map[string]any{"model": tooLongModel, "prompt": "cat"})
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(string(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	require.ErrorIs(t, h.validateRequest(c, service.PlatformGrok, body), service.ErrModelNameTooLong)
 }
 
 func TestH1_OpenAIWSTurnZeroOutputCapturesIsolatedPerTurn(t *testing.T) {
