@@ -866,6 +866,14 @@ RETURNING id`,
 
 var errSubsiteOwnerOfflineRebateDuplicate = errors.New("subsite owner offline rebate already recorded")
 
+// subsiteOwnerOfflineRebateAdvisoryLockSQL serializes per-owner Option A
+// offline rebate accruals and Channel B balance clawbacks/reclaims even before
+// a user_affiliates row exists for the owner.
+// Canonical lock order:
+//
+//	advisory_lock(owner) -> user_affiliates(owner) -> subsite_wallets -> users(ORDER BY id ASC).
+const subsiteOwnerOfflineRebateAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('subsite_owner_offline_rebate:' || $1::text, 0))`
+
 func parseAffiliateDecimal(raw string) decimal.Decimal {
 	d, err := decimal.NewFromString(strings.TrimSpace(raw))
 	if err != nil {
@@ -918,7 +926,7 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
 	rateDec := decimal.NewFromFloat(input.RatePercent).Truncate(4)
-	if !rateDec.IsPositive() {
+	if !rateDec.IsPositive() || rateDec.GreaterThan(decimal.NewFromInt(100)) {
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
 	sourceType := strings.TrimSpace(strings.ToLower(input.SourceType))
@@ -929,7 +937,14 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 
 	var result service.SubsiteOwnerOfflineRebateResult
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
-		// Step 1: Lock owner's user_affiliates row first (canonical lock order)
+		// Step 0: Acquire per-owner advisory lock FIRST so concurrent clawbacks
+		// and first-time-owner accruals strictly serialize even before a
+		// user_affiliates row exists.
+		if _, err := txClient.ExecContext(txCtx, subsiteOwnerOfflineRebateAdvisoryLockSQL, input.OwnerUserID); err != nil {
+			return fmt.Errorf("lock subsite owner offline rebate scope: %w", err)
+		}
+
+		// Step 1: Lock owner's user_affiliates row (canonical lock order)
 		// and re-verify Lock #1c (owner has no upstream inviter).
 		lockRows, err := txClient.QueryContext(txCtx,
 			`SELECT inviter_id FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
@@ -957,6 +972,33 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 			return nil
 		}
 
+		// Step 1b (Defense-in-depth): Re-verify live subsite state (active + hybrid + owner),
+		// target membership (subsite_id + non-deleted), and direct inviter binding inside the tx.
+		eligRows, eligErr := txClient.QueryContext(txCtx, `
+SELECT 1
+FROM subsites s
+JOIN users u ON u.id = $3 AND u.subsite_id = s.id AND u.deleted_at IS NULL
+JOIN user_affiliates ua ON ua.user_id = u.id AND ua.inviter_id = s.owner_user_id
+WHERE s.id = $1
+  AND s.owner_user_id = $2
+  AND s.status = 'active'
+  AND s.rebate_mode = 'hybrid'
+LIMIT 1`, input.SubsiteID, input.OwnerUserID, input.TargetUserID)
+		if eligErr != nil {
+			return fmt.Errorf("verify live subsite offline rebate eligibility: %w", eligErr)
+		}
+		liveEligible := eligRows.Next()
+		if rErr := eligRows.Err(); rErr != nil {
+			_ = eligRows.Close()
+			return fmt.Errorf("verify live subsite offline rebate eligibility: %w", rErr)
+		}
+		if closeErr := eligRows.Close(); closeErr != nil {
+			return fmt.Errorf("close live subsite offline rebate eligibility rows: %w", closeErr)
+		}
+		if !liveEligible {
+			return nil
+		}
+
 		// Step 2: Idempotency check under owner lock.
 		dupRows, dupErr := txClient.QueryContext(txCtx,
 			`SELECT 1 FROM subsite_owner_funding_rebates WHERE source_type = $1 AND source_ref_id = $2 LIMIT 1`,
@@ -980,7 +1022,7 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 		// Step 3 (Lock #2): Compute owner's cumulative external cash net inflow:
 		//  (a) Completed / partially-refunded balance payment_orders (covers fiat +
 		//      confirmed dedicated/shared crypto deposits; excludes subscription
-		//      orders, pending/refunded orders, and provisional/revoked crypto deposits).
+		//      orders, pending/refunded orders, and any non-credited/provisional/revoked crypto deposits).
 		//  (b) Main-site used balance redeem_codes (excludes subsite codes,
 		//      payment_balance/admin_balance/crypto_revoke/etc., and legacy
 		//      PAY-*/crypto-* payment shadow rows so payment_orders are never double-counted).
@@ -996,7 +1038,7 @@ WHERE po.user_id = $1
       SELECT 1
       FROM deposit_transactions d
       WHERE d.order_id = po.id
-        AND (d.status = 'reverted' OR d.revoked_at IS NOT NULL OR d.provisional = TRUE)
+        AND (d.status <> 'credited' OR d.revoked_at IS NOT NULL OR d.provisional = TRUE)
   )`, input.OwnerUserID)
 		if err != nil {
 			return fmt.Errorf("query owner external payment cash: %w", err)
@@ -1042,6 +1084,32 @@ WHERE owner_user_id = $1`, input.OwnerUserID)
 		effectivePrincipal := principalDec
 		if headroom.LessThan(effectivePrincipal) {
 			effectivePrincipal = headroom
+		}
+
+		// Step 3b (Anti-race target-level retention cap under owner advisory lock):
+		// Even if a concurrent balance-clawback / disable-and-reclaim committed between
+		// Tx 1 (transfer/redeem) and Tx 2 (this rebate accrual), clamp against the
+		// target's live unrebated owner_net_funded so clawed-back principal can NEVER
+		// earn a zero-retention rebate.
+		targetOwnerNetFunded, err := computeOwnerNetFundedQuery(txCtx, txClient, input.SubsiteID, input.TargetUserID)
+		if err != nil {
+			return fmt.Errorf("query target live owner_net_funded: %w", err)
+		}
+		targetAlreadyRebated, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
+FROM subsite_owner_funding_rebates
+WHERE subsite_id = $1
+  AND owner_user_id = $2
+  AND target_user_id = $3`, input.SubsiteID, input.OwnerUserID, input.TargetUserID)
+		if err != nil {
+			return fmt.Errorf("query target already-rebated offline principal: %w", err)
+		}
+		targetHeadroom := targetOwnerNetFunded.Sub(targetAlreadyRebated).Truncate(8)
+		if !targetHeadroom.IsPositive() {
+			return nil
+		}
+		if targetHeadroom.LessThan(effectivePrincipal) {
+			effectivePrincipal = targetHeadroom
 		}
 
 		hundred := decimal.NewFromInt(100)
@@ -1199,19 +1267,20 @@ type activeSubsiteOwnerFundingRebateRow struct {
 	reversedPrincipal decimal.Decimal
 	reversedRebate    decimal.Decimal
 	affiliateLedgerID int64
+	isStillFrozen     bool
 }
 
 // reverseSubsiteOwnerOfflineRebatesTx atomically reverses proportional Option A
 // offline funding rebates inside an existing clawback transaction when
 // returnedAmount (= debt_offset + owner_refunded, NEVER Tier-2 forfeited amount) > 0.
 //
-// Caller MUST already hold FOR UPDATE locks in canonical order:
+// Caller MUST already hold locks in canonical order:
 //
-//	user_affiliates(ownerUserID) -> subsite_wallets(subsiteID) -> users(owner, target).
+//	advisory_lock(owner) -> user_affiliates(ownerUserID) -> subsite_wallets(subsiteID) -> users(owner, target).
 //
-// Deducts clawed-back rebate in exact order:
+// Deducts clawed-back rebate in exact 4-tier order (mirroring ReverseQuotaForOrderDetailed):
 //
-//	aff_frozen_quota -> aff_quota -> users.balance.
+//	(1) still-frozen portion of these specific reversed rows -> (2) aff_quota -> (3) remaining aff_frozen_quota -> (4) users.balance.
 func reverseSubsiteOwnerOfflineRebatesTx(
 	ctx context.Context,
 	tx affiliateQueryExecer,
@@ -1226,20 +1295,23 @@ func reverseSubsiteOwnerOfflineRebatesTx(
 
 	// Lock active unreversed offline rebate rows in deterministic LIFO order (id DESC)
 	// so most recent accruals (and any higher-rate accruals) unwind first.
+	// FOR UPDATE OF sofr avoids PostgreSQL outer-join locking error on the LEFT JOIN.
 	rows, err := tx.QueryContext(ctx, `
-SELECT id,
-       principal_amount::text,
-       rebate_amount::text,
-       reversed_principal::text,
-       reversed_rebate::text,
-       COALESCE(affiliate_ledger_id, 0)
-FROM subsite_owner_funding_rebates
-WHERE subsite_id = $1
-  AND owner_user_id = $2
-  AND target_user_id = $3
-  AND reversed_principal < principal_amount
-ORDER BY id DESC
-FOR UPDATE`, subsiteID, ownerUserID, targetUserID)
+SELECT sofr.id,
+       sofr.principal_amount::text,
+       sofr.rebate_amount::text,
+       sofr.reversed_principal::text,
+       sofr.reversed_rebate::text,
+       COALESCE(sofr.affiliate_ledger_id, 0),
+       COALESCE(ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW(), FALSE)
+FROM subsite_owner_funding_rebates sofr
+LEFT JOIN user_affiliate_ledger ual ON ual.id = sofr.affiliate_ledger_id
+WHERE sofr.subsite_id = $1
+  AND sofr.owner_user_id = $2
+  AND sofr.target_user_id = $3
+  AND sofr.reversed_principal < sofr.principal_amount
+ORDER BY sofr.id DESC
+FOR UPDATE OF sofr`, subsiteID, ownerUserID, targetUserID)
 	if err != nil {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("lock active subsite owner funding rebates: %w", err)
 	}
@@ -1249,7 +1321,7 @@ FOR UPDATE`, subsiteID, ownerUserID, targetUserID)
 			r                                      activeSubsiteOwnerFundingRebateRow
 			prinStr, rebStr, revPrinStr, revRebStr string
 		)
-		if scanErr := rows.Scan(&r.id, &prinStr, &rebStr, &revPrinStr, &revRebStr, &r.affiliateLedgerID); scanErr != nil {
+		if scanErr := rows.Scan(&r.id, &prinStr, &rebStr, &revPrinStr, &revRebStr, &r.affiliateLedgerID, &r.isStillFrozen); scanErr != nil {
 			_ = rows.Close()
 			return decimal.Zero, decimal.Zero, fmt.Errorf("scan subsite owner funding rebate: %w", scanErr)
 		}
@@ -1281,6 +1353,7 @@ FOR UPDATE`, subsiteID, ownerUserID, targetUserID)
 
 	remainingPrincipal := returned
 	totalRebateToClawback := decimal.Zero
+	ownFrozenToClawback := decimal.Zero
 	for _, row := range active {
 		if !remainingPrincipal.IsPositive() {
 			break
@@ -1339,6 +1412,9 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 			}
 		}
 
+		if row.isStillFrozen {
+			ownFrozenToClawback = ownFrozenToClawback.Add(takeRebate).Truncate(8)
+		}
 		totalRebateToClawback = totalRebateToClawback.Add(takeRebate).Truncate(8)
 		remainingPrincipal = remainingPrincipal.Sub(takePrincipal).Truncate(8)
 	}
@@ -1347,7 +1423,11 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 		return decimal.Zero, decimal.Zero, nil
 	}
 
-	// Deduct in exact order: aff_frozen_quota -> aff_quota -> users.balance.
+	// Deduct in exact 4-tier order (mirroring ReverseQuotaForOrderDetailed):
+	//  (1) own still-frozen quota from these reversed rows
+	//  (2) aff_quota (available quota) — prevents laundering another invitee's 72h-frozen quota into cash
+	//  (3) remaining other aff_frozen_quota
+	//  (4) users.balance
 	ownerFrozenDec := decimal.NewFromFloat(ownerFrozenQuota).Truncate(8)
 	if ownerFrozenDec.IsNegative() {
 		ownerFrozenDec = decimal.Zero
@@ -1362,11 +1442,19 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 	}
 
 	rem := totalRebateToClawback
-	frozenTake := decimal.Min(rem, ownerFrozenDec).Truncate(8)
-	rem = rem.Sub(frozenTake).Truncate(8)
+	ownFrozenTake := decimal.Min(rem, decimal.Min(ownFrozenToClawback, ownerFrozenDec)).Truncate(8)
+	rem = rem.Sub(ownFrozenTake).Truncate(8)
 
 	availTake := decimal.Min(rem, ownerAvailDec).Truncate(8)
 	rem = rem.Sub(availTake).Truncate(8)
+
+	remainingFrozen := ownerFrozenDec.Sub(ownFrozenTake).Truncate(8)
+	if remainingFrozen.IsNegative() {
+		remainingFrozen = decimal.Zero
+	}
+	otherFrozenTake := decimal.Min(rem, remainingFrozen).Truncate(8)
+	frozenTake := ownFrozenTake.Add(otherFrozenTake).Truncate(8)
+	rem = rem.Sub(otherFrozenTake).Truncate(8)
 
 	balanceTake := decimal.Zero
 	var balanceAfter sql.NullFloat64

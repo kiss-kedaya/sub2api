@@ -404,6 +404,9 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		rebateBalDeducted = res.RebateBalanceDeducted
 	}
 	s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded, rebateBalDeducted)
+	if res.IdempotentReplay && res.DebtOffset > 0 {
+		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
+	}
 	if !res.IdempotentReplay {
 		auditDetail := map[string]any{
 			"user_id":          targetUserID,
@@ -571,7 +574,7 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		}
 		s.revokeUserAccessEverywhere(ctx, targetUserID, revokeReason)
 	}
-	if res.OwnerRefunded > 0 || rebateBalDeducted > 0 {
+	if res.OwnerRefunded > 0 || rebateBalDeducted > 0 || (res.IdempotentReplay && res.DebtOffset > 0) {
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
 	}
 	if !res.IdempotentReplay {
@@ -654,20 +657,17 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 			)
 		}
 	}
-	if ownerRefunded > 0 {
+	// Combine ownerRefunded and rebateBalanceDeducted into a single net delta so
+	// merge-settlement mode never executes a DEL followed by a relative DECRBYFLOAT
+	// (which could double-deduct rebateBalanceDeducted if a concurrent read reloads PG).
+	ownerNetDelta := decimal.NewFromFloat(ownerRefunded).Sub(decimal.NewFromFloat(rebateBalanceDeducted)).Truncate(8)
+	if !ownerNetDelta.IsZero() {
+		netFloat, _ := ownerNetDelta.Float64()
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCache,
 			ownerUserID,
 			subsiteClawbackLiveEventID(eventNamespace, subsiteID, "owner", idempKey),
-			ownerRefunded,
-		)
-	}
-	if rebateBalanceDeducted > 0 {
-		syncCommittedLiveBalanceAdjustment(
-			s.billingCache,
-			ownerUserID,
-			subsiteClawbackLiveEventID(eventNamespace, subsiteID, "owner_rebate_rev", idempKey),
-			-rebateBalanceDeducted,
+			netFloat,
 		)
 	}
 	s.invalidateAuthCache(ctx, targetUserID)

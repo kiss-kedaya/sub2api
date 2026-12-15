@@ -277,6 +277,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -355,6 +358,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		// User has balance=100, unsettled=0, ownerNetFunded=20, owner debt=5.
 		// Clawback 60 -> refundable=20 (debt_offset=5, owner_refunded=15), forfeited=40 (NEVER sent to owner or debt).
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -427,6 +433,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -494,6 +503,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 	ctx := context.Background()
 
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(10)).
 		WillReturnError(sql.ErrNoRows)
@@ -554,6 +566,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -650,6 +665,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -704,6 +722,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)

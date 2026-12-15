@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -547,7 +548,7 @@ func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t 
 		require.InDelta(t, 1.5, repo.audits[0].DetailJSON["rebate_balance_deducted"], 1e-9)
 	})
 
-	t.Run("DisableOwnerUserAndReclaim syncs owner refund and rebate balance deduction", func(t *testing.T) {
+	t.Run("DisableOwnerUserAndReclaim combines owner refund and rebate deduction into ONE net owner sync", func(t *testing.T) {
 		liveCache := &liveBalanceAdjustmentCacheStub{}
 		invalidator := &authCacheInvalidatorStub{}
 		repo := &optionAClawbackStubRepo{
@@ -571,21 +572,126 @@ func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t 
 		}, "127.0.0.1")
 		require.NoError(t, err)
 		require.InDelta(t, 3.0, res.RebateReversed, 1e-9)
-		// Target (-100), owner (+100), owner rebate reversal (-3) = 3 live balance sync calls.
-		require.Equal(t, 3, liveCache.invalidateCalls)
+		// Target (-100) + single combined owner net (+97) = 2 live balance sync calls (never separate DEL + DECRBYFLOAT).
+		require.Equal(t, 2, liveCache.invalidateCalls)
+		require.Zero(t, liveCache.deductCalls)
 		require.Contains(t, liveCache.invalidatedUserIDs, ownerID)
+		require.Contains(t, liveCache.invalidatedUserIDs, targetID)
 		require.Contains(t, invalidator.userIDs, ownerID)
 		require.Len(t, repo.audits, 1)
 		require.InDelta(t, 3.0, repo.audits[0].DetailJSON["rebate_reversed"], 1e-9)
 	})
 
-	t.Run("IdempotentReplay does not re-sync rebate balance deduction or duplicate audit", func(t *testing.T) {
+	t.Run("Merge-settlement mode: positive owner net delta (+97) invalidates once with ZERO relative DECRBYFLOAT", func(t *testing.T) {
+		mergeCfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}}
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:                 targetID,
+				DeductedAmount:         100,
+				BeforeBalance:          100,
+				AfterBalance:           0,
+				TargetSpendableBalance: 0,
+				DebtOffset:             0,
+				OwnerRefunded:          100,
+				RebateReversed:         3.0,
+				RebateBalanceDeducted:  3.0,
+				IdempotentReplay:       false,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cfg: mergeCfg, cache: liveCache}, invalidator, nil)
+
+		_, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "merge positive net", IdempotencyKey: "k-merge-pos",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		// Target clamped via SetUserBalanceIfLower; owner gets ONE positive InvalidateUserBalance (DEL) and ZERO DeductUserBalance!
+		require.Equal(t, 1, liveCache.setLowerCalls)
+		require.Equal(t, targetID, liveCache.setLowerUserID)
+		require.Equal(t, 1, liveCache.invalidateCalls)
+		require.Equal(t, []int64{ownerID}, liveCache.invalidatedUserIDs)
+		require.Zero(t, liveCache.deductCalls)
+		require.Contains(t, invalidator.userIDs, ownerID)
+	})
+
+	t.Run("Merge-settlement mode: negative owner net delta (-2) deducts ONLY net delta without deleting cache", func(t *testing.T) {
+		mergeCfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}}
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:                 targetID,
+				DeductedAmount:         100,
+				TargetSpendableBalance: 0,
+				DebtOffset:             99,
+				OwnerRefunded:          1.0,
+				RebateReversed:         3.0,
+				RebateBalanceDeducted:  3.0,
+				IdempotentReplay:       false,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cfg: mergeCfg, cache: liveCache}, invalidator, nil)
+
+		_, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "merge negative net", IdempotencyKey: "k-merge-neg",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.Zero(t, liveCache.invalidateCalls, "must never DEL owner balance cache when net delta < 0 under merge settlement")
+		require.Equal(t, 1, liveCache.deductCalls)
+		require.Equal(t, ownerID, liveCache.deductUserID)
+		require.InDelta(t, 2.0, liveCache.deductAmount, 1e-9, "must deduct exact net 3.0 - 1.0 = 2.0")
+		require.Contains(t, invalidator.userIDs, ownerID)
+	})
+
+	t.Run("Merge-settlement mode: exact offset (ownerRefunded == rebateBalanceDeducted) skips owner balance cache mutation but still invalidates auth cache", func(t *testing.T) {
+		mergeCfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}}
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:                 targetID,
+				DeductedAmount:         100,
+				TargetSpendableBalance: 0,
+				DebtOffset:             97,
+				OwnerRefunded:          3.0,
+				RebateReversed:         3.0,
+				RebateBalanceDeducted:  3.0,
+				IdempotentReplay:       false,
+			},
+		}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, &BillingCacheService{cfg: mergeCfg, cache: liveCache}, invalidator, nil)
+
+		_, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "exact net zero", IdempotencyKey: "k-merge-zero",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.Zero(t, liveCache.invalidateCalls)
+		require.Zero(t, liveCache.deductCalls)
+		require.Contains(t, invalidator.userIDs, ownerID)
+	})
+
+	t.Run("IdempotentReplay never re-syncs balance deduction or duplicates audit, but refreshes owner auth cache when debt_offset > 0", func(t *testing.T) {
 		liveCache := &liveBalanceAdjustmentCacheStub{}
 		invalidator := &authCacheInvalidatorStub{}
 		repo := &optionAClawbackStubRepo{
 			balResult: &SubsiteBalanceClawbackResult{
 				UserID:                targetID,
 				DeductedAmount:        0,
+				DebtOffset:            100,
+				OwnerRefunded:         0,
+				RebateReversed:        3.0,
+				RebateBalanceDeducted: 3.0,
+				IdempotentReplay:      true,
+			},
+			disableResult: &SubsiteDisableAndReclaimResult{
+				UserID:                targetID,
+				Status:                StatusDisabled,
+				ReclaimMode:           SubsiteDisableReclaimModeOwnerFunded,
+				BalanceDeducted:       0,
 				DebtOffset:            100,
 				OwnerRefunded:         0,
 				RebateReversed:        3.0,
@@ -603,7 +709,29 @@ func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t 
 		require.True(t, res.IdempotentReplay)
 		require.Zero(t, liveCache.invalidateCalls)
 		require.Zero(t, liveCache.adjustCalls)
-		require.NotContains(t, invalidator.userIDs, ownerID)
+		require.Zero(t, liveCache.deductCalls)
+		require.Contains(t, invalidator.userIDs, ownerID, "idempotent replay with debt_offset > 0 must refresh owner auth cache")
 		require.Empty(t, repo.audits)
+
+		invalidator.userIDs = nil
+		dRes, err := consoleSvc.DisableOwnerUserAndReclaim(ctx, sub, ownerID, targetID, SubsiteDisableAndReclaimInput{
+			ReclaimMode: SubsiteDisableReclaimModeOwnerFunded, Reason: "replay", IdempotencyKey: "k-dr-replay",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.True(t, dRes.IdempotentReplay)
+		require.Zero(t, liveCache.invalidateCalls)
+		require.Zero(t, liveCache.adjustCalls)
+		require.Zero(t, liveCache.deductCalls)
+		require.Contains(t, invalidator.userIDs, ownerID, "disable-reclaim replay with debt_offset > 0 must refresh owner auth cache")
+		require.Empty(t, repo.audits)
+
+		// Pure Tier-2 forfeit replay (debt_offset == 0, owner_refunded == 0) does NOT touch owner auth cache.
+		invalidator.userIDs = nil
+		repo.balResult.DebtOffset = 0
+		_, err = consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 100, Reason: "forfeit replay", IdempotencyKey: "k-forfeit-replay",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.NotContains(t, invalidator.userIDs, ownerID)
 	})
 }
