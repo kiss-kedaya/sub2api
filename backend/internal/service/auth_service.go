@@ -598,8 +598,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 
 	// 邀请码占用已由 createUserAndClaimInvitation 在“用户创建 + 邀请码占用”的
 	// 同一个数据库事务内原子完成（一次性约束，见函数注释），此处不再单独标记。
-	// 应用优惠码（如果提供且功能已启用）
-	if promoCode != "" && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
+	// 应用优惠码（如果提供且功能已启用；活跃分站注册或已归属分站含 auto_bind_subsite 严禁使用主站优惠码）
+	if strings.TrimSpace(promoCode) != "" && autoBoundSubsite == nil && !isSignupPromoCodeBlockedForUser(ctx, user) && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
 		if err := s.promoService.ApplyPromoCode(ctx, user.ID, promoCode); err != nil {
 			// 优惠码应用失败不影响注册，只记录日志
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to apply promo code for user %d: %v", user.ID, err)
@@ -1175,16 +1175,42 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 	return tokenPair, user, created, nil
 }
 
+// isSignupPromoCodeBlockedForUser reports whether main-site signup promo codes must
+// be blocked for this registration: either the request is in an active subsite context
+// or the user is already bound to a subsite (including main-host auto_bind_subsite).
+func isSignupPromoCodeBlockedForUser(ctx context.Context, user *User) bool {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if user != nil && user.SubsiteID != nil {
+		return true
+	}
+	return false
+}
+
 func (s *AuthService) ApplyOAuthSignupPromoCode(ctx context.Context, userID int64, promoCode string) {
-	if userID <= 0 {
+	promoCode = strings.TrimSpace(promoCode)
+	if s == nil || userID <= 0 || promoCode == "" || s.promoService == nil || s.settingService == nil || !s.settingService.IsPromoCodeEnabled(ctx) {
 		return
 	}
-	s.applyOAuthSignupPromoCode(ctx, &User{ID: userID}, promoCode)
+	if isSignupPromoCodeBlockedForUser(ctx, nil) {
+		return
+	}
+	user := &User{ID: userID}
+	if s.userRepo != nil {
+		loaded, err := s.userRepo.GetByID(ctx, userID)
+		if err != nil || loaded == nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Skip oauth signup promo code for user %d: failed to inspect user subsite attribution: %v", userID, err)
+			return
+		}
+		user = loaded
+	}
+	s.applyOAuthSignupPromoCode(ctx, user, promoCode)
 }
 
 func (s *AuthService) applyOAuthSignupPromoCode(ctx context.Context, user *User, promoCode string) *User {
 	promoCode = strings.TrimSpace(promoCode)
-	if user == nil || user.ID <= 0 || promoCode == "" || s.promoService == nil || s.settingService == nil || !s.settingService.IsPromoCodeEnabled(ctx) {
+	if user == nil || user.ID <= 0 || promoCode == "" || isSignupPromoCodeBlockedForUser(ctx, user) || s.promoService == nil || s.settingService == nil || !s.settingService.IsPromoCodeEnabled(ctx) {
 		return user
 	}
 	if err := s.promoService.ApplyPromoCode(ctx, user.ID, promoCode); err != nil {

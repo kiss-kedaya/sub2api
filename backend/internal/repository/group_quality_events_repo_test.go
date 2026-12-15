@@ -3,6 +3,8 @@ package repository_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +20,7 @@ func TestGroupQualityRepository_ChanshuiPublicSummaryIsAllowlisted(t *testing.T)
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	repo := repository.NewGroupQualityCheckRepository(db)
-	mock.ExpectQuery("(?s)SELECT r.id.*'audit_pass'.*chanshui_quality_pauses").WithArgs(int64(43), 30).
+	mock.ExpectQuery("(?s)SELECT r.id.*'audit_pass'.*a\\.schedulable IS TRUE").WithArgs(int64(43), 30).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "group_id", "account_id", "model_id", "status", "error_message", "created_at", "response_text"}).
 			AddRow(11, 43, 7, "gpt-6-astra", "audit_pass", "private reason", time.Now(), `{"provider":"chanshui","audit_id":"private-audit","base_url":"https://private.example","verdict":{"total":{"score":100,"max":100},"fingerprint":{"top_model":"gpt-6-astra","api_key":"private-key"},"tools":{"status":"pass","reason":"private prompt"}},"probes":[{"private":"payload"}]}`))
 	events, err := repo.ListGroupEvents(context.Background(), 43, 30)
@@ -172,4 +174,65 @@ func TestGroupQualityRepository_ListRecentResultsAndBucketsOrdering(t *testing.T
 	require.Len(t, buckets, 1)
 	require.Equal(t, 3, buckets[0].Checked)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGroupQualityRepository_ActiveSchedulableOnlyExcludesChanshuiPausedAccounts(t *testing.T) {
+	// Every user-facing quality monitor query must restrict results to currently active
+	// and schedulable accounts only, excluding quality-paused accounts so stale
+	// audit_fail history never pollutes channel quality status or event timelines.
+	var seenQueries []string
+	matcher := sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
+		seenQueries = append(seenQueries, actualSQL)
+		if !strings.Contains(actualSQL, expectedSQL) {
+			return fmt.Errorf("expected query containing %q, got %s", expectedSQL, actualSQL)
+		}
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := repository.NewGroupQualityCheckRepository(db)
+	now := time.Now().UTC()
+
+	mock.ExpectQuery("SELECT DISTINCT ON (p.account_id)").
+		WithArgs(int64(43), now, 50).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_id", "status", "error_message", "latency_ms", "created_at"}))
+	mock.ExpectQuery("ROW_NUMBER() OVER (PARTITION BY group_id").
+		WithArgs(pq.Array([]int64{43, 44}), now, 200).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "id", "account_id", "status", "error_message", "latency_ms", "created_at"}))
+	mock.ExpectQuery("GROUP BY group_id, bucket_start").
+		WithArgs(pq.Array([]int64{43}), now, int64(300)).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "bucket_start", "checked", "degraded"}))
+	mock.ExpectQuery("SELECT r.id, ag.group_id, p.account_id").
+		WithArgs(int64(43), 30).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "group_id", "account_id", "model_id", "status", "error_message", "created_at", "response_text"}))
+	mock.ExpectQuery("SELECT r.response_text").
+		WithArgs(int64(43), int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{"response_text"}).AddRow("<html></html>"))
+
+	_, err = repo.ListRecentResults(context.Background(), 43, now, 50)
+	require.NoError(t, err)
+	batchRepo, ok := repo.(interface {
+		ListRecentResultsByGroupIDs(context.Context, []int64, time.Time, int) (map[int64][]*service.GroupQualityCheckResult, error)
+	})
+	require.True(t, ok, "groupQualityCheckRepository must implement batch ListRecentResultsByGroupIDs")
+	_, err = batchRepo.ListRecentResultsByGroupIDs(context.Background(), []int64{43, 44}, now, 200)
+	require.NoError(t, err)
+	_, err = repo.ListGroupBuckets(context.Background(), []int64{43}, now, 300)
+	require.NoError(t, err)
+	_, err = repo.ListGroupEvents(context.Background(), 43, 30)
+	require.NoError(t, err)
+	_, err = repo.GetGroupEventArtwork(context.Background(), 43, 11)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Len(t, seenQueries, 5, "all 5 user-facing quality monitor queries must be audited")
+	for i, q := range seenQueries {
+		require.Contains(t, q, "a.deleted_at IS NULL", "query #%d must exclude soft-deleted accounts", i)
+		require.Contains(t, q, "a.status = 'active'", "query #%d must require active accounts", i)
+		require.Contains(t, q, "a.schedulable IS TRUE", "query #%d must require schedulable accounts only", i)
+		require.Contains(t, q, "(a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())", "query #%d must exclude temp-unschedulable accounts", i)
+		require.NotContains(t, q, "chanshui_quality_pauses", "query #%d must NOT include quality-paused unschedulable accounts", i)
+	}
 }

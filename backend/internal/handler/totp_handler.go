@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"log/slog"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,6 +17,8 @@ type TotpHandler struct {
 	totpService *service.TotpService
 	// twoFactorLimiter 按账号维度限制 2FA 校验尝试（60s 滚动窗口 5 次）。
 	twoFactorLimiter twoFactorRateLimiter
+	// sessionFamilyLister 列举用户活跃会话族 ID，供 TOTP 关闭/重置/重绑后撤销全部会话的 step-up 授权。
+	sessionFamilyLister func(ctx context.Context, userID int64) []string
 }
 
 // NewTotpHandler creates a new TotpHandler
@@ -42,6 +46,37 @@ func (h *TotpHandler) SetPersonalAPIKeyRevoker(revoker service.PersonalAPIKeyRev
 		return
 	}
 	h.totpService.SetPersonalAPIKeyRevoker(revoker)
+}
+
+// SetSessionFamilyLister 注入活跃会话族列举器并透传给 TotpService（由路由装配），
+// 确保关闭/恢复码重置/重绑 TOTP 后同时撤销当前会话与全部活跃会话的 totp:stepup:* 授权。
+func (h *TotpHandler) SetSessionFamilyLister(lister func(ctx context.Context, userID int64) []string) {
+	if h == nil {
+		return
+	}
+	h.sessionFamilyLister = lister
+	if h.totpService != nil {
+		h.totpService.SetSessionFamilyLister(lister)
+	}
+}
+
+// finalizeTotpSecurityStateChange 在 TOTP 启用/重绑/关闭/恢复码重置成功后：
+//  1. 使用脱离客户端断连取消的有界上下文，撤销当前会话、全部活跃会话与遗留 u<uid> 键下的 totp:stepup:* 授权；
+//  2. 清理本浏览器携带的 2FA 凭证 Cookie（与 PasskeyHandler.Delete 保持一致）。
+func (h *TotpHandler) finalizeTotpSecurityStateChange(c *gin.Context, userID int64, action string) {
+	if h != nil && h.totpService != nil && userID > 0 {
+		revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+		defer cancelRevoke()
+		sessionKeys := []string{middleware2.StepUpSessionKey(c, userID)}
+		if h.sessionFamilyLister != nil {
+			sessionKeys = append(sessionKeys, h.sessionFamilyLister(revokeCtx, userID)...)
+		}
+		if err := h.totpService.RevokeStepUpGrantsForSessions(revokeCtx, userID, sessionKeys); err != nil {
+			slog.Warn("revoke step-up grants after totp change failed",
+				"action", action, "user_id", userID, "error", err)
+		}
+	}
+	clearAllTwoFactorGrantCookies(c)
 }
 
 // GetStatus returns the TOTP status for the current user
@@ -124,6 +159,7 @@ type TotpEnableRequest struct {
 // Enable completes the TOTP setup
 // POST /api/v1/user/totp/enable
 func (h *TotpHandler) Enable(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -145,6 +181,7 @@ func (h *TotpHandler) Enable(c *gin.Context) {
 		return
 	}
 	resetTwoFactorRateLimit(c.Request.Context(), h.twoFactorLimiter, subject.UserID)
+	h.finalizeTotpSecurityStateChange(c, subject.UserID, "totp enable")
 
 	response.Success(c, gin.H{"success": true})
 }
@@ -193,6 +230,11 @@ func (h *TotpHandler) Disable(c *gin.Context) {
 	if req.ServerAuthorizationCode == "" {
 		resetTwoFactorRateLimit(c.Request.Context(), h.twoFactorLimiter, subject.UserID)
 	}
+	action := "totp disable"
+	if req.ServerAuthorizationCode != "" {
+		action = "totp recovery reset"
+	}
+	h.finalizeTotpSecurityStateChange(c, subject.UserID, action)
 
 	response.Success(c, gin.H{"success": true})
 }

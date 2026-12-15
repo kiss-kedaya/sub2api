@@ -50,6 +50,8 @@ type atomicTotpSetupCache struct {
 	session  *TotpSetupSession
 	deleted  atomic.Int64
 	attempts atomic.Int64
+	mu       sync.Mutex
+	used     map[string]bool
 }
 
 func (c *atomicTotpSetupCache) GetVerifyAttempts(context.Context, int64) (int, error) {
@@ -73,6 +75,20 @@ func (c *atomicTotpSetupCache) GetSetupSession(context.Context, int64) (*TotpSet
 func (c *atomicTotpSetupCache) DeleteSetupSession(context.Context, int64) error {
 	c.deleted.Add(1)
 	return nil
+}
+
+func (c *atomicTotpSetupCache) MarkLoginCodeUsed(_ context.Context, userID int64, codeDigest string, _ time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.used == nil {
+		c.used = make(map[string]bool)
+	}
+	key := codeDigest
+	if c.used[key] {
+		return false, nil
+	}
+	c.used[key] = true
+	return true, nil
 }
 
 type atomicTotpSetupEncryptor struct {
@@ -104,10 +120,14 @@ func TestTotpCompleteSetupConcurrentRequestsOnlyBindOnce(t *testing.T) {
 	arrived := make(chan struct{}, 2)
 	resume := make(chan struct{})
 	svc, cache, secret := newAtomicTotpSetupService(repo, atomicTotpSetupEncryptor{arrived: arrived, resume: resume})
-	code, err := otptotp.GenerateCode(secret, time.Now())
+	now := time.Now()
+	codeA, err := otptotp.GenerateCode(secret, now)
+	require.NoError(t, err)
+	codeB, err := otptotp.GenerateCode(secret, now.Add(-30*time.Second))
 	require.NoError(t, err)
 	results := make(chan error, 2)
-	for range 2 {
+	for _, code := range []string{codeA, codeB} {
+		code := code
 		go func() { results <- svc.CompleteSetup(context.Background(), 42, code, "setup-token") }()
 	}
 	<-arrived

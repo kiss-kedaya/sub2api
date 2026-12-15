@@ -629,6 +629,10 @@ func (h *AuthHandler) completePendingOAuthRegistration(c *gin.Context, spec comp
 		response.ErrorFrom(c, err)
 		return
 	}
+	if strings.TrimSpace(spec.Provider) == "" || !strings.EqualFold(strings.TrimSpace(session.ProviderType), strings.TrimSpace(spec.Provider)) {
+		response.BadRequest(c, "Pending oauth session provider mismatch")
+		return
+	}
 	if h.tryResumeCommittedSubsiteHandoff(c, session, spec.Provider, clearPendingCookies) {
 		return
 	}

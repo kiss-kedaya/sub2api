@@ -74,6 +74,9 @@ func TestAuthRoutesUnifyOAuthBindLoginRateLimitBucketAndWirePersonalKeyRevoker(t
 	_ = totpSvc.RevokeTwoFactorGrantsForUser(context.Background(), 99)
 	require.Equal(t, []int64{99}, revoker.revoked)
 
+	// Verify RegisterAuthRoutes wired ActiveSessionFamilyIDs onto TotpHandler/TotpService.
+	require.Empty(t, authHandler.ActiveSessionFamilyIDs(context.Background(), 99))
+
 	// Hit all 5 bind-login endpoints twice each (10 total from same IP), then the 11th must hit 429
 	// even on a different provider endpoint!
 	endpoints := []string{

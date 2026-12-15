@@ -294,8 +294,9 @@ func TestP0_4_MainSiteAffPolicyValidationAndRegistrationAutoBind(t *testing.T) {
 	require.Equal(t, 2, defaultSubs.calls)
 
 	// 5. OAuth registration (createEmailOAuthUser) with lowercase auto_bind_subsite code binds BEFORE default subscriptions.
-	uOAuth, err := authSvc.createEmailOAuthUser(ctx, "oauth-auto@example.test", "oauth-user", "github", "", "auto7777")
+	uOAuth, createdOAuth, err := authSvc.createEmailOAuthUser(ctx, "oauth-auto@example.test", "oauth-user", "github", "", "auto7777")
 	require.NoError(t, err)
+	require.True(t, createdOAuth)
 	require.NotNil(t, uOAuth.SubsiteID)
 	require.Equal(t, subAutoID, *uOAuth.SubsiteID)
 	require.NotNil(t, uOAuth.SubsiteBoundAt)
