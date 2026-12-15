@@ -88,7 +88,7 @@ function createDeferred<T>() {
   return { promise, resolve }
 }
 
-function runGuard(meta: Record<string, unknown>, path: string) {
+function runGuard(meta: Record<string, unknown>, path: string, query: Record<string, string> = {}) {
   if (!routerHarness.guard) {
     throw new Error('router guard was not registered')
   }
@@ -100,6 +100,7 @@ function runGuard(meta: Record<string, unknown>, path: string) {
       fullPath: path,
       name: 'FeatureRoute',
       params: {},
+      query,
       meta: { requiresAuth: true, ...meta },
     },
     {},
@@ -194,6 +195,29 @@ describe('feature route guard', () => {
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
     expect(next).toHaveBeenCalledOnce()
     expect(next).toHaveBeenCalledWith(target)
+  })
+
+  it('redirects /purchase to the first available recharge tab (/deposit -> /redeem) when payment is disabled', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: false, crypto_enabled: true }
+
+    const toCrypto = runGuard({ requiresPayment: true }, '/purchase')
+    await toCrypto.navigation
+    expect(toCrypto.next).toHaveBeenCalledWith('/deposit')
+
+    const toRedeemQuery = runGuard({ requiresPayment: true }, '/purchase', { tab: 'redeem' })
+    await toRedeemQuery.navigation
+    expect(toRedeemQuery.next).toHaveBeenCalledWith('/redeem')
+
+    appStore.cachedPublicSettings = { payment_enabled: false, crypto_enabled: false }
+    const toRedeem = runGuard({ requiresPayment: true }, '/purchase')
+    await toRedeem.navigation
+    expect(toRedeem.next).toHaveBeenCalledWith('/redeem')
+
+    authStore.isSimpleMode = true
+    const simpleFallback = runGuard({ requiresPayment: true }, '/purchase')
+    await simpleFallback.navigation
+    expect(simpleFallback.next).toHaveBeenCalledWith('/dashboard')
   })
 
   // Regression: an instance rendered crypto_enabled=false into

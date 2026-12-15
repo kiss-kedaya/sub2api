@@ -246,13 +246,13 @@ classify_title() {
 	fi
 }
 
-# render_item <PR号> <描述> <作者>
+# render_item <描述>：只输出人话要点，不附 PR 编号与作者句柄
 render_item() {
-	if [ -n "$3" ]; then
-		printf -- '- %s（#%s，@%s）\n' "$2" "$1" "$3"
-	else
-		printf -- '- %s（#%s）\n' "$2" "$1"
-	fi
+	local desc="$1"
+	# 去掉标题尾部的 (#123) / （#123） / (#123, @user) 等内部编号
+	desc="$(printf '%s' "$desc" | sed -E 's/[[:space:]]*[（(][^()（）]*#[0-9]+[^()（）]*[)）]//g; s/[[:space:]]+#[0-9]+//g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+	[ -n "$desc" ] || return 0
+	printf -- '- %s\n' "$desc"
 }
 
 # extract_verify_section <PR body>：输出「## 验证 / ## 测试 / ## 测试结果 / ## 回归断言」
@@ -456,114 +456,51 @@ if [ "$SKIP_VERIFY" -eq 0 ] && [ "$MODE" = "gh" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 渲染 notes
+# 渲染精简大白话 notes（新功能 / 优化 / 修复；有迁移时附一句升级提醒）
 # ---------------------------------------------------------------------------
 
-render_group() { # <key> <标题>
-	[ -s "$WORK_DIR/$1.tsv" ] || return 0
-	printf '### %s（%s 条）\n\n' "$2" "$(group_count "$1")"
-	while IFS=$'\t' read -r num desc author; do
-		[ -n "${num:-}" ] || continue
-		render_item "$num" "$desc" "$author"
-	done <"$WORK_DIR/$1.tsv"
-	printf '\n'
-}
+render_group() { # <标题> <key...>
+	local heading="$1"
+	shift
+	local has_any=0 k
+	for k in "$@"; do
+		if [ -s "$WORK_DIR/$k.tsv" ]; then
+			has_any=1
+			break
+		fi
+	done
+	[ "$has_any" -eq 1 ] || return 0
 
-render_collapsed_group() { # <key> <标题>
-	[ -s "$WORK_DIR/$1.tsv" ] || return 0
-	printf '<details>\n<summary>%s（%s 条，点击展开）</summary>\n\n' "$2" "$(group_count "$1")"
-	while IFS=$'\t' read -r num desc author; do
-		[ -n "${num:-}" ] || continue
-		render_item "$num" "$desc" "$author"
-	done <"$WORK_DIR/$1.tsv"
-	printf '\n</details>\n\n'
+	printf '## %s\n\n' "$heading"
+	for k in "$@"; do
+		[ -s "$WORK_DIR/$k.tsv" ] || continue
+		while IFS=$'\t' read -r _num desc _author; do
+			[ -n "${desc:-}" ] || continue
+			render_item "$desc"
+		done <"$WORK_DIR/$k.tsv"
+	done
+	printf '\n'
 }
 
 NEW_NOTES="$(mktemp "${TMPDIR:-/tmp}/sub2api-notes.XXXXXX")" ||
 	die "创建临时 notes 文件失败"
 trap 'rm -rf "$WORK_DIR" "$NEW_NOTES"' EXIT INT TERM
 
-# 上线步骤是固定模板；先落成变量，渲染时用单个 printf 写出，避免多写入者乱序。
-DEPLOY_STEPS="$(cat <<'EOF'
-### 上线步骤（蓝绿 + 1% 金丝雀）
-
-1. 从 GitHub Release 下载本版二进制与 `checksums.txt`，`sha256sum -c checksums.txt` 通过后再用（不要用本地临时构建的产物）。
-2. 新二进制先只读校验迁移：`./sub2api -check-migrations`；需要单独执行迁移时用 `./sub2api -migrate-only`（执行前做完整数据备份，不要只备份 schema）。
-3. 新端口另起一个 unit（旧实例不动）：启动后 `curl -fsS http://127.0.0.1:<新端口>/` 必须是 `200 text/html`；返回 404 通常是构建漏了 `-tags=embed`。
-4. nginx upstream 指向新端口、`weight=1`（1% 金丝雀），`nginx -t` 通过后再 reload。
-5. 观察错误率、延迟与 panic 日志；无新增异常再逐步放量到全量，旧实例保留到新版本稳定再停。
-EOF
-)"
-
 {
-	printf '# %s\n\n' "$VERSION"
-	printf '> 发布日期：%s · 上一版：`%s` · 区间：`%s..%s` · 合并 PR：%s 个\n\n' \
-		"$(date +%F)" "$FROM_TAG" "$FROM_TAG" "$TO_LABEL" "$PR_COUNT"
-
-	printf '## 本版重点\n\n'
-	if [ -s "$WORK_DIR/highlights.tsv" ]; then
-		hl_idx=0
-		while IFS=$'\t' read -r num desc author; do
-			[ -n "${num:-}" ] || continue
-			hl_idx=$((hl_idx + 1))
-			if [ -n "$author" ]; then
-				printf '%s. **%s**（#%s，@%s）\n' "$hl_idx" "$desc" "$num" "$author"
-			else
-				printf '%s. **%s**（#%s）\n' "$hl_idx" "$desc" "$num"
-			fi
-		done <"$WORK_DIR/highlights.tsv"
-		printf '\n'
-	else
-		printf '本区间没有 feat / security 变更，重点见下方「变更清单」。\n\n'
-	fi
-
-	printf '## 变更清单\n\n'
 	if [ "$PR_COUNT" -eq 0 ]; then
-		printf '本区间没有合并 PR。\n\n'
+		printf '## 优化\n\n- 常规稳定性维护与细节优化。\n'
 	else
-		render_group feat "新增"
-		render_group fix "修复"
-		render_group perf "性能"
-		render_group sec "安全"
-		render_collapsed_group ops "运维 / 工程化"
-		render_group other "其他"
+		render_group "新功能" feat
+		render_group "优化" perf sec other
+		render_group "修复" fix
+		if [ ! -s "$WORK_DIR/feat.tsv" ] && [ ! -s "$WORK_DIR/perf.tsv" ] && [ ! -s "$WORK_DIR/sec.tsv" ] && [ ! -s "$WORK_DIR/other.tsv" ] && [ ! -s "$WORK_DIR/fix.tsv" ]; then
+			render_group "优化" ops
+		fi
 	fi
 
-	printf '## 迁移与上线\n\n'
-	printf '### 数据库迁移\n\n'
-	if [ "$MIGRATION_COUNT" -eq 0 ]; then
-		printf '无。\n\n'
-	else
-		printf '| 编号 | 文件 |\n| --- | --- |\n'
-		while IFS=$'\t' read -r mserial fname; do
-			[ -n "${fname:-}" ] || continue
-			printf '| %s | `%s` |\n' "$mserial" "$fname"
-		done <"$WORK_DIR/migrations.tsv"
-		printf '\n上线前先跑 `./sub2api -check-migrations`，待执行列表应与上表一致。\n\n'
-	fi
-
-	# 注意：这段内容用变量 + 单个 printf 输出。同一次重定向里混用 bash 内建 printf 与
-	# 外部 cat 会因为 stdio 缓冲导致写入顺序错乱（cat 先落盘、printf 缓冲后覆盖），
-	# 生成的文件必须由同一个写入者按顺序写完。
-	printf '%s\n\n' "$DEPLOY_STEPS"
-
-	printf '## 回滚与验证\n\n'
-	printf '### 回滚\n\n'
-	printf -- '- 流量切回上一版 `%s` 的 upstream；旧进程与资源先保留，不删。\n' "$FROM_TAG"
-	if [ "$MIGRATION_COUNT" -eq 0 ]; then
-		printf -- '- 本版无数据库迁移，代码回滚没有 schema 依赖。\n'
-	else
-		printf -- '- 本版包含数据库迁移，回滚代码前先确认迁移是否纯增量（只加列/表可共存）；改列/删列类按迁移文件说明单独处理。\n'
-	fi
-	printf -- '- 回滚后 `curl -fsS http://127.0.0.1:<端口>/` 仍须 `200 text/html`，并抽查一次真实业务请求。\n\n'
-
-	printf '### 验证清单\n\n'
-	if [ -s "$WORK_DIR/verify.md" ]; then
-		while IFS= read -r verify_line; do
-			[ -n "$verify_line" ] && printf '%s\n' "$verify_line"
-		done <"$WORK_DIR/verify.md"
-	else
-		printf -- '- 各 PR 未提供「## 验证」章节，按发版清单人工确认：首页 200、登录、后台主要页面、充值/计费各走一笔。\n'
+	if [ "$MIGRATION_COUNT" -gt 0 ]; then
+		printf '## 升级提醒\n\n'
+		printf -- '- 本版本包含 %s 个数据库变更，升级前请先备份数据并执行迁移检查。\n' "$MIGRATION_COUNT"
 	fi
 } >"$NEW_NOTES"
 
@@ -586,63 +523,9 @@ log "  数据源：$([ "$MODE" = "gh" ] && printf 'gh pr list（%s）' "$REPO" |
 # 可选：回填 GitHub Release
 # ---------------------------------------------------------------------------
 
-# 组装发布 body：已有 release 若带 goreleaser header/footer，则只替换中间正文，
-# 保留 `> header` 和 `## 📥 Installation` 安装说明。
+# 组装发布 body：直接输出精简版更新说明，不再保留旧版冗余 header 与 Installation 套话。
 compose_publish_body() { # <existing_body> <notes_file>
-	local existing="$1" notes_file="$2"
-	local -a lines=()
-	local l
-	while IFS= read -r l; do lines+=("$l"); done <<<"$existing"
-	local n=${#lines[@]}
-	local has_install=0 starts_quote=0 i
-	for ((i = 0; i < n; i++)); do
-		if [ "${lines[$i]}" = "## 📥 Installation" ]; then
-			has_install=1
-		fi
-	done
-	if [ "$n" -gt 0 ]; then
-		case "${lines[0]}" in
-		"> "*) starts_quote=1 ;;
-		esac
-	fi
-	if [ "$has_install" -eq 1 ] && [ "$starts_quote" -eq 1 ]; then
-		local header_end=-1 footer_start=-1 j
-		i=1
-		while [ "$i" -lt "$n" ]; do
-			if [ -z "${lines[$i]}" ]; then
-				header_end="$i"
-				break
-			fi
-			i=$((i + 1))
-		done
-		for ((i = 0; i < n; i++)); do
-			if [ "${lines[$i]}" = "## 📥 Installation" ]; then
-				footer_start="$i"
-				break
-			fi
-		done
-		j=$((footer_start - 1))
-		while [ "$j" -gt "$header_end" ] && [ -z "${lines[$j]}" ]; do j=$((j - 1)); done
-		if [ "${lines[$j]}" = "---" ]; then
-			footer_start="$j"
-		fi
-		if [ -n "$header_end" ] && [ "$header_end" -ge 0 ]; then
-			local header_text="" footer_text=""
-			for ((i = 0; i <= header_end; i++)); do
-				header_text+="${lines[$i]}"$'\n'
-			done
-			for ((i = footer_start; i < n; i++)); do
-				footer_text+="${lines[$i]}"$'\n'
-			done
-			local notes_text
-			notes_text="$(cat "$notes_file")"
-			printf '%s%s\n\n%s' "$header_text" "$notes_text" "$footer_text"
-		else
-			printf '%s\n' "$(cat "$notes_file")"
-		fi
-	else
-		printf '%s\n' "$(cat "$notes_file")"
-	fi
+	cat "$2"
 }
 
 if [ "$PUBLISH" -eq 1 ]; then

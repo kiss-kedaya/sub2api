@@ -27,9 +27,9 @@ scripts/release/gen-release-notes.sh 2.3.153 --publish --dry-run
 
 1. 解析版本号（接受 `2.3.153` 或 `v2.3.153`）与区间（`--from` 默认 `git describe --tags --abbrev=0`，`--to` 默认 `HEAD`）。
 2. 用 `gh` 拉区间内合并的 PR（`gh pr list --state merged --search "merged:>=<from 日期>"`），再用 merge commit 的祖先关系过滤，只保留真正落在这个区间的 PR。
-3. 按 PR 标题前缀分组：`feat`→新增、`fix`→修复、`perf`→性能、`security`/`sec`→安全、`chore`/`ci`/`docs`→运维/工程化（折叠）。
-4. 扫 `backend/migrations/` 区间内**新增**的 `*.sql`，列出编号与文件名。
-5. 填固定模板：本版重点、变更清单、迁移与上线、回滚与验证；验证清单从 PR 的 `## 验证`（或 `## 测试` / `## 测试结果` / `## 回归断言`）章节摘要。
+3. 按 PR 标题前缀归类为「新功能 / 优化 / 修复」，自动去掉 PR 编号、作者句柄和冗余套话，保持简明大白话。
+4. 扫 `backend/migrations/` 区间内**新增**的 `*.sql`，仅在存在迁移时附一句升级提醒。
+5. 输出简明大白话模板（不附加 `AI API Gateway Platform` 标语和冗长安装/部署手册）。
 6. 只写 `docs/release-notes/v<版本号>.md`，不改 git 历史；重复执行覆盖同名文件（幂等）。
 
 `gh` 未安装或未登录时自动回退到 `git` 合并提交解析（会少 PR 正文里的验证章节），不中断生成。
@@ -83,7 +83,7 @@ git fetch origin && git switch main && git pull --ff-only
    git push origin v2.3.153
    ```
 
-   `release.yml` 会读 `docs/release-notes/v2.3.153.md` 作为 release body（goreleaser 另外补 header 与安装说明），**没有 notes 文件时 release 步骤会直接失败**。
+   `release.yml` 会直接把 `docs/release-notes/v2.3.153.md` 作为 GitHub Release 正文（不再附加标语与冗长安装套话），**没有 notes 文件且 tag message 为空时 release 步骤会直接失败**。
 
 5. **（可选）回填已有 Release**：仅当 release 已存在但说明为空/需要纠正时：
 
@@ -92,7 +92,7 @@ git fetch origin && git switch main && git pull --ff-only
    scripts/release/gen-release-notes.sh 2.3.153 --publish             # 再回填
    ```
 
-   回填会保留 goreleaser 自动加的 `> header` 与 `## 📥 Installation` 安装段，只替换中间正文。release 不存在时脚本只打印 draft 创建命令，不自动发版。
+   回填会直接写入精简版大白话说明，同时清理旧版标语与冗长安装套话。release 不存在时脚本只打印 draft 创建命令，不自动发版。
 
 默认流程不需要 `--publish`：tag push 时 release body 已经来自仓库里的 notes 文件。
 

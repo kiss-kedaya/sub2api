@@ -361,6 +361,21 @@ router.beforeEach(async (to, _from, next) => {
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.payment_enabled === false
   ) {
+    if (to.path === '/purchase') {
+      const rawTab = typeof to.query?.tab === 'string' ? to.query.tab.trim().toLowerCase() : ''
+      if (rawTab === 'redeem' && !authStore.isSimpleMode) {
+        next('/redeem')
+        return
+      }
+      if (appStore.cachedPublicSettings?.crypto_enabled === true) {
+        next('/deposit')
+        return
+      }
+      if (!authStore.isSimpleMode) {
+        next('/redeem')
+        return
+      }
+    }
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return
   }

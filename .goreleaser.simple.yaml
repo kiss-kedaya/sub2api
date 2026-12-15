@@ -94,24 +94,4 @@ release:
   prerelease: auto
   name_template: "Sub2API {{.Version}} (Simple)"
   header: |
-    > AI API Gateway Platform - 将 AI 订阅配额分发和管理
-    > ⚡ Simple Release: x86_64 runtime archive (and GHCR image when enabled)
-
     {{ .Env.TAG_MESSAGE }}
-
-  footer: |
-    ---
-
-    ## 📥 Installation
-
-    **Docker (x86_64 only, when GHCR publishing is enabled):**
-    ```bash
-    docker pull ghcr.io/{{ .Env.GITHUB_REPO_OWNER_LOWER }}/sub2api:{{ .Version }}
-    ```
-
-    **Runtime archive:**
-    Download `sub2api_{{ .Version }}_linux_amd64.tar.gz` and `checksums.txt` from the assets below.
-
-    ## 📚 Documentation
-
-    - [GitHub Repository](https://github.com/{{ .Env.GITHUB_REPO_OWNER }}/{{ .Env.GITHUB_REPO_NAME }})

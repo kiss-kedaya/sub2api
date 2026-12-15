@@ -422,15 +422,26 @@ const sidebarFormattedTodayUsed = computed(() => {
   }
   return formatSidebarMoney(todayCost.value ?? 0)
 })
-const sidebarRechargePath = computed(() => {
-  if (authStore.isSimpleMode) return ''
-  if (isFeatureFlagEnabled(FeatureFlags.payment)) return '/purchase'
-  if (isFeatureFlagEnabled(FeatureFlags.crypto)) return '/deposit'
-  return '/redeem'
+const unifiedRechargePath = computed(() => {
+  if (!authStore.isSimpleMode && flagPayment()) return '/purchase'
+  if (flagCrypto()) return '/deposit'
+  if (!authStore.isSimpleMode) return '/redeem'
+  return ''
 })
+const sidebarRechargePath = computed(() => (authStore.isSimpleMode ? '' : unifiedRechargePath.value))
 const isRechargeRouteActive = computed(
   () => isActive('/purchase') || isActive('/deposit') || isActive('/redeem'),
 )
+
+function buildRechargeNavItem(): NavItem[] {
+  if (!unifiedRechargePath.value) return []
+  return [{
+    path: unifiedRechargePath.value,
+    label: t('billing.rechargeChannels.onlineTitle'),
+    icon: 'i-lucide-credit-card',
+    active: isRechargeRouteActive.value,
+  }]
+}
 const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
@@ -496,25 +507,7 @@ function buildUserNavItems(): NavItem[] {
     { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
   ]
   const billingItems: NavItem[] = [
-    {
-      path: '/purchase',
-      label: t('billing.rechargeChannels.onlineTitle'),
-      icon: 'i-lucide-credit-card',
-      hideInSimpleMode: true,
-      featureFlag: flagPayment,
-    },
-    {
-      path: '/deposit',
-      label: t('billing.rechargeChannels.usdtTitle'),
-      icon: 'i-lucide-wallet',
-      featureFlag: flagCrypto,
-    },
-    {
-      path: '/redeem',
-      label: t('billing.rechargeChannels.redeemTitle'),
-      icon: 'i-lucide-gift',
-      hideInSimpleMode: true,
-    },
+    ...buildRechargeNavItem(),
     {
       path: '/billing',
       label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
@@ -589,9 +582,7 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-billing',
       label: t('nav.sectionBilling'),
       items: [
-        { path: '/purchase', label: t('billing.rechargeChannels.onlineTitle'), icon: 'i-lucide-credit-card', hideInSimpleMode: true, featureFlag: flagPayment },
-        { path: '/deposit', label: t('billing.rechargeChannels.usdtTitle'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
-        { path: '/redeem', label: t('billing.rechargeChannels.redeemTitle'), icon: 'i-lucide-gift', hideInSimpleMode: true },
+        ...buildRechargeNavItem(),
         {
           path: '/billing',
           label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
