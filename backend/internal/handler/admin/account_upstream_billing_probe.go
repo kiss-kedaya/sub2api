@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"errors"
+	"io"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -9,7 +11,13 @@ import (
 )
 
 type upstreamBillingProbeEnabledRequest struct {
-	Enabled *bool `json:"enabled" binding:"required"`
+	Enabled         *bool `json:"enabled" binding:"required"`
+	RateSyncEnabled *bool `json:"rate_sync_enabled"`
+}
+
+type upstreamBillingProbeTriggerRequest struct {
+	ConfirmRateAnomaly     bool     `json:"confirm_rate_anomaly"`
+	ExpectedRateMultiplier *float64 `json:"expected_rate_multiplier,omitempty"`
 }
 
 type upstreamBillingProbeBatchRequest struct {
@@ -66,11 +74,15 @@ func (h *AccountHandler) SetUpstreamBillingProbeEnabled(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if err := h.upstreamBillingProbe.SetAccountEnabled(c.Request.Context(), accountID, *req.Enabled); err != nil {
+	if err := h.upstreamBillingProbe.SetAccountProbeSettings(c.Request.Context(), accountID, *req.Enabled, req.RateSyncEnabled); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"account_id": accountID, "enabled": *req.Enabled})
+	out := gin.H{"account_id": accountID, "enabled": *req.Enabled}
+	if req.RateSyncEnabled != nil {
+		out["rate_sync_enabled"] = *req.RateSyncEnabled
+	}
+	response.Success(c, out)
 }
 
 func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
@@ -83,7 +95,22 @@ func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
 		response.BadRequest(c, "Invalid account ID")
 		return
 	}
-	snapshot, err := h.upstreamBillingProbe.ProbeAccount(c.Request.Context(), accountID)
+	var req upstreamBillingProbeTriggerRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			response.BadRequest(c, "Invalid request: "+bindErr.Error())
+			return
+		}
+	}
+	var snapshot *service.UpstreamBillingProbeSnapshot
+	if req.ConfirmRateAnomaly {
+		snapshot, err = h.upstreamBillingProbe.ProbeAccountWithOptions(c.Request.Context(), accountID, service.UpstreamBillingProbeOptions{
+			ConfirmRateAnomaly:     true,
+			ExpectedRateMultiplier: req.ExpectedRateMultiplier,
+		})
+	} else {
+		snapshot, err = h.upstreamBillingProbe.ProbeAccount(c.Request.Context(), accountID)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

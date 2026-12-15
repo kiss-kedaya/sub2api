@@ -114,6 +114,11 @@ func (s *CNProviderBalanceCheckService) runOnce() {
 	// coding 探测统一在收集完成后按 4 并发执行：单账号探测 15-20s，串行 ×
 	// 多账号会耗尽整体预算（120s 上限），排在后面的账号快照会饥饿，
 	// 连锁影响阈值停调的新鲜度判定。
+	listCtx, listCancel := s.runContext(30 * time.Second)
+	defer listCancel()
+	if listCtx.Err() != nil {
+		return
+	}
 	type quotaTarget struct {
 		id       int64
 		platform string
@@ -147,7 +152,7 @@ func (s *CNProviderBalanceCheckService) runOnce() {
 		}
 	}
 	for _, platform := range s.platforms() {
-		accounts, err := s.accountRepo.ListByPlatform(context.Background(), platform)
+		accounts, err := s.accountRepo.ListByPlatform(listCtx, platform)
 		if err != nil {
 			log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
 			continue
@@ -157,7 +162,7 @@ func (s *CNProviderBalanceCheckService) runOnce() {
 	// 智谱 / MiniMax 无余额端点，仅进额度探测。
 	if s.quotaService != nil {
 		for _, platform := range []string{PlatformZhipu, PlatformMiniMax} {
-			accounts, err := s.accountRepo.ListByPlatform(context.Background(), platform)
+			accounts, err := s.accountRepo.ListByPlatform(listCtx, platform)
 			if err != nil {
 				log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
 				continue
@@ -172,7 +177,7 @@ func (s *CNProviderBalanceCheckService) runOnce() {
 	if timeout > 300*time.Second {
 		timeout = 300 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := s.runContext(timeout)
 	defer cancel()
 
 	threshold := s.cfg.Gateway.CNProviders.BalanceThreshold
@@ -272,11 +277,34 @@ func (s *CNProviderBalanceCheckService) platforms() []string {
 	return []string{PlatformKimi, PlatformDeepseek}
 }
 
+func (s *CNProviderBalanceCheckService) runContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if s == nil || s.stopCh == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-s.stopCh:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
 // pushAdmins alerts the operator that an upstream account ran out and was
 // paused. Fires once per pause, not once per probe: checkOne only reaches
-// here when the account was still schedulable.
+// here when the account was still schedulable. Subsite self-operated accounts
+// are strictly isolated and must never alert main-site platform admins.
 func (s *CNProviderBalanceCheckService) pushAdmins(account *Account, result *CNProviderBalanceResult, threshold float64) {
 	if s == nil || account == nil || result == nil {
+		return
+	}
+	if account.SubsiteID != nil && *account.SubsiteID > 0 {
 		return
 	}
 	s.pushMu.RLock()
@@ -285,7 +313,9 @@ func (s *CNProviderBalanceCheckService) pushAdmins(account *Account, result *CNP
 	if push == nil {
 		return
 	}
-	err := push.PushToAdmins(context.Background(),
+	pushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := push.PushToAdmins(pushCtx,
 		"上游余额不足",
 		fmt.Sprintf("账号 #%d（%s）余额 %.4g %s 低于阈值 %.2f，已自动停调",
 			account.ID, account.Platform, result.Balance, result.Currency, threshold),

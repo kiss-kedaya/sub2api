@@ -76,6 +76,7 @@ func setupUpstreamBillingProbeRouter() *gin.Engine {
 	router.GET("/admin/accounts/upstream-billing-probe/settings", handler.GetUpstreamBillingProbeSettings)
 	router.PUT("/admin/accounts/upstream-billing-probe/settings", handler.UpdateUpstreamBillingProbeSettings)
 	router.POST("/admin/accounts/upstream-billing-probe/batch", handler.ProbeUpstreamBillingBatch)
+	router.POST("/admin/accounts/:id/upstream-billing-probe", handler.ProbeUpstreamBilling)
 	router.PUT("/admin/accounts/:id/upstream-billing-probe", handler.SetUpstreamBillingProbeEnabled)
 	return router
 }
@@ -191,4 +192,46 @@ func TestAccountHandlerSetUpstreamBillingProbeEnabledRequiresValue(t *testing.T)
 	router.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
+}
+
+func TestAccountHandlerProbeUpstreamBillingValidatesConfirmAnomalyOptions(t *testing.T) {
+	router := setupUpstreamBillingProbeRouter()
+
+	// Empty body remains accepted (returns 503 here only because stub accountRepo is nil).
+	recEmpty := httptest.NewRecorder()
+	router.ServeHTTP(recEmpty, httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", nil))
+	require.Equal(t, http.StatusServiceUnavailable, recEmpty.Code)
+
+	// confirm_rate_anomaly=true without positive expected_rate_multiplier is rejected 400.
+	for _, body := range []string{
+		`{"confirm_rate_anomaly":true}`,
+		`{"confirm_rate_anomaly":true,"expected_rate_multiplier":0}`,
+		`{"confirm_rate_anomaly":true,"expected_rate_multiplier":-1}`,
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+	}
+}
+
+func TestAccountHandlerSetUpstreamBillingProbeRejectsRateSyncWhenProbeDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	settingSvc := service.NewSettingService(&upstreamProbeSettingsTestRepo{}, &config.Config{})
+	// Non-nil stub accountRepo lets SetAccountProbeSettings reach the rate_sync validation before DB lookup.
+	handler.SetUpstreamBillingProbeService(service.NewUpstreamBillingProbeService(stubAdminProbeAccountRepo{}, nil, settingSvc))
+	router := gin.New()
+	router.PUT("/admin/accounts/:id/upstream-billing-probe", handler.SetUpstreamBillingProbeEnabled)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(`{"enabled":false,"rate_sync_enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+type stubAdminProbeAccountRepo struct {
+	service.AccountRepository
 }

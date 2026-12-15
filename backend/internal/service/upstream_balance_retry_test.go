@@ -141,8 +141,21 @@ func TestUpstreamBalanceRetryPendingSnapshotWithoutEarlierValue(t *testing.T) {
 func TestUpstreamBalanceRetryNextDelayFollowsRetryCount(t *testing.T) {
 	require.Equal(t, upstreamBalanceRetryDelay(1), upstreamBalanceRetryNextDelay(nil, false))
 	require.Equal(t, upstreamBalanceRetryDelay(2), upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 1}, false))
-	require.Equal(t, upstreamBalanceRetryMaxDelay, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 9}, false))
-	require.Equal(t, upstreamBalanceRejectedKeyDelay, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 9}, true))
+	require.Equal(t, upstreamBalanceRetryDelay(3), upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 2}, false))
+	// Sustained failures step up across rounds (1m -> 5m -> 15m -> 30m -> 1h)
+	// so broken upstreams do not hog every 1-minute due-scan cycle forever.
+	require.Equal(t, time.Minute, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 3}, false))
+	require.Equal(t, 5*time.Minute, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 4}, false))
+	require.Equal(t, 15*time.Minute, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 5}, false))
+	require.Equal(t, 30*time.Minute, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 6}, false))
+	require.Equal(t, time.Hour, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 9}, false))
+
+	// Rejected keys start at 1m, then step up via auth backoff (30m -> 2h -> 6h -> 24h).
+	require.Equal(t, upstreamBalanceRejectedKeyDelay, upstreamBalanceRetryNextDelay(nil, true))
+	require.Equal(t, 30*time.Minute, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 1}, true))
+	require.Equal(t, 2*time.Hour, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 2}, true))
+	require.Equal(t, 6*time.Hour, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 3}, true))
+	require.Equal(t, 24*time.Hour, upstreamBalanceRetryNextDelay(&UpstreamBalanceSnapshot{RetryCount: 9}, true))
 }
 
 const upstreamBalanceRetryBillingBody = `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token",` +

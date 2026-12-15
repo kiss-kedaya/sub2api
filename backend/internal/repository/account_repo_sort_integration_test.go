@@ -46,7 +46,7 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByUpstreamBillingRateWithMiss
 				"data":   map[string]any{"effective_rate_multiplier": rate},
 			}
 		}
-		mustCreateAccount(s.T(), s.client, &service.Account{Name: name, Extra: extra})
+		mustCreateAccount(s.T(), s.client, &service.Account{Name: name, Type: service.AccountTypeAPIKey, Extra: extra})
 	}
 	makeAccount("high-rate", service.UpstreamBillingProbeStatusOK, 0.8)
 	makeAccount("low-rate", service.UpstreamBillingProbeStatusOK, 0.03)
@@ -93,6 +93,7 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByCurrentUpstreamBillingRateD
 	peakEnd := fmt.Sprintf("%02d:%02d", (minute+3)/60, (minute+3)%60)
 	mustCreateAccount(s.T(), s.client, &service.Account{
 		Name: "current-peak-rate",
+		Type: service.AccountTypeAPIKey,
 		Extra: map[string]any{
 			service.UpstreamBillingProbeExtraKey: map[string]any{
 				"status": service.UpstreamBillingProbeStatusOK,
@@ -111,6 +112,7 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByCurrentUpstreamBillingRateD
 	})
 	mustCreateAccount(s.T(), s.client, &service.Account{
 		Name: "current-off-peak-rate",
+		Type: service.AccountTypeAPIKey,
 		Extra: map[string]any{
 			service.UpstreamBillingProbeExtraKey: map[string]any{
 				"status": service.UpstreamBillingProbeStatusOK,

@@ -155,6 +155,7 @@ func parseUpstreamNewAPIUsageResponse(body []byte, quotaPerUnit ...float64) (map
 			return nil, fmt.Errorf("new-api usage response carries no balance")
 		}
 	}
+	applyUpstreamBalanceScope(data)
 	return data, nil
 }
 
@@ -205,6 +206,7 @@ func parseUpstreamNewAPILegacyAccountBalance(subscriptionBody, usageBody []byte)
 			data["expires_at"] = formatted
 		}
 	}
+	applyUpstreamBalanceScope(data)
 	return data, nil
 }
 
@@ -268,6 +270,7 @@ func parseUpstreamLegacySubscriptionResponse(subscriptionBody, usageBody []byte)
 			data["expires_at"] = formatted
 		}
 	}
+	applyUpstreamBalanceScope(data)
 	return data, nil
 }
 

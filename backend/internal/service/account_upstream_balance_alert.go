@@ -774,6 +774,11 @@ func extractUpstreamBalanceAlertSample(account *Account, snapshot *UpstreamBilli
 	if b.Status != UpstreamBillingProbeStatusOK {
 		return 0, "", false
 	}
+	// Never trigger alerts or increment auto-pause confirmation counters from a
+	// failed probe that merely retained an older "ok" balance during transient retry.
+	if b.LastError != "" || b.RetryCount > 0 {
+		return 0, "", false
+	}
 	if !opsFresh(b.ReceivedAt, b.FreshUntil, now) {
 		return 0, "", false
 	}

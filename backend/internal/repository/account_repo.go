@@ -2055,21 +2055,23 @@ func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platfor
 func accountListOrderSQL(params pagination.PaginationParams) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderAsc)
-	if sortBy == "upstream_billing_rate" {
+	if sortBy == "upstream_billing_rate" || sortBy == "upstream_declared_rate" {
 		direction := "ASC"
 		if sortOrder == pagination.SortOrderDesc {
 			direction = "DESC"
 		}
-		expression := upstreamBillingRateSortExpression(`"accounts"."extra"`)
-		return expression + " " + direction + ` NULLS LAST, "accounts"."id" ` + direction
+		rateExpr := `CASE WHEN "accounts"."type" = '` + service.AccountTypeAPIKey + `' THEN ` + upstreamBillingRateSortExpression(`"accounts"."extra"`) + ` END`
+		freshTier := upstreamBillingRateFreshnessSortTier(`"accounts"."type"`, `"accounts"."extra"`, rateExpr)
+		return freshTier + " ASC, " + rateExpr + " " + direction + ` NULLS LAST, "accounts"."id" ` + direction
 	}
 	if sortBy == "upstream_balance" {
 		direction := "ASC"
 		if sortOrder == pagination.SortOrderDesc {
 			direction = "DESC"
 		}
-		expression := `CASE WHEN "accounts"."type" = '` + service.AccountTypeAPIKey + `' THEN ` + upstreamBalanceSortExpression(`"accounts"."extra"`) + ` END`
-		return expression + " " + direction + ` NULLS LAST, "accounts"."id" ` + direction
+		balanceExpr := `CASE WHEN "accounts"."type" = '` + service.AccountTypeAPIKey + `' THEN ` + upstreamBalanceSortExpression(`"accounts"."extra"`) + ` END`
+		freshTier := upstreamBalanceFreshnessSortTier(`"accounts"."type"`, `"accounts"."extra"`, balanceExpr)
+		return freshTier + " ASC, " + balanceExpr + " " + direction + ` NULLS LAST, "accounts"."id" ` + direction
 	}
 
 	col := `"accounts"."name"`
@@ -2149,11 +2151,13 @@ func upstreamBillingRateSortExpression(extra string) string {
 // upstreamBalanceSortExpression extracts the effective numeric upstream balance
 // from accounts.extra.upstream_billing_probe.balance.data aligned with
 // UpstreamBalanceCell.vue and extractUpstreamBalanceAlertSample:
+//   - Excludes explicit unsupported snapshots
 //   - New API: prefer numeric wallet_balance even when key is unlimited
 //   - Otherwise: when key is not unlimited, prefer numeric remaining
 //   - Fallback: numeric wallet_balance when present
 //   - Non-numeric / unsupported / unknown states evaluate to NULL (NULLS LAST)
 func upstreamBalanceSortExpression(extra string) string {
+	status := extra + " #>> '{upstream_billing_probe,balance,status}'"
 	kind := extra + " #>> '{upstream_billing_probe,upstream_kind}'"
 	unlimited := extra + " #>> '{upstream_billing_probe,balance,data,unlimited}'"
 	remainingJSON := extra + " #> '{upstream_billing_probe,balance,data,remaining}'"
@@ -2161,10 +2165,44 @@ func upstreamBalanceSortExpression(extra string) string {
 	walletJSON := extra + " #> '{upstream_billing_probe,balance,data,wallet_balance}'"
 	wallet := extra + " #>> '{upstream_billing_probe,balance,data,wallet_balance}'"
 	return "CASE " +
+		"WHEN COALESCE(" + status + ", '') = 'unsupported' THEN NULL " +
 		"WHEN " + kind + " = 'newapi' AND jsonb_typeof(" + walletJSON + ") = 'number' THEN (" + wallet + ")::numeric " +
 		"WHEN COALESCE(" + unlimited + ", '') <> 'true' AND jsonb_typeof(" + remainingJSON + ") = 'number' THEN (" + remaining + ")::numeric " +
 		"WHEN jsonb_typeof(" + walletJSON + ") = 'number' THEN (" + wallet + ")::numeric " +
 		"ELSE NULL END"
+}
+
+const upstreamProbeRFC3339SortPattern = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`
+
+func safeParseRFC3339TimestamptzSQL(textExpr string) string {
+	return "(CASE WHEN " + textExpr + " ~ '" + upstreamProbeRFC3339SortPattern + "' THEN (" +
+		"jsonb_path_query_first_tz(" +
+		"jsonb_build_object('value', replace(regexp_replace(regexp_replace(" + textExpr + `, '(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$', '\1\2'), 'Z$', '+00:00'), 'T', ' ')), ` +
+		"'$.value.datetime()', '{}'::jsonb, true) #>> '{}'" +
+		")::timestamptz END)"
+}
+
+func upstreamProbeFreshUntilActiveSQL(freshUntilExpr string) string {
+	parsed := safeParseRFC3339TimestamptzSQL(freshUntilExpr)
+	return "(COALESCE(" + freshUntilExpr + ", '') = '' OR COALESCE(" + parsed + " > CURRENT_TIMESTAMP, TRUE))"
+}
+
+func upstreamBillingRateFreshnessSortTier(_, extra, rateExpr string) string {
+	freshUntil := extra + " #>> '{upstream_billing_probe,fresh_until}'"
+	return "CASE " +
+		"WHEN (" + rateExpr + ") IS NULL THEN 2 " +
+		"WHEN " + upstreamProbeFreshUntilActiveSQL(freshUntil) + " THEN 0 " +
+		"ELSE 1 END"
+}
+
+func upstreamBalanceFreshnessSortTier(_, extra, balanceExpr string) string {
+	status := extra + " #>> '{upstream_billing_probe,balance,status}'"
+	lastErr := extra + " #>> '{upstream_billing_probe,balance,last_error}'"
+	freshUntil := extra + " #>> '{upstream_billing_probe,balance,fresh_until}'"
+	return "CASE " +
+		"WHEN (" + balanceExpr + ") IS NULL THEN 2 " +
+		"WHEN COALESCE(" + status + ", '') = 'ok' AND COALESCE(" + lastErr + ", '') = '' AND " + upstreamProbeFreshUntilActiveSQL(freshUntil) + " THEN 0 " +
+		"ELSE 1 END"
 }
 
 func (r *accountRepository) ListByGroup(ctx context.Context, groupID int64) ([]service.Account, error) {
@@ -4250,6 +4288,13 @@ func (r *accountRepository) UpdateUpstreamBalanceAlertState(
 			AND (
 				extra #>> '{`+service.UpstreamBalanceAlertExtraKey+`,enabled}' = 'true'
 				OR extra #>> '{`+service.UpstreamBalanceAlertExtraKey+`,auto_pause_enabled}' = 'true'
+				OR (
+					extra ? '`+service.UpstreamBalanceAlertStateExtraKey+`'
+					AND COALESCE($1::jsonb ->> 'alerting', 'false') = 'false'
+					AND COALESCE($1::jsonb ->> 'recovery_pending', 'false') = 'false'
+					AND COALESCE($1::jsonb ->> 'auto_paused_at', '') = ''
+					AND COALESCE(($1::jsonb ->> 'consecutive_low_count')::int, 0) = 0
+				)
 			)
 			AND (
 				$6::timestamptz IS NULL
@@ -5651,7 +5696,8 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 			SELECT
 				id,
 				extra #>> '{upstream_billing_probe,status}' AS probe_status,
-				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at
+				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at,
+				extra #>> '{upstream_billing_probe,balance,next_probe_at}' AS balance_next_probe_at
 			FROM accounts
 			WHERE deleted_at IS NULL
 				AND status = 'active'
@@ -5667,6 +5713,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				id,
 				probe_status,
 				next_probe_at,
+				balance_next_probe_at,
 				next_probe_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' AS rfc3339_shape,
 				jsonb_path_query_first_tz(
 					jsonb_build_object(
@@ -5680,7 +5727,21 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 					'$.value.datetime()',
 					'{}'::jsonb,
 					true
-				) #>> '{}' AS parsed_next_probe_at
+				) #>> '{}' AS parsed_next_probe_at,
+				balance_next_probe_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' AS bal_rfc3339_shape,
+				jsonb_path_query_first_tz(
+					jsonb_build_object(
+						'value',
+						replace(regexp_replace(regexp_replace(
+							balance_next_probe_at,
+							'(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$',
+							'\1\2'
+						), 'Z$', '+00:00'), 'T', ' ')
+					),
+					'$.value.datetime()',
+					'{}'::jsonb,
+					true
+				) #>> '{}' AS parsed_balance_next_probe_at
 			FROM candidates
 		), normalized AS (
 			SELECT
@@ -5688,26 +5749,32 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				probe_status,
 				next_probe_at,
 				parsed_next_probe_at,
-				rfc3339_shape AND parsed_next_probe_at IS NOT NULL AS valid_next_probe_at
+				rfc3339_shape AND parsed_next_probe_at IS NOT NULL AS valid_next_probe_at,
+				parsed_balance_next_probe_at,
+				bal_rfc3339_shape AND parsed_balance_next_probe_at IS NOT NULL AS valid_balance_next_probe_at
 			FROM parsed
 		)
 		SELECT id
 		FROM normalized
-		WHERE probe_status NOT IN ('ok', 'unsupported', 'failed')
+		WHERE probe_status NOT IN ('ok', 'unsupported', 'failed', 'pending')
 			OR probe_status IS NULL
 			OR next_probe_at IS NULL
 			OR NOT valid_next_probe_at
 			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 OR parsed_next_probe_at::timestamptz >= '9999-01-01T00:00:00Z'::timestamptz ELSE FALSE END
+			OR CASE WHEN valid_balance_next_probe_at THEN parsed_balance_next_probe_at::timestamptz <= $1 OR parsed_balance_next_probe_at::timestamptz >= '9999-01-01T00:00:00Z'::timestamptz ELSE FALSE END
 		ORDER BY
 			CASE
-				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed')
+				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed', 'pending')
 					OR probe_status IS NULL
 					OR next_probe_at IS NULL
 					OR NOT valid_next_probe_at
 				THEN 0
 				ELSE 1
 			END ASC,
-			CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz END ASC NULLS FIRST,
+			LEAST(
+				CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz END,
+				CASE WHEN valid_balance_next_probe_at THEN parsed_balance_next_probe_at::timestamptz END
+			) ASC NULLS FIRST,
 			id ASC
 		LIMIT $2
 	`, now.UTC(), limit)
