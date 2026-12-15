@@ -390,9 +390,9 @@ func (s *OpenAIGatewayService) ForwardMiniMaxH3WithContentType(ctx context.Conte
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", upstreamContentType)
 	req.Header.Set("Accept", "application/json")
-	proxy := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxy = account.Proxy.URL()
+	proxy, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
 	if endpoint == MiniMaxH3EndpointCreate {
 		if owner, ok := grokVideoBindOwnerFrom(ctx); ok && owner.OnRequestStarted != nil {

@@ -522,6 +522,9 @@ func normalizeCodexImportEntry(entry codexImportEntry) (*codexImportAccount, err
 			if item.AgentRuntimeID == "" || item.AgentPrivateKey == "" || item.AccountID == "" || item.UserID == "" {
 				return nil, errors.New("agent identity 缺少必要字段")
 			}
+			if err := service.ValidateOpenAIAgentIdentityRuntimeID(item.AgentRuntimeID); err != nil {
+				return nil, errors.New("agent identity runtime id 格式无效")
+			}
 			if err := service.ValidateOpenAIAgentIdentityPrivateKey(item.AgentPrivateKey); err != nil {
 				return nil, errors.New("agent identity private key 格式无效")
 			}

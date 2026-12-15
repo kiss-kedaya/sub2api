@@ -429,6 +429,18 @@ func validateSelfOperatedAccountCredentialsOutbound(ctx context.Context, creds m
 			creds["aws_region"] = normalizedRegion
 		}
 	}
+	if rawRuntimeID, exists := creds["agent_runtime_id"]; exists && rawRuntimeID != nil {
+		rawStr, ok := rawRuntimeID.(string)
+		if !ok {
+			return infraerrors.BadRequest("INVALID_CREDENTIALS", "agent_runtime_id must be a string")
+		}
+		if strings.TrimSpace(rawStr) != "" {
+			if err := ValidateOpenAIAgentIdentityRuntimeID(rawStr); err != nil {
+				return infraerrors.BadRequest("INVALID_CREDENTIALS", err.Error())
+			}
+			creds["agent_runtime_id"] = strings.TrimSpace(rawStr)
+		}
+	}
 	if rawMap, ok := creds["api_base_urls"].(map[string]any); ok && len(rawMap) > 0 {
 		for k, v := range rawMap {
 			if rawURL, ok := v.(string); ok && strings.TrimSpace(rawURL) != "" {
@@ -3150,6 +3162,11 @@ func (s *SubsiteConsoleService) SyncOwnerSelfOperatedAccountUpstreamModels(
 	if err != nil {
 		return nil, err
 	}
+	if acc.ProxyID != nil {
+		if _, err := ResolveAccountProxyURL(ctx, acc, s.proxyRepo); err != nil {
+			return nil, infraerrors.BadRequest("SUBSITE_PROXY_UNAVAILABLE", "failed to resolve account proxy").WithCause(err)
+		}
+	}
 	return s.accountTestSvc.SyncUpstreamModelCatalog(ctx, acc)
 }
 
@@ -3236,6 +3253,11 @@ func (s *SubsiteConsoleService) DetectOwnerSelfOperatedAccountUpstreamRequestIDH
 	acc, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, accountID)
 	if err != nil {
 		return nil, err
+	}
+	if acc.ProxyID != nil {
+		if _, err := ResolveAccountProxyURL(ctx, acc, s.proxyRepo); err != nil {
+			return nil, infraerrors.BadRequest("SUBSITE_PROXY_UNAVAILABLE", "failed to resolve account proxy").WithCause(err)
+		}
 	}
 	return s.accountTestSvc.DetectUpstreamRequestIDHeader(ctx, acc)
 }

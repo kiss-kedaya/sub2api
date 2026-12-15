@@ -125,9 +125,9 @@ func (s *OpenAIGatewayService) forwardVideoProviderContent(ctx context.Context, 
 	if value := strings.TrimSpace(c.GetHeader("Range")); value != "" {
 		req.Header.Set("Range", value)
 	}
-	proxy := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxy = account.Proxy.URL()
+	proxy, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	if err != nil {

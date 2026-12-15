@@ -258,6 +258,11 @@ func (s *AccountTestService) FetchUpstreamSupportedModels(ctx context.Context, a
 // snapshot. When no model is complete, the existing account snapshot is left
 // untouched.
 func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, account *Account) (*UpstreamModelCatalog, error) {
+	if account != nil && account.ProxyID != nil {
+		if _, err := ResolveAccountProxyURL(ctx, account, nil); err != nil {
+			return nil, newUpstreamModelSyncUpstreamError("Failed to resolve account proxy", err)
+		}
+	}
 	models, body, err := s.fetchUpstreamModelList(ctx, account)
 	liveListAvailable := err == nil
 	if err != nil {

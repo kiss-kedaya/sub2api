@@ -172,7 +172,11 @@ func (p *GeminiTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 }
 
 func (p *GeminiTokenProvider) getServiceAccountAccessToken(ctx context.Context, account *Account) (string, error) {
-	return getVertexServiceAccountAccessToken(ctx, p.tokenCache, account)
+	var proxyRepo ProxyRepository
+	if p != nil && p.geminiOAuthService != nil {
+		proxyRepo = p.geminiOAuthService.proxyRepo
+	}
+	return getVertexServiceAccountAccessTokenWithProxyRepo(ctx, p.tokenCache, account, proxyRepo)
 }
 
 func GeminiTokenCacheKey(account *Account) string {

@@ -79,7 +79,7 @@ func TestOpenAIOAuthService_RefreshAccountToken_PATIgnoresStaleRefreshToken(t *t
 	defer server.Close()
 
 	originalURL := openAICodexPATWhoamiURL
-	openAICodexPATWhoamiURL = server.URL
+	openAICodexPATWhoamiURL = withMockPublicHTTPServerForTest(t, server)
 	defer func() { openAICodexPATWhoamiURL = originalURL }()
 
 	svc := NewOpenAIOAuthService(nil, client)
@@ -158,7 +158,7 @@ func TestOpenAITokenRefresher_Refresh_PATRemovesStaleOAuthFields(t *testing.T) {
 	defer server.Close()
 
 	originalURL := openAICodexPATWhoamiURL
-	openAICodexPATWhoamiURL = server.URL
+	openAICodexPATWhoamiURL = withMockPublicHTTPServerForTest(t, server)
 	defer func() { openAICodexPATWhoamiURL = originalURL }()
 
 	svc := NewOpenAIOAuthService(nil, nil)

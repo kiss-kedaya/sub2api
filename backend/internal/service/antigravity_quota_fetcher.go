@@ -215,16 +215,9 @@ func (f *AntigravityQuotaFetcher) buildUsageInfo(modelsResp *antigravity.FetchAv
 	return info
 }
 
-// GetProxyURL 获取账户的代理 URL
-func (f *AntigravityQuotaFetcher) GetProxyURL(ctx context.Context, account *Account) string {
-	if account.ProxyID == nil || f.proxyRepo == nil {
-		return ""
-	}
-	proxy, err := f.proxyRepo.GetByID(ctx, *account.ProxyID)
-	if err != nil || proxy == nil {
-		return ""
-	}
-	return proxy.URL()
+// GetProxyURL 获取账户的代理 URL（支持主站与分站代理，无法解析时 fail-closed 返回错误）
+func (f *AntigravityQuotaFetcher) GetProxyURL(ctx context.Context, account *Account) (string, error) {
+	return ResolveAccountProxyURL(ctx, account, f.proxyRepo)
 }
 
 // classifyForbiddenType 根据 403 响应体判断禁止类型

@@ -161,3 +161,17 @@ func cloneInt64Pointer(value *int64) *int64 {
 	copied := *value
 	return &copied
 }
+
+// cloneHTTPClientWithoutRedirects returns a shallow copy of client sharing its
+// pooled Transport while disabling all automatic HTTP redirects so credential-
+// bearing outbound requests cannot be redirected to internal or foreign hosts.
+func cloneHTTPClientWithoutRedirects(client *http.Client) *http.Client {
+	if client == nil {
+		return nil
+	}
+	cloned := *client
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned
+}

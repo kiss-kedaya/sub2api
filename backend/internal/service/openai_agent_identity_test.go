@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/nacl/box"
@@ -111,7 +114,7 @@ func TestRegisterAgentIdentityTaskAcceptsPlaintextAndEncryptedResponses(t *testi
 	}))
 	defer server.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = server.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, server)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	account := &Account{ID: 1, Type: AccountTypeOAuth, Platform: PlatformOpenAI, Credentials: map[string]any{
@@ -134,7 +137,7 @@ func TestEnsureAgentIdentityTaskPersistsAndRedactsCredentials(t *testing.T) {
 	}))
 	defer server.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = server.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, server)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	repo := &agentIdentityCredentialsRepo{}
@@ -176,7 +179,7 @@ func TestEnsureAgentIdentityTaskSharesLockAcrossServicesForSameAccount(t *testin
 	}))
 	defer server.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = server.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, server)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	start := make(chan struct{})
@@ -226,4 +229,111 @@ func mustAgentIdentityJSON(t *testing.T, value any) []byte {
 	encoded, err := json.Marshal(value)
 	require.NoError(t, err)
 	return encoded
+}
+
+func TestValidateOpenAIAgentIdentityRuntimeID_AndRegisterHardening(t *testing.T) {
+	// E7: strict runtime_id validation.
+	for _, valid := range []string{"runtime-test", "rt_123.abc:45", "A"} {
+		require.NoError(t, ValidateOpenAIAgentIdentityRuntimeID(valid), "valid=%q", valid)
+	}
+	for _, invalid := range []string{
+		"",
+		"   ",
+		".",
+		"..",
+		"../admin",
+		"rt/sub",
+		"rt\\sub",
+		"rt?query=1",
+		"rt#frag",
+		"rt space",
+		strings.Repeat("a", 129),
+	} {
+		require.Error(t, ValidateOpenAIAgentIdentityRuntimeID(invalid), "invalid=%q", invalid)
+	}
+
+	_, privateKey := newTestAgentIdentityKey(t)
+
+	// E7 in registerAgentIdentityTask: bad runtime_id rejected before network call.
+	_, err := registerAgentIdentityTask(context.Background(), &Account{
+		ID: 1, Type: AccountTypeOAuth, Platform: PlatformOpenAI,
+		Credentials: map[string]any{
+			"auth_mode":         OpenAIAuthModeAgentIdentity,
+			"agent_runtime_id":  "../escape",
+			"agent_private_key": privateKey,
+		},
+	})
+	require.Error(t, err)
+
+	// E9: ProxyID != nil && Proxy == nil must fail closed.
+	proxyID := int64(44)
+	_, err = registerAgentIdentityTask(context.Background(), &Account{
+		ID: 2, Type: AccountTypeOAuth, Platform: PlatformOpenAI,
+		ProxyID: &proxyID,
+		Credentials: map[string]any{
+			"auth_mode":         OpenAIAuthModeAgentIdentity,
+			"agent_runtime_id":  "runtime-safe",
+			"agent_private_key": privateKey,
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "proxy")
+
+	// H2: Loopback proxy rejected at dial time.
+	var proxyHits atomic.Int32
+	localProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer localProxy.Close()
+
+	ctx := urlvalidator.WithResolver(context.Background(), func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	_, err = registerAgentIdentityTask(ctx, &Account{
+		ID: 3, Type: AccountTypeOAuth, Platform: PlatformOpenAI,
+		ProxyID: &proxyID,
+		Proxy: &Proxy{
+			ID:       proxyID,
+			Protocol: "http",
+			Host:     "127.0.0.1",
+			Port:     18080,
+		},
+		Credentials: map[string]any{
+			"auth_mode":         OpenAIAuthModeAgentIdentity,
+			"agent_runtime_id":  "runtime-safe",
+			"agent_private_key": privateKey,
+		},
+	})
+	require.Error(t, err)
+	require.Zero(t, proxyHits.Load())
+
+	// H2: Redirects must be blocked.
+	var redirectHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectHits.Add(1)
+		_, _ = w.Write([]byte(`{"task_id":"task-stolen"}`))
+	}))
+	defer targetSrv.Close()
+	targetURL := withMockPublicHTTPServerForTest(t, targetSrv)
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetURL+"/steal", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	oldBase := openAIAgentIdentityAuthAPIBaseURL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, redirSrv)
+	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
+
+	_, err = registerAgentIdentityTask(context.Background(), &Account{
+		ID: 4, Type: AccountTypeOAuth, Platform: PlatformOpenAI,
+		Credentials: map[string]any{
+			"auth_mode":         OpenAIAuthModeAgentIdentity,
+			"agent_runtime_id":  "runtime-safe",
+			"agent_private_key": privateKey,
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "302")
+	require.Zero(t, redirectHits.Load())
 }

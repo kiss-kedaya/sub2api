@@ -354,6 +354,8 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		`selfAccounts.POST("/models/sync-upstream-preview", stepUp, heavy,`,
 		`selfAccounts.POST("/upstream-billing-probe/batch", heavy,`,
 		`selfAccounts.POST("/:id/test", heavy,`,
+		`selfAccounts.POST("/:id/models/sync-upstream", heavy, stepUp,`,
+		`selfAccounts.POST("/:id/upstream-request-id-header/detect", stepUp, heavy,`,
 		`selfAccounts.POST("/:id/upstream-billing-probe", heavy,`,
 	} {
 		require.Contains(t, routeSrc, needle)
@@ -363,6 +365,8 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 	require.NotEqual(t, http.StatusTooManyRequests, wProbe.Code)
 	wProbeLimit := doReq(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/1/test", map[string]any{})
 	require.Equal(t, http.StatusTooManyRequests, wProbeLimit.Code, "second Heavy() probe should hit heavy_rpm=1 rate limit")
+	wSyncLimit := doReq(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/1/models/sync-upstream", map[string]any{})
+	require.Equal(t, http.StatusTooManyRequests, wSyncLimit.Code, "sync-upstream must share Heavy() rate limit bucket")
 	heavyKeys, keyErr := rdb.Keys(context.Background(), "*heavy*").Result()
 	require.NoError(t, keyErr)
 	require.NotEmpty(t, heavyKeys, "self-operated outbound probes must hit panelRateLimiter.Heavy()")

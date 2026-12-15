@@ -226,7 +226,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfAccounts.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedAccount)
 	selfAccounts.POST("/:id/test", heavy, h.SubsiteAdmin.TestSelfOperatedAccount)
 	selfAccounts.GET("/:id/models", h.SubsiteAdmin.GetSelfOperatedAccountModels)
-	selfAccounts.POST("/:id/models/sync-upstream", stepUp, h.SubsiteAdmin.SyncSelfOperatedAccountUpstreamModels)
+	selfAccounts.POST("/:id/models/sync-upstream", heavy, stepUp, h.SubsiteAdmin.SyncSelfOperatedAccountUpstreamModels)
 	selfAccounts.POST("/:id/upstream-request-id-header/detect", stepUp, heavy, h.SubsiteAdmin.DetectSelfOperatedAccountUpstreamRequestIDHeader)
 	selfAccounts.POST("/:id/upstream-billing-probe", heavy, h.SubsiteAdmin.ProbeSelfOperatedAccountUpstreamBilling)
 	selfAccounts.PUT("/:id/upstream-billing-probe", stepUp, h.SubsiteAdmin.SetSelfOperatedAccountUpstreamBillingProbeEnabled)

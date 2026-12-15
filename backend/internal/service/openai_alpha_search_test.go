@@ -207,7 +207,7 @@ func TestForwardAlphaSearchPATBackfillsMissingChatGPTAccountMetadata(t *testing.
 	}))
 	defer whoamiServer.Close()
 	oldWhoamiURL := openAICodexPATWhoamiURL
-	openAICodexPATWhoamiURL = whoamiServer.URL
+	openAICodexPATWhoamiURL = withMockPublicHTTPServerForTest(t, whoamiServer)
 	defer func() { openAICodexPATWhoamiURL = oldWhoamiURL }()
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
