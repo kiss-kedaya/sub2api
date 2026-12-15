@@ -96,3 +96,43 @@ func TestParseReleaseChangelogSetting_ValidationAndOverride(t *testing.T) {
 	require.Contains(t, norm, `"修复统计显示"`)
 	require.Contains(t, norm, `"Fix usage chart"`)
 }
+
+func TestSanitizeReleaseChangelog_StripsReleaseBoilerplateAndTagline(t *testing.T) {
+	raw := &ReleaseChangelog{
+		Version:     "v2.5.6",
+		PublishedAt: "2026-12-15",
+		SummaryZH: "> AI API Gateway Platform - 将 AI 订阅配额分发和管理\n\n" +
+			"本次更新优化了充值入口和稳定性（#1186，迁移 484）。\n\n---\n\n## 📥 Installation\n```bash\ncurl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/install.sh | sudo bash\n```\nDownload `sub2api_2.5.6_linux_amd64.tar.gz` and `checksums.txt`\n## 📚 Documentation\n- [GitHub Repository](https://github.com/kiss-kedaya/sub2api)",
+		SummaryEN: "> AI API Gateway Platform\nUnified recharge entry and stability improvements (#1186).\n---\n## Installation\ndocker pull ghcr.io/kiss-kedaya/sub2api:2.5.6",
+		Items: []ReleaseChangelogItem{
+			{
+				Category: "feature",
+				TitleZH:  "侧边栏充值入口合并（#1191，迁移 486）",
+				TitleEN:  "Unified sidebar recharge entry (#1191)",
+				DetailZH: "> AI API Gateway Platform - 将 AI 订阅配额分发和管理\n点开「在线充值」后可自由切换充值方式。\n## 📚 Documentation\n- [Installation Guide](https://example.com)",
+				DetailEN: "Switch top-up channels in one place.\ndocker pull ghcr.io/example/app:latest",
+			},
+			{
+				Category: "improvement",
+				TitleZH:  "> AI API Gateway Platform - 将 AI 订阅配额分发和管理",
+				TitleEN:  "docker pull ghcr.io/example/app:latest",
+			},
+		},
+	}
+
+	cleaned := SanitizeReleaseChangelog(raw, false)
+	require.Equal(t, "本次更新优化了充值入口和稳定性。", cleaned.SummaryZH)
+	require.Equal(t, "Unified recharge entry and stability improvements.", cleaned.SummaryEN)
+	require.Len(t, cleaned.Items, 1)
+	require.Equal(t, "侧边栏充值入口合并", cleaned.Items[0].TitleZH)
+	require.Equal(t, "Unified sidebar recharge entry", cleaned.Items[0].TitleEN)
+	require.Equal(t, "点开「在线充值」后可自由切换充值方式。", cleaned.Items[0].DetailZH)
+	require.Equal(t, "Switch top-up channels in one place.", cleaned.Items[0].DetailEN)
+
+	blob, err := json.Marshal(cleaned)
+	require.NoError(t, err)
+	body := string(blob)
+	for _, noise := range []string{"AI API Gateway Platform", "将 AI 订阅配额分发和管理", "Installation", "Documentation", "docker pull", "checksums.txt", "迁移 484", "迁移 486", "#1186", "#1191"} {
+		require.NotContains(t, body, noise)
+	}
+}

@@ -415,7 +415,7 @@ const { t, te } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const hasRouter = Boolean(inject(routerKey, null))
-const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false)
+const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false && !authStore.isSimpleMode)
 const cryptoMethodEnabled = computed(() => appStore.cachedPublicSettings?.crypto_enabled === true)
 const subscriptionStore = useSubscriptionStore()
 const teamsStore = getActivePinia() ? useTeamsStore() : null

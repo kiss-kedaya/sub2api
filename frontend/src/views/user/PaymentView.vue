@@ -509,9 +509,31 @@ const authStore = useAuthStore()
 const paymentStore = usePaymentStore()
 const subscriptionStore = useSubscriptionStore()
 const appStore = useAppStore()
-const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false)
+const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false && !authStore.isSimpleMode)
 const cryptoMethodEnabled = computed(() => appStore.cachedPublicSettings?.crypto_enabled === true)
 const redeemMethodEnabled = computed(() => !authStore.isSimpleMode)
+
+function resolveChannelRedirectTarget(): string | null {
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim().toLowerCase() : ''
+  if ((rawTab === 'crypto' || rawTab === 'usdt') && cryptoMethodEnabled.value) {
+    return '/deposit'
+  }
+  if (rawTab === 'redeem' && redeemMethodEnabled.value) {
+    return '/redeem'
+  }
+  return null
+}
+
+watch(
+  [() => route.query.tab, cryptoMethodEnabled, redeemMethodEnabled],
+  () => {
+    const target = resolveChannelRedirectTarget()
+    if (target) {
+      void router.replace(target)
+    }
+  },
+  { immediate: true },
+)
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const isBillingEligibleTeam = (team: { my_role?: string } | null | undefined): boolean =>
   team?.my_role === 'owner' || team?.my_role === 'admin'
@@ -1674,6 +1696,7 @@ if (cachedCheckout) {
 }
 
 onMounted(async () => {
+  if (resolveChannelRedirectTarget()) return
   document.addEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
   const hadCached = hasLoadedOnce.value
   const cacheGen = getViewCacheGeneration()

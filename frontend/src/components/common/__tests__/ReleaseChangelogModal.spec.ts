@@ -213,4 +213,115 @@ describe('AppUpdateBanner & ReleaseChangelogModal (#1072)', () => {
     expect(modal.find('[data-testid="release-changelog-refresh"]').exists()).toBe(false)
     expect(modal.findAll('a')).toHaveLength(0)
   })
+
+  it('attaches Bearer auth_token on logged-in requests and falls back to /settings/public?changelog=1 on edge 401', async () => {
+    localStorage.setItem('auth_token', 'jwt-demo-tok')
+    try {
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          json: async () => ({ code: 401, message: 'Unauthorized' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            code: 0,
+            data: {
+              version: '2.5.6',
+              published_at: '2026-12-15',
+              summary_zh: '兜底通道加载成功',
+              summary_en: 'Loaded via fallback',
+              items: [
+                {
+                  category: 'improvement',
+                  title_zh: '侧边栏充值入口合并',
+                  title_en: 'Unified recharge navigation',
+                },
+              ],
+            },
+          }),
+        })
+
+      const modal = mount(ReleaseChangelogModal, {
+        global: {
+          stubs: {
+            BaseDialog: BaseDialogStub,
+            Button: UButtonStub,
+            UButton: UButtonStub,
+            Badge: UBadgeStub,
+            UBadge: UBadgeStub,
+            Alert: UAlertStub,
+            UAlert: UAlertStub,
+            Skeleton: USkeletonStub,
+            USkeleton: USkeletonStub,
+          },
+        },
+      })
+
+      const { openChangelog } = useReleaseChangelog()
+      await openChangelog()
+      await flushPromises()
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(String(fetchMock.mock.calls[0][0])).toContain('/settings/release-changelog')
+      expect((fetchMock.mock.calls[0][1] as RequestInit)?.headers).toMatchObject({
+        Accept: 'application/json',
+        Authorization: 'Bearer jwt-demo-tok',
+      })
+      expect(String(fetchMock.mock.calls[1][0])).toContain('/settings/public?changelog=1')
+      expect(modal.find('[data-testid="release-changelog-error"]').exists()).toBe(false)
+      expect(modal.find('[data-testid="release-changelog-summary"]').text()).toBe('兜底通道加载成功')
+      expect(modal.text()).toContain('侧边栏充值入口合并')
+      modal.unmount()
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
+  it('shows retryable error state when both primary and fallback endpoints fail', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 401 })
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          code: 0,
+          data: {
+            version: '2.5.6',
+            published_at: '2026-12-15',
+            summary_zh: '重试后加载成功',
+            items: [{ category: 'fix', title_zh: '恢复展示' }],
+          },
+        }),
+      })
+
+    const modal = mount(ReleaseChangelogModal, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Button: UButtonStub,
+          UButton: UButtonStub,
+          Badge: UBadgeStub,
+          UBadge: UBadgeStub,
+          Alert: UAlertStub,
+          UAlert: UAlertStub,
+          Skeleton: USkeletonStub,
+          USkeleton: USkeletonStub,
+        },
+      },
+    })
+
+    const { openChangelog } = useReleaseChangelog()
+    await openChangelog()
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-error"]').exists()).toBe(true)
+    await modal.find('[data-testid="release-changelog-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-error"]').exists()).toBe(false)
+    expect(modal.find('[data-testid="release-changelog-summary"]').text()).toBe('重试后加载成功')
+    modal.unmount()
+  })
 })

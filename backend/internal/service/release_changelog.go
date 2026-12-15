@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -30,6 +31,7 @@ const (
 	releaseChangelogMaxDetailRune  = 400
 	releaseChangelogMaxDateRune    = 32
 	releaseChangelogMaxJSONBytes   = 16 * 1024
+	releaseChangelogDBReadTimeout  = 2 * time.Second
 )
 
 // ReleaseChangelogItem represents a single sanitized, user-facing release highlight.
@@ -54,13 +56,28 @@ type ReleaseChangelog struct {
 var (
 	changelogURLRe         = regexp.MustCompile(`(?i)\b(?:https?://|www\.)\S+`)
 	changelogRepoRefRe     = regexp.MustCompile(`(?i)\b(?:github\.com|gitlab\.com|ghcr\.io)/[^\s,，。;；)）]+`)
-	changelogPRSuffixRe    = regexp.MustCompile(`\s*[（(]\s*#\d+(?:\s*[,，]\s*@[A-Za-z0-9_.-]+)?\s*[)）]`)
+	changelogPRSuffixRe    = regexp.MustCompile(`\s*[（(][^()（）]*#\d+[^()（）]*[)）]`)
+	changelogMigrationRe   = regexp.MustCompile(`\s*[（(]\s*迁移\s*[0-9/、，,\s]+[)）]|\s*[，,]\s*迁移\s*[0-9/、]+`)
 	changelogIssueTagRe    = regexp.MustCompile(`(?:^|\s)#\d+\b`)
 	changelogMentionRe     = regexp.MustCompile(`(?:^|\s)@[A-Za-z0-9][A-Za-z0-9_.-]{1,38}\b`)
 	changelogCommitSHARe   = regexp.MustCompile(`\b[0-9a-fA-F]{7,40}\b`)
 	changelogHTMLTagRe     = regexp.MustCompile(`<[^>]+>`)
 	changelogMultiSpaceRe  = regexp.MustCompile(`\s{2,}`)
 	changelogDatePatternRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$`)
+
+	// Redundant GitHub Release / GoReleaser boilerplate stripped before rendering in-app changelogs.
+	changelogTaglineRe = regexp.MustCompile(
+		`(?i)(?:^|\s)>?\s*AI\s+API\s+Gateway\s+Platform(?:\s*[-—–]\s*将\s*AI\s*订阅配额分发和管理)?`,
+	)
+	changelogBoilerplateHeadingRe = regexp.MustCompile(
+		`(?i)^(?:#{1,6}\s*(?:📥\s*)?installation\b|#{1,6}\s*(?:📚\s*)?documentation\b|` +
+			`#{1,6}\s*(?:🐳\s*)?docker\b|#{1,6}\s*迁移与上线\b|#{1,6}\s*回滚与验证\b)`,
+	)
+	changelogBoilerplateLineRe = regexp.MustCompile(
+		`(?i)^\s*(?:>\s*⚡?\s*simple\s+release\b|docker\s+pull\b|curl\s+-[a-z]*s[a-z]*l\b|` +
+			`\*\*one-line\s+install\b|\*\*manual\s+download\b|\*\*docker\b|` +
+			`download\s+` + "`?" + `sub2api_|checksums\.txt\b|[-*]\s*\[(?:github\s+repository|installation\s+guide)\])`,
+	)
 
 	// Strict zero-trace forbidden vocabulary for subsite-hosted changelog payloads.
 	changelogSubsiteForbiddenRe = regexp.MustCompile(
@@ -139,8 +156,47 @@ func truncateChangelogRunes(s string, maxRunes int) string {
 	return strings.TrimSpace(b.String())
 }
 
+// stripChangelogBoilerplate removes GoReleaser taglines, trailing installation/docs/docker
+// sections, and shell/checksum snippet lines while preserving actual user-facing notes.
+func stripChangelogBoilerplate(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	kept := make([]string, 0, len(lines))
+	inCodeFence := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inCodeFence = !inCodeFence
+			continue
+		}
+		if inCodeFence {
+			continue
+		}
+		if changelogBoilerplateHeadingRe.MatchString(trimmed) {
+			break
+		}
+		if trimmed == "---" || trimmed == "***" {
+			// Horizontal rule in release templates separates notes from Installation/Documentation footer.
+			if len(kept) > 0 {
+				break
+			}
+			continue
+		}
+		if changelogBoilerplateLineRe.MatchString(trimmed) {
+			continue
+		}
+		cleaned := changelogTaglineRe.ReplaceAllString(trimmed, "")
+		cleaned = strings.TrimSpace(strings.TrimLeft(cleaned, ">"))
+		if cleaned == "" {
+			continue
+		}
+		kept = append(kept, cleaned)
+	}
+	return strings.Join(kept, " ")
+}
+
 func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
-	s := stripControlCharsAndTrim(raw)
+	s := stripControlCharsAndTrim(stripChangelogBoilerplate(raw))
 	if s == "" {
 		return ""
 	}
@@ -148,6 +204,7 @@ func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	s = changelogURLRe.ReplaceAllString(s, "")
 	s = changelogRepoRefRe.ReplaceAllString(s, "")
 	s = changelogPRSuffixRe.ReplaceAllString(s, "")
+	s = changelogMigrationRe.ReplaceAllString(s, "")
 	s = changelogIssueTagRe.ReplaceAllString(s, " ")
 	s = changelogMentionRe.ReplaceAllString(s, " ")
 	s = changelogCommitSHARe.ReplaceAllStringFunc(s, func(tok string) string {
@@ -315,13 +372,20 @@ func (s *SettingService) GetReleaseChangelog(ctx context.Context, buildVersion s
 
 	var source *ReleaseChangelog
 	if s != nil {
-		raw, err := s.GetRawSetting(ctx, SettingKeyReleaseChangelog)
+		readCtx := ctx
+		var cancel context.CancelFunc
+		if readCtx == nil {
+			readCtx = context.Background()
+		}
+		readCtx, cancel = context.WithTimeout(readCtx, releaseChangelogDBReadTimeout)
+		raw, err := s.GetRawSetting(readCtx, SettingKeyReleaseChangelog)
+		cancel()
 		if err == nil && strings.TrimSpace(raw) != "" {
 			if parsed, parseErr := ParseReleaseChangelogSetting(raw); parseErr == nil && parsed != nil {
 				source = parsed
 			}
 		} else if err != nil && !errors.Is(err, ErrSettingNotFound) {
-			// Best-effort fallback to embedded notes when DB read fails transiently.
+			// Best-effort fallback to embedded notes when DB read fails or times out.
 			source = nil
 		}
 	}

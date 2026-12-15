@@ -567,14 +567,15 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(wrapper.get('.sidebar-top-slot').classes()).toContain('h-9')
     expect(balanceCard.classes()).toContain('shrink-0')
 
-    // Flat 1-click user sidebar exposes daily workspace, recharge/billing, AI tools, and account items directly,
+    // Flat 1-click user sidebar exposes daily workspace, a single unified recharge entry + billing, AI tools, and account items directly,
     // while keeping the 6 Connect Guide tutorials collapsed into a single in-place accordion until needed.
     const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
     expect(mainMenu.find('[data-to="/dashboard"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/keys"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/monitor"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/deposit"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/infinite-canvas"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/tickets"]').exists()).toBe(true)
@@ -588,10 +589,13 @@ describe('AppSidebar secondary subsite application entry', () => {
     wrapper.unmount()
   })
 
-  it('routes sidebar quick-recharge directly to /purchase (with /deposit and /redeem fallbacks) without L2 sub-panels or popover', async () => {
+  it('merges online payment, USDT, and redeem into a single sidebar recharge entry that routes to the first available tab and highlights across all recharge routes', async () => {
     // No UDropdownMenu popover wraps sidebar-quick-recharge, and no L2 back-button maze exists
     expect(componentSource).not.toMatch(/<UDropdownMenu[\s\S]{0,400}sidebar-quick-recharge/)
     expect(componentSource).not.toContain('sidebar-subpanel-back')
+
+    const prevSettings = sidebarAppState.cachedPublicSettings
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: true, crypto_enabled: true }
 
     const { wrapper, router } = mountSidebar('/dashboard')
     await router.isReady()
@@ -612,39 +616,84 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('data-active')).toBe('true')
 
-    // Flat billing section exposes /purchase, /redeem, /billing (/deposit gated by crypto_enabled) with NO /orders duplicate
+    // Billing section exposes ONE single unified recharge entry (/purchase) + /billing (never separate /deposit or /redeem entries)
     const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
     expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(mainMenu.get('[data-to="/purchase"]').attributes('data-label')).toBe('billing.rechargeChannels.onlineTitle')
+    expect(mainMenu.get('[data-to="/purchase"]').attributes('data-active')).toBe('true')
     expect(mainMenu.find('[data-to="/deposit"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
+
+    // Visiting /deposit or /redeem highlights both the unified sidebar recharge entry and quick-recharge CTA
+    for (const altRechargePath of ['/deposit', '/redeem']) {
+      await router.push(altRechargePath)
+      await flushPromises()
+      expect(mainMenu.get('[data-to="/purchase"]').attributes('data-active')).toBe('true')
+      expect(wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('data-active')).toBe('true')
+    }
 
     // /orders highlights /billing without duplicating /orders and never hides quick-recharge
     await router.push('/orders')
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/billing"]').attributes('data-active')).toBe('true')
+    expect(mainMenu.get('[data-to="/purchase"]').attributes('data-active')).toBe('false')
+    expect(mainMenu.get('[data-to="/billing"]').attributes('data-active')).toBe('true')
     wrapper.unmount()
 
-    // Payment off + crypto on -> quick-recharge falls back directly to /deposit and exposes /deposit in billing section
-    const prevSettings = sidebarAppState.cachedPublicSettings
+    // Payment off + crypto on -> single unified entry falls back directly to /deposit and highlights on /deposit & /redeem
     sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: false, crypto_enabled: true }
     const cryptoMount = mountSidebar('/dashboard')
     await cryptoMount.router.isReady()
     await flushPromises()
     expect(cryptoMount.wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('href')).toBe('/deposit')
-    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/deposit"]').exists()).toBe(true)
-    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/purchase"]').exists()).toBe(false)
+    const cryptoMenu = cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(cryptoMenu.find('[data-to="/deposit"]').exists()).toBe(true)
+    expect(cryptoMenu.get('[data-to="/deposit"]').attributes('data-label')).toBe('billing.rechargeChannels.onlineTitle')
+    expect(cryptoMenu.find('[data-to="/purchase"]').exists()).toBe(false)
+    expect(cryptoMenu.find('[data-to="/redeem"]').exists()).toBe(false)
+    await cryptoMount.router.push('/redeem')
+    await flushPromises()
+    expect(cryptoMenu.get('[data-to="/deposit"]').attributes('data-active')).toBe('true')
     cryptoMount.wrapper.unmount()
 
-    // Both payment & crypto off -> quick-recharge falls back directly to /redeem
+    // Both payment & crypto off -> single unified entry falls back directly to /redeem
     sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: false, crypto_enabled: false }
     const redeemMount = mountSidebar('/dashboard')
     await redeemMount.router.isReady()
     await flushPromises()
     expect(redeemMount.wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('href')).toBe('/redeem')
+    const redeemMenu = redeemMount.wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(redeemMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(redeemMenu.get('[data-to="/redeem"]').attributes('data-label')).toBe('billing.rechargeChannels.onlineTitle')
+    expect(redeemMenu.find('[data-to="/purchase"]').exists()).toBe(false)
+    expect(redeemMenu.find('[data-to="/deposit"]').exists()).toBe(false)
     redeemMount.wrapper.unmount()
+
+    // Simple mode: shows unified entry (-> /deposit) only when crypto is enabled, hides when all 3 channels are unavailable
+    sidebarAuthState.isSimpleMode = true
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: true, crypto_enabled: true }
+    const simpleCryptoMount = mountSidebar('/dashboard')
+    await simpleCryptoMount.router.isReady()
+    await flushPromises()
+    const simpleCryptoMenu = simpleCryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(simpleCryptoMenu.find('[data-to="/deposit"]').exists()).toBe(true)
+    expect(simpleCryptoMenu.find('[data-to="/purchase"]').exists()).toBe(false)
+    expect(simpleCryptoMenu.find('[data-to="/redeem"]').exists()).toBe(false)
+    simpleCryptoMount.wrapper.unmount()
+
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: true, crypto_enabled: false }
+    const simpleEmptyMount = mountSidebar('/dashboard')
+    await simpleEmptyMount.router.isReady()
+    await flushPromises()
+    const simpleEmptyMenu = simpleEmptyMount.wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(simpleEmptyMenu.find('[data-to="/purchase"]').exists()).toBe(false)
+    expect(simpleEmptyMenu.find('[data-to="/deposit"]').exists()).toBe(false)
+    expect(simpleEmptyMenu.find('[data-to="/redeem"]').exists()).toBe(false)
+    simpleEmptyMount.wrapper.unmount()
+
+    sidebarAuthState.isSimpleMode = false
     sidebarAppState.cachedPublicSettings = prevSettings
   })
 
@@ -673,8 +722,8 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(initialItems).toContain('/monitor:nav.channelStatus')
     expect(initialItems).toContain('/available-channels:nav.availableChannels')
     expect(initialItems).toContain('/purchase:billing.rechargeChannels.onlineTitle')
-    expect(initialItems).toContain('/deposit:billing.rechargeChannels.usdtTitle')
-    expect(initialItems).toContain('/redeem:billing.rechargeChannels.redeemTitle')
+    expect(initialItems).not.toContain('/deposit:billing.rechargeChannels.usdtTitle')
+    expect(initialItems).not.toContain('/redeem:billing.rechargeChannels.redeemTitle')
     expect(initialItems).toContain('/billing:connectHub.sidebar.viewBillingInvoices')
     expect(initialItems).toContain('/infinite-canvas:nav.infiniteCanvas')
     expect(initialItems).toContain('#group-connect:nav.connectGuide')
@@ -871,6 +920,9 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/deposit"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/tickets"]').exists()).toBe(true)

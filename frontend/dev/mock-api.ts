@@ -43,6 +43,28 @@ import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
 import type { OpsErrorDetail } from '../src/api/admin/ops'
 import { operationsPreviewRead } from './operations-fixtures'
+
+const DEMO_RELEASE_CHANGELOG = {
+  published_at: '2026-12-15',
+  summary_zh: '本次更新整合了充值入口，优化了更新日志加载与控制台日常体验。',
+  summary_en: 'This update unifies recharge entry points and improves changelog loading and console reliability.',
+  items: [
+    {
+      category: 'improvement',
+      title_zh: '侧边栏充值入口合而为一',
+      title_en: 'Unified recharge navigation',
+      detail_zh: '侧边栏精简为单个「在线充值」入口，进入后可在页面顶部自由切换充值方式。',
+      detail_en: 'Merged recharge links into a single Online Top-up entry with instant in-page method switching.',
+    },
+    {
+      category: 'fix',
+      title_zh: '修复版本更新日志弹窗加载失败',
+      title_en: 'Fixed in-app changelog loading',
+      detail_zh: '修复打开版本更新日志时加载失败的问题，确保更新说明稳定展示。',
+      detail_en: 'Resolved an authentication and fallback issue preventing release notes from loading.',
+    },
+  ],
+} as const
 import { createSubsiteMock } from './subsite-mock'
 import { createTeamsMock } from './teams-mock'
 import { createFixtures, makeKey, settings } from './fixtures'
@@ -1917,12 +1939,18 @@ export function createMockApi(now = new Date()) {
         if (EMPTY_ARRAY_ROUTES.has(path)) return []
         if (path in staticGetRoutes) return copy(staticGetRoutes[path])
         if (path === '/api/v1/settings/public') {
+          if (query.get('changelog') === '1') {
+            return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
+          }
           return {
             ...settings,
             usage_user_ranking_enabled: true,
             affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
             subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
           }
+        }
+        if (path === '/api/v1/settings/release-changelog') {
+          return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
         }
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {
           return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'))

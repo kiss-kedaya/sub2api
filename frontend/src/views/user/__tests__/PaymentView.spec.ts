@@ -1452,6 +1452,33 @@ describe('PaymentView key rotation gate', () => {
     expect(nav.exists()).toBe(true)
     expect(nav.attributes('active')).toBe('payment')
     expect(nav.attributes('redeemenabled')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('redirects /purchase?tab=redeem directly to /redeem without fetching checkout info', async () => {
+    vi.useRealTimers()
+    routeState.path = '/purchase'
+    routeState.query = { tab: 'redeem' }
+    getCheckoutInfo.mockReset()
+    routerReplace.mockReset()
+
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith('/redeem')
+    expect(getCheckoutInfo).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('keeps header/method nav visible on cold load, delays skeleton 180ms, and hydrates warm revisits at 0ms', async () => {

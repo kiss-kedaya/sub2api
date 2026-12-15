@@ -727,7 +727,7 @@ export function consolePreviewPlugin(): Plugin {
                 'idempotency-key': typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : '',
               })
             }
-            if (path === '/api/v1/settings/public') {
+            if (path === '/api/v1/settings/public' && url.searchParams.get('changelog') !== '1') {
               result = {
                 ...settings,
                 ...(result && typeof result === 'object' ? (result as Record<string, unknown>) : {}),

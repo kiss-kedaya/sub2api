@@ -132,4 +132,31 @@ func TestSettingHandler_GetReleaseChangelog_MainVsSubsiteZeroTrace(t *testing.T)
 	require.NotContains(t, wSub.Body.String(), "2.5.6")
 	require.Contains(t, wSub.Body.String(), "新增快捷筛选")
 	require.NotContains(t, wSub.Body.String(), "分站")
+
+	// Fallback query GET /api/v1/settings/public?changelog=1 returns the same sanitized payload
+	// with Cache-Control: no-store so shared proxy caches never poison /api/v1/settings/public.
+	wFallbackMain := httptest.NewRecorder()
+	cFallbackMain, _ := gin.CreateTestContext(wFallbackMain)
+	cFallbackMain.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public?changelog=1", nil)
+	h.GetPublicSettings(cFallbackMain)
+	require.Equal(t, http.StatusOK, wFallbackMain.Code)
+	require.Equal(t, "no-store", wFallbackMain.Header().Get("Cache-Control"))
+	require.Contains(t, wFallbackMain.Header().Get("Vary"), "Host")
+	var fallbackMainResp struct {
+		Code int                      `json:"code"`
+		Data service.ReleaseChangelog `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wFallbackMain.Body.Bytes(), &fallbackMainResp))
+	require.Equal(t, 0, fallbackMainResp.Code)
+	require.Equal(t, "2.5.6", fallbackMainResp.Data.Version)
+
+	wFallbackSub := httptest.NewRecorder()
+	cFallbackSub, _ := gin.CreateTestContext(wFallbackSub)
+	fallbackSubReq := httptest.NewRequest(http.MethodGet, "/api/v1/settings/public?changelog=1", nil)
+	cFallbackSub.Request = fallbackSubReq.WithContext(subCtx)
+	h.GetPublicSettings(cFallbackSub)
+	require.Equal(t, http.StatusOK, wFallbackSub.Code)
+	require.Equal(t, "no-store", wFallbackSub.Header().Get("Cache-Control"))
+	assertZeroTraceWhiteLabelBody(t, "/api/v1/settings/public?changelog=1", wFallbackSub.Body.String())
+	require.NotContains(t, wFallbackSub.Body.String(), `"version"`)
 }
