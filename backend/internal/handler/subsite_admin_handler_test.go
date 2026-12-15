@@ -130,6 +130,31 @@ func (r *fakeConsoleSubsiteRepo) GetDomainByID(_ context.Context, id int64) (*se
 	return nil, service.ErrSubsiteDomainNotFound
 }
 
+func (r *fakeConsoleSubsiteRepo) CreateDomain(_ context.Context, dom *service.SubsiteDomain) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.domains == nil {
+		r.domains = map[int64]*service.SubsiteDomain{}
+	}
+	for _, existing := range r.domains {
+		if existing.Domain == dom.Domain {
+			return service.ErrSubsiteDomainExists
+		}
+	}
+	if dom.ID == 0 {
+		var maxID int64
+		for id := range r.domains {
+			if id > maxID {
+				maxID = id
+			}
+		}
+		dom.ID = maxID + 1
+	}
+	cp := *dom
+	r.domains[dom.ID] = &cp
+	return nil
+}
+
 func (r *fakeConsoleSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -438,6 +463,9 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	})
 	g.GET("/overview", h.GetOverview)
 	g.GET("/domains", h.ListDomains)
+	g.POST("/domains", h.AddDomain)
+	g.POST("/domains/wildcard", h.ClaimWildcardDomain)
+	g.POST("/domains/:id/primary", h.SetPrimaryDomain)
 	g.POST("/domains/:id/verify-dns", h.VerifyDomainDNS)
 	g.POST("/domains/:id/check-cname", h.CheckDomainCNAME)
 	g.POST("/domains/:id/check-https", h.CheckDomainHTTPS)
@@ -1278,4 +1306,80 @@ func TestSubsiteAdminHandler_OwnerWholesaleDiscountDTOAndValidation(t *testing.T
 	putLow.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, putLow)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestSubsiteAdminHandler_WildcardClaimAndSetPrimary(t *testing.T) {
+	subID := int64(30)
+	sub := &service.Subsite{
+		ID:          subID,
+		OwnerUserID: 300,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    "Nebula AI",
+	}
+	now := time.Now().UTC()
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		domains: map[int64]*service.SubsiteDomain{
+			1: {
+				ID:            1,
+				SubsiteID:     subID,
+				Domain:        "custom.nebula.org",
+				DomainType:    service.SubsiteDomainTypeCustom,
+				VerifyToken:   "kv-1",
+				DNSVerifiedAt: &now,
+				Status:        service.SubsiteDomainStatusActive,
+				CertStatus:    service.SubsiteCertStatusActive,
+				IsPrimary:     false,
+			},
+		},
+		wallets: map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	settingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeyFrontendURL:                  "https://main.example.com",
+			service.SettingKeySubsiteWildcardBaseDomains:   `["sites.neutral-wild.net"]`,
+			service.SettingKeySubsiteWildcardMaxPerSubsite: "1",
+		},
+	}
+	cfg := &config.Config{}
+	cfg.Server.FrontendURL = "https://main.example.com"
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. GET /domains returns wildcard config & usage count.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/domains", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"wildcard_base_domains":["sites.neutral-wild.net"]`)
+	require.Contains(t, w.Body.String(), `"wildcard_max_per_subsite":1`)
+	require.Contains(t, w.Body.String(), `"wildcard_used_count":0`)
+
+	// 2. Reserved prefix is rejected.
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/wildcard", bytes.NewBufferString(`{"prefix":"admin","base_domain":"sites.neutral-wild.net"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_WILDCARD_PREFIX_RESERVED")
+
+	// 3. Valid prefix is claimed and activated immediately.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/wildcard", bytes.NewBufferString(`{"prefix":"nebula-01","base_domain":"sites.neutral-wild.net","is_primary":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"domain":"nebula-01.sites.neutral-wild.net"`)
+	require.Contains(t, w.Body.String(), `"domain_type":"wildcard"`)
+	require.Contains(t, w.Body.String(), `"status":"active"`)
+	require.Contains(t, w.Body.String(), `"is_primary":true`)
+
+	// 4. Owner can switch primary smoothly to verified custom CNAME domain #1.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/domains/1/primary", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"domain":"custom.nebula.org"`)
+	require.Contains(t, w.Body.String(), `"is_primary":true`)
 }

@@ -471,3 +471,50 @@ export function summarizeAuditDetail(detail: Record<string, unknown> | string | 
     return '—'
   }
 }
+
+const SUBSITE_WILDCARD_PREFIX_RE = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/
+
+const SUBSITE_WILDCARD_RESERVED_PREFIXES = new Set([
+  'www', 'api', 'admin', 'mail', 'email', 'smtp', 'imap', 'pop', 'pop3', 'mx',
+  'ns', 'ns1', 'ns2', 'dns', 'edge', 'cf', 'cdn', 'cdn1', 'cdn2', 'static',
+  'assets', 'img', 'image', 'images', 'media', 'files', 'file', 'upload', 'uploads', 'download',
+  'us', 'eu', 'uk', 'cn', 'hk', 'jp', 'sg', 'kr', 'au',
+  'app', 'apps', 'web', 'site', 'portal', 'panel', 'console', 'dashboard', 'manage', 'manager', 'control',
+  'pay', 'payment', 'payments', 'billing', 'checkout', 'invoice', 'order', 'orders',
+  'auth', 'oauth', 'sso', 'login', 'signin', 'signup', 'register', 'account', 'accounts',
+  'status', 'health', 'metrics', 'monitor', 'monitoring', 'ops',
+  'docs', 'doc', 'help', 'support', 'ticket', 'tickets', 'faq',
+  'blog', 'news', 'about', 'legal', 'privacy', 'terms', 'security', 'abuse',
+  'postmaster', 'hostmaster', 'webmaster', 'administrator', 'root',
+  'system', 'sys', 'internal', 'intranet', 'private', 'public',
+  'vpn', 'proxy', 'gateway', 'gw', 'relay', 'node', 'nodes', 'cluster',
+  'staging', 'stage', 'dev', 'devel', 'test', 'testing', 'qa',
+  'beta', 'alpha', 'demo', 'sandbox', 'preview', 'canary',
+  'local', 'localhost', 'ftp', 'sftp', 'ssh', 'git', 'repo',
+  'webhook', 'webhooks', 'callback', 'callbacks', 'ws', 'wss', 'mcp',
+  'subsite', 'subsites', 'platform', 'official', 'main', 'master', 'primary',
+  'verify', 'acme', 'letsencrypt', 'caddy', 'nginx', 'cloudflare', 'safeline',
+])
+
+export interface WildcardPrefixValidationResult {
+  valid: boolean
+  normalized: string
+  reason?: 'invalid' | 'reserved'
+}
+
+export function validateSubsiteWildcardPrefix(raw: string): WildcardPrefixValidationResult {
+  if (typeof raw !== 'string' || hasUnsafeControlOrBackslash(raw)) {
+    return { valid: false, normalized: '', reason: 'invalid' }
+  }
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized) {
+    return { valid: false, normalized: '', reason: 'invalid' }
+  }
+  if (SUBSITE_WILDCARD_RESERVED_PREFIXES.has(normalized) || normalized.startsWith('xn--')) {
+    return { valid: false, normalized, reason: 'reserved' }
+  }
+  if (normalized.length < 3 || normalized.length > 32 || !SUBSITE_WILDCARD_PREFIX_RE.test(normalized)) {
+    return { valid: false, normalized, reason: 'invalid' }
+  }
+  return { valid: true, normalized }
+}

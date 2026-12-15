@@ -58,6 +58,8 @@ func isPendingSubsiteAllowedMutation(method, fullPath, rawPath string) bool {
 			return true
 		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains":
 			return true
+		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/wildcard":
+			return true
 		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/:id/verify-dns":
 			return true
 		case method == http.MethodPost && p == "/api/v1/subsite-admin/domains/:id/check-cname":

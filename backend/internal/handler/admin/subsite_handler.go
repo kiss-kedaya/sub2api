@@ -29,22 +29,25 @@ func NewSubsiteHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteHandle
 // --- DTOs matching frontend/src/api/admin/subsites.ts 100% ---
 
 type adminSubsiteDomainDTO struct {
-	ID              int64      `json:"id"`
-	SubsiteID       int64      `json:"subsite_id"`
-	Domain          string     `json:"domain"`
-	VerifyToken     string     `json:"verify_token"`
-	TXTRecordHost   string     `json:"txt_record_host,omitempty"`
-	CnameTarget     string     `json:"cname_target,omitempty"`
-	DNSVerifiedAt   *time.Time `json:"dns_verified_at,omitempty"`
-	CertStatus      string     `json:"cert_status"`
-	CertError       *string    `json:"cert_error,omitempty"`
-	CertErrorCode   string     `json:"cert_error_code,omitempty"`
-	CertErrorStatus int        `json:"cert_error_status,omitempty"`
-	CertCheckedAt   *time.Time `json:"cert_checked_at,omitempty"`
-	IsPrimary       bool       `json:"is_primary"`
-	Status          string     `json:"status"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID                 int64      `json:"id"`
+	SubsiteID          int64      `json:"subsite_id"`
+	Domain             string     `json:"domain"`
+	DomainType         string     `json:"domain_type"`
+	WildcardBaseDomain string     `json:"wildcard_base_domain,omitempty"`
+	WildcardPrefix     string     `json:"wildcard_prefix,omitempty"`
+	VerifyToken        string     `json:"verify_token"`
+	TXTRecordHost      string     `json:"txt_record_host,omitempty"`
+	CnameTarget        string     `json:"cname_target,omitempty"`
+	DNSVerifiedAt      *time.Time `json:"dns_verified_at,omitempty"`
+	CertStatus         string     `json:"cert_status"`
+	CertError          *string    `json:"cert_error,omitempty"`
+	CertErrorCode      string     `json:"cert_error_code,omitempty"`
+	CertErrorStatus    int        `json:"cert_error_status,omitempty"`
+	CertCheckedAt      *time.Time `json:"cert_checked_at,omitempty"`
+	IsPrimary          bool       `json:"is_primary"`
+	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type adminSubsiteItemDTO struct {
@@ -79,16 +82,18 @@ type adminSubsiteItemDTO struct {
 }
 
 type adminSubsiteConfigDTO struct {
-	CnameTarget          string  `json:"cname_target"`
-	DBCnameTarget        string  `json:"db_cname_target"`
-	EnvCnameTarget       string  `json:"env_cname_target"`
-	EdgeSecretConfigured bool    `json:"edge_secret_configured"`
-	AwaitingDomainsCount int64   `json:"awaiting_domains_count"`
-	SelfApplyEnabled     bool    `json:"self_apply_enabled"`
-	AutoApprove          bool    `json:"auto_approve"`
-	MinTotalRecharged    float64 `json:"min_total_recharged"`
-	BalanceFee           float64 `json:"balance_fee"`
-	MinWithdrawalAmount  float64 `json:"min_withdrawal_amount"`
+	CnameTarget           string   `json:"cname_target"`
+	DBCnameTarget         string   `json:"db_cname_target"`
+	EnvCnameTarget        string   `json:"env_cname_target"`
+	EdgeSecretConfigured  bool     `json:"edge_secret_configured"`
+	AwaitingDomainsCount  int64    `json:"awaiting_domains_count"`
+	SelfApplyEnabled      bool     `json:"self_apply_enabled"`
+	AutoApprove           bool     `json:"auto_approve"`
+	MinTotalRecharged     float64  `json:"min_total_recharged"`
+	BalanceFee            float64  `json:"balance_fee"`
+	MinWithdrawalAmount   float64  `json:"min_withdrawal_amount"`
+	WildcardBaseDomains   []string `json:"wildcard_base_domains"`
+	WildcardMaxPerSubsite int      `json:"wildcard_max_per_subsite"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -154,23 +159,30 @@ func toAdminSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) adminS
 		v := d.CertLastError
 		certErr = &v
 	}
+	txtRecordHost := "_kedaya-verify." + d.Domain
+	if d.IsWildcard() {
+		txtRecordHost = ""
+	}
 	return adminSubsiteDomainDTO{
-		ID:              d.ID,
-		SubsiteID:       d.SubsiteID,
-		Domain:          d.Domain,
-		VerifyToken:     d.VerifyToken,
-		TXTRecordHost:   "_kedaya-verify." + d.Domain,
-		CnameTarget:     cnameTarget,
-		DNSVerifiedAt:   d.DNSVerifiedAt,
-		CertStatus:      d.CertStatus,
-		CertError:       certErr,
-		CertErrorCode:   certErrCode,
-		CertErrorStatus: certErrStatus,
-		CertCheckedAt:   d.CertCheckedAt,
-		IsPrimary:       d.IsPrimary,
-		Status:          mapAdminDomainStatus(d.Status),
-		CreatedAt:       d.CreatedAt,
-		UpdatedAt:       d.UpdatedAt,
+		ID:                 d.ID,
+		SubsiteID:          d.SubsiteID,
+		Domain:             d.Domain,
+		DomainType:         d.EffectiveDomainType(),
+		WildcardBaseDomain: d.WildcardBaseDomain,
+		WildcardPrefix:     d.WildcardPrefix,
+		VerifyToken:        d.VerifyToken,
+		TXTRecordHost:      txtRecordHost,
+		CnameTarget:        cnameTarget,
+		DNSVerifiedAt:      d.DNSVerifiedAt,
+		CertStatus:         d.CertStatus,
+		CertError:          certErr,
+		CertErrorCode:      certErrCode,
+		CertErrorStatus:    certErrStatus,
+		CertCheckedAt:      d.CertCheckedAt,
+		IsPrimary:          d.IsPrimary,
+		Status:             mapAdminDomainStatus(d.Status),
+		CreatedAt:          d.CreatedAt,
+		UpdatedAt:          d.UpdatedAt,
 	}
 }
 
@@ -293,18 +305,25 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	wildcardCfg, err := subSvc.ResolveWildcardConfigStrict(ctx)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:          effective,
-		DBCnameTarget:        dbVal,
-		EnvCnameTarget:       envVal,
-		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
-		AwaitingDomainsCount: awaitingCount,
-		SelfApplyEnabled:     selfApplyCfg.SelfApplyEnabled,
-		AutoApprove:          selfApplyCfg.AutoApprove,
-		MinTotalRecharged:    selfApplyCfg.MinTotalRecharged,
-		BalanceFee:           selfApplyCfg.BalanceFee,
-		MinWithdrawalAmount:  selfApplyCfg.MinWithdrawalAmount,
+		CnameTarget:           effective,
+		DBCnameTarget:         dbVal,
+		EnvCnameTarget:        envVal,
+		EdgeSecretConfigured:  subSvc.EdgeSecretConfigured(),
+		AwaitingDomainsCount:  awaitingCount,
+		SelfApplyEnabled:      selfApplyCfg.SelfApplyEnabled,
+		AutoApprove:           selfApplyCfg.AutoApprove,
+		MinTotalRecharged:     selfApplyCfg.MinTotalRecharged,
+		BalanceFee:            selfApplyCfg.BalanceFee,
+		MinWithdrawalAmount:   selfApplyCfg.MinWithdrawalAmount,
+		WildcardBaseDomains:   wildcardCfg.BaseDomains,
+		WildcardMaxPerSubsite: wildcardCfg.MaxPerSubsite,
 	})
 }
 
@@ -315,19 +334,22 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		CnameTarget         *string  `json:"cname_target"`
-		SelfApplyEnabled    *bool    `json:"self_apply_enabled"`
-		AutoApprove         *bool    `json:"auto_approve"`
-		MinTotalRecharged   *float64 `json:"min_total_recharged"`
-		BalanceFee          *float64 `json:"balance_fee"`
-		MinWithdrawalAmount *float64 `json:"min_withdrawal_amount"`
+		CnameTarget           *string   `json:"cname_target"`
+		SelfApplyEnabled      *bool     `json:"self_apply_enabled"`
+		AutoApprove           *bool     `json:"auto_approve"`
+		MinTotalRecharged     *float64  `json:"min_total_recharged"`
+		BalanceFee            *float64  `json:"balance_fee"`
+		MinWithdrawalAmount   *float64  `json:"min_withdrawal_amount"`
+		WildcardBaseDomains   *[]string `json:"wildcard_base_domains"`
+		WildcardMaxPerSubsite *int      `json:"wildcard_max_per_subsite"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil &&
-		req.MinTotalRecharged == nil && req.BalanceFee == nil && req.MinWithdrawalAmount == nil {
+		req.MinTotalRecharged == nil && req.BalanceFee == nil && req.MinWithdrawalAmount == nil &&
+		req.WildcardBaseDomains == nil && req.WildcardMaxPerSubsite == nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
 	}
@@ -349,7 +371,10 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	subSvc := h.consoleSvc.SubsiteService()
-	updated, err := subSvc.UpdateAdminSubsiteConfig(ctx, req.CnameTarget, selfApplyUpdate)
+	updated, err := subSvc.UpdateAdminSubsiteConfigWithWildcard(ctx, req.CnameTarget, selfApplyUpdate, service.SubsiteWildcardConfigUpdate{
+		BaseDomains:   req.WildcardBaseDomains,
+		MaxPerSubsite: req.WildcardMaxPerSubsite,
+	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -357,16 +382,18 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:          updated.EffectiveCnameTarget,
-		DBCnameTarget:        updated.DBCnameTarget,
-		EnvCnameTarget:       updated.EnvCnameTarget,
-		EdgeSecretConfigured: subSvc.EdgeSecretConfigured(),
-		AwaitingDomainsCount: awaitingCount,
-		SelfApplyEnabled:     updated.SelfApplyConfig.SelfApplyEnabled,
-		AutoApprove:          updated.SelfApplyConfig.AutoApprove,
-		MinTotalRecharged:    updated.SelfApplyConfig.MinTotalRecharged,
-		BalanceFee:           updated.SelfApplyConfig.BalanceFee,
-		MinWithdrawalAmount:  updated.SelfApplyConfig.MinWithdrawalAmount,
+		CnameTarget:           updated.EffectiveCnameTarget,
+		DBCnameTarget:         updated.DBCnameTarget,
+		EnvCnameTarget:        updated.EnvCnameTarget,
+		EdgeSecretConfigured:  subSvc.EdgeSecretConfigured(),
+		AwaitingDomainsCount:  awaitingCount,
+		SelfApplyEnabled:      updated.SelfApplyConfig.SelfApplyEnabled,
+		AutoApprove:           updated.SelfApplyConfig.AutoApprove,
+		MinTotalRecharged:     updated.SelfApplyConfig.MinTotalRecharged,
+		BalanceFee:            updated.SelfApplyConfig.BalanceFee,
+		MinWithdrawalAmount:   updated.SelfApplyConfig.MinWithdrawalAmount,
+		WildcardBaseDomains:   updated.WildcardBaseDomains,
+		WildcardMaxPerSubsite: updated.WildcardMaxPerSubsite,
 	})
 }
 

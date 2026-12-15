@@ -647,6 +647,13 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyMaxOutputTokensCapEnabled] = strconv.FormatBool(settings.MaxOutputTokensCapEnabled)
 	updates[SettingKeyMaxOutputTokensGlobalCap] = strconv.Itoa(maxOutGlobalCap)
 
+	normalizedChangelog, err := NormalizeReleaseChangelogSettingJSON(settings.ReleaseChangelog)
+	if err != nil {
+		return nil, err
+	}
+	settings.ReleaseChangelog = normalizedChangelog
+	updates[SettingKeyReleaseChangelog] = normalizedChangelog
+
 	return updates, nil
 }
 

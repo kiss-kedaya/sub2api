@@ -906,3 +906,51 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	require.Equal(t, "false", settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled])
 	require.Equal(t, "99", settingRepo.values[service.SettingKeySubsiteApplyBalanceFee])
 }
+
+func TestSubsiteHandler_Config_WildcardBaseDomainsValidationAndPersistence(t *testing.T) {
+	settingRepo := &fakeAdminSettingRepo{
+		values: map[string]string{
+			service.SettingKeyFrontendURL: "https://main.brand.com",
+		},
+	}
+	cfg := &config.Config{}
+	cfg.Server.FrontendURL = "https://main.brand.com"
+	cfg.Subsite.CnameTarget = "edge.neutral-edge.net"
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	repo := &fakeAdminSubsiteRepo{
+		subsites: map[int64]*service.Subsite{},
+		domains:  map[int64]*service.SubsiteDomain{},
+		wallets:  map[int64]service.SubsiteWallet{},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteHandler(consoleSvc)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.GET("/config", h.GetConfig)
+	g.PUT("/config", h.UpdateConfig)
+
+	// Rejects main-site root / subdomain overlap.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"wildcard_base_domains":["sites.brand.com"]}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_WILDCARD_BASE_DOMAIN_MAIN_SITE")
+
+	// Saves neutral isolated wildcard base domain + quota.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"wildcard_base_domains":["sites.neutral-sub.net"],"wildcard_max_per_subsite":2}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"wildcard_base_domains":["sites.neutral-sub.net"]`)
+	require.Contains(t, w.Body.String(), `"wildcard_max_per_subsite":2`)
+
+	// GET /config returns persisted values.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"wildcard_base_domains":["sites.neutral-sub.net"]`)
+	require.Contains(t, w.Body.String(), `"wildcard_max_per_subsite":2`)
+}

@@ -563,6 +563,17 @@
             />
           </div>
 
+          <!-- 1-Click Neutral Wildcard Subdomain Provisioning Card (when enabled by platform admin) -->
+          <SubsiteWildcardDomainCard
+            v-if="wildcardBaseDomains.length > 0"
+            ref="wildcardCardRef"
+            :base-domains="wildcardBaseDomains"
+            :max-per-subsite="wildcardMaxPerSubsite"
+            :used-count="wildcardUsedCount"
+            :claiming="claimingWildcardDomain"
+            @claim="handleClaimWildcardDomain"
+          />
+
           <!-- Inline Step-by-Step Domain Binding & Troubleshooting Wizard -->
           <div
             ref="domainWizardCardRef"
@@ -1295,6 +1306,15 @@
                       {{ t('subsiteAdmin.domains.primaryBadge') }}
                     </UBadge>
                     <UBadge
+                      v-if="row.domain_type === 'wildcard'"
+                      color="info"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`domain-wildcard-badge-${row.id}`"
+                    >
+                      {{ t('subsiteAdmin.domains.wildcard.badge') }}
+                    </UBadge>
+                    <UBadge
                       v-if="activeWizardDomainId === row.id && domainNeedsOnboardingWizard(row)"
                       color="primary"
                       variant="outline"
@@ -1308,6 +1328,15 @@
 
                 <template #cell-dnsRecord="{ row }">
                   <div
+                    v-if="row.domain_type === 'wildcard'"
+                    class="flex items-center gap-1.5 text-xs text-muted"
+                    :data-testid="`domain-wildcard-dns-${row.id}`"
+                  >
+                    <UIcon name="i-lucide-sparkles" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    <span>{{ t('subsiteAdmin.domains.wildcard.managedNoDns') }}</span>
+                  </div>
+                  <div
+                    v-else
                     :class="[
                       'space-y-2 whitespace-normal break-words text-xs',
                       isDomainDnsExpanded(row.id) ? 'w-full min-w-[290px] sm:min-w-[340px] max-w-[420px]' : 'max-w-48',
@@ -1473,6 +1502,16 @@
                       />
                     </template>
                     <UButton
+                      v-if="row.status === 'active' && !row.is_primary"
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      :loading="settingPrimaryDomainId === row.id"
+                      :label="t('subsiteAdmin.domains.wildcard.setPrimary')"
+                      :data-testid="`set-primary-domain-${row.id}`"
+                      @click="handleSetPrimaryDomain(row)"
+                    />
+                    <UButton
                       v-if="domainNeedsOnboardingWizard(row)"
                       size="xs"
                       color="neutral"
@@ -1549,6 +1588,15 @@
                     <div class="flex flex-wrap items-center gap-1.5">
                       <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                         {{ t('subsiteAdmin.domains.primaryBadge') }}
+                      </UBadge>
+                      <UBadge
+                        v-if="row.domain_type === 'wildcard'"
+                        color="info"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`domain-wildcard-badge-${row.id}`"
+                      >
+                        {{ t('subsiteAdmin.domains.wildcard.badge') }}
                       </UBadge>
                       <UBadge
                         v-if="activeWizardDomainId === row.id && domainNeedsOnboardingWizard(row)"
@@ -1630,7 +1678,10 @@
                 </div>
 
                 <!-- Row 4: Full-Width Expandable DNS Record Panel (No Overflow) -->
-                <div class="space-y-2">
+                <div v-if="row.domain_type === 'wildcard'" class="rounded-xl border border-default bg-elevated/35 px-3 py-2 text-xs text-muted">
+                  {{ t('subsiteAdmin.domains.wildcard.managedNoDns') }}
+                </div>
+                <div v-else class="space-y-2">
                   <button
                     type="button"
                     class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-default bg-elevated/35 px-3 py-2 text-xs font-medium text-default transition-colors hover:bg-elevated"
@@ -1818,6 +1869,17 @@
                       @click="copyValue(safeDomainHttpsHref(row.domain))"
                     />
                   </template>
+                  <UButton
+                    v-if="row.status === 'active' && !row.is_primary"
+                    size="sm"
+                    color="neutral"
+                    variant="outline"
+                    class="col-span-2 justify-center"
+                    :loading="settingPrimaryDomainId === row.id"
+                    :label="t('subsiteAdmin.domains.wildcard.setPrimary')"
+                    :data-testid="`set-primary-domain-${row.id}`"
+                    @click="handleSetPrimaryDomain(row)"
+                  />
                 </div>
               </div>
             </div>
@@ -4629,6 +4691,7 @@ const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
 ])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
+import SubsiteWildcardDomainCard from '@/components/user/subsite/SubsiteWildcardDomainCard.vue'
 import SubsiteUserFundingBreakdownCell from '@/components/user/subsite/SubsiteUserFundingBreakdownCell.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -5068,6 +5131,12 @@ const domains = ref<SubsiteDomain[]>([])
 const domainsLoading = ref(false)
 const domainsLoaded = ref(false)
 const domainCnameTarget = ref('')
+const wildcardBaseDomains = ref<string[]>([])
+const wildcardMaxPerSubsite = ref(1)
+const wildcardUsedCount = ref(0)
+const claimingWildcardDomain = ref(false)
+const settingPrimaryDomainId = ref<number | null>(null)
+const wildcardCardRef = ref<{ resetPrefix: () => void } | null>(null)
 const newDomainInput = ref('')
 const newDomainPrimary = ref(false)
 const wizardStep = ref<1 | 2 | 3>(1)
@@ -5551,6 +5620,15 @@ function loadDomains(): Promise<void> {
       const res = await subsiteAdminAPI.listDomains()
       domains.value = res.items
       domainCnameTarget.value = res.cname_target || ''
+      wildcardBaseDomains.value = Array.isArray(res.wildcard_base_domains) ? res.wildcard_base_domains : []
+      wildcardMaxPerSubsite.value =
+        typeof res.wildcard_max_per_subsite === 'number' && res.wildcard_max_per_subsite > 0
+          ? res.wildcard_max_per_subsite
+          : 1
+      wildcardUsedCount.value =
+        typeof res.wildcard_used_count === 'number'
+          ? res.wildcard_used_count
+          : res.items.filter((d) => d.domain_type === 'wildcard').length
       domainsLoaded.value = true
       erroredCountSource.value = 'domains'
       syncWizardStateWithServerDomains()
@@ -5612,6 +5690,37 @@ async function handleAddDomain() {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     addingDomain.value = false
+  }
+}
+
+async function handleClaimWildcardDomain(payload: { prefix: string; base_domain: string; is_primary: boolean }) {
+  claimingWildcardDomain.value = true
+  try {
+    const created = await subsiteAdminAPI.claimWildcardDomain(payload)
+    wildcardCardRef.value?.resetPrefix()
+    appStore.showSuccess(t('subsiteAdmin.domains.wildcard.claimSuccess', { domain: created.domain }))
+    await loadDomains()
+    await loadOverview()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    claimingWildcardDomain.value = false
+  }
+}
+
+async function handleSetPrimaryDomain(dom: SubsiteDomain) {
+  settingPrimaryDomainId.value = dom.id
+  try {
+    await subsiteAdminAPI.setPrimaryDomain(dom.id)
+    appStore.showSuccess(t('subsiteAdmin.domains.wildcard.setPrimarySuccess', { domain: dom.domain }))
+    await loadDomains()
+    await loadOverview()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    settingPrimaryDomainId.value = null
   }
 }
 

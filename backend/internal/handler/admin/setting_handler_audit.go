@@ -705,6 +705,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.MaxOutputTokensGlobalCap != after.MaxOutputTokensGlobalCap {
 		changed = append(changed, service.SettingKeyMaxOutputTokensGlobalCap)
 	}
+	if before.ReleaseChangelog != after.ReleaseChangelog {
+		changed = append(changed, service.SettingKeyReleaseChangelog)
+	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
 	}

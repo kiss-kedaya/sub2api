@@ -117,18 +117,21 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 }
 
 type SubsiteDomain struct {
-	ID            int64      `json:"id"`
-	SubsiteID     int64      `json:"subsite_id"`
-	Domain        string     `json:"domain"`
-	VerifyToken   string     `json:"verify_token"`
-	DNSVerifiedAt *time.Time `json:"dns_verified_at,omitempty"`
-	CertStatus    string     `json:"cert_status"`
-	CertLastError string     `json:"cert_last_error,omitempty"`
-	CertCheckedAt *time.Time `json:"cert_checked_at,omitempty"`
-	IsPrimary     bool       `json:"is_primary"`
-	Status        string     `json:"status"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID                 int64      `json:"id"`
+	SubsiteID          int64      `json:"subsite_id"`
+	Domain             string     `json:"domain"`
+	DomainType         string     `json:"domain_type"`
+	WildcardBaseDomain string     `json:"wildcard_base_domain,omitempty"`
+	WildcardPrefix     string     `json:"wildcard_prefix,omitempty"`
+	VerifyToken        string     `json:"verify_token"`
+	DNSVerifiedAt      *time.Time `json:"dns_verified_at,omitempty"`
+	CertStatus         string     `json:"cert_status"`
+	CertLastError      string     `json:"cert_last_error,omitempty"`
+	CertCheckedAt      *time.Time `json:"cert_checked_at,omitempty"`
+	IsPrimary          bool       `json:"is_primary"`
+	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type SubsiteGroupConfig struct {
@@ -751,10 +754,12 @@ type SubmitSubsiteApplicationAtomicInput struct {
 }
 
 type AdminSubsiteConfigResult struct {
-	EffectiveCnameTarget string
-	DBCnameTarget        string
-	EnvCnameTarget       string
-	SelfApplyConfig      SubsiteSelfApplyConfig
+	EffectiveCnameTarget  string
+	DBCnameTarget         string
+	EnvCnameTarget        string
+	SelfApplyConfig       SubsiteSelfApplyConfig
+	WildcardBaseDomains   []string
+	WildcardMaxPerSubsite int
 }
 
 // subsiteOwnerMembershipCleaner is an optional SubsiteRepository extension
@@ -1346,14 +1351,29 @@ func (s *SubsiteService) UpdateSelfApplyConfig(ctx context.Context, input Subsit
 // UpdateAdminSubsiteConfig validates and persists CNAME target and self-application
 // settings in one atomic batch write without any post-write fallible read.
 func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarget *string, selfApply SubsiteSelfApplyConfigUpdate) (AdminSubsiteConfigResult, error) {
+	return s.UpdateAdminSubsiteConfigWithWildcard(ctx, cnameTarget, selfApply, SubsiteWildcardConfigUpdate{})
+}
+
+// UpdateAdminSubsiteConfigWithWildcard validates and persists CNAME target, self-application,
+// and isolated neutral wildcard base-domain settings atomically.
+func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
+	ctx context.Context,
+	cnameTarget *string,
+	selfApply SubsiteSelfApplyConfigUpdate,
+	wildcard SubsiteWildcardConfigUpdate,
+) (AdminSubsiteConfigResult, error) {
 	if s == nil || s.settingService == nil {
 		return AdminSubsiteConfigResult{}, ErrServiceUnavailable
 	}
 	if err := ValidateSelfApplyConfigUpdate(selfApply); err != nil {
 		return AdminSubsiteConfigResult{}, err
 	}
+	validatedWildcardDomains, validatedWildcardMax, err := s.ValidateWildcardConfigUpdate(ctx, wildcard)
+	if err != nil {
+		return AdminSubsiteConfigResult{}, err
+	}
 
-	updates := make(map[string]string, 4)
+	updates := make(map[string]string, 8)
 	envVal := s.envCnameTarget()
 	var effective, dbVal string
 
@@ -1381,12 +1401,31 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 		}
 	}
 
+	// Ensure newly configured wildcard base domains do not collide with the effective CNAME target
+	// being saved in the same request.
+	if wildcard.BaseDomains != nil && effective != "" {
+		for _, base := range validatedWildcardDomains {
+			if base == effective || strings.HasSuffix(base, "."+effective) || strings.HasSuffix(effective, "."+base) {
+				return AdminSubsiteConfigResult{}, ErrSubsiteWildcardBaseDomainMainSite
+			}
+		}
+	}
+
 	var selfApplyCfg SubsiteSelfApplyConfig
 	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil ||
 		selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil ||
 		selfApply.MinWithdrawalAmount == nil {
 		var err error
 		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
+		if err != nil {
+			return AdminSubsiteConfigResult{}, err
+		}
+	}
+
+	var wildcardCfg SubsiteWildcardConfig
+	if wildcard.BaseDomains == nil || wildcard.MaxPerSubsite == nil {
+		var err error
+		wildcardCfg, err = s.ResolveWildcardConfigStrict(ctx)
 		if err != nil {
 			return AdminSubsiteConfigResult{}, err
 		}
@@ -1415,6 +1454,14 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 		selfApplyCfg.MinWithdrawalAmount, _ = dec.Float64()
 		updates[SettingKeySubsiteMinWithdrawalAmount] = dec.String()
 	}
+	if wildcard.BaseDomains != nil {
+		wildcardCfg.BaseDomains = validatedWildcardDomains
+		updates[SettingKeySubsiteWildcardBaseDomains] = marshalWildcardBaseDomains(validatedWildcardDomains)
+	}
+	if validatedWildcardMax != nil {
+		wildcardCfg.MaxPerSubsite = *validatedWildcardMax
+		updates[SettingKeySubsiteWildcardMaxPerSubsite] = strconv.Itoa(*validatedWildcardMax)
+	}
 
 	if len(updates) > 0 {
 		if err := s.settingService.SetRawSettings(ctx, updates); err != nil {
@@ -1423,11 +1470,16 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 		s.InvalidateCaches(ctx)
 	}
 
+	if wildcardCfg.BaseDomains == nil {
+		wildcardCfg.BaseDomains = []string{}
+	}
 	return AdminSubsiteConfigResult{
-		EffectiveCnameTarget: effective,
-		DBCnameTarget:        dbVal,
-		EnvCnameTarget:       envVal,
-		SelfApplyConfig:      selfApplyCfg,
+		EffectiveCnameTarget:  effective,
+		DBCnameTarget:         dbVal,
+		EnvCnameTarget:        envVal,
+		SelfApplyConfig:       selfApplyCfg,
+		WildcardBaseDomains:   wildcardCfg.BaseDomains,
+		WildcardMaxPerSubsite: wildcardCfg.MaxPerSubsite,
 	}, nil
 }
 
@@ -1956,14 +2008,22 @@ func (s *SubsiteService) CheckTLSAsk(ctx context.Context, rawDomain string) erro
 		return ErrSubsiteTLSAskDenied
 	}
 
-	// Gate 3: DNS ownership check (_kedaya-verify.<domain>. TXT record).
+	// Gate 3: Ownership check. Managed wildcard subdomains are pre-verified by the
+	// platform and re-checked against active neutral wildcard base-domain policy;
+	// custom domains must still pass live DNS verification.
 	if dom.DNSVerifiedAt == nil {
 		return ErrSubsiteTLSAskDenied
 	}
-	cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
-	_, verified, dnsErr := VerifySubsiteDomainDNS(ctx, s.dnsResolver, domain, dom.VerifyToken, cnameTarget)
-	if dnsErr != nil || !verified {
-		return ErrSubsiteTLSAskDenied
+	if dom.IsWildcard() {
+		if !s.isActiveWildcardDomainEligibleForTLS(ctx, dom) {
+			return ErrSubsiteTLSAskDenied
+		}
+	} else {
+		cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
+		_, verified, dnsErr := VerifySubsiteDomainDNS(ctx, s.dnsResolver, domain, dom.VerifyToken, cnameTarget)
+		if dnsErr != nil || !verified {
+			return ErrSubsiteTLSAskDenied
+		}
 	}
 
 	// Gate 4: Redis rate limits (per-domain 24h + global 1m) — fail-closed if limiter is absent.
@@ -2365,7 +2425,7 @@ func (s *SubsiteService) AddDomain(ctx context.Context, subsiteID int64, rawDoma
 	if err != nil {
 		return nil, err
 	}
-	if s.isReservedDomain(ctx, domain) {
+	if s.isReservedDomain(ctx, domain) || s.matchesConfiguredWildcardBase(ctx, domain) {
 		return nil, ErrSubsiteDomainReserved
 	}
 	tokenBytes := make([]byte, 16)
@@ -2375,6 +2435,7 @@ func (s *SubsiteService) AddDomain(ctx context.Context, subsiteID int64, rawDoma
 	dom := &SubsiteDomain{
 		SubsiteID:   subsiteID,
 		Domain:      domain,
+		DomainType:  SubsiteDomainTypeCustom,
 		VerifyToken: "kv-" + hex.EncodeToString(tokenBytes),
 		CertStatus:  SubsiteCertStatusPendingDNS,
 		Status:      SubsiteDomainStatusPendingDNS,
@@ -2399,6 +2460,12 @@ func (s *SubsiteService) VerifyDomainDNS(ctx context.Context, subsiteID, domainI
 	}
 	if dom.Status == SubsiteDomainStatusRevoked || dom.Status == SubsiteDomainStatusDisabled {
 		return nil, "", ErrSubsiteDomainNotVerified
+	}
+	if dom.IsWildcard() {
+		if !s.isActiveWildcardDomainEligibleForTLS(ctx, dom) {
+			return nil, "", ErrSubsiteDomainNotVerified
+		}
+		return dom, "wildcard", nil
 	}
 	cnameTarget, _, _ := s.ResolveCnameTarget(ctx)
 	method, verified, dnsErr := VerifySubsiteDomainDNS(ctx, s.dnsResolver, dom.Domain, dom.VerifyToken, cnameTarget)

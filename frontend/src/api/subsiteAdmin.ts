@@ -50,6 +50,7 @@ import type {
 export type SubsiteStatus = 'pending' | 'active' | 'suspended' | 'closed'
 export type SubsiteRebateMode = 'spread_only' | 'hybrid'
 export type SubsiteDomainStatus = 'pending' | 'dns_verified' | 'active' | 'disabled'
+export type SubsiteDomainType = 'custom' | 'wildcard'
 export type SubsiteCertStatus = 'pending_dns' | 'pending_cert' | 'active' | 'error'
 export type SubsiteCommissionStatus = 'frozen' | 'thawed' | 'settled' | 'reversed'
 export type SubsiteDomainErrorCode =
@@ -151,6 +152,9 @@ export interface SubsiteDomain {
   id: number
   subsite_id: number
   domain: string
+  domain_type?: SubsiteDomainType
+  wildcard_base_domain?: string
+  wildcard_prefix?: string
   verify_token: string
   txt_record_host?: string
   cname_target?: string
@@ -700,18 +704,54 @@ export async function updateBrand(payload: Partial<SubsiteBrandConfig>): Promise
   return data
 }
 
-export async function listDomains(): Promise<{ items: SubsiteDomain[]; cname_target?: string }> {
-  const { data } = await apiClient.get<{ items?: SubsiteDomain[]; cname_target?: string } | SubsiteDomain[]>(
-    '/subsite-admin/domains',
-  )
+export interface SubsiteDomainListResponse {
+  items: SubsiteDomain[]
+  cname_target?: string
+  wildcard_base_domains?: string[]
+  wildcard_max_per_subsite?: number
+  wildcard_used_count?: number
+}
+
+export async function listDomains(): Promise<SubsiteDomainListResponse> {
+  const { data } = await apiClient.get<
+    | {
+        items?: SubsiteDomain[]
+        cname_target?: string
+        wildcard_base_domains?: string[]
+        wildcard_max_per_subsite?: number
+        wildcard_used_count?: number
+      }
+    | SubsiteDomain[]
+  >('/subsite-admin/domains')
   if (Array.isArray(data)) {
     return { items: data }
   }
-  return { items: Array.isArray(data?.items) ? data.items : [], cname_target: data?.cname_target }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    cname_target: data?.cname_target,
+    wildcard_base_domains: Array.isArray(data?.wildcard_base_domains) ? data.wildcard_base_domains : [],
+    wildcard_max_per_subsite:
+      typeof data?.wildcard_max_per_subsite === 'number' ? data.wildcard_max_per_subsite : undefined,
+    wildcard_used_count: typeof data?.wildcard_used_count === 'number' ? data.wildcard_used_count : undefined,
+  }
 }
 
 export async function addDomain(payload: { domain: string; is_primary?: boolean }): Promise<SubsiteDomain> {
   const { data } = await apiClient.post<SubsiteDomain>('/subsite-admin/domains', payload)
+  return data
+}
+
+export async function claimWildcardDomain(payload: {
+  prefix: string
+  base_domain?: string
+  is_primary?: boolean
+}): Promise<SubsiteDomain> {
+  const { data } = await apiClient.post<SubsiteDomain>('/subsite-admin/domains/wildcard', payload)
+  return data
+}
+
+export async function setPrimaryDomain(id: number): Promise<SubsiteDomain> {
+  const { data } = await apiClient.post<SubsiteDomain>(`/subsite-admin/domains/${id}/primary`)
   return data
 }
 
@@ -3131,6 +3171,8 @@ export const subsiteAdminAPI = {
   updateBrand,
   listDomains,
   addDomain,
+  claimWildcardDomain,
+  setPrimaryDomain,
   verifyDomainDNS,
   checkDomainCNAME,
   checkDomainHTTPS,

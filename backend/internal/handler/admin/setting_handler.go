@@ -462,6 +462,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		MaxOutputTokensCapEnabled: settings.MaxOutputTokensCapEnabled,
 		MaxOutputTokensGlobalCap:  settings.MaxOutputTokensGlobalCap,
+		ReleaseChangelog:          settings.ReleaseChangelog,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

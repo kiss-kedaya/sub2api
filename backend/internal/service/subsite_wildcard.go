@@ -1,0 +1,475 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"golang.org/x/net/publicsuffix"
+)
+
+const (
+	subsiteWildcardPrefixMinLen = 3
+	subsiteWildcardPrefixMaxLen = 32
+)
+
+var subsiteWildcardPrefixRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$`)
+
+// subsiteWildcardReservedPrefixes blocks infrastructure, platform, auth, payment,
+// regional edge, and well-known labels from being claimed as subsite wildcard prefixes.
+var subsiteWildcardReservedPrefixes = map[string]struct{}{
+	"www": {}, "api": {}, "admin": {}, "mail": {}, "email": {}, "smtp": {},
+	"imap": {}, "pop": {}, "pop3": {}, "mx": {}, "ns": {}, "ns1": {}, "ns2": {},
+	"dns": {}, "edge": {}, "cf": {}, "cdn": {}, "cdn1": {}, "cdn2": {},
+	"static": {}, "assets": {}, "img": {}, "image": {}, "images": {}, "media": {},
+	"files": {}, "file": {}, "upload": {}, "uploads": {}, "download": {},
+	"us": {}, "eu": {}, "uk": {}, "cn": {}, "hk": {}, "jp": {}, "sg": {}, "kr": {}, "au": {},
+	"app": {}, "apps": {}, "web": {}, "site": {}, "portal": {}, "panel": {},
+	"console": {}, "dashboard": {}, "manage": {}, "manager": {}, "control": {},
+	"pay": {}, "payment": {}, "payments": {}, "billing": {}, "checkout": {}, "invoice": {}, "order": {}, "orders": {},
+	"auth": {}, "oauth": {}, "sso": {}, "login": {}, "signin": {}, "signup": {}, "register": {}, "account": {}, "accounts": {},
+	"status": {}, "health": {}, "metrics": {}, "monitor": {}, "monitoring": {}, "ops": {},
+	"docs": {}, "doc": {}, "help": {}, "support": {}, "ticket": {}, "tickets": {}, "faq": {},
+	"blog": {}, "news": {}, "about": {}, "legal": {}, "privacy": {}, "terms": {}, "security": {}, "abuse": {},
+	"postmaster": {}, "hostmaster": {}, "webmaster": {}, "administrator": {}, "root": {},
+	"system": {}, "sys": {}, "internal": {}, "intranet": {}, "private": {}, "public": {},
+	"vpn": {}, "proxy": {}, "gateway": {}, "gw": {}, "relay": {}, "node": {}, "nodes": {}, "cluster": {},
+	"staging": {}, "stage": {}, "dev": {}, "devel": {}, "test": {}, "testing": {}, "qa": {},
+	"beta": {}, "alpha": {}, "demo": {}, "sandbox": {}, "preview": {}, "canary": {},
+	"local": {}, "localhost": {}, "ftp": {}, "sftp": {}, "ssh": {}, "git": {}, "repo": {},
+	"webhook": {}, "webhooks": {}, "callback": {}, "callbacks": {}, "ws": {}, "wss": {}, "mcp": {},
+	"subsite": {}, "subsites": {}, "platform": {}, "official": {}, "main": {}, "master": {}, "primary": {},
+	"verify": {}, "acme": {}, "letsencrypt": {}, "caddy": {}, "nginx": {}, "cloudflare": {}, "safeline": {},
+}
+
+// SubsiteWildcardConfig describes the platform-wide neutral wildcard base-domain settings.
+type SubsiteWildcardConfig struct {
+	BaseDomains   []string
+	MaxPerSubsite int
+}
+
+// SubsiteWildcardConfigUpdate carries optional updates for admin wildcard config saves.
+type SubsiteWildcardConfigUpdate struct {
+	BaseDomains   *[]string
+	MaxPerSubsite *int
+}
+
+// subsiteWildcardDomainCreator is an optional SubsiteRepository extension that
+// enforces per-subsite wildcard quota and primary-domain toggling inside a single DB transaction.
+type subsiteWildcardDomainCreator interface {
+	CreateWildcardDomainAtomic(ctx context.Context, domain *SubsiteDomain, maxPerSubsite int, setPrimaryIfEmpty bool) error
+}
+
+// EffectiveDomainType returns "wildcard" for managed wildcard subdomains and "custom" otherwise.
+func (d *SubsiteDomain) EffectiveDomainType() string {
+	if d != nil && strings.EqualFold(strings.TrimSpace(d.DomainType), SubsiteDomainTypeWildcard) {
+		return SubsiteDomainTypeWildcard
+	}
+	return SubsiteDomainTypeCustom
+}
+
+// IsWildcard reports whether this domain row is a platform-provisioned wildcard subdomain.
+func (d *SubsiteDomain) IsWildcard() bool {
+	return d.EffectiveDomainType() == SubsiteDomainTypeWildcard
+}
+
+// ValidateWildcardPrefix strictly validates a user-chosen wildcard subdomain prefix.
+// Rules: lowercase [a-z0-9-], length 3..32, no leading/trailing hyphen, no xn-- punycode prefix,
+// and not in the reserved infrastructure/platform blocklist.
+func ValidateWildcardPrefix(raw string) (string, error) {
+	if hasUnsafeSubsiteChars(raw) {
+		return "", ErrSubsiteWildcardPrefixInvalid
+	}
+	prefix := strings.ToLower(strings.TrimSpace(raw))
+	if _, reserved := subsiteWildcardReservedPrefixes[prefix]; reserved {
+		return "", ErrSubsiteWildcardPrefixReserved
+	}
+	if len(prefix) < subsiteWildcardPrefixMinLen || len(prefix) > subsiteWildcardPrefixMaxLen {
+		return "", ErrSubsiteWildcardPrefixInvalid
+	}
+	if !subsiteWildcardPrefixRe.MatchString(prefix) {
+		return "", ErrSubsiteWildcardPrefixInvalid
+	}
+	if strings.HasPrefix(prefix, "xn--") {
+		return "", ErrSubsiteWildcardPrefixReserved
+	}
+	return prefix, nil
+}
+
+// domainsShareRegistrableRoot returns true if hostA and hostB are equal, nested subdomains
+// of one another, or share the same registrable eTLD+1 root domain (preventing root-domain
+// cookie & reputation blast-radius between the main site and subsite wildcard domains).
+func domainsShareRegistrableRoot(hostA, hostB string) bool {
+	a := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostA), "."))
+	b := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostB), "."))
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b || strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a) {
+		return true
+	}
+	rootA, errA := publicsuffix.EffectiveTLDPlusOne(a)
+	rootB, errB := publicsuffix.EffectiveTLDPlusOne(b)
+	if errA == nil && errB == nil && rootA != "" && rootA == rootB {
+		return true
+	}
+	return false
+}
+
+func (s *SubsiteService) isConflictingWildcardBaseDomain(ctx context.Context, normalizedBase string) bool {
+	if s == nil || normalizedBase == "" {
+		return false
+	}
+	if s.cfg != nil {
+		for _, reserved := range s.cfg.Subsite.ReservedDomains {
+			candidate := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(reserved), ".")), "*.")
+			if domainsShareRegistrableRoot(normalizedBase, candidate) {
+				return true
+			}
+		}
+		if host := extractHostFromURLString(s.cfg.Server.FrontendURL); host != "" && domainsShareRegistrableRoot(normalizedBase, host) {
+			return true
+		}
+	}
+	if cnameTarget, _, _ := s.ResolveCnameTarget(ctx); cnameTarget != "" {
+		if normalizedBase == cnameTarget ||
+			strings.HasSuffix(normalizedBase, "."+cnameTarget) ||
+			strings.HasSuffix(cnameTarget, "."+normalizedBase) {
+			return true
+		}
+	}
+	if s.settingService != nil {
+		if host := extractHostFromURLString(s.settingService.GetFrontendURL(ctx)); host != "" && domainsShareRegistrableRoot(normalizedBase, host) {
+			return true
+		}
+		if pub, err := s.settingService.GetPublicSettings(context.Background()); err == nil && pub != nil {
+			if host := extractHostFromURLString(pub.APIBaseURL); host != "" && domainsShareRegistrableRoot(normalizedBase, host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseSubsiteWildcardBaseDomainsRaw(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return []string{}
+	}
+	var parsed []string
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		// Fallback for manual comma/newline-separated setting values.
+		parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '\n' || r == '\r' || r == ';'
+		})
+		parsed = parts
+	}
+	seen := make(map[string]struct{}, len(parsed))
+	out := make([]string, 0, len(parsed))
+	for _, entry := range parsed {
+		norm, err := NormalizeSubsiteDomain(entry)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+		if len(out) >= SubsiteMaxWildcardBaseDomains {
+			break
+		}
+	}
+	return out
+}
+
+func parseSubsiteWildcardMaxPerSubsite(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return SubsiteDefaultWildcardMaxPerSubsite
+	}
+	v, err := strconv.Atoi(trimmed)
+	if err != nil || v < SubsiteMinWildcardMaxPerSubsite || v > SubsiteMaxWildcardMaxPerSubsite {
+		slog.Warn("subsite wildcard_max_per_subsite invalid; falling back to default", "raw", trimmed, "default", SubsiteDefaultWildcardMaxPerSubsite)
+		return SubsiteDefaultWildcardMaxPerSubsite
+	}
+	return v
+}
+
+// ResolveWildcardConfigStrict reads the platform-wide wildcard base-domain settings
+// directly from the settings store and strips any domain that now conflicts with
+// main-site or reserved domains (fail-closed defense-in-depth).
+func (s *SubsiteService) ResolveWildcardConfigStrict(ctx context.Context) (SubsiteWildcardConfig, error) {
+	out := SubsiteWildcardConfig{
+		BaseDomains:   []string{},
+		MaxPerSubsite: SubsiteDefaultWildcardMaxPerSubsite,
+	}
+	if s == nil || s.settingService == nil {
+		return out, nil
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteWildcardBaseDomains); err != nil {
+		return out, err
+	} else if found {
+		candidates := parseSubsiteWildcardBaseDomainsRaw(raw)
+		safe := make([]string, 0, len(candidates))
+		for _, base := range candidates {
+			if s.isConflictingWildcardBaseDomain(ctx, base) {
+				continue
+			}
+			safe = append(safe, base)
+		}
+		out.BaseDomains = safe
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteWildcardMaxPerSubsite); err != nil {
+		return out, err
+	} else if found {
+		out.MaxPerSubsite = parseSubsiteWildcardMaxPerSubsite(raw)
+	}
+	return out, nil
+}
+
+// ValidateWildcardConfigUpdate validates admin wildcard base-domain configuration updates.
+func (s *SubsiteService) ValidateWildcardConfigUpdate(ctx context.Context, input SubsiteWildcardConfigUpdate) ([]string, *int, error) {
+	var normalizedDomains []string
+	if input.BaseDomains != nil {
+		rawList := *input.BaseDomains
+		if len(rawList) > SubsiteMaxWildcardBaseDomains {
+			return nil, nil, infraerrors.BadRequest(
+				"INVALID_WILDCARD_BASE_DOMAINS",
+				fmt.Sprintf("wildcard_base_domains supports at most %d domains", SubsiteMaxWildcardBaseDomains),
+			)
+		}
+		seen := make(map[string]struct{}, len(rawList))
+		normalizedDomains = make([]string, 0, len(rawList))
+		for _, item := range rawList {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			norm, err := NormalizeSubsiteDomain(trimmed)
+			if err != nil {
+				return nil, nil, ErrSubsiteWildcardBaseDomainInvalid
+			}
+			if s.isConflictingWildcardBaseDomain(ctx, norm) {
+				return nil, nil, ErrSubsiteWildcardBaseDomainMainSite
+			}
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			seen[norm] = struct{}{}
+			normalizedDomains = append(normalizedDomains, norm)
+		}
+	}
+	var maxPer *int
+	if input.MaxPerSubsite != nil {
+		v := *input.MaxPerSubsite
+		if v < SubsiteMinWildcardMaxPerSubsite || v > SubsiteMaxWildcardMaxPerSubsite {
+			return nil, nil, infraerrors.BadRequest(
+				"INVALID_WILDCARD_MAX_PER_SUBSITE",
+				fmt.Sprintf("wildcard_max_per_subsite must be between %d and %d", SubsiteMinWildcardMaxPerSubsite, SubsiteMaxWildcardMaxPerSubsite),
+			)
+		}
+		maxPer = &v
+	}
+	return normalizedDomains, maxPer, nil
+}
+
+func marshalWildcardBaseDomains(domains []string) string {
+	if len(domains) == 0 {
+		return "[]"
+	}
+	blob, err := json.Marshal(domains)
+	if err != nil {
+		return "[]"
+	}
+	return string(blob)
+}
+
+func (s *SubsiteService) matchesConfiguredWildcardBase(ctx context.Context, normalizedDomain string) bool {
+	if s == nil || normalizedDomain == "" {
+		return false
+	}
+	cfg, err := s.ResolveWildcardConfigStrict(ctx)
+	if err != nil || len(cfg.BaseDomains) == 0 {
+		return false
+	}
+	for _, base := range cfg.BaseDomains {
+		if normalizedDomain == base || strings.HasSuffix(normalizedDomain, "."+base) {
+			return true
+		}
+	}
+	return false
+}
+
+// isActiveWildcardDomainEligibleForTLS validates Gate 3 for managed wildcard subdomains
+// during Caddy On-Demand TLS ask probes (fail-closed if base domain was removed or conflicted).
+func (s *SubsiteService) isActiveWildcardDomainEligibleForTLS(ctx context.Context, dom *SubsiteDomain) bool {
+	if s == nil || dom == nil || !dom.IsWildcard() || dom.DNSVerifiedAt == nil {
+		return false
+	}
+	base, err := NormalizeSubsiteDomain(dom.WildcardBaseDomain)
+	if err != nil {
+		return false
+	}
+	prefix, err := ValidateWildcardPrefix(dom.WildcardPrefix)
+	if err != nil {
+		return false
+	}
+	if dom.Domain != prefix+"."+base {
+		return false
+	}
+	if s.isConflictingWildcardBaseDomain(ctx, base) {
+		return false
+	}
+	cfg, cfgErr := s.ResolveWildcardConfigStrict(ctx)
+	if cfgErr != nil || len(cfg.BaseDomains) == 0 {
+		return false
+	}
+	for _, allowed := range cfg.BaseDomains {
+		if allowed == base {
+			return true
+		}
+	}
+	return false
+}
+
+// ClaimWildcardDomain provisions `<prefix>.<base_domain>` for a subsite under an
+// admin-configured isolated neutral wildcard base domain, enforcing strict prefix validation,
+// reserved-word blocklist, per-subsite quota, global uniqueness, and instant active readiness.
+func (s *SubsiteService) ClaimWildcardDomain(
+	ctx context.Context,
+	subsiteID int64,
+	rawPrefix string,
+	rawBaseDomain string,
+	isPrimary bool,
+) (*SubsiteDomain, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	cfg, err := s.ResolveWildcardConfigStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.BaseDomains) == 0 {
+		return nil, ErrSubsiteWildcardNotConfigured
+	}
+
+	prefix, err := ValidateWildcardPrefix(rawPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	var baseDomain string
+	if strings.TrimSpace(rawBaseDomain) == "" {
+		baseDomain = cfg.BaseDomains[0]
+	} else {
+		normBase, normErr := NormalizeSubsiteDomain(rawBaseDomain)
+		if normErr != nil {
+			return nil, ErrSubsiteWildcardBaseDomainInvalid
+		}
+		found := false
+		for _, allowed := range cfg.BaseDomains {
+			if allowed == normBase {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, ErrSubsiteWildcardBaseDomainNotAllowed
+		}
+		baseDomain = normBase
+	}
+	if s.isConflictingWildcardBaseDomain(ctx, baseDomain) {
+		return nil, ErrSubsiteWildcardBaseDomainMainSite
+	}
+
+	fqdn, err := NormalizeSubsiteDomain(prefix + "." + baseDomain)
+	if err != nil {
+		return nil, ErrSubsiteDomainInvalid
+	}
+	if s.isReservedDomain(ctx, fqdn) {
+		return nil, ErrSubsiteDomainReserved
+	}
+
+	sub, err := s.repo.GetSubsiteByID(ctx, subsiteID)
+	if err != nil {
+		return nil, err
+	}
+	if sub == nil || (sub.Status != SubsiteStatusActive && sub.Status != SubsiteStatusPending) {
+		return nil, ErrSubsiteInactive
+	}
+
+	tokenBytes := make([]byte, 12)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return nil, fmt.Errorf("generate wildcard domain token: %w", err)
+	}
+	now := time.Now().UTC()
+	domStatus := SubsiteDomainStatusDNSVerified
+	certStatus := SubsiteCertStatusPendingDNS
+	setPrimaryIfEmpty := false
+	if sub.Status == SubsiteStatusActive {
+		domStatus = SubsiteDomainStatusActive
+		certStatus = SubsiteCertStatusPendingCert
+		setPrimaryIfEmpty = true
+	}
+
+	dom := &SubsiteDomain{
+		SubsiteID:          subsiteID,
+		Domain:             fqdn,
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: baseDomain,
+		WildcardPrefix:     prefix,
+		VerifyToken:        "wc-" + hex.EncodeToString(tokenBytes),
+		DNSVerifiedAt:      &now,
+		CertStatus:         certStatus,
+		IsPrimary:          isPrimary,
+		Status:             domStatus,
+	}
+
+	if atomicCreator, ok := s.repo.(subsiteWildcardDomainCreator); ok {
+		if err := atomicCreator.CreateWildcardDomainAtomic(ctx, dom, cfg.MaxPerSubsite, setPrimaryIfEmpty); err != nil {
+			return nil, err
+		}
+	} else {
+		existingDomains, listErr := s.repo.ListDomainsBySubsiteID(ctx, subsiteID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		wildcardCount := 0
+		hasPrimaryActive := false
+		for _, item := range existingDomains {
+			if item.IsWildcard() {
+				wildcardCount++
+			}
+			if item.IsPrimary && item.Status == SubsiteDomainStatusActive {
+				hasPrimaryActive = true
+			}
+		}
+		if wildcardCount >= cfg.MaxPerSubsite {
+			return nil, ErrSubsiteWildcardQuotaExceeded
+		}
+		wantPrimary := isPrimary || (setPrimaryIfEmpty && !hasPrimaryActive)
+		dom.IsPrimary = false
+		if err := s.repo.CreateDomain(ctx, dom); err != nil {
+			return nil, err
+		}
+		if wantPrimary {
+			if err := s.repo.SetPrimaryDomain(ctx, subsiteID, dom.ID); err != nil {
+				slog.Warn("subsite claim wildcard: failed to set primary domain", "subsite_id", subsiteID, "domain_id", dom.ID, "error", err)
+			} else {
+				dom.IsPrimary = true
+			}
+		}
+	}
+
+	s.InvalidateCaches(ctx)
+	return dom, nil
+}

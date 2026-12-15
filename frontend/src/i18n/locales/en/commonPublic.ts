@@ -571,6 +571,21 @@ export default {
   appUpdate: {
     available: 'A new version is available. Refresh to keep using the app normally.',
     refresh: 'Refresh now',
+    whatsNew: "What's new",
+    changelogTitle: "What's New",
+    changelogDescription: 'Review newly added features, improvements, and fixes in this release.',
+    changelogEmpty: 'No additional release notes are available for this build.',
+    changelogLoadError: 'Failed to load release notes. Please retry.',
+    changelogRetry: 'Retry',
+    changelogClose: 'Close',
+    changelogGotIt: 'Got it',
+    changelogRefreshToApply: 'Refresh now',
+    categories: {
+      feature: 'New',
+      improvement: 'Improved',
+      fix: 'Fixed',
+      security: 'Security'
+    },
     dialogTitle: 'This page was updated. Please refresh first',
     dialogDescription: 'You are on an older version of this page, so actions may fail or miss the latest features. Refreshing takes a second.',
     dialogHint: 'Still seeing this after refreshing? Hard refresh: Ctrl+F5, or Cmd+Shift+R on Mac.',

@@ -4,9 +4,15 @@
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 
 const { t } = useI18n()
 const { blockingOpen, reloadNow } = useAppUpdate()
+const { openChangelog } = useReleaseChangelog()
+
+function handleViewChangelog() {
+  void openChangelog({ force: true })
+}
 </script>
 
 <template>
@@ -24,7 +30,16 @@ const { blockingOpen, reloadNow } = useAppUpdate()
       {{ t('appUpdate.dialogHint') }}
     </p>
     <template #footer>
-      <div class="flex justify-end">
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <UButton
+          type="button"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-sparkles"
+          :label="t('appUpdate.whatsNew')"
+          data-testid="app-update-dialog-changelog"
+          @click="handleViewChangelog"
+        />
         <UButton
           type="button"
           size="lg"
