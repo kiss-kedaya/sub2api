@@ -8,6 +8,7 @@ import { getViewCache, setViewCache } from '@/utils/viewCache'
 const {
   listAccounts,
   listWithEtag,
+  getUpstreamBillingRatesWithEtag,
   deleteAccount,
   setSchedulable,
   probeUpstreamBilling,
@@ -19,6 +20,7 @@ const {
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
+  getUpstreamBillingRatesWithEtag: vi.fn(),
   deleteAccount: vi.fn(),
   setSchedulable: vi.fn(),
   probeUpstreamBilling: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       list: listAccounts,
       listWithEtag,
+      getUpstreamBillingRatesWithEtag,
       getBatchTodayStats,
       getUpstreamBillingProbeSettings,
       delete: deleteAccount,
@@ -168,6 +171,7 @@ describe('admin AccountsView stale auto-refresh responses', () => {
     localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
     listAccounts.mockReset().mockResolvedValue({ items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'etag', data: null })
+    getUpstreamBillingRatesWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'rate-etag', data: null })
     deleteAccount.mockReset().mockResolvedValue({ message: 'ok' })
     setSchedulable.mockReset()
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
@@ -354,6 +358,53 @@ describe('admin AccountsView stale auto-refresh responses', () => {
 
     expect(deleteAccount).toHaveBeenCalledWith(42)
     expect(getViewCache('admin:dashboard:init')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('pauses upstream billing clock and polls while document.hidden is true and aborts stale polls on page change', async () => {
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: false, interval_seconds: 30 }))
+    let hidden = true
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      upstreamBillingNow: number
+      handlePageChange: (page: number) => void
+    }
+    const initialNow = vm.upstreamBillingNow
+
+    // Hidden for 6 minutes: neither the 1m clock tick nor the 5m billing rate poll runs.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    await flushPromises()
+    expect(vm.upstreamBillingNow).toBe(initialNow)
+    expect(getUpstreamBillingRatesWithEtag).not.toHaveBeenCalled()
+
+    // Becoming visible updates the clock immediately without triggering a burst.
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vm.upstreamBillingNow).toBeGreaterThan(initialNow)
+
+    // Start a 5m poll and switch page mid-flight: the previous AbortSignal must abort.
+    let capturedSignal: AbortSignal | undefined
+    const pendingPoll = deferred<unknown>()
+    getUpstreamBillingRatesWithEtag.mockImplementationOnce((_p, _ps, _f, opts?: { signal?: AbortSignal }) => {
+      capturedSignal = opts?.signal
+      return pendingPoll.promise
+    })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(getUpstreamBillingRatesWithEtag).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    vm.handlePageChange(2)
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pendingPoll.resolve({
+      notModified: false,
+      etag: 'late-etag',
+      data: { total: 1, items: [{ account_id: 42, snapshot: { status: 'failed' } }] }
+    })
+    await flushPromises()
     wrapper.unmount()
   })
 })

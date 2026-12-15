@@ -72,4 +72,92 @@ describe('useAccountUpstreamBilling startPolling visibility guard', () => {
       wrapper.unmount()
     }
   })
+
+  it('refreshes clock on visibility resume and merges optional balance_pause / rate_guard_pause without wiping legacy keys', async () => {
+    const fetchRatesWithEtag = vi.fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"e2"',
+        data: {
+          total: 1,
+          items: [
+            {
+              account_id: 1,
+              snapshot: { status: 'ok', last_attempt_at: '2026-12-14T10:00:00.000Z', next_probe_at: '2026-12-14T10:30:00.000Z' },
+              balance_pause: { at: '2026-12-14T10:00:00.000Z', reason: 'low_balance', threshold: 10 },
+              rate_guard_pause: { at: '2026-12-14T10:00:00.000Z', reason: 'exceeded_selling_price', upstream_rate: 2, threshold: 1 }
+            }
+          ]
+        }
+      })
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"e3"',
+        data: {
+          total: 1,
+          items: [
+            {
+              account_id: 1,
+              snapshot: { status: 'ok', last_attempt_at: '2026-12-14T10:05:00.000Z', next_probe_at: '2026-12-14T10:35:00.000Z' }
+            }
+          ]
+        }
+      })
+    const accounts = ref([{ id: 1, extra: {} } as Account])
+    const detailAccount = ref<Account | null>(accounts.value[0])
+    let billing!: ReturnType<typeof useAccountUpstreamBilling>
+
+    const Host = defineComponent({
+      setup() {
+        billing = useAccountUpstreamBilling({
+          scope: 'admin',
+          accounts,
+          total: ref(1),
+          loading: ref(false),
+          detailAccount,
+          isPollingPaused: () => false,
+          getSelectedIds: () => [],
+          probeSingle: vi.fn(),
+          fetchRatesWithEtag,
+          reloadAccounts: vi.fn().mockResolvedValue(undefined),
+          t: (key) => key,
+          formatError: (_err, fallback) => fallback,
+          onSuccess: vi.fn(),
+          onWarning: vi.fn(),
+          onError: vi.fn(),
+          i18nKeys: {
+            anomalyTooltip: 'a',
+            anomalyBadge: 'b',
+            overrideSuccess: 'c',
+            probeTriggered: 'd',
+            probeBatchSummary: 'e',
+          },
+        })
+        return () => null
+      },
+    })
+
+    const wrapper = mount(Host)
+    try {
+      billing.startPolling(30_000)
+      setDocumentHidden(true)
+      vi.setSystemTime(new Date('2026-12-14T10:02:00.000Z'))
+      setDocumentHidden(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(billing.upstreamBillingNow.value).toBe(Date.parse('2026-12-14T10:02:00.000Z'))
+      expect(fetchRatesWithEtag).not.toHaveBeenCalled()
+
+      await billing.refreshUpstreamBillingRates()
+      expect(accounts.value[0].extra?.upstream_balance_pause?.reason).toBe('low_balance')
+      expect(accounts.value[0].extra?.upstream_rate_guard_pause?.reason).toBe('exceeded_selling_price')
+      expect(detailAccount.value?.extra?.upstream_balance_pause?.reason).toBe('low_balance')
+
+      // Legacy response omitting balance_pause / rate_guard_pause keys must preserve existing fields.
+      await billing.refreshUpstreamBillingRates()
+      expect(accounts.value[0].extra?.upstream_balance_pause?.reason).toBe('low_balance')
+      expect(accounts.value[0].extra?.upstream_rate_guard_pause?.reason).toBe('exceeded_selling_price')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

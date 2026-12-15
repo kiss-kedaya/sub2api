@@ -238,6 +238,7 @@
       :account="detailAccount"
       :groups="normalizedGroups"
       :now="upstreamBillingNow"
+      :probing-upstream-billing="detailAccount ? probingUpstreamBilling.has(detailAccount.id) : false"
       :global-probe-enabled="true"
       mode="subsite"
       :capabilities="adapter.tableCapabilities"
@@ -909,7 +910,7 @@ const {
           )
         }
       : undefined,
-  reloadAccounts: () => loadAccounts(),
+  reloadAccounts: () => loadAccounts({ silent: true }),
   t: (key, params) => (params ? t(key, params) : t(key)),
   formatError: (error, fallback) => extractSubsiteErrorMessage(error, fallback, t),
   onSuccess: (msg) => appStore.showSuccess(msg),
@@ -935,10 +936,13 @@ function handleProbeUpstreamBilling(
   return probeUpstreamBillingForAccount(row as Account, override)
 }
 
-async function loadAccounts() {
+async function loadAccounts(options?: { silent?: boolean }) {
   invalidateUpstreamBillingPolls(true)
   const seq = ++accountsLoadSeq
-  loading.value = true
+  const silent = options?.silent === true && loaded.value
+  if (!silent) {
+    loading.value = true
+  }
   try {
     const res = await adapter.listAccounts!(page.value, pageSize.value, currentListFilters())
     if (seq !== accountsLoadSeq) return
@@ -954,7 +958,7 @@ async function loadAccounts() {
     if (seq !== accountsLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    if (seq === accountsLoadSeq) {
+    if (seq === accountsLoadSeq && !silent) {
       loading.value = false
     }
   }

@@ -246,20 +246,27 @@
           <div class="flex items-center gap-1">
             <span>{{ column.label }}</span>
             <span @click.stop>
-              <HelpTooltip :content="t('admin.accounts.upstreamBilling.trustWarning')" width-class="w-80" />
+              <HelpTooltip
+                :content="mode === 'subsite' ? t('subsiteAdmin.selfOperated.accounts.upstreamBillingTrustWarning') : t('admin.accounts.upstreamBilling.trustWarning')"
+                width-class="w-80"
+              />
             </span>
           </div>
         </template>
 
         <template #cell-upstream_billing_rate="{ row }">
-          <div class="max-w-[170px] space-y-1">
+          <div class="max-w-[176px] space-y-1">
             <UpstreamBillingRateCell
               :account="asAccount(row)"
               :global-probe-enabled="globalProbeEnabled"
               :now="upstreamBillingNow"
               :probing="probingUpstreamBillingIds?.has(row.id) ?? false"
               :read-only="readOnly"
+              :can-override-anomaly="caps.allowRateSyncAnomalyOverride && !readOnly"
+              :can-edit-account="!readOnly"
               @probe="emit('probe-upstream-billing', row)"
+              @override-anomaly="emit('override-rate-anomaly', row)"
+              @edit-account="emit('edit', row)"
             />
             <div
               v-if="caps.allowRateSyncAnomalyOverride && getRateSyncRejectedReason(row)"
@@ -285,9 +292,11 @@
         </template>
 
         <template #header-upstream_balance="{ column }">
-          <div class="flex w-36 items-center justify-end gap-1">
+          <div class="flex items-center gap-1">
             <span>{{ column.label }}</span>
-            <HelpTooltip :content="t('admin.accounts.upstreamBalance.refreshHint')" width-class="w-72" />
+            <span @click.stop>
+              <HelpTooltip :content="t('admin.accounts.upstreamBalance.refreshHint')" width-class="w-72" />
+            </span>
           </div>
         </template>
 
@@ -298,6 +307,7 @@
               :now="upstreamBillingNow"
               :probing="probingUpstreamBillingIds?.has(row.id) ?? false"
               :read-only="readOnly"
+              :white-label="mode === 'subsite'"
               @probe="emit('probe-upstream-billing', row)"
             />
             <template v-if="caps.allowBalanceAlertBadges">
@@ -700,12 +710,18 @@ const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, 
 
 const visibleColumns = computed<Column[]>(() => {
   const hidden = props.hiddenColumns
-  return props.columns.filter((col) => {
-    if (col.key === 'select' && !props.selectable) return false
-    if (col.key === 'select' || col.key === 'name' || col.key === 'actions') return true
-    if (hidden && hidden.has(col.key)) return false
-    return true
-  })
+  return props.columns
+    .filter((col) => {
+      if (col.key === 'select' && !props.selectable) return false
+      if (col.key === 'select' || col.key === 'name' || col.key === 'actions') return true
+      if (hidden && hidden.has(col.key)) return false
+      return true
+    })
+    .map((col) =>
+      col.key === 'upstream_balance' && !col.class
+        ? { ...col, class: 'text-right' }
+        : col
+    )
 })
 
 const isIdColumnHidden = computed(() => {

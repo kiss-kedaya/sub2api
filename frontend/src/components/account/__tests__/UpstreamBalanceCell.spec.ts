@@ -107,10 +107,13 @@ describe('formatUpstreamAmount', () => {
     expect(formatUpstreamAmount(0.0001, 'USD', 'en')).toBe('< $0.01')
   })
 
-  it('keeps the sign of a negative balance and does not invent a currency', () => {
+  it('keeps the sign of a negative balance and formats known currencies cleanly', () => {
     expect(formatUpstreamAmount(-3.2, 'USD', 'en')).toBe('-$3.20')
     expect(formatUpstreamAmount(12, undefined, 'en')).toBe('12.00')
-    expect(formatUpstreamAmount(12, 'CNY', 'en')).toBe('12.00 CNY')
+    expect(formatUpstreamAmount(12, 'CNY', 'en')).toBe('¥12.00')
+    expect(formatUpstreamAmount(12, 'RMB', 'en')).toBe('¥12.00')
+    expect(formatUpstreamAmount(12, 'EUR', 'en')).toBe('€12.00')
+    expect(formatUpstreamAmount(12, 'PTS', 'en')).toBe('12.00 PTS')
   })
 })
 
@@ -178,29 +181,137 @@ describe('UpstreamBalanceCell', () => {
     expect(plain.find('[data-testid="upstream-balance-unit-assumed"]').exists()).toBe(false)
   })
 
-  it('marks a value past fresh_until as old data', () => {
+  it('marks a value past fresh_until as stale with diagnostic guidance and retry action', async () => {
     const account = makeAccount({ upstream_kind: 'sub2api', balance: { ...ok({ unit: 'USD', remaining: 5 }), received_at: iso(-3 * 3_600_000), fresh_until: iso(-60_000) } })
     const view = upstreamBalanceView(account, NOW)
     expect(view.stale).toBe(true)
     expect(view.lastReadFailed).toBe(false)
+    expect(view.freshness).toBe('stale')
     const wrapper = mountCell(account)
+    expect(wrapper.get('[data-testid="upstream-balance-cell"]').attributes('data-balance-freshness')).toBe('stale')
     expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toBe('admin.accounts.upstreamBalance.staleShort:admin.accounts.upstreamBilling.hoursAgo:3')
-    expect(wrapper.get('[data-testid="upstream-balance-note"]').text()).toBe('admin.accounts.upstreamBalance.staleNote')
+    expect(wrapper.get('[data-testid="upstream-balance-diagnostic"]').text()).toContain('admin.accounts.upstreamBalance.staleNote')
+    await wrapper.get('[data-testid="upstream-balance-popover-probe"]').trigger('click')
+    expect(wrapper.emitted('probe')).toHaveLength(1)
   })
 
-  it('keeps the last value when the latest read failed, and shows why', () => {
+  it('keeps the last value when the latest read failed, and shows why with age and retry CTA', async () => {
     const account = makeAccount({
       upstream_kind: 'sub2api',
       status: 'failed',
       balance: { status: 'failed', data: { unit: 'USD', remaining: 5.1234 }, received_at: iso(-3_600_000), fresh_until: iso(3_600_000), last_attempt_at: iso(-60_000), http_status: 502, last_error: 'http_error', source: 'sub2api_usage' }
     })
     const wrapper = mountCell(account)
+    expect(wrapper.get('[data-testid="upstream-balance-cell"]').attributes('data-balance-freshness')).toBe('failed_retained')
     expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$5.12')
-    expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toBe('admin.accounts.upstreamBalance.lastReadFailedShort')
+    expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toContain('admin.accounts.upstreamBalance.lastReadFailedShort')
     const detail = wrapper.get('[data-testid="upstream-balance-details"]')
     expect(detail.get('[data-detail="reason"]').text()).toContain('admin.accounts.upstreamBalance.failure.http_error')
     expect(detail.get('[data-detail="httpStatus"]').text()).toContain('502')
     expect(detail.get('[data-detail="source"]').text()).toContain('admin.accounts.upstreamBalance.source.sub2api_usage')
+    expect(wrapper.get('[data-testid="upstream-balance-diagnostic"]').text()).toContain('admin.accounts.upstreamBalance.keptLastValueNote')
+    await wrapper.get('[data-testid="upstream-balance-popover-probe"]').trigger('click')
+    expect(wrapper.emitted('probe')).toHaveLength(1)
+  })
+
+  it('deduplicates identical Sub2API unrestricted wallet mirror values into a single clean line', () => {
+    const legacyMirror = makeAccount({
+      upstream_kind: 'sub2api',
+      balance: ok({ is_valid: true, mode: 'unrestricted', unit: 'USD', remaining: 4780.34, wallet_balance: 4780.34 })
+    })
+    const view = upstreamBalanceView(legacyMirror, NOW)
+    expect(view.walletSameAsRemaining).toBe(true)
+    expect(view.walletBalance).toBeUndefined()
+    const wrapper = mountCell(legacyMirror)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$4,780.34')
+    expect(wrapper.find('[data-testid="upstream-balance-wallet-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-balance-subline"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-balance-wallet-note"]').exists()).toBe(false)
+    // Popover details show one single wallet row, never duplicating remaining + wallet with identical value.
+    const detail = wrapper.get('[data-testid="upstream-balance-details"]')
+    expect(detail.find('[data-detail="remaining"]').exists()).toBe(false)
+    expect(detail.get('[data-detail="wallet"]').text()).toContain('$4,780.34')
+  })
+
+  it('surfaces wallet balance cleanly as single headline when balance_scope is wallet on unlimited keys', () => {
+    const account = makeAccount({
+      upstream_kind: 'newapi',
+      balance: ok({ unit: 'USD', unlimited: true, balance_scope: 'wallet', wallet_balance: 209.88, wallet_status: 'available' }, 'newapi_token_usage')
+    })
+    const view = upstreamBalanceView(account, NOW)
+    expect(view.state).toBe('wallet')
+    expect(view.keyUnlimited).toBe(true)
+    const wrapper = mountCell(account)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$209.88')
+    expect(wrapper.find('[data-testid="upstream-balance-wallet-state"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toContain('admin.accounts.upstreamBalance.keyUnlimitedWalletShort')
+  })
+
+  it('promotes transition ok-with-error snapshots past fresh_until to failed_retained and surfaces failure details', () => {
+    const account = makeAccount({
+      upstream_kind: 'sub2api',
+      balance: {
+        status: 'ok',
+        source: 'sub2api_usage',
+        data: { is_valid: true, mode: 'unrestricted', unit: 'USD', remaining: 4110.88, wallet_balance: 4110.88 },
+        received_at: iso(-50 * 3_600_000),
+        fresh_until: iso(-48 * 3_600_000),
+        last_attempt_at: iso(-5 * 60_000),
+        http_status: 502,
+        last_error: 'timeout',
+        retry_count: 14
+      } as UpstreamBalanceSnapshot
+    })
+    const view = upstreamBalanceView(account, NOW)
+    expect(view.freshness).toBe('failed_retained')
+    expect(view.lastReadFailed).toBe(true)
+    expect(view.retryCount).toBe(14)
+    const wrapper = mountCell(account)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$4,110.88')
+    expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toContain('admin.accounts.upstreamBalance.failure.timeout')
+    const detail = wrapper.get('[data-testid="upstream-balance-details"]')
+    expect(detail.get('[data-detail="lastAttempt"]').exists()).toBe(true)
+    expect(detail.get('[data-detail="reason"]').text()).toContain('admin.accounts.upstreamBalance.failure.timeout')
+    expect(wrapper.get('[data-testid="upstream-balance-diagnostic"]').text()).toContain('admin.accounts.upstreamBalance.retryCountNote:14')
+  })
+
+  it('shows retrying_retained when a fresh ok snapshot hit a transient retry error', () => {
+    const account = makeAccount({
+      upstream_kind: 'sub2api',
+      balance: {
+        status: 'ok',
+        source: 'sub2api_usage',
+        data: { is_valid: true, mode: 'unrestricted', unit: 'CNY', remaining: 845.2, wallet_balance: 845.2 },
+        received_at: iso(-10 * 60_000),
+        fresh_until: iso(60 * 60_000),
+        last_attempt_at: iso(-60_000),
+        http_status: 429,
+        last_error: 'rate_limited',
+        retry_count: 1
+      } as UpstreamBalanceSnapshot
+    })
+    const view = upstreamBalanceView(account, NOW)
+    expect(view.freshness).toBe('retrying_retained')
+    expect(view.retryingWithError).toBe(true)
+    const wrapper = mountCell(account)
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('¥845.20')
+    expect(wrapper.get('[data-testid="upstream-balance-subline"]').text()).toContain('admin.accounts.upstreamBalance.retryingShort')
+    expect(wrapper.get('[data-testid="upstream-balance-details"]').get('[data-detail="reason"]').text()).toContain('admin.accounts.upstreamBalance.failure.rate_limited')
+  })
+
+  it('formats distinct wallet_unit independently and keeps white-label mode free of Sub2API source strings', () => {
+    const account = makeAccount({
+      upstream_kind: 'sub2api',
+      balance: ok({ is_valid: true, unit: 'USD', remaining: 50, wallet_balance: 500, wallet_unit: 'CNY' })
+    })
+    const wrapper = mount(UpstreamBalanceCell, {
+      props: { account, now: NOW, whiteLabel: true },
+      global: { stubs: { UIcon: true, HelpTooltip: HelpTooltipStub } }
+    })
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$50.00')
+    expect(wrapper.get('[data-testid="upstream-balance-wallet-state"]').text()).toContain('¥500.00')
+    expect(wrapper.get('[data-testid="upstream-balance-details"]').get('[data-detail="source"]').text()).toContain('admin.accounts.upstreamBalance.source.standard_usage')
+    expect(wrapper.get('[data-testid="upstream-balance-details"]').get('[data-detail="kind"]').text()).toContain('admin.accounts.upstreamBalance.kindStandardRelay')
   })
 
   it('shows a failure without an earlier value as a failure, not a blank', () => {

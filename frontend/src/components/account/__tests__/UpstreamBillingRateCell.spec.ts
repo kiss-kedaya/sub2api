@@ -100,7 +100,7 @@ describe('UpstreamBillingRateCell', () => {
     )
   })
 
-  it('uses retained failed data only while it is still fresh', async () => {
+  it('retains the last valid rate with explicit stale/failed states once fresh_until expires', async () => {
     const account = makeAccount({
       extra: {
         upstream_billing_probe: {
@@ -114,8 +114,9 @@ describe('UpstreamBillingRateCell', () => {
       }
     })
     const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.now() } })
-    expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.stale')
-    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('admin.accounts.upstreamBilling.stale')
+    expect(wrapper.get('[data-testid="upstream-billing-cell"]').attributes('data-rate-freshness')).toBe('stale')
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('0.90x')
+    expect(wrapper.get('[data-testid="upstream-billing-status"]').text()).toContain('admin.accounts.upstreamBalance.staleShort')
 
     await wrapper.setProps({
       account: makeAccount({
@@ -132,16 +133,17 @@ describe('UpstreamBillingRateCell', () => {
         }
       })
     })
+    expect(wrapper.get('[data-testid="upstream-billing-cell"]').attributes('data-rate-freshness')).toBe('failed_retained')
     expect(wrapper.text()).toContain('0.60x')
     expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.failed')
 
     await wrapper.setProps({ now: Date.parse('2026-07-13T01:00:00Z') })
     expect(wrapper.text()).toContain('0.90x')
-    expect(wrapper.text()).not.toContain('admin.accounts.upstreamBilling.stale')
+    expect(wrapper.text()).not.toContain('admin.accounts.upstreamBalance.staleShort')
 
     await wrapper.setProps({ now: Date.parse('2026-07-13T01:00:00.001Z') })
-    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('admin.accounts.upstreamBilling.stale')
-    expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.stale')
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('0.90x')
+    expect(wrapper.get('[data-testid="upstream-billing-status"]').text()).toContain('admin.accounts.upstreamBalance.failedAgeShort')
 
     await wrapper.setProps({
       now: Date.now(),
@@ -159,8 +161,9 @@ describe('UpstreamBillingRateCell', () => {
         }
       })
     })
-    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('admin.accounts.upstreamBilling.stale')
-    expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.stale')
+    expect(wrapper.get('[data-testid="upstream-billing-cell"]').attributes('data-rate-freshness')).toBe('failed_retained')
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('0.90x')
+    expect(wrapper.get('[data-testid="upstream-billing-status"]').text()).toContain('admin.accounts.upstreamBalance.failedAgeShort')
   })
 
   it('shows stale snapshot details, local next probe time, and the account probe state', async () => {
@@ -184,7 +187,8 @@ describe('UpstreamBillingRateCell', () => {
       }
     })
 
-    expect(wrapper.getComponent(HelpTooltip).props('widthClass')).toBe('w-max max-w-[calc(100vw-2rem)]')
+    expect(wrapper.getComponent(HelpTooltip).props('widthClass')).toBe('w-80 max-w-[calc(100vw-1.5rem)]')
+    expect(wrapper.getComponent(HelpTooltip).props('trigger')).toBe('auto')
     await wrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
     await flushPromises()
 
@@ -390,6 +394,96 @@ describe('UpstreamBillingRateCell', () => {
     it('keeps the number when the account rate is not synced from upstream', () => {
       const wrapper = mount(UpstreamBillingRateCell, { props: { account: synced(false), now: Date.now() } })
       expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toBe('0.60x')
+    })
+  })
+
+  describe('rate drift, model time pricing, and popover actions', () => {
+    it('flags upside inverted-margin risk and exposes adjust-rate + per-model pricing in popover', async () => {
+      const account = makeAccount({
+        rate_multiplier: 0.15,
+        extra: {
+          upstream_billing_probe_enabled: true,
+          upstream_billing_probe: {
+            status: 'ok',
+            data: {
+              ...billingData,
+              peak_rate_enabled: false,
+              group_rate_multiplier: 0.25,
+              resolved_rate_multiplier: 0.25,
+              effective_rate_multiplier: 0.25,
+              model_time_pricing: {
+                'gpt-5': { timezone: 'Asia/Shanghai', periods: [{ start_time: '09:00', end_time: '23:00', multiplier: 1.2 }] }
+              }
+            } as never,
+            received_at: '2026-07-13T00:00:00Z',
+            fresh_until: '2026-07-14T00:00:00Z',
+            last_attempt_at: '2026-07-13T00:00:00Z',
+            next_probe_at: '2026-07-13T00:30:00Z'
+          }
+        }
+      })
+      const wrapper = mount(UpstreamBillingRateCell, {
+        attachTo: document.body,
+        props: { account, now: Date.now(), canEditAccount: true }
+      })
+      expect(wrapper.get('[data-testid="upstream-billing-cell"]').attributes('data-rate-drift')).toBe('higher_risk')
+      expect(wrapper.get('[data-testid="upstream-billing-drift"]').text()).toContain('admin.accounts.upstreamBilling.driftHigherShort:67')
+
+      await wrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
+      await flushPromises()
+      const tooltips = document.body.querySelectorAll('[role="tooltip"]')
+      const tooltip = tooltips[tooltips.length - 1] as HTMLElement
+      expect(tooltip.querySelector('[data-testid="upstream-billing-drift-card"]')?.textContent).toContain('admin.accounts.upstreamBilling.driftLossRisk')
+      expect(tooltip.querySelector('[data-testid="upstream-billing-model-pricing"]')?.textContent).toContain('gpt-5')
+
+      tooltip.querySelector<HTMLButtonElement>('[data-testid="upstream-billing-popover-edit"]')?.click()
+      expect(wrapper.emitted('edit-account')).toHaveLength(1)
+      tooltip.querySelector<HTMLButtonElement>('[data-testid="upstream-billing-popover-probe"]')?.click()
+      expect(wrapper.emitted('probe')).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('surfaces downward drift calmly and uses snapshot error_code for failure diagnostics', async () => {
+      const lowerAccount = makeAccount({
+        rate_multiplier: 0.2,
+        extra: {
+          upstream_billing_probe: {
+            status: 'ok',
+            data: { ...billingData, peak_rate_enabled: false, resolved_rate_multiplier: 0.13, effective_rate_multiplier: 0.13 },
+            received_at: '2026-07-13T00:00:00Z',
+            fresh_until: '2026-07-14T00:00:00Z',
+            last_attempt_at: '2026-07-13T00:00:00Z',
+            next_probe_at: '2026-07-13T00:30:00Z'
+          }
+        }
+      })
+      const lowerWrapper = mount(UpstreamBillingRateCell, { props: { account: lowerAccount, now: Date.now() } })
+      expect(lowerWrapper.get('[data-testid="upstream-billing-cell"]').attributes('data-rate-drift')).toBe('lower_drift')
+      expect(lowerWrapper.get('[data-testid="upstream-billing-drift"]').text()).toContain('admin.accounts.upstreamBilling.driftLowerShort:35')
+      lowerWrapper.unmount()
+
+      const failedAccount = makeAccount({
+        extra: {
+          upstream_billing_probe: {
+            status: 'failed',
+            last_attempt_at: '2026-07-13T00:00:00Z',
+            next_probe_at: '2026-07-13T00:30:00Z',
+            http_status: 504,
+            error_code: 'timeout',
+            last_error: 'http_error'
+          } as never
+        }
+      })
+      const failWrapper = mount(UpstreamBillingRateCell, {
+        attachTo: document.body,
+        props: { account: failedAccount, now: Date.now() }
+      })
+      await failWrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
+      await flushPromises()
+      const tooltips = document.body.querySelectorAll('[role="tooltip"]')
+      const tooltip = tooltips[tooltips.length - 1] as HTMLElement
+      expect(tooltip.querySelector('[data-testid="upstream-billing-diagnostic"]')?.textContent).toContain('admin.accounts.upstreamBalance.failure.timeout')
+      failWrapper.unmount()
     })
   })
 })
