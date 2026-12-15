@@ -271,6 +271,7 @@ var machineAllowlisted = []exactRule{
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/openai-token-stats", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.openai-token-stats"}},
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/snapshot-v2", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.snapshot-v2"}},
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/throughput-trend", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.throughput-trend"}},
+	{method: "GET", path: "/api/v1/admin/ops/dashboard/system-metrics-trend", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.system-metrics-trend"}},
 	{method: "GET", path: "/api/v1/admin/ops/account-availability", res: Resolved{ClassMachineAllowlisted, ReasonAccountAvailability, ResourceNone, "machine:ops.account-availability"}},
 
 	{method: "GET", path: "/api/v1/admin/ops/auth-cache-invalidation/health", res: Resolved{ClassMachineAllowlisted, ReasonOpsHealthProbe, ResourceNone, "machine:ops.auth-cache-invalidation.health"}},

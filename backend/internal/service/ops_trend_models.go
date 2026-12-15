@@ -64,3 +64,29 @@ type OpsErrorDistributionResponse struct {
 	Total int64                       `json:"total"`
 	Items []*OpsErrorDistributionItem `json:"items"`
 }
+
+type OpsSystemMetricsTrendPoint struct {
+	BucketStart time.Time `json:"bucket_start"`
+
+	CPUUsagePercent        *float64 `json:"cpu_usage_percent"`
+	CPUUsagePeakPercent    *float64 `json:"cpu_usage_peak_percent,omitempty"`
+	MemoryUsagePercent     *float64 `json:"memory_usage_percent"`
+	MemoryUsagePeakPercent *float64 `json:"memory_usage_peak_percent,omitempty"`
+	MemoryUsedMB           *int64   `json:"memory_used_mb"`
+	MemoryTotalMB          *int64   `json:"memory_total_mb"`
+
+	GoroutineCount        *int `json:"goroutine_count"`
+	DBConnActive          *int `json:"db_conn_active"`
+	DBConnIdle            *int `json:"db_conn_idle"`
+	DBConnWaiting         *int `json:"db_conn_waiting"`
+	RedisConnTotal        *int `json:"redis_conn_total"`
+	RedisConnIdle         *int `json:"redis_conn_idle"`
+	ConcurrencyQueueDepth *int `json:"concurrency_queue_depth"`
+
+	SampleCount int64 `json:"sample_count"`
+}
+
+type OpsSystemMetricsTrendResponse struct {
+	Bucket string                        `json:"bucket"`
+	Points []*OpsSystemMetricsTrendPoint `json:"points"`
+}

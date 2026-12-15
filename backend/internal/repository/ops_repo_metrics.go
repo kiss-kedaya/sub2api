@@ -286,6 +286,205 @@ LIMIT 1`
 	return &out, nil
 }
 
+func (r *opsRepository) GetSystemMetricsTrend(ctx context.Context, startTime, endTime time.Time, bucketSeconds int) (*service.OpsSystemMetricsTrendResponse, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("nil ops repository")
+	}
+	if startTime.IsZero() || endTime.IsZero() {
+		return nil, fmt.Errorf("start_time/end_time required")
+	}
+	if bucketSeconds <= 0 {
+		bucketSeconds = 60
+	}
+	if bucketSeconds != 60 && bucketSeconds != 300 && bucketSeconds != 3600 {
+		bucketSeconds = 60
+	}
+
+	start := startTime.UTC()
+	end := endTime.UTC()
+	bucketExpr := opsBucketExprForError(bucketSeconds)
+
+	q := `
+SELECT
+  ` + bucketExpr + ` AS bucket,
+  AVG(cpu_usage_percent) AS cpu_avg,
+  MAX(cpu_usage_percent) AS cpu_peak,
+  AVG(memory_usage_percent) AS mem_pct_avg,
+  MAX(memory_usage_percent) AS mem_pct_peak,
+  ROUND(AVG(memory_used_mb))::bigint AS mem_used_mb,
+  ROUND(AVG(memory_total_mb))::bigint AS mem_total_mb,
+  ROUND(AVG(goroutine_count))::bigint AS goroutine_count,
+  ROUND(AVG(db_conn_active))::bigint AS db_conn_active,
+  ROUND(AVG(db_conn_idle))::bigint AS db_conn_idle,
+  ROUND(AVG(db_conn_waiting))::bigint AS db_conn_waiting,
+  ROUND(AVG(redis_conn_total))::bigint AS redis_conn_total,
+  ROUND(AVG(redis_conn_idle))::bigint AS redis_conn_idle,
+  ROUND(AVG(concurrency_queue_depth))::bigint AS concurrency_queue_depth,
+  COUNT(*)::bigint AS sample_count
+FROM ops_system_metrics
+WHERE window_minutes = 1
+  AND platform IS NULL
+  AND group_id IS NULL
+  AND created_at >= $1
+  AND created_at < $2
+GROUP BY 1
+ORDER BY 1 ASC`
+
+	rows, err := r.db.QueryContext(ctx, q, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	loaded := make([]*service.OpsSystemMetricsTrendPoint, 0, 128)
+	for rows.Next() {
+		var (
+			bucket      time.Time
+			cpuAvg      sql.NullFloat64
+			cpuPeak     sql.NullFloat64
+			memPctAvg   sql.NullFloat64
+			memPctPeak  sql.NullFloat64
+			memUsedMB   sql.NullInt64
+			memTotalMB  sql.NullInt64
+			goroutines  sql.NullInt64
+			dbActive    sql.NullInt64
+			dbIdle      sql.NullInt64
+			dbWaiting   sql.NullInt64
+			redisTotal  sql.NullInt64
+			redisIdle   sql.NullInt64
+			queueDepth  sql.NullInt64
+			sampleCount int64
+		)
+		if err := rows.Scan(
+			&bucket,
+			&cpuAvg,
+			&cpuPeak,
+			&memPctAvg,
+			&memPctPeak,
+			&memUsedMB,
+			&memTotalMB,
+			&goroutines,
+			&dbActive,
+			&dbIdle,
+			&dbWaiting,
+			&redisTotal,
+			&redisIdle,
+			&queueDepth,
+			&sampleCount,
+		); err != nil {
+			return nil, err
+		}
+
+		pt := &service.OpsSystemMetricsTrendPoint{
+			BucketStart: bucket.UTC(),
+			SampleCount: sampleCount,
+		}
+		if cpuAvg.Valid {
+			v := roundTo1DP(cpuAvg.Float64)
+			pt.CPUUsagePercent = &v
+		}
+		if cpuPeak.Valid {
+			v := roundTo1DP(cpuPeak.Float64)
+			pt.CPUUsagePeakPercent = &v
+		}
+		if memPctAvg.Valid {
+			v := roundTo1DP(memPctAvg.Float64)
+			pt.MemoryUsagePercent = &v
+		}
+		if memPctPeak.Valid {
+			v := roundTo1DP(memPctPeak.Float64)
+			pt.MemoryUsagePeakPercent = &v
+		}
+		if memUsedMB.Valid {
+			v := memUsedMB.Int64
+			pt.MemoryUsedMB = &v
+		}
+		if memTotalMB.Valid {
+			v := memTotalMB.Int64
+			pt.MemoryTotalMB = &v
+		}
+		if goroutines.Valid {
+			v := int(goroutines.Int64)
+			pt.GoroutineCount = &v
+		}
+		if dbActive.Valid {
+			v := int(dbActive.Int64)
+			pt.DBConnActive = &v
+		}
+		if dbIdle.Valid {
+			v := int(dbIdle.Int64)
+			pt.DBConnIdle = &v
+		}
+		if dbWaiting.Valid {
+			v := int(dbWaiting.Int64)
+			pt.DBConnWaiting = &v
+		}
+		if redisTotal.Valid {
+			v := int(redisTotal.Int64)
+			pt.RedisConnTotal = &v
+		}
+		if redisIdle.Valid {
+			v := int(redisIdle.Int64)
+			pt.RedisConnIdle = &v
+		}
+		if queueDepth.Valid {
+			v := int(queueDepth.Int64)
+			pt.ConcurrencyQueueDepth = &v
+		}
+		loaded = append(loaded, pt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	points := fillOpsSystemMetricsBuckets(start, end, bucketSeconds, loaded)
+	return &service.OpsSystemMetricsTrendResponse{
+		Bucket: opsBucketLabel(bucketSeconds),
+		Points: points,
+	}, nil
+}
+
+// fillOpsSystemMetricsBuckets aligns system metrics to a continuous timeline
+// while keeping missing collection intervals as nil (JSON null) rather than
+// fabricating 0% readings.
+func fillOpsSystemMetricsBuckets(start, end time.Time, bucketSeconds int, points []*service.OpsSystemMetricsTrendPoint) []*service.OpsSystemMetricsTrendPoint {
+	if bucketSeconds <= 0 {
+		bucketSeconds = 60
+	}
+	if !start.Before(end) {
+		return points
+	}
+	endMinus := end.Add(-time.Nanosecond)
+	if endMinus.Before(start) {
+		return points
+	}
+
+	first := opsFloorToBucketStart(start, bucketSeconds)
+	last := opsFloorToBucketStart(endMinus, bucketSeconds)
+	step := time.Duration(bucketSeconds) * time.Second
+
+	existing := make(map[int64]*service.OpsSystemMetricsTrendPoint, len(points))
+	for _, p := range points {
+		if p == nil {
+			continue
+		}
+		existing[p.BucketStart.UTC().Unix()] = p
+	}
+
+	out := make([]*service.OpsSystemMetricsTrendPoint, 0, int(last.Sub(first)/step)+1)
+	for cursor := first; !cursor.After(last); cursor = cursor.Add(step) {
+		if p, ok := existing[cursor.Unix()]; ok && p != nil {
+			out = append(out, p)
+			continue
+		}
+		out = append(out, &service.OpsSystemMetricsTrendPoint{
+			BucketStart: cursor,
+			SampleCount: 0,
+		})
+	}
+	return out
+}
+
 func (r *opsRepository) UpsertJobHeartbeat(ctx context.Context, input *service.OpsUpsertJobHeartbeatInput) error {
 	if r == nil || r.db == nil {
 		return fmt.Errorf("nil ops repository")

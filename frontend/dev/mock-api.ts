@@ -2866,6 +2866,33 @@ export function createMockApi(now = new Date()) {
           const sub = path.slice('/api/v1/admin/ops/dashboard/'.length)
           if (sub === 'overview') return overview
           if (sub === 'throughput-trend') return throughputTrend
+          if (sub === 'system-metrics-trend') {
+            return {
+              bucket: '5m',
+              points: [
+                [45, 28.4, 34.1, 44.2, 45.0, 7240, 16384, 312, 8, 12, 0, 14, 11, 0],
+                [30, 41.8, 53.6, 48.9, 50.1, 8012, 16384, 428, 13, 7, 0, 18, 12, 1],
+                [15, 36.2, 42.0, 47.5, 48.2, 7782, 16384, 390, 10, 10, 0, 16, 13, 0],
+                [0, 32.5, 36.9, 46.8, 47.4, 7668, 16384, 356, 9, 11, 0, 15, 12, 0],
+              ].map(([m, cpu_usage_percent, cpu_usage_peak_percent, memory_usage_percent, memory_usage_peak_percent, memory_used_mb, memory_total_mb, goroutine_count, db_conn_active, db_conn_idle, db_conn_waiting, redis_conn_total, redis_conn_idle, concurrency_queue_depth]) => ({
+                bucket_start: m ? clock.minsAgo(m) : endIso,
+                cpu_usage_percent,
+                cpu_usage_peak_percent,
+                memory_usage_percent,
+                memory_usage_peak_percent,
+                memory_used_mb,
+                memory_total_mb,
+                goroutine_count,
+                db_conn_active,
+                db_conn_idle,
+                db_conn_waiting,
+                redis_conn_total,
+                redis_conn_idle,
+                concurrency_queue_depth,
+                sample_count: 5,
+              })),
+            }
+          }
           if (sub === 'error-trend') return errorTrend
           if (sub === 'snapshot-v2') return { generated_at: endIso, overview, throughput_trend: throughputTrend, error_trend: errorTrend }
           if (sub === 'latency-histogram') {
