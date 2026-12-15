@@ -22,8 +22,21 @@
         :aria-label="t('common.loading')"
         data-testid="dashboard-skeleton"
       >
-        <div class="grid grid-cols-2 gap-4 xl:grid-cols-4">
-          <div v-for="i in 4" :key="i" class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div
+          class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4 lg:gap-px"
+          data-testid="dashboard-kpi-skeleton"
+        >
+          <div
+            v-for="i in 8"
+            :key="i"
+            class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default lg:rounded-none"
+            :class="{
+              'lg:rounded-tl-lg': i === 1,
+              'lg:rounded-tr-lg': i === 4,
+              'lg:rounded-bl-lg': i === 5,
+              'lg:rounded-br-lg': i === 8,
+            }"
+          />
         </div>
         <div class="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
         <div class="h-48 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
@@ -42,38 +55,40 @@
         </template>
       </UAlert>
       <template v-if="stats">
-        <UserDashboardStats section="summary" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
+        <div class="user-dashboard-kpi-strip min-w-0" data-testid="dashboard-kpi-strip">
+          <UserDashboardStats section="summary" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
+        </div>
         <div
           v-if="showSubsiteBonusCard"
-          class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3.5 dark:bg-emerald-950/20"
+          class="flex flex-col gap-3.5 rounded-xl border border-success/25 bg-success/[0.06] px-4 py-3.5 transition-colors hover:border-success/40 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between dark:bg-success/[0.1]"
           data-testid="dashboard-subsite-bonus-card"
         >
           <div class="flex min-w-0 items-start gap-3">
-            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success ring-1 ring-inset ring-success/25">
               <UIcon name="i-lucide-gift" class="size-4.5" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <p class="text-sm font-semibold text-highlighted">
+                <p class="text-sm font-semibold tracking-tight text-highlighted text-pretty">
                   {{ t('dashboard.bonusWallet.title') }}
                 </p>
-                <UBadge color="success" variant="subtle" size="sm" class="tabular-nums font-semibold" data-testid="dashboard-subsite-bonus-balance">
+                <UBadge color="success" variant="subtle" size="sm" class="font-semibold tracking-tight tabular-nums" data-testid="dashboard-subsite-bonus-balance">
                   ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted">{{ t('dashboard.bonusWallet.subtitle') }}</p>
-              <p class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300">{{ t('dashboard.bonusWallet.isolationHint') }}</p>
+              <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('dashboard.bonusWallet.subtitle') }}</p>
+              <p class="mt-0.5 text-xs text-success text-pretty">{{ t('dashboard.bonusWallet.isolationHint') }}</p>
             </div>
           </div>
-          <div class="flex flex-wrap items-center gap-4">
-            <div v-if="subsiteBonusSummary" class="flex items-center gap-4 text-xs">
-              <div>
+          <div class="flex flex-wrap items-center justify-between gap-3 sm:justify-end sm:gap-4">
+            <div v-if="subsiteBonusSummary" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <div class="min-w-0">
                 <span class="text-muted">{{ t('dashboard.bonusWallet.totalRedeemed') }}: </span>
-                <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_redeemed || 0).toFixed(2) }}</span>
+                <span class="font-medium tracking-tight tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_redeemed || 0).toFixed(2) }}</span>
               </div>
-              <div>
+              <div class="min-w-0">
                 <span class="text-muted">{{ t('dashboard.bonusWallet.totalConsumed') }}: </span>
-                <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_consumed || 0).toFixed(2) }}</span>
+                <span class="font-medium tracking-tight tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_consumed || 0).toFixed(2) }}</span>
               </div>
             </div>
             <UButton
@@ -81,6 +96,7 @@
               variant="outline"
               size="sm"
               icon="i-lucide-list"
+              class="shrink-0"
               data-testid="dashboard-subsite-bonus-ledger-btn"
               @click="openSubsiteBonusLedger"
             >
@@ -112,7 +128,7 @@
         <UserDashboardQuickActions />
         <div
           v-if="showTeamsBanner"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-default px-4 py-3 ring ring-default"
+          class="flex flex-col gap-3 rounded-lg bg-default px-4 py-3 ring ring-default sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
           data-test="dashboard-teams-banner"
         >
           <div class="flex min-w-0 items-center gap-3">
@@ -121,7 +137,7 @@
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <p class="text-sm font-medium text-highlighted">
+                <p class="text-sm font-medium tracking-tight text-highlighted text-pretty">
                   {{
                     pendingInvitesCount > 0
                       ? t('teams.adapters.dashboardPendingInvites', { count: pendingInvitesCount }, pendingInvitesCount)
@@ -132,7 +148,7 @@
                   {{ pendingInvitesCount }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted">{{ t('teams.adapters.dashboardWorkspaceDesc') }}</p>
+              <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('teams.adapters.dashboardWorkspaceDesc') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -257,7 +273,7 @@
                 </td>
                 <td
                   class="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums"
-                  :class="entry.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-highlighted'"
+                  :class="entry.amount >= 0 ? 'text-success' : 'text-highlighted'"
                 >
                   {{ entry.amount >= 0 ? '+' : '' }}${{ Number(entry.amount).toFixed(4) }}
                 </td>
@@ -650,5 +666,61 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.user-dashboard { color: var(--ui-text); }
+.user-dashboard {
+  color: var(--ui-text);
+}
+
+/* Seamless Nuxt UI HomeStats-inspired KPI strip:
+ * - Mobile (<640px): clean single-column stacked cards with zero 390px overflow
+ * - Tablet (sm): 2-column cards
+ * - Desktop (lg+): joined 4-column hairline grid (gap: 1px) with hover:z-1 edge elevation
+ */
+.user-dashboard-kpi-strip :deep(.signal-stats > div) {
+  overflow: visible;
+}
+
+@media (max-width: 639.98px) {
+  .user-dashboard-kpi-strip :deep(.signal-stats > div) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric),
+.user-dashboard-kpi-strip :deep(.signal-reading) {
+  position: relative;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric:hover),
+.user-dashboard-kpi-strip :deep(.signal-metric:focus-within),
+.user-dashboard-kpi-strip :deep(.signal-reading:hover),
+.user-dashboard-kpi-strip :deep(.signal-reading:focus-within) {
+  z-index: 1;
+  --tw-ring-color: var(--ui-border-accented);
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric [data-slot='title']),
+.user-dashboard-kpi-strip :deep(.signal-reading [data-slot='title']) {
+  letter-spacing: 0.02em;
+  text-wrap: pretty;
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric [data-slot='container']),
+.user-dashboard-kpi-strip :deep(.signal-reading [data-slot='container']) {
+  min-width: 0;
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric span.tabular-nums),
+.user-dashboard-kpi-strip :deep(.signal-reading span.tabular-nums) {
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.user-dashboard-kpi-strip :deep(.signal-metric .text-muted),
+.user-dashboard-kpi-strip :deep(.signal-reading .text-muted) {
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
 </style>

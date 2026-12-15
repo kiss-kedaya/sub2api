@@ -15,6 +15,8 @@ export const authBindingsCoreMessages = {
 
 export const errorMessages = {
   pageNotFound: 'Page not found',
+  pageNotFoundDescription: "The page you are looking for doesn't exist or has been moved.",
+  goToDashboard: 'Go to Dashboard',
   networkError: 'Network error',
   timeout: 'Request timeout',
 }

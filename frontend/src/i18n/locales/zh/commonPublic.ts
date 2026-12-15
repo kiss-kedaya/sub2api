@@ -611,5 +611,30 @@ export default {
     openDocs: '查看官方 REST API 文档',
   },
 
+  // 全局命令面板与快捷键提示（见 components/layout/ConsoleNavigationSearch.vue）
+  commandPalette: {
+    groups: {
+      navigation: '页面导航',
+      admin: '管理控制台',
+      quickActions: '快捷操作',
+    },
+    actions: {
+      toggleTheme: '切换明暗主题',
+      toggleThemeDesc: '在浅色与深色外观间快速切换',
+      focusSearch: '聚焦当前页搜索框',
+      focusSearchDesc: '定位到当前页面中的搜索输入框',
+    },
+    emptyHint: '可输入页面名称、路由路径或关键词（如 密钥、账单、主题）',
+    clearSearch: '清空搜索',
+    shortcuts: {
+      palette: '命令面板',
+      theme: '切换主题',
+      pageSearch: '页内搜索',
+      navigate: '移动',
+      select: '确认',
+      close: '关闭',
+    },
+  },
+
   // Dashboard
 }

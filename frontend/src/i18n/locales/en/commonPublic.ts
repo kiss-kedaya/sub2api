@@ -613,5 +613,30 @@ export default {
     openDocs: 'View Official REST API Docs',
   },
 
+  // Global command palette & keyboard shortcuts (see components/layout/ConsoleNavigationSearch.vue)
+  commandPalette: {
+    groups: {
+      navigation: 'Navigation',
+      admin: 'Administration',
+      quickActions: 'Quick Actions',
+    },
+    actions: {
+      toggleTheme: 'Toggle light / dark mode',
+      toggleThemeDesc: 'Switch between light and dark appearance',
+      focusSearch: 'Focus page search',
+      focusSearchDesc: 'Jump to the search input on this page',
+    },
+    emptyHint: 'Try a page name, route path, or keyword (e.g. keys, billing, theme)',
+    clearSearch: 'Clear search',
+    shortcuts: {
+      palette: 'Palette',
+      theme: 'Theme',
+      pageSearch: 'Page search',
+      navigate: 'Navigate',
+      select: 'Select',
+      close: 'Close',
+    },
+  },
+
   // Dashboard
 }
