@@ -585,6 +585,129 @@ func TestAnthropicUsageSanitize_EndToEndHandlers(t *testing.T) {
 
 		verifyStreamWire(t, rec.Body.String(), "MiniMax-M4")
 	})
+
+	t.Run("handleNativeAnthropicBufferedResponse (CN-provider MiniMax) preserves billing and strips leaked wire fields", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(dirtyNonStreamBody)),
+		}
+		oaiSvc := &OpenAIGatewayService{
+			cfg:              &config.Config{},
+			rateLimitService: &RateLimitService{},
+		}
+		acct := &Account{ID: 1, Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+
+		res, err := oaiSvc.handleNativeAnthropicBufferedResponse(context.Background(), resp, c, acct, "MiniMax-M4", "MiniMax-M4", "MiniMax-M4", nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 940, res.Usage.InputTokens) // 612 uncached + 200 cache_creation + 128 cache_read (OpenAIUsage total input convention)
+		require.Equal(t, 18, res.Usage.OutputTokens)
+		require.Equal(t, 200, res.Usage.CacheCreationInputTokens)
+		require.Equal(t, 128, res.Usage.CacheReadInputTokens)
+		require.Equal(t, 150, res.Usage.CacheCreation5mTokens)
+		require.Equal(t, 50, res.Usage.CacheCreation1hTokens)
+
+		require.True(t, gjson.ValidBytes(rec.Body.Bytes()))
+		wireUsage := gjson.GetBytes(rec.Body.Bytes(), "usage")
+		assertCleanWireUsage(t, wireUsage)
+		require.Equal(t, int64(612), wireUsage.Get("input_tokens").Int())
+		require.Equal(t, int64(18), wireUsage.Get("output_tokens").Int())
+		require.Equal(t, int64(200), wireUsage.Get("cache_creation_input_tokens").Int())
+		require.Equal(t, int64(128), wireUsage.Get("cache_read_input_tokens").Int())
+		require.Equal(t, int64(150), wireUsage.Get("cache_creation.ephemeral_5m_input_tokens").Int())
+		require.Equal(t, int64(50), wireUsage.Get("cache_creation.ephemeral_1h_input_tokens").Int())
+	})
+
+	t.Run("handleNativeAnthropicBufferedResponse clean official payload is byte-for-byte unchanged", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(cleanOfficialAnthropicResponseJSON)),
+		}
+		oaiSvc := &OpenAIGatewayService{
+			cfg:              &config.Config{},
+			rateLimitService: &RateLimitService{},
+		}
+		acct := &Account{ID: 1, Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+
+		res, err := oaiSvc.handleNativeAnthropicBufferedResponse(context.Background(), resp, c, acct, "claude-sonnet-4-6", "claude-sonnet-4-6", "claude-sonnet-4-6", nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, cleanOfficialAnthropicResponseJSON, rec.Body.String())
+	})
+
+	t.Run("handleNativeAnthropicStreamingResponse (CN-provider MiniMax) preserves billing and sanitizes wire SSE", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(dirtySSE)),
+		}
+		oaiSvc := &OpenAIGatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: &RateLimitService{},
+		}
+		acct := &Account{ID: 1, Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+
+		res, err := oaiSvc.handleNativeAnthropicStreamingResponse(context.Background(), resp, c, acct, "MiniMax-M4", "MiniMax-M4", "MiniMax-M4", nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 940, res.Usage.InputTokens) // 612 uncached + 200 cache_creation + 128 cache_read (OpenAIUsage total input convention)
+		require.Equal(t, 27, res.Usage.OutputTokens)
+		require.Equal(t, 200, res.Usage.CacheCreationInputTokens)
+		require.Equal(t, 128, res.Usage.CacheReadInputTokens)
+		require.Equal(t, 150, res.Usage.CacheCreation5mTokens)
+		require.Equal(t, 50, res.Usage.CacheCreation1hTokens)
+
+		verifyStreamWire(t, rec.Body.String(), "MiniMax-M4")
+	})
+
+	t.Run("handleNativeAnthropicStreamingResponse clean SSE stays byte-for-byte unchanged", func(t *testing.T) {
+		cleanSSE := strings.Join([]string{
+			"event: message_start",
+			`data: {"type":"message_start","message":{"id":"msg_clean_1","type":"message","role":"assistant","model":"MiniMax-M4","content":[],"stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":0}}}}`,
+			"",
+			"event: content_block_delta",
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+			"",
+			"event: message_delta",
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}`,
+			"",
+			"event: message_stop",
+			`data: {"type":"message_stop"}`,
+			"",
+			"",
+		}, "\n")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(cleanSSE)),
+		}
+		oaiSvc := &OpenAIGatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: &RateLimitService{},
+		}
+		acct := &Account{ID: 1, Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+
+		res, err := oaiSvc.handleNativeAnthropicStreamingResponse(context.Background(), resp, c, acct, "MiniMax-M4", "MiniMax-M4", "MiniMax-M4", nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 140, res.Usage.InputTokens) // 100 uncached + 40 cache_creation (OpenAIUsage total input convention)
+		require.Equal(t, 9, res.Usage.OutputTokens)
+		require.Equal(t, cleanSSE, rec.Body.String())
+	})
 }
 
 func BenchmarkAnthropicUsageSanitize_CleanJSON(b *testing.B) {
