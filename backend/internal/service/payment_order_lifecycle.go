@@ -190,7 +190,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *PaymentOrd
 			slog.Warn("query upstream returned invalid paid amount", "orderID", o.ID, "queryRef", queryRef, "paid", resp.Amount)
 			retriedResp, retryOK := requeryPaidOrderOnce(ctx, prov, queryRef)
 			if !retryOK {
-				return ""
+				// Upstream reported PAID without a valid positive amount (e.g. EPUSDT status endpoint).
+				// Treat as query_failed so expiry/cancel never falsely marks a paid order unpaid or closes it.
+				return checkPaidResultQueryFailed
 			}
 			resp = retriedResp
 		}

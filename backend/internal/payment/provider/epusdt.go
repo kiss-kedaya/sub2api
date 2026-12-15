@@ -49,8 +49,9 @@ type epusdtCreateData struct {
 }
 
 type epusdtStatusData struct {
-	TradeID string `json:"trade_id"`
-	Status  int    `json:"status"`
+	TradeID string  `json:"trade_id"`
+	Status  int     `json:"status"`
+	Amount  float64 `json:"amount"`
 }
 
 func epusdtDefaultOutboundPolicy() urlvalidator.OutboundPolicy {
@@ -279,7 +280,16 @@ func (e *EPUSDT) QueryOrder(ctx context.Context, tradeNo string) (*payment.Query
 	if data.TradeID == "" {
 		data.TradeID = tradeNo
 	}
-	return &payment.QueryOrderResponse{TradeNo: data.TradeID, Status: status}, nil
+	amount := 0.0
+	if isFinitePositive(data.Amount) {
+		amount = data.Amount
+	}
+	return &payment.QueryOrderResponse{
+		TradeNo:  data.TradeID,
+		Status:   status,
+		Amount:   amount,
+		Metadata: e.MerchantIdentityMetadata(),
+	}, nil
 }
 
 func (e *EPUSDT) VerifyNotification(_ context.Context, rawBody string, _ map[string]string) (*payment.PaymentNotification, error) {

@@ -147,15 +147,33 @@ func TestEPUSDTQueryOrderMapsStatuses(t *testing.T) {
 	for name, wantStatus := range statuses {
 		resp, err := prov.QueryOrder(context.Background(), name)
 		require.NoError(t, err, name)
+		require.Equal(t, "1000", resp.Metadata["pid"])
+		require.Equal(t, "CNY", resp.Metadata["currency"])
 		switch wantStatus {
 		case 1, 4:
 			require.Equal(t, payment.ProviderStatusPending, resp.Status)
 		case 2:
 			require.Equal(t, payment.ProviderStatusPaid, resp.Status)
+			require.Zero(t, resp.Amount)
 		case 3:
 			require.Equal(t, payment.ProviderStatusFailed, resp.Status)
 		}
 	}
+}
+
+func TestEPUSDTQueryOrderParsesOptionalAmount(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status_code":200,"message":"success","data":{"trade_id":"paid-amt","status":2,"amount":19.5}}`))
+	}))
+	defer server.Close()
+	prov := newTestEPUSDT(t, server)
+
+	resp, err := prov.QueryOrder(context.Background(), "paid-amt")
+	require.NoError(t, err)
+	require.Equal(t, payment.ProviderStatusPaid, resp.Status)
+	require.InDelta(t, 19.5, resp.Amount, 1e-9)
+	require.Equal(t, "CNY", resp.Metadata["currency"])
+	require.Equal(t, "1000", resp.Metadata["pid"])
 }
 
 func TestEPUSDTVerifyNotificationBindsPIDAndSignature(t *testing.T) {

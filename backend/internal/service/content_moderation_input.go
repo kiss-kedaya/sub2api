@@ -319,21 +319,28 @@ func (collector moderationTextCollector) collectSystemOneInput(body []byte, part
 	collector.collectSystemOneText(root.Get("state"), parts)
 }
 
+const maxContentModerationJSONWalkDepth = 64
+
 func (collector moderationTextCollector) collectSystemOneText(value gjson.Result, parts *[]string) {
-	switch {
-	case !value.Exists():
+	collector.collectSystemOneTextDepth(value, parts, 0)
+}
+
+func (collector moderationTextCollector) collectSystemOneTextDepth(value gjson.Result, parts *[]string, depth int) {
+	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
 		return
+	}
+	switch {
 	case value.Type == gjson.String:
 		collector.addModerationText(parts, value.String())
 	case value.IsArray():
 		value.ForEach(func(_, child gjson.Result) bool {
-			collector.collectSystemOneText(child, parts)
+			collector.collectSystemOneTextDepth(child, parts, depth+1)
 			return true
 		})
 	case value.IsObject():
 		value.ForEach(func(key, child gjson.Result) bool {
 			collector.addModerationText(parts, key.String())
-			collector.collectSystemOneText(child, parts)
+			collector.collectSystemOneTextDepth(child, parts, depth+1)
 			return true
 		})
 	}
@@ -439,16 +446,21 @@ func (collector moderationTextCollector) collectLastAnthropicUserMessage(message
 }
 
 func (collector moderationTextCollector) collectAnthropicUserContentValue(value gjson.Result, parts *[]string, images *[]string) {
-	switch {
-	case !value.Exists():
+	collector.collectAnthropicUserContentValueDepth(value, parts, images, 0)
+}
+
+func (collector moderationTextCollector) collectAnthropicUserContentValueDepth(value gjson.Result, parts *[]string, images *[]string, depth int) {
+	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
 		return
+	}
+	switch {
 	case value.Type == gjson.String:
 		if !collector.filterReminders || !isAnthropicSystemReminderText(value.String()) {
 			collector.addModerationText(parts, value.String())
 		}
 	case value.IsArray():
 		value.ForEach(func(_, item gjson.Result) bool {
-			collector.collectAnthropicUserContentValue(item, parts, images)
+			collector.collectAnthropicUserContentValueDepth(item, parts, images, depth+1)
 			return true
 		})
 	case value.IsObject():
@@ -459,10 +471,10 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 				collector.addModerationText(parts, value.Get("text").String())
 			}
 			if value.Get("content").Exists() {
-				collector.collectAnthropicUserContentValue(value.Get("content"), parts, images)
+				collector.collectAnthropicUserContentValueDepth(value.Get("content"), parts, images, depth+1)
 			}
 		case "image_url", "input_image", "image":
-			collector.collectContentValue(value, parts, images)
+			collector.collectContentValueDepth(value, parts, images, depth)
 		}
 	}
 }
@@ -712,14 +724,19 @@ func (collector moderationTextCollector) collectLastGeminiContentItem(last gjson
 }
 
 func (collector moderationTextCollector) collectContentValue(value gjson.Result, parts *[]string, images *[]string) {
-	switch {
-	case !value.Exists():
+	collector.collectContentValueDepth(value, parts, images, 0)
+}
+
+func (collector moderationTextCollector) collectContentValueDepth(value gjson.Result, parts *[]string, images *[]string, depth int) {
+	if !value.Exists() || depth >= maxContentModerationJSONWalkDepth {
 		return
+	}
+	switch {
 	case value.Type == gjson.String:
 		collector.addModerationText(parts, value.String())
 	case value.IsArray():
 		value.ForEach(func(_, item gjson.Result) bool {
-			collector.collectContentValue(item, parts, images)
+			collector.collectContentValueDepth(item, parts, images, depth+1)
 			return true
 		})
 	case value.IsObject():
@@ -872,7 +889,7 @@ func (collector moderationTextCollector) collectContentValue(value gjson.Result,
 				collector.addModerationText(parts, textVal.String())
 			}
 			if hasContent {
-				collector.collectContentValue(contentVal, parts, images)
+				collector.collectContentValueDepth(contentVal, parts, images, depth+1)
 			}
 		case "image_url", "input_image", "image":
 		}

@@ -4109,14 +4109,23 @@ func openAIRequestBodyMayContainImageInput(body []byte) bool {
 	return openAIJSONValueMayContainImageInput(input) || openAIJSONValueMayContainImageInput(messages)
 }
 
+const openAIRequestBodyMaxJSONWalkDepth = 64
+
 func openAIJSONValueMayContainImageInput(value gjson.Result) bool {
+	return openAIJSONValueMayContainImageInputDepth(value, 0)
+}
+
+func openAIJSONValueMayContainImageInputDepth(value gjson.Result, depth int) bool {
 	if !value.Exists() {
 		return false
+	}
+	if depth >= openAIRequestBodyMaxJSONWalkDepth {
+		return true
 	}
 	if value.IsArray() {
 		found := false
 		value.ForEach(func(_, item gjson.Result) bool {
-			if openAIJSONValueMayContainImageInput(item) {
+			if openAIJSONValueMayContainImageInputDepth(item, depth+1) {
 				found = true
 				return false
 			}
@@ -4128,7 +4137,7 @@ func openAIJSONValueMayContainImageInput(value gjson.Result) bool {
 		if strings.TrimSpace(value.Get("type").String()) == "input_image" || value.Get("image_url").Exists() {
 			return true
 		}
-		return openAIJSONValueMayContainImageInput(value.Get("content"))
+		return openAIJSONValueMayContainImageInputDepth(value.Get("content"), depth+1)
 	}
 	return false
 }
@@ -4183,8 +4192,10 @@ func openAIRawMayContainEmptyBase64InputImageWalk(raw string, depth int) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	if depth > 32 {
-		return openAIJSONValueMayContainEmptyBase64InputImageGJSON(gjson.Parse(raw))
+	if depth >= openAIRequestBodyMaxJSONWalkDepth {
+		// Fail closed: stop recursing instead of falling back to unbounded gjson.ForEach (O(D^2) CPU DoS).
+		// Returning true lets the linear O(N) stdlib json.Unmarshal sanitizer inspect the body safely.
+		return true
 	}
 	switch raw[0] {
 	case '[':
@@ -4197,7 +4208,7 @@ func openAIRawMayContainEmptyBase64InputImageWalk(raw string, depth int) bool {
 			return true
 		})
 		if !ok {
-			return openAIJSONValueMayContainEmptyBase64InputImageGJSON(gjson.Parse(raw))
+			return openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(gjson.Parse(raw), depth)
 		}
 		return found
 	case '{':
@@ -4224,7 +4235,7 @@ func openAIRawMayContainEmptyBase64InputImageWalk(raw string, depth int) bool {
 			return true
 		})
 		if !ok {
-			return openAIJSONValueMayContainEmptyBase64InputImageGJSON(gjson.Parse(raw))
+			return openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(gjson.Parse(raw), depth)
 		}
 		if hasType && len(typeRaw) > 0 && typeRaw[0] == '"' {
 			isInputImage := typeRaw == `"input_image"`
@@ -4247,13 +4258,20 @@ func openAIRawMayContainEmptyBase64InputImageWalk(raw string, depth int) bool {
 }
 
 func openAIJSONValueMayContainEmptyBase64InputImageGJSON(value gjson.Result) bool {
+	return openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(value, 0)
+}
+
+func openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(value gjson.Result, depth int) bool {
 	if !value.Exists() {
 		return false
+	}
+	if depth >= openAIRequestBodyMaxJSONWalkDepth {
+		return true
 	}
 	if value.IsArray() {
 		found := false
 		value.ForEach(func(_, item gjson.Result) bool {
-			if openAIJSONValueMayContainEmptyBase64InputImageGJSON(item) {
+			if openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(item, depth+1) {
 				found = true
 				return false
 			}
@@ -4265,7 +4283,7 @@ func openAIJSONValueMayContainEmptyBase64InputImageGJSON(value gjson.Result) boo
 		if strings.TrimSpace(value.Get("type").String()) == "input_image" && isEmptyBase64DataURI(value.Get("image_url").String()) {
 			return true
 		}
-		return openAIJSONValueMayContainEmptyBase64InputImageGJSON(value.Get("content"))
+		return openAIJSONValueMayContainEmptyBase64InputImageGJSONDepth(value.Get("content"), depth+1)
 	}
 	return false
 }

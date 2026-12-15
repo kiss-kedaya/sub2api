@@ -417,7 +417,11 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 }
 
 func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.RefundResponse, error) {
-	if p.Order.PaymentTradeNo == "" {
+	if strings.TrimSpace(p.Order.PaymentTradeNo) == "" {
+		if p.GatewayAmount > 0 && (strings.TrimSpace(psStringValue(p.Order.ProviderInstanceID)) != "" || psOrderProviderSnapshot(p.Order) != nil) {
+			s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "blocked_missing_trade_no"})
+			return nil, fmt.Errorf("gateway refund blocked: order %d is missing payment_trade_no", p.Order.ID)
+		}
 		s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "skipped"})
 		return &payment.RefundResponse{Status: payment.ProviderStatusSuccess}, nil
 	}
