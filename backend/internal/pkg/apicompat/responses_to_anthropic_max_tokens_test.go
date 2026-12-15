@@ -227,18 +227,86 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 		require.NotNil(t, medOut.Thinking)
 		require.Equal(t, 4096, medOut.Thinking.BudgetTokens)
 
-		// Explicit max_output_tokens leaves existing budget synthesis behavior unchanged.
-		explicit := 8192
-		expReq := &ResponsesRequest{
-			Model:           "kimi-k1.5",
-			Input:           json.RawMessage(`"solve"`),
-			MaxOutputTokens: &explicit,
-			Reasoning:       &ResponsesReasoning{Effort: "max"},
+		// Explicit max_output_tokens keeps max_tokens unchanged and clamps
+		// synthesized thinking budget so Anthropic's 1024 <= budget_tokens < max_tokens
+		// constraint always holds (or sets thinking.type="disabled" when max_tokens <= 1024).
+		explicitCases := []struct {
+			name       string
+			maxTokens  int
+			effort     string
+			wantType   string
+			wantBudget int
+			wantEffort string
+		}{
+			{
+				name:       "explicit 8192 with max effort clamps to 4096",
+				maxTokens:  8192,
+				effort:     "max",
+				wantType:   "enabled",
+				wantBudget: 4096,
+				wantEffort: "max",
+			},
+			{
+				name:       "explicit 2048 with high effort clamps to 1024",
+				maxTokens:  2048,
+				effort:     "high",
+				wantType:   "enabled",
+				wantBudget: 1024,
+				wantEffort: "high",
+			},
+			{
+				name:       "explicit 1025 with high effort clamps to 1024",
+				maxTokens:  1025,
+				effort:     "high",
+				wantType:   "enabled",
+				wantBudget: 1024,
+				wantEffort: "high",
+			},
+			{
+				name:       "explicit 1024 with high effort disables thinking instead of sending invalid budget",
+				maxTokens:  1024,
+				effort:     "high",
+				wantType:   "disabled",
+				wantBudget: 0,
+				wantEffort: "high",
+			},
+			{
+				name:       "explicit 32 with high effort disables thinking instead of sending invalid budget",
+				maxTokens:  32,
+				effort:     "high",
+				wantType:   "disabled",
+				wantBudget: 0,
+				wantEffort: "high",
+			},
+			{
+				name:      "explicit 32 with none effort keeps thinking disabled",
+				maxTokens: 32,
+				effort:    "none",
+				wantType:  "disabled",
+			},
 		}
-		expOut, err := ResponsesToAnthropicRequest(expReq)
-		require.NoError(t, err)
-		require.Equal(t, 8192, expOut.MaxTokens)
-		require.NotNil(t, expOut.Thinking)
-		require.Equal(t, 32768, expOut.Thinking.BudgetTokens)
+		for _, tc := range explicitCases {
+			limit := tc.maxTokens
+			expReq := &ResponsesRequest{
+				Model:           "kimi-k1.5",
+				Input:           json.RawMessage(`"solve"`),
+				MaxOutputTokens: &limit,
+				Reasoning:       &ResponsesReasoning{Effort: tc.effort},
+			}
+			expOut, err := ResponsesToAnthropicRequest(expReq)
+			require.NoError(t, err, tc.name)
+			require.Equal(t, tc.maxTokens, expOut.MaxTokens, tc.name)
+			if tc.wantEffort != "" {
+				require.NotNil(t, expOut.OutputConfig, tc.name)
+				require.Equal(t, tc.wantEffort, expOut.OutputConfig.Effort, tc.name)
+			}
+			require.NotNil(t, expOut.Thinking, tc.name)
+			require.Equal(t, tc.wantType, expOut.Thinking.Type, tc.name)
+			require.Equal(t, tc.wantBudget, expOut.Thinking.BudgetTokens, tc.name)
+			if tc.wantType == "enabled" {
+				require.GreaterOrEqual(t, expOut.Thinking.BudgetTokens, minAnthropicThinkingBudget, tc.name)
+				require.Less(t, expOut.Thinking.BudgetTokens, expOut.MaxTokens, tc.name)
+			}
+		}
 	})
 }

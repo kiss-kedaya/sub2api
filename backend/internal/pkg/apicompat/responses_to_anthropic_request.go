@@ -88,7 +88,6 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 	}
 
 	// max_output_tokens → max_tokens
-	defaultMaxTokensApplied := false
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
 		out.MaxTokens = *req.MaxOutputTokens
 	}
@@ -100,7 +99,6 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 			targetModel = opts.TargetModel
 		}
 		out.MaxTokens = resolveDefaultAnthropicMaxTokens(targetModel, req.Model)
-		defaultMaxTokensApplied = true
 	}
 
 	// Convert tools
@@ -129,16 +127,25 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
 		default:
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
-			budget := defaultThinkingBudget(effort)
-			// When max_tokens was synthesized (model-specific default or 8192 fallback)
-			// and the thinking budget reaches or exceeds it, reserve visible output headroom
-			// so Anthropic Messages validation (max_tokens > budget_tokens) passes.
-			if defaultMaxTokensApplied && budget >= out.MaxTokens && out.MaxTokens > defaultThinkingOutputHeadroom {
-				budget = out.MaxTokens - defaultThinkingOutputHeadroom
-			}
-			out.Thinking = &AnthropicThinking{
-				Type:         "enabled",
-				BudgetTokens: budget,
+			// Anthropic Messages API requires 1024 <= thinking.budget_tokens < max_tokens
+			// whenever thinking.type == "enabled". Preserve max_tokens unchanged (both
+			// explicit client limits and synthesized defaults): when max_tokens > 1024,
+			// clamp synthesized budget below max_tokens while keeping it >= 1024 and
+			// reserving visible output headroom; when max_tokens <= 1024 no valid
+			// enabled budget exists, so emit thinking.type = "disabled" (accepted by
+			// Anthropic/DeepSeek Messages APIs and stripped for adaptive-only models
+			// when thinking rewrite is enabled).
+			if out.MaxTokens > minAnthropicThinkingBudget {
+				budget := defaultThinkingBudget(effort)
+				if budget >= out.MaxTokens {
+					budget = max(minAnthropicThinkingBudget, out.MaxTokens-defaultThinkingOutputHeadroom)
+				}
+				out.Thinking = &AnthropicThinking{
+					Type:         "enabled",
+					BudgetTokens: budget,
+				}
+			} else {
+				out.Thinking = &AnthropicThinking{Type: "disabled"}
 			}
 		}
 	}
@@ -165,6 +172,7 @@ const (
 	defaultAnthropicMaxTokens64K      = 65536
 	defaultAnthropicMaxTokens128K     = 131072
 	defaultThinkingOutputHeadroom     = 4096
+	minAnthropicThinkingBudget        = 1024
 )
 
 // DefaultAnthropicMaxTokens returns the fallback Anthropic Messages max_tokens

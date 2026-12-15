@@ -2,6 +2,10 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
@@ -32,7 +36,7 @@ func clampOllamaCloudUpstreamMaxTokens(account *Account, body []byte) []byte {
 	if !isOllamaCloudBaseURL(account.GetOpenAIBaseURL()) {
 		return body
 	}
-	if !isDeepSeekModel(gjson.GetBytes(body, "model").String()) && !isOllamaCloudRawChatCompletionsAccount(account) {
+	if !isDeepSeekModelID(gjson.GetBytes(body, "model").String()) && !isOllamaCloudRawChatCompletionsAccount(account) {
 		return body
 	}
 	return clampOllamaCloudMaxTokens(account, body)
@@ -56,21 +60,47 @@ func ollamaCloudResponsesUpstreamBaseURL(account *Account) string {
 // 实测：ollama.com/v1/responses max_output_tokens=256000 被上游以 "max_tokens
 // (256000) exceeds model's maximum output tokens (65536)" 400 拒绝（DeepSeek 模型）。
 func ollamaCloudResponsesMaxOutputTokensClamp(account *Account, upstreamModel string, body []byte) (int64, bool) {
-	if account == nil || account.Type != AccountTypeAPIKey || !isDeepSeekModel(upstreamModel) {
+	if account == nil || account.Type != AccountTypeAPIKey || !isDeepSeekModelID(upstreamModel) {
 		return 0, false
 	}
 	if !isOllamaCloudBaseURL(ollamaCloudResponsesUpstreamBaseURL(account)) {
 		return 0, false
 	}
 	value := gjson.GetBytes(body, "max_output_tokens")
-	if !value.Exists() && account.Platform == PlatformOpenAI {
+	if (!value.Exists() || value.Type == gjson.Null) && (account.Platform == PlatformOpenAI || account.Platform == PlatformDeepseek) {
 		value = gjson.GetBytes(body, "max_tokens")
+		if (!value.Exists() || value.Type == gjson.Null) && (account.Platform == PlatformDeepseek || isDeepSeekModelID(upstreamModel)) {
+			value = gjson.GetBytes(body, "max_completion_tokens")
+		}
 	}
 	cap := ollamaCloudMaxTokensCap(account)
-	if cap <= 0 || !value.Exists() || value.Type != gjson.Number || value.Int() <= cap {
+	if !jsonPositiveNumberExceedsInt64(value, cap) {
 		return 0, false
 	}
 	return cap, true
+}
+
+// jsonPositiveNumberExceedsInt64 reports whether res is a strictly positive
+// JSON number greater than cap without overflowing int64 (for example
+// 9223372036854775808 or 1e400).
+func jsonPositiveNumberExceedsInt64(res gjson.Result, cap int64) bool {
+	if cap <= 0 || !res.Exists() || res.Type != gjson.Number {
+		return false
+	}
+	raw := strings.TrimSpace(res.Raw)
+	if raw == "" || raw[0] == '-' {
+		return false
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n > cap
+	} else if errors.Is(err, strconv.ErrRange) {
+		return true
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return errors.Is(err, strconv.ErrRange) && math.IsInf(f, 1)
+	}
+	return !math.IsNaN(f) && f > float64(cap)
 }
 
 // ollamaCloudMaxTokensCap 返回账号配置的 max_tokens 上限。账号为 nil 或 extra 中
@@ -114,7 +144,7 @@ func clampOllamaCloudMaxTokens(account *Account, body []byte) []byte {
 	out := body
 	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
 		result := gjson.GetBytes(out, key)
-		if !result.Exists() || result.Type != gjson.Number || result.Int() <= cap {
+		if !jsonPositiveNumberExceedsInt64(result, cap) {
 			continue
 		}
 		updated, err := sjson.SetBytes(out, key, cap)

@@ -113,12 +113,18 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			if err := json.Unmarshal(body, &responsesReq); err != nil {
 				return nil, fmt.Errorf("parse responses-shaped chat completions request: %w", err)
 			}
+			if responsesReq.MaxOutputTokens == nil {
+				responsesReq.MaxOutputTokens = fallbackResponsesMaxOutputTokens(body)
+			}
 			chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(
 				&responsesReq,
 				&apicompat.ResponsesToChatOptions{
 					ReasoningContentByID:       s.reasoningContentByID,
 					PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
 					PreservePromptCacheOptions: account.Platform == PlatformKimi,
+					// Leave UseMaxTokens false before model mapping: forwardAsRawChatCompletions
+					// resolves model_mapping first and then sendCCUpstreamRequest runs
+					// normalizeDeepSeekChatMaxTokens against the concrete upstream model.
 				},
 			)
 			if err != nil {
