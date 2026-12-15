@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -92,14 +91,6 @@ func InfiniteCanvasHandler(opts ...InfiniteCanvasOption) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !isInfiniteCanvasPath(c.Request.URL.Path) {
 			c.Next()
-			return
-		}
-		// Never expose main-site Infinite Canvas, X-Infinite-Canvas-Status, or
-		// canvas CSP hashes on an active subsite domain (zero-trace invariant).
-		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
-			middleware.AppendVaryHeader(c, "Host")
-			c.Header("Cache-Control", "no-store")
-			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
 		if options.aiTools != nil {

@@ -323,10 +323,6 @@ func isSameOriginEmbedPath(c *gin.Context) bool {
 	if c == nil || c.Request == nil || c.Request.URL == nil {
 		return false
 	}
-	// Active subsite domains never expose main-site /canvas framing relaxation.
-	if tenant, isSubsite := GetSubsiteTenantFromContext(c); isSubsite && tenant != nil && tenant.IsActive() {
-		return false
-	}
 	path := c.Request.URL.Path
 	return path == "/canvas" || strings.HasPrefix(path, "/canvas/")
 }
