@@ -68,9 +68,11 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	orderAmount := req.Amount
 	limitAmount := req.Amount
+	planCurrency := ""
 	if plan != nil {
 		orderAmount = plan.Price
 		limitAmount = plan.Price
+		planCurrency = plan.Currency
 	} else if req.OrderType == payment.OrderTypeBalance {
 		orderAmount = calculateCreditedBalance(req.Amount, cfg.BalanceRechargeMultiplier)
 	}
@@ -82,7 +84,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 			return nil, err
 		}
 	}
-	_, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	_, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, planCurrency, cfg.SubscriptionUSDToCNYRate)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +114,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if selectedCurrency != "" {
 		payCurrency = selectedCurrency
 	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, payCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, payCurrency, req.OrderType, planCurrency, cfg.SubscriptionUSDToCNYRate)
 	if err != nil {
 		return nil, err
 	}
@@ -494,6 +496,12 @@ func buildPaymentOrderProviderSnapshot(sel *payment.InstanceSelection, req Creat
 	if providerKey == payment.TypeAirwallex {
 		if accountID := strings.TrimSpace(sel.Config["accountId"]); accountID != "" {
 			snapshot["merchant_id"] = accountID
+		}
+		snapshot["currency"] = paymentProviderConfigCurrency(providerKey, sel.Config)
+	}
+	if providerKey == payment.TypeEpusdt {
+		if merchantID := strings.TrimSpace(sel.Config["pid"]); merchantID != "" {
+			snapshot["merchant_id"] = merchantID
 		}
 		snapshot["currency"] = paymentProviderConfigCurrency(providerKey, sel.Config)
 	}
@@ -1139,26 +1147,64 @@ func calculateCreateOrderPayAmount(limitAmount, feeRate float64, currency string
 	return payAmountStr, payAmount, nil
 }
 
-func calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate float64, currency, orderType string, usdToCnyRate float64) (string, float64, error) {
+func calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate float64, currency, orderType, planCurrency string, usdToCnyRate float64) (string, float64, error) {
 	paymentAmount := limitAmount
 	if orderType == payment.OrderTypeSubscription {
-		paymentAmount = calculateSubscriptionGatewayBaseAmount(limitAmount, usdToCnyRate, currency)
+		var err error
+		paymentAmount, err = calculateSubscriptionGatewayBaseAmount(limitAmount, planCurrency, usdToCnyRate, currency)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	return calculateCreateOrderPayAmount(paymentAmount, feeRate, currency)
 }
 
-// calculateSubscriptionGatewayBaseAmount 计算订阅订单的网关扣款基数。
-// 换算是显式 opt-in：仅当管理员配置了订阅汇率（rate > 0，1 USD = rate CNY）
-// 且网关币种为 CNY 时，按 price × rate 换算；未配置时保持 price 直付的存量行为。
-func calculateSubscriptionGatewayBaseAmount(amount, usdToCnyRate float64, currency string) float64 {
-	rate := normalizeSubscriptionUSDToCNYRate(usdToCnyRate)
-	if rate <= 0 || currency != payment.DefaultPaymentCurrency {
-		return amount
+// calculateSubscriptionGatewayBaseAmount 校验订阅套餐币种与支付网关币种一致性并计算网关扣款基数。
+// 仅允许同币种直付，或显式配置的 USD -> CNY 汇率换算（rate > 0）；
+// 其余任何跨币种组合一律返回 400 UNSUPPORTED_PAYMENT_CURRENCY，严禁按面值直收 JPY/KRW/HKD 等低面值币种。
+func calculateSubscriptionGatewayBaseAmount(amount float64, planCurrency string, usdToCnyRate float64, gatewayCurrency string) (float64, error) {
+	normGatewayCurrency, err := payment.NormalizePaymentCurrency(gatewayCurrency)
+	if err != nil {
+		return 0, infraerrors.BadRequest("UNSUPPORTED_PAYMENT_CURRENCY", "unsupported payment currency for subscription plan").
+			WithMetadata(map[string]string{"payment_currency": strings.TrimSpace(gatewayCurrency)})
 	}
-	return decimal.NewFromFloat(amount).
-		Mul(decimal.NewFromFloat(rate)).
-		Round(int32(payment.CurrencyMaxFractionDigits(currency))).
-		InexactFloat64()
+	rate := normalizeSubscriptionUSDToCNYRate(usdToCnyRate)
+
+	effectivePlanCurrency := strings.TrimSpace(planCurrency)
+	if effectivePlanCurrency == "" {
+		// 兼容未显式填写 currency 字段的存量套餐：开启订阅汇率时按 USD 计价，否则按默认币种 CNY 计价。
+		if rate > 0 {
+			effectivePlanCurrency = "USD"
+		} else {
+			effectivePlanCurrency = payment.DefaultPaymentCurrency
+		}
+	} else {
+		effectivePlanCurrency, err = payment.NormalizePaymentCurrency(effectivePlanCurrency)
+		if err != nil {
+			return 0, infraerrors.BadRequest("UNSUPPORTED_PAYMENT_CURRENCY", "subscription plan has invalid currency").
+				WithMetadata(map[string]string{
+					"plan_currency":    strings.TrimSpace(planCurrency),
+					"payment_currency": normGatewayCurrency,
+				})
+		}
+	}
+
+	if effectivePlanCurrency == normGatewayCurrency {
+		return amount, nil
+	}
+	if effectivePlanCurrency == "USD" && normGatewayCurrency == payment.DefaultPaymentCurrency && rate > 0 {
+		return decimal.NewFromFloat(amount).
+			Mul(decimal.NewFromFloat(rate)).
+			Round(int32(payment.CurrencyMaxFractionDigits(normGatewayCurrency))).
+			InexactFloat64(), nil
+	}
+	return 0, infraerrors.BadRequest(
+		"UNSUPPORTED_PAYMENT_CURRENCY",
+		fmt.Sprintf("subscription plan currency %s does not match payment currency %s", effectivePlanCurrency, normGatewayCurrency),
+	).WithMetadata(map[string]string{
+		"plan_currency":    effectivePlanCurrency,
+		"payment_currency": normGatewayCurrency,
+	})
 }
 
 func validateCreateOrderAmountCurrency(amount float64, currency string) error {

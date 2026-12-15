@@ -86,11 +86,14 @@ func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUs
 
 // QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
 func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) float64 {
+	if input == nil || input.Result == nil {
+		return 0
+	}
 	user := input.User
-	if user == nil {
+	if user == nil && input.APIKey != nil {
 		user = input.APIKey.User
 	}
-	multiplier, imageMultiplier, pricingAt := s.geminiCacheUsageMultipliers(ctx, input.APIKey, user, input.PricingAt)
+	multiplier, imageMultiplier, pricingAt := s.geminiCacheUsageMultipliersWithSnapshot(ctx, input.APIKey, user, input.SubsiteSnapshot, input.PricingAt)
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
 	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
 	if cost == nil {
@@ -109,23 +112,48 @@ func addCacheStorageToAccountStatsCost(usageLog *UsageLog, storageCost float64) 
 	usageLog.AccountStatsCost = &cost
 }
 
-func (s *GatewayService) geminiCacheUsageMultipliers(ctx context.Context, key *APIKey, user *User, pricingAt time.Time) (float64, float64, time.Time) {
+func (s *GatewayService) geminiCacheUsageMultipliersWithSnapshot(
+	ctx context.Context,
+	key *APIKey,
+	user *User,
+	subsiteSnap *SubsiteSelfOperatedSnapshot,
+	pricingAt time.Time,
+) (float64, float64, time.Time) {
 	multiplier := 1.0
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
-	if key.GroupID != nil && key.Group != nil {
-		multiplier = key.Group.RateMultiplier
-		if key.TeamID != nil && *key.TeamID > 0 {
-			multiplier = s.resolveAPIKeyRateMultiplier(ctx, key, *key.GroupID, multiplier)
-		} else if user != nil {
-			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *key.GroupID, multiplier)
+	var subsiteRes SubsiteRateResolution
+	if key != nil && key.GroupID != nil && key.Group != nil {
+		userID := key.UserID
+		if user != nil && user.ID > 0 {
+			userID = user.ID
 		}
+		groupDefault := key.Group.RateMultiplier
+		multiplier, subsiteRes = s.resolveAPIKeyRateWithSubsite(ctx, key, user, key.Group, userID, *key.GroupID, groupDefault)
+	}
+	if subsiteSnap == nil || !subsiteSnap.IsSelfOperated {
+		var resolvedSelfOpRate *float64
+		if subsiteRes.Applied {
+			r := multiplier
+			resolvedSelfOpRate = &r
+		}
+		subsiteSnap = SubsiteSelfOperatedSnapshotForBilling(ctx, key, resolvedSelfOpRate)
+	}
+	if subsiteSnap != nil && subsiteSnap.IsSelfOperated && subsiteSnap.EffectiveRate != nil {
+		multiplier = *subsiteSnap.EffectiveRate
 	}
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
 	}
-	multiplier, imageMultiplier := computePeakAwareMultipliers(key, multiplier, pricingAt)
+	baseMultiplier := multiplier
+	multiplier, imageMultiplier := computePeakAwareMultipliers(key, baseMultiplier, pricingAt)
+	if key != nil {
+		subsiteImageRes := resolveAPIKeyImageConfigWithSubsite(ctx, s.subsiteService, key, user, key.Group)
+		if subsiteImageRes.HasCustomImageRate {
+			imageMultiplier = subsiteImageRes.EffectiveImageRate
+		}
+	}
 	return multiplier, imageMultiplier, pricingAt
 }
 

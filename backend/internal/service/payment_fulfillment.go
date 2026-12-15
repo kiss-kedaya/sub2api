@@ -279,7 +279,8 @@ func (s *PaymentService) verifySubscriptionOrderSubsiteConsistency(ctx context.C
 func (s *PaymentService) toPaid(ctx context.Context, o *PaymentOrder, tradeNo string, paid float64, pk string) error {
 	previousStatus := o.Status
 	now := time.Now().UTC()
-	isLateRecovery := previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired
+	isUnpaidFailedRecovery := previousStatus == OrderStatusFailed && o.PaidAt == nil && !isSubsiteDriftBlockedReasonPtr(o.FailedReason)
+	isLateRecovery := previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired || isUnpaidFailedRecovery
 	var (
 		reattrOldSubsiteID *int64
 		reattrNewSubsiteID *int64
@@ -319,9 +320,9 @@ func (s *PaymentService) toPaid(ctx context.Context, o *PaymentOrder, tradeNo st
 				`UPDATE payment_orders
 				 SET status = $1, pay_amount = $2, payment_trade_no = $3,
 				     paid_at = $4, failed_at = $5, failed_reason = $6, updated_at = $7
-				 WHERE id = $8 AND status IN ($9, $10, $11)`,
+				 WHERE id = $8 AND (status IN ($9, $10, $11) OR (status = $12 AND paid_at IS NULL))`,
 				OrderStatusFailed, paid, tradeNo, now, now, driftReason, now,
-				o.ID, OrderStatusPending, OrderStatusCancelled, OrderStatusExpired,
+				o.ID, OrderStatusPending, OrderStatusCancelled, OrderStatusExpired, OrderStatusFailed,
 			)
 			if updErr != nil {
 				return fmt.Errorf("mark drifted recovered subscription order failed: %w", updErr)
@@ -370,10 +371,10 @@ func (s *PaymentService) toPaid(ctx context.Context, o *PaymentOrder, tradeNo st
 		}
 
 		whereStart := len(updArgs) + 1
-		updArgs = append(updArgs, o.ID, OrderStatusPending, OrderStatusCancelled, OrderStatusExpired)
+		updArgs = append(updArgs, o.ID, OrderStatusPending, OrderStatusCancelled, OrderStatusExpired, OrderStatusFailed)
 		updQuery := fmt.Sprintf(
-			`UPDATE payment_orders SET %s WHERE id = $%d AND status IN ($%d, $%d, $%d)`,
-			setClause, whereStart, whereStart+1, whereStart+2, whereStart+3,
+			`UPDATE payment_orders SET %s WHERE id = $%d AND (status IN ($%d, $%d, $%d) OR (status = $%d AND paid_at IS NULL))`,
+			setClause, whereStart, whereStart+1, whereStart+2, whereStart+3, whereStart+4,
 		)
 		c, updErr := paymentExecRowsAffected(ctx, tx, updQuery, updArgs...)
 		if updErr != nil {
@@ -387,19 +388,32 @@ func (s *PaymentService) toPaid(ctx context.Context, o *PaymentOrder, tradeNo st
 			return fmt.Errorf("commit recovered order to PAID: %w", commitErr)
 		}
 	} else {
+		// Narrow non-late-recovery UPDATE strictly to status = 'PENDING' so a concurrent
+		// transition to CANCELLED / EXPIRED / unpaid FAILED can never bypass the late-recovery
+		// transaction (users FOR SHARE lock, subsite drift block, and subsite reattribution).
 		c, err := paymentExecRowsAffected(
 			ctx, s.entClient,
 			`UPDATE payment_orders
 			 SET status = $1, pay_amount = $2, payment_trade_no = $3,
 			     paid_at = $4, failed_at = NULL, failed_reason = NULL, updated_at = $5
-			 WHERE id = $6 AND status IN ($7, $8, $9)`,
+			 WHERE id = $6 AND status = $7`,
 			OrderStatusPaid, paid, tradeNo, now, now,
-			o.ID, OrderStatusPending, OrderStatusCancelled, OrderStatusExpired,
+			o.ID, OrderStatusPending,
 		)
 		if err != nil {
 			return fmt.Errorf("update to PAID: %w", err)
 		}
 		if c == 0 {
+			cur, reloadErr := GetPaymentOrderByID(ctx, s.entClient, o.ID)
+			if reloadErr != nil {
+				return fmt.Errorf("reload order after unmatched PAID update: %w", reloadErr)
+			}
+			if cur != nil {
+				if cur.Status == OrderStatusCancelled || cur.Status == OrderStatusExpired ||
+					(cur.Status == OrderStatusFailed && cur.PaidAt == nil && !isSubsiteDriftBlockedReasonPtr(cur.FailedReason)) {
+					return s.toPaid(ctx, cur, tradeNo, paid, pk)
+				}
+			}
 			return s.alreadyProcessed(ctx, o)
 		}
 	}
@@ -442,8 +456,14 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *PaymentOrder) 
 		if isSubsiteDriftBlockedReasonPtr(cur.FailedReason) {
 			return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", strings.TrimSpace(*cur.FailedReason))
 		}
+		if cur.PaidAt == nil {
+			return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")
+		}
 		return s.executeFulfillment(ctx, o.ID)
 	case OrderStatusPaid, OrderStatusRecharging:
+		if cur.PaidAt == nil {
+			return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")
+		}
 		return s.executeFulfillment(ctx, o.ID)
 	default:
 		return nil
@@ -458,6 +478,9 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) erro
 	o, err := GetPaymentOrderByID(ctx, s.entClient, oid)
 	if err != nil {
 		return fmt.Errorf("get order: %w", err)
+	}
+	if o.PaidAt == nil {
+		return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")
 	}
 	if o.Status == OrderStatusFailed && isSubsiteDriftBlockedReasonPtr(o.FailedReason) {
 		return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", strings.TrimSpace(*o.FailedReason))
@@ -806,6 +829,13 @@ func (s *PaymentService) ExecuteSubscriptionFulfillment(ctx context.Context, oid
 	}
 	if err := s.doSub(ctx, o, lease); err != nil {
 		s.markFailed(ctx, oid, lease, err)
+		if infraerrors.Reason(err) == "ORDER_SUBSITE_DRIFT_BLOCKED" {
+			s.writeAuditLog(ctx, oid, "ORDER_SUBSITE_DRIFT_BLOCKED", "system", map[string]any{
+				"order_type":       o.OrderType,
+				"order_subsite_id": o.SubsiteID,
+				"reason":           err.Error(),
+			})
+		}
 		return err
 	}
 	return nil
@@ -847,6 +877,16 @@ func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, 
 
 	recoveredFromNote := false
 	if !alreadyAssigned {
+		// Lock the users row FOR SHARE inside the assignment transaction so concurrent
+		// subsite migration (which takes FOR UPDATE on users) strictly linearizes with
+		// subscription granting and cannot race past verifySubscriptionOrderSubsiteConsistency.
+		liveSubsiteID, lockErr := loadLiveUserSubsiteIDForOrderTx(txCtx, s.entClient, tx, o.UserID, nil)
+		if lockErr != nil {
+			return fmt.Errorf("lock user for subscription assignment: %w", lockErr)
+		}
+		if driftReason := checkPaymentOrderSubscriptionSubsiteDrift(o, liveSubsiteID); driftReason != "" {
+			return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", driftReason)
+		}
 		orderNote := paymentSubscriptionOrderNote(o.ID)
 		existing, lookupErr := s.subscriptionSvc.userSubRepo.GetByUserIDAndGroupID(txCtx, o.UserID, groupID)
 		switch {

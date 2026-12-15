@@ -132,6 +132,9 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *PaymentOrder, fs, op
 		case checkPaidResultAlreadyPaid:
 			return checkPaidResultAlreadyPaid, nil
 		case checkPaidResultQueryFailed:
+			if fs == OrderStatusCancelled {
+				return "", infraerrors.Conflict("PAYMENT_STATUS_UNCERTAIN", "upstream payment status could not be confirmed as unpaid; please retry or wait for callback")
+			}
 			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
 				return checkPaidResultQueryFailed, nil
 			}
@@ -190,7 +193,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *PaymentOrd
 			slog.Warn("query upstream returned invalid paid amount", "orderID", o.ID, "queryRef", queryRef, "paid", resp.Amount)
 			retriedResp, retryOK := requeryPaidOrderOnce(ctx, prov, queryRef)
 			if !retryOK {
-				return ""
+				// Upstream reported PAID without a valid positive amount (e.g. EPUSDT status endpoint).
+				// Treat as query_failed so expiry/cancel never falsely marks a paid order unpaid or closes it.
+				return checkPaidResultQueryFailed
 			}
 			resp = retriedResp
 		}
@@ -520,6 +525,9 @@ func paymentOrderFallbackProviderKey(registry *payment.Registry, order *PaymentO
 func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *PaymentProviderInstance) (payment.Provider, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("payment provider instance is missing")
+	}
+	if s.providerFactory != nil {
+		return s.providerFactory(ctx, inst)
 	}
 
 	cfg, err := s.loadBalancer.GetInstanceConfig(ctx, int64(inst.ID))

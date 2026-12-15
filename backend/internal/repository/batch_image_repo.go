@@ -177,6 +177,64 @@ WHERE batch_id = $1
 	return err
 }
 
+func (r *batchImageRepository) CancelUnsubmittedBatchImageJob(ctx context.Context, batchID string, opts service.BatchImageTransitionOptions) (bool, error) {
+	if r.db == nil {
+		return r.cancelUnsubmittedBatchImageJobWithSQL(ctx, r.sql, batchID, opts)
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	cancelled, err := r.cancelUnsubmittedBatchImageJobWithSQL(ctx, tx, batchID, opts)
+	if err != nil {
+		return false, err
+	}
+	if !cancelled {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *batchImageRepository) cancelUnsubmittedBatchImageJobWithSQL(ctx context.Context, sqlq batchImageSQLExecutor, batchID string, opts service.BatchImageTransitionOptions) (bool, error) {
+	now := time.Now()
+	if opts.Now != nil {
+		now = *opts.Now
+	}
+	res, err := sqlq.ExecContext(ctx, `
+UPDATE batch_image_jobs
+SET status = 'cancelled',
+    finished_at = CASE WHEN finished_at IS NULL THEN $2 ELSE finished_at END,
+    updated_at = $2,
+    version = version + 1
+WHERE batch_id = $1
+  AND status IN ('created', 'uploading')
+  AND provider_job_name IS NULL`, batchID, now)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if opts.EventType != "" {
+		if err := appendBatchImageEventWithSQL(ctx, sqlq, batchID, opts.EventType, opts.EventPayload); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (r *batchImageRepository) FailStaleUnsubmittedBatchImageJob(ctx context.Context, batchID string, cutoff time.Time, code, message string) (bool, error) {
 	now := time.Now()
 	res, err := r.sql.ExecContext(ctx, `
@@ -1082,3 +1140,4 @@ func batchImageNullTimePtr(v sql.NullTime) *time.Time {
 }
 
 var _ service.BatchImageRepository = (*batchImageRepository)(nil)
+var _ service.BatchImagePreSubmitCanceller = (*batchImageRepository)(nil)

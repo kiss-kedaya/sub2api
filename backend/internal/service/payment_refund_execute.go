@@ -321,6 +321,11 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 		s.restoreStatus(ctx, p)
 		return nil, unresolvedErr
 	}
+	if refundPlanMissingGatewayTradeNo(p) {
+		s.restoreStatus(ctx, p)
+		s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "blocked_missing_trade_no"})
+		return nil, fmt.Errorf("%w: order %d is missing payment_trade_no", errGatewayRefundConfirmedFailed, p.Order.ID)
+	}
 	if p.DeductionType == payment.DeductionTypeBalance && (p.BalanceToDeduct > 0 || (hasMarker && marker.BalanceDeducted > 0)) {
 		if hasMarker && marker.BalanceDeducted > 0 {
 			slog.Warn("skipping balance deduction on retry (previous rollback failed)", "orderID", p.OrderID, "recorded", marker.BalanceDeducted)
@@ -416,8 +421,21 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 	return s.finishRefund(ctx, p, resp)
 }
 
+func refundPlanMissingGatewayTradeNo(p *RefundPlan) bool {
+	if p == nil || p.Order == nil {
+		return false
+	}
+	return strings.TrimSpace(p.Order.PaymentTradeNo) == "" &&
+		p.GatewayAmount > 0 &&
+		(strings.TrimSpace(psStringValue(p.Order.ProviderInstanceID)) != "" || psOrderProviderSnapshot(p.Order) != nil)
+}
+
 func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.RefundResponse, error) {
-	if p.Order.PaymentTradeNo == "" {
+	if strings.TrimSpace(p.Order.PaymentTradeNo) == "" {
+		if refundPlanMissingGatewayTradeNo(p) {
+			s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "blocked_missing_trade_no"})
+			return nil, fmt.Errorf("%w: order %d is missing payment_trade_no", errGatewayRefundConfirmedFailed, p.Order.ID)
+		}
 		s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "skipped"})
 		return &payment.RefundResponse{Status: payment.ProviderStatusSuccess}, nil
 	}

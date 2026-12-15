@@ -385,6 +385,8 @@ type PricingService struct {
 	downloadMu             sync.Mutex
 	mu                     sync.RWMutex
 	pricingData            map[string]*LiteLLMModelPricing
+	pricingKeys            []string
+	pricingKeysSourceLen   int
 	baseNameIndex          map[string]*LiteLLMModelPricing
 	baseNameIndexSourceLen int
 	lastUpdated            time.Time
@@ -780,6 +782,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		}
 
 		baseNameIndex := s.buildBaseNameIndex(data)
+		pricingKeys := buildSortedPricingKeys(data)
 
 		s.mu.Lock()
 		if s.catalogGen != genBefore {
@@ -791,6 +794,8 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		}
 		warnDroppedLongContextLadders(s.pricingData, data)
 		s.pricingData = data
+		s.pricingKeys = pricingKeys
+		s.pricingKeysSourceLen = len(data)
 		s.baseNameIndex = baseNameIndex
 		s.baseNameIndexSourceLen = len(data)
 		s.customFilesHash = fingerprint
@@ -971,11 +976,14 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	}
 
 	baseNameIndex := s.buildBaseNameIndex(data)
+	pricingKeys := buildSortedPricingKeys(data)
 
 	// 更新内存数据
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, data)
 	s.pricingData = data
+	s.pricingKeys = pricingKeys
+	s.pricingKeysSourceLen = len(data)
 	s.baseNameIndex = baseNameIndex
 	s.baseNameIndexSourceLen = len(data)
 	s.lastUpdated = time.Now()
@@ -1542,6 +1550,7 @@ func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) 
 	hashStr := hex.EncodeToString(hash[:])
 
 	baseNameIndex := s.buildBaseNameIndex(pricingData)
+	pricingKeys := buildSortedPricingKeys(pricingData)
 
 	var (
 		loadedETag     string
@@ -1556,6 +1565,8 @@ func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) 
 	s.mu.Lock()
 	warnDroppedLongContextLadders(s.pricingData, pricingData)
 	s.pricingData = pricingData
+	s.pricingKeys = pricingKeys
+	s.pricingKeysSourceLen = len(pricingData)
 	s.baseNameIndex = baseNameIndex
 	s.baseNameIndexSourceLen = len(pricingData)
 	s.localHash = hashStr
@@ -1912,7 +1923,8 @@ func (s *PricingService) lookupIdentifiedModelPricingLocked(lookupCandidates []s
 	if s.baseNameIndex != nil && s.baseNameIndexSourceLen == len(s.pricingData) {
 		return s.baseNameIndex[baseName]
 	}
-	for key, pricing := range s.pricingData {
+	for _, key := range s.sortedPricingKeysLocked() {
+		pricing := s.pricingData[key]
 		keyBase := s.extractBaseName(strings.ToLower(key))
 		if keyBase == baseName {
 			return pricing
@@ -1920,6 +1932,25 @@ func (s *PricingService) lookupIdentifiedModelPricingLocked(lookupCandidates []s
 	}
 
 	return nil
+}
+
+func buildSortedPricingKeys(data map[string]*LiteLLMModelPricing) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(data))
+	for key := range data {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (s *PricingService) sortedPricingKeysLocked() []string {
+	if len(s.pricingKeys) == len(s.pricingData) && s.pricingKeysSourceLen == len(s.pricingData) {
+		return s.pricingKeys
+	}
+	return buildSortedPricingKeys(s.pricingData)
 }
 
 // buildBaseNameIndex precomputes a deterministic baseName -> pricing index when
@@ -2166,6 +2197,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 		name    string   // 系列名称
 		match   []string // 用于将模型归类到此系列的模式（strings.Contains 匹配）
 		pricing []string // 用于在定价数据中查找价格的模式（nil 则复用 match；可包含低版本 fallback）
+		exclude []string // Phase 3 模糊查找时排除的更高子版本（避免 "claude-opus-4" 误命中 "claude-opus-4-5"/"4-6" 等）
 	}
 
 	// Opus 5.5 精确拦截：claude-opus-5-5 含子串 "claude-opus-5"，
@@ -2192,14 +2224,39 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	families := []modelFamily{
 		// Opus 5 与 Opus 4.8 同价（$5/$25 per MTok）。定价数据缺失 claude-opus-5 时
 		// 必须回退到 4.8，否则会掉进 "opus-4" 系列按 $15/$75 计费（3 倍超收）。
-		{name: "opus-5", match: []string{"claude-opus-5"}, pricing: []string{"claude-opus-5", "claude-opus-4-8"}},
+		{
+			name:    "opus-5",
+			match:   []string{"claude-opus-5"},
+			pricing: []string{"claude-opus-5", "claude-opus-4-8"},
+			exclude: []string{"claude-opus-5-5", "claude-opus-5.5", "claude-opus-55"},
+		},
 		{name: "opus-4.8", match: []string{"claude-opus-4-8", "claude-opus-4.8"}, pricing: []string{"claude-opus-4-8", "claude-opus-4.8", "claude-opus-4-7"}},
 		{name: "opus-4.7", match: []string{"claude-opus-4-7", "claude-opus-4.7"}, pricing: []string{"claude-opus-4-7", "claude-opus-4.7", "claude-opus-4-6"}},
 		{name: "opus-4.6", match: []string{"claude-opus-4-6", "claude-opus-4.6"}},
 		{name: "opus-4.5", match: []string{"claude-opus-4-5", "claude-opus-4.5"}},
-		{name: "opus-4", match: []string{"claude-opus-4", "claude-3-opus"}},
+		{
+			name:  "opus-4",
+			match: []string{"claude-opus-4", "claude-3-opus"},
+			exclude: []string{
+				"claude-opus-4-5", "claude-opus-4.5",
+				"claude-opus-4-6", "claude-opus-4.6",
+				"claude-opus-4-7", "claude-opus-4.7",
+				"claude-opus-4-8", "claude-opus-4.8",
+				"claude-opus-4-9", "claude-opus-4.9",
+			},
+		},
+		{name: "sonnet-4.7", match: []string{"claude-sonnet-4-7", "claude-sonnet-4.7"}},
+		{name: "sonnet-4.6", match: []string{"claude-sonnet-4-6", "claude-sonnet-4.6"}},
 		{name: "sonnet-4.5", match: []string{"claude-sonnet-4-5", "claude-sonnet-4.5"}},
-		{name: "sonnet-4", match: []string{"claude-sonnet-4", "claude-3-5-sonnet"}},
+		{
+			name:  "sonnet-4",
+			match: []string{"claude-sonnet-4", "claude-3-5-sonnet"},
+			exclude: []string{
+				"claude-sonnet-4-5", "claude-sonnet-4.5",
+				"claude-sonnet-4-6", "claude-sonnet-4.6",
+				"claude-sonnet-4-7", "claude-sonnet-4.7",
+			},
+		},
 		{name: "sonnet-3.5", match: []string{"claude-3-5-sonnet", "claude-3.5-sonnet"}},
 		{name: "sonnet-3", match: []string{"claude-3-sonnet"}},
 		{name: "haiku-3.5", match: []string{"claude-3-5-haiku", "claude-3.5-haiku"}},
@@ -2242,6 +2299,10 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 			}
 		case strings.Contains(model, "sonnet"):
 			switch {
+			case strings.Contains(model, "4.7") || strings.Contains(model, "4-7"):
+				fallbackName = "sonnet-4.7"
+			case strings.Contains(model, "4.6") || strings.Contains(model, "4-6"):
+				fallbackName = "sonnet-4.6"
 			case strings.Contains(model, "4.5") || strings.Contains(model, "4-5"):
 				fallbackName = "sonnet-4.5"
 			case strings.Contains(model, "3-5") || strings.Contains(model, "3.5"):
@@ -2272,17 +2333,42 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	}
 
 	// Phase 3: 在定价数据中查找该系列的价格
+	// 先查精确键，再遍历预排序的确定性键切片（禁止直接 range Go map 导致随机计价），
+	// 并排除同前缀的更高子版本（如 opus-4 禁止落到 opus-4-5/4-6/4-7/4-8）。
 	lookups := matched.pricing
 	if lookups == nil {
 		lookups = matched.match
 	}
+	var sortedKeys []string
 	for _, pattern := range lookups {
-		for key, pricing := range s.pricingData {
-			keyLower := strings.ToLower(key)
-			if strings.Contains(keyLower, pattern) {
-				logger.LegacyPrintf("service.pricing", "[Pricing] Fuzzy matched %s -> %s", model, key)
-				return pricing
+		if pricing, ok := s.pricingData[pattern]; ok && pricing != nil {
+			logger.LegacyPrintf("service.pricing", "[Pricing] Exact family matched %s -> %s", model, pattern)
+			return pricing
+		}
+		if sortedKeys == nil {
+			sortedKeys = s.sortedPricingKeysLocked()
+		}
+		for _, key := range sortedKeys {
+			pricing := s.pricingData[key]
+			if pricing == nil {
+				continue
 			}
+			keyLower := strings.ToLower(key)
+			if !strings.Contains(keyLower, pattern) {
+				continue
+			}
+			excluded := false
+			for _, ex := range matched.exclude {
+				if strings.Contains(keyLower, ex) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
+			logger.LegacyPrintf("service.pricing", "[Pricing] Fuzzy matched %s -> %s", model, key)
+			return pricing
 		}
 	}
 

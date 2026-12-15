@@ -219,6 +219,25 @@ func validateProviderSnapshotMetadata(order *PaymentOrder, providerKey string, m
 		if actual := strings.TrimSpace(metadata["status"]); actual != "" && !strings.EqualFold(actual, "SUCCEEDED") {
 			return fmt.Errorf("airwallex status mismatch: expected SUCCEEDED, got %s", actual)
 		}
+	case payment.TypeEpusdt:
+		if expected := strings.TrimSpace(snapshot.MerchantID); expected != "" {
+			actual := strings.TrimSpace(metadata["pid"])
+			if actual == "" {
+				return fmt.Errorf("epusdt pid missing")
+			}
+			if !strings.EqualFold(expected, actual) {
+				return fmt.Errorf("epusdt pid mismatch: expected %s, got %s", expected, actual)
+			}
+		}
+		if expected := strings.TrimSpace(snapshot.Currency); expected != "" {
+			actual := strings.ToUpper(strings.TrimSpace(metadata["currency"]))
+			if actual == "" {
+				return fmt.Errorf("epusdt notification missing currency")
+			}
+			if !strings.EqualFold(expected, actual) {
+				return fmt.Errorf("epusdt currency mismatch: expected %s, got %s", expected, actual)
+			}
+		}
 	}
 
 	return nil

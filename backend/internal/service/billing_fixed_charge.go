@@ -63,9 +63,58 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		}
 		return pending + amount, nil
 	}
-	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
+	isTeamKey := apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0
+	selfOperatedSnap := SubsiteSelfOperatedSnapshotForBilling(ctx, apiKey, nil)
+	if selfOperatedSnap == nil && group != nil && group.IsSelfOperated() {
+		selfOperatedSnap = ResolveSubsiteSelfOperatedSnapshot(group, nil)
+	}
+	if selfOperatedSnap != nil && selfOperatedSnap.IsSelfOperated && isTeamKey {
+		return nil, ErrTeamSelfOperatedNotSupported
+	}
+	bonusOnly := IsSelfOperatedBonusOnly(selfOperatedSnap)
+	subscriptionBill := !bonusOnly && group != nil && group.IsSubscriptionType() && subscription != nil
 	var err error
-	if subscriptionBill {
+	if bonusOnly {
+		if selfOperatedSnap.SubsiteID <= 0 || user.ID <= 0 {
+			err = ErrSubsiteBonusInsufficient
+		} else {
+			var pending float64
+			pending, err = reserve(fmt.Sprintf("subsite_bonus:%d:%d", selfOperatedSnap.SubsiteID, user.ID))
+			if err == nil {
+				balDec, balErr := s.GetSubsiteBonusBalanceFresh(ctx, selfOperatedSnap.SubsiteID, user.ID)
+				if balErr != nil {
+					err = ErrBillingServiceUnavailable.WithCause(balErr)
+				} else {
+					bonusBal, _ := balDec.Float64()
+					held := 0.0
+					if rc, ok := s.cache.(SubsiteBonusInflightCache); ok && rc != nil {
+						v, hErr := rc.SubsiteBonusHeldTotal(ctx, selfOperatedSnap.SubsiteID, user.ID)
+						if hErr != nil {
+							err = ErrBillingServiceUnavailable.WithCause(hErr)
+						} else {
+							held = v
+						}
+					} else if s.bonusHolds != nil {
+						held = s.bonusHolds.HeldTotal(selfOperatedSnap.SubsiteID, user.ID)
+					}
+					if err == nil {
+						// preauthorizeFixedAmountGatewayRequest tracks the same bonus_only
+						// request in SubsiteBonusHeldTotal while ReserveFixedCharge tracks
+						// fixed-charge commitments in the inflight scope. Use max(pending, held)
+						// instead of summing both ledgers so Create+TopUp+delta never double-counts
+						// a single request's hold while still enforcing both ceilings.
+						committed := pending
+						if held > committed {
+							committed = held
+						}
+						if bonusBal <= 0 || bonusBal+1e-12 < committed {
+							err = ErrSubsiteBonusInsufficient
+						}
+					}
+				}
+			}
+		}
+	} else if subscriptionBill {
 		var pending float64
 		pending, err = reserve(fmt.Sprintf("subscription:%d", subscription.ID))
 		if err == nil {

@@ -226,6 +226,8 @@ type PaymentService struct {
 	ledgerService *LedgerService
 	// orderIDGen overrides random payment order ID generation in tests.
 	orderIDGen func() (int64, error)
+	// providerFactory optionally overrides per-instance payment provider instantiation (e.g. handler tests).
+	providerFactory func(ctx context.Context, inst *PaymentProviderInstance) (payment.Provider, error)
 }
 
 // InvoiceOrderChecker checks whether a payment order is linked to an active invoice request.
@@ -312,6 +314,13 @@ func (s *PaymentService) SetConfig(cfg *config.Config) {
 
 func (s *PaymentService) SetSubsiteService(subsiteService *SubsiteService) {
 	s.subsiteService = subsiteService
+}
+
+// SetProviderFactory injects a custom per-instance provider constructor.
+func (s *PaymentService) SetProviderFactory(fn func(ctx context.Context, inst *PaymentProviderInstance) (payment.Provider, error)) {
+	if s != nil {
+		s.providerFactory = fn
+	}
 }
 
 func (s *PaymentService) SubsiteService() *SubsiteService {

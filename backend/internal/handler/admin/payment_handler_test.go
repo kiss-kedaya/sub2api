@@ -253,6 +253,28 @@ func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
 	require.Contains(t, wDetail.Body.String(), `"settled_refund_amount":0`)
 }
 
+type adminTestRefundProvider struct {
+	providerKey string
+}
+
+func (p adminTestRefundProvider) Name() string        { return "admin-test-refund" }
+func (p adminTestRefundProvider) ProviderKey() string { return p.providerKey }
+func (p adminTestRefundProvider) SupportedTypes() []payment.PaymentType {
+	return []payment.PaymentType{payment.PaymentType(p.providerKey)}
+}
+func (p adminTestRefundProvider) CreatePayment(context.Context, payment.CreatePaymentRequest) (*payment.CreatePaymentResponse, error) {
+	return nil, fmt.Errorf("unexpected CreatePayment call")
+}
+func (p adminTestRefundProvider) QueryOrder(context.Context, string) (*payment.QueryOrderResponse, error) {
+	return nil, fmt.Errorf("unexpected QueryOrder call")
+}
+func (p adminTestRefundProvider) VerifyNotification(context.Context, string, map[string]string) (*payment.PaymentNotification, error) {
+	return nil, fmt.Errorf("unexpected VerifyNotification call")
+}
+func (p adminTestRefundProvider) Refund(_ context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
+	return &payment.RefundResponse{RefundID: "rf-" + req.TradeNo, Status: payment.ProviderStatusSuccess}, nil
+}
+
 func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
@@ -287,7 +309,7 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 		RechargeCode:       "ADM-AUDIT-BIND",
 		OutTradeNo:         "sub2_adm_audit_bind",
 		PaymentType:        payment.TypeAlipay,
-		PaymentTradeNo:     "",
+		PaymentTradeNo:     "ali_audit_bind_1",
 		OrderType:          payment.OrderTypeBalance,
 		Status:             service.OrderStatusCompleted,
 		ExpiresAt:          now.Add(time.Hour),
@@ -299,6 +321,9 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 	require.NoError(t, err)
 
 	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)
+	paySvc.SetProviderFactory(func(_ context.Context, inst *service.PaymentProviderInstance) (payment.Provider, error) {
+		return adminTestRefundProvider{providerKey: inst.ProviderKey}, nil
+	})
 	h := NewPaymentHandler(paySvc, nil)
 
 	doPost := func(path string, fn gin.HandlerFunc, body any) *httptest.ResponseRecorder {

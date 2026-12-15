@@ -147,15 +147,33 @@ func TestEPUSDTQueryOrderMapsStatuses(t *testing.T) {
 	for name, wantStatus := range statuses {
 		resp, err := prov.QueryOrder(context.Background(), name)
 		require.NoError(t, err, name)
+		require.Equal(t, "1000", resp.Metadata["pid"])
+		require.Equal(t, "CNY", resp.Metadata["currency"])
 		switch wantStatus {
 		case 1, 4:
 			require.Equal(t, payment.ProviderStatusPending, resp.Status)
 		case 2:
 			require.Equal(t, payment.ProviderStatusPaid, resp.Status)
+			require.Zero(t, resp.Amount)
 		case 3:
 			require.Equal(t, payment.ProviderStatusFailed, resp.Status)
 		}
 	}
+}
+
+func TestEPUSDTQueryOrderParsesOptionalAmount(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status_code":200,"message":"success","data":{"trade_id":"paid-amt","status":2,"amount":19.5}}`))
+	}))
+	defer server.Close()
+	prov := newTestEPUSDT(t, server)
+
+	resp, err := prov.QueryOrder(context.Background(), "paid-amt")
+	require.NoError(t, err)
+	require.Equal(t, payment.ProviderStatusPaid, resp.Status)
+	require.InDelta(t, 19.5, resp.Amount, 1e-9)
+	require.Equal(t, "CNY", resp.Metadata["currency"])
+	require.Equal(t, "1000", resp.Metadata["pid"])
 }
 
 func TestEPUSDTVerifyNotificationBindsPIDAndSignature(t *testing.T) {
@@ -177,8 +195,23 @@ func TestEPUSDTVerifyNotificationBindsPIDAndSignature(t *testing.T) {
 	require.Equal(t, "trade-123", notification.TradeNo)
 	require.Equal(t, "order-123", notification.OrderID)
 	require.Equal(t, payment.NotificationStatusSuccess, notification.Status)
+	require.Equal(t, "1000", notification.Metadata["pid"])
+	require.Equal(t, "CNY", notification.Metadata["currency"])
 	require.NotContains(t, notification.RawData, epusdtTestSecret)
 	require.NotContains(t, notification.RawData, "0xabc")
+
+	// When webhook payload carries an explicit currency field, metadata must propagate it uppercased.
+	payloadWithCurrency := map[string]any{
+		"pid": "1000", "trade_id": "trade-usd", "order_id": "order-usd",
+		"amount": 12.34, "token": "USDT", "currency": "usd", "status": 2,
+	}
+	payloadWithCurrency["signature"] = expectedEPUSDTSignature(payloadWithCurrency, epusdtTestSecret)
+	bodyWithCurrency, err := json.Marshal(payloadWithCurrency)
+	require.NoError(t, err)
+	notificationUSD, err := prov.VerifyNotification(context.Background(), string(bodyWithCurrency), nil)
+	require.NoError(t, err)
+	require.Equal(t, "1000", notificationUSD.Metadata["pid"])
+	require.Equal(t, "USD", notificationUSD.Metadata["currency"])
 
 	payload["pid"] = "9999"
 	body, err = json.Marshal(payload)
