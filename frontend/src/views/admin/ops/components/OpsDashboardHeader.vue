@@ -1257,11 +1257,11 @@ function handleToolbarRefresh() {
 
         <!-- Card 2: SLA -->
         <div class="rounded-xl bg-muted p-4" style="order: 2;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.sla') }}</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.sla') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.sla')" />
-              <span class="h-1.5 w-1.5 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"></span>
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"></span>
             </div>
             <UButton
               v-if="!props.fullscreen"
@@ -1269,7 +1269,7 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.requestDetails.title'), kind: 'error' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
@@ -1403,9 +1403,9 @@ function handleToolbarRefresh() {
 
         <!-- Card 3: Request Errors -->
         <div class="rounded-xl bg-muted p-4" style="order: 3;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-1">
-              <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestErrors') }}</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1">
+              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.errors')" />
             </div>
             <UButton
@@ -1414,7 +1414,7 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openErrorDetails('request')"
             >
               {{ t('admin.ops.requestDetails.details') }}
@@ -1429,7 +1429,7 @@ function handleToolbarRefresh() {
               <span class="font-bold tabular-nums text-highlighted">{{ formatNumber(overview.error_count_sla ?? 0) }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">{{ t('admin.ops.businessLimited') }}:</span>
+              <span class="text-muted">{{ t('admin.ops.businessLimited') }}</span>
               <span class="font-bold tabular-nums text-highlighted">{{ formatNumber(overview.business_limited_count ?? 0) }}</span>
             </div>
           </div>
@@ -1437,9 +1437,9 @@ function handleToolbarRefresh() {
 
         <!-- Card 6: Upstream Errors -->
         <div class="rounded-xl bg-muted p-4" style="order: 6;">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-1">
-              <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.upstreamErrors') }}</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1">
+              <span class="truncate text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.upstreamErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.upstreamErrors')" />
             </div>
             <UButton
@@ -1448,7 +1448,7 @@ function handleToolbarRefresh() {
               color="primary"
               variant="link"
               size="xs"
-              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="shrink-0 min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openErrorDetails('upstream')"
             >
               {{ t('admin.ops.requestDetails.details') }}
