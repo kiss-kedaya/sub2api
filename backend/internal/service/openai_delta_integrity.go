@@ -179,7 +179,7 @@ func (e *responsesEvent) payloadBytes() ([]byte, bool) {
 		}
 		data = e.joinedBuf
 	}
-	if !validJSON(data) && !gjson.ValidBytes(data) {
+	if !validJSON(data) {
 		// A truncated type may be invisible to a JSON path lookup.
 		cut := isResponsesDeltaBytes(e.nameBytes()) ||
 			isResponsesDelta(gjson.Get(jsonView(data), "type").String()) ||

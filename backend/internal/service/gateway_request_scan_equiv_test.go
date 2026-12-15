@@ -33,6 +33,9 @@ func legacyParse(parsed *ParsedRequest, protocol string) error {
 			return fmt.Errorf("invalid model field type")
 		}
 		parsed.Model = modelResult.String()
+		if len(parsed.Model) > MaxGatewayModelNameLength {
+			return ErrModelNameTooLong
+		}
 		if protocol == domain.PlatformAnthropic {
 			normalizedModel := normalizeClaudeCodeLongContextModel(parsed.Model)
 			if normalizedModel != parsed.Model {

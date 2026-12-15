@@ -256,11 +256,24 @@ func validJSON(b []byte) bool {
 	return ok
 }
 
+// ValidJSONBytes validates RFC 8259 JSON using the bounded iterative SWAR
+// scanner (capped at jsonMaxDepth = 10000). Unlike gjson.ValidBytes, it never
+// uses mutual recursion and cannot overflow the Go stack on deeply nested input.
+func ValidJSONBytes(b []byte) bool {
+	return validJSON(b)
+}
+
 func validJSONStringBytes(s string) bool {
 	if len(s) == 0 {
 		return false
 	}
 	return validJSON(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
+// ValidJSONString validates RFC 8259 JSON stored in a string without copying,
+// using the same bounded iterative SWAR scanner as ValidJSONBytes.
+func ValidJSONString(s string) bool {
+	return validJSONStringBytes(s)
 }
 
 // validJSONStreamSafe validates RFC 8259 JSON and reports whether every number

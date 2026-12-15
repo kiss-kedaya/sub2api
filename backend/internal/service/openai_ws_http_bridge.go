@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -685,6 +686,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				if errors.Is(err, errOpenAIRequestNotSent) {
 					return nil, clientErr
 				}
+				if zoCap := zerooutputdiag.CaptureFrom(ctx); zoCap != nil && !zoCap.HasHTTPAttempt() {
+					zoCap.MarkNonHTTPRequestWritten()
+				}
 				return newClientGoneOpenAIForwardResult(
 					c, account, body, originalModel, originalModel, actualModel, nil, true, turnStart,
 				), clientErr
@@ -794,6 +798,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	if account.Platform == PlatformGrok {
 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, resolveGrokWSUpstreamModel(account, body, originalModel)), account, resp.Header, resp.StatusCode)
+	}
+	bridgeZOCap := zerooutputdiag.CaptureFrom(ctx)
+	// When the real HTTPUpstream transport is active, zerooutputdiag.StartAttempt
+	// + ObserveResponse + captureBody already track status, headers, and SSE frames.
+	// Fall back to explicit non-HTTP observation only when no HTTP attempt was
+	// recorded (e.g. direct/mocked HTTPUpstream implementations).
+	observeBridgeFramesDirectly := bridgeZOCap != nil && !bridgeZOCap.HasHTTPAttempt()
+	if observeBridgeFramesDirectly {
+		bridgeZOCap.MarkNonHTTPRequestWritten()
 	}
 
 	responseID := ""
@@ -959,6 +972,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
 		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 		turnOutput.ObserveEvent(eventType, upstreamMessage)
+		if observeBridgeFramesDirectly {
+			bridgeZOCap.ObserveNonHTTPPayload(eventType, upstreamMessage)
+		}
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
 		}

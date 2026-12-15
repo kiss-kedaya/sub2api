@@ -161,6 +161,10 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", parsed.ParseErr.Error())
 			return false
 		}
+		if len(parsed.Model) > service.MaxGatewayModelNameLength {
+			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+			return false
+		}
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	} else if h.openAI.gatewayService != nil {
 		parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
@@ -194,6 +198,10 @@ func (h *AsyncImageHandler) checkPricingGuardBeforeSubmit(c *gin.Context, apiKey
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
 		if parsed.ParseErr != nil {
 			return true
+		}
+		if len(parsed.Model) > service.MaxGatewayModelNameLength {
+			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+			return false
 		}
 		model = strings.TrimSpace(parsed.Model)
 		sizeTier = strings.TrimSpace(parsed.SizeTier)
@@ -278,6 +286,9 @@ func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, bod
 		}
 		if strings.TrimSpace(parsed.Model) == "" {
 			return errors.New("model is required")
+		}
+		if len(parsed.Model) > service.MaxGatewayModelNameLength {
+			return service.ErrModelNameTooLong
 		}
 		return nil
 	}

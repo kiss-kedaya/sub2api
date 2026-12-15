@@ -144,7 +144,7 @@ func TestGetModelPricing_FallbackWarnLoggedOncePerModel(t *testing.T) {
 		require.NotNil(t, pricing)
 	}
 
-	got := strings.Count(buf.String(), "Using fallback pricing for model: glm-5.2")
+	got := strings.Count(buf.String(), `Using fallback pricing for model: "glm-5.2"`)
 	require.Equal(t, 1, got, "同一模型的 fallback warn 应只打一条,实际日志:\n%s", buf.String())
 }
 
@@ -160,9 +160,9 @@ func TestGetModelPricing_FallbackWarnPerModelNotGlobal(t *testing.T) {
 	}
 
 	out := buf.String()
-	require.Equal(t, 1, strings.Count(out, "model: glm-5.2"), out)
-	require.Equal(t, 1, strings.Count(out, "model: glm-4.6"), out)
-	require.Equal(t, 0, strings.Count(out, "model: GLM-5.2"), out) // 大写经 ToLower 归一,不应单独成行
+	require.Equal(t, 1, strings.Count(out, `model: "glm-5.2"`), out)
+	require.Equal(t, 1, strings.Count(out, `model: "glm-4.6"`), out)
+	require.Equal(t, 0, strings.Count(out, `model: "GLM-5.2"`), out) // 大写经 ToLower 归一,不应单独成行
 }
 
 // 回归:glm-5.2 必须命中自己的兜底价,不能被 strings.Contains("glm-5") 抢成 glm-5 价。

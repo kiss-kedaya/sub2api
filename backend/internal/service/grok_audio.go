@@ -300,7 +300,7 @@ func awaitGrokRealtimeAudioObserved(errCh <-chan error, audioObserved *atomic.Bo
 }
 
 func grokRealtimeEventHasAudio(msg []byte) bool {
-	if !gjson.ValidBytes(msg) {
+	if !validJSON(msg) {
 		return false
 	}
 	eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(msg, "type").String()))
@@ -323,7 +323,7 @@ func grokRealtimeUpstreamEventIsBillable(msg []byte) bool {
 	if grokRealtimeEventHasAudio(msg) {
 		return true
 	}
-	if !gjson.ValidBytes(msg) {
+	if !validJSON(msg) {
 		return false
 	}
 	hasNonEmptyString := func(paths ...string) bool {
@@ -384,7 +384,7 @@ const maxGrokSTTFallbackSeconds = 24 * 3600.0
 // compatibility fallbacks only. Preferring a fallback over "text" lets a mixed
 // request (short "input" + long "text") underbill the audio upstream produces.
 func GrokTTSText(body []byte) string {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !validJSON(body) {
 		return ""
 	}
 	for _, key := range []string{"text", "input", "prompt"} {
@@ -419,7 +419,7 @@ func estimateGrokVoiceAudioUsage(endpoint string, reqBody []byte, contentType st
 		// Prefer response duration when present; do not trust client duration_seconds alone
 		// (under-report would underbill). Floor against body-size heuristic and elapsed.
 		secs := 0.0
-		if gjson.ValidBytes(respBody) {
+		if validJSON(respBody) {
 			for _, path := range []string{"duration", "duration_seconds", "audio_duration", "usage.seconds"} {
 				if v := gjson.GetBytes(respBody, path); v.Exists() && v.Type == gjson.Number && v.Float() > 0 {
 					secs = v.Float()
@@ -433,7 +433,7 @@ func estimateGrokVoiceAudioUsage(endpoint string, reqBody []byte, contentType st
 			sizeFloor = float64(len(reqBody)) / 16000.0
 		}
 		clientSecs := 0.0
-		if gjson.ValidBytes(reqBody) {
+		if validJSON(reqBody) {
 			if v := gjson.GetBytes(reqBody, "duration_seconds"); v.Exists() && v.Type == gjson.Number {
 				clientSecs = v.Float()
 			}

@@ -83,41 +83,15 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 	root := parseRawJSONView(body)
 	// apicompat.AdaptResponsesClientTools decodes into map[string]any (where the
 	// last duplicate top-level key wins) and returns changed=false whenever
-	// top-level tools is absent or an empty array. Scan all top-level members so
-	// duplicate "tools" keys match decoder semantics; if top-level scanning
-	// cannot complete (e.g. escaped keys or malformed JSON), fall through.
-	if len(root.Raw) > 0 && root.Raw[0] == '{' {
-		lastToolsRaw := ""
-		if jsonForEachMember(root.Raw, func(key, val string) bool {
-			if key == "tools" {
-				lastToolsRaw = val
-			}
-			return true
-		}) {
-			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
-				return false
-			}
-			hasTools := false
-			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
-				hasTools = true
-				return false
-			}) && !hasTools {
-				return false
-			}
-		}
-	}
-
-	// Zero-allocation raw JSON walk: avoids gjson.ForEach eagerly unescaping
-	// multi-KB prompt/reasoning strings while falling back to gjson on malformed
-	// JSON, escaped keys, or deep nesting.
-	const maxRawWalkDepth = 128
+	// top-level tools is absent or an empty array. Scan top-level members to
+	// locate the effective "tools" and "input" slices without walking unrelated
+	// fields; if top-level scanning cannot complete (e.g. escaped keys), fall
+	// through to the depth-capped gjson fallback scoped to "tools" and "input".
+	const maxClientToolAdaptDepth = 16
 	var walkRaw func(raw string, depth int) (found bool, ok bool)
 	walkRaw = func(raw string, depth int) (bool, bool) {
-		if len(raw) == 0 {
+		if len(raw) == 0 || depth > maxClientToolAdaptDepth {
 			return false, true
-		}
-		if depth > maxRawWalkDepth {
-			return false, false
 		}
 		switch raw[0] {
 		case '{':
@@ -176,25 +150,95 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 			return false, true
 		}
 	}
-	if found, ok := walkRaw(root.Raw, 0); ok {
-		return found
+
+	if len(root.Raw) > 0 && root.Raw[0] == '{' {
+		lastToolsRaw := ""
+		lastInputRaw := ""
+		if jsonForEachMember(root.Raw, func(key, val string) bool {
+			switch key {
+			case "tools":
+				lastToolsRaw = val
+			case "input":
+				lastInputRaw = val
+			}
+			return true
+		}) {
+			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
+				return false
+			}
+			hasTools := false
+			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
+				hasTools = true
+				return false
+			}) && !hasTools {
+				return false
+			}
+			found, toolsOK := walkRaw(lastToolsRaw, 1)
+			if found {
+				return true
+			}
+			inputOK := true
+			if toolsOK && len(lastInputRaw) > 0 && (lastInputRaw[0] == '{' || lastInputRaw[0] == '[') {
+				found, inputOK = walkRaw(lastInputRaw, 1)
+				if found {
+					return true
+				}
+			}
+			if toolsOK && inputOK {
+				return false
+			}
+		}
+	}
+
+	if !root.IsObject() {
+		return false
+	}
+	var lastTools, lastInput gjson.Result
+	hasToolsField, hasInputField := false, false
+	root.ForEach(func(key, val gjson.Result) bool {
+		switch key.Str {
+		case "tools":
+			lastTools = val
+			hasToolsField = true
+		case "input":
+			lastInput = val
+			hasInputField = true
+		}
+		return true
+	})
+	if !hasToolsField || !lastTools.IsArray() {
+		return false
+	}
+	hasToolsElem := false
+	lastTools.ForEach(func(_, _ gjson.Result) bool {
+		hasToolsElem = true
+		return false
+	})
+	if !hasToolsElem {
+		return false
 	}
 
 	needsAdaptation := false
-	var visit func(gjson.Result) bool
-	visit = func(value gjson.Result) bool {
+	var visit func(value gjson.Result, depth int) bool
+	visit = func(value gjson.Result, depth int) bool {
+		if depth > maxClientToolAdaptDepth {
+			return true
+		}
 		if value.IsObject() && isOpenAIResponsesClientToolAdaptableType(value.Get("type").String()) {
 			needsAdaptation = true
 			return false
 		}
 		if value.IsObject() || value.IsArray() {
 			value.ForEach(func(_, child gjson.Result) bool {
-				return visit(child)
+				return visit(child, depth+1)
 			})
 		}
 		return !needsAdaptation
 	}
-	visit(root)
+	visit(lastTools, 1)
+	if !needsAdaptation && hasInputField {
+		visit(lastInput, 1)
+	}
 	return needsAdaptation
 }
 
