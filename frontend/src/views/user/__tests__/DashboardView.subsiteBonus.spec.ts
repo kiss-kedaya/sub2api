@@ -151,6 +151,7 @@ describe('DashboardView subsite bonus wallet visibility', () => {
     const card = wrapper.find('[data-testid="dashboard-subsite-bonus-card"]')
     expect(card.exists()).toBe(true)
     expect(card.find('[data-testid="dashboard-subsite-bonus-balance"]').text()).toContain('$12.50')
+    expect(wrapper.find('[data-testid="dashboard-kpi-strip"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

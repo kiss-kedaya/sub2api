@@ -1,37 +1,54 @@
 <template>
-  <div
+  <UBanner
     v-if="visible"
-    class="flex flex-wrap items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 dark:border-blue-800 dark:bg-blue-900/20"
+    color="info"
+    icon="i-lucide-shield-check"
+    :close="{
+      color: 'neutral',
+      variant: 'ghost',
+      size: 'sm',
+      title: t('twoFactorSuggestion.dismiss'),
+      'aria-label': t('twoFactorSuggestion.dismiss'),
+    }"
     data-test="two-factor-suggestion"
+    :ui="{
+      root: 'relative z-auto w-full rounded-xl border border-info/25 bg-info/[0.08] text-default dark:bg-info/[0.12]',
+      container: 'max-w-none flex flex-wrap items-start justify-between gap-3 h-auto px-4 sm:px-4 lg:px-4 py-3 sm:flex-nowrap sm:items-center',
+      left: 'hidden',
+      center: 'flex min-w-0 flex-1 flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center',
+      icon: 'mt-0.5 size-5 shrink-0 text-info sm:mt-0',
+      title: 'min-w-0 flex-1 whitespace-normal text-sm text-default',
+      actions: 'flex shrink-0 items-center gap-2',
+      right: 'flex shrink-0 items-center self-start sm:self-center',
+      close: 'text-muted hover:text-highlighted',
+    }"
+    @close="dismiss"
   >
-    <UIcon name="i-lucide-shield-check" class="size-5 shrink-0 text-blue-500" />
-    <div class="min-w-0 flex-1">
-      <p class="text-sm font-medium text-blue-900 dark:text-blue-100">
+    <template #title>
+      <p class="text-sm font-medium leading-snug text-highlighted text-pretty">
         {{ t('twoFactorSuggestion.title') }}
       </p>
-      <p class="mt-0.5 text-xs text-blue-800/80 dark:text-blue-200/80">
+      <p class="mt-0.5 text-xs leading-relaxed text-muted text-pretty">
         {{ t('twoFactorSuggestion.body') }}
       </p>
-    </div>
-    <RouterLink :to="{ name: 'Profile', query: { tab: 'security' } }" class="btn btn-primary btn-sm shrink-0">
-      {{ t('twoFactorSuggestion.enable') }}
-    </RouterLink>
-    <button
-      type="button"
-      class="relative shrink-0 rounded-md p-1 text-blue-700/70 transition-colors hover:bg-blue-100 hover:text-blue-900 dark:text-blue-200/70 dark:hover:bg-blue-800/40 dark:hover:text-blue-100 before:absolute before:-inset-2 sm:before:hidden"
-      :title="t('twoFactorSuggestion.dismiss')"
-      :aria-label="t('twoFactorSuggestion.dismiss')"
-      @click="dismiss"
-    >
-      <UIcon name="i-lucide-x" class="size-4" />
-    </button>
-  </div>
+    </template>
+    <template #actions>
+      <UButton
+        :to="{ name: 'Profile', query: { tab: 'security' } }"
+        color="primary"
+        variant="solid"
+        size="sm"
+        class="shrink-0"
+      >
+        {{ t('twoFactorSuggestion.enable') }}
+      </UButton>
+    </template>
+  </UBanner>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
 import { totpAPI } from '@/api'
 import type { TotpStatus } from '@/types'
 

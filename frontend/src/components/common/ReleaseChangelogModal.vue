@@ -88,30 +88,6 @@ function handleRetry() {
     @close="closeChangelog"
   >
     <div class="space-y-4" data-testid="release-changelog-modal">
-      <div
-        v-if="displayVersion || displayDate"
-        class="flex flex-wrap items-center gap-2"
-        data-testid="release-changelog-meta"
-      >
-        <UBadge
-          v-if="displayVersion"
-          color="primary"
-          variant="subtle"
-          size="sm"
-          class="font-mono tabular-nums"
-          data-testid="release-changelog-version"
-        >
-          {{ displayVersion }}
-        </UBadge>
-        <span
-          v-if="displayDate"
-          class="text-xs tabular-nums text-muted"
-          data-testid="release-changelog-date"
-        >
-          {{ displayDate }}
-        </span>
-      </div>
-
       <!-- Loading Skeleton -->
       <div v-if="loading && !changelog" class="space-y-3" data-testid="release-changelog-loading">
         <USkeleton class="h-14 w-full rounded-xl" />
@@ -140,53 +116,105 @@ function handleRetry() {
         </div>
       </div>
 
-      <!-- Content -->
-      <template v-else>
-        <div
-          v-if="displaySummary"
-          class="rounded-xl border border-primary/20 bg-primary/[0.06] px-3.5 py-2.5 text-sm leading-relaxed text-default dark:bg-primary/[0.1]"
-          data-testid="release-changelog-summary"
+      <!-- Timeline Content -->
+      <UChangelogVersions
+        v-else
+        :indicator="true"
+        :indicator-motion="false"
+        :ui="{
+          root: 'relative',
+          indicator: 'absolute top-2.5 bottom-2.5 left-2.5 block w-px bg-border',
+          container: 'flex flex-col gap-y-4',
+        }"
+      >
+        <UChangelogVersion
+          :indicator="true"
+          :ui="{
+            root: 'relative pl-7 lg:grid-cols-1',
+            indicator: 'absolute left-0 top-1 flex items-center justify-center',
+            dot: 'flex size-5 items-center justify-center rounded-full bg-elevated ring-1 ring-default',
+            dotInner: 'size-2 rounded-full bg-primary',
+            container: 'mx-0 max-w-none flex flex-col gap-3',
+            header: 'space-y-2.5',
+            meta: 'flex flex-wrap items-center gap-2',
+            description: 'mt-0',
+          }"
         >
-          {{ displaySummary }}
-        </div>
-
-        <ul v-if="displayItems.length > 0" class="space-y-2.5" data-testid="release-changelog-items">
-          <li
-            v-for="(item, idx) in displayItems"
-            :key="`${item.category}-${idx}`"
-            class="rounded-xl border border-default bg-elevated/40 p-3.5 transition-colors"
-            data-testid="release-changelog-item"
-          >
-            <div class="flex items-start gap-2.5">
+          <template #badge>
+            <div
+              v-if="displayVersion || displayDate"
+              class="flex flex-wrap items-center gap-2"
+              data-testid="release-changelog-meta"
+            >
               <UBadge
-                :color="categoryBadgeColor(item.category)"
+                v-if="displayVersion"
+                color="primary"
                 variant="subtle"
-                size="xs"
-                :icon="categoryIcon(item.category)"
-                class="mt-0.5 shrink-0"
+                size="sm"
+                class="font-mono tabular-nums"
+                data-testid="release-changelog-version"
               >
-                {{ t(`appUpdate.categories.${item.category}`) }}
+                {{ displayVersion }}
               </UBadge>
-              <div class="min-w-0 flex-1 space-y-1">
-                <p class="text-sm font-medium leading-snug text-highlighted wrap-anywhere">
-                  {{ itemTitle(item) }}
-                </p>
-                <p v-if="itemDetail(item)" class="text-xs leading-relaxed text-muted wrap-anywhere">
-                  {{ itemDetail(item) }}
-                </p>
-              </div>
+              <span
+                v-if="displayDate"
+                class="text-xs tabular-nums text-muted"
+                data-testid="release-changelog-date"
+              >
+                {{ displayDate }}
+              </span>
             </div>
-          </li>
-        </ul>
+          </template>
 
-        <div
-          v-else
-          class="rounded-xl border border-dashed border-default bg-elevated/25 px-4 py-6 text-center text-sm text-muted"
-          data-testid="release-changelog-empty"
-        >
-          {{ t('appUpdate.changelogEmpty') }}
-        </div>
-      </template>
+          <template v-if="displaySummary" #description>
+            <div
+              class="rounded-xl border border-primary/20 bg-primary/[0.06] px-3.5 py-2.5 text-sm leading-relaxed text-default text-pretty dark:bg-primary/[0.1]"
+              data-testid="release-changelog-summary"
+            >
+              {{ displaySummary }}
+            </div>
+          </template>
+
+          <template #body>
+            <ul v-if="displayItems.length > 0" class="space-y-2.5" data-testid="release-changelog-items">
+              <li
+                v-for="(item, idx) in displayItems"
+                :key="`${item.category}-${idx}`"
+                class="rounded-xl border border-default bg-elevated/40 p-3.5 transition-colors hover:border-accented"
+                data-testid="release-changelog-item"
+              >
+                <div class="flex items-start gap-2.5">
+                  <UBadge
+                    :color="categoryBadgeColor(item.category)"
+                    variant="subtle"
+                    size="xs"
+                    :icon="categoryIcon(item.category)"
+                    class="mt-0.5 shrink-0"
+                  >
+                    {{ t(`appUpdate.categories.${item.category}`) }}
+                  </UBadge>
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <p class="text-sm font-medium leading-snug text-highlighted text-pretty wrap-anywhere">
+                      {{ itemTitle(item) }}
+                    </p>
+                    <p v-if="itemDetail(item)" class="text-xs leading-relaxed text-muted text-pretty wrap-anywhere">
+                      {{ itemDetail(item) }}
+                    </p>
+                  </div>
+                </div>
+              </li>
+            </ul>
+
+            <div
+              v-else
+              class="rounded-xl border border-dashed border-default bg-elevated/25 px-4 py-6 text-center text-sm text-muted"
+              data-testid="release-changelog-empty"
+            >
+              {{ t('appUpdate.changelogEmpty') }}
+            </div>
+          </template>
+        </UChangelogVersion>
+      </UChangelogVersions>
     </div>
 
     <template #footer>

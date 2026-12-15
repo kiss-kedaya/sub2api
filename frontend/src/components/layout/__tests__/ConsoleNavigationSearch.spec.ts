@@ -387,4 +387,103 @@ describe('console navigation search', () => {
     await search('/infinite-canvas')
     expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
   })
+
+  it('renders UKbd shortcut hints in quick actions and footer, and clears query from the empty state', async () => {
+    const pageSearch = document.createElement('input')
+    pageSearch.type = 'search'
+    document.body.appendChild(pageSearch)
+    try {
+      const { wrapper } = await render('user')
+      const footer = wrapper.get('[data-testid="command-palette-footer"]')
+      expect(footer.findAll('kbd').length).toBeGreaterThanOrEqual(5)
+
+      const toggleAction = wrapper
+        .findAll('[data-slot="item"]')
+        .find((item) => item.text().includes('commandPalette.actions.toggleTheme'))
+      expect(toggleAction).toBeTruthy()
+      expect(toggleAction!.findAll('kbd').map((el) => el.text())).toContain('D')
+
+      const searchAction = wrapper
+        .findAll('[data-slot="item"]')
+        .find((item) => item.text().includes('commandPalette.actions.focusSearch'))
+      expect(searchAction).toBeTruthy()
+      expect(searchAction!.findAll('kbd').map((el) => el.text())).toContain('/')
+
+      await search('non-existent-route-xyz')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="command-palette-empty"]').exists()).toBe(true))
+      await wrapper.get('[data-testid="command-palette-clear"]').trigger('click')
+      await flushPromises()
+      expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
+    } finally {
+      pageSearch.remove()
+    }
+  })
+
+  it('toggles theme on global "d" shortcut outside inputs and ignores it inside inputs or while palette is open', async () => {
+    await render('user')
+    // While palette is open, pressing "d" must not toggle theme
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }))
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+
+    // Close palette and press "d" on document body -> toggles to dark, then back to light
+    await pressCtrlK()
+    const darkEvent = new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true })
+    document.dispatchEvent(darkEvent)
+    expect(darkEvent.defaultPrevented).toBe(true)
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(localStorage.getItem('theme')).toBe('dark')
+
+    // Focused input blocks "d"
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    try {
+      input.focus()
+      const blockedEvent = new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true })
+      input.dispatchEvent(blockedEvent)
+      expect(blockedEvent.defaultPrevented).toBe(false)
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+    } finally {
+      input.remove()
+    }
+
+    // Pressing "d" again outside inputs switches back to light
+    const lightEvent = new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true })
+    document.dispatchEvent(lightEvent)
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(localStorage.getItem('theme')).toBe('light')
+  })
+
+  it('focuses visible page search input on global "/" shortcut and leaves "/" alone when no search input exists or an input is focused', async () => {
+    await render('user')
+    await pressCtrlK()
+
+    // No page search input present -> "/" is not swallowed
+    const noTargetEvent = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+    document.dispatchEvent(noTargetEvent)
+    expect(noTargetEvent.defaultPrevented).toBe(false)
+
+    const pageSearch = document.createElement('input')
+    pageSearch.type = 'search'
+    const otherInput = document.createElement('textarea')
+    document.body.appendChild(pageSearch)
+    document.body.appendChild(otherInput)
+    try {
+      // Pressing "/" outside inputs focuses pageSearch
+      const focusEvent = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      document.dispatchEvent(focusEvent)
+      expect(focusEvent.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(pageSearch)
+
+      // While another editable control is focused, "/" must not hijack focus
+      otherInput.focus()
+      const blockedEvent = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      otherInput.dispatchEvent(blockedEvent)
+      expect(blockedEvent.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(otherInput)
+    } finally {
+      pageSearch.remove()
+      otherInput.remove()
+    }
+  })
 })

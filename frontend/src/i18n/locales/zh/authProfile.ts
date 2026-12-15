@@ -14,6 +14,8 @@ export const authBindingsCoreMessages = {
 
 export const errorMessages = {
   pageNotFound: '页面未找到',
+  pageNotFoundDescription: '你访问的页面不存在或已被移动。',
+  goToDashboard: '前往控制台',
   networkError: '网络错误',
   timeout: '请求超时',
 }

@@ -151,6 +151,7 @@ describe('AppUpdateBanner & ReleaseChangelogModal (#1072)', () => {
     expect(modal.find('[data-testid="release-changelog-version"]').text()).toBe('v2.5.6')
     expect(modal.find('[data-testid="release-changelog-summary"]').text()).toContain('本次更新优化了控制台体验')
     expect(modal.findAll('[data-testid="release-changelog-item"]')).toHaveLength(1)
+    expect(modal.find('[data-slot="dotInner"]').exists()).toBe(true)
     expect(modal.text()).toContain('内置更新日志')
 
     // Refresh CTA reloads immediately

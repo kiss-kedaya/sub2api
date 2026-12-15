@@ -1,41 +1,25 @@
 <template>
   <div>
-    <!-- Tags + inline input, drawn like a Nuxt UI outline input -->
-    <div class="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md bg-default px-2 py-1.5 ring ring-inset ring-accented focus-within:ring-2 focus-within:ring-primary">
-      <UBadge
-        v-for="(model, idx) in models"
-        :key="idx"
-        color="neutral"
-        variant="subtle"
-        class="gap-0.5 pe-0.5"
-      >
-        {{ model }}
-        <UButton
-          icon="i-lucide-x"
-          color="neutral"
-          variant="link"
-          size="xs"
-          class="p-0.5"
-          :ui="{ leadingIcon: 'size-3' }"
-          :aria-label="t('common.remove')"
-          @click="removeModel(idx)"
-        />
-      </UBadge>
-      <UInput
-        ref="inputRef"
-        v-model="inputValue"
-        type="text"
-        variant="none"
-        class="min-w-[120px] flex-1"
-        :ui="{ base: 'px-1 py-0.5' }"
-        :placeholder="models.length === 0 ? placeholder : ''"
-        @keydown.enter.prevent="addModel"
-        @keydown.tab="handleTab"
-        @keydown.delete="handleBackspace"
-        @paste="handlePaste"
-        @blur="addModel"
-      />
-    </div>
+    <UInputTags
+      :model-value="models"
+      :placeholder="models.length === 0 ? placeholder : ''"
+      :add-on-tab="false"
+      :add-on-blur="false"
+      :add-on-paste="false"
+      :duplicate="false"
+      delimiter=""
+      delete-icon="i-lucide-x"
+      class="w-full"
+      :ui="{
+        base: 'min-h-9',
+        item: 'font-mono text-xs',
+      }"
+      @update:model-value="handleTagsUpdate"
+      @keydown.enter="handleEnter"
+      @keydown.tab="handleTab"
+      @paste="handlePaste"
+      @blur="handleBlur"
+    />
     <p class="mt-1 text-xs text-muted">
       {{ t('admin.channels.form.modelInputHint', 'Press Enter to add, supports paste for batch import.') }}
     </p>
@@ -43,7 +27,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -58,43 +42,73 @@ const emit = defineEmits<{
   'update:models': [models: string[]]
 }>()
 
-const inputValue = ref('')
-const inputRef = ref<{ inputRef?: HTMLInputElement | null } | null>(null)
+let suppressImeAdd = false
 
-function addModel() {
-  const val = inputValue.value.trim()
-  if (!val) return
+function commitInput(inputEl: HTMLInputElement | null): boolean {
+  if (!inputEl) return false
+  const val = inputEl.value.trim()
+  if (!val) {
+    if (inputEl.value) inputEl.value = ''
+    return false
+  }
   if (!props.models.includes(val)) {
     emit('update:models', [...props.models, val])
   }
-  inputValue.value = ''
+  inputEl.value = ''
+  return true
+}
+
+function handleTagsUpdate(values: unknown[]) {
+  if (suppressImeAdd) return
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const item of values) {
+    const val = String(item ?? '').trim()
+    if (!val || seen.has(val)) continue
+    seen.add(val)
+    normalized.push(val)
+  }
+  emit('update:models', normalized)
+}
+
+function handleEnter(event: KeyboardEvent) {
+  if (event.isComposing) {
+    // Reka UI guards IME via compositionstart/end; also guard KeyboardEvent.isComposing.
+    suppressImeAdd = true
+    void nextTick(() => {
+      void nextTick(() => {
+        suppressImeAdd = false
+      })
+    })
+    return
+  }
+  event.preventDefault()
+  commitInput(event.target as HTMLInputElement | null)
 }
 
 function handleTab(event: KeyboardEvent) {
-  if (!inputValue.value.trim()) return
+  if (event.isComposing) return
+  const inputEl = event.target as HTMLInputElement | null
+  if (!inputEl || !inputEl.value.trim()) return
   event.preventDefault()
-  addModel()
+  commitInput(inputEl)
 }
 
-function removeModel(idx: number) {
-  const newModels = [...props.models]
-  newModels.splice(idx, 1)
-  emit('update:models', newModels)
+function handleBlur(event: FocusEvent) {
+  commitInput(event.target as HTMLInputElement | null)
 }
 
-function handleBackspace() {
-  if (inputValue.value === '' && props.models.length > 0) {
-    removeModel(props.models.length - 1)
-  }
-}
-
-function handlePaste(e: ClipboardEvent) {
-  e.preventDefault()
-  const text = e.clipboardData?.getData('text') || ''
-  const items = text.split(/[,\n;]+/).map(s => s.trim()).filter(Boolean)
+function handlePaste(event: ClipboardEvent) {
+  event.preventDefault()
+  const text = event.clipboardData?.getData('text') || ''
+  const items = text
+    .split(/[,\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
   if (items.length === 0) return
   const unique = [...new Set([...props.models, ...items])]
   emit('update:models', unique)
-  inputValue.value = ''
+  const inputEl = event.target as HTMLInputElement | null
+  if (inputEl) inputEl.value = ''
 }
 </script>
