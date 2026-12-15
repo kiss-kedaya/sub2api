@@ -26,7 +26,7 @@ func TestUpdateCredentialsWritesPlaintextAndClearsCipherByDefault(t *testing.T) 
 	t.Cleanup(func() { _ = client.Close() })
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`(?s)UPDATE accounts.*credentials_cipher = NULL.*WHERE id = \$2 AND deleted_at IS NULL`).
+	mock.ExpectExec(`(?s)UPDATE accounts.*credentials_cipher = NULL.*WHERE id = \$2 AND deleted_at IS NULL AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
 		WithArgs(`{"api_key":"sk-new"}`, int64(27)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
@@ -73,6 +73,59 @@ func TestUpdateCredentialsRefusesSealedProjectionWhenSealingDisabled(t *testing.
 		"_sealed_keys": []string{"api_key"},
 	})
 	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+// H6 回归：at-rest 回滚窗口（SUB2API_ATREST_ENABLED=false 但仍保留解密密钥）下，
+// 读路径自动解密出明文 map；UpdateCredentials 绝不能对已封存行执行明文 SQL + 清空
+// credentials_cipher（否则唯一一份 custom_usage_secrets 永久丢失且整行明文降级）。
+func TestUpdateCredentialsRefusesSealedRowWhenSealingDisabled(t *testing.T) {
+	configureRepositoryAtRestSealing(t, false)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE accounts.*WHERE id = \$2 AND deleted_at IS NULL AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
+		WithArgs(`{"access_token":"refreshed-tok"}`, int64(88)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)SELECT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\).*FROM accounts.*WHERE id = \$1 AND deleted_at IS NULL`).
+		WithArgs(int64(88)).
+		WillReturnRows(sqlmock.NewRows([]string{"sealed"}).AddRow(true))
+	mock.ExpectRollback()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	err = repo.UpdateCredentials(context.Background(), 88, map[string]any{"access_token": "refreshed-tok"})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+	require.Contains(t, err.Error(), "custom_usage_secrets")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUpdateCredentialsReturnsNotFoundWhenRowMissingAndSealingDisabled(t *testing.T) {
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE accounts.*WHERE id = \$2 AND deleted_at IS NULL AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
+		WithArgs(`{"access_token":"refreshed-tok"}`, int64(99)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)SELECT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\).*FROM accounts.*WHERE id = \$1 AND deleted_at IS NULL`).
+		WithArgs(int64(99)).
+		WillReturnRows(sqlmock.NewRows([]string{"sealed"}))
+	mock.ExpectRollback()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	err = repo.UpdateCredentials(context.Background(), 99, map[string]any{"access_token": "refreshed-tok"})
+	require.ErrorIs(t, err, service.ErrAccountNotFound)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBulkUpdateRefusesSealedProjectionPatchWhenSealingDisabled(t *testing.T) {

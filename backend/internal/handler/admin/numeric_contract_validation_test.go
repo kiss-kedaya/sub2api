@@ -59,6 +59,9 @@ func TestAdminGroupNumericContractRejectsNonFiniteLimits(t *testing.T) {
 				t.Run(field+"/"+value+"/"+method, func(t *testing.T) {
 					svc := newStubAdminService()
 					h := NewGroupHandler(svc, nil, nil)
+					// 本用例只验证数值契约：step-up 关闭时保持既有行为，
+					// 敏感字段门控由 group_handler_stepup_test.go 覆盖。
+					disableGroupStepUpForTest(h)
 					r := gin.New()
 					r.POST("/groups", h.Create)
 					r.PUT("/groups/:id", h.Update)

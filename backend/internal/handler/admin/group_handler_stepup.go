@@ -95,13 +95,71 @@ func differentStringPtr(ptr *string, current *string) bool {
 	return *ptr != *current
 }
 
-// createGroupRequestTouchesPricing 判断建组请求是否写入非默认价格/倍率或写只读凭据。
+// differentOpenAITierMultiplier compares a per-group OpenAI Fast/UltraFast tier
+// multiplier against the stored value (nil or <=0 clears the override).
+func differentOpenAITierMultiplier(ptr *float64, current *float64) bool {
+	if ptr == nil {
+		return false
+	}
+	if *ptr <= 0 {
+		return current != nil
+	}
+	if current == nil {
+		return true
+	}
+	return !groupRateAlmostEqual(*ptr, *current)
+}
+
+// differentOptionalGroupID compares an optional fallback group ID pointer
+// against the stored value (<=0 clears the fallback).
+func differentOptionalGroupID(ptr *int64, current *int64) bool {
+	if ptr == nil {
+		return false
+	}
+	if *ptr <= 0 {
+		return current != nil && *current > 0
+	}
+	if current == nil {
+		return true
+	}
+	return *ptr != *current
+}
+
+// createOptionalLimitSet reports whether a create-group limit field sets a
+// non-default USD quota (omitted / null / negative all mean unlimited).
+func createOptionalLimitSet(field optionalLimitField) bool {
+	return field.set && field.value != nil && *field.value >= 0
+}
+
+// createGroupRequestTouchesPricing 判断建组请求是否写入非默认价格/倍率、配额、
+// 暴露面/路由边界、批量复制上游账号或只读凭据。
 func createGroupRequestTouchesPricing(req *CreateGroupRequest) bool {
 	if req == nil {
 		return false
 	}
 	// 默认倍率为 1；0 表示请求未携带该字段（服务端会拒绝 <=0），两者都不算改价。
 	if req.RateMultiplier != 0 && !groupRateAlmostEqual(req.RateMultiplier, 1) {
+		return true
+	}
+	if req.IsExclusive || req.SubsiteOnly {
+		return true
+	}
+	if st := strings.TrimSpace(req.SubscriptionType); st != "" && !strings.EqualFold(st, service.SubscriptionTypeStandard) {
+		return true
+	}
+	if createOptionalLimitSet(req.DailyLimitUSD) ||
+		createOptionalLimitSet(req.WeeklyLimitUSD) ||
+		createOptionalLimitSet(req.MonthlyLimitUSD) {
+		return true
+	}
+	if req.FreeOpenAIFast || req.ForceOpenAIFast ||
+		(req.OpenAIFastMultiplier != nil && !groupRateAlmostEqual(*req.OpenAIFastMultiplier, 0)) ||
+		(req.OpenAIUltrafastMultiplier != nil && !groupRateAlmostEqual(*req.OpenAIUltrafastMultiplier, 0)) {
+		return true
+	}
+	if (req.FallbackGroupID != nil && *req.FallbackGroupID > 0) ||
+		(req.FallbackGroupIDOnInvalidRequest != nil && *req.FallbackGroupIDOnInvalidRequest > 0) ||
+		len(req.CopyAccountsFromGroupIDs) > 0 {
 		return true
 	}
 	if req.PeakRateEnabled || req.PeakRateMultiplier != nil {
@@ -146,16 +204,46 @@ func createGroupRequestTouchesPricing(req *CreateGroupRequest) bool {
 	return false
 }
 
-// updateGroupRequestTouchesPricing 判断编辑请求是否真的改动价格/倍率或写入搜索凭据。
+// updateGroupRequestTouchesPricing 判断编辑请求是否真的改动价格/倍率、配额、
+// 暴露面/路由边界、复制账号或写入搜索凭据。
 //
 // 前端编辑表单会回传未修改的字段，所以这里与存储值逐项比较：只有真正改变
-// 计费参数（或写入 search_provider_api_key）才要求 step-up，日常改名称/描述/
-// 路由不打断。
+// 计费/配额/访问边界参数（或写入 search_provider_api_key / 复制账号）才要求
+// step-up，日常改名称/描述不打断。
 func updateGroupRequestTouchesPricing(target *service.Group, req *UpdateGroupRequest) bool {
 	if target == nil || req == nil {
 		return false
 	}
 	if differentFloat64(req.RateMultiplier, target.RateMultiplier) {
+		return true
+	}
+	if (req.IsExclusive != nil && *req.IsExclusive != target.IsExclusive) ||
+		(req.SubsiteOnly != nil && *req.SubsiteOnly != target.SubsiteOnly) {
+		return true
+	}
+	if st := strings.TrimSpace(req.SubscriptionType); st != "" {
+		targetSub := strings.TrimSpace(target.SubscriptionType)
+		if targetSub == "" {
+			targetSub = service.SubscriptionTypeStandard
+		}
+		if !strings.EqualFold(st, targetSub) {
+			return true
+		}
+	}
+	if differentOptionalLimit(req.DailyLimitUSD, target.DailyLimitUSD) ||
+		differentOptionalLimit(req.WeeklyLimitUSD, target.WeeklyLimitUSD) ||
+		differentOptionalLimit(req.MonthlyLimitUSD, target.MonthlyLimitUSD) {
+		return true
+	}
+	if (req.FreeOpenAIFast != nil && *req.FreeOpenAIFast != target.FreeOpenAIFast) ||
+		(req.ForceOpenAIFast != nil && *req.ForceOpenAIFast != target.ForceOpenAIFast) ||
+		differentOpenAITierMultiplier(req.OpenAIFastMultiplier, target.OpenAIFastMultiplier) ||
+		differentOpenAITierMultiplier(req.OpenAIUltrafastMultiplier, target.OpenAIUltrafastMultiplier) {
+		return true
+	}
+	if differentOptionalGroupID(req.FallbackGroupID, target.FallbackGroupID) ||
+		differentOptionalGroupID(req.FallbackGroupIDOnInvalidRequest, target.FallbackGroupIDOnInvalidRequest) ||
+		len(req.CopyAccountsFromGroupIDs) > 0 {
 		return true
 	}
 	if req.PeakRateEnabled != nil && *req.PeakRateEnabled != target.PeakRateEnabled {

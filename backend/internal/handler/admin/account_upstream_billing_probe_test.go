@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -66,19 +67,52 @@ func (r *upstreamProbeSettingsTestRepo) Delete(_ context.Context, key string) er
 	return nil
 }
 
-func setupUpstreamBillingProbeRouter() *gin.Engine {
+func setupUpstreamBillingProbeRouterWithStepUp(stepUpEnabled, granted, adminAPIKey, wireStepUp bool) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	handler := NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	settingSvc := service.NewSettingService(&upstreamProbeSettingsTestRepo{}, &config.Config{})
+	settingRepo := &upstreamProbeSettingsTestRepo{values: map[string]string{}}
+	if stepUpEnabled {
+		settingRepo.values[service.SettingKeyStepUpEnabled] = "true"
+	} else {
+		settingRepo.values[service.SettingKeyStepUpEnabled] = "false"
+	}
+	settingSvc := service.NewSettingService(settingRepo, &config.Config{})
 	handler.SetUpstreamBillingProbeService(service.NewUpstreamBillingProbeService(nil, nil, settingSvc))
+	if wireStepUp {
+		actorRepo := &totpDemotionActorRepo{actor: &service.User{
+			ID: 41, Role: service.RoleAdmin, Status: service.StatusActive, TotpEnabled: true,
+		}}
+		cache := &totpDemotionGrantCache{}
+		if granted {
+			cache.grantUserID = 41
+			cache.grantSession = "admin-session"
+		}
+		totpSvc := service.NewTotpService(actorRepo, nil, cache, nil, nil, nil)
+		userSvc := service.NewUserService(actorRepo, nil, nil, nil)
+		handler.SetStepUpDependencies(totpSvc, userSvc, settingSvc)
+	}
 
 	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 41})
+		c.Set(middleware.ContextKeySessionID, "admin-session")
+		if adminAPIKey {
+			c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
+		} else {
+			c.Set("auth_method", service.AuditAuthMethodJWT)
+		}
+		c.Next()
+	})
 	router.GET("/admin/accounts/upstream-billing-probe/settings", handler.GetUpstreamBillingProbeSettings)
 	router.PUT("/admin/accounts/upstream-billing-probe/settings", handler.UpdateUpstreamBillingProbeSettings)
 	router.POST("/admin/accounts/upstream-billing-probe/batch", handler.ProbeUpstreamBillingBatch)
 	router.POST("/admin/accounts/:id/upstream-billing-probe", handler.ProbeUpstreamBilling)
 	router.PUT("/admin/accounts/:id/upstream-billing-probe", handler.SetUpstreamBillingProbeEnabled)
 	return router
+}
+
+func setupUpstreamBillingProbeRouter() *gin.Engine {
+	return setupUpstreamBillingProbeRouterWithStepUp(false, true, false, true)
 }
 
 func TestAccountHandlerGetUpstreamBillingProbeSettingsReturnsDefaults(t *testing.T) {
@@ -230,6 +264,54 @@ func TestAccountHandlerSetUpstreamBillingProbeRejectsRateSyncWhenProbeDisabled(t
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestAccountHandlerProbeUpstreamBillingConfirmRateAnomalyRequiresStepUp(t *testing.T) {
+	// 1. Normal probe (confirm_rate_anomaly=false / omitted) does NOT require step-up even when step-up is enabled.
+	routerNoGrant := setupUpstreamBillingProbeRouterWithStepUp(true, false, false, true)
+	for _, body := range []string{"", `{"confirm_rate_anomaly":false}`} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		routerNoGrant.ServeHTTP(rec, req)
+		// Reaches service (returns 503 only because stub accountRepo is nil), never 403 STEP_UP_REQUIRED.
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, body)
+		require.NotContains(t, rec.Body.String(), "STEP_UP_REQUIRED")
+	}
+
+	// 2. confirm_rate_anomaly=true without step-up grant is rejected with 403 STEP_UP_REQUIRED before calling service.
+	recDenied := httptest.NewRecorder()
+	reqDenied := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(`{"confirm_rate_anomaly":true,"expected_rate_multiplier":2.5}`))
+	reqDenied.Header.Set("Content-Type", "application/json")
+	routerNoGrant.ServeHTTP(recDenied, reqDenied)
+	require.Equal(t, http.StatusForbidden, recDenied.Code, recDenied.Body.String())
+	require.Contains(t, recDenied.Body.String(), "STEP_UP_REQUIRED")
+
+	// 3. confirm_rate_anomaly=true with admin API key is rejected with 403 STEP_UP_ADMIN_API_KEY_FORBIDDEN.
+	routerAPIKey := setupUpstreamBillingProbeRouterWithStepUp(true, true, true, true)
+	recAPIKey := httptest.NewRecorder()
+	reqAPIKey := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(`{"confirm_rate_anomaly":true,"expected_rate_multiplier":2.5}`))
+	reqAPIKey.Header.Set("Content-Type", "application/json")
+	routerAPIKey.ServeHTTP(recAPIKey, reqAPIKey)
+	require.Equal(t, http.StatusForbidden, recAPIKey.Code, recAPIKey.Body.String())
+	require.Contains(t, recAPIKey.Body.String(), "STEP_UP_ADMIN_API_KEY_FORBIDDEN")
+
+	// 4. confirm_rate_anomaly=true with unwired step-up dependencies fails closed with 503 STEP_UP_UNAVAILABLE.
+	routerUnwired := setupUpstreamBillingProbeRouterWithStepUp(false, false, false, false)
+	recUnwired := httptest.NewRecorder()
+	reqUnwired := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(`{"confirm_rate_anomaly":true,"expected_rate_multiplier":2.5}`))
+	reqUnwired.Header.Set("Content-Type", "application/json")
+	routerUnwired.ServeHTTP(recUnwired, reqUnwired)
+	require.Equal(t, http.StatusServiceUnavailable, recUnwired.Code, recUnwired.Body.String())
+	require.Contains(t, recUnwired.Body.String(), "STEP_UP_UNAVAILABLE")
+
+	// 5. confirm_rate_anomaly=true with valid step-up grant passes the gate and reaches service validation.
+	routerGranted := setupUpstreamBillingProbeRouterWithStepUp(true, true, false, true)
+	recGranted := httptest.NewRecorder()
+	reqGranted := httptest.NewRequest(http.MethodPost, "/admin/accounts/1/upstream-billing-probe", bytes.NewBufferString(`{"confirm_rate_anomaly":true,"expected_rate_multiplier":0}`))
+	reqGranted.Header.Set("Content-Type", "application/json")
+	routerGranted.ServeHTTP(recGranted, reqGranted)
+	require.Equal(t, http.StatusBadRequest, recGranted.Code, recGranted.Body.String())
 }
 
 type stubAdminProbeAccountRepo struct {

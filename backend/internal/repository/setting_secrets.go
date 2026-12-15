@@ -47,12 +47,16 @@ func IsSensitiveSettingKey(key string) bool {
 
 // encodeSettingValue 把要落库的 settings 值编码：白名单键且 sealing 开启
 // （SUB2API_ATREST_ENABLED=true 且密钥有效）时写成 enc:v2: 密文；默认关闭或
-// 未配置密钥时保持明文（绝不写出无法解密的密文）。
+// 未配置密钥时保持明文（绝不写出无法解密的密文，并拒绝白名单键写入带 enc:v2:
+// 前缀的歧义明文以免读路径 fail-closed）。
 func encodeSettingValue(key, value string) (string, error) {
-	if value == "" || !IsSensitiveSettingKey(key) || atrest.IsEncrypted(value) {
+	if value == "" || !IsSensitiveSettingKey(key) {
 		return value, nil
 	}
 	if !atrest.Enabled() {
+		if atrest.IsEncrypted(value) {
+			return "", fmt.Errorf("setting %s cannot start with %q while at-rest encryption is disabled", key, atrest.Prefix)
+		}
 		return value, nil
 	}
 	ciphertext, err := atrest.EncryptString(value)
@@ -62,10 +66,11 @@ func encodeSettingValue(key, value string) (string, error) {
 	return ciphertext, nil
 }
 
-// decodeSettingValue 在读取边界解密：看到 enc:v2: 前缀就解密（解密失败
-// fail-closed，绝不把密文当配置值返回），否则按历史明文返回。
+// decodeSettingValue 在读取边界解密：仅对白名单敏感键解密 enc:v2: 密文
+// （解密失败 fail-closed，绝不把密文当配置值返回）；非敏感键永远按原值返回，
+// 避免普通配置写入 enc:v2: 前缀文本后拖垮全局 GetAll()。
 func decodeSettingValue(key, value string) (string, error) {
-	if !atrest.IsEncrypted(value) {
+	if !IsSensitiveSettingKey(key) || !atrest.IsEncrypted(value) {
 		return value, nil
 	}
 	plaintext, err := atrest.DecryptString(value)
