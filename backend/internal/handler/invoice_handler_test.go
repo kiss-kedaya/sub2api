@@ -417,7 +417,6 @@ func TestUserInvoiceEndpointsStripInternalFeeAndUpstreamFields(t *testing.T) {
 		"surcharge_percent",
 		"upstream_fee_rate",
 		"surcharge_fee_rate",
-		"used_override_rate",
 		"upstream_charge_cny",
 		"reviewed_by",
 		"last_error",
@@ -457,7 +456,7 @@ func TestUserInvoiceEndpointsStripInternalFeeAndUpstreamFields(t *testing.T) {
 	require.Contains(t, string(optsJSON), `"user_rates":{"EXEMPT":4}`)
 	require.Contains(t, string(optsJSON), `"tax_rates":{"default_normal":["EXEMPT"]}`)
 
-	// 2. Preview DTO projection strips upstream_fee_rate, surcharge_fee_rate, and used_override_rate.
+	// 2. Preview DTO projection strips upstream_fee_rate and surcharge_fee_rate while retaining used_override_rate.
 	previewJSON, err := json.Marshal(toUserInvoicePreviewDTO(&subinvoice.InvoicePreviewResponse{
 		OrderCount:          2,
 		InvoiceAmountCNY:    100,
@@ -478,6 +477,7 @@ func TestUserInvoiceEndpointsStripInternalFeeAndUpstreamFields(t *testing.T) {
 	require.NoError(t, err)
 	assertNoForbiddenKeys(t, "preview", string(previewJSON))
 	require.Contains(t, string(previewJSON), `"user_fee_rate":4`)
+	require.Contains(t, string(previewJSON), `"used_override_rate":true`)
 	require.Contains(t, string(previewJSON), `"fee_amount_cny":4`)
 	require.Contains(t, string(previewJSON), `"fee_balance_amount":4`)
 

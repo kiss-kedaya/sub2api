@@ -50,14 +50,16 @@ func toUserInvoiceOptionsDTO(src *subinvoice.UserInvoiceOptionsResponse) *userIn
 }
 
 // userInvoicePreviewDTO is the end-user projection of an invoice fee preview.
-// It intentionally omits upstream_fee_rate, surcharge_fee_rate, and used_override_rate
-// so internal margin splits and rate-override configuration stay admin-only.
+// It intentionally omits upstream_fee_rate and surcharge_fee_rate so internal
+// cost/margin splits stay admin-only, while retaining used_override_rate
+// (fixed vs proportional CNY-to-balance conversion label used by InvoiceApplyModal).
 type userInvoicePreviewDTO struct {
 	OrderCount          int     `json:"order_count"`
 	InvoiceAmountCNY    float64 `json:"invoice_amount_cny"`
 	CreditedAmountTotal float64 `json:"credited_amount_total"`
 	UserFeeRate         float64 `json:"user_fee_rate"`
 	CNYToBalanceRate    float64 `json:"cny_to_balance_rate"`
+	UsedOverrideRate    bool    `json:"used_override_rate"`
 	FeeAmountCNY        float64 `json:"fee_amount_cny"`
 	FeeBalanceAmount    float64 `json:"fee_balance_amount"`
 	UserBalance         float64 `json:"user_balance"`
@@ -77,6 +79,7 @@ func toUserInvoicePreviewDTO(src *subinvoice.InvoicePreviewResponse) *userInvoic
 		CreditedAmountTotal: src.CreditedAmountTotal,
 		UserFeeRate:         src.UserFeeRate,
 		CNYToBalanceRate:    src.CNYToBalanceRate,
+		UsedOverrideRate:    src.UsedOverrideRate,
 		FeeAmountCNY:        src.FeeAmountCNY,
 		FeeBalanceAmount:    src.FeeBalanceAmount,
 		UserBalance:         src.UserBalance,

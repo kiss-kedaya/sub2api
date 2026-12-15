@@ -31,6 +31,8 @@ type SubsiteAdminHandler struct {
 	settingSvc           *service.SettingService
 	scheduledTestSvc     *service.ScheduledTestService
 	groupQualityCheckSvc *service.GroupQualityCheckService
+	totpSvc              *service.TotpService
+	userSvc              *service.UserService
 }
 
 func NewSubsiteAdminHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteAdminHandler {
@@ -78,6 +80,16 @@ func (h *SubsiteAdminHandler) SetScheduledQualityDeps(
 	if h != nil {
 		h.scheduledTestSvc = scheduledTestSvc
 		h.groupQualityCheckSvc = groupQualityCheckSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetStepUpDependencies(
+	totpSvc *service.TotpService,
+	userSvc *service.UserService,
+) {
+	if h != nil {
+		h.totpSvc = totpSvc
+		h.userSvc = userSvc
 	}
 }
 

@@ -439,10 +439,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				COALESCE(source_ref, ''),
 				subsite_id
 			FROM redeem_codes
-			WHERE id = ANY($1)
+			WHERE id = ANY($1) AND used_by = $2
 			ORDER BY id ASC
 			FOR UPDATE
-		`, pq.Array(sortedRedeemIDs))
+		`, pq.Array(sortedRedeemIDs), input.UserID)
 		if qErr != nil {
 			return nil, 0, false, qErr
 		}
