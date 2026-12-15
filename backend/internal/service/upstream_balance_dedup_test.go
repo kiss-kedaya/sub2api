@@ -1119,10 +1119,10 @@ func TestUpstreamBillingProbeRateBackoffHonoredOnBalanceWake(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int32(1), rateCalls.Load())
 		require.Equal(t, int32(0), usageCalls.Load())
-		require.True(t, !snap.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer NextProbeAt past 1200s")
+		require.True(t, !snap.NextProbeAt.Before(now.Add(upstreamBillingProbeMaxRetryAfter)), "429 Retry-After must defer NextProbeAt up to max Retry-After cap")
 		require.NotNil(t, snap.Balance)
 		require.NotNil(t, snap.Balance.NextProbeAt)
-		require.True(t, !snap.Balance.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer Balance.NextProbeAt too")
+		require.True(t, !snap.Balance.NextProbeAt.Before(now.Add(upstreamBillingProbeMaxRetryAfter)), "429 Retry-After must defer Balance.NextProbeAt too")
 
 		// Even if an automated wake runs 3 minutes later, neither rate nor balance fires early.
 		svc.now = func() time.Time { return now.Add(3 * time.Minute) }

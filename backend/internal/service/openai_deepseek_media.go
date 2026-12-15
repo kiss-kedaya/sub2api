@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -82,8 +83,12 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 	req.Header.Set("Content-Type", c.GetHeader("Content-Type"))
 	req.Header.Set("Accept", "application/json, audio/*")
 	SetActualOpenAIUpstreamEndpoint(c, path)
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("deepseek media: resolve account proxy: %w", err)
+	}
 	started := time.Now()
-	resp, err := s.doOpenAIUpstream(req, resolveAccountProxyURL(account), account)
+	resp, err := s.doOpenAIUpstream(req, proxyURL, account)
 	if err != nil {
 		// A transport failure can happen after the provider accepted paid work.
 		// Only explicit error HTTP statuses below are safe to replay.
@@ -113,7 +118,7 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 				PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, data))
 		}
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
+		c.Data(resp.StatusCode, ResolvePassthroughJSONContentType(resp.Header), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
 		return nil, nil
 	}
 	result := &OpenAIForwardResult{
@@ -129,7 +134,7 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 			setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(data)), truncateString(string(data), 2048))
 		}
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		c.Data(resp.StatusCode, firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
+		c.Data(resp.StatusCode, ResolvePassthroughJSONContentType(resp.Header), sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, data))
 		var payload struct {
 			Text       *string         `json:"text"`
 			DurationMS float64         `json:"duration_ms"`
@@ -141,7 +146,7 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 		result.AudioUsage = &AudioUsage{Mode: "stt", DurationOrUnits: math.Ceil(payload.DurationMS/1000) / 3600}
 	} else {
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		c.Header("Content-Type", firstNonEmpty(resp.Header.Get("Content-Type"), "application/json"))
+		c.Header("Content-Type", resolveDeepSeekMediaStreamContentType(path, resp.Header))
 		c.Header("X-Accel-Buffering", "no")
 		c.Writer.Header().Del("Content-Length")
 		if path == DeepSeekToolsPathTTS && resp.Header.Get("Content-Length") != "" {
@@ -172,6 +177,30 @@ func (s *OpenAIGatewayService) ForwardDeepSeekMedia(ctx context.Context, c *gin.
 	}
 	result.Duration = time.Since(started)
 	return result, nil
+}
+
+func resolveDeepSeekMediaStreamContentType(path string, headers http.Header) string {
+	if headers != nil {
+		if ct := strings.TrimSpace(headers.Get("Content-Type")); ct != "" && !strings.ContainsAny(ct, "\r\n") {
+			if mediaType, _, err := mime.ParseMediaType(ct); err == nil {
+				if path == DeepSeekToolsPathTTS {
+					if strings.HasPrefix(mediaType, "audio/") || mediaType == "application/octet-stream" {
+						return ct
+					}
+				} else {
+					if mediaType == "application/json" ||
+						mediaType == "text/event-stream" ||
+						(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json")) {
+						return ct
+					}
+				}
+			}
+		}
+	}
+	if path == DeepSeekToolsPathTTS {
+		return "audio/mpeg"
+	}
+	return "application/json"
 }
 
 func streamDeepSeekAudio(ctx context.Context, cancel context.CancelFunc, c *gin.Context, reader io.Reader) (hasAudio, clientGone bool, err error) {

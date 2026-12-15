@@ -94,9 +94,13 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		}
 		return nil, appErr
 	}
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_MODELS_PROXY_UNAVAILABLE", "resolve account proxy: %v", err)
+	}
 	request := openAIModelsRequest{
 		url: req.URL.String(), headers: req.Header,
-		proxyURL: upstreamModelsProxyURL(account), accountID: account.ID,
+		proxyURL: proxyURL, accountID: account.ID,
 		credentialAccountID: credentialAccount.ID, credentialAccount: credentialAccount,
 		accountConcurrency: account.Concurrency, useAPIKeyUpstream: true,
 		selfOperated:       selfOperated,

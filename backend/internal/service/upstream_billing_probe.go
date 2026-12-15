@@ -3060,16 +3060,25 @@ func unsupportedProbeDelay(retryAfterDuration time.Duration) time.Duration {
 	return upstreamBillingProbeUnsupportedRetryInterval
 }
 
+const upstreamBillingProbeMaxRetryAfter = 15 * time.Minute
+
 func retryAfter(header http.Header, now time.Time) time.Duration {
 	value := strings.TrimSpace(header.Get("Retry-After"))
 	if value == "" {
 		return 0
 	}
-	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds > 0 {
+		maxSeconds := int64(upstreamBillingProbeMaxRetryAfter / time.Second)
+		if seconds >= maxSeconds {
+			return upstreamBillingProbeMaxRetryAfter
+		}
 		return time.Duration(seconds) * time.Second
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		if delay := at.Sub(now); delay > 0 {
+			if delay > upstreamBillingProbeMaxRetryAfter {
+				return upstreamBillingProbeMaxRetryAfter
+			}
 			return delay
 		}
 	}

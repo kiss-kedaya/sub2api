@@ -3,13 +3,16 @@ package geminicli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // DriveStorageInfo represents Google Drive storage quota information
@@ -41,13 +44,19 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	// Get HTTP client with proxy support
-	client, err := httpclient.GetClient(httpclient.Options{
-		ProxyURL: proxyURL,
-		Timeout:  10 * time.Second,
+	// Get HTTP client with proxy support, strict public-IP dial validation, and no redirects.
+	baseClient, err := httpclient.GetClient(httpclient.Options{
+		ProxyURL:           proxyURL,
+		Timeout:            10 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP client: %w", err)
+	}
+	client := *baseClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
 	sleepWithContext := func(d time.Duration) error {
@@ -72,6 +81,9 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 
 		resp, err = client.Do(req)
 		if err != nil {
+			if errors.Is(err, urlvalidator.ErrOutboundTargetNotAllowed) {
+				return nil, fmt.Errorf("request blocked: %w", err)
+			}
 			// Network error retry
 			if attempt < maxRetries-1 {
 				backoff := time.Duration(1<<uint(attempt)) * time.Second
@@ -133,7 +145,7 @@ func (c *driveClient) GetStorageQuota(ctx context.Context, accessToken, proxyURL
 		} `json:"storageQuota"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 

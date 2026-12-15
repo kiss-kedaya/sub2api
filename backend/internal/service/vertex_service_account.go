@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,12 +23,13 @@ import (
 )
 
 const (
-	vertexDefaultLocation         = "us-central1"
-	vertexDefaultTokenURL         = "https://oauth2.googleapis.com/token"
-	vertexCloudPlatformScope      = "https://www.googleapis.com/auth/cloud-platform"
-	vertexServiceAccountCacheSkew = 5 * time.Minute
-	vertexLockWaitTime            = 200 * time.Millisecond
-	vertexAnthropicVersion        = "vertex-2023-10-16"
+	vertexDefaultLocation           = "us-central1"
+	vertexDefaultTokenURL           = "https://oauth2.googleapis.com/token"
+	vertexCloudPlatformScope        = "https://www.googleapis.com/auth/cloud-platform"
+	vertexServiceAccountCacheSkew   = 5 * time.Minute
+	vertexServiceAccountMaxCacheTTL = 2 * time.Hour
+	vertexLockWaitTime              = 200 * time.Millisecond
+	vertexAnthropicVersion          = "vertex-2023-10-16"
 )
 
 var (
@@ -133,19 +135,30 @@ func parseVertexServiceAccountJSON(raw []byte) (*vertexServiceAccountKey, error)
 }
 
 func vertexServiceAccountCacheKey(account *Account, key *vertexServiceAccountKey) string {
-	fingerprint := ""
+	var accountID int64
+	if account != nil {
+		accountID = account.ID
+	}
+	h := sha256.New()
 	if key != nil {
-		sum := sha256.Sum256([]byte(key.ClientEmail + "\x00" + key.PrivateKeyID))
-		fingerprint = hex.EncodeToString(sum[:8])
+		_, _ = h.Write([]byte(strings.TrimSpace(key.ProjectID)))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(key.ClientEmail)))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(key.PrivateKeyID)))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(key.PrivateKey)))
+	} else if account != nil {
+		_, _ = h.Write([]byte(strings.TrimSpace(account.GetCredential("service_account_json"))))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(account.GetCredential("service_account"))))
 	}
-	if fingerprint == "" && account != nil {
-		fingerprint = fmt.Sprintf("account:%d", account.ID)
-	}
-	return "vertex:service_account:" + fingerprint
+	fingerprint := hex.EncodeToString(h.Sum(nil)[:16])
+	return fmt.Sprintf("vertex:service_account:account:%d:%s", accountID, fingerprint)
 }
 
 // getVertexServiceAccountAccessToken obtains an access token for a Vertex service account,
-// using the shared cache and distributed lock to avoid redundant exchanges.
+// using the account-scoped cache and distributed lock to avoid redundant exchanges.
 func getVertexServiceAccountAccessToken(ctx context.Context, cache GeminiTokenCache, account *Account) (string, error) {
 	return getVertexServiceAccountAccessTokenWithProxyRepo(ctx, cache, account, nil)
 }
@@ -154,6 +167,13 @@ func getVertexServiceAccountAccessTokenWithProxyRepo(ctx context.Context, cache 
 	key, err := parseVertexServiceAccountKey(account)
 	if err != nil {
 		return "", err
+	}
+	// Parse and validate the RSA private key PEM BEFORE reading or writing any
+	// cached token so a forged metadata-only credential can never hit or poison
+	// the token cache.
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key.PrivateKey))
+	if err != nil {
+		return "", fmt.Errorf("parse service account private key: %w", err)
 	}
 	cacheKey := vertexServiceAccountCacheKey(account, key)
 
@@ -184,9 +204,12 @@ func getVertexServiceAccountAccessTokenWithProxyRepo(ctx context.Context, cache 
 		return "", fmt.Errorf("resolve service account proxy: %w", err)
 	}
 
-	accessToken, ttl, err := exchangeVertexServiceAccountToken(ctx, key, proxyURL)
+	accessToken, ttl, err := exchangeVertexServiceAccountTokenWithPrivateKey(ctx, key, privateKey, proxyURL)
 	if err != nil {
 		return "", err
+	}
+	if ttl > vertexServiceAccountMaxCacheTTL {
+		ttl = vertexServiceAccountMaxCacheTTL
 	}
 	if cache != nil {
 		_ = cache.SetAccessToken(ctx, cacheKey, accessToken, ttl)
@@ -213,6 +236,17 @@ func newVertexServiceAccountHTTPClient(proxyURL string) (*http.Client, error) {
 }
 
 func exchangeVertexServiceAccountToken(ctx context.Context, key *vertexServiceAccountKey, proxyURL string) (string, time.Duration, error) {
+	if key == nil {
+		return "", 0, errors.New("service account key is nil")
+	}
+	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key.PrivateKey))
+	if err != nil {
+		return "", 0, fmt.Errorf("parse service account private key: %w", err)
+	}
+	return exchangeVertexServiceAccountTokenWithPrivateKey(ctx, key, privateKey, proxyURL)
+}
+
+func exchangeVertexServiceAccountTokenWithPrivateKey(ctx context.Context, key *vertexServiceAccountKey, privateKey *rsa.PrivateKey, proxyURL string) (string, time.Duration, error) {
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"iss":   key.ClientEmail,
@@ -224,10 +258,6 @@ func exchangeVertexServiceAccountToken(ctx context.Context, key *vertexServiceAc
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	if strings.TrimSpace(key.PrivateKeyID) != "" {
 		token.Header["kid"] = key.PrivateKeyID
-	}
-	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key.PrivateKey))
-	if err != nil {
-		return "", 0, fmt.Errorf("parse service account private key: %w", err)
 	}
 	assertion, err := token.SignedString(privateKey)
 	if err != nil {
@@ -286,6 +316,9 @@ func exchangeVertexServiceAccountToken(ctx context.Context, key *vertexServiceAc
 	}
 	if ttl > vertexServiceAccountCacheSkew {
 		ttl -= vertexServiceAccountCacheSkew
+	}
+	if ttl > vertexServiceAccountMaxCacheTTL {
+		ttl = vertexServiceAccountMaxCacheTTL
 	}
 	return parsed.AccessToken, ttl, nil
 }

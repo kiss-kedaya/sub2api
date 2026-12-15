@@ -1286,8 +1286,12 @@ func (a *Account) GetBaseURL() string {
 }
 
 // GetGeminiBaseURL 返回 Gemini 兼容端点的 base URL。
+// OAuth/ServiceAccount 账号强制锁定到官方默认端点，忽略 credentials["base_url"] 以防令牌外泄；
 // Antigravity 平台的 APIKey 账号自动拼接 /antigravity。
 func (a *Account) GetGeminiBaseURL(defaultBaseURL string) string {
+	if a == nil || a.Type == AccountTypeOAuth || a.Type == AccountTypeServiceAccount {
+		return defaultBaseURL
+	}
 	baseURL := strings.TrimSpace(a.GetCredential("base_url"))
 	if a.Type == AccountTypeAPIKey {
 		if urls, ok := a.Credentials["api_base_urls"].(map[string]any); ok {

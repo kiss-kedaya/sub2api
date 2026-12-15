@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -207,26 +208,152 @@ func readCustomUsage(a *Account) (CustomUsageConfig, customUsageSecrets, bool) {
 	return c, secrets, configured
 }
 
-func mergeCustomUsage(c CustomUsageConfig, old CustomUsageConfig, secrets customUsageSecrets) (CustomUsageConfig, customUsageSecrets) {
-	if c.ClearAPIKey {
-		secrets.APIKey = ""
-	} else if c.APIKey != "" {
-		secrets.APIKey = c.APIKey
+func customUsageURLOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
 	}
-	if c.ClearAccessToken {
-		secrets.AccessToken = ""
-	} else if c.AccessToken != "" {
-		secrets.AccessToken = c.AccessToken
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return ""
+	}
+	port := strings.TrimSpace(u.Port())
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	authority := host
+	if port != "" {
+		authority = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		authority = "[" + host + "]"
+	}
+	return scheme + "://" + authority
+}
+
+func customUsageCanonicalOrigin(raw string) (string, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", false
+	}
+	origin := customUsageURLOrigin(u)
+	if origin == "" {
+		return "", "", false
+	}
+	return strings.ToLower(strings.TrimSpace(u.Scheme)), origin, true
+}
+
+func customUsageEffectiveOrigin(c CustomUsageConfig, accountBaseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(accountBaseURL), "/")
+	}
+	raw := strings.TrimSpace(c.Request.URL)
+	if raw == "" && c.Template != "" && c.Template != "custom" {
+		if c.Template == "newapi" {
+			raw = "{{baseUrl}}/api/user/self"
+		} else {
+			raw = "{{baseUrl}}/v1/usage"
+		}
+	}
+	if raw == "" {
+		_, origin, _ := customUsageCanonicalOrigin(base)
+		return origin
+	}
+	expanded := strings.ReplaceAll(raw, "{{baseUrl}}", base)
+	_, origin, _ := customUsageCanonicalOrigin(expanded)
+	return origin
+}
+
+func isCustomUsageSensitiveHeader(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "authorization", "proxy-authorization", "cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-goog-api-key":
+		return true
+	}
+	return strings.Contains(lower, "auth") ||
+		strings.Contains(lower, "token") ||
+		strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "key") ||
+		strings.Contains(lower, "cookie")
+}
+
+func mergeCustomUsage(c CustomUsageConfig, old CustomUsageConfig, secrets customUsageSecrets) (CustomUsageConfig, customUsageSecrets) {
+	return mergeCustomUsageWithAccountBase(c, old, secrets, "")
+}
+
+func mergeCustomUsageWithAccountBase(c CustomUsageConfig, old CustomUsageConfig, secrets customUsageSecrets, accountBaseURL string) (CustomUsageConfig, customUsageSecrets) {
+	candidate := c
+	if candidate.Request.URL == "" && candidate.Template == old.Template {
+		candidate.Request.URL = old.Request.URL
+	}
+	oldOrigin := customUsageEffectiveOrigin(old, accountBaseURL)
+	newOrigin := customUsageEffectiveOrigin(candidate, accountBaseURL)
+	originChanged := (oldOrigin != "" && oldOrigin != newOrigin) ||
+		(oldOrigin == "" && newOrigin != "" && (old.BaseURL != "" || old.Request.URL != ""))
+
+	resuppliedAPIKey := !c.ClearAPIKey && c.APIKey != ""
+	resuppliedAccessToken := !c.ClearAccessToken && c.AccessToken != ""
+
+	if originChanged {
+		if resuppliedAPIKey {
+			secrets.APIKey = c.APIKey
+		} else {
+			secrets.APIKey = ""
+		}
+		if resuppliedAccessToken {
+			secrets.AccessToken = c.AccessToken
+		} else {
+			secrets.AccessToken = ""
+		}
+		secrets.RequestURL = ""
+		secrets.Headers = nil
+	} else {
+		if c.ClearAPIKey {
+			secrets.APIKey = ""
+		} else if c.APIKey != "" {
+			secrets.APIKey = c.APIKey
+		}
+		if c.ClearAccessToken {
+			secrets.AccessToken = ""
+		} else if c.AccessToken != "" {
+			secrets.AccessToken = c.AccessToken
+		}
 	}
 	if c.Request.URL == "" && c.Template == old.Template {
-		c.Request.URL = old.Request.URL
+		if originChanged {
+			c.Request.URL = customUsagePublicURL(old.Request.URL)
+		} else {
+			c.Request.URL = old.Request.URL
+		}
 	}
-	// A redacted URL read back from GET keeps the original query values.
-	if c.Request.URL == customUsagePublicURL(old.Request.URL) {
+	// A redacted URL read back from GET keeps the original query values only
+	// when the target origin did not change.
+	if !originChanged && c.Request.URL == customUsagePublicURL(old.Request.URL) {
 		c.Request.URL = old.Request.URL
 	}
 	headers := make(map[string]string, len(c.Request.Headers))
 	for k, v := range c.Request.Headers {
+		if originChanged {
+			if v == "" {
+				continue
+			}
+			if oldV, existed := old.Request.Headers[k]; existed && v == oldV && isCustomUsageSensitiveHeader(k) {
+				usesResupplied := (strings.Contains(v, "{{apiKey}}") && resuppliedAPIKey) ||
+					(strings.Contains(v, "{{accessToken}}") && resuppliedAccessToken)
+				if !usesResupplied {
+					continue
+				}
+			}
+			headers[k] = v
+			continue
+		}
 		if v == "" {
 			v = old.Request.Headers[k]
 		}

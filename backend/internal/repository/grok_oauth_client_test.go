@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,4 +135,39 @@ func TestNewGrokOAuthClient_UnvalidatedTokenURLFallsBackToDefault(t *testing.T) 
 
 	client := repoMustType[*grokOAuthClient](t, NewGrokOAuthClient())
 	require.Equal(t, xai.DefaultTokenURL, client.tokenURL)
+}
+
+func TestCreateGrokHTTPAndSSOClients_BlockPrivateHostsProxySSRFAndRedirects(t *testing.T) {
+	hits := 0
+	privateServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer privateServer.Close()
+
+	// Direct private target blocked + noRedirect blocks redirects.
+	directClient, err := createGrokHTTPClient("", true)
+	require.NoError(t, err)
+	require.ErrorIs(t, directClient.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+	_, err = directClient.Get(privateServer.URL)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Zero(t, hits)
+
+	// Private proxy hop blocked + redirect guard enforced when noRedirect=false.
+	proxiedClient, err := createGrokHTTPClient(privateServer.URL, false)
+	require.NoError(t, err)
+	require.NotNil(t, proxiedClient.CheckRedirect)
+	privReq := httptest.NewRequest(http.MethodGet, "https://127.0.0.1/steal", nil)
+	require.ErrorIs(t, proxiedClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
+	_, err = proxiedClient.Get("https://accounts.x.ai/api/rpc")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Zero(t, hits)
+
+	// SSO HTTP client blocks private proxy hop and redirects.
+	ssoClient, err := createGrokSSOHTTPClient(privateServer.URL)
+	require.NoError(t, err)
+	require.ErrorIs(t, ssoClient.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+	_, err = ssoClient.Get("https://accounts.x.ai/api/rpc")
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Zero(t, hits)
 }

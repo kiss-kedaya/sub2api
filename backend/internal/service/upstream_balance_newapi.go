@@ -139,6 +139,7 @@ func (c *boundedNewAPIBalanceCache) evictOverflowLocked(now time.Time, targetLen
 		return 0
 	}
 	removed := 0
+	// Pass 1: prefer evicting idle entries whose pacing deadline has already elapsed.
 	for elem := c.order.Back(); elem != nil && len(c.items) > targetLen; {
 		prev := elem.Prev()
 		item, ok := elem.Value.(*newAPIBalanceCacheItem)
@@ -148,6 +149,23 @@ func (c *boundedNewAPIBalanceCache) evictOverflowLocked(now time.Time, targetLen
 			continue
 		}
 		if c.isEvictableLocked(item, now) {
+			c.removeLocked(item)
+			removed++
+		}
+		elem = prev
+	}
+	// Pass 2: if still over the hard entry cap, evict the oldest non-in-flight
+	// entries even if their pacing deadline is still in the future so rotating
+	// hosts/proxies cannot grow the cache past maxEntries.
+	for elem := c.order.Back(); elem != nil && len(c.items) > targetLen; {
+		prev := elem.Prev()
+		item, ok := elem.Value.(*newAPIBalanceCacheItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = prev
+			continue
+		}
+		if item.refs == 0 {
 			c.removeLocked(item)
 			removed++
 		}
@@ -409,11 +427,20 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 	return sha256.Sum256(raw)
 }
 
-// fetchNewAPIBalance shares one IP budget per site. A local deferral carries no
-// HTTP status, so unknown sites can still try their working billing protocol.
-func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
+func upstreamNewAPIBalanceCacheKey(a *Account, proxyURL string, base string) string {
 	site := upstreamSiteRootURL(base, "/")
-	cacheItem := s.balanceCache.checkout(site, s.currentTime())
+	var proxyID *int64
+	if a != nil {
+		proxyID = a.ProxyID
+	}
+	return upstreamProbeSubsiteScope(a) + "|" + upstreamProbeProxyHash(proxyURL, proxyID) + "|" + site
+}
+
+// fetchNewAPIBalance shares one IP budget per tenant+proxy+site. A local deferral
+// carries no HTTP status, so unknown sites can still try their working billing protocol.
+func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
+	cacheKey := upstreamNewAPIBalanceCacheKey(a, target.proxyURL, base)
+	cacheItem := s.balanceCache.checkout(cacheKey, s.currentTime())
 	cached := cacheItem.read
 	defer func() {
 		cached.mu.Lock()

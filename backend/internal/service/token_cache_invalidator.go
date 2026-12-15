@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
-	"strings"
 )
 
 type TokenCacheInvalidator interface {
@@ -25,6 +24,16 @@ func (c *CompositeTokenCacheInvalidator) InvalidateToken(ctx context.Context, ac
 	if c == nil || c.cache == nil || account == nil {
 		return nil
 	}
+	if account.Type == AccountTypeServiceAccount {
+		if account.Platform == PlatformGemini || account.Platform == PlatformAnthropic {
+			key, _ := parseVertexServiceAccountKey(account)
+			cacheKey := vertexServiceAccountCacheKey(account, key)
+			if err := c.cache.DeleteAccessToken(ctx, cacheKey); err != nil {
+				slog.Warn("token_cache_delete_failed", "key", cacheKey, "account_id", account.ID, "error", err)
+			}
+		}
+		return nil
+	}
 	if account.Type != AccountTypeOAuth {
 		return nil
 	}
@@ -34,17 +43,11 @@ func (c *CompositeTokenCacheInvalidator) InvalidateToken(ctx context.Context, ac
 
 	switch account.Platform {
 	case PlatformGemini:
-		// Gemini 可能有两种缓存键：project_id 或 account_id
-		// 首次获取 token 时可能没有 project_id，之后自动检测到 project_id 后会使用新 key
-		// 刷新时需要同时删除两种可能的 key，确保不会遗留旧缓存
+		// Strictly account-scoped keys only; never delete shared project_id keys.
 		keysToDelete = append(keysToDelete, GeminiTokenCacheKey(account))
 		keysToDelete = append(keysToDelete, "gemini:"+accountIDKey)
 	case PlatformAntigravity:
-		// Antigravity 可能有两种缓存键：旧版基于 project_id，新版基于 account_id
-		// 显式清理旧版可能残留的 project 缓存键，同时清理当前基于 account 的缓存键
-		if projectID := strings.TrimSpace(account.GetCredential("project_id")); projectID != "" {
-			keysToDelete = append(keysToDelete, "ag:"+projectID)
-		}
+		// Strictly account-scoped key only; never delete legacy shared ag:<project_id> keys.
 		keysToDelete = append(keysToDelete, AntigravityTokenCacheKey(account))
 	case PlatformOpenAI:
 		keysToDelete = append(keysToDelete, OpenAITokenCacheKey(account))

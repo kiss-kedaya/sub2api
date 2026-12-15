@@ -366,6 +366,8 @@ func (s *adminServiceImpl) checkProxyURLQuality(ctx context.Context, proxyURL st
 		ProxyURL:              proxyURL,
 		Timeout:               proxyQualityRequestTimeout,
 		ResponseHeaderTimeout: proxyQualityResponseHeaderTimeout,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
 	})
 	if err != nil {
 		result.Items = append(result.Items, ProxyQualityCheckItem{
@@ -377,6 +379,7 @@ func (s *adminServiceImpl) checkProxyURLQuality(ctx context.Context, proxyURL st
 		finalizeProxyQualityResult(result)
 		return result, exitInfo
 	}
+	client = cloneHTTPClientWithoutRedirects(client)
 
 	for _, target := range proxyQualityTargets {
 		item := runProxyQualityTarget(ctx, client, target)

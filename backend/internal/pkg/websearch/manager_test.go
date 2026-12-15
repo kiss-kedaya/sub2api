@@ -341,3 +341,28 @@ func TestWebSearchClients_DoNotFallbackToDefaultClientAndBlockSSRF(t *testing.T)
 	require.ErrorIs(t, brave.httpClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
 	require.ErrorIs(t, tavily.httpClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
 }
+
+func TestManager_ClientCachePartitionedByPublicOnlyAndBlocksPrivateProxy(t *testing.T) {
+	hits := 0
+	privateProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer privateProxy.Close()
+
+	m := NewManager(nil, nil)
+	cDefault, err := m.getOrCreateHTTPClient(privateProxy.URL, false)
+	require.NoError(t, err)
+	cPublic, err := m.getOrCreateHTTPClient(privateProxy.URL, true)
+	require.NoError(t, err)
+	require.NotSame(t, cDefault, cPublic, "publicOnly client must be cached separately from default proxy client")
+	require.Contains(t, m.clientCache, privateProxy.URL)
+	require.Contains(t, m.clientCache, privateProxy.URL+"|public_only")
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.search.brave.com/res/v1/web/search?q=test", nil)
+	require.NoError(t, err)
+	_, err = cPublic.Do(req)
+	require.Error(t, err)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.Zero(t, hits, "publicOnly websearch client must block loopback proxy hop")
+}

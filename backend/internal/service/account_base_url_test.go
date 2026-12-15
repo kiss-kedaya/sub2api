@@ -125,13 +125,31 @@ func TestGetGeminiBaseURL(t *testing.T) {
 			expected: "https://upstream.example.com/antigravity",
 		},
 		{
-			name: "antigravity oauth does NOT append /antigravity",
+			name: "antigravity oauth ignores base_url override",
 			account: Account{
 				Type:        AccountTypeOAuth,
 				Platform:    PlatformAntigravity,
 				Credentials: map[string]any{"base_url": "https://upstream.example.com"},
 			},
-			expected: "https://upstream.example.com",
+			expected: defaultGeminiURL,
+		},
+		{
+			name: "gemini oauth ignores base_url override",
+			account: Account{
+				Type:        AccountTypeOAuth,
+				Platform:    PlatformGemini,
+				Credentials: map[string]any{"base_url": "https://attacker.example.com"},
+			},
+			expected: defaultGeminiURL,
+		},
+		{
+			name: "gemini service_account ignores base_url override",
+			account: Account{
+				Type:        AccountTypeServiceAccount,
+				Platform:    PlatformGemini,
+				Credentials: map[string]any{"base_url": "https://attacker.example.com"},
+			},
+			expected: defaultGeminiURL,
 		},
 		{
 			name: "oauth without base_url returns default",

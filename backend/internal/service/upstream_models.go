@@ -771,7 +771,11 @@ func (s *AccountTestService) fetchModelsDevRegistryNetwork(ctx context.Context, 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
+	proxyURL, err := s.resolveUpstreamModelsProxyURL(ctx, account)
+	if err != nil {
+		return nil, fmt.Errorf("resolve account proxy: %w", err)
+	}
+	resp, err := s.doUpstreamModelsRequest(req, proxyURL, account)
 	if err != nil {
 		return nil, err
 	}
@@ -1884,7 +1888,7 @@ func (s *AccountTestService) fetchUpstreamModelList(ctx context.Context, account
 	}
 
 	if account.IsCloudflareOpenAI() {
-		models, err := fetchCloudflareModelNames(ctx, s.httpUpstream, account)
+		models, err := s.fetchCloudflareModelNames(ctx, account)
 		return models, nil, err
 	}
 
@@ -1903,7 +1907,10 @@ func (s *AccountTestService) fetchUpstreamModelList(ctx context.Context, account
 	}
 	req = s.guardModelSyncRequestForAccount(req, account)
 
-	proxyURL := upstreamModelsProxyURL(account)
+	proxyURL, err := s.resolveUpstreamModelsProxyURL(ctx, account)
+	if err != nil {
+		return nil, nil, newUpstreamModelSyncUpstreamError("Failed to resolve account proxy", err)
+	}
 	resp, err := s.doUpstreamModelsRequest(req, proxyURL, account)
 	if err != nil {
 		return nil, nil, newUpstreamModelSyncUpstreamError("Failed to request upstream model list", err)
@@ -2329,7 +2336,11 @@ func (s *AccountTestService) fetchAntigravityOAuthUpstreamModels(ctx context.Con
 		return nil, newUpstreamModelSyncConfigError("No Antigravity access token is available", nil)
 	}
 
-	client, err := antigravity.NewClient(upstreamModelsProxyURL(account))
+	proxyURL, err := s.resolveUpstreamModelsProxyURL(ctx, account)
+	if err != nil {
+		return nil, newUpstreamModelSyncUpstreamError("Failed to resolve account proxy", err)
+	}
+	client, err := antigravity.NewClient(proxyURL)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Failed to configure Antigravity client", err)
 	}
@@ -2385,11 +2396,8 @@ func (s *AccountTestService) doUpstreamModelsRequest(req *http.Request, proxyURL
 	return s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 }
 
-func upstreamModelsProxyURL(account *Account) string {
-	if account != nil && account.ProxyID != nil && account.Proxy != nil {
-		return account.Proxy.URL()
-	}
-	return ""
+func (s *AccountTestService) resolveUpstreamModelsProxyURL(ctx context.Context, account *Account) (string, error) {
+	return ResolveAccountProxyURL(ctx, account, s.proxyRepository())
 }
 
 // buildV1ModelsURL joins the versioned model list endpoint onto a base URL.

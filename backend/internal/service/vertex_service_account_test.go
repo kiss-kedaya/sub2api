@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -288,4 +289,23 @@ func TestExchangeVertexServiceAccountToken_BlocksPrivateProxyRebindingRedirectsA
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "returned 302")
 	require.Zero(t, redirectTargetHits.Load(), "JWT bearer exchange must never follow redirects")
+}
+
+var (
+	testVertexRSAPEMOnce sync.Once
+	testVertexRSAPEMData string
+)
+
+func testValidVertexRSAPEM() string {
+	testVertexRSAPEMOnce.Do(func() {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			panic(err)
+		}
+		testVertexRSAPEMData = string(pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(key),
+		}))
+	})
+	return testVertexRSAPEMData
 }

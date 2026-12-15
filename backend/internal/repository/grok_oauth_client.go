@@ -15,9 +15,12 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	sharedhttp "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/imroc/req/v3"
 )
 
@@ -163,6 +166,8 @@ func createGrokSSOHTTPClient(proxyURL string) (*http.Client, error) {
 		ProxyURL:              proxyURL,
 		Timeout:               xai.SSOConversionTimeout,
 		ResponseHeaderTimeout: 30 * time.Second,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
 	})
 	if err != nil {
 		return nil, err
@@ -241,15 +246,32 @@ func grokOAuthHasExplicitEntitlementDenial(body string) bool {
 }
 
 func createGrokHTTPClient(proxyURL string, noRedirect bool) (*http.Client, error) {
-	transport := &http.Transport{}
+	policy := urlvalidator.OutboundPolicy{
+		AllowPrivate:      false,
+		AllowInsecureHTTP: false,
+	}
+	safeDial := urlvalidator.NewSafeDialContext(policy)
+	transport := &http.Transport{
+		DialContext:           safeDial,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
 	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(proxyURL)
+		_, parsed, err := proxyurl.Parse(proxyURL)
 		if err != nil {
 			return nil, err
 		}
-		transport.Proxy = http.ProxyURL(parsed)
+		if parsed != nil {
+			if err := proxyutil.ConfigureTransportProxyWithDialer(transport, parsed, safeDial); err != nil {
+				return nil, err
+			}
+		}
 	}
-	client := &http.Client{Timeout: 120 * time.Second, Transport: transport}
+	client := &http.Client{
+		Timeout:       120 * time.Second,
+		Transport:     transport,
+		CheckRedirect: urlvalidator.NewRedirectGuard(policy),
+	}
 	if noRedirect {
 		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse

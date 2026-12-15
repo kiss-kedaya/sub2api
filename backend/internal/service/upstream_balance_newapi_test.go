@@ -685,7 +685,7 @@ func TestUpstreamBalanceNewAPIRecognisedBackoffAndRetryAfterNotCappedBySynthetic
 	require.NotNil(t, snap)
 	require.Equal(t, UpstreamBillingProbeStatusFailed, snap.Balance.Status)
 	require.Equal(t, "rate_limited", snap.Balance.LastError)
-	require.Equal(t, now.Add(30*time.Minute), snap.NextProbeAt, "New API Retry-After must not be capped at synthetic 404 10m delay")
+	require.Equal(t, now.Add(upstreamBillingProbeMaxRetryAfter), snap.NextProbeAt, "New API Retry-After must honour up to max cap (15m) and not be truncated to synthetic 404 10m delay")
 }
 
 func TestUpstreamBalanceNewAPIGroupRejectsUnprovenRepresentative(t *testing.T) {
