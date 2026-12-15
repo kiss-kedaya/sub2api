@@ -266,7 +266,8 @@ export default {
           "仅允许使用指定域名的邮箱注册账号，关闭邮箱验证时同样严格生效；留空则不限制（例如 {'@'}qq.com, {'@'}gmail.com, *.edu.cn）",
         emailSuffixWhitelistPlaceholder: "{'@'}example.com, *.edu.cn",
         emailSuffixWhitelistInputHint: '留空则不限制。使用 *.edu.cn 可匹配 edu.cn 及其子域名。',
-        emailSuffixWhitelistInvalidError: '邮箱域名白名单包含无效条目，请检查后重试（例如 @qq.com 或 *.edu.cn）',
+        emailSuffixWhitelistInvalidError:
+          "邮箱域名白名单包含无效条目，请检查后重试（例如 {'@'}qq.com 或 *.edu.cn）",
         emailAliasBlock: '拒绝邮箱别名注册',
         emailAliasBlockHint: '拒绝 +tag、Gmail 点号和域名尾点别名；不影响现有账号登录，邮箱去重仍独立生效。',
         ipLimit: '同 IP 限制注册数量',

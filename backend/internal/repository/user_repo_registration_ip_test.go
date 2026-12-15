@@ -156,10 +156,10 @@ func TestUserRepositoryRegistrationIPConcurrentSafety(t *testing.T) {
 	successes := 0
 	exceeded := 0
 	for err := range errs {
-		switch {
-		case err == nil:
+		switch err {
+		case nil:
 			successes++
-		case err == service.ErrRegistrationIPLimitExceeded:
+		case service.ErrRegistrationIPLimitExceeded:
 			exceeded++
 		default:
 			t.Fatalf("unexpected error: %v", err)
