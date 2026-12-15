@@ -3444,4 +3444,41 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     });
     wrapper.unmount();
   });
+
+  it("rejects empty IP limit numeric strings and invalid email whitelist drafts without wiping invalid input", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      registration_email_suffix_whitelist: [],
+      registration_ip_limit_enabled: true,
+      registration_ip_limit_count: 3,
+      registration_ip_limit_window_hours: 24,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    // Clearing window_hours to empty string must be rejected instead of passing Number("") === 0.
+    (formOf(wrapper) as unknown as Record<string, unknown>).registration_ip_limit_window_hours = "";
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Restore valid window_hours, enter an invalid whitelist draft "qq", and submit.
+    formOf(wrapper).registration_ip_limit_window_hours = 24;
+    const draftInput = wrapper.get(
+      'input[placeholder="admin.settings.registration.emailSuffixWhitelistPlaceholder"]',
+    );
+    await draftInput.setValue("qq");
+    await flushPromises();
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect((draftInput.element as HTMLInputElement).value).toBe("qq");
+    wrapper.unmount();
+  });
 });

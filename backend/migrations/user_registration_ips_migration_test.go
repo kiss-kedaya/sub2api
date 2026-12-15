@@ -16,7 +16,8 @@ func TestUserRegistrationIPsMigration(t *testing.T) {
 	require.Contains(t, sql, "CREATE TABLE IF NOT EXISTS user_registration_ips")
 	require.Contains(t, sql, "ip_key VARCHAR(64) NOT NULL")
 	require.Contains(t, sql, "raw_ip VARCHAR(64) NOT NULL DEFAULT ''")
-	require.Contains(t, sql, "user_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE")
+	require.Contains(t, sql, "user_id BIGINT NOT NULL UNIQUE,")
+	require.NotContains(t, sql, "REFERENCES users", "migration must not acquire FK lock on hot users table")
 	require.Contains(t, sql, "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()")
 	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_user_registration_ips_ip_created ON user_registration_ips (ip_key, created_at DESC)")
 }

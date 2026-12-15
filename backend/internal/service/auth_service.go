@@ -1516,7 +1516,15 @@ func (s *AuthService) validateRegistrationEmailQuota(ctx context.Context, email 
 	if !IsRegistrationEmailSuffixLimited(email, whitelist) {
 		return nil
 	}
-	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
+	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+		return buildEmailSuffixNotAllowedError(whitelist)
+	}
+	emailVerifyEnabled, verifyErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if verifyErr != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy for domain quota: %v", verifyErr)
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 
@@ -1572,7 +1580,15 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 		return s.createUserWithRegistrationGuards(ctx, user, true, "")
 	}
 	// 开关关闭或邮箱验证关闭时非白名单域名在校验阶段已被拒绝；此处兜底防御设置竞态变更。
-	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
+	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+		return buildEmailSuffixNotAllowedError(whitelist)
+	}
+	emailVerifyEnabled, verifyErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if verifyErr != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy during user creation: %v", verifyErr)
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 	if domain == "" {

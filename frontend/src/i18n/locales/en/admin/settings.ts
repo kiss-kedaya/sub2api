@@ -267,6 +267,7 @@ export default {
           "Only email addresses from the specified domains can register, strictly enforced even when email verification is disabled; leave empty for no restriction (for example, {'@'}qq.com, {'@'}gmail.com, *.edu.cn)",
         emailSuffixWhitelistPlaceholder: "{'@'}example.com, *.edu.cn",
         emailSuffixWhitelistInputHint: 'Leave empty for no restriction. Use *.edu.cn to match edu.cn and its subdomains.',
+        emailSuffixWhitelistInvalidError: 'Email domain whitelist contains invalid entries (for example, @qq.com or *.edu.cn)',
         emailAliasBlock: 'Reject email aliases at signup',
         emailAliasBlockHint: 'Reject +tags, Gmail dotted aliases, and trailing domain dots. Existing sign-ins and email deduplication remain unchanged.',
         ipLimit: 'Same-IP Registration Limit',

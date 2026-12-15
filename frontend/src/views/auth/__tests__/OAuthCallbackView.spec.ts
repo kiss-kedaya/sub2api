@@ -599,4 +599,17 @@ describe('OAuthCallbackView', () => {
     expect(setTokenMock).not.toHaveBeenCalled()
     expect(routerReplaceMock).not.toHaveBeenCalled()
   })
+
+  it('localizes REGISTRATION_IP_LIMIT_EXCEEDED and EMAIL_SUFFIX_NOT_ALLOWED fragment errors', async () => {
+    routeState.path = '/auth/oauth/callback'
+    locationState.current.hash = '#error=REGISTRATION_IP_LIMIT_EXCEEDED&error_message=raw+limit+error'
+    const wrapper1 = mount(OAuthCallbackView)
+    await vi.dynamicImportSettled()
+    expect(wrapper1.text()).toContain('auth.registrationIpLimitExceeded')
+
+    locationState.current.hash = '#error=EMAIL_SUFFIX_NOT_ALLOWED&error_message=raw+suffix+error'
+    const wrapper2 = mount(OAuthCallbackView)
+    await vi.dynamicImportSettled()
+    expect(wrapper2.text()).toContain('auth.errors.EMAIL_SUFFIX_NOT_ALLOWED')
+  })
 })

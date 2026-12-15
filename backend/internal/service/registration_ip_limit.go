@@ -41,11 +41,19 @@ func WithRegistrationClientIP(ctx context.Context, rawIP string) context.Context
 // RegistrationClientIPFromContext returns the trusted client IP attached by HTTP
 // self-registration handlers, or empty string if absent.
 func RegistrationClientIPFromContext(ctx context.Context) string {
+	rawIP, _ := registrationClientIPFromContextWithPresence(ctx)
+	return rawIP
+}
+
+func registrationClientIPFromContextWithPresence(ctx context.Context) (string, bool) {
 	if ctx == nil {
-		return ""
+		return "", false
 	}
-	v, _ := ctx.Value(registrationClientIPContextKey{}).(string)
-	return strings.TrimSpace(v)
+	v, ok := ctx.Value(registrationClientIPContextKey{}).(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(v), true
 }
 
 func parseRegistrationClientAddr(rawIP string) (netip.Addr, bool) {
@@ -207,9 +215,9 @@ func (s *AuthService) resolveRegistrationIPGuard(ctx context.Context) (*Registra
 	if s == nil || s.settingService == nil {
 		return nil, nil
 	}
-	rawIP := RegistrationClientIPFromContext(ctx)
-	ipKey := NormalizeRegistrationIPKey(rawIP)
-	if ipKey == "" {
+	rawIP, hasKey := registrationClientIPFromContextWithPresence(ctx)
+	if !hasKey {
+		// Internal/admin/unit-test callers that never attached an HTTP client IP key skip cleanly.
 		return nil, nil
 	}
 	policy, err := s.settingService.GetRegistrationIPLimitPolicy(ctx)
@@ -219,6 +227,13 @@ func (s *AuthService) resolveRegistrationIPGuard(ctx context.Context) (*Registra
 	}
 	if !policy.Enabled {
 		return nil, nil
+	}
+	ipKey := NormalizeRegistrationIPKey(rawIP)
+	if ipKey == "" {
+		// Fail closed: an HTTP registration handler attached the key while IP limiting is enabled,
+		// so an empty/unparseable trusted IP must not silently bypass the per-IP cap.
+		logger.LegacyPrintf("service.auth", "[Auth] Registration IP limit enabled but trusted client IP is empty or invalid; failing closed")
+		return nil, ErrServiceUnavailable
 	}
 	return &RegistrationIPGuard{
 		IPKey:       ipKey,

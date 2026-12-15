@@ -351,11 +351,9 @@ func (s *AuthService) RollbackOAuthEmailAccountCreation(ctx context.Context, use
 	if err := s.restoreOAuthRegistrationInvitation(ctx, invitationCode, userID); err != nil {
 		return err
 	}
-	if s.settingService != nil && s.settingService.IsRegistrationIPLimitEnabled(ctx) {
-		if ipRepo, ok := s.userRepo.(RegistrationIPRepository); ok {
-			if err := ipRepo.DeleteRegistrationIPByUserID(ctx, userID); err != nil {
-				slog.Warn("oauth rollback: failed to delete registration IP record", "user_id", userID, "error", err)
-			}
+	if ipRepo, ok := s.userRepo.(RegistrationIPRepository); ok {
+		if err := ipRepo.DeleteRegistrationIPByUserID(ctx, userID); err != nil {
+			slog.Warn("oauth rollback: failed to delete registration IP record", "user_id", userID, "error", err)
 		}
 	}
 	if err := s.userRepo.Delete(ctx, userID); err != nil {

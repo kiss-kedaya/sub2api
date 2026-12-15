@@ -5,10 +5,12 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -304,4 +306,168 @@ func TestSettingService_RegistrationIPLimitDefaultsValidationAndPublicExclusion(
 	require.NotContains(t, string(rawPub), "registration_ip_limit_enabled")
 	require.NotContains(t, string(rawPub), "registration_ip_limit_count")
 	require.NotContains(t, string(rawPub), "registration_ip_limit_window_hours")
+}
+
+func TestRegistrationIPLimit_EmptyOrInvalidHTTPClientIPFailsClosed(t *testing.T) {
+	settings := map[string]string{
+		service.SettingKeyRegistrationEnabled:            "true",
+		service.SettingKeyEmailVerifyEnabled:             "false",
+		service.SettingKeyRegistrationIPLimitEnabled:     "true",
+		service.SettingKeyRegistrationIPLimitCount:       "3",
+		service.SettingKeyRegistrationIPLimitWindowHours: "24",
+	}
+	svc, _, client := newAuthServiceForEmailBindWithRefreshCache(t, settings, nil, nil, newEmailBindRefreshTokenCacheStub())
+
+	// Attached empty IP key while feature enabled -> fail closed (ErrServiceUnavailable).
+	_, _, err := svc.RegisterWithVerification(service.WithRegistrationClientIP(context.Background(), ""), "empty-ip@example.com", "Password123!", "", "", "", "")
+	require.ErrorIs(t, err, service.ErrServiceUnavailable)
+
+	// Attached unparseable IP key while feature enabled -> fail closed (ErrServiceUnavailable).
+	_, _, err = svc.RegisterWithVerification(service.WithRegistrationClientIP(context.Background(), "not-an-ip"), "bad-ip@example.com", "Password123!", "", "", "", "")
+	require.ErrorIs(t, err, service.ErrServiceUnavailable)
+
+	count, err := service.CountUsersSQL(context.Background(), client)
+	require.NoError(t, err)
+	require.Zero(t, count, "failed-closed registration must not create any user")
+
+	// Context without key (internal/unit-test caller) skips IP guard cleanly.
+	_, _, err = svc.RegisterWithVerification(context.Background(), "no-key@example.com", "Password123!", "", "", "", "")
+	require.NoError(t, err)
+
+	// Feature disabled + attached empty IP key still succeeds.
+	settings[service.SettingKeyRegistrationIPLimitEnabled] = "false"
+	_, _, err = svc.RegisterWithVerification(service.WithRegistrationClientIP(context.Background(), ""), "disabled-empty-ip@example.com", "Password123!", "", "", "", "")
+	require.NoError(t, err)
+}
+
+func TestRegistrationIPLimit_RollbackCleansUpEvenAfterToggleDisabled(t *testing.T) {
+	settings := map[string]string{
+		service.SettingKeyRegistrationEnabled:            "true",
+		service.SettingKeyEmailVerifyEnabled:             "false",
+		service.SettingKeyRegistrationIPLimitEnabled:     "true",
+		service.SettingKeyRegistrationIPLimitCount:       "1",
+		service.SettingKeyRegistrationIPLimitWindowHours: "24",
+	}
+	svc, _, _ := newAuthServiceForEmailBindWithRefreshCache(t, settings, nil, nil, newEmailBindRefreshTokenCacheStub())
+	ctx := service.WithRegistrationClientIP(context.Background(), "198.51.100.77")
+
+	_, u1, err := svc.RegisterVerifiedOAuthEmailAccount(ctx, "rb1@example.com", "Password123!", "", "github")
+	require.NoError(t, err)
+	require.NotNil(t, u1)
+
+	// Flip toggle OFF before rollback runs; cleanup must still unconditionally remove the IP row.
+	settings[service.SettingKeyRegistrationIPLimitEnabled] = "false"
+	require.NoError(t, svc.RollbackOAuthEmailAccountCreation(context.Background(), u1.ID, ""))
+
+	// Re-enable toggle: quota must be restored so the next registration from the same IP succeeds.
+	settings[service.SettingKeyRegistrationIPLimitEnabled] = "true"
+	_, u2, err := svc.RegisterVerifiedOAuthEmailAccount(ctx, "rb2@example.com", "Password123!", "", "github")
+	require.NoError(t, err)
+	require.NotNil(t, u2)
+}
+
+type failingSubsiteVerifyReader struct {
+	err error
+}
+
+func (f *failingSubsiteVerifyReader) GetPublicSecurity(context.Context, int64) (*service.SubsitePublicSecurity, error) {
+	return nil, f.err
+}
+func (f *failingSubsiteVerifyReader) GetCaptchaConfig(context.Context, int64) (service.CaptchaProviderConfig, error) {
+	return service.CaptchaProviderConfig{}, f.err
+}
+func (f *failingSubsiteVerifyReader) GetOAuthProviderConfig(context.Context, int64, string) (*service.SubsiteResolvedOAuthConfig, error) {
+	return nil, f.err
+}
+func (f *failingSubsiteVerifyReader) GetSMTPConfig(context.Context, int64) (string, *subemail.SMTPConfig, bool, error) {
+	return "", nil, false, f.err
+}
+
+func TestEmailDomainWhitelist_SubsiteVerifyCheckErrorFailsClosed(t *testing.T) {
+	_, repo, client := newAuthServiceForEmailBindWithRefreshCache(t, map[string]string{}, nil, nil, newEmailBindRefreshTokenCacheStub())
+	settingRepo := &regIPSettingRepoStub{values: map[string]string{
+		service.SettingKeyRegistrationEnabled:                 "true",
+		service.SettingKeyEmailVerifyEnabled:                  "true",
+		service.SettingKeyRegistrationEmailSuffixWhitelist:    `["@qq.com"]`,
+		service.SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
+	}}
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: "test-fail-closed-secret", ExpireHour: 1}}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	settingSvc.SetSubsiteSecurityReader(&failingSubsiteVerifyReader{err: errors.New("db timeout")})
+
+	authSvc := service.NewAuthService(client, repo, nil, newEmailBindRefreshTokenCacheStub(), cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	subCtx := service.WithSubsiteTenant(context.Background(), &service.SubsiteTenant{
+		ID:           99,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "err-sub.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+	})
+
+	// Transient subsite security read error must fail closed (ErrServiceUnavailable) rather than
+	// opening the 1-per-domain non-whitelist quota exemption.
+	_, _, err := authSvc.LoginOrRegisterVerifiedEmailOAuth(subCtx, service.EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderSubject: "gh-subsite-err",
+		Email:           "nonwhitelist@custom.example",
+		EmailVerified:   true,
+		Username:        "nonwhitelist",
+	})
+	require.ErrorIs(t, err, service.ErrServiceUnavailable)
+}
+
+func TestEmailDomainWhitelist_ExistingOAuthUserCanStillLoginAfterWhitelistAdded(t *testing.T) {
+	settings := map[string]string{
+		service.SettingKeyRegistrationEnabled: "true",
+		service.SettingKeyEmailVerifyEnabled:  "false",
+	}
+	svc, _, _ := newAuthServiceForEmailBindWithRefreshCache(t, settings, nil, nil, newEmailBindRefreshTokenCacheStub())
+	ctx := context.Background()
+
+	// User registers BEFORE an email domain whitelist exists.
+	_, existingUser, err := svc.LoginOrRegisterVerifiedEmailOAuth(ctx, service.EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderSubject: "gh-legacy-user",
+		Email:           "legacy@outside.example",
+		EmailVerified:   true,
+		Username:        "legacy",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, existingUser)
+
+	// Admin later enables a strict email domain whitelist excluding outside.example.
+	settings[service.SettingKeyRegistrationEmailSuffixWhitelist] = `["@qq.com"]`
+
+	// Existing user can STILL log in via OAuth (both by bound identity and by email match).
+	pair, loggedIn, err := svc.LoginOrRegisterVerifiedEmailOAuth(ctx, service.EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderSubject: "gh-legacy-user",
+		Email:           "legacy@outside.example",
+		EmailVerified:   true,
+		Username:        "legacy",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, pair)
+	require.Equal(t, existingUser.ID, loggedIn.ID)
+
+	// Existing user logging in with another OAuth provider matching their existing email also succeeds.
+	pair2, loggedIn2, err := svc.LoginOrRegisterVerifiedEmailOAuth(ctx, service.EmailOAuthIdentityInput{
+		ProviderType:    "google",
+		ProviderSubject: "google-legacy-user",
+		Email:           "legacy@outside.example",
+		EmailVerified:   true,
+		Username:        "legacy",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, pair2)
+	require.Equal(t, existingUser.ID, loggedIn2.ID)
+
+	// Brand-new self-registration with a non-whitelisted domain is still strictly rejected.
+	_, _, err = svc.LoginOrRegisterVerifiedEmailOAuth(ctx, service.EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderSubject: "gh-brand-new",
+		Email:           "brandnew@outside.example",
+		EmailVerified:   true,
+		Username:        "brandnew",
+	})
+	require.ErrorIs(t, err, service.ErrEmailSuffixNotAllowed)
 }

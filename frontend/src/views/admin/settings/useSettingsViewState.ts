@@ -1816,20 +1816,28 @@ export function useSettingsViewState() {
     return merged;
   }
 
-  function commitRegistrationEmailSuffixWhitelistDraft() {
-    const draft = registrationEmailSuffixWhitelistDraft.value;
-    if (!draft) {
-      return;
+  function commitRegistrationEmailSuffixWhitelistDraft(): boolean {
+    const rawDraft = registrationEmailSuffixWhitelistDraft.value.trim();
+    if (!rawDraft) {
+      registrationEmailSuffixWhitelistDraft.value = "";
+      return true;
     }
-    const tokens = parseRegistrationEmailSuffixWhitelistInput(draft);
-    if (tokens.length > 0) {
-      for (const token of tokens) {
-        addRegistrationEmailSuffixWhitelistTag(token);
+    const parts = rawDraft.split(/[\s,，]+/).filter(Boolean);
+    const invalidTokens: string[] = [];
+    for (const part of parts) {
+      const parsed = parseRegistrationEmailSuffixWhitelistInput(part);
+      if (parsed.length === 1) {
+        addRegistrationEmailSuffixWhitelistTag(parsed[0]);
+      } else {
+        invalidTokens.push(part);
       }
-    } else {
-      addRegistrationEmailSuffixWhitelistTag(draft);
+    }
+    if (invalidTokens.length > 0) {
+      registrationEmailSuffixWhitelistDraft.value = invalidTokens.join(", ");
+      return false;
     }
     registrationEmailSuffixWhitelistDraft.value = "";
+    return true;
   }
 
   function handleRegistrationEmailSuffixWhitelistDraftInput() {
@@ -2642,6 +2650,9 @@ export function useSettingsViewState() {
     if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
       return true;
     }
+    if (registrationEmailSuffixWhitelistDraft.value.trim() !== "") {
+      return true;
+    }
     const currentPayload = buildSettingsPayload();
     return Object.entries(currentPayload).some(
       ([key, value]) =>
@@ -2777,12 +2788,16 @@ export function useSettingsViewState() {
           form.registration_email_domain_quota_enabled,
         registration_email_alias_block_enabled: form.registration_email_alias_block_enabled,
         registration_ip_limit_enabled: form.registration_ip_limit_enabled,
-        registration_ip_limit_count: Number.isFinite(form.registration_ip_limit_count)
-          ? Math.min(1000, Math.max(1, Math.trunc(form.registration_ip_limit_count)))
-          : 3,
-        registration_ip_limit_window_hours: Number.isFinite(form.registration_ip_limit_window_hours)
-          ? Math.min(8760, Math.max(0, Math.trunc(form.registration_ip_limit_window_hours)))
-          : 24,
+        registration_ip_limit_count:
+          typeof form.registration_ip_limit_count === "number" &&
+          Number.isFinite(form.registration_ip_limit_count)
+            ? Math.min(1000, Math.max(1, Math.trunc(form.registration_ip_limit_count)))
+            : 3,
+        registration_ip_limit_window_hours:
+          typeof form.registration_ip_limit_window_hours === "number" &&
+          Number.isFinite(form.registration_ip_limit_window_hours)
+            ? Math.min(8760, Math.max(0, Math.trunc(form.registration_ip_limit_window_hours)))
+            : 24,
         promo_code_enabled: form.promo_code_enabled,
         invitation_code_enabled: form.invitation_code_enabled,
         password_reset_enabled: form.password_reset_enabled,
@@ -3353,20 +3368,37 @@ export function useSettingsViewState() {
       form.claude_oauth_system_prompt_blocks =
         claudeOAuthSystemPromptBlocksJSON;
 
-      // Auto-commit any uncommitted domain whitelist draft before building payload
-      // so typing a domain and immediately clicking Save never silently drops it.
-      commitRegistrationEmailSuffixWhitelistDraft();
       if (form.registration_ip_limit_enabled) {
-        const rawCount = Number(form.registration_ip_limit_count);
+        const countVal: unknown = form.registration_ip_limit_count;
+        const countEmpty =
+          countVal === null ||
+          countVal === undefined ||
+          (typeof countVal === "string" && countVal.trim() === "");
+        const rawCount = countEmpty ? Number.NaN : Number(countVal);
         if (!Number.isFinite(rawCount) || !Number.isInteger(rawCount) || rawCount < 1 || rawCount > 1000) {
           appStore.showError(t("admin.settings.registration.ipLimitCountRangeError"));
           return;
         }
-        const rawWindowHours = Number(form.registration_ip_limit_window_hours);
+        form.registration_ip_limit_count = rawCount;
+
+        const windowVal: unknown = form.registration_ip_limit_window_hours;
+        const windowEmpty =
+          windowVal === null ||
+          windowVal === undefined ||
+          (typeof windowVal === "string" && windowVal.trim() === "");
+        const rawWindowHours = windowEmpty ? Number.NaN : Number(windowVal);
         if (!Number.isFinite(rawWindowHours) || !Number.isInteger(rawWindowHours) || rawWindowHours < 0 || rawWindowHours > 8760) {
           appStore.showError(t("admin.settings.registration.ipLimitWindowRangeError"));
           return;
         }
+        form.registration_ip_limit_window_hours = rawWindowHours;
+      }
+      // Auto-commit any uncommitted domain whitelist draft after IP-limit validation
+      // so typing a domain and immediately clicking Save never silently drops it,
+      // while invalid tokens remain in the input with an explicit validation error.
+      if (!commitRegistrationEmailSuffixWhitelistDraft()) {
+        appStore.showError(t("admin.settings.registration.emailSuffixWhitelistInvalidError"));
+        return;
       }
       const payload = buildSettingsPayload();
 

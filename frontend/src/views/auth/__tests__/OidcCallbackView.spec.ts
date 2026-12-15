@@ -839,4 +839,35 @@ describe('OidcCallbackView', () => {
       })
     }
   })
+
+  it('localizes REGISTRATION_IP_LIMIT_EXCEEDED and EMAIL_SUFFIX_NOT_ALLOWED fragment errors', async () => {
+    window.location.hash = '#error=REGISTRATION_IP_LIMIT_EXCEEDED&error_description=raw+limit'
+    mount(OidcCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false
+        }
+      }
+    })
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('auth.registrationIpLimitExceeded')
+
+    showError.mockReset()
+    window.location.hash = '#error=EMAIL_SUFFIX_NOT_ALLOWED&error_description=raw+suffix'
+    mount(OidcCallbackView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+          transition: false
+        }
+      }
+    })
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('auth.errors.EMAIL_SUFFIX_NOT_ALLOWED')
+  })
 })
