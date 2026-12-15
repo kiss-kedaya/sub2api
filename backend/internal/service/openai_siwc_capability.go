@@ -86,22 +86,25 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	if len(body) == 0 {
 		return 0
 	}
+	// Use a read-only zero-copy view so gjson.Get never copies multi-MB
+	// multimodal payloads out of body; only the uint32 bitmask escapes.
+	bodyView := jsonView(body)
 	var mask OpenAISIWCCapabilityMask
 
 	if bytes.Contains(body, []byte(`"max_tool_calls"`)) {
-		if v := gjson.GetBytes(body, "max_tool_calls"); v.Exists() && v.Type != gjson.Null {
+		if v := gjson.Get(bodyView, "max_tool_calls"); v.Exists() && v.Type != gjson.Null {
 			mask |= OpenAISIWCCapabilityMaxToolCalls
 		}
 	}
 
 	if bytes.Contains(body, []byte(`"audio"`)) {
-		if audio := gjson.GetBytes(body, "audio"); audio.Exists() && audio.Type != gjson.Null {
+		if audio := gjson.Get(bodyView, "audio"); audio.Exists() && audio.Type != gjson.Null {
 			mask |= OpenAISIWCCapabilityUnsupportedInput
 		}
 	}
 
 	if bytes.Contains(body, []byte(`"modalities"`)) {
-		if modalities := gjson.GetBytes(body, "modalities"); modalities.IsArray() {
+		if modalities := gjson.Get(bodyView, "modalities"); modalities.IsArray() {
 			modalities.ForEach(func(_, item gjson.Result) bool {
 				if item.Type == gjson.String {
 					mod := strings.ToLower(strings.TrimSpace(item.Str))
@@ -116,7 +119,7 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	}
 
 	if bytes.Contains(body, []byte(`"tools"`)) {
-		if tools := gjson.GetBytes(body, "tools"); tools.IsArray() {
+		if tools := gjson.Get(bodyView, "tools"); tools.IsArray() {
 			tools.ForEach(func(_, tool gjson.Result) bool {
 				toolType := strings.ToLower(strings.TrimSpace(tool.Get("type").String()))
 				if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
@@ -129,7 +132,7 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	}
 
 	if bytes.Contains(body, []byte(`"input"`)) && bytes.Contains(body, []byte(`"type"`)) {
-		if input := gjson.GetBytes(body, "input"); input.IsArray() {
+		if input := gjson.Get(bodyView, "input"); input.IsArray() {
 			input.ForEach(func(_, item gjson.Result) bool {
 				itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
 				switch {
@@ -141,12 +144,12 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 				const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 				if mask&inputContentBits != inputContentBits {
 					if content := item.Get("content"); content.Exists() {
-						mask |= openAIContentValueCapabilityMask(content)
+						mask |= openAIContentValueCapabilityMask(content, 0)
 					}
 				}
 				if mask&inputContentBits != inputContentBits {
 					if output := item.Get("output"); output.Exists() {
-						mask |= openAIContentValueCapabilityMask(output)
+						mask |= openAIContentValueCapabilityMask(output, 0)
 					}
 				}
 				const allInputBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMultimodal
@@ -157,10 +160,10 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 
 	const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 	if mask&msgContentBits != msgContentBits && bytes.Contains(body, []byte(`"messages"`)) && bytes.Contains(body, []byte(`"type"`)) {
-		if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+		if messages := gjson.Get(bodyView, "messages"); messages.IsArray() {
 			messages.ForEach(func(_, msg gjson.Result) bool {
 				if content := msg.Get("content"); content.Exists() {
-					mask |= openAIContentValueCapabilityMask(content)
+					mask |= openAIContentValueCapabilityMask(content, 0)
 				}
 				return mask&msgContentBits != msgContentBits
 			})
@@ -292,9 +295,19 @@ func isOpenAISIWCSupportedContentPartType(lowerType string) bool {
 	}
 }
 
-func openAIContentValueCapabilityMask(val gjson.Result) OpenAISIWCCapabilityMask {
+const (
+	maxOpenAISIWCContentNestingDepth    = 8
+	maxOpenAIAudioVideoExtensionScanLen = 8192
+	maxOpenAIMediaTypeScanLen           = 256
+	openAIDataURIPrefixScanLen          = 32
+)
+
+func openAIContentValueCapabilityMask(val gjson.Result, depth int) OpenAISIWCCapabilityMask {
+	if depth >= maxOpenAISIWCContentNestingDepth {
+		return 0
+	}
 	if val.IsArray() {
-		return openAIContentArrayCapabilityMask(val)
+		return openAIContentArrayCapabilityMask(val, depth)
 	}
 	if !val.IsObject() {
 		return 0
@@ -303,8 +316,8 @@ func openAIContentValueCapabilityMask(val gjson.Result) OpenAISIWCCapabilityMask
 	if partType := strings.ToLower(strings.TrimSpace(val.Get("type").String())); partType != "" {
 		mask |= openAIContentPartCapabilityMask(partType, val)
 	}
-	if nested := val.Get("content"); nested.IsArray() {
-		mask |= openAIContentArrayCapabilityMask(nested)
+	if nested := val.Get("content"); nested.Exists() {
+		mask |= openAIContentValueCapabilityMask(nested, depth+1)
 	}
 	return mask
 }
@@ -322,27 +335,83 @@ func openAIContentPartCapabilityMask(partType string, part gjson.Result) OpenAIS
 	return 0
 }
 
+func openAIGJSONStringRawInner(res gjson.Result) (string, bool) {
+	if res.Type != gjson.String {
+		return "", false
+	}
+	raw := res.Raw
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return raw[1 : len(raw)-1], true
+	}
+	return raw, true
+}
+
+func hasCaseInsensitivePrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func hasCaseInsensitiveSuffix(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
+func openAIDataURIAudioOrVideoPrefix(inner string) (isDataURI bool, isAudioVideo bool) {
+	trimmed := strings.TrimLeft(inner, " \t\r\n")
+	if len(trimmed) > openAIDataURIPrefixScanLen {
+		trimmed = trimmed[:openAIDataURIPrefixScanLen]
+	}
+	if !hasCaseInsensitivePrefix(trimmed, "data:") {
+		return false, false
+	}
+	rest := trimmed[len("data:"):]
+	if hasCaseInsensitivePrefix(rest, "audio/") ||
+		hasCaseInsensitivePrefix(rest, `audio\/`) ||
+		hasCaseInsensitivePrefix(rest, "video/") ||
+		hasCaseInsensitivePrefix(rest, `video\/`) {
+		return true, true
+	}
+	return true, false
+}
+
 func isOpenAIAudioOrVideoContentPart(part gjson.Result) bool {
 	for _, path := range []string{
 		"file_data", "file_url", "url", "image_url", "image_url.url",
 		"file.file_data", "file.file_url", "file.url",
 	} {
-		v := strings.ToLower(strings.TrimSpace(part.Get(path).String()))
-		if strings.HasPrefix(v, "data:audio/") || strings.HasPrefix(v, "data:video/") {
-			return true
+		res := part.Get(path)
+		inner, ok := openAIGJSONStringRawInner(res)
+		if !ok || len(inner) == 0 {
+			continue
 		}
-		if hasOpenAIAudioOrVideoExtension(v) {
-			return true
+		if isData, isAV := openAIDataURIAudioOrVideoPrefix(inner); isData {
+			if isAV {
+				return true
+			}
+			continue
+		}
+		if len(inner) <= maxOpenAIAudioVideoExtensionScanLen {
+			if hasOpenAIAudioOrVideoExtension(strings.TrimSpace(res.String())) {
+				return true
+			}
 		}
 	}
 	for _, path := range []string{"mime_type", "media_type", "file.mime_type", "file.media_type"} {
-		v := strings.ToLower(strings.TrimSpace(part.Get(path).String()))
-		if strings.HasPrefix(v, "audio/") || strings.HasPrefix(v, "video/") {
+		res := part.Get(path)
+		inner, ok := openAIGJSONStringRawInner(res)
+		if !ok || len(inner) == 0 || len(inner) > maxOpenAIMediaTypeScanLen {
+			continue
+		}
+		trimmed := strings.TrimSpace(res.String())
+		if hasCaseInsensitivePrefix(trimmed, "audio/") || hasCaseInsensitivePrefix(trimmed, "video/") {
 			return true
 		}
 	}
 	for _, path := range []string{"filename", "file.filename"} {
-		if hasOpenAIAudioOrVideoExtension(strings.ToLower(strings.TrimSpace(part.Get(path).String()))) {
+		res := part.Get(path)
+		inner, ok := openAIGJSONStringRawInner(res)
+		if !ok || len(inner) == 0 || len(inner) > maxOpenAIAudioVideoExtensionScanLen {
+			continue
+		}
+		if hasOpenAIAudioOrVideoExtension(strings.TrimSpace(res.String())) {
 			return true
 		}
 	}
@@ -350,7 +419,7 @@ func isOpenAIAudioOrVideoContentPart(part gjson.Result) bool {
 }
 
 func hasOpenAIAudioOrVideoExtension(raw string) bool {
-	if raw == "" || strings.HasPrefix(raw, "data:") {
+	if raw == "" || hasCaseInsensitivePrefix(raw, "data:") {
 		return false
 	}
 	if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
@@ -360,22 +429,25 @@ func hasOpenAIAudioOrVideoExtension(raw string) bool {
 		".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".flac", ".pcm",
 		".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v",
 	} {
-		if strings.HasSuffix(raw, ext) {
+		if hasCaseInsensitiveSuffix(raw, ext) {
 			return true
 		}
 	}
 	return false
 }
 
-func openAIContentArrayCapabilityMask(content gjson.Result) OpenAISIWCCapabilityMask {
+func openAIContentArrayCapabilityMask(content gjson.Result, depth int) OpenAISIWCCapabilityMask {
+	if depth >= maxOpenAISIWCContentNestingDepth {
+		return 0
+	}
 	var mask OpenAISIWCCapabilityMask
 	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal
 	content.ForEach(func(_, part gjson.Result) bool {
 		partType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
 		mask |= openAIContentPartCapabilityMask(partType, part)
 		if mask&allParts != allParts {
-			if nested := part.Get("content"); nested.IsArray() {
-				mask |= openAIContentArrayCapabilityMask(nested)
+			if nested := part.Get("content"); nested.Exists() {
+				mask |= openAIContentValueCapabilityMask(nested, depth+1)
 			}
 		}
 		return mask&allParts != allParts

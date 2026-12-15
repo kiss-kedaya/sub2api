@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type stubSIWCRedisGatewayCache struct {
@@ -543,4 +545,59 @@ func TestObserveOpenAISIWCCapabilitySuccess_CodexShellDoesNotClearUnsupportedInp
 	codexTurnCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","input":[{"type":"compaction_summary","summary":"ok"},{"type":"local_shell_call","call_id":"1"},{"type":"local_shell_call_output","call_id":"1","output":"ok"}]}`))
 	svc.ObserveOpenAISIWCCapabilitySuccess(codexTurnCtx, &acc)
 	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+}
+
+func TestIsOpenAIAudioOrVideoContentPart_LargeBase64ZeroCopy(t *testing.T) {
+	largeB64 := strings.Repeat("A", 2*1024*1024)
+	largeImgBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + largeB64 + `"}]}]}`)
+	largeAudioBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"data:audio/mpeg;base64,` + largeB64 + `"}]}]}`)
+	largeEscapedVideoBody := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"DATA:VIDEO\/MP4;base64,` + largeB64 + `"}]}]}`)
+	largeRawB64Body := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"` + largeB64 + `"}]}]}`)
+
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities(largeImgBody))
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(largeAudioBody))
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(largeEscapedVideoBody))
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities(largeRawB64Body))
+
+	// Hot-path allocation guard: scanning a 2MB base64 data:image URI must not
+	// allocate or copy the base64 payload.
+	largeImgPart := gjson.GetBytes(largeImgBody, "input.0.content.0")
+	require.True(t, largeImgPart.Exists())
+	allocs := testing.AllocsPerRun(20, func() {
+		if isOpenAIAudioOrVideoContentPart(largeImgPart) {
+			t.Fatal("unexpected audio/video match for PNG image")
+		}
+	})
+	require.Zero(t, allocs, "isOpenAIAudioOrVideoContentPart must be zero-allocation on large base64 data:image")
+
+	br := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if got := ExtractOpenAISIWCRequiredCapabilities(largeImgBody); got != OpenAISIWCCapabilityMultimodal {
+				b.Fatalf("unexpected mask: %v", got)
+			}
+		}
+	})
+	require.Less(t, br.AllocedBytesPerOp(), int64(4096), "ExtractOpenAISIWCRequiredCapabilities must not copy 2MB base64 payload")
+}
+
+func TestExtractOpenAISIWCRequiredCapabilities_BoundedNestingDepth(t *testing.T) {
+	buildNested := func(levels int) []byte {
+		var sb strings.Builder
+		sb.WriteString(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":`)
+		for i := 0; i < levels; i++ {
+			sb.WriteString(`[{"type":"text","content":`)
+		}
+		sb.WriteString(`[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]`)
+		for i := 0; i < levels; i++ {
+			sb.WriteString(`}]`)
+		}
+		sb.WriteString(`}]}`)
+		return []byte(sb.String())
+	}
+
+	// Valid shallow nesting (< maxOpenAISIWCContentNestingDepth) still detects audio.
+	require.Equal(t, OpenAISIWCCapabilityUnsupportedInput, ExtractOpenAISIWCRequiredCapabilities(buildNested(3)))
+	// Maliciously deep nesting (>= maxOpenAISIWCContentNestingDepth) stops cleanly without stack overflow.
+	require.Equal(t, OpenAISIWCCapabilityMask(0), ExtractOpenAISIWCRequiredCapabilities(buildNested(64)))
 }
