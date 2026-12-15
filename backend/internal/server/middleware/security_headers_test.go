@@ -712,11 +712,11 @@ func TestSecurityHeaders_SkipsMainSiteFrameSrcOriginsOnSubsites(t *testing.T) {
 	require.NotContains(t, subCSP, "https://docs.main-site.test")
 }
 
-func TestSecurityHeaders_CanvasEmbedDeniedOnSubsiteAndWhenAIToolsDisabled(t *testing.T) {
+func TestSecurityHeaders_CanvasEmbedAllowedOnSubsiteAndDeniedWhenAIToolsDisabled(t *testing.T) {
 	cfg := config.CSPConfig{Enabled: true, Policy: ""}
 
-	t.Run("active_subsite_keeps_deny_on_canvas", func(t *testing.T) {
-		mw := SecurityHeaders(cfg, nil)
+	t.Run("active_subsite_allows_sameorigin_on_canvas_without_main_frame_src", func(t *testing.T) {
+		mw := SecurityHeaders(cfg, func() []string { return []string{"https://pay.main-site.test"} })
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		req := httptest.NewRequest(http.MethodGet, "/canvas/", nil)
@@ -731,23 +731,37 @@ func TestSecurityHeaders_CanvasEmbedDeniedOnSubsiteAndWhenAIToolsDisabled(t *tes
 		c.Set(SubsiteTenantContextKey, tenant)
 
 		mw(c)
-		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		require.Equal(t, "SAMEORIGIN", w.Header().Get("X-Frame-Options"))
 		csp := w.Header().Get("Content-Security-Policy")
-		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
-		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		require.NotContains(t, csp, "https://pay.main-site.test")
 	})
 
-	t.Run("ai_tools_disabled_keeps_deny_on_canvas", func(t *testing.T) {
+	t.Run("ai_tools_disabled_keeps_deny_on_canvas_for_main_and_subsite", func(t *testing.T) {
 		mw := SecurityHeaders(cfg, nil, WithAIToolsEnabledCheck(func(context.Context) bool { return false }))
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+		for _, withSubsite := range []bool{false, true} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+			if withSubsite {
+				tenant := &service.SubsiteTenant{
+					ID:           15,
+					Status:       service.SubsiteStatusActive,
+					Domain:       "sub.example.test",
+					DomainStatus: service.SubsiteDomainStatusActive,
+				}
+				req = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+				c.Set(SubsiteTenantContextKey, tenant)
+			}
+			c.Request = req
 
-		mw(c)
-		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
-		csp := w.Header().Get("Content-Security-Policy")
-		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
-		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+			mw(c)
+			require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+			csp := w.Header().Get("Content-Security-Policy")
+			require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+			require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+		}
 	})
 }
 
