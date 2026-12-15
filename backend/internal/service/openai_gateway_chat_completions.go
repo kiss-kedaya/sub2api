@@ -122,7 +122,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 					ReasoningContentByID:       s.reasoningContentByID,
 					PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
 					PreservePromptCacheOptions: account.Platform == PlatformKimi,
-					UseMaxTokens:               account.Platform == PlatformDeepseek || isDeepSeekModelID(responsesReq.Model),
+					// Leave UseMaxTokens false before model mapping: forwardAsRawChatCompletions
+					// resolves model_mapping first and then sendCCUpstreamRequest runs
+					// normalizeDeepSeekChatMaxTokens against the concrete upstream model.
 				},
 			)
 			if err != nil {

@@ -383,10 +383,161 @@ func TestDeepSeekChatCompletions_NormalizesMaxCompletionTokensToMaxTokens(t *tes
 		require.False(t, gjson.GetBytes(upstream.lastBody, "max_completion_tokens").Exists())
 	})
 
+	t.Run("Anthropic messages -> DeepSeek Ollama Cloud chat fallback clamps max_tokens to 65535", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{
+			cfg:            rawChatCompletionsTestConfig(),
+			settingService: &SettingService{},
+			httpUpstream:   upstream,
+		}
+		account := ollamaUpstreamTestAccount(PlatformDeepseek, 9910)
+		account.Credentials["api_protocol"] = APIProtocolChatCompletions
+		body := []byte(`{"model":"deepseek-v4-flash","max_tokens":256000,"messages":[{"role":"user","content":"hi"}],"stream":false}`)
+		_, err := svc.forwardAnthropicViaRawChatCompletions(context.Background(), adaptiveProtocolTestContext("/v1/messages", body), account, body, "")
+		require.Error(t, err)
+		require.Equal(t, int64(65535), gjson.GetBytes(upstream.lastBody, "max_tokens").Int())
+		require.False(t, gjson.GetBytes(upstream.lastBody, "max_completion_tokens").Exists())
+	})
+
+	t.Run("adaptive non-native-Responses Responses-shaped CC selects token field after model mapping", func(t *testing.T) {
+		// Alias named deepseek-alias mapped to o3 must preserve max_completion_tokens.
+		zhipuToO3 := &Account{
+			ID:       9911,
+			Name:     "zhipu-adaptive-o3",
+			Platform: PlatformZhipu,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":      "test-zhipu-key",
+				"base_url":     "https://relay.example.invalid/v1",
+				"api_protocol": APIProtocolAdaptive,
+				"model_mapping": map[string]any{
+					"deepseek-alias": "o3",
+				},
+			},
+		}
+		bodyToO3 := []byte(`{"model":"deepseek-alias","input":"hi","max_output_tokens":32,"stream":false}`)
+		outO3 := runChat(t, zhipuToO3, bodyToO3)
+		require.Equal(t, "o3", gjson.GetBytes(outO3, "model").String())
+		require.Equal(t, int64(32), gjson.GetBytes(outO3, "max_completion_tokens").Int())
+		require.False(t, gjson.GetBytes(outO3, "max_tokens").Exists())
+
+		// Neutral alias mapped to deepseek-v4-flash must normalize to max_tokens.
+		zhipuToDS := &Account{
+			ID:       9912,
+			Name:     "zhipu-adaptive-ds",
+			Platform: PlatformZhipu,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":      "test-zhipu-key",
+				"base_url":     "https://relay.example.invalid/v1",
+				"api_protocol": APIProtocolAdaptive,
+				"model_mapping": map[string]any{
+					"fast-alias": "deepseek-v4-flash",
+				},
+			},
+		}
+		bodyToDS := []byte(`{"model":"fast-alias","input":"hi","max_output_tokens":32,"stream":false}`)
+		outDS := runChat(t, zhipuToDS, bodyToDS)
+		require.Equal(t, "deepseek-v4-flash", gjson.GetBytes(outDS, "model").String())
+		require.Equal(t, int64(32), gjson.GetBytes(outDS, "max_tokens").Int())
+		require.False(t, gjson.GetBytes(outDS, "max_completion_tokens").Exists())
+	})
+
 	t.Run("valid JSON check when max_completion_tokens only appears inside prompt string", func(t *testing.T) {
 		body := []byte(`{"model":"deepseek-flash","messages":[{"role":"user","content":"mention \"max_completion_tokens\":32 in text"}],"stream":false}`)
 		out := normalizeDeepSeekChatMaxTokens(deepSeekAdaptiveTestAccount(), body)
 		require.Equal(t, string(body), string(out))
 		require.True(t, json.Valid(out))
+	})
+}
+
+func TestDeepSeekResponsesNativeAnthropic_LegacyMaxTokensClampsThinkingBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	account := &Account{
+		ID:       9913,
+		Name:     "ds-anthropic-native",
+		Platform: PlatformDeepseek,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"api_key":      "test-ds-key",
+			"base_url":     "https://ds-anth.example.invalid/anthropic",
+			"api_protocol": APIProtocolAnthropic,
+		},
+	}
+
+	t.Run("legacy max_tokens 2048 with high effort keeps max_tokens and clamps budget_tokens to 1024", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{
+			cfg:            rawChatCompletionsTestConfig(),
+			settingService: &SettingService{},
+			httpUpstream:   upstream,
+		}
+		body := []byte(`{"model":"deepseek-v4.1-flash-1214","input":"hi","max_tokens":2048,"reasoning":{"effort":"high"},"stream":false}`)
+		_, err := svc.forwardResponsesViaNativeAnthropic(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body, "")
+		require.Error(t, err)
+		require.Equal(t, int64(2048), gjson.GetBytes(upstream.lastBody, "max_tokens").Int())
+		require.Equal(t, "enabled", gjson.GetBytes(upstream.lastBody, "thinking.type").String())
+		require.Equal(t, int64(1024), gjson.GetBytes(upstream.lastBody, "thinking.budget_tokens").Int())
+	})
+
+	t.Run("legacy max_tokens 512 with high effort keeps max_tokens and omits invalid thinking budget", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{
+			cfg:            rawChatCompletionsTestConfig(),
+			settingService: &SettingService{},
+			httpUpstream:   upstream,
+		}
+		body := []byte(`{"model":"deepseek-v4.1-flash-1214","input":"hi","max_tokens":512,"reasoning":{"effort":"high"},"stream":false}`)
+		_, err := svc.forwardResponsesViaNativeAnthropic(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body, "")
+		require.Error(t, err)
+		require.Equal(t, int64(512), gjson.GetBytes(upstream.lastBody, "max_tokens").Int())
+		require.False(t, gjson.GetBytes(upstream.lastBody, "thinking").Exists())
+		require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "output_config.effort").String())
+	})
+}
+
+func TestOllamaCloudDeepSeekClamp_PrefixedModelAndOverflowSafeInt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	account := ollamaUpstreamTestAccount(PlatformOpenAI, 9914)
+	account.Extra[openai_compat.ExtraKeyResponsesMode] = string(openai_compat.ResponsesSupportModeForceResponses)
+	account.Credentials["model_mapping"] = map[string]any{
+		"ds-alias": "vendor/deepseek-v4-flash",
+	}
+
+	t.Run("mapped vendor/deepseek model promotes and clamps max_completion_tokens on native responses", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{
+			cfg:            rawChatCompletionsTestConfig(),
+			settingService: &SettingService{},
+			httpUpstream:   upstream,
+		}
+		body := []byte(`{"model":"ds-alias","input":"hi","max_completion_tokens":256000,"stream":false}`)
+		_, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body)
+		require.Error(t, err)
+		require.Equal(t, "vendor/deepseek-v4-flash", gjson.GetBytes(upstream.lastBody, "model").String())
+		require.Equal(t, int64(65535), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
+		require.False(t, gjson.GetBytes(upstream.lastBody, "max_completion_tokens").Exists())
+	})
+
+	t.Run("values beyond math.MaxInt64 still clamp to 65535 without int64 wraparound", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{
+			cfg:            rawChatCompletionsTestConfig(),
+			settingService: &SettingService{},
+			httpUpstream:   upstream,
+		}
+		body := []byte(`{"model":"ds-alias","input":"hi","max_completion_tokens":9223372036854775808,"stream":false}`)
+		_, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body)
+		require.Error(t, err)
+		require.Equal(t, int64(65535), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
+
+		ccBody := []byte(`{"model":"vendor/deepseek-v4-flash","max_tokens":9223372036854775808}`)
+		clampedCC := clampOllamaCloudUpstreamMaxTokens(account, ccBody)
+		require.Equal(t, int64(65535), gjson.GetBytes(clampedCC, "max_tokens").Int())
 	})
 }
