@@ -1510,8 +1510,13 @@ type GatewayConfig struct {
 	// 超过此时间未使用的客户端会被标记为可回收
 	// 建议值：根据用户访问频率设置，一般 10-30 分钟
 	ClientIdleTTLSeconds int `mapstructure:"client_idle_ttl_seconds"`
+	// UpstreamRequestGzipAuto: 自动探测并开启上游请求体 gzip 压缩（默认 true）。
+	// 对可重放的大 JSON 请求按 origin（scheme://host:port）自动试探一次 gzip：
+	// 上游接受后按长 TTL 缓存为支持；若上游拒绝或解码失败，同请求透明回退明文并负缓存，
+	// 无需逐个上游手动配置白名单。设为 false 可退回仅对 UpstreamRequestGzipHosts 启用。
+	UpstreamRequestGzipAuto bool `mapstructure:"upstream_request_gzip_auto"`
 	// UpstreamRequestGzipHosts: 允许发送 Content-Encoding: gzip 压缩 JSON 请求体的上游主机白名单
-	// 每项支持精确 "host:port" 或裸主机名/IP；默认为空（按需显式启用）。
+	// 每项支持精确 "scheme://host[:port]"、"host:port" 或裸主机名/IP；白名单主机优先启用。
 	UpstreamRequestGzipHosts []string `mapstructure:"upstream_request_gzip_hosts"`
 	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节，设为 0 时回退默认 4096 字节）
 	UpstreamRequestGzipMinBytes int `mapstructure:"upstream_request_gzip_min_bytes"`
@@ -3336,6 +3341,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.idle_conn_timeout_seconds", 45) // 空闲连接超时（秒，严格小于上游常见 60–65s 空闲断连阈值）
 	viper.SetDefault("gateway.max_upstream_clients", 5000)
 	viper.SetDefault("gateway.client_idle_ttl_seconds", 900)
+	viper.SetDefault("gateway.upstream_request_gzip_auto", true)
 	viper.SetDefault("gateway.upstream_request_gzip_hosts", []string{})
 	viper.SetDefault("gateway.upstream_request_gzip_min_bytes", 4096)
 	viper.SetDefault("gateway.concurrency_slot_ttl_minutes", 30) // 并发槽位过期时间（支持超长请求）

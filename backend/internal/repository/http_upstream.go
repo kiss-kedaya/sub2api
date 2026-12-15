@@ -183,7 +183,7 @@ type httpUpstreamService struct {
 	openAIHTTP2Fallbacks sync.Map
 	// attemptObserver 观察每次上游 HTTP 尝试的结果（账号错误率断路器），启动时挂一次，可为空。
 	attemptObserver atomic.Pointer[upstreamAttemptObserverBox]
-	// reqGzipOnce 延迟编译白名单主机配置，未配置时零额外锁竞争。
+	// reqGzipOnce 延迟初始化上游请求体 gzip 自动探测与白名单状态；热路径只读原子快照无锁竞争。
 	reqGzipOnce sync.Once
 	reqGzip     *upstreamRequestGzipState
 }

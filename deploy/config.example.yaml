@@ -689,6 +689,17 @@ gateway:
   # client_idle_ttl_seconds: Client idle reclaim threshold (seconds), reclaimed when idle and no active requests
   # client_idle_ttl_seconds: 客户端空闲回收阈值（秒），超时且无活跃请求时回收
   client_idle_ttl_seconds: 900
+  # Upstream request body gzip compression (auto-probe + optional host allowlist)
+  # 上游请求体 gzip 压缩（默认按 origin 自动探测与开启，可叠加静态白名单）
+  # upstream_request_gzip_auto: Auto-probe eligible large JSON requests per origin and transparently fall back to plaintext on rejection (default: true)
+  # upstream_request_gzip_auto: 自动按 origin 探测大 JSON 请求的 gzip 支持，上游不支持时同请求透明回退明文并负缓存（默认 true）
+  upstream_request_gzip_auto: true
+  # upstream_request_gzip_hosts: Optional explicit host allowlist (scheme://host[:port], host:port, or bare host) that always enables gzip even when auto=false
+  # upstream_request_gzip_hosts: 可选静态白名单主机（支持 scheme://host[:port]、host:port 或裸主机），优先级高于自动模式
+  upstream_request_gzip_hosts: []
+  # upstream_request_gzip_min_bytes: Minimum JSON request body size in bytes before gzip compression is attempted (default: 4096)
+  # upstream_request_gzip_min_bytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096）
+  upstream_request_gzip_min_bytes: 4096
   # Concurrency slot expiration time (minutes)
   # 并发槽位过期时间（分钟）
   concurrency_slot_ttl_minutes: 30
