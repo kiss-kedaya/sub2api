@@ -5,7 +5,6 @@ import Select from '@/components/common/Select.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api/admin'
 import { opsAPI, type OpsDashboardOverview, type OpsMetricThresholds, type OpsRealtimeTrafficSummary } from '@/api/admin/ops'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
@@ -889,14 +888,7 @@ function handleToolbarRefresh() {
     <div class="flex flex-wrap items-center justify-between gap-4 border-b border-muted pb-4">
       <div>
         <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight text-highlighted">
-          <svg class="h-6 w-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
-            />
-          </svg>
+          <UIcon name="i-lucide-bar-chart-3" class="size-6 shrink-0 text-primary" aria-hidden="true" />
           {{ t('admin.ops.title') }}
         </h1>
 
@@ -952,71 +944,70 @@ function handleToolbarRefresh() {
           @update:model-value="handleQueryModeChange"
         />
 
-        <button
+        <UButton
           v-if="!props.fullscreen"
           type="button"
-          class="flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-xl bg-elevated text-muted transition-colors duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          color="neutral"
+          variant="soft"
+          size="sm"
+          square
+          icon="i-lucide-refresh-cw"
+          :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
+          class="h-11 w-11 justify-center rounded-xl sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :disabled="loading"
           :aria-label="t('common.refresh')"
           :title="t('common.refresh')"
           @click="handleToolbarRefresh"
-        >
-          <svg class="h-4 w-4" :class="{ 'animate-spin motion-reduce:animate-none': loading }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-            />
-          </svg>
-        </button>
+        />
 
         <div v-if="!props.fullscreen" class="mx-1 hidden h-4 w-px bg-accented sm:block"></div>
 
         <!-- Alert Rules Button (hidden in fullscreen) -->
-        <button
+        <UButton
           v-if="!props.fullscreen"
           type="button"
-          class="flex h-11 sm:h-9 [@media(pointer:coarse)]:h-11 items-center gap-1.5 rounded-xl bg-primary/10 px-3 text-xs font-bold text-primary ring-1 ring-inset ring-primary/20 transition-colors duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          color="primary"
+          variant="soft"
+          size="sm"
+          icon="i-lucide-bell"
+          class="h-11 rounded-xl px-3 text-xs font-bold ring-1 ring-inset ring-primary/20 sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.alertRules.title')"
           :title="t('admin.ops.alertRules.title')"
           @click="emit('openAlertRules')"
         >
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-          </svg>
           <span class="hidden sm:inline">{{ t('admin.ops.alertRules.manage') }}</span>
-        </button>
+        </UButton>
 
         <!-- Settings Button (hidden in fullscreen) -->
-        <button
+        <UButton
           v-if="!props.fullscreen"
           type="button"
-          class="flex h-11 sm:h-9 [@media(pointer:coarse)]:h-11 items-center gap-1.5 rounded-xl bg-elevated px-3 text-xs font-bold text-default transition-colors duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          color="neutral"
+          variant="soft"
+          size="sm"
+          icon="i-lucide-settings"
+          class="h-11 rounded-xl px-3 text-xs font-bold sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.settings.title')"
           :title="t('admin.ops.settings.title')"
           @click="emit('openSettings')"
         >
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
           <span class="hidden sm:inline">{{ t('common.settings') }}</span>
-        </button>
+        </UButton>
 
         <!-- Enter Fullscreen Button (hidden in fullscreen mode) -->
-        <button
+        <UButton
           v-if="!props.fullscreen"
           type="button"
-          class="flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-xl bg-elevated text-default transition-colors duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          color="neutral"
+          variant="soft"
+          size="sm"
+          square
+          icon="i-lucide-maximize-2"
+          class="h-11 w-11 justify-center rounded-xl sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.fullscreen.enter')"
           :title="t('admin.ops.fullscreen.enter')"
           @click="emit('enterFullscreen')"
-        >
-          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-          </svg>
-        </button>
+        />
       </div>
     </div>
 
@@ -1030,9 +1021,11 @@ function handleToolbarRefresh() {
               :content="{ side: 'right', align: 'start', sideOffset: 8, collisionPadding: 8 }"
               :ui="{ content: 'z-50 w-72 max-w-[calc(100vw-1rem)] p-4' }"
             >
-              <button
+              <UButton
                 type="button"
-                class="flex flex-col items-center justify-center rounded-xl px-3 py-2 transition-colors duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-default/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                color="neutral"
+                variant="ghost"
+                class="flex flex-col items-center justify-center rounded-xl px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 :aria-label="t('admin.ops.diagnosis.title')"
               >
                 <div class="relative flex items-center justify-center">
@@ -1077,44 +1070,26 @@ function handleToolbarRefresh() {
                         : t('admin.ops.riskyStatus')
                   }}
                 </div>
-              </button>
+              </UButton>
 
               <template #content>
                 <h4 class="mb-3 flex items-center gap-2 border-b border-muted pb-2 text-sm font-bold text-highlighted">
-                  <Icon name="brain" size="sm" class="text-primary" />
+                  <UIcon name="i-lucide-brain" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                   {{ t('admin.ops.diagnosis.title') }}
                 </h4>
 
                 <div class="space-y-3">
                   <div v-for="(item, idx) in diagnosisReport" :key="idx" class="flex gap-3">
                     <div class="mt-0.5 shrink-0">
-                      <svg v-if="item.type === 'critical'" class="h-4 w-4 text-error" fill="currentColor" viewBox="0 0 20 20">
-                        <path
-                          fill-rule="evenodd"
-                          d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                          clip-rule="evenodd"
-                        />
-                      </svg>
-                      <svg v-else-if="item.type === 'warning'" class="h-4 w-4 text-warning" fill="currentColor" viewBox="0 0 20 20">
-                        <path
-                          fill-rule="evenodd"
-                          d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-                          clip-rule="evenodd"
-                        />
-                      </svg>
-                      <svg v-else class="h-4 w-4 text-primary" fill="currentColor" viewBox="0 0 20 20">
-                        <path
-                          fill-rule="evenodd"
-                          d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-3a1 1 0 100 2 1 1 0 000-2zm-1 3a1 1 0 012 0v4a1 1 0 11-2 0v-4z"
-                          clip-rule="evenodd"
-                        />
-                      </svg>
+                      <UIcon v-if="item.type === 'critical'" name="i-lucide-circle-x" class="size-4 text-error" aria-hidden="true" />
+                      <UIcon v-else-if="item.type === 'warning'" name="i-lucide-triangle-alert" class="size-4 text-warning" aria-hidden="true" />
+                      <UIcon v-else name="i-lucide-info" class="size-4 text-primary" aria-hidden="true" />
                     </div>
                     <div class="min-w-0 flex-1">
                       <div class="text-xs font-semibold text-highlighted">{{ item.message }}</div>
                       <div class="mt-0.5 text-[11px] text-muted">{{ item.impact }}</div>
                       <div v-if="item.action" class="mt-1 flex items-center gap-1 text-[11px] text-primary">
-                        <Icon name="lightbulb" size="xs" />
+                        <UIcon name="i-lucide-lightbulb" class="size-3.5 shrink-0" aria-hidden="true" />
                         {{ item.action }}
                       </div>
                     </div>
@@ -1147,18 +1122,18 @@ function handleToolbarRefresh() {
 
               <!-- Time Window Selector -->
               <div class="flex flex-wrap gap-1">
-                <button
+                <UButton
                   v-for="window in availableRealtimeWindows"
                   :key="window"
                   type="button"
-                  class="min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-sm px-1.5 py-0.5 text-[9px] font-bold transition-colors duration-150 active:scale-[0.97] sm:px-2 sm:text-[10px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                  :class="realtimeWindow === window
-                    ? 'bg-primary text-inverted'
-                    : 'bg-elevated text-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
+                  :color="realtimeWindow === window ? 'primary' : 'neutral'"
+                  :variant="realtimeWindow === window ? 'solid' : 'soft'"
+                  size="xs"
+                  class="min-h-11 rounded-md px-1.5 py-0.5 text-[9px] font-bold sm:min-h-0 sm:px-2 sm:text-[10px] [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                   @click="realtimeWindow = window"
                 >
                   {{ window }}
-                </button>
+                </UButton>
               </div>
             </div>
 
@@ -1248,14 +1223,17 @@ function handleToolbarRefresh() {
               <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestsTitle') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.totalRequests')" />
             </div>
-            <button
+            <UButton
               v-if="!props.fullscreen"
-              class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.requestDetails.title') })"
             >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 space-y-2 text-xs">
             <div class="flex justify-between">
@@ -1283,16 +1261,19 @@ function handleToolbarRefresh() {
             <div class="flex items-center gap-2">
               <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.sla') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.sla')" />
-              <span class="h-1.5 w-1.5 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-red-500' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-yellow-500' : 'bg-green-500'"></span>
+              <span class="h-1.5 w-1.5 rounded-full" :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"></span>
             </div>
-            <button
+            <UButton
               v-if="!props.fullscreen"
-              class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.requestDetails.title'), kind: 'error' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getSLAThresholdLevel(slaPercent))">
             {{ slaPercent == null ? '-' : `${slaPercent.toFixed(3)}%` }}
@@ -1300,7 +1281,7 @@ function handleToolbarRefresh() {
           <div class="mt-3 h-2 w-full overflow-hidden rounded-full bg-elevated">
             <div
               class="h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none"
-              :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-red-500' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-yellow-500' : 'bg-green-500'"
+              :class="getSLAThresholdLevel(slaPercent) === 'critical' ? 'bg-error' : getSLAThresholdLevel(slaPercent) === 'warning' ? 'bg-warning' : 'bg-success'"
               :style="{ transform: `scaleX(${Math.min(1, Math.max(0, ((slaPercent ?? 0) - 90) / 10))})` }"
             ></div>
           </div>
@@ -1319,14 +1300,17 @@ function handleToolbarRefresh() {
               <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.latencyDuration') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.latency')" />
             </div>
-            <button
+            <UButton
               v-if="!props.fullscreen"
-              class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.latencyDuration'), sort: 'duration_desc' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 flex items-baseline gap-2">
             <div class="text-3xl font-black tabular-nums text-highlighted">
@@ -1370,14 +1354,17 @@ function handleToolbarRefresh() {
               <span class="text-[10px] font-bold uppercase text-dimmed">TTFT</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.ttft')" />
             </div>
-            <button
+            <UButton
               v-if="!props.fullscreen"
-              class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="openDetails({ title: t('admin.ops.ttftLabel'), kind: 'success', sort: 'ttft_desc' })"
             >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 flex items-baseline gap-2">
             <div class="text-3xl font-black tabular-nums" :class="getThresholdColorClass(getTTFTThresholdLevel(ttftP99Ms))">
@@ -1421,9 +1408,17 @@ function handleToolbarRefresh() {
               <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.requestErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.errors')" />
             </div>
-            <button v-if="!props.fullscreen" class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" type="button" @click="openErrorDetails('request')">
+            <UButton
+              v-if="!props.fullscreen"
+              type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="openErrorDetails('request')"
+            >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getRequestErrorRateThresholdLevel(errorRatePercent))">
             {{ errorRatePercent == null ? '-' : `${errorRatePercent.toFixed(2)}%` }}
@@ -1447,9 +1442,17 @@ function handleToolbarRefresh() {
               <span class="text-[10px] font-bold uppercase text-dimmed">{{ t('admin.ops.upstreamErrors') }}</span>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.upstreamErrors')" />
             </div>
-            <button v-if="!props.fullscreen" class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" type="button" @click="openErrorDetails('upstream')">
+            <UButton
+              v-if="!props.fullscreen"
+              type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="openErrorDetails('upstream')"
+            >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
           <div class="mt-2 text-3xl font-black tabular-nums" :class="getThresholdColorClass(getUpstreamErrorRateThresholdLevel(upstreamErrorRatePercent))">
             {{ upstreamErrorRatePercent == null ? '-' : `${upstreamErrorRatePercent.toFixed(2)}%` }}
@@ -1562,9 +1565,17 @@ function handleToolbarRefresh() {
               <div class="text-[10px] font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.jobs') }}</div>
               <HelpTooltip v-if="!props.fullscreen" trigger="auto" :content="t('admin.ops.tooltips.jobs')" />
             </div>
-            <button v-if="!props.fullscreen" class="inline-flex items-center min-h-11 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 text-[10px] font-bold text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" type="button" @click="openJobsDetails">
+            <UButton
+              v-if="!props.fullscreen"
+              type="button"
+              color="primary"
+              variant="link"
+              size="xs"
+              class="min-h-11 p-0 text-[10px] font-bold sm:min-h-0 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              @click="openJobsDetails"
+            >
               {{ t('admin.ops.requestDetails.details') }}
-            </button>
+            </UButton>
           </div>
 
           <div class="mt-1 text-lg font-black tabular-nums" :class="jobsStatusClass">
@@ -1611,7 +1622,7 @@ function handleToolbarRefresh() {
 
           <div
             v-if="hb.last_error"
-            class="mt-3 rounded-lg border border-red-200 bg-red-50 p-2 text-xs wrap-anywhere text-red-700 dark:border-red-800/50 dark:bg-red-950/30 dark:text-red-300"
+            class="mt-3 rounded-lg border border-error/25 bg-error/10 p-2 text-xs wrap-anywhere text-error"
           >
             {{ hb.last_error }}
           </div>
@@ -1645,20 +1656,24 @@ function handleToolbarRefresh() {
           />
         </div>
         <div class="flex justify-end gap-3 pt-2">
-          <button
+          <UButton
             type="button"
-            class="btn btn-secondary min-h-11 sm:min-h-0"
+            color="neutral"
+            variant="outline"
+            class="min-h-11 rounded-xl sm:min-h-0"
             @click="handleCustomTimeRangeCancel"
           >
             {{ t('common.cancel') }}
-          </button>
-          <button
+          </UButton>
+          <UButton
             type="button"
-            class="btn btn-primary min-h-11 sm:min-h-0"
+            color="primary"
+            variant="solid"
+            class="min-h-11 rounded-xl sm:min-h-0"
             @click="handleCustomTimeRangeConfirm"
           >
             {{ t('common.confirm') }}
-          </button>
+          </UButton>
         </div>
       </div>
     </BaseDialog>

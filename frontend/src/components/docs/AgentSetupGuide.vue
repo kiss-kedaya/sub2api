@@ -6,26 +6,26 @@
         <router-link
           :to="overviewLocation"
           data-testid="agent-back-all"
-          class="inline-flex min-h-10 items-center gap-2 text-[15px] font-medium text-slate-500 transition hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+          class="inline-flex min-h-10 items-center gap-2 text-[15px] font-medium text-muted transition-colors hover:text-primary"
         >
-          <Icon name="arrowLeft" size="sm" />
+          <UIcon name="i-lucide-arrow-left" class="size-4" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.mobileAllAppsBack') }}</span>
         </router-link>
       </div>
 
       <!-- Mobile Detail Hero -->
-      <header class="mb-9 border-b border-slate-200 pb-9 dark:border-dark-700" data-testid="agent-detail-header">
+      <header class="mb-9 border-b border-default pb-9" data-testid="agent-detail-header">
         <div class="flex flex-wrap items-start gap-4 sm:gap-5">
-          <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-900">
+          <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-default bg-muted">
             <AgentBrandIcon :icon-key="activeMobileAgent.iconKey" size="lg" />
           </div>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
-                <Icon name="devicePhoneMobile" size="xs" />
+              <span class="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                <UIcon name="i-lucide-smartphone" class="size-3.5" aria-hidden="true" />
                 <span>{{ activeMobileAgent.platformsLabel }}</span>
               </span>
-              <span class="rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              <span class="rounded-md bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
                 {{ t('docs.agentSetup.mobileNoCcsBadge') }}
               </span>
               <span
@@ -36,15 +36,15 @@
               </span>
               <span
                 v-if="activeMobileAgent.statusBadge"
-                class="rounded-md bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200"
+                class="rounded-md bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning"
               >
                 {{ activeMobileAgent.statusBadge }}
               </span>
             </div>
-            <h1 class="mt-3 text-balance text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[40px]">
+            <h1 class="mt-3 text-balance text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-highlighted sm:text-[40px]">
               {{ activeMobileAgent.name }} + {{ siteName }}
             </h1>
-            <p class="mt-3.5 max-w-2xl text-[16px] leading-[1.68] text-slate-600 dark:text-slate-300 sm:text-[17px]">
+            <p class="mt-3.5 max-w-2xl text-[16px] leading-[1.68] text-muted sm:text-[17px]">
               {{ activeMobileAgent.description }}
             </p>
           </div>
@@ -52,7 +52,7 @@
 
         <!-- Official Direct Downloads -->
         <div class="mt-6" data-testid="mobile-download-links">
-          <p class="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <p class="mb-2.5 text-xs font-semibold uppercase tracking-wide text-muted">
             {{ t('docs.agentSetup.mobileDownloadsTitle') }}
           </p>
           <div class="flex flex-wrap items-center gap-2.5">
@@ -63,54 +63,57 @@
               target="_blank"
               rel="noopener noreferrer"
               :data-testid="`mobile-download-${dl.platform}`"
-              class="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition sm:min-h-10"
+              class="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition-colors sm:min-h-10"
               :class="dl.primary
                 ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
-                : 'border border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800'"
+                : 'border border-default bg-default text-highlighted hover:border-accented hover:bg-muted'"
             >
-              <Icon name="download" size="xs" />
+              <UIcon name="i-lucide-download" class="size-3.5" aria-hidden="true" />
               <span>{{ dl.label }}</span>
-              <Icon name="externalLink" size="xs" />
+              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
             </a>
           </div>
         </div>
 
         <!-- Key CTA & Secondary Links -->
-        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-slate-500 dark:text-slate-400">
-          <button
+        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-muted">
+          <UButton
             v-if="isAuthenticated"
             type="button"
+            color="neutral"
+            variant="outline"
+            size="md"
+            icon="i-lucide-key-round"
             data-testid="agent-detail-keys-cta"
-            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13.5px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            class="min-h-10 rounded-xl px-3.5 text-[13.5px] font-medium"
             @click="openInPageCreateKey"
           >
-            <Icon name="key" size="xs" />
-            <span>{{ t('docs.agentSetup.goCreateKeyAndImport') }}</span>
-          </button>
+            {{ t('docs.agentSetup.goCreateKeyAndImport') }}
+          </UButton>
           <router-link
             v-else
             :to="keysActionPath"
             data-testid="agent-detail-keys-cta"
-            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13.5px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-3.5 text-[13.5px] font-medium text-highlighted transition-colors hover:bg-muted"
           >
-            <Icon name="key" size="xs" />
+            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
           <router-link
             v-if="isAuthenticated"
             to="/keys"
             data-testid="agent-detail-manage-keys"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <Icon name="key" size="xs" />
+            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
-          <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
-            <Icon name="grid" size="xs" />
+          <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
+            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
-          <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
-            <Icon name="chartBar" size="xs" />
+          <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
+            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
         </div>
@@ -118,41 +121,44 @@
 
       <!-- Mobile Quick Summary Strip (No CCS column, full break-all Base URL) -->
       <section
-        class="mb-10 grid grid-cols-1 gap-4 rounded-3xl border border-slate-200 bg-slate-50/75 p-4 dark:border-dark-700 dark:bg-dark-900/70 sm:p-5 md:grid-cols-3"
+        class="mb-10 grid grid-cols-1 gap-4 rounded-3xl border border-default bg-muted/75 p-4 sm:p-5 md:grid-cols-3"
         :aria-label="t('docs.agentSetup.siteSummaryLabel')"
       >
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
-          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.mobileSupportedPlatformsLabel') }}</span>
-          <p class="mt-2 text-[15px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeMobileAgent.platformsLabel }}</p>
-          <p class="mt-1 text-xs leading-5 text-emerald-700 dark:text-emerald-400">{{ t('docs.agentSetup.mobileNoCcsBadge') }}</p>
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4 sm:p-4.5">
+          <span class="block text-xs font-medium text-dimmed">{{ t('docs.agentSetup.mobileSupportedPlatformsLabel') }}</span>
+          <p class="mt-2 text-[15px] font-semibold leading-6 text-highlighted">{{ activeMobileAgent.platformsLabel }}</p>
+          <p class="mt-1 text-xs leading-5 text-success">{{ t('docs.agentSetup.mobileNoCcsBadge') }}</p>
         </div>
 
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
-          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedGroupLabel') }}</span>
-          <p class="mt-2 text-[14.5px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeMobileProtocol.siteGroupAdvice }}</p>
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4 sm:p-4.5">
+          <span class="block text-xs font-medium text-dimmed">{{ t('docs.agentSetup.recommendedGroupLabel') }}</span>
+          <p class="mt-2 text-[14.5px] font-semibold leading-6 text-highlighted">{{ activeMobileProtocol.siteGroupAdvice }}</p>
         </div>
 
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4 sm:p-4.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedBaseUrl') }}</span>
-            <button
+            <span class="text-xs font-medium text-dimmed">{{ t('docs.agentSetup.recommendedBaseUrl') }}</span>
+            <UButton
               type="button"
+              color="neutral"
+              variant="outline"
+              size="xs"
+              :icon="copiedId === 'mobile-summary-baseurl' ? 'i-lucide-check' : 'i-lucide-copy'"
               data-testid="agent-copy-baseurl"
-              class="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+              class="min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium"
               @click="copyText('mobile-summary-baseurl', activeMobileProtocol.baseUrl)"
             >
-              <Icon :name="copiedId === 'mobile-summary-baseurl' ? 'check' : 'copy'" size="xs" />
-              <span>{{ copiedId === 'mobile-summary-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-            </button>
+              {{ copiedId === 'mobile-summary-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+            </UButton>
           </div>
-          <code data-testid="mobile-summary-baseurl" class="mt-2 block break-all font-mono text-[14px] font-semibold text-slate-900 dark:text-slate-100">{{ activeMobileProtocol.baseUrl }}</code>
-          <p class="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ activeMobileProtocol.ruleNote }}</p>
+          <code data-testid="mobile-summary-baseurl" class="mt-2 block break-all font-mono text-[14px] font-semibold text-highlighted">{{ activeMobileProtocol.baseUrl }}</code>
+          <p class="mt-1.5 text-xs leading-5 text-muted">{{ activeMobileProtocol.ruleNote }}</p>
         </div>
       </section>
 
       <!-- Mobile Setup Steps (No Shell OS selector, No CC Switch) -->
       <section id="quick-start" data-testid="mobile-detail-quickstart" class="mb-14 scroll-mt-36">
-        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.quickStartTitle') }}
         </h2>
 
@@ -174,28 +180,28 @@
         />
 
         <!-- Interactive Protocol Switcher + Model Picker -->
-        <div class="mb-7 max-w-3xl space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900 sm:p-5">
+        <div class="mb-7 max-w-3xl space-y-4 rounded-2xl border border-default bg-default p-4 shadow-(--app-shadow-card) dark:border-accented/85 sm:p-5">
           <div>
-            <span class="block text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span class="block text-xs font-medium text-muted">
               {{ t('docs.agentSetup.mobileProtocolSelectLabel') }}
             </span>
             <div
               data-testid="mobile-protocol-tabs"
               role="tablist"
               :aria-label="t('docs.agentSetup.mobileProtocolSelectLabel')"
-              class="mt-2.5 grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-dark-700 dark:bg-dark-950 sm:grid-cols-3"
+              class="mt-2.5 grid grid-cols-1 gap-1.5 rounded-xl border border-default bg-muted p-1 sm:grid-cols-3"
             >
-              <button
+              <UButton
                 v-for="proto in activeMobileAgent.protocols"
                 :key="proto.id"
                 type="button"
                 role="tab"
+                :color="activeMobileProtocol.id === proto.id ? 'primary' : 'neutral'"
+                :variant="activeMobileProtocol.id === proto.id ? 'solid' : 'ghost'"
+                size="sm"
                 :data-testid="`mobile-protocol-${proto.id}`"
                 :aria-selected="activeMobileProtocol.id === proto.id"
-                class="flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] font-medium transition sm:min-h-10 sm:justify-center"
-                :class="activeMobileProtocol.id === proto.id
-                  ? 'bg-primary text-inverted shadow-xs'
-                  : 'text-slate-700 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white'"
+                class="min-h-11 justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] font-medium sm:min-h-10 sm:justify-center"
                 @click="selectMobileProtocol(proto.id)"
               >
                 <span class="truncate">{{ proto.label }}</span>
@@ -203,12 +209,12 @@
                   v-if="proto.badge"
                   class="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
                   :class="activeMobileProtocol.id === proto.id
-                    ? 'bg-white/20 text-inverted'
-                    : 'bg-slate-200/80 text-slate-600 dark:bg-dark-800 dark:text-slate-300'"
+                    ? 'bg-default/20 text-inverted'
+                    : 'bg-elevated text-toned'"
                 >
                   {{ proto.badge }}
                 </span>
-              </button>
+              </UButton>
             </div>
           </div>
 
@@ -216,15 +222,15 @@
           <div
             v-if="activeMobileProtocol.pitfallNote"
             data-testid="mobile-protocol-pitfall"
-            class="flex items-start gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/80 px-3.5 py-3 text-[13px] leading-6 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/12 dark:text-amber-100"
+            class="flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-3 text-[13px] leading-6 text-default"
           >
-            <Icon name="exclamationTriangle" size="sm" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             <span>{{ activeMobileProtocol.pitfallNote }}</span>
           </div>
 
           <!-- Model Picker -->
           <div>
-            <label for="mobile-model-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">
+            <label for="mobile-model-input" class="block text-xs font-medium text-muted">
               {{ t('docs.agentSetup.modelSelector') }}
             </label>
             <div class="mt-2 space-y-2">
@@ -242,43 +248,44 @@
                 data-1p-ignore="true"
                 data-form-type="other"
                 :placeholder="effectiveMobileModel"
-                class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+                class="h-10 w-full rounded-xl border border-default bg-muted/70 px-3.5 font-mono text-[13px] text-highlighted outline-hidden transition-colors focus:border-primary focus:bg-default focus:ring-2 focus:ring-primary/20"
               />
               <div class="flex flex-wrap items-center gap-1.5">
-                <button
+                <UButton
                   v-for="preset in displayedMobileModelPresets"
                   :key="preset"
                   type="button"
-                  class="min-h-9 rounded-lg border px-2.5 py-1 font-mono text-xs transition"
-                  :class="effectiveMobileModel === preset
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
+                  :color="effectiveMobileModel === preset ? 'primary' : 'neutral'"
+                  :variant="effectiveMobileModel === preset ? 'soft' : 'outline'"
+                  size="xs"
+                  class="min-h-9 rounded-lg px-2.5 py-1 font-mono text-xs"
+                  :class="effectiveMobileModel === preset ? 'ring-1 ring-inset ring-primary/50' : ''"
                   @click="customModel = preset"
                 >
                   {{ preset }}
-                </button>
+                </UButton>
               </div>
             </div>
           </div>
         </div>
 
         <!-- Step-by-Step Mobile Walkthrough -->
-        <ol class="ml-3.5 space-y-8 border-l border-slate-200 pl-6 dark:border-dark-700 sm:pl-7">
+        <ol class="ml-3.5 space-y-8 border-l border-default pl-6 sm:pl-7">
           <li v-for="(step, idx) in activeMobileAgent.setupSteps" :key="step.title" class="relative">
-            <span class="absolute -left-[38.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-700 dark:border-dark-600 dark:bg-dark-900 dark:text-slate-200 sm:-left-[42.5px]">
+            <span class="absolute -left-[38.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-accented bg-default font-mono text-xs font-semibold text-default sm:-left-[42.5px]">
               {{ idx + 1 }}
             </span>
-            <h3 class="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50 sm:text-[19px]">{{ step.title }}</h3>
-            <p class="mt-2 max-w-2xl text-[14.5px] leading-7 text-slate-600 dark:text-slate-300 sm:text-[15px]">{{ step.description }}</p>
+            <h3 class="text-[18px] font-semibold tracking-[-0.015em] text-highlighted sm:text-[19px]">{{ step.title }}</h3>
+            <p class="mt-2 max-w-2xl text-[14.5px] leading-7 text-muted sm:text-[15px]">{{ step.description }}</p>
 
             <!-- Live Protocol-Aware Copyable Parameter Card -->
             <div
               v-if="step.showProtocolParams"
               data-testid="mobile-protocol-param-card"
-              class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-dark-700 dark:bg-dark-900/75"
+              class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-default bg-default shadow-2xs dark:border-accented/85"
             >
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/85 px-4 py-3 dark:border-dark-700 dark:bg-dark-900 sm:px-4.5">
-                <span class="text-[14px] font-semibold text-slate-900 dark:text-slate-100">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default bg-muted/85 px-4 py-3 sm:px-4.5">
+                <span class="text-[14px] font-semibold text-highlighted">
                   {{ t('docs.agentSetup.mobileProtocolParamTitle', { app: activeMobileAgent.name, protocol: activeMobileProtocol.label }) }}
                 </span>
                 <span class="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -286,17 +293,17 @@
                 </span>
               </div>
 
-              <div class="divide-y divide-slate-100 dark:divide-dark-800">
+              <div class="divide-y divide-default">
                 <!-- Row 1: API Mode -->
                 <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
-                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-muted">
                     {{ t('docs.agentSetup.mobileFieldApiMode') }}
                   </span>
                   <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-                    <code class="break-all rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[13px] font-medium text-slate-900 dark:bg-dark-800 dark:text-slate-100">
+                    <code class="break-all rounded-lg bg-elevated px-2.5 py-1 font-mono text-[13px] font-medium text-highlighted">
                       {{ activeMobileProtocol.apiModeLabel }}
                     </code>
-                    <span class="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-dark-800 dark:text-slate-400">
+                    <span class="shrink-0 rounded-md bg-elevated px-2.5 py-1 text-[11px] font-medium text-muted">
                       {{ t('docs.agentSetup.paramSelectHint') }}
                     </span>
                   </div>
@@ -305,87 +312,99 @@
                 <!-- Row 2: Base URL (NEVER truncated) -->
                 <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
                   <div class="min-w-[140px] shrink-0">
-                    <span class="text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                    <span class="text-[13.5px] font-medium text-muted">
                       {{ t('docs.agentSetup.mobileFieldBaseUrl') }}
                     </span>
-                    <p v-if="activeMobileProtocol.apiPathHint" class="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                    <p v-if="activeMobileProtocol.apiPathHint" class="mt-0.5 text-xs text-dimmed">
                       {{ activeMobileProtocol.apiPathHint }}
                     </p>
                   </div>
                   <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
                     <code
                       data-testid="mobile-protocol-baseurl"
-                      class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-semibold text-slate-900 dark:text-slate-100"
+                      class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-semibold text-highlighted"
                     >{{ activeMobileProtocol.baseUrl }}</code>
-                    <button
+                    <UButton
                       type="button"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      :icon="copiedId === 'mobile-proto-baseurl' ? 'i-lucide-check' : 'i-lucide-copy'"
                       data-testid="mobile-copy-protocol-baseurl"
-                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-baseurl', activeMobileProtocol.baseUrl)"
                     >
-                      <Icon :name="copiedId === 'mobile-proto-baseurl' ? 'check' : 'copy'" size="xs" />
-                      <span>{{ copiedId === 'mobile-proto-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                    </button>
+                      {{ copiedId === 'mobile-proto-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                    </UButton>
                   </div>
                 </div>
 
                 <!-- Row 3: API Key -->
                 <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
-                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-muted">
                     {{ t('docs.agentSetup.mobileFieldApiKey') }}
                   </span>
                   <div v-if="hasLiveKey" class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
                     <div class="flex min-w-0 flex-1 items-center gap-2">
-                      <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                      <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                       <code
                         data-testid="mobile-protocol-apikey-value"
-                        class="min-w-0 break-all font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100"
+                        class="min-w-0 break-all font-mono text-[13.5px] font-medium text-highlighted"
                       >{{ displayApiKey }}</code>
                     </div>
-                    <button
+                    <UButton
                       type="button"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      :icon="copiedId === 'mobile-proto-apikey' ? 'i-lucide-check' : 'i-lucide-copy'"
                       data-testid="mobile-copy-protocol-apikey"
-                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-apikey', liveApiKey.trim())"
                     >
-                      <Icon :name="copiedId === 'mobile-proto-apikey' ? 'check' : 'copy'" size="xs" />
-                      <span>{{ copiedId === 'mobile-proto-apikey' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                    </button>
+                      {{ copiedId === 'mobile-proto-apikey' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                    </UButton>
                   </div>
                   <div v-else class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
-                    <span class="text-xs text-slate-500 dark:text-slate-400">
+                    <span class="text-xs text-muted">
                       {{ t('docs.agentSetup.paramKeyMissingHint') }}
                     </span>
-                    <button
+                    <UButton
                       type="button"
+                      color="primary"
+                      variant="soft"
+                      size="xs"
+                      icon="i-lucide-key-round"
                       data-testid="mobile-fill-key-btn"
-                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary/10 px-3.5 text-xs font-medium text-primary transition hover:bg-primary/15"
+                      class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="requestFillKey"
                     >
-                      <Icon name="key" size="xs" />
-                      <span>{{ t('docs.agentSetup.paramKeyMissingBtn') }}</span>
-                    </button>
+                      {{ t('docs.agentSetup.paramKeyMissingBtn') }}
+                    </UButton>
                   </div>
                 </div>
 
                 <!-- Row 4: Recommended Model -->
                 <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
-                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-muted">
                     {{ t('docs.agentSetup.mobileFieldModel') }}
                   </span>
                   <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
-                    <code class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100">
+                    <code class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-medium text-highlighted">
                       {{ effectiveMobileModel }}
                     </code>
-                    <button
+                    <UButton
                       type="button"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      :icon="copiedId === 'mobile-proto-model' ? 'i-lucide-check' : 'i-lucide-copy'"
                       data-testid="mobile-copy-protocol-model"
-                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-model', effectiveMobileModel)"
                     >
-                      <Icon :name="copiedId === 'mobile-proto-model' ? 'check' : 'copy'" size="xs" />
-                      <span>{{ copiedId === 'mobile-proto-model' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                    </button>
+                      {{ copiedId === 'mobile-proto-model' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                    </UButton>
                   </div>
                 </div>
 
@@ -395,16 +414,16 @@
                   :key="`extra-${eIdx}-${extraRow.label}`"
                   class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5"
                 >
-                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-muted">
                     {{ extraRow.label }}
                   </span>
-                  <span class="inline-flex min-w-0 items-center rounded-lg bg-blue-50/90 px-3 py-1.5 text-[13px] font-medium text-blue-800 dark:bg-blue-500/15 dark:text-blue-200">
+                  <span class="inline-flex min-w-0 items-center rounded-lg bg-primary/10 px-3 py-1.5 text-[13px] font-medium text-primary">
                     {{ extraRow.value }}
                   </span>
                 </div>
               </div>
 
-              <p class="border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-[13px] leading-6 text-slate-500 dark:border-dark-700 dark:bg-dark-900/60 dark:text-slate-400 sm:px-4.5">
+              <p class="border-t border-default bg-muted/60 px-4 py-3 text-[13px] leading-6 text-muted sm:px-4.5">
                 {{ activeMobileProtocol.ruleNote }}
               </p>
             </div>
@@ -412,13 +431,13 @@
             <!-- Optional Step Callout -->
             <div
               v-if="step.calloutText"
-              class="mt-4 max-w-3xl rounded-2xl border p-4 text-[13.5px] leading-6"
+              class="mt-4 max-w-3xl rounded-2xl border p-4 text-[13.5px] leading-6 text-default"
               :class="step.calloutTone === 'warning'
-                ? 'border-amber-200/90 bg-amber-50/75 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100'
-                : 'border-blue-200/80 bg-blue-50/60 text-blue-950 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-100'"
+                ? 'border-warning/30 bg-warning/10'
+                : 'border-primary/25 bg-primary/10'"
             >
-              <p v-if="step.calloutTitle" class="font-semibold">{{ step.calloutTitle }}</p>
-              <p class="mt-1 opacity-90">{{ step.calloutText }}</p>
+              <p v-if="step.calloutTitle" class="font-semibold text-highlighted">{{ step.calloutTitle }}</p>
+              <p class="mt-1 text-toned">{{ step.calloutText }}</p>
             </div>
           </li>
         </ol>
@@ -426,47 +445,46 @@
 
       <!-- Mobile In-Browser Connectivity Verification (No terminal fallback clutter) -->
       <section id="verify-connection" class="mb-14 scroll-mt-36">
-        <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.verifyTitle') }}
         </h2>
-        <p class="mt-2.5 max-w-2xl text-[15px] leading-7 text-slate-600 dark:text-slate-300">
+        <p class="mt-2.5 max-w-2xl text-[15px] leading-7 text-muted">
           {{ t('docs.agentSetup.verifyDesc') }}
         </p>
 
         <div
           data-testid="agent-browser-verify"
-          class="mt-5 mb-7 max-w-3xl rounded-2xl border border-slate-200/80 bg-white p-4 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900 sm:p-5"
+          class="mt-5 mb-7 max-w-3xl rounded-2xl border border-default bg-default p-4 shadow-(--app-shadow-card) dark:border-accented/85 sm:p-5"
         >
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0 flex-1">
-              <h3 class="text-[15px] font-semibold text-slate-950 dark:text-slate-50">
+              <h3 class="text-[15px] font-semibold text-highlighted">
                 {{ t('docs.agentSetup.verifyBrowserTestTitle') }}
               </h3>
-              <p class="mt-1 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+              <p class="mt-1 text-[13.5px] leading-6 text-muted">
                 {{ t('docs.agentSetup.verifyBrowserTestDesc') }}
               </p>
-              <div class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              <div class="mt-2 text-xs text-muted">
                 <span class="block">{{ t('docs.agentSetup.mobileVerifyEndpointLabel') }}</span>
-                <code data-testid="mobile-verify-endpoint" class="mt-1 inline-block max-w-full overflow-x-auto whitespace-nowrap rounded-md bg-slate-100 px-2 py-1 font-mono text-[12px] text-slate-800 dark:bg-dark-800 dark:text-slate-200">
+                <code data-testid="mobile-verify-endpoint" class="mt-1 inline-block max-w-full overflow-x-auto whitespace-nowrap rounded-md bg-elevated px-2 py-1 font-mono text-[12px] text-default">
                   GET {{ mobileVerifyEndpointUrl }}
                 </code>
               </div>
             </div>
-            <button
+            <UButton
               type="button"
+              :color="hasLiveKey ? 'primary' : 'neutral'"
+              :variant="hasLiveKey ? 'solid' : 'outline'"
+              size="md"
+              :icon="verifyRunning ? 'i-lucide-refresh-cw' : hasLiveKey ? 'i-lucide-play' : 'i-lucide-key-round'"
+              :ui="{ leadingIcon: verifyRunning ? 'animate-spin motion-reduce:animate-none' : '' }"
               data-testid="agent-browser-verify-btn"
               :disabled="verifyRunning"
-              class="inline-flex min-h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition disabled:opacity-60 sm:w-auto"
-              :class="hasLiveKey
-                ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
-                : 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-100 dark:hover:bg-dark-700'"
+              class="min-h-10 w-full shrink-0 justify-center rounded-xl px-4 text-[13.5px] font-medium sm:w-auto"
               @click="hasLiveKey ? runBrowserConnectivityTest() : requestFillKey()"
             >
-              <Icon :name="verifyRunning ? 'refresh' : hasLiveKey ? 'play' : 'key'" size="xs" :class="{ 'animate-spin': verifyRunning }" />
-              <span>
-                {{ verifyRunning ? t('docs.agentSetup.verifyBrowserTesting') : hasLiveKey ? t('docs.agentSetup.verifyBrowserTestBtn') : t('docs.agentSetup.verifyBrowserTestNeedKey') }}
-              </span>
-            </button>
+              {{ verifyRunning ? t('docs.agentSetup.verifyBrowserTesting') : hasLiveKey ? t('docs.agentSetup.verifyBrowserTestBtn') : t('docs.agentSetup.verifyBrowserTestNeedKey') }}
+            </UButton>
           </div>
 
           <div
@@ -474,38 +492,41 @@
             data-testid="agent-browser-verify-result"
             class="mt-4 rounded-xl border px-4 py-3 text-[13.5px] leading-6"
             :class="verifyResult.ok
-              ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
-              : 'border-rose-200 bg-rose-50/75 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'"
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-error/30 bg-error/10 text-error'"
             role="status"
           >
             {{ verifyResult.message }}
           </div>
         </div>
 
-        <h3 class="mb-3.5 text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+        <h3 class="mb-3.5 text-[18px] font-semibold text-highlighted">
           {{ t('docs.agentSetup.examplePromptsTitle') }}
         </h3>
         <div class="max-w-3xl space-y-3">
           <div
             v-for="(prompt, pIdx) in activeMobileAgent.examplePrompts"
             :key="pIdx"
-            class="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 dark:border-dark-700 dark:bg-dark-900/60 sm:px-5 sm:py-4"
+            class="flex items-start justify-between gap-3 rounded-2xl border border-default bg-default px-4 py-3.5 sm:px-5 sm:py-4"
           >
-            <p class="text-[14.5px] leading-7 text-slate-700 dark:text-slate-200 sm:text-[15px]">{{ prompt }}</p>
-            <button
+            <p class="text-[14.5px] leading-7 text-default sm:text-[15px]">{{ prompt }}</p>
+            <UButton
               type="button"
-              class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-dark-800 dark:hover:text-white"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              square
+              :icon="copiedId === `mobile-prompt-${pIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              class="min-h-10 min-w-10 shrink-0 justify-center rounded-lg"
               :aria-label="t('docs.agentSetup.copyValue')"
               @click="copyText(`mobile-prompt-${pIdx}`, prompt)"
-            >
-              <Icon :name="copiedId === `mobile-prompt-${pIdx}` ? 'check' : 'copy'" size="xs" />
-            </button>
+            />
           </div>
         </div>
 
-        <div v-if="activeMobileAgent.tips.length" class="mt-6 max-w-3xl rounded-2xl border border-blue-200/80 bg-blue-50/50 p-4.5 dark:border-blue-800/70 dark:bg-blue-500/10 sm:p-5">
-          <h3 class="text-[15px] font-semibold text-blue-900 dark:text-blue-200">{{ t('docs.agentSetup.tipsTitle') }}</h3>
-          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[14.5px] leading-7 text-blue-800 dark:text-blue-200/90 sm:text-[15px]">
+        <div v-if="activeMobileAgent.tips.length" class="mt-6 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10 p-4.5 sm:p-5">
+          <h3 class="text-[15px] font-semibold text-highlighted">{{ t('docs.agentSetup.tipsTitle') }}</h3>
+          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[14.5px] leading-7 text-default sm:text-[15px]">
             <li v-for="tip in activeMobileAgent.tips" :key="tip">{{ tip }}</li>
           </ul>
         </div>
@@ -513,20 +534,20 @@
 
       <!-- Mobile Client FAQ -->
       <section v-if="activeMobileAgent.faq.length" id="agent-faq" class="mb-12 scroll-mt-36">
-        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.faqTitle') }}
         </h2>
         <div class="max-w-3xl space-y-3">
           <details
             v-for="item in activeMobileAgent.faq"
             :key="item.question"
-            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-details group rounded-2xl border border-default bg-default"
           >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-slate-900 dark:text-slate-100 sm:px-5 sm:text-[16px]">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-highlighted sm:px-5 sm:text-[16px]">
               <span>{{ item.question }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="border-t border-slate-100 px-4.5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-5 sm:text-[15px]">
+            <div class="border-t border-default px-4.5 py-4 text-[14.5px] leading-7 text-muted sm:px-5 sm:text-[15px]">
               {{ item.answer }}
             </div>
           </details>
@@ -535,20 +556,20 @@
 
       <!-- Mobile Client Troubleshooting -->
       <section v-if="activeMobileAgent.troubleshooting.length" id="agent-troubleshooting" class="mb-12 scroll-mt-36">
-        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.detailTroubleshootingTitle') }}
         </h2>
         <div class="max-w-3xl space-y-3">
           <details
             v-for="item in activeMobileAgent.troubleshooting"
             :key="item.question"
-            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-details group rounded-2xl border border-default bg-default"
           >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-slate-900 dark:text-slate-100 sm:px-5 sm:text-[16px]">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-highlighted sm:px-5 sm:text-[16px]">
               <span>{{ item.question }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="border-t border-slate-100 px-4.5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-5 sm:text-[15px]">
+            <div class="border-t border-default px-4.5 py-4 text-[14.5px] leading-7 text-muted sm:px-5 sm:text-[15px]">
               {{ item.answer }}
             </div>
           </details>
@@ -556,8 +577,8 @@
       </section>
 
       <!-- Other Mobile Clients (strictly isolated from Desktop Agents) -->
-      <section id="other-agents" class="mb-4 scroll-mt-36 border-t border-slate-200 pt-10 dark:border-dark-700">
-        <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+      <section id="other-agents" class="mb-4 scroll-mt-36 border-t border-default pt-10">
+        <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.mobileOtherAppsTitle') }}
         </h2>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="mobile-other-agents-grid">
@@ -565,35 +586,35 @@
             v-for="other in otherMobileAgents"
             :key="other.id"
             :to="agentLocation(other.id)"
-            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-default bg-default p-5"
           >
             <div class="min-w-0">
               <div class="flex min-w-0 items-center gap-3">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-default bg-muted">
                   <AgentBrandIcon :icon-key="other.iconKey" size="md" />
                 </span>
                 <div class="min-w-0">
-                  <p class="truncate text-[16px] font-semibold text-slate-900 dark:text-slate-100">{{ other.name }}</p>
-                  <p class="truncate text-xs text-slate-500 dark:text-slate-400">{{ other.platformsLabel }}</p>
+                  <p class="truncate text-[16px] font-semibold text-highlighted">{{ other.name }}</p>
+                  <p class="truncate text-xs text-muted">{{ other.platformsLabel }}</p>
                 </div>
               </div>
-              <p class="mt-3 line-clamp-2 text-[14px] leading-6 text-slate-500 dark:text-slate-400">{{ other.summary }}</p>
+              <p class="mt-3 line-clamp-2 text-[14px] leading-6 text-muted">{{ other.summary }}</p>
             </div>
-            <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+            <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
               <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-              <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+              <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
             </span>
           </router-link>
         </div>
 
-        <div class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4.5 py-3.5 text-[13.5px] dark:border-dark-700 dark:bg-dark-900/60">
-          <span class="text-slate-600 dark:text-slate-300">{{ t('docs.agentSetup.mobileSwitchToDesktopHint') }}</span>
+        <div class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-default bg-muted/70 px-4.5 py-3.5 text-[13.5px]">
+          <span class="text-muted">{{ t('docs.agentSetup.mobileSwitchToDesktopHint') }}</span>
           <router-link
             :to="{ path: '/docs', query: { page: 'agent-setup', device: 'desktop' } }"
-            class="inline-flex items-center gap-1.5 font-medium text-blue-600 hover:underline dark:text-blue-400"
+            class="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
           >
             <span>{{ t('docs.agentSetup.mobileSwitchToDesktopLink') }}</span>
-            <Icon name="arrowRight" size="xs" />
+            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
         </div>
       </section>
@@ -605,24 +626,24 @@
         <router-link
           :to="overviewLocation"
           data-testid="agent-back-all"
-          class="inline-flex items-center gap-2 text-[15px] font-medium text-slate-500 transition hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+          class="inline-flex items-center gap-2 text-[15px] font-medium text-muted transition-colors hover:text-primary"
         >
-          <Icon name="arrowLeft" size="sm" />
+          <UIcon name="i-lucide-arrow-left" class="size-4" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.allAgents') }}</span>
         </router-link>
       </div>
 
       <!-- Detail hero -->
-      <header class="mb-10 border-b border-slate-200 pb-10 dark:border-dark-700" data-testid="agent-detail-header">
+      <header class="mb-10 border-b border-default pb-10" data-testid="agent-detail-header">
         <div class="flex flex-wrap items-start gap-5">
-          <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-900">
+          <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-default bg-muted">
             <AgentBrandIcon :icon-key="activeAgent.iconKey" :platform="activeAgent.platform" size="lg" />
           </div>
           <div class="min-w-0 flex-1">
-            <h1 class="text-balance text-[34px] font-semibold leading-[1.14] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[42px]">
+            <h1 class="text-balance text-[34px] font-semibold leading-[1.14] tracking-[-0.03em] text-highlighted sm:text-[42px]">
               {{ activeAgent.name }} + {{ siteName }}
             </h1>
-            <p class="mt-4 max-w-2xl text-[17px] leading-[1.68] text-slate-600 dark:text-slate-300">
+            <p class="mt-4 max-w-2xl text-[17px] leading-[1.68] text-muted">
               {{ activeAgent.description }}
             </p>
           </div>
@@ -630,23 +651,26 @@
 
         <!-- Primary Actions -->
         <div class="mt-7 flex flex-wrap items-center gap-3">
-          <button
+          <UButton
             v-if="isAuthenticated"
             type="button"
+            color="primary"
+            variant="solid"
+            size="md"
+            icon="i-lucide-key-round"
             data-testid="agent-detail-keys-cta"
-            class="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+            class="h-10 rounded-xl px-5 text-[14px] font-medium shadow-xs"
             @click="openInPageCreateKey"
           >
-            <Icon name="key" size="sm" />
-            <span>{{ t('docs.agentSetup.goCreateKeyAndImport') }}</span>
-          </button>
+            {{ t('docs.agentSetup.goCreateKeyAndImport') }}
+          </UButton>
           <router-link
             v-else
             :to="keysActionPath"
             data-testid="agent-detail-keys-cta"
-            class="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+            class="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-[14px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
           >
-            <Icon name="key" size="sm" />
+            <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
           <a
@@ -654,144 +678,156 @@
             :href="catalog.ccSwitchUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            class="inline-flex h-10 items-center gap-2 rounded-xl border border-default bg-default px-4 text-[14px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
           >
             <AgentBrandIcon icon-key="ccswitch" size="sm" />
             <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-            <Icon name="externalLink" size="xs" />
+            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
           </a>
           <a
             :href="MAGPIE_DOWNLOAD_URL"
             target="_blank"
             rel="noopener noreferrer"
             data-testid="agent-detail-download-magpie"
-            class="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            class="inline-flex h-10 items-center gap-2 rounded-xl border border-default bg-default px-4 text-[14px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
           >
             <AgentBrandIcon icon-key="magpie" size="sm" />
             <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-            <Icon name="externalLink" size="xs" />
+            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
           </a>
           <a
             :href="activeAgent.officialDocsUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
           >
             <span>{{ t('docs.agentSetup.officialDocs') }}</span>
-            <Icon name="externalLink" size="xs" />
+            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
           </a>
         </div>
 
-        <div class="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[14px] text-slate-500 dark:text-slate-400">
+        <div class="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[14px] text-muted">
           <router-link
             v-if="isAuthenticated"
             to="/keys"
             data-testid="agent-detail-manage-keys"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <Icon name="key" size="xs" />
+            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
-          <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
-            <Icon name="grid" size="xs" />
+          <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
+            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
-          <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
-            <Icon name="chartBar" size="xs" />
+          <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
+            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
-          <span class="font-mono text-xs text-slate-400 dark:text-slate-500">{{ activeAgent.protocolLabel }}</span>
+          <span class="font-mono text-xs text-dimmed">{{ activeAgent.protocolLabel }}</span>
         </div>
       </header>
 
       <!-- Site Quick Summary Strip -->
       <section
-        class="mb-10 grid grid-cols-1 gap-4 rounded-3xl border border-slate-200 bg-slate-50/75 p-5 dark:border-dark-700 dark:bg-dark-900/70 md:grid-cols-3"
+        class="mb-10 grid grid-cols-1 gap-4 rounded-3xl border border-default bg-muted/75 p-5 md:grid-cols-3"
         :aria-label="t('docs.agentSetup.siteSummaryLabel')"
       >
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4.5 dark:border-dark-700 dark:bg-dark-950/80">
-          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedGroupLabel') }}</span>
-          <p class="mt-2 text-[15px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeAgent.siteGroupAdvice }}</p>
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4.5">
+          <span class="block text-xs font-medium text-dimmed">{{ t('docs.agentSetup.recommendedGroupLabel') }}</span>
+          <p class="mt-2 text-[15px] font-semibold leading-6 text-highlighted">{{ activeAgent.siteGroupAdvice }}</p>
         </div>
 
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4.5 dark:border-dark-700 dark:bg-dark-950/80">
-          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.ccsAppSelectionLabel') }}</span>
-          <p class="mt-2 font-mono text-[15px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeAgent.ccSwitch.appLabel }}</p>
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4.5">
+          <span class="block text-xs font-medium text-dimmed">{{ t('docs.agentSetup.ccsAppSelectionLabel') }}</span>
+          <p class="mt-2 font-mono text-[15px] font-semibold leading-6 text-highlighted">{{ activeAgent.ccSwitch.appLabel }}</p>
         </div>
 
-        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4.5 dark:border-dark-700 dark:bg-dark-950/80">
+        <div class="min-w-0 rounded-2xl border border-default bg-default p-4.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedBaseUrl') }}</span>
-            <button
+            <span class="text-xs font-medium text-dimmed">{{ t('docs.agentSetup.recommendedBaseUrl') }}</span>
+            <UButton
               type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :icon="copiedId === 'agent-base-url' ? 'i-lucide-check' : 'i-lucide-copy'"
               data-testid="agent-copy-baseurl"
-              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+              class="rounded-lg px-2.5 py-1 text-xs font-medium"
               @click="copyText('agent-base-url', activeAgent.baseUrl)"
             >
-              <Icon :name="copiedId === 'agent-base-url' ? 'check' : 'copy'" size="xs" />
-              <span>{{ copiedId === 'agent-base-url' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-            </button>
+              {{ copiedId === 'agent-base-url' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+            </UButton>
           </div>
-          <code class="mt-2 block break-all font-mono text-[14px] font-semibold text-slate-900 dark:text-slate-100 sm:truncate">{{ activeAgent.baseUrl }}</code>
-          <p class="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ activeAgent.baseUrlRule }}</p>
+          <code class="mt-2 block break-all font-mono text-[14px] font-semibold text-highlighted sm:truncate">{{ activeAgent.baseUrl }}</code>
+          <p class="mt-1.5 text-xs leading-5 text-muted">{{ activeAgent.baseUrlRule }}</p>
         </div>
       </section>
 
       <!-- Main Setup Section: Manual First (Default) + Compact CC Switch 1-Click Tab -->
       <section id="quick-start" class="mb-16 scroll-mt-36">
         <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
             {{ t('docs.agentSetup.quickStartTitle') }}
           </h2>
 
           <div
-            class="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-dark-700 dark:bg-dark-900"
+            class="inline-flex flex-wrap rounded-xl border border-default bg-elevated/80 p-1"
             role="tablist"
             :aria-label="t('docs.agentSetup.setupMethodLabel')"
           >
-            <button
+            <UButton
               type="button"
               role="tab"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-terminal"
               data-testid="setup-mode-manual"
               :aria-selected="setupMode === 'manual'"
-              class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium transition"
+              class="h-9 rounded-lg px-3.5 text-[13.5px] font-medium"
               :class="setupMode === 'manual'
-                ? 'bg-white text-slate-950 shadow-xs dark:bg-dark-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default'
+                : 'text-muted hover:text-highlighted'"
               @click="setupMode = 'manual'"
             >
-              <Icon name="terminal" size="xs" />
-              <span>{{ t('docs.agentSetup.modeManual') }}</span>
-            </button>
-            <button
+              {{ t('docs.agentSetup.modeManual') }}
+            </UButton>
+            <UButton
               v-if="activeAgent.ccSwitch.supported"
               type="button"
               role="tab"
+              color="neutral"
+              variant="ghost"
+              size="sm"
               data-testid="setup-mode-ccswitch"
               :aria-selected="setupMode === 'ccswitch'"
-              class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium transition"
+              class="h-9 gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium"
               :class="setupMode === 'ccswitch'
-                ? 'bg-white text-slate-950 shadow-xs dark:bg-dark-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default'
+                : 'text-muted hover:text-highlighted'"
               @click="setupMode = 'ccswitch'"
             >
               <AgentBrandIcon icon-key="ccswitch" size="sm" inherit-color />
               <span>{{ t('docs.agentSetup.modeCcSwitchShort') }}</span>
-            </button>
-            <button
+            </UButton>
+            <UButton
               type="button"
               role="tab"
+              color="neutral"
+              variant="ghost"
+              size="sm"
               data-testid="setup-mode-magpie"
               :aria-selected="setupMode === 'magpie'"
-              class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium transition"
+              class="h-9 gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium"
               :class="setupMode === 'magpie'
-                ? 'bg-white text-slate-950 shadow-xs dark:bg-dark-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default'
+                : 'text-muted hover:text-highlighted'"
               @click="setupMode = 'magpie'"
             >
               <AgentBrandIcon icon-key="magpie" size="sm" inherit-color />
               <span>{{ t('docs.agentSetup.modeMagpieShort') }}</span>
-            </button>
+            </UButton>
           </div>
         </div>
 
@@ -821,34 +857,34 @@
         <!-- Mode A (DEFAULT): Manual / In-App Setup with Per-Field Copyable Param Cards & Auto-Filled Snippets -->
         <div v-if="setupMode === 'manual' || (setupMode === 'ccswitch' && !activeAgent.ccSwitch.supported)" data-testid="agent-manual-panel" class="space-y-7">
           <!-- OS + Model controls -->
-          <div class="flex max-w-3xl flex-wrap items-start justify-between gap-5 rounded-xl border border-slate-200/80 bg-white p-5 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900">
+          <div class="flex max-w-3xl flex-wrap items-start justify-between gap-5 rounded-xl border border-default bg-default p-5 shadow-(--app-shadow-card) dark:border-accented/85">
             <div>
               <div class="flex items-center gap-2">
-                <span class="text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('docs.agentSetup.shellSelector') }}</span>
-                <span v-if="osAutoDetected" class="rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] text-slate-600 dark:bg-dark-800 dark:text-slate-400">
+                <span class="text-xs font-medium text-muted">{{ t('docs.agentSetup.shellSelector') }}</span>
+                <span v-if="osAutoDetected" class="rounded-md bg-elevated px-2 py-0.5 text-[10.5px] text-muted">
                   {{ t('docs.agentSetup.beginnerOsAutoHint') }}
                 </span>
               </div>
-              <div class="mt-2 inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-dark-700 dark:bg-dark-950" role="group" :aria-label="t('docs.agentSetup.shellSelector')">
-                <button
+              <div class="mt-2 inline-flex flex-wrap gap-1 rounded-xl border border-default bg-muted p-1" role="group" :aria-label="t('docs.agentSetup.shellSelector')">
+                <UButton
                   v-for="os in shellOptions"
                   :key="os.id"
                   type="button"
+                  :color="selectedOs === os.id ? 'primary' : 'neutral'"
+                  :variant="selectedOs === os.id ? 'solid' : 'ghost'"
+                  size="xs"
                   :data-testid="`agent-os-${os.id}`"
                   :aria-pressed="selectedOs === os.id"
-                  class="rounded-lg px-3 py-1.5 text-[13px] font-medium transition"
-                  :class="selectedOs === os.id
-                    ? 'bg-primary text-inverted shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
+                  class="rounded-lg px-3 py-1.5 text-[13px] font-medium"
                   @click="selectOs(os.id)"
                 >
                   {{ os.label }}
-                </button>
+                </UButton>
               </div>
             </div>
 
             <div class="min-w-[260px] flex-1">
-              <label for="agent-model-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">
+              <label for="agent-model-input" class="block text-xs font-medium text-muted">
                 {{ t('docs.agentSetup.modelSelector') }}
               </label>
               <div class="mt-2 space-y-2">
@@ -866,46 +902,47 @@
                   data-1p-ignore="true"
                   data-form-type="other"
                   :placeholder="activeAgent.defaultModel"
-                  class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+                  class="h-10 w-full rounded-xl border border-default bg-muted/70 px-3.5 font-mono text-[13px] text-highlighted outline-hidden transition-colors focus:border-primary focus:bg-default focus:ring-2 focus:ring-primary/20"
                 />
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <button
+                  <UButton
                     v-for="preset in displayedModelPresets"
                     :key="preset"
                     type="button"
-                    class="rounded-lg border px-2.5 py-1.5 font-mono text-xs transition"
-                    :class="effectiveModel === preset
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
+                    :color="effectiveModel === preset ? 'primary' : 'neutral'"
+                    :variant="effectiveModel === preset ? 'soft' : 'outline'"
+                    size="xs"
+                    class="rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                    :class="effectiveModel === preset ? 'ring-1 ring-inset ring-primary/50' : ''"
                     @click="customModel = preset"
                   >
                     {{ preset }}
-                  </button>
+                  </UButton>
                 </div>
               </div>
-              <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              <p class="mt-2 text-xs text-muted">
                 {{ t('docs.agentSetup.beginnerModelHint') }}
               </p>
             </div>
           </div>
 
-          <ol class="ml-3.5 space-y-9 border-l border-slate-200 pl-7 dark:border-dark-700">
+          <ol class="ml-3.5 space-y-9 border-l border-default pl-7">
             <li v-for="(step, idx) in activeAgent.manualSteps" :key="step.title" class="relative">
-              <span class="absolute -left-[42.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-700 dark:border-dark-600 dark:bg-dark-900 dark:text-slate-200">
+              <span class="absolute -left-[42.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-accented bg-default font-mono text-xs font-semibold text-default">
                 {{ idx + 1 }}
               </span>
-              <h3 class="text-[19px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50">{{ step.title }}</h3>
-              <p class="mt-2 max-w-2xl text-[15px] leading-7 text-slate-600 dark:text-slate-300">{{ step.description }}</p>
+              <h3 class="text-[19px] font-semibold tracking-[-0.015em] text-highlighted">{{ step.title }}</h3>
+              <p class="mt-2 max-w-2xl text-[15px] leading-7 text-muted">{{ step.description }}</p>
 
               <!-- Structured GUI Form Parameter Cards (Per-Row Copy, Zero Useless Whole-Block "Copy Code") -->
               <div
                 v-for="(card, cIdx) in step.paramCards ?? []"
                 :key="`${idx}-card-${cIdx}-${card.title}`"
                 :data-testid="`agent-param-card-${idx}-${cIdx}`"
-                class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-dark-700 dark:bg-dark-900/75"
+                class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-default bg-default shadow-2xs dark:border-accented/85"
               >
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/85 px-4.5 py-3 dark:border-dark-700 dark:bg-dark-900">
-                  <span class="text-[14px] font-semibold text-slate-900 dark:text-slate-100">{{ card.title }}</span>
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default bg-muted/85 px-4.5 py-3">
+                  <span class="text-[14px] font-semibold text-highlighted">{{ card.title }}</span>
                   <span
                     v-if="card.badge"
                     class="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
@@ -914,64 +951,70 @@
                   </span>
                 </div>
 
-                <div class="divide-y divide-slate-100 dark:divide-dark-800">
+                <div class="divide-y divide-default">
                   <div
                     v-for="(row, rIdx) in card.rows"
                     :key="`${cIdx}-row-${rIdx}-${row.label}`"
                     class="flex flex-col gap-2 px-4.5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                   >
                     <div class="min-w-[165px] shrink-0">
-                      <span class="text-[13.5px] font-medium text-slate-600 dark:text-slate-300">{{ row.label }}</span>
-                      <p v-if="row.hint" class="mt-0.5 text-xs text-slate-400 dark:text-slate-500">{{ row.hint }}</p>
+                      <span class="text-[13.5px] font-medium text-muted">{{ row.label }}</span>
+                      <p v-if="row.hint" class="mt-0.5 text-xs text-dimmed">{{ row.hint }}</p>
                     </div>
 
                     <!-- Special API Key row: never ask beginners to manually edit YOUR_API_KEY -->
                     <template v-if="row.kind === 'apiKey'">
                       <div v-if="hasLiveKey" class="flex min-w-0 flex-1 items-center justify-between gap-3">
                         <div class="flex min-w-0 items-center gap-2">
-                          <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                          <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                           <code
                             :data-testid="`param-apikey-value-${idx}-${cIdx}-${rIdx}`"
-                            class="min-w-0 truncate font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100"
+                            class="min-w-0 truncate font-mono text-[13.5px] font-medium text-highlighted"
                           >{{ displayApiKey }}</code>
-                          <span class="hidden shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 sm:inline">
+                          <span class="hidden shrink-0 rounded-md bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success sm:inline">
                             {{ t('docs.agentSetup.paramKeyAutoFilled') }}
                           </span>
                         </div>
-                        <button
+                        <UButton
                           type="button"
+                          color="neutral"
+                          variant="outline"
+                          size="xs"
+                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
                           :data-testid="`agent-copy-param-${idx}-${cIdx}-${rIdx}`"
-                          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                          class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="copyText(`param-${idx}-${cIdx}-${rIdx}`, liveApiKey.trim())"
                         >
-                          <Icon :name="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'check' : 'copy'" size="xs" />
-                          <span>{{ copiedId === `param-${idx}-${cIdx}-${rIdx}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                        </button>
+                          {{ copiedId === `param-${idx}-${cIdx}-${rIdx}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                        </UButton>
                       </div>
 
                       <div v-else class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
-                        <span class="text-xs text-slate-500 dark:text-slate-400">
+                        <span class="text-xs text-muted">
                           {{ t('docs.agentSetup.paramKeyMissingHint') }}
                         </span>
-                        <button
+                        <UButton
                           type="button"
+                          color="primary"
+                          variant="soft"
+                          size="xs"
+                          icon="i-lucide-key-round"
                           :data-testid="`param-fill-key-btn-${idx}-${cIdx}-${rIdx}`"
-                          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition hover:bg-primary/15"
+                          class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="requestFillKey"
                         >
-                          <Icon name="key" size="xs" />
-                          <span>{{ t('docs.agentSetup.paramKeyMissingBtn') }}</span>
-                        </button>
+                          {{ t('docs.agentSetup.paramKeyMissingBtn') }}
+                        </UButton>
                       </div>
                     </template>
 
                     <!-- Dropdown / non-copyable selection row -->
                     <template v-else-if="row.kind === 'select' || !row.copyable">
                       <div class="flex min-w-0 flex-1 items-center justify-between gap-3">
-                        <code class="min-w-0 truncate rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[13px] font-medium text-slate-900 dark:bg-dark-800 dark:text-slate-100">
+                        <code class="min-w-0 truncate rounded-lg bg-elevated px-2.5 py-1 font-mono text-[13px] font-medium text-highlighted">
                           {{ row.value }}
                         </code>
-                        <span class="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-dark-800 dark:text-slate-400">
+                        <span class="shrink-0 rounded-md bg-elevated px-2.5 py-1 text-[11px] font-medium text-muted">
                           {{ t('docs.agentSetup.paramSelectHint') }}
                         </span>
                       </div>
@@ -980,24 +1023,27 @@
                     <!-- Individual copyable parameter row (URL / Model ID / etc.) -->
                     <template v-else>
                       <div class="flex min-w-0 flex-1 items-center justify-between gap-3">
-                        <code class="min-w-0 truncate font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100">
+                        <code class="min-w-0 truncate font-mono text-[13.5px] font-medium text-highlighted">
                           {{ row.value }}
                         </code>
-                        <button
+                        <UButton
                           type="button"
+                          color="neutral"
+                          variant="outline"
+                          size="xs"
+                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
                           :data-testid="`agent-copy-param-${idx}-${cIdx}-${rIdx}`"
-                          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                          class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="copyText(`param-${idx}-${cIdx}-${rIdx}`, row.value)"
                         >
-                          <Icon :name="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'check' : 'copy'" size="xs" />
-                          <span>{{ copiedId === `param-${idx}-${cIdx}-${rIdx}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                        </button>
+                          {{ copiedId === `param-${idx}-${cIdx}-${rIdx}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                        </UButton>
                       </div>
                     </template>
                   </div>
                 </div>
 
-                <p v-if="card.note" class="border-t border-slate-200 bg-slate-50/60 px-4.5 py-3 text-[13px] leading-6 text-slate-500 dark:border-dark-700 dark:bg-dark-900/60 dark:text-slate-400">
+                <p v-if="card.note" class="border-t border-default bg-muted/60 px-4.5 py-3 text-[13px] leading-6 text-muted">
                   {{ card.note }}
                 </p>
               </div>
@@ -1006,39 +1052,45 @@
               <div
                 v-for="(snippet, sIdx) in stepSnippets(step)"
                 :key="`${idx}-${sIdx}-${snippet.label}`"
-                class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-[#f8f9fb] dark:border-dark-700 dark:bg-dark-900"
+                class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-default bg-muted/70 dark:border-accented/85 dark:bg-muted"
               >
-                <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-dark-700">
-                  <span class="min-w-0 truncate font-mono text-xs text-slate-600 dark:text-slate-300">{{ snippet.path || snippet.label }}</span>
-                  <button
+                <div class="flex items-center justify-between gap-2 border-b border-default bg-elevated/60 px-4 py-2.5">
+                  <span class="min-w-0 truncate font-mono text-xs text-toned">{{ snippet.path || snippet.label }}</span>
+                  <UButton
                     type="button"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :icon="copiedId === `manual-${idx}-${sIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
                     :data-testid="`agent-copy-step-${idx}-${sIdx}`"
-                    class="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                    class="shrink-0 rounded-lg px-3 py-1 text-xs font-medium"
                     @click="copyText(`manual-${idx}-${sIdx}`, rawSnippetCode(idx, sIdx, snippet.code))"
                   >
-                    <Icon :name="copiedId === `manual-${idx}-${sIdx}` ? 'check' : 'copy'" size="xs" />
-                    <span>{{ copiedId === `manual-${idx}-${sIdx}` ? t('docs.copied') : snippetCopyLabel(snippet) }}</span>
-                  </button>
+                    {{ copiedId === `manual-${idx}-${sIdx}` ? t('docs.copied') : snippetCopyLabel(snippet) }}
+                  </UButton>
                 </div>
 
                 <!-- Gentle inline reminder if snippet still has unfilled API key placeholder -->
                 <div
                   v-if="!hasLiveKey && snippet.code.includes('YOUR_API_KEY')"
-                  class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-100/80 px-4 py-2 text-xs text-slate-700 dark:border-dark-700 dark:bg-dark-800/70 dark:text-slate-200"
+                  class="flex flex-wrap items-center justify-between gap-2 border-b border-default bg-elevated/80 px-4 py-2 text-xs text-default"
                 >
                   <span>{{ t('docs.agentSetup.snippetKeyWarning') }}</span>
-                  <button
+                  <UButton
                     type="button"
-                    class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-primary px-3 py-1 text-[11.5px] font-medium text-inverted transition hover:bg-primary/90"
+                    color="primary"
+                    variant="solid"
+                    size="xs"
+                    icon="i-lucide-key-round"
+                    class="shrink-0 rounded-lg px-3 py-1 text-[11.5px] font-medium"
                     @click="requestFillKey"
                   >
-                    <Icon name="key" size="xs" />
-                    <span>{{ t('docs.agentSetup.snippetFillKeyBtn') }}</span>
-                  </button>
+                    {{ t('docs.agentSetup.snippetFillKeyBtn') }}
+                  </UButton>
                 </div>
 
-                <pre class="overflow-x-auto p-5 font-mono text-[13.5px] leading-7 text-slate-800 dark:text-slate-200"><code><template v-for="(seg, segIdx) in splitCodeForHighlight(snippet.code)" :key="segIdx"><button v-if="seg.isPlaceholder" type="button" class="mx-0.5 inline rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-primary underline decoration-primary/50 underline-offset-2 transition hover:bg-primary/20" @click="requestFillKey">{{ seg.text }}</button><template v-else>{{ seg.text }}</template></template></code></pre>
-                <p v-if="snippet.note" class="border-t border-slate-200 px-5 py-3 text-[13px] leading-6 text-slate-500 dark:border-dark-700 dark:text-slate-400">
+                <pre class="overflow-x-auto p-5 font-mono text-[13.5px] leading-7 text-default"><code><template v-for="(seg, segIdx) in splitCodeForHighlight(snippet.code)" :key="segIdx"><button v-if="seg.isPlaceholder" type="button" class="mx-0.5 inline rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-primary underline decoration-primary/50 underline-offset-2 transition-colors hover:bg-primary/20" @click="requestFillKey">{{ seg.text }}</button><template v-else>{{ seg.text }}</template></template></code></pre>
+                <p v-if="snippet.note" class="border-t border-default px-5 py-3 text-[13px] leading-6 text-muted">
                   {{ snippet.note }}
                 </p>
               </div>
@@ -1048,16 +1100,16 @@
 
         <!-- Mode C: Magpie 1-Click Panel for this Agent -->
         <div v-else-if="setupMode === 'magpie'" data-testid="agent-magpie-panel" class="max-w-3xl space-y-6">
-          <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-dark-700 dark:bg-dark-900/75">
+          <div class="rounded-2xl border border-default bg-default p-5 shadow-2xs dark:border-accented/85">
             <div class="flex flex-wrap items-start justify-between gap-4">
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2.5">
                   <AgentBrandIcon icon-key="magpie" size="sm" />
-                  <h3 class="text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+                  <h3 class="text-[18px] font-semibold text-highlighted">
                     {{ t('docs.agentSetup.magpieDetailTitle', { agent: activeAgent.name }) }}
                   </h3>
                 </div>
-                <p class="mt-1.5 text-[14.5px] leading-6 text-slate-600 dark:text-slate-300">
+                <p class="mt-1.5 text-[14.5px] leading-6 text-muted">
                   {{ t('docs.agentSetup.magpieDetailDesc', { siteName, agent: activeAgent.name }) }}
                 </p>
               </div>
@@ -1068,27 +1120,30 @@
                 v-if="hasLiveKey && magpieLinks.appUrl"
                 :href="magpieLinks.appUrl"
                 data-testid="agent-direct-magpie-import"
-                class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:opacity-90"
+                class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[14px] font-medium text-inverted shadow-xs transition-opacity hover:opacity-90"
                 @click="onMagpieDeeplinkClick(magpieLinks.appUrl, magpieLinks.webUrl)"
               >
                 <AgentBrandIcon icon-key="magpie" size="sm" />
                 <span>{{ t('connectHub.magpie.importBtn') }}</span>
               </a>
               <template v-else>
-                <button
+                <UButton
                   type="button"
+                  color="neutral"
+                  variant="solid"
+                  size="md"
+                  icon="i-lucide-key-round"
                   data-testid="agent-direct-magpie-fill-key"
-                  class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:opacity-90"
+                  class="h-10 rounded-full px-5 text-[14px] font-medium shadow-xs"
                   @click="requestFillKey"
                 >
-                  <Icon name="key" size="xs" />
-                  <span>{{ t('docs.agentSetup.magpieNeedKeyBtn') }}</span>
-                </button>
+                  {{ t('docs.agentSetup.magpieNeedKeyBtn') }}
+                </UButton>
                 <a
                   v-if="magpieLinksNoKey.appUrl"
                   :href="magpieLinksNoKey.appUrl"
                   data-testid="agent-direct-magpie-nokey"
-                  class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13.5px] font-medium text-default transition-colors hover:bg-muted"
                   @click="onMagpieDeeplinkClick(magpieLinksNoKey.appUrl, magpieLinksNoKey.webUrl)"
                 >
                   <span>{{ t('connectHub.magpie.importWithoutKeyBtn') }}</span>
@@ -1098,107 +1153,116 @@
                 :href="MAGPIE_DOWNLOAD_URL"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13.5px] font-medium text-default transition-colors hover:bg-muted"
               >
                 <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-                <Icon name="externalLink" size="xs" />
+                <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
               </a>
             </div>
 
             <div
               v-if="magpieFallback"
               data-testid="docs-magpie-fallback"
-              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/8 p-3.5 text-xs text-slate-700 dark:text-slate-200"
+              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/10 p-3.5 text-xs text-default"
             >
               <p class="leading-5">{{ t('connectHub.magpie.fallbackHint') }}</p>
               <div class="flex flex-wrap items-center gap-2">
                 <a
                   :href="magpieFallback.appUrl"
-                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-default bg-default px-3 text-xs font-medium text-highlighted transition-colors hover:bg-muted"
                   @click="onMagpieDeeplinkClick(magpieFallback.appUrl, magpieFallback.webUrl)"
                 >
                   <span>{{ t('connectHub.magpie.retryOpen') }}</span>
                 </a>
-                <button
+                <UButton
                   type="button"
-                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  class="min-h-8 rounded-lg px-3 text-xs font-medium"
                   @click="copyText('docs-magpie-deeplink', magpieFallback.appUrl)"
                 >
-                  <Icon :name="copiedId === 'docs-magpie-deeplink' ? 'check' : 'copy'" size="xs" />
-                  <span>{{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}</span>
-                </button>
+                  {{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}
+                </UButton>
                 <a
                   v-if="magpieFallback.webUrl"
                   :href="magpieFallback.webUrl"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-default bg-default px-3 text-xs font-medium text-default transition-colors hover:bg-muted"
                 >
                   <span>{{ t('connectHub.magpie.openWebImport') }}</span>
-                  <Icon name="externalLink" size="xs" />
+                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
               </div>
             </div>
           </div>
 
           <!-- Launch Command -->
-          <div class="overflow-hidden rounded-2xl border border-slate-200 bg-[#f8f9fb] dark:border-dark-700 dark:bg-dark-900">
-            <div class="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-dark-700">
-              <span class="font-mono text-xs text-slate-500">{{ t('docs.agentSetup.launchCommandLabel') }}</span>
-              <button
+          <div class="overflow-hidden rounded-2xl border border-default bg-muted/70 dark:border-accented/85 dark:bg-muted">
+            <div class="flex items-center justify-between border-b border-default bg-elevated/60 px-4 py-2.5">
+              <span class="font-mono text-xs text-muted">{{ t('docs.agentSetup.launchCommandLabel') }}</span>
+              <UButton
                 type="button"
-                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="copiedId === 'magpie-launch' ? 'i-lucide-check' : 'i-lucide-copy'"
+                class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('magpie-launch', activeAgent.launchCommand)"
               >
-                <Icon :name="copiedId === 'magpie-launch' ? 'check' : 'copy'" size="xs" />
-                <span>{{ copiedId === 'magpie-launch' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}</span>
-              </button>
+                {{ copiedId === 'magpie-launch' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}
+              </UButton>
             </div>
-            <pre class="overflow-x-auto p-4.5 font-mono text-[13.5px] leading-7 text-slate-800 dark:text-slate-200"><code>{{ activeAgent.launchCommand }}</code></pre>
+            <pre class="overflow-x-auto p-4.5 font-mono text-[13.5px] leading-7 text-default"><code>{{ activeAgent.launchCommand }}</code></pre>
           </div>
         </div>
 
         <!-- Mode B (SECONDARY): Compact Agent-Specific CC Switch 1-Click Panel (No Duplication with Overview) -->
         <div v-else data-testid="agent-ccswitch-panel" class="max-w-3xl space-y-6">
-          <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-dark-700 dark:bg-dark-900/75">
+          <div class="rounded-2xl border border-default bg-default p-5 shadow-2xs dark:border-accented/85">
             <div class="flex flex-wrap items-start justify-between gap-4">
               <div class="min-w-0 flex-1">
-                <h3 class="text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+                <h3 class="text-[18px] font-semibold text-highlighted">
                   {{ t('docs.agentSetup.ccsCompactTitle', { agent: activeAgent.name }) }}
                 </h3>
-                <p class="mt-1.5 text-[14.5px] leading-6 text-slate-600 dark:text-slate-300">
+                <p class="mt-1.5 text-[14.5px] leading-6 text-muted">
                   {{ activeAgent.ccSwitch.installNote }}
                 </p>
-                <p class="mt-1.5 text-[13.5px] leading-6 text-slate-500 dark:text-slate-400">
+                <p class="mt-1.5 text-[13.5px] leading-6 text-muted">
                   {{ t('docs.agentSetup.ccsCompactDesc') }}
                 </p>
               </div>
             </div>
 
             <div class="mt-5 flex flex-wrap items-center gap-3">
-              <button
+              <UButton
                 type="button"
+                color="primary"
+                variant="solid"
+                size="md"
+                icon="i-lucide-zap"
                 data-testid="agent-direct-ccs-import"
-                class="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+                class="h-10 rounded-xl px-5 text-[14px] font-medium shadow-xs"
                 @click="triggerDirectCcsImport"
               >
-                <Icon name="bolt" size="xs" />
-                <span>{{ hasLiveKey ? t('docs.agentSetup.ccsDirectImportBtn') : t('docs.agentSetup.ccsDirectImportNeedKeyBtn') }}</span>
-              </button>
+                {{ hasLiveKey ? t('docs.agentSetup.ccsDirectImportBtn') : t('docs.agentSetup.ccsDirectImportNeedKeyBtn') }}
+              </UButton>
               <router-link
                 :to="{
                   path: '/docs',
                   query: deviceQueryParam ? { page: 'agent-setup', device: deviceQueryParam } : { page: 'agent-setup' },
                   hash: '#site-ccswitch-workflow',
                 }"
-                class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13.5px] font-medium text-default transition-colors hover:bg-muted"
               >
                 <span>{{ t('docs.agentSetup.ccsViewFullWalkthrough') }}</span>
-                <Icon name="arrowRight" size="xs" />
+                <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
               </router-link>
             </div>
 
-            <p v-if="ccsImportFeedback" class="mt-3 text-xs font-medium text-emerald-700 dark:text-emerald-400" role="status">
+            <p v-if="ccsImportFeedback" class="mt-3 text-xs font-medium text-success" role="status">
               {{ ccsImportFeedback }}
             </p>
           </div>
@@ -1219,56 +1283,65 @@
           />
 
           <!-- Launch Command -->
-          <div class="overflow-hidden rounded-2xl border border-slate-200 bg-[#f8f9fb] dark:border-dark-700 dark:bg-dark-900">
-            <div class="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-dark-700">
-              <span class="font-mono text-xs text-slate-500">{{ t('docs.agentSetup.launchCommandLabel') }}</span>
-              <button
+          <div class="overflow-hidden rounded-2xl border border-default bg-muted/70 dark:border-accented/85 dark:bg-muted">
+            <div class="flex items-center justify-between border-b border-default bg-elevated/60 px-4 py-2.5">
+              <span class="font-mono text-xs text-muted">{{ t('docs.agentSetup.launchCommandLabel') }}</span>
+              <UButton
                 type="button"
-                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="copiedId === 'ccs-launch' ? 'i-lucide-check' : 'i-lucide-copy'"
+                class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('ccs-launch', activeAgent.launchCommand)"
               >
-                <Icon :name="copiedId === 'ccs-launch' ? 'check' : 'copy'" size="xs" />
-                <span>{{ copiedId === 'ccs-launch' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}</span>
-              </button>
+                {{ copiedId === 'ccs-launch' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}
+              </UButton>
             </div>
-            <pre class="overflow-x-auto p-4.5 font-mono text-[13.5px] leading-7 text-slate-800 dark:text-slate-200"><code>{{ activeAgent.launchCommand }}</code></pre>
+            <pre class="overflow-x-auto p-4.5 font-mono text-[13.5px] leading-7 text-default"><code>{{ activeAgent.launchCommand }}</code></pre>
           </div>
 
           <!-- Collapsible fallback if user needs manual fields in CC Switch -->
-          <details class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50">
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-[14px] font-medium text-slate-700 dark:text-slate-200">
+          <details class="agent-details group rounded-2xl border border-default bg-default">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-[14px] font-medium text-default">
               <span>{{ t('docs.agentSetup.ccsManualFieldsToggle') }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="divide-y divide-slate-200 border-t border-slate-200 dark:divide-dark-700 dark:border-dark-700">
+            <div class="divide-y divide-default border-t border-default">
               <div
                 v-for="row in ccSwitchFieldRows"
                 :key="row.key"
                 class="flex flex-wrap items-center justify-between gap-3 px-4.5 py-3 text-[13.5px]"
               >
-                <span class="w-32 shrink-0 font-medium text-slate-600 dark:text-slate-300">{{ row.label }}</span>
+                <span class="w-32 shrink-0 font-medium text-muted">{{ row.label }}</span>
                 <template v-if="row.key === 'key' && !hasLiveKey">
-                  <button
+                  <UButton
                     type="button"
-                    class="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1 text-xs font-medium text-primary transition hover:bg-primary/15"
+                    color="primary"
+                    variant="soft"
+                    size="xs"
+                    icon="i-lucide-key-round"
+                    class="rounded-lg px-3 py-1 text-xs font-medium"
                     @click="requestFillKey"
                   >
-                    <Icon name="key" size="xs" />
-                    <span>{{ t('docs.agentSetup.paramKeyMissingBtn') }}</span>
-                  </button>
+                    {{ t('docs.agentSetup.paramKeyMissingBtn') }}
+                  </UButton>
                 </template>
                 <template v-else>
-                  <code class="min-w-0 flex-1 truncate font-mono text-[13px] text-slate-900 dark:text-slate-100">{{ row.value }}</code>
-                  <button
+                  <code class="min-w-0 flex-1 truncate font-mono text-[13px] text-highlighted">{{ row.value }}</code>
+                  <UButton
                     v-if="row.copyable"
                     type="button"
-                    class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-dark-800 dark:hover:text-white"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :icon="copiedId === `ccs-field-${row.key}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    class="shrink-0 rounded-lg px-2.5 py-1 text-xs"
                     :aria-label="t('docs.agentSetup.copyValue')"
                     @click="copyText(`ccs-field-${row.key}`, row.key === 'key' ? liveApiKey.trim() : row.value)"
                   >
-                    <Icon :name="copiedId === `ccs-field-${row.key}` ? 'check' : 'copy'" size="xs" />
-                    <span>{{ copiedId === `ccs-field-${row.key}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                  </button>
+                    {{ copiedId === `ccs-field-${row.key}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                  </UButton>
                 </template>
               </div>
             </div>
@@ -1278,42 +1351,41 @@
 
       <!-- Verify & Example Prompts -->
       <section id="verify-connection" class="mb-16 scroll-mt-36">
-        <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.verifyTitle') }}
         </h2>
-        <p class="mt-2.5 max-w-2xl text-[15px] leading-7 text-slate-600 dark:text-slate-300">
+        <p class="mt-2.5 max-w-2xl text-[15px] leading-7 text-muted">
           {{ t('docs.agentSetup.verifyDesc') }}
         </p>
 
         <!-- Beginner-Friendly 1-Click In-Browser Connectivity Test -->
         <div
           data-testid="agent-browser-verify"
-          class="mt-5 mb-6 max-w-3xl rounded-xl border border-slate-200/80 bg-white p-5 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900"
+          class="mt-5 mb-6 max-w-3xl rounded-xl border border-default bg-default p-5 shadow-(--app-shadow-card) dark:border-accented/85"
         >
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0 flex-1">
-              <h3 class="text-[15px] font-semibold text-slate-950 dark:text-slate-50">
+              <h3 class="text-[15px] font-semibold text-highlighted">
                 {{ t('docs.agentSetup.verifyBrowserTestTitle') }}
               </h3>
-              <p class="mt-1 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+              <p class="mt-1 text-[13.5px] leading-6 text-muted">
                 {{ t('docs.agentSetup.verifyBrowserTestDesc') }}
               </p>
             </div>
-            <button
+            <UButton
               type="button"
+              :color="hasLiveKey ? 'primary' : 'neutral'"
+              :variant="hasLiveKey ? 'solid' : 'outline'"
+              size="md"
+              :icon="verifyRunning ? 'i-lucide-refresh-cw' : hasLiveKey ? 'i-lucide-play' : 'i-lucide-key-round'"
+              :ui="{ leadingIcon: verifyRunning ? 'animate-spin motion-reduce:animate-none' : '' }"
               data-testid="agent-browser-verify-btn"
               :disabled="verifyRunning"
-              class="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition disabled:opacity-60 sm:w-auto"
-              :class="hasLiveKey
-                ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
-                : 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-100 dark:hover:bg-dark-700'"
+              class="h-10 w-full shrink-0 justify-center rounded-xl px-4 text-[13.5px] font-medium sm:w-auto"
               @click="hasLiveKey ? runBrowserConnectivityTest() : requestFillKey()"
             >
-              <Icon :name="verifyRunning ? 'refresh' : hasLiveKey ? 'play' : 'key'" size="xs" :class="{ 'animate-spin': verifyRunning }" />
-              <span>
-                {{ verifyRunning ? t('docs.agentSetup.verifyBrowserTesting') : hasLiveKey ? t('docs.agentSetup.verifyBrowserTestBtn') : t('docs.agentSetup.verifyBrowserTestNeedKey') }}
-              </span>
-            </button>
+              {{ verifyRunning ? t('docs.agentSetup.verifyBrowserTesting') : hasLiveKey ? t('docs.agentSetup.verifyBrowserTestBtn') : t('docs.agentSetup.verifyBrowserTestNeedKey') }}
+            </UButton>
           </div>
 
           <div
@@ -1321,8 +1393,8 @@
             data-testid="agent-browser-verify-result"
             class="mt-4 rounded-xl border px-4 py-3 text-[13.5px] leading-6"
             :class="verifyResult.ok
-              ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
-              : 'border-rose-200 bg-rose-50/75 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'"
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-error/30 bg-error/10 text-error'"
             role="status"
           >
             {{ verifyResult.message }}
@@ -1331,64 +1403,73 @@
 
         <!-- Optional Terminal Verify Command (Cleanly Wrapped, Auto-Filled Key) -->
         <div v-if="activeVerifyCommand" class="mb-8 max-w-3xl">
-          <p class="mb-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p class="mb-2.5 text-xs font-medium text-muted">
             {{ t('docs.agentSetup.verifyTerminalFallbackLabel') }}
           </p>
-          <div class="overflow-hidden rounded-2xl border border-slate-200 bg-[#f8f9fb] dark:border-dark-700 dark:bg-dark-900">
-            <div class="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-dark-700">
-              <span class="font-mono text-xs text-slate-500">{{ currentOsLabel }}</span>
-              <button
+          <div class="overflow-hidden rounded-2xl border border-default bg-muted/70 dark:border-accented/85 dark:bg-muted">
+            <div class="flex items-center justify-between gap-2 border-b border-default bg-elevated/60 px-4 py-2.5">
+              <span class="font-mono text-xs text-muted">{{ currentOsLabel }}</span>
+              <UButton
                 type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="copiedId === 'agent-verify' ? 'i-lucide-check' : 'i-lucide-copy'"
                 data-testid="agent-copy-verify"
-                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('agent-verify', rawVerifyCommand)"
               >
-                <Icon :name="copiedId === 'agent-verify' ? 'check' : 'copy'" size="xs" />
-                <span>{{ copiedId === 'agent-verify' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}</span>
-              </button>
+                {{ copiedId === 'agent-verify' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}
+              </UButton>
             </div>
             <div
               v-if="!hasLiveKey && activeVerifyCommand.includes('YOUR_API_KEY')"
-              class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-100/80 px-4 py-2 text-xs text-slate-700 dark:border-dark-700 dark:bg-dark-800/70 dark:text-slate-200"
+              class="flex flex-wrap items-center justify-between gap-2 border-b border-default bg-elevated/80 px-4 py-2 text-xs text-default"
             >
               <span>{{ t('docs.agentSetup.snippetKeyWarning') }}</span>
-              <button
+              <UButton
                 type="button"
-                class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-primary px-3 py-1 text-[11.5px] font-medium text-inverted transition hover:bg-primary/90"
+                color="primary"
+                variant="solid"
+                size="xs"
+                icon="i-lucide-key-round"
+                class="shrink-0 rounded-lg px-3 py-1 text-[11.5px] font-medium"
                 @click="requestFillKey"
               >
-                <Icon name="key" size="xs" />
-                <span>{{ t('docs.agentSetup.snippetFillKeyBtn') }}</span>
-              </button>
+                {{ t('docs.agentSetup.snippetFillKeyBtn') }}
+              </UButton>
             </div>
-            <pre class="whitespace-pre-wrap break-all p-5 font-mono text-[13.5px] leading-7 text-slate-800 dark:text-slate-200"><code><template v-for="(seg, segIdx) in splitCodeForHighlight(activeVerifyCommand)" :key="segIdx"><button v-if="seg.isPlaceholder" type="button" class="mx-0.5 inline rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-primary underline decoration-primary/50 underline-offset-2 transition hover:bg-primary/20" @click="requestFillKey">{{ seg.text }}</button><template v-else>{{ seg.text }}</template></template></code></pre>
+            <pre class="whitespace-pre-wrap break-all p-5 font-mono text-[13.5px] leading-7 text-default"><code><template v-for="(seg, segIdx) in splitCodeForHighlight(activeVerifyCommand)" :key="segIdx"><button v-if="seg.isPlaceholder" type="button" class="mx-0.5 inline rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-primary underline decoration-primary/50 underline-offset-2 transition-colors hover:bg-primary/20" @click="requestFillKey">{{ seg.text }}</button><template v-else>{{ seg.text }}</template></template></code></pre>
           </div>
         </div>
 
-        <h3 class="mb-3.5 text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+        <h3 class="mb-3.5 text-[18px] font-semibold text-highlighted">
           {{ t('docs.agentSetup.examplePromptsTitle') }}
         </h3>
         <div class="max-w-3xl space-y-3">
           <div
             v-for="(prompt, pIdx) in activeAgent.examplePrompts"
             :key="pIdx"
-            class="flex items-start justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 dark:border-dark-700 dark:bg-dark-900/60"
+            class="flex items-start justify-between gap-4 rounded-2xl border border-default bg-default px-5 py-4"
           >
-            <p class="text-[15px] leading-7 text-slate-700 dark:text-slate-200">{{ prompt }}</p>
-            <button
+            <p class="text-[15px] leading-7 text-default">{{ prompt }}</p>
+            <UButton
               type="button"
-              class="inline-flex shrink-0 items-center gap-1 rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-dark-800 dark:hover:text-white"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              square
+              :icon="copiedId === `prompt-${pIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              class="shrink-0 justify-center rounded-lg p-2"
               :aria-label="t('docs.agentSetup.copyValue')"
               @click="copyText(`prompt-${pIdx}`, prompt)"
-            >
-              <Icon :name="copiedId === `prompt-${pIdx}` ? 'check' : 'copy'" size="xs" />
-            </button>
+            />
           </div>
         </div>
 
-        <div v-if="activeAgent.tips.length" class="mt-7 max-w-3xl rounded-2xl border border-blue-200/80 bg-blue-50/50 p-5 dark:border-blue-800/70 dark:bg-blue-500/10">
-          <h3 class="text-[15px] font-semibold text-blue-900 dark:text-blue-200">{{ t('docs.agentSetup.tipsTitle') }}</h3>
-          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[15px] leading-7 text-blue-800 dark:text-blue-200/90">
+        <div v-if="activeAgent.tips.length" class="mt-7 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10 p-5">
+          <h3 class="text-[15px] font-semibold text-highlighted">{{ t('docs.agentSetup.tipsTitle') }}</h3>
+          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[15px] leading-7 text-default">
             <li v-for="tip in activeAgent.tips" :key="tip">{{ tip }}</li>
           </ul>
         </div>
@@ -1396,20 +1477,20 @@
 
       <!-- FAQ -->
       <section v-if="activeAgent.faq.length" id="agent-faq" class="mb-14 scroll-mt-36">
-        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.faqTitle') }}
         </h2>
         <div class="max-w-3xl space-y-3">
           <details
             v-for="item in activeAgent.faq"
             :key="item.question"
-            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-details group rounded-2xl border border-default bg-default"
           >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-slate-900 dark:text-slate-100">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="border-t border-slate-100 px-5 py-4 text-[15px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300">
+            <div class="border-t border-default px-5 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
             </div>
           </details>
@@ -1418,20 +1499,20 @@
 
       <!-- Troubleshooting -->
       <section v-if="activeAgent.troubleshooting.length" id="agent-troubleshooting" class="mb-14 scroll-mt-36">
-        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.detailTroubleshootingTitle') }}
         </h2>
         <div class="max-w-3xl space-y-3">
           <details
             v-for="item in activeAgent.troubleshooting"
             :key="item.question"
-            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-details group rounded-2xl border border-default bg-default"
           >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-slate-900 dark:text-slate-100">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="border-t border-slate-100 px-5 py-4 text-[15px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300">
+            <div class="border-t border-default px-5 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
             </div>
           </details>
@@ -1439,8 +1520,8 @@
       </section>
 
       <!-- Other Agents -->
-      <section id="other-agents" class="mb-4 scroll-mt-36 border-t border-slate-200 pt-10 dark:border-dark-700">
-        <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+      <section id="other-agents" class="mb-4 scroll-mt-36 border-t border-default pt-10">
+        <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('docs.agentSetup.otherAgentsTitle') }}
         </h2>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -1448,20 +1529,20 @@
             v-for="other in otherAgents"
             :key="other.id"
             :to="agentLocation(other.id)"
-            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-900/50"
+            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-default bg-default p-5"
           >
             <div class="min-w-0">
               <div class="flex min-w-0 items-center gap-3">
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-default bg-muted">
                   <AgentBrandIcon :icon-key="other.iconKey" :platform="other.platform" size="md" />
                 </span>
-                <p class="truncate text-[16px] font-semibold text-slate-900 dark:text-slate-100">{{ other.name }}</p>
+                <p class="truncate text-[16px] font-semibold text-highlighted">{{ other.name }}</p>
               </div>
-              <p class="mt-3 line-clamp-2 text-[14px] leading-6 text-slate-500 dark:text-slate-400">{{ other.summary }}</p>
+              <p class="mt-3 line-clamp-2 text-[14px] leading-6 text-muted">{{ other.summary }}</p>
             </div>
-            <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+            <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
               <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-              <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+              <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
             </span>
           </router-link>
         </div>
@@ -1471,7 +1552,7 @@
     <!-- ==================== OVERVIEW: DESKTOP / MOBILE SPLIT ==================== -->
     <template v-else>
       <header class="mb-12 pb-2 sm:mb-16">
-        <p class="text-[14px] font-medium text-blue-600 dark:text-blue-400">
+        <p class="text-[14px] font-medium text-primary">
           {{ t('docs.category.integrations') }}
         </p>
 
@@ -1480,74 +1561,83 @@
           data-testid="agent-device-switcher"
           role="tablist"
           :aria-label="t('docs.agentSetup.deviceSwitcherLabel')"
-          class="mt-4 inline-grid w-full max-w-lg grid-cols-2 gap-1 rounded-2xl border border-slate-200/90 bg-slate-100/85 p-1 dark:border-dark-700 dark:bg-dark-900 sm:w-auto"
+          class="mt-4 inline-grid w-full max-w-lg grid-cols-2 gap-1 rounded-2xl border border-default bg-elevated/85 p-1 sm:w-auto"
         >
-          <button
+          <UButton
             type="button"
             role="tab"
+            color="neutral"
+            variant="ghost"
+            size="sm"
             data-testid="agent-device-desktop"
             :aria-selected="activeDevice === 'desktop'"
-            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug transition sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
+            class="min-h-11 justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
             :class="activeDevice === 'desktop'
-              ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80 dark:bg-dark-800 dark:text-white dark:ring-dark-600'
-              : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default'
+              : 'text-muted hover:text-highlighted'"
             @click="selectDeviceMode('desktop')"
           >
-            <Icon
-              name="computerDesktop"
-              size="sm"
-              class="shrink-0"
-              :class="activeDevice === 'desktop' ? 'text-primary' : 'text-slate-400 dark:text-slate-500'"
+            <UIcon
+              name="i-lucide-monitor"
+              class="size-4 shrink-0"
+              :class="activeDevice === 'desktop' ? 'text-primary' : 'text-dimmed'"
+              aria-hidden="true"
             />
             <span>{{ t('docs.agentSetup.deviceDesktopTab') }}</span>
-          </button>
-          <button
+          </UButton>
+          <UButton
             type="button"
             role="tab"
+            color="neutral"
+            variant="ghost"
+            size="sm"
             data-testid="agent-device-mobile"
             :aria-selected="activeDevice === 'mobile'"
-            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug transition sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
+            class="min-h-11 justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
             :class="activeDevice === 'mobile'
-              ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80 dark:bg-dark-800 dark:text-white dark:ring-dark-600'
-              : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default'
+              : 'text-muted hover:text-highlighted'"
             @click="selectDeviceMode('mobile')"
           >
-            <Icon
-              name="devicePhoneMobile"
-              size="sm"
-              class="shrink-0"
-              :class="activeDevice === 'mobile' ? 'text-primary' : 'text-slate-400 dark:text-slate-500'"
+            <UIcon
+              name="i-lucide-smartphone"
+              class="size-4 shrink-0"
+              :class="activeDevice === 'mobile' ? 'text-primary' : 'text-dimmed'"
+              aria-hidden="true"
             />
             <span>{{ t('docs.agentSetup.deviceMobileTab') }}</span>
-          </button>
+          </UButton>
         </div>
 
-        <h1 class="mt-4 text-balance text-[32px] font-semibold leading-[1.14] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[46px]">
+        <h1 class="mt-4 text-balance text-[32px] font-semibold leading-[1.14] tracking-[-0.03em] text-highlighted sm:text-[46px]">
           {{ activeDevice === 'mobile' ? t('docs.agentSetup.mobileTitle') : t('docs.agentSetup.title') }}
         </h1>
-        <p class="mt-4 max-w-2xl text-[16px] leading-[1.68] text-slate-600 dark:text-slate-300 sm:mt-5 sm:text-[19px]">
+        <p class="mt-4 max-w-2xl text-[16px] leading-[1.68] text-muted sm:mt-5 sm:text-[19px]">
           {{ activeDevice === 'mobile' ? t('docs.agentSetup.mobileSubtitle') : t('docs.agentSetup.subtitle') }}
         </p>
 
         <!-- Primary Actions -->
         <div class="mt-7 flex flex-wrap items-center gap-3 sm:mt-8 sm:gap-3.5" data-testid="agent-quick-actions">
-          <button
+          <UButton
             v-if="isAuthenticated"
             type="button"
+            color="primary"
+            variant="solid"
+            size="lg"
+            icon="i-lucide-key-round"
             data-testid="agent-overview-keys-cta"
-            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition hover:bg-primary/90 sm:px-6 sm:text-[15px]"
+            class="h-11 rounded-xl px-5 text-[14.5px] font-medium shadow-xs sm:px-6 sm:text-[15px]"
             @click="openInPageCreateKey"
           >
-            <Icon name="key" size="sm" />
-            <span>{{ t('docs.agentSetup.goCreateKeyAndImport') }}</span>
-          </button>
+            {{ t('docs.agentSetup.goCreateKeyAndImport') }}
+          </UButton>
           <router-link
             v-else
             :to="keysActionPath"
             data-testid="agent-overview-keys-cta"
-            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition hover:bg-primary/90 sm:px-6 sm:text-[15px]"
+            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90 sm:px-6 sm:text-[15px]"
           >
-            <Icon name="key" size="sm" />
+            <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
 
@@ -1557,77 +1647,80 @@
               :href="catalog.ccSwitchUrl"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[15px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+              class="inline-flex h-11 items-center gap-2 rounded-xl border border-default bg-default px-5 text-[15px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
             >
               <AgentBrandIcon icon-key="ccswitch" size="sm" />
               <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-              <Icon name="externalLink" size="xs" />
+              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
             </a>
             <a
               data-testid="agent-overview-download-magpie"
               :href="MAGPIE_DOWNLOAD_URL"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[15px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+              class="inline-flex h-11 items-center gap-2 rounded-xl border border-default bg-default px-5 text-[15px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
             >
               <AgentBrandIcon icon-key="magpie" size="sm" />
               <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-              <Icon name="externalLink" size="xs" />
+              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
             </a>
           </template>
           <router-link
             v-else
             :to="agentLocation('chatbox')"
             data-testid="agent-mobile-start-chatbox"
-            class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[14.5px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800 sm:text-[15px]"
+            class="inline-flex h-11 items-center gap-2 rounded-xl border border-default bg-default px-5 text-[14.5px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted sm:text-[15px]"
           >
             <AgentBrandIcon icon-key="chatbox" size="sm" />
             <span>{{ t('docs.agentSetup.mobilePrimaryStartChatbox') }}</span>
-            <Icon name="arrowRight" size="xs" />
+            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
         </div>
 
         <!-- Quiet Inline Secondary Links (always shows gateway origin on mobile too) -->
-        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-slate-500 dark:text-slate-400 sm:gap-x-6">
+        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-muted sm:gap-x-6">
           <router-link
             v-if="isAuthenticated"
             to="/keys"
             data-testid="agent-overview-manage-keys"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <Icon name="key" size="xs" />
+            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
           <router-link
             to="/model-plaza"
             data-testid="agent-quick-plaza"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <Icon name="grid" size="xs" />
+            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
           <router-link
             :to="usageActionPath"
             data-testid="agent-quick-usage"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <Icon name="chartBar" size="xs" />
+            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
-          <button
+          <UButton
             type="button"
+            color="neutral"
+            variant="ghost"
+            size="sm"
             data-testid="agent-copy-gateway"
-            class="inline-flex max-w-full flex-wrap items-center gap-1.5 text-left transition hover:text-slate-950 dark:hover:text-white"
+            class="max-w-full flex-wrap gap-1.5 p-0 text-left text-[14px] font-normal text-muted hover:bg-transparent hover:text-highlighted"
             :title="t('docs.agentSetup.copyValue')"
             @click="copyText('overview-origin', catalog.origin)"
           >
-            <Icon :name="copiedId === 'overview-origin' ? 'check' : 'copy'" size="xs" class="shrink-0" />
+            <UIcon :name="copiedId === 'overview-origin' ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3.5 shrink-0" aria-hidden="true" />
             <span class="shrink-0">{{ copiedId === 'overview-origin' ? t('docs.copied') : t('docs.agentSetup.copyGatewayUrl') }}</span>
             <code
               data-testid="agent-overview-origin-code"
-              class="break-all rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700 dark:bg-dark-800 dark:text-slate-300"
+              class="break-all rounded-md bg-elevated px-2 py-0.5 font-mono text-xs text-toned"
             >{{ catalog.origin }}</code>
-          </button>
+          </UButton>
         </div>
       </header>
 
@@ -1640,14 +1733,14 @@
           class="mb-16 scroll-mt-36"
         >
           <div class="flex flex-wrap items-center gap-2.5">
-            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
               {{ t('docs.agentSetup.mobileQuickstartTitle') }}
             </h2>
-            <span class="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+            <span class="rounded-md bg-success/10 px-2.5 py-1 text-xs font-medium text-success">
               {{ t('docs.agentSetup.mobileNoCcsBadge') }}
             </span>
           </div>
-          <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+          <p class="mt-2 text-[15px] leading-7 text-muted">
             {{ t('docs.agentSetup.mobileQuickstartSubtitle') }}
           </p>
 
@@ -1657,18 +1750,18 @@
               <li
                 v-for="step in catalog.mobileWorkflowSteps"
                 :key="step.step"
-                class="flex min-w-0 flex-col rounded-2xl border border-slate-200/85 bg-white p-4.5 shadow-2xs dark:border-dark-700/85 dark:bg-dark-900/75"
+                class="flex min-w-0 flex-col rounded-2xl border border-default bg-default p-4.5 shadow-2xs dark:border-accented/85"
               >
                 <div class="flex items-center gap-2.5">
                   <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary font-mono text-xs font-semibold text-inverted">
                     {{ step.step }}
                   </span>
-                  <h3 class="min-w-0 text-[15.5px] font-semibold leading-5 text-slate-950 dark:text-slate-50">
+                  <h3 class="min-w-0 text-[15.5px] font-semibold leading-5 text-highlighted">
                     {{ step.title }}
                   </h3>
                 </div>
-                <span class="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">{{ step.where }}</span>
-                <p class="mt-2 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                <span class="mt-2 text-xs font-medium text-primary">{{ step.where }}</span>
+                <p class="mt-2 text-[13.5px] leading-6 text-muted">
                   {{ step.description }}
                 </p>
               </li>
@@ -1689,12 +1782,12 @@
             />
 
             <!-- Quick-Copy Gateway URLs -->
-            <div class="rounded-2xl border border-slate-200/85 bg-white p-4 shadow-2xs dark:border-dark-700/85 dark:bg-dark-900/75 sm:p-5">
+            <div class="rounded-2xl border border-default bg-default p-4 shadow-2xs dark:border-accented/85 sm:p-5">
               <div class="mb-3">
-                <h3 class="text-[14.5px] font-semibold text-slate-950 dark:text-slate-50">
+                <h3 class="text-[14.5px] font-semibold text-highlighted">
                   {{ t('docs.agentSetup.mobileQuickUrlsTitle') }}
                 </h3>
-                <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <p class="mt-0.5 text-xs text-muted">
                   {{ t('docs.agentSetup.mobileQuickUrlsHint') }}
                 </p>
               </div>
@@ -1704,22 +1797,26 @@
                   :key="item.id"
                   class="flex min-w-0 flex-col justify-between gap-2 rounded-xl border p-3.5"
                   :class="item.warn
-                    ? 'border-amber-200/90 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10'
-                    : 'border-slate-200/80 bg-slate-50/70 dark:border-dark-700/80 dark:bg-dark-950/70'"
+                    ? 'border-warning/30 bg-warning/10'
+                    : 'border-default bg-muted/70'"
                 >
                   <div class="min-w-0">
-                    <span class="block text-xs font-medium text-slate-600 dark:text-slate-300">{{ item.label }}</span>
-                    <code class="mt-1.5 block break-all font-mono text-[13px] font-semibold text-slate-900 dark:text-slate-100">{{ item.url }}</code>
+                    <span class="block text-xs font-medium text-muted">{{ item.label }}</span>
+                    <code class="mt-1.5 block break-all font-mono text-[13px] font-semibold text-highlighted">{{ item.url }}</code>
                   </div>
-                  <button
+                  <UButton
                     type="button"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    block
+                    :icon="copiedId === `quick-url-${item.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
                     :data-testid="`mobile-quick-copy-${item.id}`"
-                    class="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                    class="min-h-10 justify-center rounded-xl px-3 text-xs font-medium"
                     @click="copyText(`quick-url-${item.id}`, item.url)"
                   >
-                    <Icon :name="copiedId === `quick-url-${item.id}` ? 'check' : 'copy'" size="xs" />
-                    <span>{{ copiedId === `quick-url-${item.id}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
-                  </button>
+                    {{ copiedId === `quick-url-${item.id}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}
+                  </UButton>
                 </div>
               </div>
             </div>
@@ -1730,14 +1827,14 @@
         <section id="mobile-apps" data-testid="mobile-apps-section" class="mb-16 scroll-mt-36">
           <div class="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+              <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
                 {{ t('docs.agentSetup.mobileAppsTitle') }}
               </h2>
-              <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+              <p class="mt-2 text-[15px] leading-7 text-muted">
                 {{ t('docs.agentSetup.mobileAppsSubtitle') }}
               </p>
             </div>
-            <span class="text-sm tabular-nums text-slate-400 dark:text-slate-500">
+            <span class="text-sm tabular-nums text-dimmed">
               {{ t('docs.agentSetup.matchedCount', { count: catalog.mobileAgents.length, total: catalog.mobileAgents.length }) }}
             </span>
           </div>
@@ -1748,22 +1845,22 @@
               :key="app.id"
               :to="agentLocation(app.id)"
               :data-testid="`mobile-agent-card-${app.id}`"
-              class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border bg-white p-5 dark:bg-dark-900/70 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:p-6"
+              class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border bg-default p-5 shadow-(--app-shadow-card) sm:p-6"
               :class="app.recommended
-                ? 'border-primary/45 ring-1 ring-primary/15 dark:border-primary/45'
-                : 'border-slate-200/90 dark:border-dark-700'"
+                ? 'border-primary/45 ring-1 ring-primary/15'
+                : 'border-default dark:border-accented/85'"
             >
               <div class="min-w-0">
                 <div class="flex items-start justify-between gap-3">
                   <div class="flex min-w-0 items-center gap-3">
-                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-default bg-muted">
                       <AgentBrandIcon :icon-key="app.iconKey" size="md" />
                     </span>
                     <div class="min-w-0">
-                      <h3 class="truncate text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50">
+                      <h3 class="truncate text-[18px] font-semibold tracking-[-0.015em] text-highlighted">
                         {{ app.name }}
                       </h3>
-                      <p class="mt-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <p class="mt-0.5 text-xs font-medium text-muted">
                         {{ app.platformsLabel }}
                       </p>
                     </div>
@@ -1777,30 +1874,30 @@
                     </span>
                     <span
                       v-else-if="app.openSource"
-                      class="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300"
+                      class="rounded-md bg-success/10 px-2 py-0.5 text-xs font-medium text-success"
                     >
                       {{ t('docs.agentSetup.mobileOpenSourceBadge') }}
                     </span>
                   </div>
                 </div>
 
-                <p class="mt-3.5 text-[14.5px] leading-6.5 text-slate-600 dark:text-slate-300">
+                <p class="mt-3.5 text-[14.5px] leading-6.5 text-muted">
                   {{ app.summary }}
                 </p>
 
-                <p class="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 dark:bg-dark-950/75 dark:text-slate-300">
+                <p class="mt-3 rounded-xl bg-muted px-3 py-2 text-xs leading-5 text-muted">
                   {{ app.cardHighlight }}
                 </p>
               </div>
 
               <div class="mt-4.5 flex items-center justify-between gap-3 pt-1">
-                <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+                <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
                   <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-                  <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+                  <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </span>
                 <span
                   v-if="app.statusBadge"
-                  class="truncate rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200"
+                  class="truncate rounded-md bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
                 >
                   {{ app.statusBadge }}
                 </span>
@@ -1812,10 +1909,10 @@
         <!-- Mobile Section 3: 4x3 Protocol Base URL Matrix -->
         <section id="mobile-protocols" data-testid="mobile-protocols-section" class="mb-16 scroll-mt-36">
           <div class="mb-6">
-            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
               {{ t('docs.agentSetup.mobileProtocolsTitle') }}
             </h2>
-            <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+            <p class="mt-2 text-[15px] leading-7 text-muted">
               {{ t('docs.agentSetup.mobileProtocolsSubtitle') }}
             </p>
           </div>
@@ -1830,20 +1927,20 @@
 
         <!-- Mobile Section 4: Mobile-Specific FAQ & Pitfalls -->
         <section id="mobile-faq" data-testid="mobile-faq-section" class="mb-6 scroll-mt-36">
-          <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+          <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
             {{ t('docs.agentSetup.mobileFaqTitle') }}
           </h2>
           <div class="space-y-3">
             <details
               v-for="item in catalog.mobileGlobalFaq"
               :key="item.question"
-              class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/55"
+              class="agent-details group rounded-2xl border border-default bg-default"
             >
-              <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[15.5px] font-medium text-slate-950 dark:text-slate-100 sm:px-6 sm:py-4.5 sm:text-[16px]">
+              <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[15.5px] font-medium text-highlighted sm:px-6 sm:py-4.5 sm:text-[16px]">
                 <span>{{ item.question }}</span>
-                <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+                <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
               </summary>
-              <div class="border-t border-slate-100 px-5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-6 sm:text-[15px]">
+              <div class="border-t border-default px-5 py-4 text-[14.5px] leading-7 text-muted sm:px-6 sm:text-[15px]">
                 {{ item.answer }}
               </div>
             </details>
@@ -1861,10 +1958,10 @@
       >
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 class="text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+            <h2 class="text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-highlighted sm:text-[32px]">
               {{ t('docs.agentSetup.workflowSectionTitle') }}
             </h2>
-            <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+            <p class="mt-2 text-[15px] leading-7 text-muted">
               {{ t('docs.agentSetup.workflowSectionSubtitle') }}
             </p>
           </div>
@@ -1882,28 +1979,28 @@
                 type="button"
                 :data-testid="`workflow-step-${idx + 1}`"
                 :aria-pressed="activeWorkflowStep === idx"
-                class="group flex h-full w-full flex-col rounded-xl border p-4 text-left transition"
+                class="group flex h-full w-full flex-col rounded-xl border p-4 text-left transition-colors"
                 :class="activeWorkflowStep === idx
-                  ? 'border-primary/60 bg-primary/[0.06] shadow-xs dark:border-primary/50 dark:bg-primary/10'
-                  : 'border-slate-200/80 bg-white hover:border-slate-300 dark:border-dark-700/80 dark:bg-dark-900 dark:hover:border-dark-600'"
+                  ? 'border-primary/60 bg-primary/10 shadow-xs'
+                  : 'border-default bg-default hover:border-accented'"
                 @click="activeWorkflowStep = idx"
               >
                 <div class="flex items-center gap-2.5">
                   <span
-                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-semibold transition"
+                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-semibold transition-colors"
                     :class="activeWorkflowStep === idx
                       ? 'bg-primary text-inverted'
-                      : 'bg-slate-100 text-slate-500 dark:bg-dark-800 dark:text-slate-400'"
+                      : 'bg-elevated text-muted'"
                   >
                     {{ step.step }}
                   </span>
-                  <h3 class="min-w-0 text-[15px] font-semibold leading-5 text-slate-950 dark:text-slate-50">
+                  <h3 class="min-w-0 text-[15px] font-semibold leading-5 text-highlighted">
                     {{ step.title }}
                   </h3>
                 </div>
                 <p
                   class="mt-2.5 text-[13px] leading-5.5 transition-colors"
-                  :class="activeWorkflowStep === idx ? 'text-slate-700 dark:text-slate-200' : 'text-slate-500 dark:text-slate-400'"
+                  :class="activeWorkflowStep === idx ? 'text-default' : 'text-muted'"
                 >
                   {{ step.description }}
                 </p>
@@ -1931,23 +2028,23 @@
           <!-- Direct Magpie 1-Click Desktop Import Card (shares liveApiKey with DocsApiKeyBar above) -->
           <div
             data-testid="docs-magpie-card"
-            class="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-dark-700 dark:bg-dark-900/80 sm:p-6"
+            class="rounded-2xl border border-default bg-default p-5 shadow-2xs dark:border-accented/85 sm:p-6"
           >
             <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2.5">
                   <AgentBrandIcon icon-key="magpie" size="sm" />
-                  <h3 class="text-[16px] font-semibold text-slate-950 dark:text-slate-50">
+                  <h3 class="text-[16px] font-semibold text-highlighted">
                     {{ t('docs.agentSetup.magpieOverviewTitle') }}
                   </h3>
                   <span
                     v-if="hasLiveKey"
-                    class="inline-flex items-center rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                    class="inline-flex items-center rounded-full bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success"
                   >
                     {{ t('docs.agentSetup.paramKeyAutoFilled') }}
                   </span>
                 </div>
-                <p class="mt-1.5 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                <p class="mt-1.5 text-[13.5px] leading-6 text-muted">
                   {{ t('docs.agentSetup.magpieOverviewDesc', { siteName }) }}
                 </p>
               </div>
@@ -1957,27 +2054,30 @@
                   v-if="hasLiveKey && magpieLinks.appUrl"
                   :href="magpieLinks.appUrl"
                   data-testid="docs-magpie-import-link"
-                  class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition hover:opacity-90"
+                  class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90"
                   @click="onMagpieDeeplinkClick(magpieLinks.appUrl, magpieLinks.webUrl)"
                 >
                   <AgentBrandIcon icon-key="magpie" size="sm" />
                   <span>{{ t('connectHub.magpie.importBtn') }}</span>
                 </a>
                 <template v-else>
-                  <button
+                  <UButton
                     type="button"
+                    color="neutral"
+                    variant="solid"
+                    size="md"
+                    icon="i-lucide-key-round"
                     data-testid="docs-magpie-fill-key"
-                    class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition hover:opacity-90"
+                    class="h-10 rounded-full px-5 text-[13.5px] font-medium"
                     @click="isAuthenticated ? openInPageCreateKey() : requestFillKey()"
                   >
-                    <Icon name="key" size="xs" />
-                    <span>{{ t('docs.agentSetup.magpieNeedKeyBtn') }}</span>
-                  </button>
+                    {{ t('docs.agentSetup.magpieNeedKeyBtn') }}
+                  </UButton>
                   <a
                     v-if="magpieLinksNoKey.appUrl"
                     :href="magpieLinksNoKey.appUrl"
                     data-testid="docs-magpie-import-nokey"
-                    class="inline-flex h-10 items-center rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                    class="inline-flex h-10 items-center rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-default transition-colors hover:bg-muted"
                     @click="onMagpieDeeplinkClick(magpieLinksNoKey.appUrl, magpieLinksNoKey.webUrl)"
                   >
                     {{ t('connectHub.magpie.importWithoutKeyBtn') }}
@@ -1987,10 +2087,10 @@
                   v-if="isAuthenticated"
                   to="/connect/magpie"
                   data-testid="docs-magpie-console-link"
-                  class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                  class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
                 >
                   <span>{{ t('docs.agentSetup.magpieOpenConsoleLink') }}</span>
-                  <Icon name="arrowRight" size="xs" />
+                  <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
                 </router-link>
               </div>
             </div>
@@ -1998,34 +2098,37 @@
             <div
               v-if="magpieFallback"
               data-testid="docs-magpie-fallback"
-              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/8 p-3.5 text-xs text-slate-700 dark:text-slate-200"
+              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/10 p-3.5 text-xs text-default"
             >
               <p class="leading-5">{{ t('connectHub.magpie.fallbackHint') }}</p>
               <div class="flex flex-wrap items-center gap-2">
                 <a
                   :href="magpieFallback.appUrl"
-                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-default bg-default px-3 text-xs font-medium text-highlighted transition-colors hover:bg-muted"
                   @click="onMagpieDeeplinkClick(magpieFallback.appUrl, magpieFallback.webUrl)"
                 >
                   <span>{{ t('connectHub.magpie.retryOpen') }}</span>
                 </a>
-                <button
+                <UButton
                   type="button"
-                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  class="min-h-8 rounded-lg px-3 text-xs font-medium"
                   @click="copyText('docs-magpie-deeplink', magpieFallback.appUrl)"
                 >
-                  <Icon :name="copiedId === 'docs-magpie-deeplink' ? 'check' : 'copy'" size="xs" />
-                  <span>{{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}</span>
-                </button>
+                  {{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}
+                </UButton>
                 <a
                   v-if="magpieFallback.webUrl"
                   :href="magpieFallback.webUrl"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-default bg-default px-3 text-xs font-medium text-default transition-colors hover:bg-muted"
                 >
                   <span>{{ t('connectHub.magpie.openWebImport') }}</span>
-                  <Icon name="externalLink" size="xs" />
+                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
               </div>
             </div>
@@ -2033,9 +2136,9 @@
 
           <!-- Full-Width Live Interactive CC Switch Simulator (Zero Static Screenshots) -->
           <div class="min-w-0">
-            <div class="rounded-3xl border border-slate-200/90 bg-gradient-to-b from-slate-50/95 to-slate-100/60 p-4 dark:border-dark-700 dark:from-dark-900/90 dark:to-dark-950/90 sm:p-5">
+            <div class="rounded-3xl border border-default bg-gradient-to-b from-muted/95 to-elevated/60 p-4 dark:border-accented/85 sm:p-5">
               <div class="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
-                <span class="font-mono text-xs font-medium tracking-wide text-slate-500 dark:text-slate-400">
+                <span class="font-mono text-xs font-medium tracking-wide text-muted">
                   STEP {{ activeWorkflowItem.step }} · {{ activeWorkflowItem.where }}
                 </span>
               </div>
@@ -2055,7 +2158,7 @@
               />
 
               <div class="mt-4 flex flex-wrap items-center justify-between gap-3 px-1">
-                <span class="min-w-0 flex-1 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                <span class="min-w-0 flex-1 text-[13.5px] leading-6 text-muted">
                   {{ t('docs.agentSetup.overviewDemoCaption') }}
                 </span>
                 <a
@@ -2063,59 +2166,65 @@
                   :href="catalog.ccSwitchUrl"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
                 >
                   <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-                  <Icon name="externalLink" size="xs" />
+                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
                 <template v-else-if="activeWorkflowStep === 1">
-                  <button
+                  <UButton
                     v-if="isAuthenticated"
                     type="button"
+                    color="primary"
+                    variant="solid"
+                    size="md"
+                    icon="i-lucide-key-round"
                     data-testid="overview-step-create-key"
-                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+                    class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
                     @click="openInPageCreateKey"
                   >
-                    <Icon name="key" size="xs" />
-                    <span>{{ t('docs.agentSetup.overviewCreateRealKeyBtn') }}</span>
-                  </button>
+                    {{ t('docs.agentSetup.overviewCreateRealKeyBtn') }}
+                  </UButton>
                   <router-link
                     v-else
                     :to="keysActionPath"
                     data-testid="overview-step-create-key"
-                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
                   >
-                    <Icon name="key" size="xs" />
+                    <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
                     <span>{{ t('docs.agentSetup.signInForKey') }}</span>
                   </router-link>
                 </template>
                 <template v-else-if="activeWorkflowStep === 2">
-                  <button
+                  <UButton
                     v-if="hasLiveKey || isAuthenticated"
                     type="button"
+                    color="primary"
+                    variant="solid"
+                    size="md"
+                    icon="i-lucide-zap"
                     data-testid="overview-step-import-ccs"
-                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+                    class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
                     @click="triggerOverviewCcsImport"
                   >
-                    <Icon name="bolt" size="xs" />
-                    <span>{{ t('docs.agentSetup.overviewImportRealCcsBtn') }}</span>
-                  </button>
+                    {{ t('docs.agentSetup.overviewImportRealCcsBtn') }}
+                  </UButton>
                   <router-link
                     v-else
                     :to="keysActionPath"
                     data-testid="overview-step-import-ccs"
-                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+                    class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
                   >
-                    <Icon name="bolt" size="xs" />
+                    <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
                     <span>{{ t('docs.agentSetup.overviewLoginImportCcsBtn') }}</span>
                   </router-link>
                 </template>
                 <router-link
                   v-else
                   :to="usageActionPath"
-                  class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
                 >
-                  <Icon name="chartBar" size="xs" />
+                  <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
                   <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
                 </router-link>
               </div>
@@ -2128,35 +2237,35 @@
       <section id="pick-your-agent" class="mb-20 scroll-mt-36">
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 class="text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+            <h2 class="text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-highlighted sm:text-[32px]">
               {{ t('docs.agentSetup.pickTitle') }}
             </h2>
-            <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+            <p class="mt-2 text-[15px] leading-7 text-muted">
               {{ t('docs.agentSetup.pickDescription') }}
             </p>
           </div>
-          <span class="text-sm tabular-nums text-slate-400 dark:text-slate-500">
+          <span class="text-sm tabular-nums text-dimmed">
             {{ t('docs.agentSetup.matchedCount', { count: filteredAgents.length, total: catalog.agents.length }) }}
           </span>
         </div>
 
         <!-- Filter Tabs -->
         <div class="mt-6 flex flex-wrap items-center gap-2.5" role="group" :aria-label="t('docs.agentSetup.filterByWorkflow')">
-          <button
+          <UButton
             v-for="filter in workflowFilters"
             :key="filter.key"
             type="button"
+            :color="activeFilter === filter.key ? 'primary' : 'neutral'"
+            :variant="activeFilter === filter.key ? 'solid' : 'outline'"
+            size="md"
             :data-testid="`agent-filter-${filter.key}`"
             :aria-pressed="activeFilter === filter.key"
-            class="inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-[13.5px] font-medium transition"
-            :class="activeFilter === filter.key
-              ? 'border-primary bg-primary text-inverted shadow-xs'
-              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-300 dark:hover:text-white'"
+            class="h-10 gap-2 rounded-xl px-4 text-[13.5px] font-medium"
             @click="activeFilter = filter.key"
           >
             <span>{{ filter.label }}</span>
             <span class="tabular-nums opacity-75">{{ filter.count }}</span>
-          </button>
+          </UButton>
         </div>
 
         <!-- Agent cards grid -->
@@ -2166,69 +2275,72 @@
             :key="agent.id"
             :to="agentLocation(agent.id)"
             :data-testid="`agent-card-${agent.id}`"
-            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-6 dark:border-dark-700 dark:bg-dark-900/70 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:p-7"
+            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-default bg-default p-6 shadow-(--app-shadow-card) dark:border-accented/85 sm:p-7"
           >
             <div class="min-w-0">
               <div class="flex items-center justify-between gap-3">
                 <div class="flex min-w-0 items-center gap-3.5">
-                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-default bg-muted">
                     <AgentBrandIcon :icon-key="agent.iconKey" :platform="agent.platform" size="md" />
                   </span>
-                  <h3 class="truncate text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50">
+                  <h3 class="truncate text-[18px] font-semibold tracking-[-0.015em] text-highlighted">
                     {{ agent.name }}
                   </h3>
                 </div>
                 <span
                   v-if="agent.ccSwitch.supported"
-                  class="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300"
+                  class="shrink-0 rounded-md bg-success/10 px-2 py-0.5 text-xs font-medium text-success"
                 >
                   {{ t('docs.agentSetup.ccsImportBadge') }}
                 </span>
               </div>
 
-              <p class="mt-4 text-[15px] leading-7 text-slate-600 dark:text-slate-300">
+              <p class="mt-4 text-[15px] leading-7 text-muted">
                 {{ agent.summary }}
               </p>
             </div>
 
             <div class="mt-5 flex items-center justify-between gap-3">
-              <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+              <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
                 <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-                <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+                <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </span>
             </div>
           </router-link>
         </div>
 
-        <div v-else class="mt-7 rounded-2xl border border-dashed border-slate-300 p-10 text-center dark:border-dark-700">
-          <p class="text-[15px] text-slate-500 dark:text-slate-400">{{ t('docs.agentSetup.noMatchingAgents') }}</p>
-          <button
+        <div v-else class="mt-7 rounded-2xl border border-dashed border-accented p-10 text-center">
+          <p class="text-[15px] text-muted">{{ t('docs.agentSetup.noMatchingAgents') }}</p>
+          <UButton
             type="button"
+            color="neutral"
+            variant="outline"
+            size="md"
             data-testid="agent-clear-filter"
-            class="mt-4 inline-flex h-10 items-center rounded-xl border border-slate-200 px-5 text-[14px] font-medium text-slate-700 hover:bg-slate-50 dark:border-dark-700 dark:text-slate-200 dark:hover:bg-dark-800"
+            class="mt-4 h-10 rounded-xl px-5 text-[14px] font-medium"
             @click="activeFilter = 'all'"
           >
             {{ t('docs.agentSetup.clearFilter') }}
-          </button>
+          </UButton>
         </div>
       </section>
 
       <!-- Section 3: Collapsible Reference Table & FAQ -->
       <section id="troubleshooting" class="mb-6 scroll-mt-36">
-        <h2 class="mb-6 text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+        <h2 class="mb-6 text-[26px] font-semibold leading-[1.18] tracking-[-0.025em] text-highlighted sm:text-[32px]">
           {{ t('docs.agentSetup.troubleshootingTitle') }}
         </h2>
 
         <div class="space-y-3">
           <!-- Collapsible Quick-Reference Compare Table -->
-          <details class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/55">
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-slate-950 dark:text-slate-100">
+          <details class="agent-details group rounded-2xl border border-default bg-default">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-highlighted">
               <span>{{ t('docs.agentSetup.compareTitle') }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="overflow-x-auto border-t border-slate-200 dark:border-dark-700">
+            <div class="overflow-x-auto border-t border-default">
               <table class="w-full min-w-[760px] border-collapse text-left text-[14px]" data-testid="agent-compare-table">
-                <thead class="bg-slate-50 text-xs text-slate-500 dark:bg-dark-900 dark:text-slate-400">
+                <thead class="bg-muted text-xs text-muted">
                   <tr>
                     <th class="whitespace-nowrap px-6 py-4 font-medium">{{ t('docs.agentSetup.colAgent') }}</th>
                     <th class="whitespace-nowrap px-6 py-4 font-medium">{{ t('docs.agentSetup.colSiteGroup') }}</th>
@@ -2240,29 +2352,29 @@
                   <tr
                     v-for="agent in catalog.agents"
                     :key="agent.id"
-                    class="border-t border-slate-200 transition hover:bg-slate-50/70 dark:border-dark-700 dark:hover:bg-dark-900/50"
+                    class="border-t border-default transition-colors hover:bg-muted/70"
                   >
                     <td class="whitespace-nowrap px-6 py-4 font-medium">
-                      <router-link :to="agentLocation(agent.id)" class="inline-flex items-center gap-2.5 whitespace-nowrap text-blue-600 hover:underline dark:text-blue-400">
+                      <router-link :to="agentLocation(agent.id)" class="inline-flex items-center gap-2.5 whitespace-nowrap text-primary hover:underline">
                         <AgentBrandIcon :icon-key="agent.iconKey" :platform="agent.platform" size="sm" />
                         <span>{{ agent.name }}</span>
                       </router-link>
                     </td>
-                    <td class="whitespace-nowrap px-6 py-4 text-slate-600 dark:text-slate-300">
+                    <td class="whitespace-nowrap px-6 py-4 text-muted">
                       {{ agent.siteGroupAdvice }}
                     </td>
                     <td class="whitespace-nowrap px-6 py-4 text-[13px]">
                       <span
                         v-if="agent.ccSwitch.supported"
-                        class="inline-flex items-center gap-1 whitespace-nowrap font-medium text-emerald-700 dark:text-emerald-400"
+                        class="inline-flex items-center gap-1 whitespace-nowrap font-medium text-success"
                       >
-                        <Icon name="bolt" size="xs" />
+                        <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
                         {{ agent.ccSwitch.appIds.join(', ') }}
                       </span>
-                      <span v-else class="whitespace-nowrap text-slate-400">{{ t('docs.agentSetup.inAppSettings') }}</span>
+                      <span v-else class="whitespace-nowrap text-dimmed">{{ t('docs.agentSetup.inAppSettings') }}</span>
                     </td>
                     <td class="whitespace-nowrap px-6 py-4">
-                      <code class="whitespace-nowrap font-mono text-[13px] text-slate-600 dark:text-slate-300">{{ agent.baseUrl }}</code>
+                      <code class="whitespace-nowrap font-mono text-[13px] text-toned">{{ agent.baseUrl }}</code>
                     </td>
                   </tr>
                 </tbody>
@@ -2273,13 +2385,13 @@
           <details
             v-for="item in catalog.globalTroubleshooting"
             :key="item.question"
-            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/55"
+            class="agent-details group rounded-2xl border border-default bg-default"
           >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-slate-950 dark:text-slate-100">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <div class="border-t border-slate-100 px-6 py-4 text-[15px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300">
+            <div class="border-t border-default px-6 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
             </div>
           </details>
@@ -2294,7 +2406,6 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import Icon from '@/components/icons/Icon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import AgentMobileProtocolMatrix from '@/components/docs/AgentMobileProtocolMatrix.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
@@ -3306,7 +3417,7 @@ onBeforeUnmount(() => {
 @media (hover: hover) and (pointer: fine) {
   .agent-card-interactive:hover {
     transform: translateY(-2px);
-    border-color: rgb(59 130 246 / 0.5);
+    border-color: color-mix(in oklab, var(--ui-primary) 50%, transparent);
     box-shadow: var(--app-shadow-card);
   }
 }

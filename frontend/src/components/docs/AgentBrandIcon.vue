@@ -115,7 +115,7 @@
   <!-- OpenCode mark -->
   <svg
     v-else-if="iconKey === 'opencode'"
-    :class="[sizeClass, 'text-slate-900 dark:text-slate-100']"
+    :class="[sizeClass, 'text-highlighted']"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
@@ -128,7 +128,7 @@
   <!-- Cursor mark -->
   <svg
     v-else-if="iconKey === 'cursor'"
-    :class="[sizeClass, 'text-slate-900 dark:text-slate-100']"
+    :class="[sizeClass, 'text-highlighted']"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
@@ -225,7 +225,7 @@
   <!-- Fallback terminal mark -->
   <svg
     v-else
-    :class="[sizeClass, 'text-slate-600 dark:text-slate-300']"
+    :class="[sizeClass, 'text-toned']"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"

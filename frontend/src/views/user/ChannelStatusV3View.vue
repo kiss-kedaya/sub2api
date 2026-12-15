@@ -75,8 +75,8 @@
         </template>
       </UserPageHeader>
       <VendorStatusBanner @open-drawer="vendorDrawerOpen = true" />
-      <section class="signal-channel-toolbar flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-default px-3 py-2.5 shadow-(--app-shadow-card) ring ring-default sm:px-4">
-        <div class="channel-range-switch rounded-lg" role="group" :aria-label="t('channelMonitorV2.timeRange')">
+      <section class="signal-channel-toolbar flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-default bg-default px-3 py-2.5 shadow-(--app-shadow-card) dark:border-accented/85 sm:px-4">
+        <div class="channel-range-switch rounded-xl" role="group" :aria-label="t('channelMonitorV2.timeRange')">
           <button v-for="option in ranges" :key="option.value" type="button" :aria-pressed="filter.range === option.value" @click="setRange(option.value)">{{ option.label }}</button>
         </div>
         <span class="text-xs text-muted">{{ t('channelMonitorV3.description') }}</span>
@@ -101,7 +101,7 @@
       </div>
 
       <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-        <div v-for="i in 6" :key="i" class="h-60 animate-pulse rounded-[20px] bg-elevated motion-reduce:animate-none" />
+        <div v-for="i in 6" :key="i" class="h-60 animate-pulse rounded-xl border border-default/60 bg-elevated dark:border-accented/60 motion-reduce:animate-none" />
       </div>
       <div v-else-if="loading && !hasLoadedOnce" class="min-h-72" aria-busy="true" />
       <EmptyState v-else-if="rows.length === 0" :title="t('channelMonitorV3.emptyTitle')" :description="t('channelMonitorV3.emptyDescription')" />

@@ -8,7 +8,7 @@
       </span>
       <span v-else></span>
       <span v-if="verifying" role="status" class="flex shrink-0 items-center gap-1.5">
-        <span class="h-3.5 w-3.5 animate-spin rounded-full border-b-2 border-primary-500"></span>
+        <span class="h-3.5 w-3.5 animate-spin rounded-full border-b-2 border-primary"></span>
         {{ t('common.verifying') }}
       </span>
     </div>
@@ -24,7 +24,7 @@
     <!-- 账号维度限速：60 秒窗口内第 6 次提交或服务端 429 后禁用并倒计时 -->
     <p
       v-if="remainingSeconds > 0"
-      class="text-center text-sm font-medium text-amber-600 dark:text-amber-400"
+      class="text-center text-sm font-medium text-warning"
       data-testid="totp-login-rate-limit"
     >
       {{ t('profile.totp.loginRateLimited', { seconds: remainingSeconds }) }}

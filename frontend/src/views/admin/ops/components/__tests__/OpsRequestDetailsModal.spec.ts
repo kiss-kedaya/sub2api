@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { OpsDashboardOverview } from '@/api/admin/ops'
-import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import OpsDashboardHeader from '../OpsDashboardHeader.vue'
 import OpsRequestDetailsModal from '../OpsRequestDetailsModal.vue'
 
@@ -50,8 +50,9 @@ describe('Ops request latency details', () => {
   })
 
   it('opens the TTFT card with first-token sorting and successful requests', async () => {
-    const wrapper = shallowMount(OpsDashboardHeader, {
+    const wrapper = mount(OpsDashboardHeader, {
       props: { overview: {} as OpsDashboardOverview, platform: '', groupId: null, timeRange: '1h', queryMode: 'auto', loading: false, lastUpdated: null },
+      global: { stubs: { Select: true, BaseDialog: true, HelpTooltip: true } },
     })
     await flushPromises()
     const button = wrapper.findAll('button').find((item) =>

@@ -12,10 +12,10 @@
         @change="handleCheckboxChange"
       />
       <div class="min-w-0 flex-1">
-        <p class="text-[13px] leading-5 text-gray-600 dark:text-dark-300">
+        <p class="text-[13px] leading-5 text-muted">
           <label
             for="login-agreement-consent"
-            class="cursor-pointer text-gray-700 dark:text-dark-200"
+            class="cursor-pointer text-default"
           >
             {{ t('legal.loginAgreementPrompt.checkboxPrefix') }}
           </label>
@@ -24,7 +24,7 @@
               :to="documentRoute(doc)"
               target="_blank"
               rel="noopener noreferrer"
-              class="font-medium text-primary-600 underline-offset-4 transition hover:text-primary-700 hover:underline dark:text-primary-300 dark:hover:text-primary-200"
+              class="font-medium text-primary underline-offset-4 transition-colors hover:underline"
             >
               {{ doc.title }}
             </RouterLink>
@@ -37,23 +37,26 @@
 
   <div
     v-else-if="!accepted && documents.length > 0"
-    class="rounded-lg border border-primary-100 bg-primary-50/70 p-3 text-sm text-primary-900 dark:border-primary-500/20 dark:bg-primary-500/10 dark:text-primary-100"
+    class="rounded-xl border border-primary/20 bg-primary/10 p-3 text-sm text-highlighted"
   >
     <div class="flex items-start gap-3">
-      <Icon name="shield" size="sm" class="mt-0.5 flex-shrink-0 text-primary-600 dark:text-primary-300" />
+      <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
       <div class="min-w-0 flex-1">
         <p class="font-medium">{{ t('legal.loginAgreementPrompt.noticeTitle') }}</p>
-        <p class="mt-1 text-primary-700 dark:text-primary-200/80">
+        <p class="mt-1 text-toned">
           {{ t('legal.loginAgreementPrompt.noticeDescription') }}
         </p>
       </div>
-      <button
+      <UButton
         type="button"
-        class="flex-shrink-0 rounded-md bg-primary-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-primary-700"
+        color="primary"
+        variant="solid"
+        size="xs"
+        class="shrink-0"
         @click="emit('open')"
       >
         {{ t('legal.loginAgreementPrompt.viewTerms') }}
-      </button>
+      </UButton>
     </div>
   </div>
 
@@ -61,27 +64,27 @@
     <Transition name="agreement-fade">
       <div
         v-if="dialogVisible"
-        class="fixed inset-0 z-140 flex items-center justify-center overflow-y-auto bg-gray-950/60 p-4 backdrop-blur-xs"
+        class="fixed inset-0 z-140 flex items-center justify-center overflow-y-auto bg-[rgb(9_9_11/0.6)] p-4 backdrop-blur-xs"
       >
-        <div class="w-full max-w-[600px] overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-dark-900 dark:ring-white/10">
-          <div class="border-b border-gray-100 bg-white px-6 py-6 dark:border-dark-800 dark:bg-dark-900">
+        <div class="w-full max-w-[600px] overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-dialog)">
+          <div class="border-b border-default bg-default px-6 py-6">
             <div class="flex items-start gap-4">
-              <span class="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-700 ring-1 ring-primary-100 dark:bg-primary-500/10 dark:text-primary-300 dark:ring-primary-500/20">
-                <Icon name="shield" size="md" />
+              <span class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
+                <UIcon name="i-lucide-shield-check" class="size-5" aria-hidden="true" />
               </span>
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h2 class="text-xl font-bold tracking-normal text-gray-950 dark:text-white">
+                  <h2 class="text-xl font-bold tracking-normal text-highlighted">
                     {{ t('legal.loginAgreementPrompt.dialogTitle') }}
                   </h2>
                   <span
                     v-if="updatedAt"
-                    class="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-dark-800 dark:text-dark-300"
+                    class="rounded-full bg-elevated px-2.5 py-1 text-xs font-medium text-muted ring-1 ring-default"
                   >
                     {{ updatedAt }}
                   </span>
                 </div>
-                <p class="mt-2 text-sm leading-6 text-gray-600 dark:text-dark-300">
+                <p class="mt-2 text-sm leading-6 text-muted">
                   {{
                     t('legal.loginAgreementPrompt.dialogDescription', {
                       date: updatedAt || t('legal.loginAgreementPrompt.recently'),
@@ -94,7 +97,7 @@
 
           <div class="max-h-[58vh] overflow-y-auto px-6 py-5">
             <div class="mb-3 flex items-center justify-between gap-3">
-              <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('legal.loginAgreementPrompt.relatedDocuments') }}</p>
+              <p class="text-sm font-semibold text-highlighted">{{ t('legal.loginAgreementPrompt.relatedDocuments') }}</p>
             </div>
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <RouterLink
@@ -103,37 +106,45 @@
                 :to="documentRoute(doc)"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="group flex min-h-[72px] w-full items-center gap-3 rounded-xl border border-gray-200 bg-gray-50/70 px-4 py-3 text-left transition hover:-translate-y-0.5 hover:border-primary-200 hover:bg-white hover:shadow-xs dark:border-dark-700 dark:bg-dark-800/70 dark:hover:border-primary-500/30 dark:hover:bg-dark-800"
+                class="group flex min-h-[72px] w-full items-center gap-3 rounded-xl border border-default bg-muted/70 px-4 py-3 text-left transition-[transform,border-color,background-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:border-primary/40 hover:bg-default hover:shadow-xs"
               >
-                <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-white text-gray-700 ring-1 ring-gray-200 transition group-hover:bg-primary-50 group-hover:text-primary-700 group-hover:ring-primary-100 dark:bg-dark-900 dark:text-dark-200 dark:ring-dark-700 dark:group-hover:bg-primary-500/10 dark:group-hover:text-primary-200 dark:group-hover:ring-primary-500/20">
-                  <Icon :name="documentIcon(index, doc.title)" size="sm" />
+                <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-default text-toned ring-1 ring-default transition-colors group-hover:bg-primary/10 group-hover:text-primary group-hover:ring-primary/25">
+                  <UIcon :name="documentIcon(index, doc.title)" class="size-4" aria-hidden="true" />
                 </span>
                 <span class="min-w-0 flex-1">
-                  <span class="block truncate text-sm font-semibold text-gray-950 dark:text-white">{{ doc.title }}</span>
+                  <span class="block truncate text-sm font-semibold text-highlighted">{{ doc.title }}</span>
                 </span>
-                <span class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-gray-400 transition group-hover:bg-primary-50 group-hover:text-primary-600 dark:group-hover:bg-primary-500/10 dark:group-hover:text-primary-300">
-                  <Icon name="externalLink" size="sm" />
+                <span class="flex size-8 shrink-0 items-center justify-center rounded-full text-dimmed transition-colors group-hover:bg-primary/10 group-hover:text-primary">
+                  <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
                 </span>
               </RouterLink>
             </div>
           </div>
 
-          <div class="border-t border-gray-100 bg-gray-50/80 px-6 py-4 dark:border-dark-800 dark:bg-dark-950/60">
+          <div class="border-t border-default bg-muted/75 px-6 py-4">
             <div class="grid grid-cols-2 gap-3">
-              <button
+              <UButton
                 type="button"
-                class="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-200 dark:hover:bg-dark-700"
+                color="neutral"
+                variant="outline"
+                size="lg"
+                block
+                class="justify-center rounded-xl py-3 font-semibold"
                 @click="emit('reject')"
               >
                 {{ t('legal.loginAgreementPrompt.reject') }}
-              </button>
-              <button
+              </UButton>
+              <UButton
                 type="button"
-                class="rounded-xl bg-primary-600 px-4 py-3 text-sm font-semibold text-white shadow-xs shadow-primary-600/20 transition hover:bg-primary-700"
+                color="primary"
+                variant="solid"
+                size="lg"
+                block
+                class="justify-center rounded-xl py-3 font-semibold"
                 @click="emit('accept')"
               >
                 {{ t('legal.loginAgreementPrompt.accept') }}
-              </button>
+              </UButton>
             </div>
           </div>
         </div>
@@ -145,7 +156,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Icon from '@/components/icons/Icon.vue'
 import type { LoginAgreementDocument } from '@/types'
 
 const { t } = useI18n()
@@ -190,7 +200,7 @@ function handleCheckboxChange(event: Event): void {
   }
 }
 
-function documentIcon(index: number, title: string): 'document' | 'shield' | 'globe' | 'cog' {
+function documentIcon(index: number, title: string): string {
   const normalizedTitle = title.toLowerCase()
   if (
     normalizedTitle.includes('policy') ||
@@ -198,7 +208,7 @@ function documentIcon(index: number, title: string): 'document' | 'shield' | 'gl
     title.includes('政策') ||
     title.includes('隐私')
   ) {
-    return 'shield'
+    return 'i-lucide-shield'
   }
   if (
     normalizedTitle.includes('country') ||
@@ -206,12 +216,12 @@ function documentIcon(index: number, title: string): 'document' | 'shield' | 'gl
     title.includes('国家') ||
     title.includes('地区')
   ) {
-    return 'globe'
+    return 'i-lucide-globe'
   }
   if (index === 3) {
-    return 'cog'
+    return 'i-lucide-settings'
   }
-  return 'document'
+  return 'i-lucide-file-text'
 }
 </script>
 
