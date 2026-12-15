@@ -3290,6 +3290,62 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 		return
 	}
 
+	// Handle Cline & Command Code accounts
+	if account.Platform == service.PlatformCline {
+		response.Success(c, []claude.Model{{ID: service.DefaultClineTestModel, Type: "model", DisplayName: service.DefaultClineTestModel}})
+		return
+	}
+	if account.Platform == service.PlatformCommandCode {
+		response.Success(c, []claude.Model{{ID: service.DefaultCommandCodeTestModel, Type: "model", DisplayName: service.DefaultCommandCodeTestModel}})
+		return
+	}
+
+	// Non-Anthropic platforms without static default catalogs (e.g. kimi, deepseek, zhipu, minimax)
+	// must never fall through to Claude default models when unmapped.
+	if account.Platform != "" && account.Platform != service.PlatformAnthropic {
+		mapping := account.GetModelMapping()
+		if len(mapping) > 0 {
+			keys := make([]string, 0, len(mapping))
+			for requestedModel := range mapping {
+				keys = append(keys, requestedModel)
+			}
+			sort.Strings(keys)
+			models := make([]claude.Model, 0, len(keys))
+			for _, requestedModel := range keys {
+				models = append(models, claude.Model{
+					ID:          requestedModel,
+					Type:        "model",
+					DisplayName: requestedModel,
+				})
+			}
+			response.Success(c, models)
+			return
+		}
+		if snapshot := account.GetUpstreamModelMetadataSnapshot(); snapshot != nil && len(snapshot.Models) > 0 {
+			keys := make([]string, 0, len(snapshot.Models))
+			for modelID := range snapshot.Models {
+				keys = append(keys, modelID)
+			}
+			sort.Strings(keys)
+			models := make([]claude.Model, 0, len(keys))
+			for _, modelID := range keys {
+				display := snapshot.Models[modelID].DisplayName
+				if strings.TrimSpace(display) == "" {
+					display = modelID
+				}
+				models = append(models, claude.Model{
+					ID:          modelID,
+					Type:        "model",
+					DisplayName: display,
+				})
+			}
+			response.Success(c, models)
+			return
+		}
+		response.Success(c, []claude.Model{})
+		return
+	}
+
 	// Handle Claude/Anthropic accounts
 	// For OAuth and Setup-Token accounts: return default models
 	if account.IsOAuth() {

@@ -939,16 +939,14 @@ func TestGatewayModels_CompositeUnmappedCNAccountsContributeNoDefaults(t *testin
 	require.NotContains(t, ids, "claude-sonnet-4-6")
 }
 
-// 独立 CN 分组沿用 default 分支的 Claude 默认列表（Claude Code 客户端请求的
-// 就是这些模型名并经账号 model_mapping 转换），composite 支持不得改变该回退。
-func TestDefaultModelIDsForPlatform_CNProvidersKeepClaudeDefaults(t *testing.T) {
-	want := make([]string, 0, len(claude.DefaultModels))
-	for _, model := range claude.DefaultModels {
-		want = append(want, model.ID)
-	}
+// CN 供应商（Kimi/Zhipu/DeepSeek/MiniMax）无静态默认模型列表，
+// 上游账号不可用或未映射时不得回落到 Claude 默认列表。
+func TestDefaultModelIDsForPlatform_CNProvidersDoNotReturnClaudeDefaults(t *testing.T) {
 	for _, platform := range []string{service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
-		require.Equal(t, want, defaultModelIDsForPlatform(platform), "platform=%s", platform)
+		require.Nil(t, defaultModelIDsForPlatform(platform), "platform=%s", platform)
 	}
+	require.NotEmpty(t, defaultModelIDsForPlatform(service.PlatformAnthropic))
+	require.Equal(t, len(claude.DefaultModels), len(defaultModelIDsForPlatform(service.PlatformAnthropic)))
 }
 
 func TestDefaultCodexModelIDsForPlatform_DeepSeekUsesDeepSeekModels(t *testing.T) {

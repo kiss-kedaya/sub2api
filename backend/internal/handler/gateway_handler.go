@@ -1640,26 +1640,35 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
-	// Fallback to default models
-	if responsePlatform == service.PlatformOpenAI {
+	// Fallback to platform default models only for platforms that define a static catalog.
+	// CN providers (kimi/deepseek/zhipu/minimax), composite, and unknown platforms have no
+	// static Claude catalog and must return an empty list when no account models are available.
+	switch responsePlatform {
+	case service.PlatformOpenAI:
 		h.writeModelsListResponse(c, responsePlatform, openai.DefaultModels)
-		return
-	}
-
-	if responsePlatform == service.PlatformGemini {
+	case service.PlatformGemini:
 		h.writeModelsListResponse(c, responsePlatform, geminicli.DefaultModels)
-		return
-	}
-	if responsePlatform == service.PlatformGrok {
+	case service.PlatformGrok:
 		h.writeGrokModelsList(c, responsePlatform, xai.DefaultModelIDs())
-		return
-	}
-	if responsePlatform == service.PlatformTypeSafe {
+	case service.PlatformAntigravity:
+		h.writeModelsListResponse(c, responsePlatform, antigravity.DefaultModels())
+	case service.PlatformCline:
+		h.writeModelsList(c, responsePlatform, []string{service.DefaultClineTestModel})
+	case service.PlatformCommandCode:
+		h.writeModelsList(c, responsePlatform, []string{service.DefaultCommandCodeTestModel})
+	case service.PlatformTypeSafe:
 		h.writeModelsList(c, responsePlatform, []string{typesafe.JevLatestModel})
-		return
+	case service.PlatformAnthropic:
+		h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
+	case "":
+		if apiKey == nil || apiKey.Group == nil {
+			h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
+			return
+		}
+		h.writeModelsList(c, responsePlatform, []string{})
+	default:
+		h.writeModelsList(c, responsePlatform, []string{})
 	}
-
-	h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
 }
 
 func apiKeyModelsListGroupIDs(apiKey *service.APIKey) []int64 {
@@ -2095,12 +2104,10 @@ func defaultModelIDsForPlatform(platform string) []string {
 			}
 		}
 		return ids
+	case service.PlatformDeepseek, service.PlatformZhipu, service.PlatformKimi, service.PlatformMiniMax:
+		return nil
 	default:
-		ids := make([]string, 0, len(claude.DefaultModels))
-		for _, model := range claude.DefaultModels {
-			ids = append(ids, model.ID)
-		}
-		return ids
+		return nil
 	}
 }
 
