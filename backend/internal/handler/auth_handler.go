@@ -378,8 +378,9 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	regCtx := service.WithRegistrationClientIP(c.Request.Context(), ip.GetTrustedClientIP(c))
 	_, user, err := h.authService.RegisterWithVerification(
-		c.Request.Context(),
+		regCtx,
 		req.Email,
 		req.Password,
 		req.VerifyCode,

@@ -247,6 +247,7 @@ import {
   maybePerformSubsiteHandoff,
   type SubsiteHandoffPayload
 } from '@/utils/oauthCallback'
+import { extractApiErrorCode } from '@/utils/apiError'
 import { sanitizeInternalRedirectPath } from '@/utils/url'
 import { resolveOAuthFragmentSecurityError } from '@/utils/subsiteSecurityErrors'
 
@@ -586,6 +587,17 @@ async function resumePendingEmailOAuth() {
   }
 }
 
+function localizeOAuthRegistrationError(code: string | undefined): string | null {
+  const normalized = (code || '').trim().toUpperCase()
+  if (normalized === 'REGISTRATION_IP_LIMIT_EXCEEDED') {
+    return t('auth.registrationIpLimitExceeded')
+  }
+  if (normalized === 'EMAIL_SUFFIX_NOT_ALLOWED') {
+    return t('auth.errors.EMAIL_SUFFIX_NOT_ALLOWED')
+  }
+  return null
+}
+
 async function handleSubmitRegistration() {
   registrationError.value = ''
   if (!registrationEmail.value.trim()) {
@@ -620,7 +632,10 @@ async function handleSubmitRegistration() {
   } catch (e: unknown) {
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     registrationError.value =
-      err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
+      localizeOAuthRegistrationError(extractApiErrorCode(e)) ||
+      err.response?.data?.message ||
+      err.message ||
+      t('auth.oidc.completeRegistrationFailed')
   } finally {
     isSubmitting.value = false
   }
@@ -655,6 +670,8 @@ onMounted(async () => {
   if (fragmentError) {
     callbackError.value =
       resolveOAuthFragmentSecurityError(fragmentError, fragmentErrorDescription, t) ||
+      localizeOAuthRegistrationError(fragmentError) ||
+      localizeOAuthRegistrationError(fragmentErrorDescription) ||
       fragmentErrorDescription ||
       fragmentError
     invalidCallback.value = true

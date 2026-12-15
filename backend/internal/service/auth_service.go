@@ -528,6 +528,9 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
 		return "", nil, err
 	}
+	if err := s.validateRegistrationIPLimit(ctx); err != nil {
+		return "", nil, err
+	}
 
 	// 密码哈希
 	hashedPassword, err := s.HashPassword(password)
@@ -560,8 +563,12 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		switch {
 		case errors.Is(err, ErrEmailExists):
 			return "", nil, ErrEmailExists
+		case errors.Is(err, ErrEmailSuffixNotAllowed):
+			return "", nil, err
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
 			return "", nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrRegistrationIPLimitExceeded):
+			return "", nil, ErrRegistrationIPLimitExceeded
 		case errors.Is(err, ErrInvitationCodeInvalid):
 			return "", nil, ErrInvitationCodeInvalid
 		default:
@@ -995,6 +1002,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					return nil, nil, false, err
 				}
 			}
+			if err := s.validateRegistrationIPLimit(ctx); err != nil {
+				return nil, nil, false, err
+			}
 
 			// 检查是否需要邀请码
 			var invitationRedeemCode *RedeemCode
@@ -1056,13 +1066,20 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				txCtx := dbent.NewTxContext(ctx, tx)
 
 				if err := s.createOAuthRegisteredUser(txCtx, newUser); err != nil {
-					if errors.Is(err, ErrEmailExists) {
+					switch {
+					case errors.Is(err, ErrEmailExists):
 						user, err = s.userRepo.GetByEmail(ctx, email)
 						if err != nil {
 							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
 							return nil, nil, false, ErrServiceUnavailable
 						}
-					} else {
+					case errors.Is(err, ErrRegistrationIPLimitExceeded):
+						return nil, nil, false, ErrRegistrationIPLimitExceeded
+					case errors.Is(err, ErrEmailDomainRegistrationLimit):
+						return nil, nil, false, ErrEmailDomainRegistrationLimit
+					case errors.Is(err, ErrEmailSuffixNotAllowed):
+						return nil, nil, false, err
+					default:
 						logger.LegacyPrintf("service.auth", "[Auth] Database error creating oauth user: %v", err)
 						return nil, nil, false, ErrServiceUnavailable
 					}
@@ -1086,13 +1103,20 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				}
 			} else {
 				if err := s.createOAuthRegisteredUser(ctx, newUser); err != nil {
-					if errors.Is(err, ErrEmailExists) {
+					switch {
+					case errors.Is(err, ErrEmailExists):
 						user, err = s.userRepo.GetByEmail(ctx, email)
 						if err != nil {
 							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
 							return nil, nil, false, ErrServiceUnavailable
 						}
-					} else {
+					case errors.Is(err, ErrRegistrationIPLimitExceeded):
+						return nil, nil, false, ErrRegistrationIPLimitExceeded
+					case errors.Is(err, ErrEmailDomainRegistrationLimit):
+						return nil, nil, false, ErrEmailDomainRegistrationLimit
+					case errors.Is(err, ErrEmailSuffixNotAllowed):
+						return nil, nil, false, err
+					default:
 						logger.LegacyPrintf("service.auth", "[Auth] Database error creating oauth user: %v", err)
 						return nil, nil, false, ErrServiceUnavailable
 					}
@@ -1492,7 +1516,15 @@ func (s *AuthService) validateRegistrationEmailQuota(ctx context.Context, email 
 	if !IsRegistrationEmailSuffixLimited(email, whitelist) {
 		return nil
 	}
-	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
+	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+		return buildEmailSuffixNotAllowedError(whitelist)
+	}
+	emailVerifyEnabled, verifyErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if verifyErr != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy for domain quota: %v", verifyErr)
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 
@@ -1521,15 +1553,15 @@ func (s *AuthService) validateRegistrationEmailQuota(ctx context.Context, email 
 }
 
 // createOAuthRegisteredUser 创建第三方登录/注册产生的新账号。
-// 真实邮箱必须走与邮箱注册相同的原子守卫（别名去重 + 域名限量），
-// 渠道合成邮箱是内部占位，不参与真实邮箱策略。
+// 真实邮箱必须走与邮箱注册相同的原子守卫（别名去重 + 域名限量 + 同 IP 限制），
+// 渠道合成邮箱是内部占位，不参与真实邮箱策略，但仍受同 IP 注册数量限制约束。
 func (s *AuthService) createOAuthRegisteredUser(ctx context.Context, user *User) error {
 	if user == nil {
 		return ErrServiceUnavailable
 	}
 	applySubsiteAttributionOnNewUser(ctx, user)
 	if isReservedEmail(user.Email) {
-		return s.userRepo.Create(ctx, user)
+		return s.createUserWithRegistrationGuards(ctx, user, false, "")
 	}
 	return s.createUserWithRegistrationEmailGuard(ctx, user)
 }
@@ -1545,23 +1577,61 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 	}
 	domain := RegistrationEmailDomain(user.Email)
 	if !IsRegistrationEmailSuffixLimited(user.Email, whitelist) {
-		return s.userRepo.CreateWithEmailAliasGuard(ctx, user)
+		return s.createUserWithRegistrationGuards(ctx, user, true, "")
 	}
 	// 开关关闭或邮箱验证关闭时非白名单域名在校验阶段已被拒绝；此处兜底防御设置竞态变更。
-	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
+	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+		return buildEmailSuffixNotAllowedError(whitelist)
+	}
+	emailVerifyEnabled, verifyErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if verifyErr != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy during user creation: %v", verifyErr)
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 	if domain == "" {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
-	quotaRepo, ok := s.userRepo.(RegistrationEmailDomainRepository)
-	if !ok {
+	return s.createUserWithRegistrationGuards(ctx, user, true, domain)
+}
+
+func (s *AuthService) createUserWithRegistrationGuards(ctx context.Context, user *User, guardEmailAlias bool, domain string) error {
+	if s == nil || s.userRepo == nil {
+		return ErrServiceUnavailable
+	}
+	ipGuard, err := s.resolveRegistrationIPGuard(ctx)
+	if err != nil {
+		return err
+	}
+	if ipGuard != nil {
+		ipRepo, ok := s.userRepo.(RegistrationIPRepository)
+		if ok {
+			return ipRepo.CreateWithRegistrationGuards(ctx, user, RegistrationGuardOptions{
+				GuardEmailAlias: guardEmailAlias,
+				DomainLimit:     domain,
+				IPLimit:         ipGuard,
+			})
+		}
 		if s.entClient != nil {
 			return ErrServiceUnavailable
 		}
+	}
+	if domain != "" {
+		quotaRepo, ok := s.userRepo.(RegistrationEmailDomainRepository)
+		if !ok {
+			if s.entClient != nil {
+				return ErrServiceUnavailable
+			}
+			return s.userRepo.CreateWithEmailAliasGuard(ctx, user)
+		}
+		return quotaRepo.CreateWithEmailAliasGuardAndDomainLimit(ctx, user, domain)
+	}
+	if guardEmailAlias {
 		return s.userRepo.CreateWithEmailAliasGuard(ctx, user)
 	}
-	return quotaRepo.CreateWithEmailAliasGuardAndDomainLimit(ctx, user, domain)
+	return s.userRepo.Create(ctx, user)
 }
 
 // createUserAndClaimInvitation 原子化完成“用户创建 + 邀请码占用”。

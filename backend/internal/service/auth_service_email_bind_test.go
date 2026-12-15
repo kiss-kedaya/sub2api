@@ -88,7 +88,15 @@ CREATE TABLE IF NOT EXISTS user_allowed_groups (
 	group_id INTEGER NOT NULL,
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	PRIMARY KEY (user_id, group_id)
-)`)
+);
+CREATE TABLE IF NOT EXISTS user_registration_ips (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ip_key TEXT NOT NULL,
+	raw_ip TEXT NOT NULL DEFAULT '',
+	user_id INTEGER NOT NULL UNIQUE,
+	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_user_registration_ips_ip_created ON user_registration_ips (ip_key, created_at DESC)`)
 	require.NoError(t, err)
 
 	drv := dbent.OpenDB(dbent.DialectSQLite, db)

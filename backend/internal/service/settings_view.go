@@ -20,6 +20,9 @@ type SystemSettings struct {
 	RegistrationEmailSuffixWhitelist    []string
 	RegistrationEmailDomainQuotaEnabled bool // 白名单非空时放行非白名单域名限量注册（默认关闭）
 	RegistrationEmailAliasBlockEnabled  bool // 拒绝邮箱别名注册（默认关闭，不影响已有账号登录）
+	RegistrationIPLimitEnabled          bool // 同 IP 限制注册数量开关（默认关闭）
+	RegistrationIPLimitCount            int  // 同 IP 允许注册上限（默认 3，范围 1..1000）
+	RegistrationIPLimitWindowHours      int  // 同 IP 注册统计窗口（小时，0=永久，默认 24，范围 0..8760）
 	PromoCodeEnabled                    bool
 	PasswordResetEnabled                bool
 	FrontendURL                         string

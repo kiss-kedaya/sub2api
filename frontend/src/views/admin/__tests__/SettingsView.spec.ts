@@ -427,6 +427,11 @@ const baseSettingsResponse = {
   registration_enabled: true,
   email_verify_enabled: false,
   registration_email_suffix_whitelist: [],
+  registration_email_domain_quota_enabled: false,
+  registration_email_alias_block_enabled: false,
+  registration_ip_limit_enabled: false,
+  registration_ip_limit_count: 3,
+  registration_ip_limit_window_hours: 24,
   promo_code_enabled: true,
   invitation_code_enabled: false,
   password_reset_enabled: false,
@@ -779,18 +784,22 @@ describe("admin SettingsView email domain quota copy", () => {
     expect(enCommon.auth.emailDomainRegistrationLimit).toContain("mainstream email");
     expect(enCommon.auth.emailDomainRegistrationLimit).toContain("contact support");
 
-    // 白名单 hint 描述严格默认语义；额度语义移入独立开关的 hint。
+    // 白名单 hint 描述严格默认语义（含关闭邮箱验证也严格生效）；额度语义移入独立开关的 hint。
     const zhWhitelistHint = zhSettings.settings.registration.emailSuffixWhitelistHint;
     const enWhitelistHint = enSettings.settings.registration.emailSuffixWhitelistHint;
     expect(zhWhitelistHint).toContain("留空则不限制");
+    expect(zhWhitelistHint).toContain("关闭邮箱验证");
     expect(enWhitelistHint).toContain("leave empty for no restriction");
+    expect(enWhitelistHint).toContain("email verification is disabled");
 
     const zhQuotaHint = zhSettings.settings.registration.emailDomainQuotaHint;
     const enQuotaHint = enSettings.settings.registration.emailDomainQuotaHint;
     expect(zhQuotaHint).toContain("其他可注册主域名各限注册一个账户");
     expect(zhQuotaHint).toContain("关闭时非白名单域名直接拒绝");
+    expect(zhQuotaHint).toContain("关闭邮箱验证");
     expect(enQuotaHint).toContain("one account");
     expect(enQuotaHint).toContain("When disabled");
+    expect(enQuotaHint).toContain("email verification is off");
   });
 });
 
@@ -3377,6 +3386,99 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(formOf(wrapper).wechat_connect_enabled).toBe(true);
     expect(formOf(wrapper).oidc_connect_enabled).toBe(true);
     expect(formOf(wrapper).openai_advanced_scheduler_enabled).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("auto-commits uncommitted email suffix whitelist draft on save, renders blacklist editor as sibling, and saves same-IP registration limit settings", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      email_verify_enabled: false,
+      registration_email_suffix_whitelist: [],
+      registration_ip_limit_enabled: false,
+      registration_ip_limit_count: 3,
+      registration_ip_limit_window_hours: 24,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+    updateSettings.mockImplementationOnce(async (payload) => ({
+      ...initialSettings,
+      ...payload,
+    }));
+
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    // RegistrationEmailBlacklistEditor must NOT be nested inside any SettingRow hint.
+    const blacklistEditor = wrapper.find('[data-testid="email-blacklist-editor"]');
+    expect(blacklistEditor.exists()).toBe(true);
+    expect(blacklistEditor.element.closest(".setting-row__hint")).toBeNull();
+
+    // Same-IP limit numeric inputs are hidden while disabled, then appear when enabled.
+    expect(wrapper.find('[data-testid="registration-ip-limit-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="registration-ip-limit-count-input"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="registration-ip-limit-window-hours-input"]').exists()).toBe(false);
+
+    formOf(wrapper).registration_ip_limit_enabled = true;
+    formOf(wrapper).registration_ip_limit_count = 5;
+    formOf(wrapper).registration_ip_limit_window_hours = 0;
+
+    // Type "@qq.com" into whitelist draft input WITHOUT pressing Enter or blur, then immediately save.
+    const draftInput = wrapper.get(
+      'input[placeholder="admin.settings.registration.emailSuffixWhitelistPlaceholder"]',
+    );
+    await draftInput.setValue("@qq.com");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="registration-ip-limit-count-input"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="registration-ip-limit-window-hours-input"]').exists()).toBe(true);
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(settingsPayload()).toMatchObject({
+      registration_email_suffix_whitelist: ["@qq.com"],
+      registration_ip_limit_enabled: true,
+      registration_ip_limit_count: 5,
+      registration_ip_limit_window_hours: 0,
+    });
+    wrapper.unmount();
+  });
+
+  it("rejects empty IP limit numeric strings and invalid email whitelist drafts without wiping invalid input", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      registration_email_suffix_whitelist: [],
+      registration_ip_limit_enabled: true,
+      registration_ip_limit_count: 3,
+      registration_ip_limit_window_hours: 24,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    // Clearing window_hours to empty string must be rejected instead of passing Number("") === 0.
+    (formOf(wrapper) as unknown as Record<string, unknown>).registration_ip_limit_window_hours = "";
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Restore valid window_hours, enter an invalid whitelist draft "qq", and submit.
+    formOf(wrapper).registration_ip_limit_window_hours = 24;
+    const draftInput = wrapper.get(
+      'input[placeholder="admin.settings.registration.emailSuffixWhitelistPlaceholder"]',
+    );
+    await draftInput.setValue("qq");
+    await flushPromises();
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect((draftInput.element as HTMLInputElement).value).toBe("qq");
     wrapper.unmount();
   });
 });

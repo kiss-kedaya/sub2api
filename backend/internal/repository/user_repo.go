@@ -25,6 +25,7 @@ var _ service.RedeemUserAdjustmentRepository = (*userRepository)(nil)
 var _ service.TotpRoleConditionalDisabler = (*userRepository)(nil)
 var _ service.TotpAtomicBinder = (*userRepository)(nil)
 var _ service.UserMaxIDReader = (*userRepository)(nil)
+var _ service.RegistrationIPRepository = (*userRepository)(nil)
 
 func NewUserRepository(client *dbent.Client, sqlDB *sql.DB) service.UserRepository {
 	return newUserRepositoryWithSQL(client, sqlDB)
@@ -35,13 +36,13 @@ func newUserRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *userRepos
 }
 
 func (r *userRepository) Create(ctx context.Context, userIn *service.User) error {
-	return r.create(ctx, userIn, false, "")
+	return r.createWithOptions(ctx, userIn, service.RegistrationGuardOptions{})
 }
 
 // CreateWithEmailAliasGuard 见 service.UserRepository：在邮箱唯一性锁内复查收件箱身份，
 // 供注册路径使用。
 func (r *userRepository) CreateWithEmailAliasGuard(ctx context.Context, userIn *service.User) error {
-	return r.create(ctx, userIn, true, "")
+	return r.createWithOptions(ctx, userIn, service.RegistrationGuardOptions{GuardEmailAlias: true})
 }
 
 // CountUsersByEmailDomain 统计指定可注册主域名及其子域名下的未删除用户。
@@ -52,12 +53,54 @@ func (r *userRepository) CountUsersByEmailDomain(ctx context.Context, domain str
 // CreateWithEmailAliasGuardAndDomainLimit 串行化非白名单域名的注册请求，
 // 并在用户写入的同一事务内复查域名额度。
 func (r *userRepository) CreateWithEmailAliasGuardAndDomainLimit(ctx context.Context, userIn *service.User, domain string) error {
-	return r.create(ctx, userIn, true, normalizeEmailDomain(domain))
+	return r.createWithOptions(ctx, userIn, service.RegistrationGuardOptions{
+		GuardEmailAlias: true,
+		DomainLimit:     normalizeEmailDomain(domain),
+	})
 }
 
-func (r *userRepository) create(ctx context.Context, userIn *service.User, guardEmailAlias bool, domainLimit string) error {
+// CountRegistrationsByIP 统计同一规范化 IP Key（IPv4 精确值或 IPv6 /64 前缀）
+// 在时间窗口内（since == nil 表示永久累计）已成功注册的用户数。
+func (r *userRepository) CountRegistrationsByIP(ctx context.Context, ipKey string, since *time.Time) (int, error) {
+	return countRegistrationsByIPWithClient(ctx, clientFromContext(ctx, r.client), ipKey, since)
+}
+
+// CreateWithRegistrationGuards 在同一事务和排序后的事务级咨询锁内原子执行
+// 邮箱唯一/别名去重、非白名单域名单账户限制以及同 IP 注册数量上限校验与落库。
+func (r *userRepository) CreateWithRegistrationGuards(ctx context.Context, userIn *service.User, opts service.RegistrationGuardOptions) error {
+	opts.DomainLimit = normalizeEmailDomain(opts.DomainLimit)
+	return r.createWithOptions(ctx, userIn, opts)
+}
+
+// DeleteRegistrationIPByUserID 在 OAuth 建号后续步骤失败回滚时清理已写入的 IP 注册记录，
+// 避免失败注册误消耗同 IP 额度。
+func (r *userRepository) DeleteRegistrationIPByUserID(ctx context.Context, userID int64) error {
+	if userID <= 0 {
+		return nil
+	}
+	client := clientFromContext(ctx, r.client)
+	if client == nil {
+		return nil
+	}
+	_, err := client.ExecContext(ctx, `DELETE FROM user_registration_ips WHERE user_id = $1`, userID)
+	return err
+}
+
+func (r *userRepository) createWithOptions(ctx context.Context, userIn *service.User, opts service.RegistrationGuardOptions) error {
 	if userIn == nil {
 		return nil
+	}
+
+	guardEmailAlias := opts.GuardEmailAlias
+	domainLimit := normalizeEmailDomain(opts.DomainLimit)
+	var ipGuard *service.RegistrationIPGuard
+	if opts.IPLimit != nil {
+		normalizedIPKey := strings.TrimSpace(opts.IPLimit.IPKey)
+		if normalizedIPKey != "" && opts.IPLimit.MaxCount > 0 {
+			copied := *opts.IPLimit
+			copied.IPKey = normalizedIPKey
+			ipGuard = &copied
+		}
 	}
 
 	// 统一使用 ent 的事务：保证用户与允许分组的更新原子化，
@@ -97,6 +140,9 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	if domainLimit != "" {
 		lockKeys = append(lockKeys, registrationEmailDomainLockKey(domainLimit))
 	}
+	if ipGuard != nil {
+		lockKeys = append(lockKeys, registrationIPLockKey(ipGuard.IPKey))
+	}
 	releaseEmailLock, err := lockRepositoryScopedKeys(
 		txCtx,
 		txClient,
@@ -132,6 +178,21 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		}
 	}
 
+	if ipGuard != nil {
+		var since *time.Time
+		if ipGuard.WindowHours > 0 {
+			cutoff := time.Now().UTC().Add(-time.Duration(ipGuard.WindowHours) * time.Hour)
+			since = &cutoff
+		}
+		ipCount, err := countRegistrationsByIPWithClient(txCtx, txClient, ipGuard.IPKey, since)
+		if err != nil {
+			return err
+		}
+		if ipCount >= ipGuard.MaxCount {
+			return service.ErrRegistrationIPLimitExceeded
+		}
+	}
+
 	createInput := *userIn
 	createInput.SignupSource = userSignupSourceOrDefault(userIn.SignupSource)
 	created, err := service.InsertUserRowSQL(txCtx, txClient, &createInput)
@@ -144,6 +205,11 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	}
 	if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
 		return err
+	}
+	if ipGuard != nil {
+		if err := insertUserRegistrationIPWithClient(txCtx, txClient, ipGuard.IPKey, ipGuard.RawIP, created.ID, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 
 	if ownedTx != nil {
@@ -1318,6 +1384,60 @@ func registrationEmailDomainLockKey(domain string) string {
 		return ""
 	}
 	return "users:registration-email-domain:" + domain
+}
+
+func registrationIPLockKey(ipKey string) string {
+	ipKey = strings.TrimSpace(ipKey)
+	if ipKey == "" {
+		return ""
+	}
+	return "reg_ip:" + ipKey
+}
+
+func countRegistrationsByIPWithClient(ctx context.Context, client *dbent.Client, ipKey string, since *time.Time) (int, error) {
+	client = clientFromContext(ctx, client)
+	ipKey = strings.TrimSpace(ipKey)
+	if client == nil || ipKey == "" {
+		return 0, nil
+	}
+	if since != nil {
+		count, err := sqlQueryCount(
+			ctx,
+			client,
+			`SELECT COUNT(*) FROM user_registration_ips WHERE ip_key = $1 AND created_at >= $2`,
+			ipKey,
+			since.UTC(),
+		)
+		if err != nil {
+			return 0, err
+		}
+		return int(count), nil
+	}
+	count, err := sqlQueryCount(
+		ctx,
+		client,
+		`SELECT COUNT(*) FROM user_registration_ips WHERE ip_key = $1`,
+		ipKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return int(count), nil
+}
+
+func insertUserRegistrationIPWithClient(ctx context.Context, client *dbent.Client, ipKey, rawIP string, userID int64, createdAt time.Time) error {
+	if client == nil || strings.TrimSpace(ipKey) == "" || userID <= 0 {
+		return nil
+	}
+	_, err := client.ExecContext(
+		ctx,
+		`INSERT INTO user_registration_ips (ip_key, raw_ip, user_id, created_at) VALUES ($1, $2, $3, $4)`,
+		strings.TrimSpace(ipKey),
+		strings.TrimSpace(rawIP),
+		userID,
+		createdAt.UTC(),
+	)
+	return err
 }
 
 func normalizeEmailDomain(domain string) string {

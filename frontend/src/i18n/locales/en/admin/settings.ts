@@ -264,14 +264,24 @@ export default {
         emailVerificationHint: 'Require email verification for new registrations',
         emailSuffixWhitelist: 'Email Domain Whitelist',
         emailSuffixWhitelistHint:
-          "Only email addresses from the specified domains can register; leave empty for no restriction (for example, {'@'}qq.com, {'@'}gmail.com, *.edu.cn)",
+          "Only email addresses from the specified domains can register, strictly enforced even when email verification is disabled; leave empty for no restriction (for example, {'@'}qq.com, {'@'}gmail.com, *.edu.cn)",
         emailSuffixWhitelistPlaceholder: "{'@'}example.com, *.edu.cn",
         emailSuffixWhitelistInputHint: 'Leave empty for no restriction. Use *.edu.cn to match edu.cn and its subdomains.',
+        emailSuffixWhitelistInvalidError:
+          "Email domain whitelist contains invalid entries (for example, {'@'}qq.com or *.edu.cn)",
         emailAliasBlock: 'Reject email aliases at signup',
         emailAliasBlockHint: 'Reject +tags, Gmail dotted aliases, and trailing domain dots. Existing sign-ins and email deduplication remain unchanged.',
+        ipLimit: 'Same-IP Registration Limit',
+        ipLimitHint: 'Limit how many new accounts can self-register from the same client IP (IPv6 grouped by /64 prefix) within the window. Existing logins and admin-created accounts are not affected.',
+        ipLimitCount: 'Max Registrations per IP',
+        ipLimitCountHint: 'Maximum accounts allowed per IP within the window (1–1000, default 3)',
+        ipLimitCountRangeError: 'Max registrations per IP must be an integer between 1 and 1000',
+        ipLimitWindowHours: 'Counting Window (Hours)',
+        ipLimitWindowHoursHint: 'Rolling window in hours (0–8760, default 24; set 0 for a permanent all-time cap)',
+        ipLimitWindowRangeError: 'Counting window must be an integer between 0 and 8760 hours',
         emailDomainQuota: 'Non-allowlist Domain Quota',
         emailDomainQuotaHint:
-          'When enabled and the allowlist is not empty, every other registrable domain can register one account. When disabled, non-allowlist domains are rejected. Has no effect while the allowlist is empty',
+          'When enabled with email verification active and a non-empty allowlist, every other registrable domain can register one account. When disabled—or when email verification is off—non-allowlist domains are strictly rejected. Has no effect while the allowlist is empty',
         emailBlacklist: {
           title: 'Email Blacklist (Exact Match)',
           hint: 'Listed addresses cannot register or be bound as an account email. Matching is per inbox: dots in Gmail addresses, the googlemail.com domain and +suffixes are treated as the same address. Existing accounts are not affected; use Check Registered Users to find and disable them. The list is saved from its own dialog, independent of the Save button at the bottom of this page.',

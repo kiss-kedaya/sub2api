@@ -146,6 +146,10 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		slog.Error("oauth email register: policy rejected", "email", logredact.MaskEmail(email), "error", err.Error())
 		return nil, nil, err
 	}
+	if err := s.validateRegistrationIPLimit(ctx); err != nil {
+		slog.Error("oauth email register: ip limit exceeded", "email", logredact.MaskEmail(email), "error", err.Error())
+		return nil, nil, err
+	}
 
 	hashedPassword, err := s.HashPassword(password)
 	if err != nil {
@@ -169,8 +173,12 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		switch {
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists
+		case errors.Is(err, ErrEmailSuffixNotAllowed):
+			return nil, nil, err
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
 			return nil, nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrRegistrationIPLimitExceeded):
+			return nil, nil, ErrRegistrationIPLimitExceeded
 		default:
 			slog.Error("oauth email register: userRepo.Create failed", "email", logredact.MaskEmail(email), "signup_source", signupSource, "error", err.Error())
 			return nil, nil, ErrServiceUnavailable
@@ -229,6 +237,9 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
 		return nil, nil, err
 	}
+	if err := s.validateRegistrationIPLimit(ctx); err != nil {
+		return nil, nil, err
+	}
 
 	hashedPassword, err := s.HashPassword(password)
 	if err != nil {
@@ -256,8 +267,12 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 		switch {
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists
+		case errors.Is(err, ErrEmailSuffixNotAllowed):
+			return nil, nil, err
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
 			return nil, nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrRegistrationIPLimitExceeded):
+			return nil, nil, ErrRegistrationIPLimitExceeded
 		default:
 			return nil, nil, ErrServiceUnavailable
 		}
@@ -335,6 +350,11 @@ func (s *AuthService) RollbackOAuthEmailAccountCreation(ctx context.Context, use
 	}
 	if err := s.restoreOAuthRegistrationInvitation(ctx, invitationCode, userID); err != nil {
 		return err
+	}
+	if ipRepo, ok := s.userRepo.(RegistrationIPRepository); ok {
+		if err := ipRepo.DeleteRegistrationIPByUserID(ctx, userID); err != nil {
+			slog.Warn("oauth rollback: failed to delete registration IP record", "user_id", userID, "error", err)
+		}
 	}
 	if err := s.userRepo.Delete(ctx, userID); err != nil {
 		return fmt.Errorf("delete created oauth user: %w", err)

@@ -2584,6 +2584,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		response.ErrorFrom(c, err)
 		return
 	}
+	regCtx = service.WithRegistrationClientIP(regCtx, ip.GetTrustedClientIP(c))
 	captchaCtx := h.pendingOAuthCaptchaContext(c, session, regCtx)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptcha(captchaCtx, proof, ip.GetClientIP(c)); err != nil {

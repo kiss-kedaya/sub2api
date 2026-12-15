@@ -108,10 +108,8 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 	if isReservedEmail(email) {
 		return nil, nil, ErrEmailReserved
 	}
-	// 精确黑名单只拦新建账号（见 createEmailOAuthUser），已有账号能否登录由账号状态决定。
-	if err := s.validateRegistrationEmailSuffixPolicy(ctx, email); err != nil {
-		return nil, nil, err
-	}
+	// 精确黑名单与邮箱域名白名单仅拦截新建账号（见 createEmailOAuthUser），
+	// 已有账号登录后不因管理员后续启用白名单或黑名单被锁在登录之外。
 
 	identityUser, err := s.findEmailOAuthIdentityOwner(ctx, providerType, providerKey, providerSubject)
 	if err != nil {
@@ -212,6 +210,9 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
 		return nil, err
 	}
+	if err := s.validateRegistrationIPLimit(ctx); err != nil {
+		return nil, err
+	}
 	invitationRedeemCode, err := s.validateOAuthRegistrationInvitation(ctx, invitationCode)
 	if err != nil {
 		if errors.Is(err, ErrInvitationCodeRequired) {
@@ -246,14 +247,22 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	}
 	autoBoundSubsite := s.applySubsiteAttributionForRegistration(ctx, user, affiliateCode)
 	if err := s.createOAuthRegisteredUser(ctx, user); err != nil {
-		if errors.Is(err, ErrEmailExists) {
+		switch {
+		case errors.Is(err, ErrEmailExists):
 			existing, loadErr := s.userRepo.GetByEmail(ctx, email)
 			if loadErr != nil {
 				return nil, ErrServiceUnavailable
 			}
 			return existing, nil
+		case errors.Is(err, ErrRegistrationIPLimitExceeded):
+			return nil, ErrRegistrationIPLimitExceeded
+		case errors.Is(err, ErrEmailDomainRegistrationLimit):
+			return nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrEmailSuffixNotAllowed):
+			return nil, err
+		default:
+			return nil, ErrServiceUnavailable
 		}
-		return nil, ErrServiceUnavailable
 	}
 	s.postAuthUserBootstrap(ctx, user, providerType, false)
 	if autoBoundSubsite == nil {
