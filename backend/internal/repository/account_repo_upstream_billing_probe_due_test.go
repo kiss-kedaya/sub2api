@@ -39,6 +39,8 @@ func TestAccountRepositoryListDueUpstreamBillingProbeAccountsBoundsQuery(t *test
 	require.Contains(t, normalized, `'(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$'`)
 	require.Contains(t, normalized, "parsed AS MATERIALIZED")
 	require.Contains(t, normalized, "parsed_next_probe_at::timestamptz <= $1")
+	require.Contains(t, normalized, "parsed_balance_next_probe_at::timestamptz <= $1")
+	require.Contains(t, normalized, "'pending'")
 	require.Contains(t, normalized, "LIMIT $2")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

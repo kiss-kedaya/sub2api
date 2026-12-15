@@ -32,14 +32,14 @@ func TestParseUpstreamBalanceResponseModes(t *testing.T) {
 				"usage":{"today":{"cost":1}},"daily_usage":[],"model_stats":[{"model":"gpt-5"}],"secret":"must-not-persist"}`,
 			want: map[string]any{
 				"mode": "unrestricted", "is_valid": true, "plan_name": "钱包余额", "unit": "USD",
-				"remaining": 12.34, "wallet_balance": 12.34,
+				"remaining": 12.34, "wallet_balance": 12.34, "balance_scope": UpstreamBalanceScopeWallet,
 			},
 		},
 		{
 			name: "negative wallet balance stays a balance",
 			body: `{"mode":"unrestricted","isValid":true,"remaining":-1,"balance":-1,"unit":"USD"}`,
 			want: map[string]any{
-				"mode": "unrestricted", "is_valid": true, "unit": "USD", "remaining": -1.0, "wallet_balance": -1.0,
+				"mode": "unrestricted", "is_valid": true, "unit": "USD", "remaining": -1.0, "wallet_balance": -1.0, "balance_scope": UpstreamBalanceScopeWallet,
 			},
 		},
 		{
@@ -50,7 +50,7 @@ func TestParseUpstreamBalanceResponseModes(t *testing.T) {
 				"expires_at":"2026-08-01T08:00:00+08:00"}}`,
 			want: map[string]any{
 				"mode": "unrestricted", "is_valid": true, "plan_name": "Claude Max", "unit": "USD",
-				"unlimited": true, "expires_at": "2026-08-01T00:00:00Z",
+				"unlimited": true, "expires_at": "2026-08-01T00:00:00Z", "balance_scope": UpstreamBalanceScopeSubscription,
 			},
 		},
 		{
@@ -61,6 +61,7 @@ func TestParseUpstreamBalanceResponseModes(t *testing.T) {
 				"expires_at":"2026-08-01T00:00:00Z"}}`,
 			want: map[string]any{
 				"mode": "unrestricted", "is_valid": true, "plan_name": "Pro", "unit": "USD", "remaining": 7.5,
+				"balance_scope": UpstreamBalanceScopeSubscription,
 				"windows": []map[string]any{
 					{"window": "daily", "limit": 10.0, "used": 2.5},
 					{"window": "monthly", "limit": 100.0, "used": 30.0},
@@ -84,7 +85,7 @@ func TestParseUpstreamBalanceResponseModes(t *testing.T) {
 				"expires_at":"2026-09-01T00:00:00Z","days_until_expiry":50}`,
 			want: map[string]any{
 				"mode": "quota_limited", "is_valid": true, "key_status": "quota_exhausted", "unit": "USD",
-				"remaining": 0.0, "quota_limit": 100.0, "quota_used": 100.0,
+				"remaining": 0.0, "quota_limit": 100.0, "quota_used": 100.0, "balance_scope": UpstreamBalanceScopeKeyQuota,
 				"windows": []map[string]any{
 					{"window": "5h", "limit": 5.0, "used": 1.25, "reset_at": "2026-07-13T05:00:00Z"},
 					{"window": "7d", "limit": 20.0, "used": 2.0},
@@ -97,13 +98,13 @@ func TestParseUpstreamBalanceResponseModes(t *testing.T) {
 			body: `{"mode":"quota_limited","isValid":true,"status":"active","quota":{"limit":10,"used":4,"remaining":6}}`,
 			want: map[string]any{
 				"mode": "quota_limited", "is_valid": true, "key_status": "active",
-				"remaining": 6.0, "quota_limit": 10.0, "quota_used": 4.0,
+				"remaining": 6.0, "quota_limit": 10.0, "quota_used": 4.0, "balance_scope": UpstreamBalanceScopeKeyQuota,
 			},
 		},
 		{
 			name: "legacy response without mode",
 			body: `{"isValid":true,"planName":"钱包余额","remaining":3,"unit":"USD"}`,
-			want: map[string]any{"is_valid": true, "plan_name": "钱包余额", "unit": "USD", "remaining": 3.0},
+			want: map[string]any{"is_valid": true, "plan_name": "钱包余额", "unit": "USD", "remaining": 3.0, "balance_scope": UpstreamBalanceScopeKeyQuota},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,10 +132,11 @@ func TestParseUpstreamBalanceResponseSanitizesUpstreamText(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
-		"is_valid":  false,
-		"plan_name": "Pro plan",
-		"remaining": 1.0,
-		"windows":   []map[string]any{{"window": "1d", "limit": 3.0, "used": 1.0}},
+		"is_valid":      false,
+		"plan_name":     "Pro plan",
+		"remaining":     1.0,
+		"balance_scope": UpstreamBalanceScopeSubscription,
+		"windows":       []map[string]any{{"window": "1d", "limit": 3.0, "used": 1.0}},
 	}, data)
 
 	data, err = parseUpstreamBalanceResponse([]byte(`{"isValid":true,"planName":"` + longName + `"}`))

@@ -904,6 +904,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 			cloned := cloneBalanceData(entry.data)
 			// Stamp THIS account's own route proof (includes local platform).
 			cloned["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+			applyUpstreamBalanceScope(cloned)
 			if provedKind == "" && entry.upstreamKind != "" {
 				snapshot.UpstreamKind = entry.upstreamKind
 			}
@@ -996,6 +997,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	}
 	// Re-assert THIS account's own authenticated route proof.
 	merged["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+	applyUpstreamBalanceScope(merged)
 
 	if entry.upstreamKind != "" && snapshot.UpstreamKind == "" {
 		snapshot.UpstreamKind = entry.upstreamKind

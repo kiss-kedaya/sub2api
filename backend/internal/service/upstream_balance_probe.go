@@ -23,6 +23,14 @@ const (
 	upstreamBalanceProbeMaxWindows       = 8
 	upstreamBalanceProbeMaxPlanNameRunes = 64
 	upstreamBalanceProbeMaxTokenLength   = 32
+
+	// Semantic balance scopes recorded in balance.data.balance_scope so UI and
+	// consumers can distinguish mirrored wallet balances from independent key
+	// quotas without dropping existing remaining/wallet_balance fields.
+	UpstreamBalanceScopeWallet       = "wallet"
+	UpstreamBalanceScopeKeyQuota     = "key_quota"
+	UpstreamBalanceScopeKeyAndWallet = "key_and_wallet"
+	UpstreamBalanceScopeSubscription = "subscription"
 )
 
 // UpstreamBalanceSnapshot is the upstream balance read from GET /v1/usage. It
@@ -333,7 +341,72 @@ func parseUpstreamBalanceResponse(body []byte) (map[string]any, error) {
 			data["expires_at"] = expiresAt
 		}
 	}
+	applyUpstreamBalanceScope(data)
 	return data, nil
+}
+
+// applyUpstreamBalanceScope computes and stores balance.data.balance_scope
+// without altering existing remaining/wallet_balance/unlimited fields.
+func applyUpstreamBalanceScope(data map[string]any) {
+	if data == nil {
+		return
+	}
+	scope := inferUpstreamBalanceScope(data)
+	if scope == "" {
+		delete(data, "balance_scope")
+		return
+	}
+	data["balance_scope"] = scope
+}
+
+func inferUpstreamBalanceScope(data map[string]any) string {
+	if data == nil {
+		return ""
+	}
+	mode, _ := data["mode"].(string)
+	unlimited, _ := data["unlimited"].(bool)
+	remaining, hasRemaining := opsNumber(data["remaining"])
+	walletBalance, hasWallet := opsNumber(data["wallet_balance"])
+	_, hasQuotaLimit := opsNumber(data["quota_limit"])
+	hasWindows := false
+	switch w := data["windows"].(type) {
+	case []map[string]any:
+		hasWindows = len(w) > 0
+	case []any:
+		hasWindows = len(w) > 0
+	}
+
+	if unlimited {
+		if hasWallet {
+			return UpstreamBalanceScopeWallet
+		}
+		if mode != "" || hasWindows {
+			return UpstreamBalanceScopeSubscription
+		}
+		return ""
+	}
+	if mode == "quota_limited" || hasQuotaLimit {
+		if hasWallet {
+			return UpstreamBalanceScopeKeyAndWallet
+		}
+		return UpstreamBalanceScopeKeyQuota
+	}
+	if hasWindows {
+		return UpstreamBalanceScopeSubscription
+	}
+	if hasWallet && hasRemaining {
+		if math.Abs(remaining-walletBalance) <= 1e-6 {
+			return UpstreamBalanceScopeWallet
+		}
+		return UpstreamBalanceScopeKeyAndWallet
+	}
+	if hasWallet {
+		return UpstreamBalanceScopeWallet
+	}
+	if hasRemaining {
+		return UpstreamBalanceScopeKeyQuota
+	}
+	return ""
 }
 
 func finiteUpstreamBalanceNumber(value *float64) (float64, bool) {
