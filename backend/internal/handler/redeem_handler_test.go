@@ -357,7 +357,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	require.NotContains(t, wSubCtx.Body.String(), "invoice_amount_cny")
 	require.NotContains(t, wSubCtx.Body.String(), `"invoice":`)
 
-	// 6. Matching subsite user (42) on subsite 42 host enriches ONLY their own subsite balance redeem codes (excluding subsite_bonus & main/other-subsite codes) with zero subsite_* leak.
+	// 6. Matching subsite user (42) on subsite 42 host blocks VAT invoice eligibility for all subsite-issued redeem codes (H-01 / P0-5a) as well as subsite_bonus & other/main codes, with zero subsite_* leak.
 	sub42 := int64(42)
 	sub99 := int64(99)
 	repo.items = []service.RedeemCode{
@@ -384,10 +384,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(wSubUser.Body.Bytes(), &subPagResp))
 	require.Len(t, subPagResp.Data.Items, 4)
-	require.True(t, subPagResp.Data.Items[0].InvoiceEligible)
-	require.NotNil(t, subPagResp.Data.Items[0].InvoiceAmountCNY)
-	require.Equal(t, 60.0, *subPagResp.Data.Items[0].InvoiceAmountCNY)
-	for _, idx := range []int{1, 2, 3} {
+	for _, idx := range []int{0, 1, 2, 3} {
 		require.False(t, subPagResp.Data.Items[idx].InvoiceEligible)
 		require.Nil(t, subPagResp.Data.Items[idx].InvoiceAmountCNY)
 	}
