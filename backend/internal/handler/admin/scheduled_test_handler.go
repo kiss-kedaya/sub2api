@@ -1,6 +1,9 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -36,8 +39,59 @@ func (h *ScheduledTestHandler) authorizeAccount(c *gin.Context, id int64) bool {
 	return true
 }
 
+// optionalNullableInt64 distinguishes an omitted JSON key (Set=false) from an
+// explicit null or 0 (Set=true, Value=nil) and a positive group ID.
+type optionalNullableInt64 struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *optionalNullableInt64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	if v < 0 {
+		return fmt.Errorf("invalid group_id")
+	}
+	if v == 0 {
+		o.Value = nil
+		return nil
+	}
+	o.Value = &v
+	return nil
+}
+
+func (h *ScheduledTestHandler) validatePolicyGroupID(c *gin.Context, groupID *int64) (*int64, bool) {
+	if groupID == nil {
+		return nil, true
+	}
+	if *groupID <= 0 {
+		response.BadRequest(c, "invalid group id")
+		return nil, false
+	}
+	if h.adminSvc == nil {
+		response.Forbidden(c, "administrator account access required")
+		return nil, false
+	}
+	grp, err := h.adminSvc.GetGroup(c.Request.Context(), *groupID)
+	if err != nil || grp == nil {
+		response.BadRequest(c, "group not found")
+		return nil, false
+	}
+	id := grp.ID
+	return &id, true
+}
+
 type createScheduledTestPlanRequest struct {
 	AccountID           int64                   `json:"account_id" binding:"required"`
+	GroupID             *int64                  `json:"group_id"`
 	ModelID             string                  `json:"model_id"`
 	PromptText          string                  `json:"prompt_text"`
 	CronExpression      string                  `json:"cron_expression" binding:"required"`
@@ -50,6 +104,7 @@ type createScheduledTestPlanRequest struct {
 }
 
 type updateScheduledTestPlanRequest struct {
+	GroupID             optionalNullableInt64   `json:"group_id"`
 	ModelID             string                  `json:"model_id"`
 	PromptText          *string                 `json:"prompt_text"`
 	CronExpression      *string                 `json:"cron_expression"`
@@ -91,8 +146,17 @@ func (h *ScheduledTestHandler) Create(c *gin.Context) {
 	if !h.authorizeAccount(c, req.AccountID) {
 		return
 	}
+	var policyGroupID *int64
+	if req.GroupID != nil && *req.GroupID != 0 {
+		validatedGroupID, ok := h.validatePolicyGroupID(c, req.GroupID)
+		if !ok {
+			return
+		}
+		policyGroupID = validatedGroupID
+	}
 	plan := &service.ScheduledTestPlan{
 		AccountID:      req.AccountID,
+		GroupID:        policyGroupID,
 		ModelID:        req.ModelID,
 		PromptText:     req.PromptText,
 		CronExpression: req.CronExpression,
@@ -144,6 +208,13 @@ func (h *ScheduledTestHandler) Update(c *gin.Context) {
 		return
 	}
 
+	if req.GroupID.Set {
+		validatedGroupID, ok := h.validatePolicyGroupID(c, req.GroupID.Value)
+		if !ok {
+			return
+		}
+		existing.GroupID = validatedGroupID
+	}
 	if req.ModelID != "" {
 		existing.ModelID = req.ModelID
 	}

@@ -88,6 +88,21 @@
               :searchable="false"
             />
           </div>
+          <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
+            <label class="mb-1 block text-xs font-medium text-muted">
+              {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
+            </label>
+            <Select
+              v-model="newForm.group_id"
+              :options="policyGroupOptions"
+              :placeholder="t('subsiteAdmin.selfOperated.scheduledTests.policyGroupAuto')"
+              :searchable="policyGroupOptions.length > 6"
+              data-testid="subsite-scheduled-create-policy-group"
+            />
+            <p class="mt-1 text-xs text-muted">
+              {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint') }}
+            </p>
+          </div>
           <div>
             <label class="mb-1 block text-xs font-medium text-muted">
               {{ t('subsiteAdmin.selfOperated.scheduledTests.maxResults') }}
@@ -272,6 +287,15 @@
               <UBadge v-if="plan.auto_recover || plan.quality_check_enabled" color="success" variant="subtle" size="xs">
                 {{ t('subsiteAdmin.selfOperated.scheduledTests.autoRecover') }}
               </UBadge>
+              <UBadge
+                v-if="plan.group_id"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                data-testid="subsite-scheduled-policy-group-badge"
+              >
+                {{ policyGroupLabel(plan.group_id) }}
+              </UBadge>
             </div>
 
             <div class="flex shrink-0 flex-wrap items-center gap-3">
@@ -344,6 +368,21 @@
                   :options="intervalOptionsFor(editForm.quality_check_enabled)"
                   :searchable="false"
                 />
+              </div>
+              <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
+                <label class="mb-1 block text-xs font-medium text-muted">
+                  {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
+                </label>
+                <Select
+                  v-model="editForm.group_id"
+                  :options="policyGroupOptions"
+                  :placeholder="t('subsiteAdmin.selfOperated.scheduledTests.policyGroupAuto')"
+                  :searchable="policyGroupOptions.length > 6"
+                  data-testid="subsite-scheduled-edit-policy-group"
+                />
+                <p class="mt-1 text-xs text-muted">
+                  {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint') }}
+                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-muted">
@@ -567,6 +606,7 @@ const props = withDefaults(
   defineProps<{
     show: boolean
     account: Account | null
+    groups?: Array<{ id: number; name: string; platform?: string }>
     readOnly?: boolean
   }>(),
   { readOnly: false },
@@ -607,6 +647,7 @@ let resultsReqGen = 0
 let pollReqGen = 0
 
 interface PlanFormState {
+  group_id: string
   model_id: string
   cron_expression: string
   enabled: boolean
@@ -627,6 +668,7 @@ function defaultQualityConfig(): SubsiteScheduledTestQualityConfig {
 
 function defaultPlanForm(): PlanFormState {
   return {
+    group_id: '',
     model_id: modelOptions.value[0]?.value || '',
     cron_expression: '*/30 * * * *',
     enabled: true,
@@ -635,6 +677,29 @@ function defaultPlanForm(): PlanFormState {
     quality_check_enabled: false,
     quality_config: defaultQualityConfig(),
   }
+}
+
+const policyGroupOptions = computed(() => {
+  const sourceGroups = props.groups?.length ? props.groups : (props.account?.groups ?? [])
+  const policyGroups = sourceGroups.filter(
+    (g) => !g.platform || g.platform === 'openai' || g.platform === 'anthropic' || g.platform === 'composite',
+  )
+  if (policyGroups.length === 0) return []
+  const boundSet = new Set(props.account?.group_ids ?? props.account?.groups?.map((g) => g.id) ?? [])
+  const ordered = [
+    ...policyGroups.filter((g) => boundSet.has(g.id)),
+    ...policyGroups.filter((g) => !boundSet.has(g.id)),
+  ]
+  return [
+    { value: '', label: t('subsiteAdmin.selfOperated.scheduledTests.policyGroupAuto') },
+    ...ordered.map((g) => ({ value: String(g.id), label: g.name })),
+  ]
+})
+
+function policyGroupLabel(groupId?: number | null): string {
+  if (!groupId) return ''
+  const match = policyGroupOptions.value.find((opt) => opt.value === String(groupId))
+  return match ? match.label : `#${groupId}`
 }
 
 const newForm = reactive<PlanFormState>(defaultPlanForm())
@@ -819,8 +884,10 @@ async function handleCreate() {
   if (!props.account || creating.value || !canSubmitForm(newForm)) return
   creating.value = true
   try {
+    const parsedGroupId = Number(newForm.group_id)
     await subsiteAdminAPI.createSelfOperatedScheduledTestPlan({
       account_id: props.account.id,
+      ...(Number.isInteger(parsedGroupId) && parsedGroupId > 0 ? { group_id: parsedGroupId } : {}),
       model_id: newForm.model_id.trim(),
       cron_expression: newForm.cron_expression,
       enabled: newForm.enabled,
@@ -847,6 +914,7 @@ function startEdit(plan: SubsiteScheduledTestPlan) {
   const cfg = plan.quality_config || defaultQualityConfig()
   const cond = cfg.stop_condition || defaultChanshuiStopCondition()
   Object.assign(editForm, {
+    group_id: plan.group_id ? String(plan.group_id) : '',
     model_id: plan.model_id,
     cron_expression: plan.cron_expression,
     enabled: plan.enabled,
@@ -870,7 +938,9 @@ async function handleUpdate() {
   if (!editingPlanId.value || updating.value || !canSubmitForm(editForm)) return
   updating.value = true
   try {
+    const parsedGroupId = Number(editForm.group_id)
     await subsiteAdminAPI.updateSelfOperatedScheduledTestPlan(editingPlanId.value, {
+      group_id: Number.isInteger(parsedGroupId) && parsedGroupId > 0 ? parsedGroupId : null,
       model_id: editForm.model_id.trim(),
       cron_expression: editForm.cron_expression,
       enabled: editForm.enabled,

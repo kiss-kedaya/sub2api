@@ -723,10 +723,10 @@
         @updated="handleAccountUpdated"
       />
       <ReAuthAccountModal v-if="showReAuth" :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
-      <AccountTestModal v-if="showTest" :show="showTest" :account="testingAcc" @close="closeTestModal" />
+      <AccountTestModal v-if="showTest" :show="showTest" :account="testingAcc" :groups="groups" @close="closeTestModal" />
       <AccountBatchTestModal v-if="showBatchTest" :show="showBatchTest" :accounts="batchTestAccounts" @close="closeBatchTestModal" />
       <AccountStatsModal v-if="showStats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
-      <ScheduledTestsPanel v-if="showSchedulePanel" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
+      <ScheduledTestsPanel v-if="showSchedulePanel" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" :group-options="scheduleGroupOptions" @close="closeSchedulePanel" />
     <CustomUsageConfigModal
       v-if="customUsageAccount !== null"
       :show="customUsageAccount !== null"
@@ -1061,6 +1061,20 @@ const statsAcc = ref<Account | null>(null)
 const showSchedulePanel = ref(false)
 const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
+const scheduleGroupOptions = computed<SelectOption[]>(() => {
+  const boundSet = new Set(scheduleAcc.value?.group_ids ?? [])
+  const policyGroups = groups.value.filter(
+    (g) => g.platform === 'openai' || g.platform === 'anthropic' || g.platform === 'composite'
+  )
+  const ordered = [
+    ...policyGroups.filter((g) => boundSet.has(g.id)),
+    ...policyGroups.filter((g) => !boundSet.has(g.id))
+  ]
+  return ordered.map((g) => ({
+    value: String(g.id),
+    label: g.name
+  }))
+})
 const togglingSchedulable = ref<number | null>(null)
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)

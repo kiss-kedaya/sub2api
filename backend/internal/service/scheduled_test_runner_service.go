@@ -415,11 +415,11 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 				}
 			}
 		}
-		result, err = s.accountTestSvc.RunTestBackground(ctx, plan.AccountID, plan.ModelID, SubsiteScheduledTestDefaultPrompt)
+		result, err = s.accountTestSvc.RunTestBackgroundWithOptions(ctx, plan.AccountID, plan.ModelID, SubsiteScheduledTestDefaultPrompt, AccountTestOptions{GroupID: plan.GroupID})
 	} else {
 		// Plain plans keep the upstream behavior: the platform default test
 		// prompt, no artwork generation.
-		result, err = s.accountTestSvc.RunTestBackground(ctx, plan.AccountID, plan.ModelID)
+		result, err = s.accountTestSvc.RunTestBackgroundWithOptions(ctx, plan.AccountID, plan.ModelID, "", AccountTestOptions{GroupID: plan.GroupID})
 	}
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d RunTestBackground error: %v", plan.ID, err)

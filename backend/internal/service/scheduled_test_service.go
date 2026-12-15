@@ -102,6 +102,9 @@ func normalizeScheduledTestPlan(plan *ScheduledTestPlan) error {
 	if plan == nil {
 		return fmt.Errorf("scheduled test plan is required")
 	}
+	if plan.GroupID != nil && *plan.GroupID <= 0 {
+		return fmt.Errorf("invalid group_id")
+	}
 	if err := normalizeScheduledQualityProvider(plan); err != nil {
 		return err
 	}

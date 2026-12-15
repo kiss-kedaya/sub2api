@@ -201,6 +201,9 @@ func NormalizeSubsiteScheduledTestPlan(subsiteID int64, plan *ScheduledTestPlan,
 
 	subID := subsiteID
 	plan.SubsiteID = &subID
+	if plan.GroupID != nil && *plan.GroupID <= 0 {
+		return infraerrors.BadRequest("INVALID_GROUP_ID", "invalid group_id")
+	}
 	plan.PromptText = SubsiteScheduledTestDefaultPrompt
 	plan.ModelID = strings.TrimSpace(plan.ModelID)
 	if plan.ModelID == "" {

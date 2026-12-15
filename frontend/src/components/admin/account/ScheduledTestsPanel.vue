@@ -60,6 +60,21 @@
               :hint="t('admin.scheduledTests.cronHelp')"
             />
           </div>
+          <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
+            <label class="mb-1 block text-xs font-medium text-muted">
+              {{ t('admin.scheduledTests.policyGroup') }}
+            </label>
+            <Select
+              v-model="newPlan.group_id"
+              :options="policyGroupSelectOptions"
+              :placeholder="t('admin.scheduledTests.policyGroupAuto')"
+              :searchable="policyGroupSelectOptions.length > 6"
+              data-testid="scheduled-test-create-policy-group"
+            />
+            <p class="mt-1 text-xs text-muted">
+              {{ t('admin.scheduledTests.policyGroupHint') }}
+            </p>
+          </div>
           <ScheduledQualityConfig v-if="newPlan.quality_check_enabled" v-model:provider="newPlan.quality_provider" v-model:config="newPlan.quality_config" :model="newPlan.model_id" />
           <div v-if="!newPlan.quality_check_enabled" class="sm:col-span-2">
             <label class="mb-1 block text-xs font-medium text-muted">
@@ -198,6 +213,15 @@
               >
                 {{ t('admin.scheduledTests.qualityCheck') }}
               </span>
+
+              <!-- Policy Group Badge -->
+              <span
+                v-if="plan.group_id"
+                class="inline-flex items-center rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-500/20 dark:text-primary-300"
+                data-testid="scheduled-test-policy-group-badge"
+              >
+                {{ policyGroupLabel(plan.group_id) }}
+              </span>
             </div>
 
             <div class="flex shrink-0 flex-wrap items-center gap-3">
@@ -278,6 +302,21 @@
                   :placeholder="'*/5 * * * *'"
                   :hint="t('admin.scheduledTests.cronHelp')"
                 />
+              </div>
+              <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
+                <label class="mb-1 block text-xs font-medium text-muted">
+                  {{ t('admin.scheduledTests.policyGroup') }}
+                </label>
+                <Select
+                  v-model="editForm.group_id"
+                  :options="policyGroupSelectOptions"
+                  :placeholder="t('admin.scheduledTests.policyGroupAuto')"
+                  :searchable="policyGroupSelectOptions.length > 6"
+                  data-testid="scheduled-test-edit-policy-group"
+                />
+                <p class="mt-1 text-xs text-muted">
+                  {{ t('admin.scheduledTests.policyGroupHint') }}
+                </p>
               </div>
               <ScheduledQualityConfig v-if="editForm.quality_check_enabled" v-model:provider="editForm.quality_provider" v-model:config="editForm.quality_config" :model="editForm.model_id" />
               <div v-if="!editForm.quality_check_enabled" class="sm:col-span-2">
@@ -517,7 +556,19 @@ const props = defineProps<{
   show: boolean
   accountId: number | null
   modelOptions: SelectOption[]
+  groupOptions?: SelectOption[]
 }>()
+
+const policyGroupSelectOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('admin.scheduledTests.policyGroupAuto') },
+  ...(props.groupOptions ?? [])
+])
+
+const policyGroupLabel = (groupId?: number | null): string => {
+  if (!groupId) return ''
+  const match = (props.groupOptions ?? []).find((opt) => String(opt.value) === String(groupId))
+  return match ? match.label : `#${groupId}`
+}
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -551,6 +602,7 @@ const deletingPlan = ref<ScheduledTestPlan | null>(null)
 const editingPlanId = ref<number | null>(null)
 const updating = ref(false)
 const editForm = reactive({
+  group_id: '' as string,
   model_id: '' as string,
   prompt_text: '' as string,
   cron_expression: '' as string,
@@ -563,6 +615,7 @@ const editForm = reactive({
 })
 
 const newPlan = reactive({
+  group_id: '' as string,
   model_id: '' as string,
   prompt_text: defaultScheduledTestPrompt,
   cron_expression: '*/5 * * * *' as string,
@@ -575,6 +628,7 @@ const newPlan = reactive({
 })
 
 const resetNewPlan = () => {
+  newPlan.group_id = ''
   newPlan.model_id = ''
   newPlan.prompt_text = defaultScheduledTestPrompt
   newPlan.cron_expression = '*/5 * * * *'
@@ -698,8 +752,10 @@ const handleCreate = async () => {
   creating.value = true
   try {
     const maxResults = Number(newPlan.max_results) || 100
+    const parsedGroupId = Number(newPlan.group_id)
     await adminAPI.scheduledTests.create({
       account_id: props.accountId,
+      ...(Number.isInteger(parsedGroupId) && parsedGroupId > 0 ? { group_id: parsedGroupId } : {}),
       model_id: newPlan.model_id,
       prompt_text: newPlan.prompt_text,
       cron_expression: newPlan.cron_expression,
@@ -736,6 +792,7 @@ const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean) =>
 
 const startEdit = (plan: ScheduledTestPlan) => {
   editingPlanId.value = plan.id
+  editForm.group_id = plan.group_id ? String(plan.group_id) : ''
   editForm.model_id = plan.model_id
   editForm.prompt_text = plan.prompt_text || defaultScheduledTestPrompt
   editForm.cron_expression = plan.cron_expression
@@ -757,7 +814,9 @@ const handleEdit = async () => {
   if (!editingPlanId.value || !editForm.model_id || !editForm.cron_expression) return
   updating.value = true
   try {
+    const parsedGroupId = Number(editForm.group_id)
     const updated = await adminAPI.scheduledTests.update(editingPlanId.value, {
+      group_id: Number.isInteger(parsedGroupId) && parsedGroupId > 0 ? parsedGroupId : null,
       model_id: editForm.model_id,
       prompt_text: editForm.prompt_text,
       cron_expression: editForm.cron_expression,

@@ -95,6 +95,27 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 
 	startTime := time.Now()
 
+	// Cross-protocol mandatory-thinking compatibility: when an inbound
+	// /v1/messages request explicitly disables thinking and the group maps
+	// disabled/none -> active effort, rewrite before Anthropic->Responses
+	// conversion and strict model validation so the mapped effort flows through
+	// once without double-mapping.
+	preConversionPolicyApplied := false
+	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "thinking.type").String()), "disabled") {
+		policyBody, changed, policyErr := ApplyAnthropicReasoningEffortPolicyFromContext(ctx, body)
+		if policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+				writeAnthropicError(c, http.StatusForbidden, "forbidden_error", policyErr.Error())
+			}
+			return nil, policyErr
+		}
+		if changed {
+			body = policyBody
+			preConversionPolicyApplied = true
+		}
+	}
+
 	// 1. Parse Anthropic request
 	var anthropicReq apicompat.AnthropicRequest
 	if err := json.Unmarshal(body, &anthropicReq); err != nil {
@@ -343,7 +364,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 			}
 		}
 	}
-	if account.Platform == PlatformOpenAI {
+	if !preConversionPolicyApplied && (account.Platform == PlatformOpenAI || account.IsCNProvider()) {
 		policyBody, changed, policyErr := ApplyOpenAIReasoningEffortPolicyFromContext(ctx, responsesBody)
 		if policyErr != nil {
 			if IsReasoningEffortPolicyDenied(policyErr) {

@@ -2211,6 +2211,9 @@ export default {
       deletePlan: '删除计划',
       model: '测试模型',
       modelPlaceholder: '选择或输入模型 ID',
+      policyGroup: '策略分组（可选）',
+      policyGroupAuto: '自动（单分组账号跟随所属分组）',
+      policyGroupHint: '绑定后，定时探测将应用该分组的思考强度映射与上限策略。',
       interval: '探测间隔',
       intervals: {
         every15m: '每 15 分钟（仅连通性）',

@@ -106,11 +106,45 @@ type TestEvent struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// AccountTestOptions carries optional media for admin connectivity tests.
+// AccountTestOptions carries optional media and policy-group context for
+// manual and scheduled account connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
+	GroupID      *int64
 	ImageDataURL string
 	AudioDataURL string
+}
+
+type accountTestPolicyGroupContextKey struct{}
+type accountTestRequestedModelContextKey struct{}
+
+func withAccountTestPolicyContext(ctx context.Context, group *Group, requestedModel string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if group != nil {
+		ctx = context.WithValue(ctx, accountTestPolicyGroupContextKey{}, group)
+	}
+	if trimmed := strings.TrimSpace(requestedModel); trimmed != "" {
+		ctx = context.WithValue(ctx, accountTestRequestedModelContextKey{}, trimmed)
+	}
+	return ctx
+}
+
+func accountTestPolicyGroupFromContext(ctx context.Context) *Group {
+	if ctx == nil {
+		return nil
+	}
+	group, _ := ctx.Value(accountTestPolicyGroupContextKey{}).(*Group)
+	return group
+}
+
+func accountTestRequestedModelFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	model, _ := ctx.Value(accountTestRequestedModelContextKey{}).(string)
+	return strings.TrimSpace(model)
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -180,6 +214,7 @@ func normalizeGrokAccountTestMode(mode string) string {
 // AccountTestService handles account testing operations
 type AccountTestService struct {
 	accountRepo                      AccountRepository
+	groupRepo                        GroupRepository
 	geminiTokenProvider              *GeminiTokenProvider
 	claudeTokenProvider              *ClaudeTokenProvider
 	grokTokenProvider                *GrokTokenProvider
@@ -207,6 +242,104 @@ func (s *AccountTestService) SetSettingService(settingService *SettingService) {
 	if s != nil {
 		s.settingService = settingService
 	}
+}
+
+func (s *AccountTestService) SetGroupRepository(groupRepo GroupRepository) {
+	if s != nil {
+		s.groupRepo = groupRepo
+	}
+}
+
+func (s *AccountTestService) resolveTestPolicyGroup(ctx context.Context, account *Account, explicitGroupID *int64) *Group {
+	if account == nil {
+		return nil
+	}
+	var targetGroupID int64
+	if explicitGroupID != nil && *explicitGroupID > 0 {
+		targetGroupID = *explicitGroupID
+	} else if len(account.Groups) == 1 && account.Groups[0] != nil && account.Groups[0].ID > 0 {
+		if account.SubsiteID != nil && (account.Groups[0].SubsiteID == nil || *account.Groups[0].SubsiteID != *account.SubsiteID) {
+			return nil
+		}
+		if s.groupRepo != nil {
+			if fetched, err := s.groupRepo.GetByID(ctx, account.Groups[0].ID); err == nil && fetched != nil {
+				if account.SubsiteID == nil || (fetched.SubsiteID != nil && *fetched.SubsiteID == *account.SubsiteID) {
+					return fetched
+				}
+				return nil
+			}
+		}
+		return account.Groups[0]
+	} else if len(account.GroupIDs) == 1 && account.GroupIDs[0] > 0 {
+		targetGroupID = account.GroupIDs[0]
+	} else {
+		return nil
+	}
+
+	var group *Group
+	if s.groupRepo != nil {
+		if fetched, err := s.groupRepo.GetByID(ctx, targetGroupID); err == nil && fetched != nil {
+			group = fetched
+		}
+	}
+	if group == nil {
+		for _, candidate := range account.Groups {
+			if candidate != nil && candidate.ID == targetGroupID {
+				group = candidate
+				break
+			}
+		}
+	}
+	if group == nil {
+		return nil
+	}
+	// Fail-closed subsite tenant isolation: a subsite account may only apply
+	// policies from a group owned by the same subsite.
+	if account.SubsiteID != nil {
+		if group.SubsiteID == nil || *group.SubsiteID != *account.SubsiteID {
+			return nil
+		}
+	}
+	return group
+}
+
+func (s *AccountTestService) applyAccountTestReasoningEffortPolicy(
+	ctx context.Context,
+	body []byte,
+	protocol reasoningEffortProtocol,
+	fallbackModel string,
+) ([]byte, error) {
+	group := accountTestPolicyGroupFromContext(ctx)
+	if group == nil || len(body) == 0 {
+		return body, nil
+	}
+	if group.Platform != PlatformAnthropic && group.Platform != PlatformOpenAI && group.Platform != PlatformComposite {
+		return body, nil
+	}
+	maxEffort := group.MaxReasoningEffort
+	mappings := group.ReasoningEffortMappings
+	if protocol == reasoningEffortProtocolAnthropic && NormalizeMaxReasoningEffort(maxEffort) == "minimal" {
+		maxEffort = "low"
+	}
+	requestedModel := accountTestRequestedModelFromContext(ctx)
+	if requestedModel == "" {
+		requestedModel = fallbackModel
+	}
+	updated, changed, err := ApplyProbeReasoningEffortPolicy(
+		body,
+		protocol,
+		requestedModel,
+		maxEffort,
+		mappings,
+		group.MaxReasoningEffortOverLimit,
+	)
+	if err != nil {
+		return body, err
+	}
+	if changed {
+		return updated, nil
+	}
+	return body, nil
 }
 
 func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayService) {
@@ -478,6 +611,15 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return nil
 	}
 
+	// Bind optional policy group (explicit GroupID or unambiguous single-group
+	// primary fallback) so probe requests honor the same reasoning_effort_mappings
+	// and max_reasoning_effort rules as live traffic.
+	policyGroup := s.resolveTestPolicyGroup(ctx, account, testOpts.GroupID)
+	if policyGroup != nil || strings.TrimSpace(modelID) != "" {
+		ctx = withAccountTestPolicyContext(ctx, policyGroup, modelID)
+		c.Request = c.Request.WithContext(ctx)
+	}
+
 	// Route to platform-specific test method
 	if account.IsCNProvider() {
 		switch account.GetAPIProtocol() {
@@ -601,6 +743,10 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
 	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err = s.applyAccountTestReasoningEffortPolicy(ctx, payloadBytes, reasoningEffortProtocolAnthropic, testModelID)
+	if err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	// Send test_start event
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
@@ -680,6 +826,10 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
 	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err = s.applyAccountTestReasoningEffortPolicy(ctx, payloadBytes, reasoningEffortProtocolAnthropic, testModelID)
+	if err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	vertexBody, err := buildVertexAnthropicRequestBody(payloadBytes)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to create Vertex request body: %s", err.Error()))
@@ -775,6 +925,10 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 		"temperature": 1,
 	}
 	bedrockBody, _ := json.Marshal(bedrockPayload)
+	bedrockBody, err = s.applyAccountTestReasoningEffortPolicy(ctx, bedrockBody, reasoningEffortProtocolAnthropic, testModelID)
+	if err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	// Use non-streaming endpoint (response is standard Claude JSON)
 	apiURL, err := BuildBedrockURLSafe(region, testModelID, false)
@@ -967,6 +1121,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth, prompt)
 	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, policyErr := s.applyAccountTestReasoningEffortPolicy(ctx, payloadBytes, reasoningEffortProtocolOpenAIResponses, upstreamTestModelID)
+	if policyErr != nil {
+		return s.sendErrorAndEnd(c, policyErr.Error())
+	}
 	ctx, payloadBytes, overdraftInjected := s.prepareCodexQuotaOverdraftTestRequest(ctx, account, payloadBytes)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -2267,6 +2425,10 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 
 	payload := createOpenAIChatCompletionsTestPayload(testModelID, prompt)
 	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err := s.applyAccountTestReasoningEffortPolicy(ctx, payloadBytes, reasoningEffortProtocolOpenAIChat, testModelID)
+	if err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 	s.sendEvent(c, TestEvent{Type: "status", Text: "正在通过 /v1/chat/completions 测试连接"})
@@ -3483,17 +3645,27 @@ func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) er
 // RunTestBackground executes an account test in-memory (no real HTTP client),
 // capturing SSE output via httptest.NewRecorder, then parses the result.
 func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID int64, modelID string, prompts ...string) (*ScheduledTestResult, error) {
+	prompt := ""
+	if len(prompts) > 0 {
+		prompt = prompts[0]
+	}
+	return s.RunTestBackgroundWithOptions(ctx, accountID, modelID, prompt, AccountTestOptions{})
+}
+
+// RunTestBackgroundWithOptions executes an account test in-memory with explicit
+// AccountTestOptions (such as a scheduled plan's bound policy GroupID).
+func (s *AccountTestService) RunTestBackgroundWithOptions(ctx context.Context, accountID int64, modelID string, prompt string, opts AccountTestOptions) (*ScheduledTestResult, error) {
 	startedAt := time.Now()
 
 	w := httptest.NewRecorder()
 	ginCtx, _ := gin.CreateTestContext(w)
 	ginCtx.Request = (&http.Request{}).WithContext(ctx)
 
-	prompt := DefaultScheduledTestPrompt
-	if len(prompts) > 0 && strings.TrimSpace(prompts[0]) != "" {
-		prompt = strings.TrimSpace(prompts[0])
+	effectivePrompt := strings.TrimSpace(prompt)
+	if effectivePrompt == "" {
+		effectivePrompt = DefaultScheduledTestPrompt
 	}
-	testErr := s.TestAccountConnection(ginCtx, accountID, modelID, prompt, AccountTestModeDefault)
+	testErr := s.TestAccountConnection(ginCtx, accountID, modelID, effectivePrompt, AccountTestModeDefault, opts)
 
 	finishedAt := time.Now()
 	body := w.Body.String()

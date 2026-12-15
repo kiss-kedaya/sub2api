@@ -802,3 +802,217 @@ func TestReasoningEffortMappingDeniedError(t *testing.T) {
 	require.False(t, IsReasoningEffortPolicyDenied(nil))
 	require.False(t, IsReasoningEffortPolicyDenied(context.Canceled))
 }
+
+func TestApplyReasoningEffortPolicyCrossProtocolMandatoryThinking(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rewrites Anthropic thinking disabled to adaptive on adaptive-required Claude models", func(t *testing.T) {
+		body := []byte(`{"model":"claude-opus-5-5","max_tokens":4096,"temperature":0.4,"top_p":0.9,"thinking":{"type":"disabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "low"},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "adaptive", gjson.GetBytes(got, "thinking.type").String())
+		require.False(t, gjson.GetBytes(got, "thinking.budget_tokens").Exists())
+		require.Equal(t, "low", gjson.GetBytes(got, "output_config.effort").String())
+		require.False(t, gjson.GetBytes(got, "temperature").Exists())
+		require.False(t, gjson.GetBytes(got, "top_p").Exists())
+	})
+
+	t.Run("rewrites Anthropic thinking disabled on legacy Claude without injecting output_config", func(t *testing.T) {
+		body := []byte(`{"model":"claude-sonnet-4","max_tokens":8192,"temperature":1,"thinking":{"type":"disabled"}}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "medium"},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "enabled", gjson.GetBytes(got, "thinking.type").String())
+		require.Equal(t, int64(4096), gjson.GetBytes(got, "thinking.budget_tokens").Int())
+		require.Equal(t, int64(8192), gjson.GetBytes(got, "max_tokens").Int())
+		require.Equal(t, float64(1), gjson.GetBytes(got, "temperature").Float())
+		require.False(t, gjson.GetBytes(got, "output_config").Exists())
+	})
+
+	t.Run("rewrites Anthropic thinking disabled and preserves max_tokens > budget_tokens invariant", func(t *testing.T) {
+		lowMax := []byte(`{"model":"claude-opus-4-6","max_tokens":1024,"thinking":{"type":"disabled"}}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(lowMax, "", []ReasoningEffortMapping{
+			{From: "none", To: "low"},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "enabled", gjson.GetBytes(got, "thinking.type").String())
+		require.Equal(t, int64(1024), gjson.GetBytes(got, "thinking.budget_tokens").Int())
+		require.Equal(t, int64(2048), gjson.GetBytes(got, "max_tokens").Int())
+		require.Equal(t, "low", gjson.GetBytes(got, "output_config.effort").String())
+
+		tightMax := []byte(`{"model":"claude-opus-4-6","max_tokens":4096,"thinking":{"type":"disabled"}}`)
+		got2, changed2, err2 := ApplyAnthropicReasoningEffortPolicy(tightMax, "", []ReasoningEffortMapping{
+			{From: ReasoningEffortSourceUnknown, To: "high"},
+		}, "")
+		require.NoError(t, err2)
+		require.True(t, changed2)
+		require.Equal(t, "enabled", gjson.GetBytes(got2, "thinking.type").String())
+		require.Equal(t, int64(3072), gjson.GetBytes(got2, "thinking.budget_tokens").Int())
+		require.Equal(t, int64(4096), gjson.GetBytes(got2, "max_tokens").Int())
+		require.Equal(t, "high", gjson.GetBytes(got2, "output_config.effort").String())
+	})
+
+	t.Run("enforces group ceiling downgrade and deny on rewritten disabled thinking", func(t *testing.T) {
+		body := []byte(`{"model":"claude-fable-5-1","max_tokens":4096,"thinking":{"type":"disabled"}}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(body, "medium", []ReasoningEffortMapping{
+			{From: "disabled", To: "max"},
+		}, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "adaptive", gjson.GetBytes(got, "thinking.type").String())
+		require.Equal(t, "medium", gjson.GetBytes(got, "output_config.effort").String())
+
+		_, changed, err = ApplyAnthropicReasoningEffortPolicy(body, "medium", []ReasoningEffortMapping{
+			{From: "disabled", To: "max"},
+		}, ReasoningEffortOverLimitDeny)
+		require.Error(t, err)
+		require.False(t, changed)
+		var overLimit *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimit)
+		require.Equal(t, "max", overLimit.Requested)
+		require.Equal(t, "medium", overLimit.Max)
+	})
+
+	t.Run("supports remove and deny targets on Anthropic thinking disabled", func(t *testing.T) {
+		body := []byte(`{"model":"claude-sonnet-4","max_tokens":2048,"thinking":{"type":"disabled"}}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "disabled", To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "thinking").Exists())
+
+		_, changed, err = ApplyAnthropicReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "disabled", To: ReasoningEffortMappingDeny},
+		}, "")
+		require.Error(t, err)
+		require.False(t, changed)
+		var denied *ReasoningEffortMappingDeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, "disabled", denied.Requested)
+	})
+
+	t.Run("rewrites vendor enable_thinking false and chat_template_kwargs enable_thinking false", func(t *testing.T) {
+		qwenBody := []byte(`{"model":"qwen3-235b","enable_thinking":false,"messages":[{"role":"user","content":"hi"}]}`)
+		got, changed, err := ApplyOpenAIReasoningEffortPolicy(qwenBody, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "low", MatchType: domain.ReasoningEffortMatchPrefix, Model: "qwen3"},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.True(t, gjson.GetBytes(got, "enable_thinking").Bool())
+		require.Equal(t, "low", gjson.GetBytes(got, "reasoning_effort").String())
+
+		dsBody := []byte(`{"model":"deepseek-r1","chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"hi"}]}`)
+		got2, changed2, err2 := ApplyOpenAIReasoningEffortPolicy(dsBody, "medium", []ReasoningEffortMapping{
+			{From: "none", To: "high", MatchType: domain.ReasoningEffortMatchPrefix, Model: "deepseek"},
+		}, "")
+		require.NoError(t, err2)
+		require.True(t, changed2)
+		require.True(t, gjson.GetBytes(got2, "chat_template_kwargs.enable_thinking").Bool())
+		require.Equal(t, "medium", gjson.GetBytes(got2, "reasoning_effort").String())
+
+		glmChatBody := []byte(`{"model":"glm-5.3","thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}`)
+		got3, changed3, err3 := ApplyOpenAIReasoningEffortPolicy(glmChatBody, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "high"},
+			{From: "none", To: "low", MatchType: domain.ReasoningEffortMatchExact, Model: "glm-5.3"},
+		}, "")
+		require.NoError(t, err3)
+		require.True(t, changed3)
+		require.Equal(t, "enabled", gjson.GetBytes(got3, "thinking.type").String())
+		require.Equal(t, "low", gjson.GetBytes(got3, "reasoning_effort").String())
+		require.False(t, gjson.GetBytes(got3, "output_config").Exists())
+
+		kimiBody := []byte(`{"model":"kimi-k2.5","chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"hi"}]}`)
+		got4, changed4, err4 := ApplyOpenAIReasoningEffortPolicy(kimiBody, "", []ReasoningEffortMapping{
+			{From: "disabled", To: ReasoningEffortMappingRemove},
+		}, "")
+		require.NoError(t, err4)
+		require.True(t, changed4)
+		require.False(t, gjson.GetBytes(got4, "chat_template_kwargs").Exists())
+	})
+
+	t.Run("strictly preserves GPT-6.3 Codex CLI Persistent Mode disabled semantics", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`)
+		got, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "low"},
+			{From: "none", To: "low"},
+			{From: ReasoningEffortSourceUnknown, To: "low"},
+		}, "")
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, string(body), string(got))
+	})
+
+	t.Run("never regresses normal passthrough when no disabled/none/wildcard rule matches", func(t *testing.T) {
+		anthropicBody := []byte(`{"model":"claude-sonnet-4","max_tokens":1024,"thinking":{"type":"disabled"}}`)
+		got, changed, err := ApplyAnthropicReasoningEffortPolicy(anthropicBody, "high", []ReasoningEffortMapping{
+			{From: "max", To: "high"},
+			{From: "disabled", To: "low", MatchType: domain.ReasoningEffortMatchExact, Model: "glm-5.3"},
+		}, "")
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, string(anthropicBody), string(got))
+
+		vendorBody := []byte(`{"model":"qwen3-235b","enable_thinking":false,"messages":[{"role":"user","content":"hi"}]}`)
+		got2, changed2, err2 := ApplyOpenAIReasoningEffortPolicy(vendorBody, "high", []ReasoningEffortMapping{
+			{From: "max", To: "high"},
+		}, "")
+		require.NoError(t, err2)
+		require.False(t, changed2)
+		require.Equal(t, string(vendorBody), string(got2))
+	})
+}
+
+func TestApplyProbeReasoningEffortPolicy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("upgrades omitted probe payloads when disabled or none mapping matches", func(t *testing.T) {
+		respBody := []byte(`{"model":"gpt-5.4","input":"hi","stream":true}`)
+		got, changed, err := ApplyProbeReasoningEffortPolicy(respBody, reasoningEffortProtocolOpenAIResponses, "gpt-5.4", "", []ReasoningEffortMapping{
+			{From: "none", To: "low"},
+		}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
+
+		chatBody := []byte(`{"model":"glm-5.3","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+		gotChat, changedChat, errChat := ApplyProbeReasoningEffortPolicy(chatBody, reasoningEffortProtocolOpenAIChat, "glm-5.3", "low", []ReasoningEffortMapping{
+			{From: "disabled", To: "high", MatchType: domain.ReasoningEffortMatchPrefix, Model: "glm-"},
+		}, "")
+		require.NoError(t, errChat)
+		require.True(t, changedChat)
+		require.Equal(t, "low", gjson.GetBytes(gotChat, "reasoning_effort").String())
+
+		anthBody := []byte(`{"model":"claude-opus-5-5","max_tokens":1024,"temperature":1,"messages":[]}`)
+		gotAnth, changedAnth, errAnth := ApplyProbeReasoningEffortPolicy(anthBody, reasoningEffortProtocolAnthropic, "claude-opus-5-5", "", []ReasoningEffortMapping{
+			{From: "disabled", To: "low"},
+		}, "")
+		require.NoError(t, errAnth)
+		require.True(t, changedAnth)
+		require.Equal(t, "adaptive", gjson.GetBytes(gotAnth, "thinking.type").String())
+		require.Equal(t, "low", gjson.GetBytes(gotAnth, "output_config.effort").String())
+	})
+
+	t.Run("ignores wildcard deny on synthetic probes and leaves unmatched probes untouched", func(t *testing.T) {
+		chatBody := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`)
+		got, changed, err := ApplyProbeReasoningEffortPolicy(chatBody, reasoningEffortProtocolOpenAIChat, "gpt-5.4", "", []ReasoningEffortMapping{
+			{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingDeny},
+		}, "")
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, string(chatBody), string(got))
+
+		got2, changed2, err2 := ApplyProbeReasoningEffortPolicy(chatBody, reasoningEffortProtocolOpenAIChat, "gpt-5.4", "low", []ReasoningEffortMapping{
+			{From: "max", To: "high"},
+		}, "")
+		require.NoError(t, err2)
+		require.False(t, changed2)
+		require.Equal(t, string(chatBody), string(got2))
+	})
+}

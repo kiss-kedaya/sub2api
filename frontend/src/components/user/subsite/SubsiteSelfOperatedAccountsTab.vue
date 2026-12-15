@@ -292,6 +292,7 @@
       v-if="Boolean(testingAccount)"
       :show="Boolean(testingAccount)"
       :account="testingAccount"
+      :groups="normalizedGroups"
       :fetch-models="subsiteAdminAPI.getSelfOperatedAccountModels"
       :build-test-url="subsiteAdminAPI.getSelfOperatedAccountTestUrl"
       :on-fix-account="handleFixTestedAccount"
@@ -322,6 +323,7 @@
       v-if="Boolean(scheduledTestsAccount)"
       :show="Boolean(scheduledTestsAccount)"
       :account="scheduledTestsAccount"
+      :groups="normalizedGroups"
       :read-only="readOnly"
       @close="scheduledTestsAccount = null"
     />

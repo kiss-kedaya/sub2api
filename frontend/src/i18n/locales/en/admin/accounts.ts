@@ -2021,6 +2021,9 @@ export default {
       reAuthorizedSuccess: 'Account re-authorized successfully',
       // Test Modal
       testAccountConnection: 'Test Account Connection',
+      policyGroup: 'Policy Group (Optional)',
+      policyGroupAuto: 'Auto (follow single bound group)',
+      policyGroupHint: 'Applies this group\'s reasoning effort mapping and ceiling policy to manual test probes.',
       errorPrefix: 'Error: {message}',
       imagePreviewAlt: 'Test image {index}',
       imageLightboxAlt: 'Image preview',

@@ -74,7 +74,7 @@ func openAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKe
 		return "", nil, "", false
 	}
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
-	if effectivePlatform != service.PlatformAnthropic && effectivePlatform != service.PlatformOpenAI {
+	if effectivePlatform != service.PlatformAnthropic && effectivePlatform != service.PlatformOpenAI && !service.IsCNProvider(effectivePlatform) {
 		return "", nil, "", false
 	}
 	maxEffort, mappings := apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings
@@ -166,7 +166,7 @@ func applyAnthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *servi
 	if !ok {
 		return body, false, nil
 	}
-	return service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	return service.ApplyAnthropicReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 }
 
 func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *service.APIKey, body []byte) {
@@ -175,10 +175,15 @@ func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *s
 	}
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(service.RequestBodyTop(c, body).Get("model").String()))
 	// The Messages bridge synthesizes a default OpenAI effort when
-	// output_config.effort is omitted. Bind the group policy only for an
-	// explicit client value so the ceiling does not alter that default.
+	// output_config.effort and thinking-disabled flags are omitted. Bind the
+	// group policy only when the client sent an explicit effort or an explicit
+	// disabled-thinking directive so the ceiling does not alter that default.
 	effort := gjson.GetBytes(body, "output_config.effort")
-	if !effort.Exists() || effort.Type != gjson.String || strings.TrimSpace(effort.String()) == "" {
+	hasExplicitEffort := effort.Exists() && effort.Type == gjson.String && strings.TrimSpace(effort.String()) != ""
+	hasDisabledThinking := strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "thinking.type").String()), "disabled") ||
+		(gjson.GetBytes(body, "enable_thinking").Exists() && gjson.GetBytes(body, "enable_thinking").Type == gjson.False) ||
+		(gjson.GetBytes(body, "chat_template_kwargs.enable_thinking").Exists() && gjson.GetBytes(body, "chat_template_kwargs.enable_thinking").Type == gjson.False)
+	if !hasExplicitEffort && !hasDisabledThinking {
 		return
 	}
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)

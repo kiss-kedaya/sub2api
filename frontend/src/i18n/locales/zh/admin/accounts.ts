@@ -2085,6 +2085,9 @@ export default {
       reAuthorizedSuccess: '账号重新授权成功',
       // Test Modal
       testAccountConnection: '测试账号连接',
+      policyGroup: '策略分组（可选）',
+      policyGroupAuto: '自动（单分组账号跟随所属分组）',
+      policyGroupHint: '选择后，本次测试请求将应用该分组的思考强度映射与上限策略。',
       errorPrefix: '错误：{message}',
       imagePreviewAlt: '测试图片 {index}',
       imageLightboxAlt: '图片预览',
