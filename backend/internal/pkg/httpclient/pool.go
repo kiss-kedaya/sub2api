@@ -49,6 +49,7 @@ type Options struct {
 	InsecureSkipVerify    bool          // 是否跳过 TLS 证书验证（已禁用，不允许设置为 true）
 	ValidateResolvedIP    bool          // 是否校验解析后的 IP（防止 DNS Rebinding）
 	AllowPrivateHosts     bool          // 允许私有地址解析（与 ValidateResolvedIP 一起使用）
+	AllowPrivateProxy     bool          // 仅允许代理服务器地址解析到私有/回环地址，仍保留目标 URL 的公网校验与重定向守卫
 
 	// 可选的连接池参数（不设置则使用默认值）
 	MaxIdleConns        int // 最大空闲连接总数（默认 100）
@@ -168,13 +169,19 @@ func buildTransport(opts Options) (*http.Transport, error) {
 	dialContext := (&net.Dialer{
 		Timeout: defaultDialTimeout,
 	}).DialContext
+	hasProxy := strings.TrimSpace(opts.ProxyURL) != ""
 	var proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
-		dialContext = urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
+		safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
 			AllowPrivate:      false,
 			AllowInsecureHTTP: true,
 		})
-		proxyDialer = dialContext
+		// AllowPrivateProxy relaxes only the proxy-hop dialer (when a proxy is configured);
+		// target URL validation via validatedTransport and CheckRedirect remain enforced.
+		if !hasProxy || !opts.AllowPrivateProxy {
+			dialContext = safeDial
+			proxyDialer = safeDial
+		}
 	}
 
 	transport := &http.Transport{
@@ -208,13 +215,14 @@ func buildTransport(opts Options) (*http.Transport, error) {
 }
 
 func buildClientKey(opts Options) string {
-	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%d|%d|%d",
+	return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%t|%d|%d|%d",
 		strings.TrimSpace(opts.ProxyURL),
 		opts.Timeout.String(),
 		opts.ResponseHeaderTimeout.String(),
 		opts.InsecureSkipVerify,
 		opts.ValidateResolvedIP,
 		opts.AllowPrivateHosts,
+		opts.AllowPrivateProxy,
 		opts.MaxIdleConns,
 		opts.MaxIdleConnsPerHost,
 		opts.MaxConnsPerHost,

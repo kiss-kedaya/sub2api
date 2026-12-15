@@ -262,13 +262,13 @@ func (s *SettingService) GetBillingPricingGuardSettings(ctx context.Context) Bil
 	if s.settingRepo == nil {
 		return defaults
 	}
-	result, _, _ := s.billingPricingGuardSF.Do("billing_pricing_guard_settings", func() (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch := s.billingPricingGuardSF.DoChan("billing_pricing_guard_settings", func() (any, error) {
 		now := time.Now()
 		if cached := s.billingPricingGuardCache.Load(); cached != nil && cached.expiresAt.After(now) {
 			return cached.settings, nil
-		}
-		if ctx == nil {
-			ctx = context.Background()
 		}
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), billingPricingGuardDBTimeout)
 		defer cancel()
@@ -285,10 +285,18 @@ func (s *SettingService) GetBillingPricingGuardSettings(ctx context.Context) Bil
 		s.storeBillingPricingGuardSettings(parsed, time.Now())
 		return parsed, nil
 	})
-	if settings, ok := result.(BillingPricingGuardSettings); ok {
-		return settings
+	select {
+	case <-ctx.Done():
+		if cached := s.billingPricingGuardCache.Load(); cached != nil {
+			return cached.settings
+		}
+		return defaults
+	case res := <-ch:
+		if settings, ok := res.Val.(BillingPricingGuardSettings); ok {
+			return settings
+		}
+		return defaults
 	}
-	return defaults
 }
 
 func (s *SettingService) storeBillingPricingGuardSettings(settings BillingPricingGuardSettings, now time.Time) {

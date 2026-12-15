@@ -242,7 +242,7 @@ func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
 		return stripped
 	}
 	// Handle SSE error bodies whose JSON payload lives in "data: ..." frames
-	// (single-line frames or multi-line consecutive "data:" continuations).
+	// (single-line frames or multi-line "data:" continuations within an event).
 	text := string(raw)
 	if !strings.Contains(text, "data:") {
 		return raw
@@ -251,91 +251,25 @@ func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
 	out := make([]string, 0, len(lines))
 	changed := false
 	for i := 0; i < len(lines); {
-		line := lines[i]
-		trimmed := strings.TrimSuffix(line, "\r")
-		if !strings.HasPrefix(trimmed, "data:") {
-			out = append(out, line)
+		trimmed := strings.TrimSuffix(lines[i], "\r")
+		if trimmed == "" {
+			out = append(out, lines[i])
 			i++
 			continue
 		}
-		// Collect consecutive data: lines belonging to the same SSE event.
+		// Collect all lines in the current SSE event up to the blank-line boundary
+		// (preserving SSE comments ":..." and fields like "event:", "id:", "retry:").
 		j := i
-		payloads := make([]string, 0, 1)
-		hasCR := false
-		for j < len(lines) {
-			cur := lines[j]
-			cr := strings.HasSuffix(cur, "\r")
-			t := strings.TrimSuffix(cur, "\r")
-			if !strings.HasPrefix(t, "data:") {
-				break
-			}
-			if cr {
-				hasCR = true
-			}
-			p := strings.TrimPrefix(t, "data:")
-			p = strings.TrimPrefix(p, " ")
-			payloads = append(payloads, p)
+		for j < len(lines) && strings.TrimSuffix(lines[j], "\r") != "" {
 			j++
 		}
-
-		// Try stripping each data: line independently first (handles adjacent
-		// single-line frames without blank separators), then fall back to
-		// joining multi-line SSE data continuations into one JSON document.
-		blockChanged := false
-		if len(payloads) == 1 {
-			if stripped, ok := stripDistributedJSONBytes([]byte(payloads[0])); ok {
-				suffix := ""
-				if hasCR {
-					suffix = "\r"
-				}
-				out = append(out, "data: "+string(stripped)+suffix)
-				blockChanged = true
-			}
-		} else {
-			perLineOut := make([]string, 0, len(payloads))
-			anyLineJSON := false
-			anyLineChanged := false
-			for k, p := range payloads {
-				origLine := lines[i+k]
-				cr := strings.HasSuffix(origLine, "\r")
-				var probe any
-				if json.Unmarshal([]byte(p), &probe) == nil {
-					anyLineJSON = true
-					if stripDistributedJSONValue(probe) {
-						if enc, err := json.Marshal(probe); err == nil {
-							suffix := ""
-							if cr {
-								suffix = "\r"
-							}
-							perLineOut = append(perLineOut, "data: "+string(enc)+suffix)
-							anyLineChanged = true
-							continue
-						}
-					}
-				}
-				perLineOut = append(perLineOut, origLine)
-			}
-			if anyLineJSON {
-				if anyLineChanged {
-					out = append(out, perLineOut...)
-					blockChanged = true
-				}
-			} else {
-				joined := strings.Join(payloads, "\n")
-				if stripped, ok := stripDistributedJSONBytes([]byte(joined)); ok {
-					suffix := ""
-					if hasCR {
-						suffix = "\r"
-					}
-					out = append(out, "data: "+string(stripped)+suffix)
-					blockChanged = true
-				}
-			}
-		}
-		if blockChanged {
+		eventLines := lines[i:j]
+		eventOut, eventChanged := stripDistributedSSEEventLines(eventLines)
+		if eventChanged {
+			out = append(out, eventOut...)
 			changed = true
 		} else {
-			out = append(out, lines[i:j]...)
+			out = append(out, eventLines...)
 		}
 		i = j
 	}
@@ -343,6 +277,99 @@ func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
 		return raw
 	}
 	return []byte(strings.Join(out, "\n"))
+}
+
+func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
+	dataIndices := make([]int, 0, 1)
+	payloads := make([]string, 0, 1)
+	hasCR := false
+	for idx, line := range eventLines {
+		cr := strings.HasSuffix(line, "\r")
+		trimmed := strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(trimmed, "data:") {
+			continue
+		}
+		if cr {
+			hasCR = true
+		}
+		p := strings.TrimPrefix(trimmed, "data:")
+		p = strings.TrimPrefix(p, " ")
+		dataIndices = append(dataIndices, idx)
+		payloads = append(payloads, p)
+	}
+	if len(dataIndices) == 0 {
+		return eventLines, false
+	}
+
+	// Single data: line in this SSE event.
+	if len(dataIndices) == 1 {
+		stripped, ok := stripDistributedJSONBytes([]byte(payloads[0]))
+		if !ok {
+			return eventLines, false
+		}
+		out := append([]string(nil), eventLines...)
+		suffix := ""
+		if hasCR {
+			suffix = "\r"
+		}
+		out[dataIndices[0]] = "data: " + string(stripped) + suffix
+		return out, true
+	}
+
+	// Multiple data: lines in one event: try parsing the joined multiline SSE
+	// payload as a single JSON document FIRST so intermediate JSON-valid scalar
+	// lines (e.g. `data: "req-multi-99"`) never prevent joined JSON parsing.
+	joined := strings.Join(payloads, "\n")
+	var joinedDoc any
+	if json.Unmarshal([]byte(joined), &joinedDoc) == nil {
+		if !stripDistributedJSONValue(joinedDoc) {
+			return eventLines, false
+		}
+		enc, err := json.Marshal(joinedDoc)
+		if err != nil {
+			return eventLines, false
+		}
+		suffix := ""
+		if hasCR {
+			suffix = "\r"
+		}
+		firstDataIdx := dataIndices[0]
+		isDataIdx := make(map[int]bool, len(dataIndices))
+		for _, idx := range dataIndices {
+			isDataIdx[idx] = true
+		}
+		out := make([]string, 0, len(eventLines)-len(dataIndices)+1)
+		for idx, line := range eventLines {
+			if idx == firstDataIdx {
+				out = append(out, "data: "+string(enc)+suffix)
+				continue
+			}
+			if isDataIdx[idx] {
+				continue
+			}
+			out = append(out, line)
+		}
+		return out, true
+	}
+
+	// Fallback when joined payload is not a single JSON document (for example,
+	// adjacent single-line JSON frames sent without a blank separator): strip
+	// each individually parseable data: line.
+	out := append([]string(nil), eventLines...)
+	anyChanged := false
+	for k, idx := range dataIndices {
+		stripped, ok := stripDistributedJSONBytes([]byte(payloads[k]))
+		if !ok {
+			continue
+		}
+		suffix := ""
+		if strings.HasSuffix(eventLines[idx], "\r") {
+			suffix = "\r"
+		}
+		out[idx] = "data: " + string(stripped) + suffix
+		anyChanged = true
+	}
+	return out, anyChanged
 }
 
 func stripDistributedJSONValue(v any) bool {

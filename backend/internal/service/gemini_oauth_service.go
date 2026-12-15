@@ -1033,10 +1033,6 @@ func (s *GeminiOAuthService) allowPrivateHosts() bool {
 	return s != nil && s.cfg != nil && s.cfg.Security.URLAllowlist.AllowPrivateHosts
 }
 
-func fetchProjectIDFromResourceManager(ctx context.Context, accessToken, proxyURL string) (string, error) {
-	return fetchProjectIDFromResourceManagerWithPolicy(ctx, accessToken, proxyURL, false)
-}
-
 func fetchProjectIDFromResourceManagerWithPolicy(ctx context.Context, accessToken, proxyURL string, allowPrivateHosts bool) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudresourcemanager.googleapis.com/v1/projects", nil)
 	if err != nil {

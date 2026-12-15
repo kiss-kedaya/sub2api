@@ -2348,18 +2348,19 @@ func (s *ContentModerationService) moderationHTTPClient(ctx context.Context, cfg
 	if err != nil {
 		return nil, err
 	}
-	proxyAllowPrivate := adminOutboundAllowPrivateForTest.Load() || s.allowPrivateHosts
+	allowPrivateTarget := adminOutboundAllowPrivateForTest.Load()
 	client, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:           proxyURL,
 		ValidateResolvedIP: true,
-		AllowPrivateHosts:  proxyAllowPrivate,
+		AllowPrivateHosts:  allowPrivateTarget,
+		AllowPrivateProxy:  s.allowPrivateHosts,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build moderation proxy client: %w", err)
 	}
 	// Shallow-copy the pooled proxy client so we attach a redirect guard without mutating shared state.
 	safeProxyClient := *client
-	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(adminOutboundAllowPrivateForTest.Load())
+	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(allowPrivateTarget)
 	return &safeProxyClient, nil
 }
 

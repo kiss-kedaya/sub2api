@@ -616,3 +616,38 @@ func TestSettingService_BillingPricingGuardSettings_SingleflightCoalescesConcurr
 		require.Equal(t, BillingFallbackPolicyMappingChain, results[i].FallbackPolicy)
 	}
 }
+
+func TestSettingService_BillingPricingGuardSettings_CancelledCallerUnblocksWhileRefreshFinishes(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+
+	repo := &pricingGuardSettingRepoStub{
+		values: map[string]string{
+			SettingKeyBillingPricingGuardSettings: `{"mode":"reject","fallback_policy":"strict"}`,
+		},
+		onGet: func() {
+			startOnce.Do(func() { close(started) })
+			<-release
+		},
+	}
+
+	svc := NewSettingService(repo, &config.Config{})
+	bgDone := make(chan BillingPricingGuardSettings, 1)
+	go func() {
+		bgDone <- svc.GetBillingPricingGuardSettings(context.Background())
+	}()
+	<-started
+
+	// A caller whose context is cancelled must stop waiting without cancelling the shared DB refresh.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	gotCancelled := svc.GetBillingPricingGuardSettings(shortCtx)
+	require.Equal(t, BillingPricingGuardModeLegacy, gotCancelled.Mode)
+
+	close(release)
+	gotLive := <-bgDone
+	require.Equal(t, BillingPricingGuardModeReject, gotLive.Mode)
+	require.Equal(t, BillingFallbackPolicyStrict, gotLive.FallbackPolicy)
+	require.Equal(t, int64(1), repo.getCnt.Load())
+}

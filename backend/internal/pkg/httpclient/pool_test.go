@@ -258,3 +258,48 @@ func TestGetClient_AllowPrivateHostsPermitsLocalProxyWhilePublicOnlyBlocks(t *te
 	require.Equal(t, http.StatusOK, resp2.StatusCode)
 	require.Equal(t, int32(1), hits.Load())
 }
+
+func TestGetClient_AllowPrivateProxyAllowsPrivateHopButBlocksPrivateTarget(t *testing.T) {
+	var hits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	opts := Options{
+		ProxyURL:           proxySrv.URL,
+		Timeout:            5 * time.Second,
+		ValidateResolvedIP: true,
+		AllowPrivateHosts:  false,
+		AllowPrivateProxy:  true,
+	}
+	client, err := GetClient(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		client.CloseIdleConnections()
+		sharedClients.Delete(buildClientKey(opts))
+	})
+
+	// (a) Private proxy + public target -> succeeds.
+	reqPublic, err := http.NewRequest(http.MethodGet, "http://93.184.216.34/public", nil)
+	require.NoError(t, err)
+	resp, err := client.Do(reqPublic)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, int32(1), hits.Load())
+
+	// (b) Private proxy + loopback/private target -> blocked by validatedTransport before hitting proxy.
+	for _, badURL := range []string{"http://127.0.0.1:9999/internal", "http://169.254.169.254/latest/meta-data"} {
+		reqPrivate, reqErr := http.NewRequest(http.MethodGet, badURL, nil)
+		require.NoError(t, reqErr)
+		badResp, doErr := client.Do(reqPrivate)
+		if badResp != nil && badResp.Body != nil {
+			_ = badResp.Body.Close()
+		}
+		require.ErrorIs(t, doErr, urlvalidator.ErrOutboundTargetNotAllowed, "target %s must be blocked", badURL)
+	}
+	require.Equal(t, int32(1), hits.Load(), "blocked private target must never reach the private proxy")
+}
