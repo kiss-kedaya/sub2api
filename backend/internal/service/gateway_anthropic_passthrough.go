@@ -871,6 +871,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 
 			observedBytes := 0
 			completeDataLine := false
+			fastHandled := false
 			if isData {
 				if gluedHeader, glued := detectGluedAnthropicSSEErrorHeader(data); glued {
 					discardOrClosePartialEvent()
@@ -885,6 +886,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				// content_block_start, content_block_stop, ping, message_stop) without
 				// error/model/usage/status keys: skips redundant []byte copies and gjson rescans.
 				if fast, handled := scanAnthropicFastSSEFrame(trimmed, trimmedBytes); handled && validJSON(trimmedBytes) {
+					fastHandled = true
 					completeDataLine = true
 					if pendingTerminalHeader {
 						pendingTerminalHasData = true
@@ -1025,7 +1027,11 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						lastDataAt = time.Now()
 					}
 				} else {
-					out := restoreToolNamesInBytes(fb.PrepareWriteBuf(line), toolRewrite)
+					outLine := line
+					if isData && !fastHandled && completeDataLine {
+						outLine = sanitizeAnthropicMessagesUsageSSELine(outLine)
+					}
+					out := restoreToolNamesInBytes(fb.PrepareWriteBuf(outLine), toolRewrite)
 					out = append(out, '\n')
 					wrote, writeErr := fb.WriteOrBufferLineWithNewline(w, out, !completeDataLine)
 					fb.RetainWriteBuf(out)
@@ -1572,6 +1578,9 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 		contentType = "application/json"
 	}
 	body = reverseToolNamesIfPresent(c, body)
+	if !nonBillable {
+		body = sanitizeAnthropicMessagesUsageJSON(body)
+	}
 	if upstreamFinancialFailureEnvelope(body) {
 		defer GuardUpstreamFinancialError(c, 0, body)()
 	}
