@@ -606,3 +606,113 @@ func TestExtractOpenAISIWCRequiredCapabilities_BoundedNestingDepth(t *testing.T)
 	// Maliciously deep nesting (>= maxOpenAISIWCContentNestingDepth) stops cleanly without stack overflow.
 	require.Equal(t, OpenAISIWCCapabilityMask(0), ExtractOpenAISIWCRequiredCapabilities(buildNested(64)))
 }
+
+func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	// 1. Classifier matches genuine upstream 400 "Unsupported tool type: video_read" variants.
+	trueBodies := []string{
+		`{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`,
+		`{"error":{"message":"Unsupported tool type: 'video_read'","type":"invalid_request_error"}}`,
+		`{"error":{"message":"Unsupported tool type: \"video_read\".","type":"invalid_request_error"}}`,
+		`{"error":{"code":"unsupported_tool_type","message":"Unsupported tool type: video_read is not enabled on this channel","type":"invalid_request_error"}}`,
+	}
+	for _, body := range trueBodies {
+		require.True(t, IsOpenAISubscriptionSharingUnsupportedCapabilityError(http.StatusBadRequest, []byte(body)), body)
+	}
+
+	// Anti-spoofing and unrelated tool errors must NOT match.
+	falseCases := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusInternalServerError, `{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Unsupported tool type: bogus_tool","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Unsupported tool type: video_read_v2","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Prompt echoed Unsupported tool type: video_read","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `Unsupported tool type: video_read`},
+	}
+	for _, tc := range falseCases {
+		require.False(t, IsOpenAISubscriptionSharingUnsupportedCapabilityError(tc.status, []byte(tc.body)), tc.body)
+	}
+
+	// 2. Request extraction sets both HostedTools and VideoRead for video_read tools.
+	videoReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Reply only with OK."}]}]}`)
+	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(videoReqBody))
+	mixedToolsBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"},{"type":"video_read","execution":"client"}],"input":"hi"}`)
+	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(mixedToolsBody))
+
+	// 3. Passive rejection marks VideoRead ONLY (does not disable account, does not poison HostedTools or Multimodal)
+	//    and causes subsequent video_read requests to evict sticky binding and route to a capable account.
+	groupID := int64(219)
+	const sessionHash = "video-read-sticky-session"
+	const cacheKey = "openai:" + sessionHash
+
+	accNoVideo := Account{
+		ID:          601,
+		Name:        "no-video-read",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	accVideoCapable := Account{
+		ID:          602,
+		Name:        "video-read-capable",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    50,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	extraRepo := newMultimodalProbeTestAccountRepo(accNoVideo, accVideoCapable)
+	accountRepo := &multimodalSchedulerTestRepo{
+		schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accVideoCapable}},
+		extraRepo:                      extraRepo,
+	}
+	settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+		values: map[string]string{
+			openAIAdvancedSchedulerSettingKey:           "false",
+			SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+		},
+	}
+	cache := newStubSIWCRedisGatewayCache(map[string]int64{cacheKey: accNoVideo.ID})
+	svc := &OpenAIGatewayService{
+		accountRepo:      accountRepo,
+		cache:            cache,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+
+	videoCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), videoReqBody)
+	errBody := []byte(`{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`)
+
+	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(&accNoVideo, http.StatusBadRequest, "Unsupported tool type: video_read", errBody))
+	disabled := svc.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra")
+	require.False(t, disabled)
+	require.Equal(t, uint32(OpenAISIWCCapabilityVideoRead), cache.siwcMap[accNoVideo.ID])
+
+	// Subsequent video_read request evicts sticky accNoVideo and picks accVideoCapable.
+	selVideo, _, err := svc.SelectAccountWithScheduler(videoCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accVideoCapable.ID, selVideo.Account.ID)
+
+	// Other hosted tools (code_interpreter) and images still route to priority-1 accNoVideo.
+	codeInterpCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"}],"input":"hi"}`))
+	selCI, _, err := svc.SelectAccountWithScheduler(codeInterpCtx, &groupID, "", "fresh-ci", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accNoVideo.ID, selCI.Account.ID)
+
+	// A known SIWC account marked HostedTools is also proactively skipped for video_read requests.
+	accSIWC := accNoVideo
+	accSIWC.ID = 603
+	cache.siwcMap[accSIWC.ID] = uint32(OpenAISIWCCapabilityHostedTools)
+	vetoed, reason := svc.openAISIWCCapabilityVetoReason(videoCtx, &accSIWC)
+	require.True(t, vetoed)
+	require.Equal(t, openAISIWCCapabilityVetoReasonName, reason)
+}

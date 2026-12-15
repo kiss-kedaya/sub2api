@@ -612,7 +612,43 @@ func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body 
 			return true
 		}
 	}
+	if isOpenAIUnsupportedVideoReadToolError(statusCode, body) {
+		return true
+	}
 	return false
+}
+
+// isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400 JSON error explicitly rejects the native Responses video_read tool
+// ("Unsupported tool type: video_read"), allowing managed gateways to record the
+// capability gap and fail over to an upstream that supports native video_read.
+func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	const prefix = "unsupported tool type:"
+	if !strings.HasPrefix(msg, prefix) {
+		return false
+	}
+	rest := strings.TrimSpace(msg[len(prefix):])
+	rest = strings.TrimLeft(rest, `"'`+"`")
+	if !strings.HasPrefix(rest, "video_read") {
+		return false
+	}
+	if len(rest) == len("video_read") {
+		return true
+	}
+	switch rest[len("video_read")] {
+	case '.', ',', ';', ':', ' ', '\t', '(', ')', '\'', '"', '`':
+		return true
+	default:
+		return false
+	}
 }
 
 // isOpenAICodexUpstreamRelayRouteError reports whether an OpenAI upstream HTTP

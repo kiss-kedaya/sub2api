@@ -34,6 +34,10 @@ const (
 	// OpenAISIWCCapabilityMultimodal covers image and file multimodal content
 	// parts (image_url, input_image, input_file, file, and Anthropic image/document).
 	OpenAISIWCCapabilityMultimodal
+	// OpenAISIWCCapabilityVideoRead covers the native Responses video_read tool,
+	// isolated from general HostedTools so API-key channels that lack video_read
+	// keep serving other hosted tools while video_read routes to capable upstreams.
+	OpenAISIWCCapabilityVideoRead
 )
 
 const (
@@ -59,7 +63,7 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	if m == 0 {
 		return "none"
 	}
-	parts := make([]string, 0, 5)
+	parts := make([]string, 0, 6)
 	if m&OpenAISIWCCapabilityUnsupportedInput != 0 {
 		parts = append(parts, "unsupported_input")
 	}
@@ -74,6 +78,9 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	}
 	if m&OpenAISIWCCapabilityMultimodal != 0 {
 		parts = append(parts, "multimodal")
+	}
+	if m&OpenAISIWCCapabilityVideoRead != 0 {
+		parts = append(parts, "video_read")
 	}
 	return strings.Join(parts, ",")
 }
@@ -120,13 +127,15 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 
 	if bytes.Contains(body, []byte(`"tools"`)) {
 		if tools := gjson.Get(bodyView, "tools"); tools.IsArray() {
+			const allToolBits = OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
 			tools.ForEach(func(_, tool gjson.Result) bool {
 				toolType := strings.ToLower(strings.TrimSpace(tool.Get("type").String()))
-				if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
+				if toolType == "video_read" {
+					mask |= OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
+				} else if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
 					mask |= OpenAISIWCCapabilityHostedTools
-					return false
 				}
-				return true
+				return mask&allToolBits != allToolBits
 			})
 		}
 	}
@@ -569,6 +578,15 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		return OpenAISIWCCapabilityMultimodal
 	}
 
+	// Pure video_read tool rejection (without an explicit SIWC/Codex error code)
+	// marks VideoRead only so future video_read requests skip this account without
+	// blocking other hosted tools or multimodal inputs on the same upstream.
+	if isOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, responseBody) &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") {
+		return OpenAISIWCCapabilityVideoRead
+	}
+
 	mask := reqMask
 	explicitNonMultimodal := false
 
@@ -583,9 +601,14 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	if param == "tools" ||
 		strings.Contains(msg, "hosted tool") ||
 		strings.Contains(msg, "tool_search") ||
+		strings.Contains(msg, "unsupported tool type") ||
 		strings.Contains(msg, "supports only 'web_search'") ||
 		(strings.Contains(msg, "tool '") && strings.Contains(msg, "not supported")) {
 		mask |= OpenAISIWCCapabilityHostedTools
+		explicitNonMultimodal = true
+	}
+	if strings.Contains(msg, "video_read") {
+		mask |= OpenAISIWCCapabilityVideoRead
 		explicitNonMultimodal = true
 	}
 	if strings.Contains(msg, "input_audio") ||
@@ -618,9 +641,9 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 
 	// Never poison Multimodal (and persisted openai_multimodal_supported=false)
 	// when a codex/SIWC rejection explicitly cites audio/video/agent_message/
-	// tool_search/configuration_update/item_reference/max_tool_calls or when
-	// the request carried any non-multimodal SIWC capability alongside an image.
-	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls
+	// tool_search/video_read/configuration_update/item_reference/max_tool_calls or
+	// when the request carried any non-multimodal SIWC capability alongside an image.
+	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead
 	if explicitNonMultimodal || mask&nonMultimodalBits != 0 {
 		mask &^= OpenAISIWCCapabilityMultimodal
 	}
