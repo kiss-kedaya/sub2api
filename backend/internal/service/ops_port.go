@@ -32,6 +32,7 @@ type OpsRepository interface {
 
 	InsertSystemMetrics(ctx context.Context, input *OpsInsertSystemMetricsInput) error
 	GetLatestSystemMetrics(ctx context.Context, windowMinutes int) (*OpsSystemMetricsSnapshot, error)
+	GetSystemMetricsTrend(ctx context.Context, startTime, endTime time.Time, bucketSeconds int) (*OpsSystemMetricsTrendResponse, error)
 
 	// CountErrorLogs5xxBySource 只读聚合 ops_error_logs 的 5xx 分源计数。
 	// 返回按 bucketSeconds 分桶、从 start 到 end（左闭右开）的计数序列，

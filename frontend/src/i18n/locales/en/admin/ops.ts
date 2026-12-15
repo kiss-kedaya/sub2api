@@ -119,6 +119,7 @@ export default {
       failedToLoadData: 'Failed to load ops data.',
       failedToLoadOverview: 'Failed to load overview',
       failedToLoadThroughputTrend: 'Failed to load throughput trend',
+      failedToLoadSystemMetricsTrend: 'Failed to load server performance trend',
       failedToLoadSwitchTrend: 'Failed to load avg account switches trend',
       failedToLoadLatencyHistogram: 'Failed to load request duration histogram',
       failedToLoadErrorTrend: 'Failed to load error trend',
@@ -128,6 +129,19 @@ export default {
       tpsK: 'TPS (K)',
       top: 'Top:',
       throughputTrend: 'Throughput Trend',
+      systemMetricsTrend: 'Server Performance Trend',
+      systemMetrics: {
+        tabResources: 'CPU & Memory',
+        tabRuntime: 'Runtime & Pools',
+        cpuUsage: 'CPU Usage',
+        memoryUsage: 'Memory Usage',
+        dbActive: 'DB Active',
+        dbWaiting: 'DB Waiting',
+        redisConns: 'Redis Conns',
+        queueDepth: 'Queue Depth',
+        peak: 'Peak',
+        thresholdHint: 'Guides: Warn CPU {cpuWarn}% / Mem {memWarn}% · Crit {critical}%'
+      },
       switchRateTrend: 'Avg Account Switches',
       latencyHistogram: 'Request Duration Histogram',
       errorTrend: 'Error Trend',
@@ -870,6 +884,7 @@ export default {
       tooltips: {
         totalRequests: 'Total number of requests (including both successful and failed requests) in the selected time window.',
         throughputTrend: 'Requests/QPS + Tokens/TPS in the selected window.',
+        systemMetricsTrend: 'Historical CPU, memory usage, and runtime/pool metrics for the selected window (instance-global, unaffected by platform/group filters).',
         switchRateTrend: 'Trend of account switches / total requests over the last 5 hours (avg switches).',
         latencyHistogram: 'Request duration distribution (ms) for successful requests.',
         errorTrend: 'Error counts over time (SLA scope excludes business limits; upstream excludes 429/529).',
@@ -893,6 +908,7 @@ export default {
       charts: {
         emptyRequest: 'No requests in this window.',
         emptyError: 'No errors in this window.',
+        emptySystemMetrics: 'No server performance samples in this window.',
         resetZoom: 'Reset',
         resetZoomHint: 'Reset zoom (if enabled)',
         downloadChart: 'Download',

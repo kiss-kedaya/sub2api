@@ -107,6 +107,29 @@ export interface OpsThroughputTrendResponse {
   top_groups?: OpsThroughputGroupBreakdownItem[]
 }
 
+export interface OpsSystemMetricsTrendPoint {
+  bucket_start: string
+  cpu_usage_percent?: number | null
+  cpu_usage_peak_percent?: number | null
+  memory_usage_percent?: number | null
+  memory_usage_peak_percent?: number | null
+  memory_used_mb?: number | null
+  memory_total_mb?: number | null
+  goroutine_count?: number | null
+  db_conn_active?: number | null
+  db_conn_idle?: number | null
+  db_conn_waiting?: number | null
+  redis_conn_total?: number | null
+  redis_conn_idle?: number | null
+  concurrency_queue_depth?: number | null
+  sample_count: number
+}
+
+export interface OpsSystemMetricsTrendResponse {
+  bucket: string
+  points: OpsSystemMetricsTrendPoint[]
+}
+
 export type OpsRequestKind = 'success' | 'error'
 export type OpsRequestDetailsKind = OpsRequestKind | 'all'
 export type OpsRequestDetailsSort = 'created_at_desc' | 'duration_desc' | 'ttft_desc'
@@ -1044,6 +1067,21 @@ export async function getThroughputTrend(
   return data
 }
 
+export async function getSystemMetricsTrend(
+  params: {
+    time_range?: '5m' | '30m' | '1h' | '6h' | '24h'
+    start_time?: string
+    end_time?: string
+  },
+  options: OpsRequestOptions = {}
+): Promise<OpsSystemMetricsTrendResponse> {
+  const { data } = await apiClient.get<OpsSystemMetricsTrendResponse>('/admin/ops/dashboard/system-metrics-trend', {
+    params,
+    signal: options.signal
+  })
+  return data
+}
+
 export async function getLatencyHistogram(
   params: {
   time_range?: '5m' | '30m' | '1h' | '6h' | '24h'
@@ -1354,6 +1392,7 @@ export const opsAPI = {
   getDashboardSnapshotV2,
   getDashboardOverview,
   getThroughputTrend,
+  getSystemMetricsTrend,
   getLatencyHistogram,
   getErrorTrend,
   getErrorDistribution,

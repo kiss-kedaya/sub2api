@@ -68,6 +68,16 @@ func (h *OpsHandler) GetDashboardThroughputTrend(c *gin.Context) {
 	})
 }
 
+// GetDashboardSystemMetricsTrend returns server system resource time series
+// (CPU, memory, goroutines, DB/Redis pools, concurrency queue depth).
+// GET /api/v1/admin/ops/dashboard/system-metrics-trend
+func (h *OpsHandler) GetDashboardSystemMetricsTrend(c *gin.Context) {
+	h.serveOpsDashboard(c, func(ctx context.Context, filter *service.OpsDashboardFilter) (any, error) {
+		bucketSeconds := pickThroughputBucketSeconds(filter.EndTime.Sub(filter.StartTime))
+		return h.opsService.GetSystemMetricsTrend(ctx, filter, bucketSeconds)
+	})
+}
+
 // GetDashboardLatencyHistogram returns the latency distribution histogram (success requests).
 // GET /api/v1/admin/ops/dashboard/latency-histogram
 func (h *OpsHandler) GetDashboardLatencyHistogram(c *gin.Context) {

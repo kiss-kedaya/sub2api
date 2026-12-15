@@ -119,6 +119,7 @@ export default {
       failedToLoadData: '加载运维数据失败',
       failedToLoadOverview: '加载概览数据失败',
       failedToLoadThroughputTrend: '加载吞吐趋势失败',
+      failedToLoadSystemMetricsTrend: '加载服务器性能趋势失败',
       failedToLoadSwitchTrend: '加载平均账号切换趋势失败',
       failedToLoadLatencyHistogram: '加载请求时长分布失败',
       failedToLoadErrorTrend: '加载错误趋势失败',
@@ -128,6 +129,19 @@ export default {
       tpsK: 'TPS（千）',
       top: '最高：',
       throughputTrend: '吞吐趋势',
+      systemMetricsTrend: '服务器性能趋势',
+      systemMetrics: {
+        tabResources: 'CPU & 内存',
+        tabRuntime: '运行时 & 连接池',
+        cpuUsage: 'CPU 使用率',
+        memoryUsage: '内存使用率',
+        dbActive: 'DB 活跃连接',
+        dbWaiting: 'DB 等待连接',
+        redisConns: 'Redis 连接数',
+        queueDepth: '并发排队深度',
+        peak: '峰值',
+        thresholdHint: '参考线：告警 CPU {cpuWarn}% / 内存 {memWarn}% · 严重 {critical}%'
+      },
       switchRateTrend: '平均账号切换趋势',
       latencyHistogram: '请求时长分布',
       errorTrend: '错误趋势',
@@ -871,6 +885,7 @@ export default {
       tooltips: {
         totalRequests: '当前时间窗口内的总请求数和Token消耗量。',
         throughputTrend: '当前窗口内的请求/QPS 与 token/TPS 趋势。',
+        systemMetricsTrend: '当前窗口内宿主机/容器的 CPU、内存使用率与运行时连接池历史趋势（全局维度，不受平台/分组筛选影响）。',
         switchRateTrend: '近5小时内账号切换次数 / 请求总数的趋势（平均切换次数）。',
         latencyHistogram: '成功请求的请求时长分布（毫秒）。',
         errorTrend: '错误趋势（SLA 口径排除业务限制；上游错误率排除 429/529）。',
@@ -894,6 +909,7 @@ export default {
       charts: {
         emptyRequest: '该时间窗口内暂无请求。',
         emptyError: '该时间窗口内暂无错误。',
+        emptySystemMetrics: '该时间窗口内暂无服务器性能采集数据。',
         resetZoom: '重置',
         resetZoomHint: '重置缩放（若启用）',
         downloadChart: '下载',

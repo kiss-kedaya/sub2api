@@ -123,6 +123,10 @@ func (m *opsRepoMock) GetLatestSystemMetrics(ctx context.Context, windowMinutes 
 	return &OpsSystemMetricsSnapshot{}, nil
 }
 
+func (m *opsRepoMock) GetSystemMetricsTrend(ctx context.Context, startTime, endTime time.Time, bucketSeconds int) (*OpsSystemMetricsTrendResponse, error) {
+	return &OpsSystemMetricsTrendResponse{}, nil
+}
+
 func (m *opsRepoMock) UpsertJobHeartbeat(ctx context.Context, input *OpsUpsertJobHeartbeatInput) error {
 	if m.UpsertJobHeartbeatFn != nil {
 		return m.UpsertJobHeartbeatFn(ctx, input)

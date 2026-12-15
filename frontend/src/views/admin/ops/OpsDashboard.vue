@@ -84,6 +84,18 @@
         />
       </div>
 
+      <!-- Row: Server System Performance Trend (instance-global) -->
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6">
+        <div class="h-[340px] sm:h-[360px]">
+          <OpsSystemMetricsTrendChart
+            :points="systemMetricsTrend?.points ?? []"
+            :loading="showSystemMetricsTrendLoading"
+            :time-range="timeRange"
+            :fullscreen="isFullscreen"
+          />
+        </div>
+      </div>
+
       <!-- Row: OpenAI Token Stats -->
       <div v-if="opsEnabled && showOpenAITokenStats && hasLoadedOnce" class="grid grid-cols-1 gap-6">
         <OpsOpenAITokenStatsCard
@@ -159,6 +171,7 @@ import {
   type OpsErrorDistributionResponse,
   type OpsErrorTrendResponse,
   type OpsLatencyHistogramResponse,
+  type OpsSystemMetricsTrendResponse,
   type OpsThroughputTrendResponse,
   type OpsMetricThresholds
 } from '@/api/admin/ops'
@@ -173,6 +186,7 @@ import OpsConcurrencyCard from './components/OpsConcurrencyCard.vue'
 import OpsErrorDistributionChart from './components/OpsErrorDistributionChart.vue'
 import OpsErrorTrendChart from './components/OpsErrorTrendChart.vue'
 import OpsLatencyChart from './components/OpsLatencyChart.vue'
+import OpsSystemMetricsTrendChart from './components/OpsSystemMetricsTrendChart.vue'
 import OpsThroughputTrendChart from './components/OpsThroughputTrendChart.vue'
 import OpsSwitchRateTrendChart from './components/OpsSwitchRateTrendChart.vue'
 import OpsAlertEventsCard from './components/OpsAlertEventsCard.vue'
@@ -413,6 +427,9 @@ const loadingErrorTrend = ref(false)
 const errorDistribution = ref<OpsErrorDistributionResponse | null>(null)
 const loadingErrorDistribution = ref(false)
 
+const systemMetricsTrend = ref<OpsSystemMetricsTrendResponse | null>(null)
+const loadingSystemMetricsTrend = ref(false)
+
 const selectedErrorId = ref<number | null>(null)
 const showErrorModal = ref(false)
 
@@ -457,6 +474,7 @@ interface OpsDashboardCache {
   switchTrend?: OpsThroughputTrendResponse | null
   latencyHistogram?: OpsLatencyHistogramResponse | null
   errorDistribution?: OpsErrorDistributionResponse | null
+  systemMetricsTrend?: OpsSystemMetricsTrendResponse | null
   thresholds?: OpsMetricThresholds | null
   timeRange: TimeRange
   queryMode: QueryMode
@@ -482,6 +500,7 @@ if (cachedOps && cachedOps.overview && cachedOps.timeRange === timeRange.value &
   if (cachedOps.switchTrend !== undefined) switchTrend.value = cachedOps.switchTrend
   if (cachedOps.latencyHistogram !== undefined) latencyHistogram.value = cachedOps.latencyHistogram
   if (cachedOps.errorDistribution !== undefined) errorDistribution.value = cachedOps.errorDistribution
+  if (cachedOps.systemMetricsTrend !== undefined) systemMetricsTrend.value = cachedOps.systemMetricsTrend
   if (cachedOps.thresholds !== undefined) metricThresholds.value = cachedOps.thresholds
   hasLoadedOnce.value = true
   loading.value = false
@@ -511,6 +530,10 @@ const showErrorTrendLoading = useDelayedLoading(loadingErrorTrend, {
   delayMs: 180,
   hasData: () => errorTrend.value !== null
 })
+const showSystemMetricsTrendLoading = useDelayedLoading(loadingSystemMetricsTrend, {
+  delayMs: 180,
+  hasData: () => systemMetricsTrend.value !== null
+})
 
 function persistOpsCache(cacheGen: number) {
   if (!opsEnabled.value || !isDefaultOpsScope() || !overview.value || !isViewCacheGenerationCurrent(cacheGen)) return
@@ -521,6 +544,7 @@ function persistOpsCache(cacheGen: number) {
     switchTrend: switchTrend.value,
     latencyHistogram: latencyHistogram.value,
     errorDistribution: errorDistribution.value,
+    systemMetricsTrend: systemMetricsTrend.value,
     thresholds: metricThresholds.value,
     timeRange: timeRange.value,
     queryMode: queryMode.value
@@ -905,11 +929,50 @@ async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: Abor
   }
 }
 
+function buildSystemMetricsTrendParams() {
+  const params: { time_range?: '5m' | '30m' | '1h' | '6h' | '24h'; start_time?: string; end_time?: string } = {}
+  if (timeRange.value === 'custom') {
+    if (customStartTime.value && customEndTime.value) {
+      params.start_time = customStartTime.value
+      params.end_time = customEndTime.value
+    } else {
+      params.time_range = '1h'
+    }
+  } else {
+    params.time_range = timeRange.value
+  }
+  return params
+}
+
+async function refreshSystemMetricsTrendWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false) {
+  if (!opsEnabled.value) return
+  if (!silent || systemMetricsTrend.value === null) {
+    loadingSystemMetricsTrend.value = true
+  }
+  try {
+    const data = await opsAPI.getSystemMetricsTrend(buildSystemMetricsTrendParams(), { signal })
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    systemMetricsTrend.value = data
+    persistOpsCache(cacheGen)
+  } catch (err: any) {
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (!silent || systemMetricsTrend.value === null) {
+      systemMetricsTrend.value = null
+      appStore.showError(err?.message || t('admin.ops.failedToLoadSystemMetricsTrend'))
+    }
+  } finally {
+    if (fetchSeq === dashboardFetchSeq) {
+      loadingSystemMetricsTrend.value = false
+    }
+  }
+}
+
 async function refreshDeferredPanels(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false) {
   if (!opsEnabled.value) return
   await Promise.all([
     refreshLatencyHistogramWithCancel(fetchSeq, signal, cacheGen, silent),
-    refreshErrorDistributionWithCancel(fetchSeq, signal, cacheGen, silent)
+    refreshErrorDistributionWithCancel(fetchSeq, signal, cacheGen, silent),
+    refreshSystemMetricsTrendWithCancel(fetchSeq, signal, cacheGen, silent)
   ])
 }
 

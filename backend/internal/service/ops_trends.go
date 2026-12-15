@@ -32,3 +32,26 @@ func (s *OpsService) GetThroughputTrend(ctx context.Context, filter *OpsDashboar
 	}
 	return result, err
 }
+
+// GetSystemMetricsTrend returns time-bucketed server performance metrics
+// (CPU, memory, goroutines, DB/Redis pools, queue depth) from ops_system_metrics.
+// System telemetry is instance-global, so platform/group filters are intentionally ignored.
+func (s *OpsService) GetSystemMetricsTrend(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsSystemMetricsTrendResponse, error) {
+	if err := s.RequireMonitoringEnabled(ctx); err != nil {
+		return nil, err
+	}
+	if s.opsRepo == nil {
+		return nil, infraerrors.ServiceUnavailable("OPS_REPO_UNAVAILABLE", "Ops repository not available")
+	}
+	if filter == nil {
+		return nil, infraerrors.BadRequest("OPS_FILTER_REQUIRED", "filter is required")
+	}
+	if filter.StartTime.IsZero() || filter.EndTime.IsZero() {
+		return nil, infraerrors.BadRequest("OPS_TIME_RANGE_REQUIRED", "start_time/end_time are required")
+	}
+	if filter.StartTime.After(filter.EndTime) {
+		return nil, infraerrors.BadRequest("OPS_TIME_RANGE_INVALID", "start_time must be <= end_time")
+	}
+
+	return s.opsRepo.GetSystemMetricsTrend(ctx, filter.StartTime, filter.EndTime, bucketSeconds)
+}
