@@ -280,3 +280,96 @@ func TestToUserErrorRequestDetail_RedactsHistoricalBodyAtReadBoundary(t *testing
 		})
 	}
 }
+
+func TestSanitizeSubsiteErrorBody_StripsDistributedFieldsFromSSEDataFrames(t *testing.T) {
+	t.Run("single_line_sse_data_frame", func(t *testing.T) {
+		body := "event: error\n" +
+			`data: {"type":"error","upstream_request_id":"req-secret-123","account_id":88,"error":{"type":"api_error","message":"overloaded","provider_error_code":"overloaded_error","upstream_model":"claude-opus-4-6","api_key_prefix":"pref_abc"}}` +
+			"\n\ndata: [DONE]\n"
+
+		got := SanitizeSubsiteErrorBodyForTenant(body, false)
+		for _, forbidden := range []string{
+			"upstream_request_id",
+			"req-secret-123",
+			"account_id",
+			"provider_error_code",
+			"overloaded_error",
+			"upstream_model",
+			"claude-opus-4-6",
+			"api_key_prefix",
+			"pref_abc",
+		} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("distributed SSE body leaked %q: %s", forbidden, got)
+			}
+		}
+		if !strings.Contains(got, "event: error") || !strings.Contains(got, "overloaded") || !strings.Contains(got, "data: [DONE]") {
+			t.Fatalf("safe SSE structure lost: %s", got)
+		}
+	})
+
+	t.Run("multiline_sse_data_continuation", func(t *testing.T) {
+		body := "event: error\r\n" +
+			"data: {\"error\":{\r\n" +
+			"data: \"upstream_request_id\":\"req-multi-99\",\r\n" +
+			"data: \"account_name\":\"internal-pool-1\",\r\n" +
+			"data: \"message\":\"upstream busy\"}}\r\n\r\n"
+
+		got := SanitizeSubsiteErrorBodyForTenant(body, false)
+		for _, forbidden := range []string{"upstream_request_id", "req-multi-99", "account_name", "internal-pool-1"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("multiline SSE body leaked %q: %s", forbidden, got)
+			}
+		}
+		if !strings.Contains(got, "upstream busy") {
+			t.Fatalf("safe error message lost: %s", got)
+		}
+	})
+
+	t.Run("multiline_sse_with_comments_event_fields_and_json_scalar_line", func(t *testing.T) {
+		body := "event: error\n" +
+			"data: {\"error\":{\n" +
+			": keep-alive comment\n" +
+			"id: evt-77\n" +
+			"data: \"upstream_request_id\":\n" +
+			"data: \"req-multi-99\"\n" +
+			"data: ,\"account_name\":\"internal-pool-1\",\n" +
+			"data: \"message\":\"upstream busy\"}}\n\n" +
+			"data: [DONE]\n"
+
+		got := SanitizeSubsiteErrorBodyForTenant(body, false)
+		for _, forbidden := range []string{"upstream_request_id", "req-multi-99", "account_name", "internal-pool-1"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("multiline SSE with comments/scalar line leaked %q: %s", forbidden, got)
+			}
+		}
+		for _, kept := range []string{"event: error", ": keep-alive comment", "id: evt-77", "upstream busy", "data: [DONE]"} {
+			if !strings.Contains(got, kept) {
+				t.Fatalf("expected SSE line %q to be preserved: %s", kept, got)
+			}
+		}
+	})
+
+	t.Run("adjacent_single_line_sse_frames_without_blank_separator", func(t *testing.T) {
+		body := "data: {\"error\":{\"upstream_request_id\":\"req-adj-1\",\"message\":\"first err\"}}\n" +
+			"data: {\"error\":{\"provider_error_code\":\"overloaded_2\",\"message\":\"second err\"}}\n"
+
+		got := SanitizeSubsiteErrorBodyForTenant(body, false)
+		for _, forbidden := range []string{"upstream_request_id", "req-adj-1", "provider_error_code", "overloaded_2"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("adjacent SSE frames leaked %q: %s", forbidden, got)
+			}
+		}
+		if !strings.Contains(got, "first err") || !strings.Contains(got, "second err") {
+			t.Fatalf("expected both safe messages preserved: %s", got)
+		}
+	})
+
+	t.Run("self_operated_keeps_safe_diagnostics", func(t *testing.T) {
+		body := `data: {"error":{"message":"overloaded","upstream_request_id":"req-self-1","provider_error_code":"overloaded_error"}}`
+		got := SanitizeSubsiteErrorBodyForTenant(body, true)
+		if !strings.Contains(got, "req-self-1") || !strings.Contains(got, "overloaded_error") {
+			t.Fatalf("self-operated SSE body should retain own upstream diagnostics: %s", got)
+		}
+	})
+}

@@ -187,7 +187,14 @@ func SanitizeSubsiteErrorBodyForTenant(body string, isSelfOperated bool) string 
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
-	cleaned := clientprivacy.JSON([]byte(body))
+	raw := []byte(body)
+	if !isSelfOperated {
+		// Strip forbidden JSON keys BEFORE clientprivacy.JSON so SSE "data:" JSON
+		// frames remain parseable even when clientprivacy.Text would otherwise
+		// replace non-string assignment values (e.g. "account_id":99 -> [redacted]).
+		raw = stripDistributedErrorBodyJSONFields(raw)
+	}
+	cleaned := clientprivacy.JSON(raw)
 	if !isSelfOperated {
 		cleaned = stripDistributedErrorBodyJSONFields(cleaned)
 	}
@@ -215,19 +222,154 @@ func isDistributedForbiddenErrorBodyKey(key string) bool {
 	}
 }
 
-func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
+func stripDistributedJSONBytes(raw []byte) ([]byte, bool) {
 	var decoded any
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return raw
+		return raw, false
 	}
 	if !stripDistributedJSONValue(decoded) {
-		return raw
+		return raw, false
 	}
 	encoded, err := json.Marshal(decoded)
 	if err != nil {
+		return raw, false
+	}
+	return encoded, true
+}
+
+func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
+	if stripped, ok := stripDistributedJSONBytes(raw); ok {
+		return stripped
+	}
+	// Handle SSE error bodies whose JSON payload lives in "data: ..." frames
+	// (single-line frames or multi-line "data:" continuations within an event).
+	text := string(raw)
+	if !strings.Contains(text, "data:") {
 		return raw
 	}
-	return encoded
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	changed := false
+	for i := 0; i < len(lines); {
+		trimmed := strings.TrimSuffix(lines[i], "\r")
+		if trimmed == "" {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		// Collect all lines in the current SSE event up to the blank-line boundary
+		// (preserving SSE comments ":..." and fields like "event:", "id:", "retry:").
+		j := i
+		for j < len(lines) && strings.TrimSuffix(lines[j], "\r") != "" {
+			j++
+		}
+		eventLines := lines[i:j]
+		eventOut, eventChanged := stripDistributedSSEEventLines(eventLines)
+		if eventChanged {
+			out = append(out, eventOut...)
+			changed = true
+		} else {
+			out = append(out, eventLines...)
+		}
+		i = j
+	}
+	if !changed {
+		return raw
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
+	dataIndices := make([]int, 0, 1)
+	payloads := make([]string, 0, 1)
+	hasCR := false
+	for idx, line := range eventLines {
+		cr := strings.HasSuffix(line, "\r")
+		trimmed := strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(trimmed, "data:") {
+			continue
+		}
+		if cr {
+			hasCR = true
+		}
+		p := strings.TrimPrefix(trimmed, "data:")
+		p = strings.TrimPrefix(p, " ")
+		dataIndices = append(dataIndices, idx)
+		payloads = append(payloads, p)
+	}
+	if len(dataIndices) == 0 {
+		return eventLines, false
+	}
+
+	// Single data: line in this SSE event.
+	if len(dataIndices) == 1 {
+		stripped, ok := stripDistributedJSONBytes([]byte(payloads[0]))
+		if !ok {
+			return eventLines, false
+		}
+		out := append([]string(nil), eventLines...)
+		suffix := ""
+		if hasCR {
+			suffix = "\r"
+		}
+		out[dataIndices[0]] = "data: " + string(stripped) + suffix
+		return out, true
+	}
+
+	// Multiple data: lines in one event: try parsing the joined multiline SSE
+	// payload as a single JSON document FIRST so intermediate JSON-valid scalar
+	// lines (e.g. `data: "req-multi-99"`) never prevent joined JSON parsing.
+	joined := strings.Join(payloads, "\n")
+	var joinedDoc any
+	if json.Unmarshal([]byte(joined), &joinedDoc) == nil {
+		if !stripDistributedJSONValue(joinedDoc) {
+			return eventLines, false
+		}
+		enc, err := json.Marshal(joinedDoc)
+		if err != nil {
+			return eventLines, false
+		}
+		suffix := ""
+		if hasCR {
+			suffix = "\r"
+		}
+		firstDataIdx := dataIndices[0]
+		isDataIdx := make(map[int]bool, len(dataIndices))
+		for _, idx := range dataIndices {
+			isDataIdx[idx] = true
+		}
+		out := make([]string, 0, len(eventLines)-len(dataIndices)+1)
+		for idx, line := range eventLines {
+			if idx == firstDataIdx {
+				out = append(out, "data: "+string(enc)+suffix)
+				continue
+			}
+			if isDataIdx[idx] {
+				continue
+			}
+			out = append(out, line)
+		}
+		return out, true
+	}
+
+	// Fallback when joined payload is not a single JSON document (for example,
+	// adjacent single-line JSON frames sent without a blank separator): strip
+	// each individually parseable data: line.
+	out := append([]string(nil), eventLines...)
+	anyChanged := false
+	for k, idx := range dataIndices {
+		stripped, ok := stripDistributedJSONBytes([]byte(payloads[k]))
+		if !ok {
+			continue
+		}
+		suffix := ""
+		if strings.HasSuffix(eventLines[idx], "\r") {
+			suffix = "\r"
+		}
+		out[idx] = "data: " + string(stripped) + suffix
+		anyChanged = true
+	}
+	return out, anyChanged
 }
 
 func stripDistributedJSONValue(v any) bool {

@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 type pricingGuardSettingRepoStub struct {
 	values map[string]string
 	gets   int
+	getCnt atomic.Int64
+	onGet  func()
 }
 
 func (s *pricingGuardSettingRepoStub) Get(_ context.Context, key string) (*Setting, error) {
@@ -25,6 +29,10 @@ func (s *pricingGuardSettingRepoStub) Get(_ context.Context, key string) (*Setti
 }
 func (s *pricingGuardSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
 	s.gets++
+	s.getCnt.Add(1)
+	if s.onGet != nil {
+		s.onGet()
+	}
 	v, ok := s.values[key]
 	if !ok {
 		return "", ErrSettingNotFound
@@ -567,4 +575,79 @@ func TestLogBillingPricingMissing_ClampAndNoFlushOnSaturation(t *testing.T) {
 
 	require.True(t, legitStillPresent, "active throttle window must NOT be flushed on cap saturation")
 	require.Equal(t, billingPricingMissingLogMaxKeys, sizeAfterOverflow)
+}
+
+func TestSettingService_BillingPricingGuardSettings_SingleflightCoalescesConcurrentRefresh(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+
+	repo := &pricingGuardSettingRepoStub{
+		values: map[string]string{
+			SettingKeyBillingPricingGuardSettings: `{"mode":"allow_warn","fallback_policy":"mapping_chain"}`,
+		},
+		onGet: func() {
+			startOnce.Do(func() { close(started) })
+			<-release
+		},
+	}
+
+	svc := NewSettingService(repo, &config.Config{})
+	const callers = 16
+	results := make([]BillingPricingGuardSettings, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = svc.GetBillingPricingGuardSettings(context.Background())
+		}(i)
+	}
+
+	<-started
+	// Give sibling goroutines time to join the in-flight singleflight call.
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	require.Equal(t, int64(1), repo.getCnt.Load(), "concurrent TTL-expired reads must coalesce into a single DB query")
+	for i := 0; i < callers; i++ {
+		require.Equal(t, BillingPricingGuardModeAllowWarn, results[i].Mode)
+		require.Equal(t, BillingFallbackPolicyMappingChain, results[i].FallbackPolicy)
+	}
+}
+
+func TestSettingService_BillingPricingGuardSettings_CancelledCallerUnblocksWhileRefreshFinishes(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+
+	repo := &pricingGuardSettingRepoStub{
+		values: map[string]string{
+			SettingKeyBillingPricingGuardSettings: `{"mode":"reject","fallback_policy":"strict"}`,
+		},
+		onGet: func() {
+			startOnce.Do(func() { close(started) })
+			<-release
+		},
+	}
+
+	svc := NewSettingService(repo, &config.Config{})
+	bgDone := make(chan BillingPricingGuardSettings, 1)
+	go func() {
+		bgDone <- svc.GetBillingPricingGuardSettings(context.Background())
+	}()
+	<-started
+
+	// A caller whose context is cancelled must stop waiting without cancelling the shared DB refresh.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	gotCancelled := svc.GetBillingPricingGuardSettings(shortCtx)
+	require.Equal(t, BillingPricingGuardModeLegacy, gotCancelled.Mode)
+
+	close(release)
+	gotLive := <-bgDone
+	require.Equal(t, BillingPricingGuardModeReject, gotLive.Mode)
+	require.Equal(t, BillingFallbackPolicyStrict, gotLive.FallbackPolicy)
+	require.Equal(t, int64(1), repo.getCnt.Load())
 }

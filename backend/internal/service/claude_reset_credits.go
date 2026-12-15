@@ -86,7 +86,13 @@ type ClaudeResetCreditService struct {
 func NewClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeTokenProvider, proxies ProxyRepository, settings *SettingService) *ClaudeResetCreditService {
 	s := &ClaudeResetCreditService{accounts: accounts, tokens: tokens, proxies: proxies, settings: settings, now: time.Now}
 	s.do = func(req *http.Request, proxy string) (*http.Response, error) {
-		client, err := httpclient.GetClient(httpclient.Options{ProxyURL: proxy, Timeout: 25 * time.Second, ValidateResolvedIP: true})
+		allowPrivate := s.settings != nil && s.settings.cfg != nil && s.settings.cfg.Security.URLAllowlist.AllowPrivateHosts
+		client, err := httpclient.GetClient(httpclient.Options{
+			ProxyURL:           proxy,
+			Timeout:            25 * time.Second,
+			ValidateResolvedIP: true,
+			AllowPrivateHosts:  allowPrivate,
+		})
 		if err != nil {
 			return nil, err
 		}

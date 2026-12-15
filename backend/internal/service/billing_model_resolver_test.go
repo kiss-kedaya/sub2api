@@ -545,3 +545,54 @@ func TestResolveBillingModel_ZeroTraceAllocsOnHotPath(t *testing.T) {
 	})
 	require.Less(t, allocsHot, allocsTrace, "IncludeTrace=false must allocate strictly less than IncludeTrace=true")
 }
+
+func TestResolveBillingModel_ZeroRateMultiplierChecksPricedFallbackBeforeExplicitFree(t *testing.T) {
+	ctx := context.Background()
+	deps, _ := newResolverTestDeps(t, nil, nil)
+	zeroMult := 0.0
+	group := &Group{ID: 61, Platform: PlatformOpenAI, RateMultiplier: 0.0}
+
+	// Unpriced alias mapped to priced upstream model under 0x free user:
+	// must NOT short-circuit explicit_free on the unpriced alias; instead falls
+	// back to priced "gpt-5.4" so TotalCost/account quota stats stay accurate,
+	// while still classifying PricingStatus as explicit_free for the 0x user.
+	res := ResolveBillingModel(ctx, deps, BillingModelResolutionInput{
+		RequestedModel:     "unpriced-custom-alias",
+		ChannelMappedModel: "unpriced-custom-alias",
+		AccountMappedModel: "gpt-5.4",
+		ForwardModel:       "unpriced-custom-alias",
+		UpstreamModel:      "gpt-5.4",
+		BillingModelSource: BillingModelSourceRequested,
+		Platform:           PlatformOpenAI,
+		Group:              group,
+		RateMultiplier:     &zeroMult,
+		ProtocolHint:       PlatformOpenAI,
+		IncludeTrace:       true,
+	})
+	require.Equal(t, "gpt-5.4", res.BillingModel)
+	require.Equal(t, "gpt-5.4", res.PricingModel)
+	require.True(t, res.FallbackApplied)
+	require.Equal(t, "primary_unpriced_fallback", res.FallbackReason)
+	require.Equal(t, PricingStatusExplicitFree, res.PricingStatus)
+	require.True(t, res.ExplicitFree)
+	require.NotNil(t, res.ResolvedPricing)
+	require.NotNil(t, res.ResolvedPricing.BasePricing)
+	require.Greater(t, res.ResolvedPricing.BasePricing.InputPricePerToken, 0.0)
+
+	// When no candidate has pricing at all under 0x rate, still resolves as explicit_free.
+	resNone := ResolveBillingModel(ctx, deps, BillingModelResolutionInput{
+		RequestedModel:     "completely-unknown-alias",
+		ChannelMappedModel: "completely-unknown-alias",
+		ForwardModel:       "completely-unknown-alias",
+		UpstreamModel:      "completely-unknown-alias",
+		BillingModelSource: BillingModelSourceRequested,
+		Platform:           PlatformOpenAI,
+		Group:              group,
+		RateMultiplier:     &zeroMult,
+		ProtocolHint:       PlatformOpenAI,
+	})
+	require.Equal(t, "completely-unknown-alias", resNone.BillingModel)
+	require.Equal(t, PricingStatusExplicitFree, resNone.PricingStatus)
+	require.True(t, resNone.ExplicitFree)
+	require.False(t, resNone.FallbackApplied)
+}

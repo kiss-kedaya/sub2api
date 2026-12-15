@@ -443,6 +443,15 @@ func ResolveBillingModel(ctx context.Context, deps BillingModelResolverDeps, in 
 	}
 
 	// Evaluate candidates in order to pick the first priced candidate.
+	// When rateMultiplier <= 0 (e.g. 0x free user), do NOT let the zero
+	// multiplier short-circuit explicit_free on an unpriced alias before
+	// checking priced upstream fallback candidates, so TotalCost and account
+	// quota stats stay accurate.
+	evalRateMultiplier := rateMultiplier
+	if evalRateMultiplier <= 0 {
+		evalRateMultiplier = 1.0
+	}
+
 	var bestModel string
 	var bestResolved *ResolvedPricing
 	var bestStatus PricingStatus
@@ -458,7 +467,7 @@ func ResolveBillingModel(ctx context.Context, deps BillingModelResolverDeps, in 
 			BillingService:  deps.BillingService,
 			PricingResolver: deps.PricingResolver,
 			FreeModels:      in.FreeModels,
-			RateMultiplier:  rateMultiplier,
+			RateMultiplier:  evalRateMultiplier,
 			RequestKind:     kind,
 			SizeTier:        in.SizeTier,
 			VideoResolution: in.VideoResolution,
@@ -487,6 +496,12 @@ func ResolveBillingModel(ctx context.Context, deps BillingModelResolverDeps, in 
 			break
 		}
 		addTrace("candidate_eval", cand, "unpriced", string(status))
+	}
+
+	if candidates.Len() > 0 && rateMultiplier <= 0 {
+		bestStatus = PricingStatusExplicitFree
+		bestExplicitFree = true
+		addTrace("rate_multiplier", bestModel, "explicit_free", "rate_multiplier <= 0")
 	}
 
 	// When all candidates were filtered out (e.g. CN provider claude-* drop):

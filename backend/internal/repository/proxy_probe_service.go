@@ -127,7 +127,9 @@ func (s *proxyProbeService) ProbeProxy(ctx context.Context, proxyURL string) (*s
 // redirect guard (no HTTPS->HTTP downgrade or cross-origin redirects), and
 // sanitized errors that never disclose internal IPs, hostnames, or DNS details.
 func (s *proxyProbeService) ProbeProxyPublicOnly(ctx context.Context, proxyURL string) (*service.ProxyExitInfo, int64, error) {
-	client, err := httpclient.GetClient(httpclient.Options{
+	// Use a short-lived non-pooled client so arbitrary/unpersisted subsite
+	// test-preview proxy credentials are never cached permanently in sharedClients.
+	client, err := httpclient.NewClient(httpclient.Options{
 		ProxyURL:           proxyURL,
 		Timeout:            defaultProxyProbeTimeout,
 		InsecureSkipVerify: false,
@@ -137,6 +139,7 @@ func (s *proxyProbeService) ProbeProxyPublicOnly(ctx context.Context, proxyURL s
 	if err != nil {
 		return nil, 0, sanitizePublicProxyProbeError(err)
 	}
+	defer client.CloseIdleConnections()
 	probeClient := wrapProxyProbeClient(client)
 
 	var lastErr error

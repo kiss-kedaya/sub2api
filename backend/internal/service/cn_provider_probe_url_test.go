@@ -233,3 +233,109 @@ func TestCNProviderProbe_PublicOnlyMarkerMatchesAllowPrivatePolicy(t *testing.T)
 	require.True(t, subUpstream.lastPublicOnly)
 	require.True(t, subUpstream.lastNoRedirects)
 }
+
+func TestCNProviderServices_FailClosedOnProxyResolutionFailure(t *testing.T) {
+	subsiteID := int64(42)
+	otherSubsiteID := int64(99)
+	proxyID := int64(7)
+
+	t.Run("balance_subsite_missing_or_cross_tenant_proxy_never_falls_back_to_direct", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			account *Account
+		}{
+			{
+				name: "nil_proxy_repo_with_proxy_id",
+				account: &Account{
+					ID: 11, SubsiteID: &subsiteID, ProxyID: &proxyID,
+					Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+					Credentials: map[string]any{"account_mode": "payg", "api_key": "test-key"},
+				},
+			},
+			{
+				name: "eager_loaded_cross_tenant_proxy",
+				account: &Account{
+					ID: 12, SubsiteID: &subsiteID, ProxyID: &proxyID,
+					Proxy:    &Proxy{ID: proxyID, SubsiteID: &otherSubsiteID, Protocol: "http", Host: "proxy.other.example", Port: 8080},
+					Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+					Credentials: map[string]any{"account_mode": "payg", "api_key": "test-key"},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := &fakeCNProbeAccountRepo{account: tc.account}
+				upstream := &recordingHTTPUpstream{}
+				svc := NewCNProviderBalanceService(repo, nil, upstream, cnProbeAllowlistConfig("api.deepseek.com"))
+				_, err := svc.QueryBalance(context.Background(), tc.account.ID)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "CN_BALANCE_URL_REJECTED")
+				require.Zero(t, upstream.calls, "must fail closed without degrading to direct server IP")
+			})
+		}
+	})
+
+	t.Run("balance_main_site_missing_proxy_fails_closed", func(t *testing.T) {
+		acc := &Account{
+			ID: 13, ProxyID: &proxyID,
+			Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive,
+			Credentials: map[string]any{"account_mode": "payg", "api_key": "test-key"},
+		}
+		repo := &fakeCNProbeAccountRepo{account: acc}
+		upstream := &recordingHTTPUpstream{}
+		svc := NewCNProviderBalanceService(repo, nil, upstream, cnProbeAllowlistConfig("api.deepseek.com"))
+		_, err := svc.QueryBalance(context.Background(), acc.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "CN_BALANCE_PROXY_UNAVAILABLE")
+		require.Zero(t, upstream.calls)
+	})
+
+	t.Run("quota_subsite_missing_or_cross_tenant_proxy_never_falls_back_to_direct", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			account *Account
+		}{
+			{
+				name: "nil_proxy_repo_with_proxy_id",
+				account: &Account{
+					ID: 21, SubsiteID: &subsiteID, ProxyID: &proxyID,
+					Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+					Credentials: map[string]any{"account_mode": "coding", "api_key": "test-key"},
+				},
+			},
+			{
+				name: "eager_loaded_cross_tenant_proxy",
+				account: &Account{
+					ID: 22, SubsiteID: &subsiteID, ProxyID: &proxyID,
+					Proxy:    &Proxy{ID: proxyID, SubsiteID: &otherSubsiteID, Protocol: "http", Host: "proxy.other.example", Port: 8080},
+					Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+					Credentials: map[string]any{"account_mode": "coding", "api_key": "test-key"},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := &fakeCNProbeAccountRepo{account: tc.account}
+				upstream := &recordingHTTPUpstream{}
+				svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.kimi.com"))
+				_, err := svc.QueryUsage(context.Background(), tc.account.ID)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "CN_QUOTA_URL_REJECTED")
+				require.Zero(t, upstream.calls, "must fail closed without degrading to direct server IP")
+			})
+		}
+	})
+
+	t.Run("quota_main_site_missing_proxy_fails_closed", func(t *testing.T) {
+		acc := &Account{
+			ID: 23, ProxyID: &proxyID,
+			Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
+			Credentials: map[string]any{"account_mode": "coding", "api_key": "test-key"},
+		}
+		repo := &fakeCNProbeAccountRepo{account: acc}
+		upstream := &recordingHTTPUpstream{}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.kimi.com"))
+		_, err := svc.QueryUsage(context.Background(), acc.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "CN_QUOTA_PROXY_UNAVAILABLE")
+		require.Zero(t, upstream.calls)
+	})
+}

@@ -557,6 +557,7 @@ type ContentModerationService struct {
 	adminNotifier            adminBanNotifierFunc
 	adminBanNotifyLimit      *slidingWindowLimiter
 	httpClient               *http.Client
+	allowPrivateHosts        bool
 	moderationProxyCache     atomic.Pointer[moderationProxyURLCacheEntry]
 	asyncQueueMu             sync.RWMutex
 	asyncQueue               chan contentModerationTask
@@ -668,6 +669,15 @@ func NewContentModerationService(
 		}()
 	}
 	return svc
+}
+
+// SetAllowPrivateHosts configures whether main-site moderation proxy clients
+// may dial private/loopback proxy hosts per cfg.Security.URLAllowlist.AllowPrivateHosts.
+func (s *ContentModerationService) SetAllowPrivateHosts(allow bool) {
+	if s == nil {
+		return
+	}
+	s.allowPrivateHosts = allow
 }
 
 // Stop stops all background goroutines started by this service and waits for
@@ -2338,18 +2348,19 @@ func (s *ContentModerationService) moderationHTTPClient(ctx context.Context, cfg
 	if err != nil {
 		return nil, err
 	}
-	allowPrivate := adminOutboundAllowPrivateForTest.Load()
+	allowPrivateTarget := adminOutboundAllowPrivateForTest.Load()
 	client, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:           proxyURL,
 		ValidateResolvedIP: true,
-		AllowPrivateHosts:  allowPrivate,
+		AllowPrivateHosts:  allowPrivateTarget,
+		AllowPrivateProxy:  s.allowPrivateHosts,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build moderation proxy client: %w", err)
 	}
 	// Shallow-copy the pooled proxy client so we attach a redirect guard without mutating shared state.
 	safeProxyClient := *client
-	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(allowPrivate)
+	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(allowPrivateTarget)
 	return &safeProxyClient, nil
 }
 

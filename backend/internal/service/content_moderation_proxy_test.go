@@ -301,3 +301,67 @@ func TestContentModerationTestAPIKeysProxySemantics(t *testing.T) {
 		t.Fatal("forced-direct test must not route through the proxy")
 	}
 }
+
+// 主站代理客户端必须遵循 cfg.Security.URLAllowlist.AllowPrivateHosts（即使测试全局开关关闭）。
+func TestContentModerationProxyRespectsAllowPrivateHostsConfig(t *testing.T) {
+	restore := SetAdminOutboundAllowPrivateForTest(false)
+	defer restore()
+
+	var proxied atomic.Int64
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(moderationAPIResponse{Results: []moderationAPIResult{{Flagged: false}}})
+	}))
+	defer proxySrv.Close()
+
+	proxyAddr := strings.TrimPrefix(proxySrv.URL, "http://")
+	host, portStr, ok := strings.Cut(proxyAddr, ":")
+	if !ok {
+		t.Fatalf("unexpected proxy addr: %s", proxyAddr)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("parse proxy port: %v", err)
+	}
+
+	proxyRepo := &contentModerationTestProxyRepo{proxies: map[int64]*Proxy{
+		7: {ID: 7, Name: "local-audit-proxy", Protocol: "http", Host: host, Port: port, Status: StatusActive},
+	}}
+	cfg := defaultContentModerationConfig()
+	cfg.BaseURL = "http://93.184.216.34"
+	cfg.ProxyID = moderationProxyIDPtr(7)
+	cfg.normalize()
+
+	// 1. Default (allowPrivateHosts=false): loopback proxy must be blocked.
+	svcBlocked := NewContentModerationService(nil, nil, nil, nil, nil, proxyRepo, nil, nil)
+	httpStatus := 0
+	if _, err := svcBlocked.callModerationOnceWithInput(context.Background(), cfg, "test-key", "hello", &httpStatus); err == nil {
+		t.Fatal("expected loopback proxy to be blocked when allowPrivateHosts=false")
+	}
+	if proxied.Load() != 0 {
+		t.Fatalf("expected 0 proxy hits when blocked, got %d", proxied.Load())
+	}
+
+	// 2. Main-site config AllowPrivateHosts=true: loopback proxy + public moderation target succeeds.
+	svcAllowed := NewContentModerationService(nil, nil, nil, nil, nil, proxyRepo, nil, nil)
+	svcAllowed.SetAllowPrivateHosts(true)
+	if _, err := svcAllowed.callModerationOnceWithInput(context.Background(), cfg, "test-key", "hello", &httpStatus); err != nil {
+		t.Fatalf("expected loopback proxy + public target to succeed when SetAllowPrivateHosts(true), got: %v", err)
+	}
+	if proxied.Load() != 1 {
+		t.Fatalf("expected 1 proxy hit when allowed, got %d", proxied.Load())
+	}
+
+	// 3. Private proxy + private/loopback moderation target MUST still be blocked by target-IP SSRF guard.
+	privTargetCfg := defaultContentModerationConfig()
+	privTargetCfg.BaseURL = "http://127.0.0.1:9999"
+	privTargetCfg.ProxyID = moderationProxyIDPtr(7)
+	privTargetCfg.normalize()
+	if _, err := svcAllowed.callModerationOnceWithInput(context.Background(), privTargetCfg, "test-key", "hello", &httpStatus); err == nil {
+		t.Fatal("expected private/loopback moderation target to be blocked even when private proxy is allowed")
+	}
+	if proxied.Load() != 1 {
+		t.Fatalf("blocked private target must not reach proxy server, got %d proxy hits", proxied.Load())
+	}
+}

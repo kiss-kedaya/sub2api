@@ -3,12 +3,16 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
 )
 
 type resetAccountStub struct{ account *Account }
@@ -111,4 +115,39 @@ func TestClaudeResetMalformedAndAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeResetServiceRespectsAllowPrivateHostsConfigForProxy(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	req, err := http.NewRequest(http.MethodGet, "http://93.184.216.34/api/oauth/usage", nil)
+	require.NoError(t, err)
+
+	// AllowPrivateHosts=false -> loopback proxy must be rejected before dialing.
+	deniedSettings := NewSettingService(nil, &config.Config{
+		Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: false}},
+	})
+	svcDenied := NewClaudeResetCreditService(nil, nil, nil, deniedSettings)
+	resp, err := svcDenied.do(req, proxySrv.URL)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	require.Error(t, err)
+	require.Zero(t, proxyHits.Load())
+
+	// AllowPrivateHosts=true -> main-site loopback proxy is permitted.
+	allowedSettings := NewSettingService(nil, &config.Config{
+		Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+	})
+	svcAllowed := NewClaudeResetCreditService(nil, nil, nil, allowedSettings)
+	resp2, err := svcAllowed.do(req, proxySrv.URL)
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, int32(1), proxyHits.Load())
 }

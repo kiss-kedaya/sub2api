@@ -235,6 +235,7 @@ type SettingService struct {
 	billingPreauthRuntimeCache atomic.Value // *cachedBillingPreauthorizationRuntime
 	// billingPricingGuardCache 缓存「缺失定价守卫与计费回退策略」（5s TTL，无锁读取）。
 	billingPricingGuardCache           atomic.Pointer[cachedBillingPricingGuardSettings]
+	billingPricingGuardSF              singleflight.Group
 	onUpdate                           func() // Callback when settings are updated (for cache invalidation)
 	version                            string // Application version
 	webSearchManagerBuilder            WebSearchManagerBuilder

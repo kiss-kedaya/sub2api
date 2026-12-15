@@ -395,6 +395,36 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedProxy(
 	return proxy, nil
 }
 
+func computeSubsiteProxyTargetFields(existing *Proxy, input SubsiteSelfOperatedProxyUpdateInput) (protocol, host string, port int, username, password string) {
+	protocol = existing.Protocol
+	if input.Protocol != nil && strings.TrimSpace(*input.Protocol) != "" {
+		protocol = *input.Protocol
+	}
+	host = existing.Host
+	if input.Host != nil && strings.TrimSpace(*input.Host) != "" {
+		host = *input.Host
+	}
+	port = existing.Port
+	if input.Port != nil && *input.Port != 0 {
+		port = *input.Port
+	}
+	username = existing.Username
+	if input.Username != nil {
+		username = *input.Username
+	}
+	// Credential-Origin Binding: if protocol, host, or port changes without an
+	// explicitly supplied new non-empty password, wipe the stored password so
+	// credentials are never replayed to a different proxy origin.
+	originChanged := ProxyOriginChanged(existing.Protocol, existing.Host, existing.Port, protocol, host, port)
+	password = existing.Password
+	if input.Password != nil && *input.Password != "" {
+		password = *input.Password
+	} else if input.ClearPassword || originChanged {
+		password = ""
+	}
+	return protocol, host, port, username, password
+}
+
 func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedProxy(
 	ctx context.Context,
 	subsite *Subsite,
@@ -411,114 +441,134 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedProxy(
 	if !isJSONTimeInRange(input.ExpiresAt) {
 		return nil, infraerrors.BadRequest("PROXY_EXPIRY_INVALID", "proxy expiry year must be between 0 and 9999")
 	}
-	existing, err := repo.GetByIDForSubsite(ctx, subsite.ID, proxyID)
-	if err != nil {
-		return nil, err
-	}
-	if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
-		return nil, ErrProxyNotFound
-	}
 
-	nextName := existing.Name
+	var parsedName *string
 	if input.Name != nil {
-		nextName, err = normalizeSubsiteProxyName(*input.Name)
-		if err != nil {
-			return nil, err
+		n, nErr := normalizeSubsiteProxyName(*input.Name)
+		if nErr != nil {
+			return nil, nErr
 		}
+		parsedName = &n
 	}
-
-	nextProtocol := existing.Protocol
-	if input.Protocol != nil && strings.TrimSpace(*input.Protocol) != "" {
-		nextProtocol = *input.Protocol
-	}
-	nextHost := existing.Host
-	if input.Host != nil && strings.TrimSpace(*input.Host) != "" {
-		nextHost = *input.Host
-	}
-	nextPort := existing.Port
-	if input.Port != nil && *input.Port != 0 {
-		nextPort = *input.Port
-	}
-	nextUsername := existing.Username
-	if input.Username != nil {
-		nextUsername = *input.Username
-	}
-
-	// Credential-Origin Binding: if protocol, host, or port changes without an
-	// explicitly supplied new non-empty password, wipe the stored password so
-	// credentials are never replayed to a different proxy origin.
-	originChanged := ProxyOriginChanged(existing.Protocol, existing.Host, existing.Port, nextProtocol, nextHost, nextPort)
-	nextPassword := existing.Password
-	if input.Password != nil && *input.Password != "" {
-		nextPassword = *input.Password
-	} else if input.ClearPassword || originChanged {
-		nextPassword = ""
-	}
-
-	normProtocol, normHost, normUser, normPass, err := ValidateSubsiteProxyTarget(
-		ctx, nextProtocol, nextHost, nextPort, nextUsername, nextPassword,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	nextStatus := existing.Status
+	var parsedStatus *string
 	if input.Status != nil && strings.TrimSpace(*input.Status) != "" {
-		nextStatus, err = normalizeSubsiteProxyStatus(*input.Status)
-		if err != nil {
-			return nil, err
+		st, stErr := normalizeSubsiteProxyStatus(*input.Status)
+		if stErr != nil {
+			return nil, stErr
 		}
+		parsedStatus = &st
 	}
-
-	mode := existing.FallbackMode
+	var parsedMode *string
 	if input.FallbackMode != nil && strings.TrimSpace(*input.FallbackMode) != "" {
-		mode, err = normalizeSubsiteProxyFallbackMode(*input.FallbackMode)
-		if err != nil {
-			return nil, err
+		m, mErr := normalizeSubsiteProxyFallbackMode(*input.FallbackMode)
+		if mErr != nil {
+			return nil, mErr
 		}
+		parsedMode = &m
 	}
-	backupID := existing.BackupProxyID
-	if input.BackupProxyID != nil || input.ClearBackupID {
-		backupID = input.BackupProxyID
-	}
-	if mode == FallbackModeProxy && backupID == nil {
-		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
-	}
-	if err := s.validateOwnedSubsiteBackupProxy(ctx, repo, subsite.ID, existing.ID, backupID); err != nil {
-		return nil, err
+	if input.ExpiryWarnDays != nil && *input.ExpiryWarnDays < 0 {
+		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
 	}
 
-	nextWarnDays := existing.ExpiryWarnDays
-	if input.ExpiryWarnDays != nil {
-		if *input.ExpiryWarnDays < 0 {
-			return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
+	errRetryTargetChanged := errors.New("subsite proxy target changed concurrently")
+	var updated *Proxy
+	for attempt := 0; attempt < 2; attempt++ {
+		existing, gErr := repo.GetByIDForSubsite(ctx, subsite.ID, proxyID)
+		if gErr != nil {
+			return nil, gErr
 		}
-		nextWarnDays = *input.ExpiryWarnDays
-	}
+		if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
+			return nil, ErrProxyNotFound
+		}
 
-	nextExpiresAt := existing.ExpiresAt
-	if input.ExpiresAt != nil || input.ClearExpiresAt {
-		nextExpiresAt = input.ExpiresAt
-	}
+		// Perform outbound host/DNS validation outside the DB transaction so external
+		// DNS resolution never holds a per-subsite advisory lock or DB connection.
+		preProtocol, preHost, prePort, preUser, prePass := computeSubsiteProxyTargetFields(existing, input)
+		normProtocol, normHost, normUser, normPass, valErr := ValidateSubsiteProxyTarget(
+			ctx, preProtocol, preHost, prePort, preUser, prePass,
+		)
+		if valErr != nil {
+			return nil, valErr
+		}
 
-	sid := subsite.ID
-	existing.Name = nextName
-	existing.Protocol = normProtocol
-	existing.Host = normHost
-	existing.Port = nextPort
-	existing.Username = normUser
-	existing.Password = normPass
-	existing.Status = nextStatus
-	existing.ExpiresAt = nextExpiresAt
-	existing.FallbackMode = mode
-	existing.BackupProxyID = backupID
-	existing.ExpiryWarnDays = nextWarnDays
-	existing.SubsiteID = &sid
+		txErr := s.withSubsiteProxyTx(ctx, subsite.ID, func(txCtx context.Context) error {
+			locked, lockErr := repo.GetByIDForSubsite(txCtx, subsite.ID, proxyID)
+			if lockErr != nil {
+				return lockErr
+			}
+			if locked == nil || locked.SubsiteID == nil || *locked.SubsiteID != subsite.ID {
+				return ErrProxyNotFound
+			}
 
-	if err := repo.UpdateForSubsite(ctx, subsite.ID, existing); err != nil {
-		return nil, err
+			curProtocol, curHost, curPort, curUser, curPass := computeSubsiteProxyTargetFields(locked, input)
+			if curProtocol != preProtocol || curHost != preHost || curPort != prePort || curUser != preUser || curPass != prePass {
+				return errRetryTargetChanged
+			}
+
+			nextName := locked.Name
+			if parsedName != nil {
+				nextName = *parsedName
+			}
+			nextStatus := locked.Status
+			if parsedStatus != nil {
+				nextStatus = *parsedStatus
+			}
+			mode := locked.FallbackMode
+			if parsedMode != nil {
+				mode = *parsedMode
+			}
+			backupID := locked.BackupProxyID
+			if input.BackupProxyID != nil || input.ClearBackupID {
+				backupID = input.BackupProxyID
+			}
+			if mode == FallbackModeProxy && backupID == nil {
+				return infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
+			}
+			if bErr := s.validateOwnedSubsiteBackupProxy(txCtx, repo, subsite.ID, locked.ID, backupID); bErr != nil {
+				return bErr
+			}
+
+			nextWarnDays := locked.ExpiryWarnDays
+			if input.ExpiryWarnDays != nil {
+				nextWarnDays = *input.ExpiryWarnDays
+			}
+			nextExpiresAt := locked.ExpiresAt
+			if input.ExpiresAt != nil || input.ClearExpiresAt {
+				nextExpiresAt = input.ExpiresAt
+			}
+
+			sid := subsite.ID
+			locked.Name = nextName
+			locked.Protocol = normProtocol
+			locked.Host = normHost
+			locked.Port = curPort
+			locked.Username = normUser
+			locked.Password = normPass
+			locked.Status = nextStatus
+			locked.ExpiresAt = nextExpiresAt
+			locked.FallbackMode = mode
+			locked.BackupProxyID = backupID
+			locked.ExpiryWarnDays = nextWarnDays
+			locked.SubsiteID = &sid
+
+			if uErr := repo.UpdateForSubsite(txCtx, subsite.ID, locked); uErr != nil {
+				return uErr
+			}
+			updated = locked
+			return nil
+		})
+		if errors.Is(txErr, errRetryTargetChanged) {
+			if attempt == 0 {
+				continue
+			}
+			return nil, infraerrors.Conflict("PROXY_CONCURRENT_MODIFICATION", "proxy was modified concurrently; please retry")
+		}
+		if txErr != nil {
+			return nil, txErr
+		}
+		return updated, nil
 	}
-	return existing, nil
+	return updated, nil
 }
 
 func (s *SubsiteConsoleService) DeleteOwnerSelfOperatedProxy(

@@ -141,7 +141,13 @@ func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, a
 		return nil, infraerrors.New(http.StatusForbidden, "CN_BALANCE_URL_REJECTED", err.Error())
 	}
 	targetURL = validatedURL
-	proxyURL := s.resolveProxyURL(ctx, account)
+	proxyURL, err := s.resolveProxyURL(ctx, account)
+	if err != nil {
+		if account.SubsiteID != nil {
+			return nil, infraerrors.New(http.StatusForbidden, "CN_BALANCE_URL_REJECTED", "account proxy is unavailable or not allowed")
+		}
+		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_BALANCE_PROXY_UNAVAILABLE", "failed to resolve account proxy: %v", err)
+	}
 	if account.SubsiteID != nil && strings.TrimSpace(proxyURL) != "" {
 		return nil, infraerrors.New(http.StatusForbidden, "CN_BALANCE_URL_REJECTED", "proxied balance probes are not allowed for subsite accounts")
 	}
@@ -278,31 +284,12 @@ func validatePayGAccount(account *Account) error {
 	return nil
 }
 
-func (s *CNProviderBalanceService) resolveProxyURL(ctx context.Context, account *Account) string {
-	if account == nil || account.ProxyID == nil {
-		return ""
+func (s *CNProviderBalanceService) resolveProxyURL(ctx context.Context, account *Account) (string, error) {
+	var repo ProxyRepository
+	if s != nil {
+		repo = s.proxyRepo
 	}
-	if account.Proxy != nil {
-		return account.Proxy.URL()
-	}
-	if s != nil && s.proxyRepo != nil {
-		var (
-			proxy *Proxy
-			err   error
-		)
-		if account.SubsiteID != nil {
-			if sr, ok := s.proxyRepo.(SubsiteProxyRepository); ok && sr != nil {
-				proxy, err = sr.GetByIDForSubsite(ctx, *account.SubsiteID, *account.ProxyID)
-			}
-		} else {
-			proxy, err = s.proxyRepo.GetByID(ctx, *account.ProxyID)
-		}
-		if err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL()
-		}
-	}
-	return ""
+	return ResolveAccountProxyURL(ctx, account, repo)
 }
 
 // cnBalanceURL 解析账号的余额端点。

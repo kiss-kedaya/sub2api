@@ -270,3 +270,33 @@ func TestScheduledTestRunnerService_PlainPlanKeepsUpstreamBehavior(t *testing.T)
 		})
 	}
 }
+
+func TestScheduledTestRunnerService_RunPlanWithNilAccountTestSvcDoesNotPanic(t *testing.T) {
+	subID := int64(42)
+	plans := &scheduledTestPlanRepoStub{}
+	results := &scheduledQualityResultRepo{}
+	runner := &ScheduledTestRunnerService{
+		planRepo:       plans,
+		scheduledSvc:   NewScheduledTestService(plans, results),
+		accountTestSvc: nil,
+	}
+
+	require.NotPanics(t, func() {
+		runner.runOnePlan(context.Background(), &ScheduledTestPlan{
+			ID:             10,
+			AccountID:      100,
+			ModelID:        "gpt-5.4",
+			CronExpression: "*/15 * * * *",
+		})
+	})
+	require.NotPanics(t, func() {
+		runner.runOnePlan(context.Background(), &ScheduledTestPlan{
+			ID:             11,
+			SubsiteID:      &subID,
+			AccountID:      101,
+			ModelID:        "gpt-5.4",
+			CronExpression: "*/15 * * * *",
+		})
+	})
+	require.Empty(t, results.results)
+}
