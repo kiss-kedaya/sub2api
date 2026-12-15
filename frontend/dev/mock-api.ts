@@ -379,6 +379,215 @@ export function createMockApi(now = new Date()) {
     customUsageConfigs.set(account.id, config)
     customUsageCache.set(account.id, previewUsageResult(config))
   })
+  // Enrich page-1 admin demo accounts with realistic upstream billing/balance scenarios so QA covers:
+  // duplicate wallet mirror, key-vs-wallet diff, 2-day stale cache, failed-retaining-last-value,
+  // upside loss-risk & downside rate drift, per-model time pricing, unlimited+wallet, low-balance alert, and CNY/USD.
+  {
+    const atIso = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
+    const makeDeclared = (
+      rate: number,
+      opts?: { peak?: boolean; models?: Record<string, { timezone: string; periods: Array<{ start_time: string; end_time: string; multiplier: number }> }> }
+    ) => ({
+      object: 'sub2api.key_billing' as const,
+      schema_version: 1 as const,
+      billing_scope: 'token' as const,
+      group_rate_multiplier: rate,
+      resolved_rate_multiplier: rate,
+      peak_rate_enabled: Boolean(opts?.peak),
+      ...(opts?.peak ? { peak_start: '00:00', peak_end: '23:59', peak_rate_multiplier: 1.25, applied_peak_multiplier: 1.25, timezone: 'Asia/Shanghai' } : {}),
+      effective_rate_multiplier: opts?.peak ? Number((rate * 1.25).toPrecision(6)) : rate,
+      observed_at: atIso(-15 * 60_000),
+      ...(opts?.models ? { model_time_pricing: opts.models } : {}),
+    })
+    const applyScenario = (id: number, patch: { rateMultiplier?: number; extra: Record<string, unknown> }) => {
+      const target = data.adminAccounts.find(item => item.id === id)
+      if (!target) return
+      if (patch.rateMultiplier !== undefined) target.rate_multiplier = patch.rateMultiplier
+      target.extra = { ...(target.extra ?? {}), ...patch.extra }
+    }
+    // 920001: Sub2API unrestricted wallet mirror ($4,780.34 == wallet_balance) -> single clean line, zero duplicate
+    applyScenario(920001, {
+      rateMultiplier: 0.144,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.144),
+          received_at: atIso(-12 * 60_000),
+          fresh_until: atIso(90 * 60_000),
+          last_attempt_at: atIso(-12 * 60_000),
+          next_probe_at: atIso(18 * 60_000),
+          synced_rate_multiplier: 0.144,
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-12 * 60_000),
+            fresh_until: atIso(90 * 60_000),
+            last_attempt_at: atIso(-12 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 4780.34, wallet_balance: 4780.34 },
+          },
+        },
+      },
+    })
+    // 920002: Upside loss-risk rate drift (0.25x declared vs 0.15x configured, +67%) + low-balance alert + per-model pricing
+    applyScenario(920002, {
+      rateMultiplier: 0.15,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.25, {
+            models: {
+              'gpt-5': { timezone: 'Asia/Shanghai', periods: [{ start_time: '09:00', end_time: '23:00', multiplier: 1.2 }, { start_time: '23:00', end_time: '09:00', multiplier: 0.8 }] },
+              'gpt-5-mini': { timezone: 'Asia/Shanghai', periods: [{ start_time: '00:00', end_time: '24:00', multiplier: 0.6 }] },
+            },
+          }),
+          received_at: atIso(-8 * 60_000),
+          fresh_until: atIso(90 * 60_000),
+          last_attempt_at: atIso(-8 * 60_000),
+          next_probe_at: atIso(22 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-8 * 60_000),
+            fresh_until: atIso(90 * 60_000),
+            last_attempt_at: atIso(-8 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'quota_limited', balance_scope: 'key_quota', unit: 'USD', remaining: 12.5, quota_limit: 200, quota_used: 187.5 },
+          },
+        },
+      },
+    })
+    // 920003: Failed retaining 2-day-old value ($4,110.88, HTTP 502, 18 retries) + failed rate probe (timeout)
+    applyScenario(920003, {
+      rateMultiplier: 0.13,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'failed',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.13),
+          received_at: atIso(-50 * 60 * 60_000),
+          fresh_until: atIso(-48 * 60 * 60_000),
+          last_attempt_at: atIso(-4 * 60_000),
+          next_probe_at: atIso(16 * 60_000),
+          http_status: 504,
+          error_code: 'timeout',
+          last_error: 'timeout',
+          balance: {
+            status: 'failed',
+            source: 'sub2api_usage',
+            received_at: atIso(-50 * 60 * 60_000),
+            fresh_until: atIso(-48 * 60 * 60_000),
+            last_attempt_at: atIso(-4 * 60_000),
+            next_probe_at: atIso(16 * 60_000),
+            http_status: 502,
+            last_error: 'http_error',
+            retry_count: 18,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 4110.88, wallet_balance: 4110.88 },
+          },
+        },
+      },
+    })
+    // 920004: Stale pending update (2 days old, auto-probe off, no error) + CNY currency + downside rate drift (-35%)
+    applyScenario(920004, {
+      rateMultiplier: 0.2,
+      extra: {
+        upstream_billing_probe_enabled: false,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.13),
+          received_at: atIso(-49 * 60 * 60_000),
+          fresh_until: atIso(-47 * 60 * 60_000),
+          last_attempt_at: atIso(-49 * 60 * 60_000),
+          next_probe_at: atIso(-48 * 60 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-49 * 60 * 60_000),
+            fresh_until: atIso(-47 * 60 * 60_000),
+            last_attempt_at: atIso(-49 * 60 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'CNY', remaining: 6840.5, wallet_balance: 6840.5 },
+          },
+        },
+      },
+    })
+    // 920007: New API distinct Key quota ($37.50) vs Account wallet ($412.09)
+    applyScenario(920007, {
+      rateMultiplier: 0.8,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'unsupported',
+          upstream_kind: 'newapi',
+          last_attempt_at: atIso(-15 * 60_000),
+          next_probe_at: atIso(15 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'newapi_token_usage',
+            received_at: atIso(-15 * 60_000),
+            fresh_until: atIso(75 * 60_000),
+            last_attempt_at: atIso(-15 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, balance_scope: 'key_and_wallet', unit: 'USD', unit_assumed: true, plan_name: 'team-shared', remaining: 37.5, quota_limit: 50, quota_used: 12.5, wallet_balance: 412.09, wallet_used: 87.91, wallet_status: 'available' },
+          },
+        },
+      },
+    })
+    // 920008: CNY quota-limited with peak active & mild upward drift (+12%)
+    applyScenario(920008, {
+      rateMultiplier: 0.45,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.4, { peak: true }),
+          received_at: atIso(-10 * 60_000),
+          fresh_until: atIso(80 * 60_000),
+          last_attempt_at: atIso(-10 * 60_000),
+          next_probe_at: atIso(20 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-10 * 60_000),
+            fresh_until: atIso(80 * 60_000),
+            last_attempt_at: atIso(-10 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'quota_limited', balance_scope: 'key_quota', unit: 'CNY', remaining: 680.4, quota_limit: 1000, quota_used: 319.6 },
+          },
+        },
+      },
+    })
+    // 920009: New API unlimited key with binding account wallet ($209.88) -> clean single wallet headline
+    applyScenario(920009, {
+      rateMultiplier: 0.5,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'unsupported',
+          upstream_kind: 'newapi',
+          last_attempt_at: atIso(-20 * 60_000),
+          next_probe_at: atIso(25 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'newapi_token_usage',
+            received_at: atIso(-20 * 60_000),
+            fresh_until: atIso(70 * 60_000),
+            last_attempt_at: atIso(-20 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, balance_scope: 'wallet', unit: 'USD', unit_assumed: true, unlimited: true, wallet_balance: 209.88, wallet_used: 104.32, wallet_status: 'available' },
+          },
+        },
+      },
+    })
+  }
   const demoInvoiceConfig = {
     invoice_enabled: true,
     invoice_api_base_url: 'https://invoice.example.com',
@@ -1928,6 +2137,9 @@ export function createMockApi(now = new Date()) {
       }
       const subsiteResult = subsiteMock.handle(method, path, query, body, headers)
       if (subsiteResult !== undefined) return subsiteResult
+      if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/proxies/all') {
+        return []
+      }
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
       if (method === 'GET') {
@@ -2322,7 +2534,12 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           return page(data.adminAccounts.map(account => ({
-            account_id: account.id, enabled: false, rate: account.rate_multiplier ?? 1, observed_at: data.now,
+            account_id: account.id,
+            schedulable: Boolean(account.schedulable),
+            snapshot: account.extra?.upstream_billing_probe ?? null,
+            balance_alert_state: account.extra?.upstream_balance_alert_state ?? null,
+            ...(account.extra?.upstream_balance_pause ? { balance_pause: account.extra.upstream_balance_pause } : {}),
+            ...(account.extra?.upstream_rate_guard_pause ? { rate_guard_pause: account.extra.upstream_rate_guard_pause } : {}),
           })), query)
         }
         const accountZeroOutputProfile = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/zero-output-profile$/)
@@ -3486,6 +3703,92 @@ export function createMockApi(now = new Date()) {
           }]
         }))
         return { window_minutes: windowMinutes, group_id: groupId, stats, computed_at: data.now }
+      }
+      if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-billing-probe/batch') {
+        const ids = Array.isArray(body.account_ids) ? body.account_ids.filter((id): id is number => Number.isSafeInteger(id)) : []
+        const nowIso = new Date().toISOString()
+        const freshIso = new Date(Date.now() + 90 * 60_000).toISOString()
+        const nextIso = new Date(Date.now() + 30 * 60_000).toISOString()
+        const results = ids.map(id => {
+          const acc = data.adminAccounts.find(item => item.id === id)
+          if (!acc || acc.type !== 'apikey') return { account_id: id, error: 'account is not an API key account' }
+          const prev = acc.extra?.upstream_billing_probe as Record<string, unknown> | undefined
+          const prevBal = (prev?.balance ?? {}) as Record<string, unknown>
+          const nextSnap = {
+            ...(prev ?? {}),
+            status: prev?.status === 'unsupported' ? 'unsupported' : 'ok',
+            received_at: nowIso,
+            fresh_until: freshIso,
+            last_attempt_at: nowIso,
+            next_probe_at: nextIso,
+            error_code: undefined,
+            last_error: undefined,
+            ...(prevBal && Object.keys(prevBal).length > 0 ? {
+              balance: {
+                ...prevBal,
+                status: prevBal.status === 'unsupported' ? 'unsupported' : 'ok',
+                received_at: nowIso,
+                fresh_until: freshIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                http_status: 200,
+                last_error: undefined,
+                retry_count: 0,
+              },
+            } : {}),
+          }
+          acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: nextSnap as never }
+          return { account_id: id, snapshot: copy(nextSnap) }
+        })
+        return { results }
+      }
+      const probeAdminMatch = method === 'POST' ? path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/upstream-billing-probe$/) : null
+      if (probeAdminMatch) {
+        const accountId = Number(probeAdminMatch[1])
+        const acc = data.adminAccounts.find(item => item.id === accountId)
+        if (!acc) throw new PreviewError(404, '本地演示账号不存在')
+        if (acc.type !== 'apikey') throw new PreviewError(400, '仅 API Key 账号支持上游计费探测')
+        const nowIso = new Date().toISOString()
+        const freshIso = new Date(Date.now() + 90 * 60_000).toISOString()
+        const nextIso = new Date(Date.now() + 30 * 60_000).toISOString()
+        const prev = acc.extra?.upstream_billing_probe as Record<string, unknown> | undefined
+        const prevBal = (prev?.balance ?? {}) as Record<string, unknown>
+        const nextSnap = {
+          ...(prev ?? {
+            upstream_kind: 'sub2api',
+            data: {
+              object: 'sub2api.key_billing', schema_version: 1, billing_scope: 'token',
+              group_rate_multiplier: acc.rate_multiplier ?? 1, resolved_rate_multiplier: acc.rate_multiplier ?? 1,
+              peak_rate_enabled: false, effective_rate_multiplier: acc.rate_multiplier ?? 1, observed_at: nowIso,
+            },
+          }),
+          status: prev?.status === 'unsupported' ? 'unsupported' : 'ok',
+          received_at: nowIso,
+          fresh_until: freshIso,
+          last_attempt_at: nowIso,
+          next_probe_at: nextIso,
+          error_code: undefined,
+          last_error: undefined,
+          balance: Object.keys(prevBal).length > 0
+            ? {
+                ...prevBal,
+                status: prevBal.status === 'unsupported' ? 'unsupported' : 'ok',
+                received_at: nowIso,
+                fresh_until: freshIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                http_status: 200,
+                last_error: undefined,
+                retry_count: 0,
+              }
+            : {
+                status: 'ok', source: 'sub2api_usage', received_at: nowIso, fresh_until: freshIso,
+                last_attempt_at: nowIso, next_probe_at: nextIso, http_status: 200,
+                data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 520.0, wallet_balance: 520.0 },
+              },
+        }
+        acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: nextSnap as never }
+        return { account_id: accountId, snapshot: copy(nextSnap) }
       }
       if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-request-id-header/detect-preview') {
         const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim().toLowerCase() : ''

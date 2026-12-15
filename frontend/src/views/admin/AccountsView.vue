@@ -27,7 +27,7 @@
               v-on="bulkActionListeners"
             />
             <AccountTableActions
-              :loading="loading && !initialSilentRefresh"
+              :loading="loading && !initialSilentRefresh && !silentReconciling"
               @refresh="handleManualRefresh"
             >
               <template #after>
@@ -423,13 +423,18 @@
               :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
               :now="upstreamBillingNow"
               :probing="probingUpstreamBilling.has(row.id)"
+              :read-only="authStore.isAdminObserver"
+              :can-edit-account="authStore.isAdmin && !authStore.isAdminObserver"
               @probe="handleProbeUpstreamBilling(row)"
+              @edit-account="handleEdit(row)"
             />
           </template>
           <template #header-upstream_balance="{ column }">
-            <div class="flex w-36 items-center justify-end gap-1">
+            <div class="flex items-center gap-1">
               <span>{{ column.label }}</span>
-              <HelpTooltip :content="t('admin.accounts.upstreamBalance.refreshHint')" width-class="w-72" />
+              <span @click.stop>
+                <HelpTooltip :content="t('admin.accounts.upstreamBalance.refreshHint')" width-class="w-72" />
+              </span>
             </div>
           </template>
           <template #cell-upstream_balance="{ row }">
@@ -437,6 +442,7 @@
               :account="row"
               :now="upstreamBillingNow"
               :probing="probingUpstreamBilling.has(row.id)"
+              :read-only="authStore.isAdminObserver"
               @probe="handleProbeUpstreamBilling(row)"
             />
           </template>
@@ -747,6 +753,8 @@
       :timer-summary="detailAccount ? (timerSummariesByAccountId[String(detailAccount.id)] ?? null) : null"
       :usage-refresh-key="usageManualRefreshToken"
       :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
+      :probing-upstream-billing="detailAccount ? probingUpstreamBilling.has(detailAccount.id) : false"
+      :read-only="authStore.isAdminObserver"
       :now="upstreamBillingNow"
       @close="detailAccountId = null"
       @edit="handleEdit"
@@ -946,7 +954,7 @@ import type { BadgeProps } from '@nuxt/ui'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, GroupCacheSummaryResponse, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, GroupCacheSummaryResponse, WindowStats, ClaudeModel, UpstreamBalancePause, UpstreamBillingProbeSnapshot, UpstreamRateGuardPause } from '@/types'
 import { confirm } from '@/composables/useConfirmation'
 
 const { t } = useI18n({ useScope: 'local', messages: { zh: { admin: { accounts: { timer: timerZh } } }, en: { admin: { accounts: { timer: timerEn } } } } })
@@ -1083,8 +1091,13 @@ const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
 const upstreamBillingRateRefreshing = ref(false)
+const silentReconciling = ref(false)
 let upstreamBillingRateAbortController: AbortController | null = null
-useIntervalFn(() => { upstreamBillingNow.value = Date.now() }, 60_000)
+let accountsVisibilityChangeListener: (() => void) | null = null
+useIntervalFn(() => {
+  if (typeof document !== 'undefined' && document.hidden) return
+  upstreamBillingNow.value = Date.now()
+}, 60_000)
 
 // Account tools and column dropdowns (UDropdownMenu places, closes and scrolls them)
 const showAccountToolsDropdown = ref(false)
@@ -1938,6 +1951,11 @@ useSwipeSelect(accountTableRef, {
 const resetAutoRefreshCache = () => {
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
+  if (upstreamBillingRateAbortController) {
+    upstreamBillingRateAbortController.abort()
+    upstreamBillingRateAbortController = null
+    upstreamBillingRateRefreshing.value = false
+  }
 }
 
 // Monotonic list epoch. Every explicit load and local row mutation bumps it so
@@ -2084,10 +2102,13 @@ const applyUpstreamBillingRateSnapshots = async (
   // The compact response cannot fill a row that crossed a page boundary.
   // Only that case needs the expensive, full account-list request.
   if (result.total !== pagination.total || !sameAccountIDOrder(nextIDs, currentIDs)) {
+    silentReconciling.value = true
     try {
       await load({ refreshTodayStats: false })
     } catch (error) {
       console.error('Failed to reconcile upstream billing sort:', error)
+    } finally {
+      silentReconciling.value = false
     }
     return
   }
@@ -2097,21 +2118,45 @@ const applyUpstreamBillingRateSnapshots = async (
   const nextAccounts = accounts.value.map(account => {
     const item = itemsByID.get(account.id)
     if (!item) return account
-    const nextSnapshot = item.snapshot ?? null
+    const itemExt = item as typeof item & {
+      schedulable?: boolean
+      balance_pause?: UpstreamBalancePause | null
+      rate_guard_pause?: UpstreamRateGuardPause | null
+    }
+    const nextSnapshot = itemExt.snapshot ?? null
     const previousSnapshot = account.extra?.upstream_billing_probe ?? null
-    const nextAlertState = item.balance_alert_state ?? null
+    const nextAlertState = itemExt.balance_alert_state ?? null
     const previousAlertState = account.extra?.upstream_balance_alert_state ?? null
+    const hasSchedulable = typeof itemExt.schedulable === 'boolean'
+    const schedulableChanged = hasSchedulable && account.schedulable !== itemExt.schedulable
+    const syncBalancePause = hasSchedulable || 'balance_pause' in itemExt
+    const nextBalancePause = syncBalancePause ? (itemExt.balance_pause ?? null) : (account.extra?.upstream_balance_pause ?? null)
+    const previousBalancePause = account.extra?.upstream_balance_pause ?? null
+    const syncRateGuardPause = hasSchedulable || 'rate_guard_pause' in itemExt
+    const nextRateGuardPause = syncRateGuardPause ? (itemExt.rate_guard_pause ?? null) : (account.extra?.upstream_rate_guard_pause ?? null)
+    const previousRateGuardPause = account.extra?.upstream_rate_guard_pause ?? null
     const snapshotChanged = JSON.stringify(previousSnapshot) !== JSON.stringify(nextSnapshot)
     const alertStateChanged = JSON.stringify(previousAlertState) !== JSON.stringify(nextAlertState)
-    if (!snapshotChanged && !alertStateChanged) return account
+    const balancePauseChanged = syncBalancePause && JSON.stringify(previousBalancePause) !== JSON.stringify(nextBalancePause)
+    const rateGuardPauseChanged = syncRateGuardPause && JSON.stringify(previousRateGuardPause) !== JSON.stringify(nextRateGuardPause)
+    if (!snapshotChanged && !alertStateChanged && !schedulableChanged && !balancePauseChanged && !rateGuardPauseChanged) return account
 
     const nextExtra = { ...(account.extra ?? {}) }
     if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
     else delete nextExtra.upstream_billing_probe
     if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
     else delete nextExtra.upstream_balance_alert_state
+    if (syncBalancePause) {
+      if (nextBalancePause) nextExtra.upstream_balance_pause = nextBalancePause
+      else delete nextExtra.upstream_balance_pause
+    }
+    if (syncRateGuardPause) {
+      if (nextRateGuardPause) nextExtra.upstream_rate_guard_pause = nextRateGuardPause
+      else delete nextExtra.upstream_rate_guard_pause
+    }
     const nextAccount = {
       ...account,
+      ...(hasSchedulable ? { schedulable: itemExt.schedulable! } : {}),
       ...(snapshotChanged && typeof nextSnapshot?.synced_rate_multiplier === 'number'
         ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
         : {}),
@@ -2129,8 +2174,16 @@ const applyUpstreamBillingRateSnapshots = async (
 }
 
 const refreshUpstreamBillingRates = async (force = false) => {
-  if (upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
-  if (!force && (
+  if (typeof adminAPI.accounts.getUpstreamBillingRatesWithEtag !== 'function') return
+  if (loading.value || accounts.value.length === 0) return
+  if (force) {
+    if (upstreamBillingRateAbortController) {
+      upstreamBillingRateAbortController.abort()
+      upstreamBillingRateAbortController = null
+      upstreamBillingRateRefreshing.value = false
+    }
+  } else if (
+    upstreamBillingRateRefreshing.value ||
     probingUpstreamBilling.size > 0 ||
     isAnyModalOpen.value ||
     menu.show ||
@@ -2138,8 +2191,9 @@ const refreshUpstreamBillingRates = async (force = false) => {
     showColumnsDropdown.value ||
     showAutoRefreshDropdown.value ||
     (typeof document !== 'undefined' && document.hidden)
-  )) return
+  ) return
 
+  const requestEpoch = listMutationEpoch
   const controller = new AbortController()
   upstreamBillingRateAbortController = controller
   upstreamBillingRateRefreshing.value = true
@@ -2152,7 +2206,12 @@ const refreshUpstreamBillingRates = async (force = false) => {
       buildUpstreamBillingRateFilters(),
       { etag: force ? null : upstreamBillingRateETag.value, signal: controller.signal }
     )
-    if (loading.value || requestContextKey !== upstreamBillingRateContextKey()) return
+    if (
+      controller.signal.aborted ||
+      requestEpoch !== listMutationEpoch ||
+      loading.value ||
+      requestContextKey !== upstreamBillingRateContextKey()
+    ) return
     if (result.etag) upstreamBillingRateETag.value = result.etag
     if (!result.notModified && result.data) await applyUpstreamBillingRateSnapshots(result.data)
   } catch (error) {
@@ -2161,17 +2220,14 @@ const refreshUpstreamBillingRates = async (force = false) => {
       console.error('Failed to refresh upstream billing rates:', error)
     }
   } finally {
-    if (upstreamBillingRateAbortController === controller) upstreamBillingRateAbortController = null
-    upstreamBillingRateRefreshing.value = false
+    if (upstreamBillingRateAbortController === controller) {
+      upstreamBillingRateAbortController = null
+      upstreamBillingRateRefreshing.value = false
+    }
   }
 }
 
-const refreshUpstreamBillingSortedList = async (force = false) => {
-  if (!force && sortState.sort_by !== 'upstream_billing_rate') return
-  await refreshUpstreamBillingRates(force)
-}
-
-useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: false })
+useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: true, immediateCallback: false })
 
 let reloadDebounceTimer: ReturnType<typeof setTimeout> | null = null
 const clearPendingReloadDebounce = () => {
@@ -2372,6 +2428,34 @@ const inAutoRefreshSilentWindow = () => {
   return Date.now() < autoRefreshSilentUntil.value
 }
 
+const buildUpstreamBillingRefreshKey = (row: Account) => {
+  const probe = row.extra?.upstream_billing_probe as (UpstreamBillingProbeSnapshot & { error_code?: string }) | undefined
+  const bal = probe?.balance as (NonNullable<UpstreamBillingProbeSnapshot['balance']> & { retry_count?: number }) | undefined
+  const alertState = row.extra?.upstream_balance_alert_state
+  const balPause = row.extra?.upstream_balance_pause
+  const ratePause = row.extra?.upstream_rate_guard_pause
+  return [
+    row.rate_multiplier ?? '',
+    probe?.status ?? '',
+    probe?.received_at ?? '',
+    probe?.last_attempt_at ?? '',
+    probe?.error_code ?? probe?.last_error ?? '',
+    probe?.synced_rate_multiplier ?? '',
+    probe?.rate_sync_rejected_reason ?? '',
+    bal?.status ?? '',
+    bal?.received_at ?? '',
+    bal?.last_attempt_at ?? '',
+    bal?.last_error ?? '',
+    bal?.retry_count ?? '',
+    bal?.data?.remaining ?? '',
+    bal?.data?.wallet_balance ?? '',
+    alertState?.alerting ?? '',
+    alertState?.last_notified_at ?? '',
+    balPause?.at ?? '',
+    ratePause?.at ?? ''
+  ].join('|')
+}
+
 const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
   return (
     current.updated_at !== next.updated_at ||
@@ -2384,7 +2468,8 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     current.overload_until !== next.overload_until ||
     current.temp_unschedulable_until !== next.temp_unschedulable_until ||
     buildOpenAIUsageRefreshKey(current) !== buildOpenAIUsageRefreshKey(next) ||
-    buildGrokUsageRefreshKey(current) !== buildGrokUsageRefreshKey(next)
+    buildGrokUsageRefreshKey(current) !== buildGrokUsageRefreshKey(next) ||
+    buildUpstreamBillingRefreshKey(current) !== buildUpstreamBillingRefreshKey(next)
   )
 }
 
@@ -2804,7 +2889,7 @@ function getAntigravityTierColor(row: any): BadgeProps['color'] {
 
 // All available columns
 const allColumns = computed(() => {
-  const c = [
+  const c: Array<{ key: string; label: string; sortable: boolean; class?: string }> = [
     { key: 'select', label: '', sortable: false },
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
     { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
@@ -2825,7 +2910,7 @@ const allColumns = computed(() => {
     { key: 'scheduler_score', label: t('admin.accounts.columns.schedulerScore'), sortable: false },
     { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
     { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
-    { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true },
+    { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true, class: 'text-right' },
     { key: 'last_used_at', label: t('admin.accounts.columns.lastUsed'), sortable: true },
     { key: 'created_at', label: t('admin.accounts.columns.createdAt'), sortable: true },
     { key: 'expires_at', label: t('admin.accounts.columns.expiresAt'), sortable: true },
@@ -3752,7 +3837,7 @@ const patchUpstreamBillingSnapshot = (accountID: number, snapshot: UpstreamBilli
   })
 }
 const refreshAccountsAfterUpstreamBillingProbe = async () => {
-  await refreshUpstreamBillingSortedList(true)
+  await refreshUpstreamBillingRates(true)
 }
 const handleProbeUpstreamBilling = async (account: Account) => {
   if (probingUpstreamBilling.has(account.id)) return
@@ -4206,6 +4291,14 @@ onMounted(async () => {
     console.error('Failed to load groups:', groupsResult.reason)
   }
   window.addEventListener('scroll', handleScroll, true)
+  if (typeof document !== 'undefined') {
+    accountsVisibilityChangeListener = () => {
+      if (!document.hidden) {
+        upstreamBillingNow.value = Date.now()
+      }
+    }
+    document.addEventListener('visibilitychange', accountsVisibilityChangeListener)
+  }
   idleAccountModalsPrewarm.start()
 
   if (autoRefreshEnabled.value) {
@@ -4233,6 +4326,10 @@ onUnmounted(() => {
   }
   pendingUsageBatchIds.clear()
   window.removeEventListener('scroll', handleScroll, true)
+  if (accountsVisibilityChangeListener && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', accountsVisibilityChangeListener)
+    accountsVisibilityChangeListener = null
+  }
   if (desktopViewportMediaQuery && desktopViewportListener) {
     if (typeof desktopViewportMediaQuery.removeEventListener === 'function') {
       desktopViewportMediaQuery.removeEventListener('change', desktopViewportListener)

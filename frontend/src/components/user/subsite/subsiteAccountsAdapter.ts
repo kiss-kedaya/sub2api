@@ -34,6 +34,7 @@ export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
   'upstream_billing_rate_sync_enabled',
   'upstream_balance_alert_state',
   'upstream_balance_pause',
+  'upstream_rate_guard_pause',
 ])
 
 const SUBSITE_FORBIDDEN_EXTRA_PREFIXES = [

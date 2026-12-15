@@ -2079,6 +2079,7 @@ export default {
       probeBilling: 'Probe Billing',
       batchProbeBilling: 'Batch Probe Billing',
       probeTriggered: 'Upstream billing probe completed',
+      upstreamBillingTrustWarning: 'This rate is declared by the upstream site for the current API key. The platform cannot verify that it matches actual charges; the upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',
       probeBatchSummary: 'Batch probe complete: {success} succeeded, {failed} failed',
       probeEnabledLabel: 'Enable Upstream Billing Probe',
       probeEnabledHint: 'Periodically probes upstream balance, usage windows, and billing multiplier.',

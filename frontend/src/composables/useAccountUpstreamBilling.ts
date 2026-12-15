@@ -1,5 +1,11 @@
 import { onUnmounted, reactive, ref, type Ref } from 'vue'
-import type { Account, UpstreamBillingProbeResult, UpstreamBillingProbeSnapshot } from '@/types'
+import type {
+  Account,
+  UpstreamBalancePause,
+  UpstreamBillingProbeResult,
+  UpstreamBillingProbeSnapshot,
+  UpstreamRateGuardPause
+} from '@/types'
 import { formatMultiplier } from '@/utils/formatters'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 
@@ -14,8 +20,11 @@ export interface PendingAnomalyOverride {
 
 export interface UpstreamBillingRatesPageItem {
   account_id: number
+  schedulable?: boolean
   snapshot?: UpstreamBillingProbeSnapshot | null
   balance_alert_state?: NonNullable<Account['extra']>['upstream_balance_alert_state'] | null
+  balance_pause?: UpstreamBalancePause | null
+  rate_guard_pause?: UpstreamRateGuardPause | null
 }
 
 export interface UpstreamBillingRatesResponse {
@@ -121,6 +130,7 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
   let upstreamBillingEpoch = 0
   let upstreamBillingAbortController: AbortController | null = null
   let upstreamBillingTimer: ReturnType<typeof setInterval> | null = null
+  let visibilityChangeHandler: (() => void) | null = null
 
   function invalidatePolls(resetETag = false) {
     upstreamBillingEpoch++
@@ -135,13 +145,25 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
   }
 
   function patchSnapshot(accountId: number, snapshot: UpstreamBillingSnapshot) {
+    let patchedAccount: Account | null = null
     adapter.accounts.value = adapter.accounts.value.map((acc) => {
       if (acc.id !== accountId) return acc
       const nextExtra = { ...(acc.extra ?? {}) }
       if (snapshot) nextExtra.upstream_billing_probe = snapshot
       else delete nextExtra.upstream_billing_probe
-      return { ...acc, extra: nextExtra }
+      const updated: Account = {
+        ...acc,
+        ...(typeof snapshot?.synced_rate_multiplier === 'number'
+          ? { rate_multiplier: snapshot.synced_rate_multiplier }
+          : {}),
+        extra: nextExtra
+      }
+      patchedAccount = updated
+      return updated
     })
+    if (patchedAccount && adapter.detailAccount?.value?.id === accountId) {
+      adapter.detailAccount.value = patchedAccount
+    }
     upstreamBillingNow.value = Date.now()
   }
 
@@ -361,9 +383,22 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
           const prevSnapshot = acc.extra?.upstream_billing_probe ?? null
           const nextAlertState = item.balance_alert_state ?? null
           const prevAlertState = acc.extra?.upstream_balance_alert_state ?? null
+          const hasSchedulable = typeof item.schedulable === 'boolean'
+          const schedulableChanged = hasSchedulable && acc.schedulable !== item.schedulable
+          // When the backend includes `schedulable`, omitted pause fields explicitly mean cleared
+          // (supports auto-pause recovery). Older backends omit `schedulable` and pause fields, so
+          // we only mutate pauses when the key is explicitly present in the item.
+          const syncBalancePause = hasSchedulable || 'balance_pause' in item
+          const nextBalancePause = syncBalancePause ? (item.balance_pause ?? null) : (acc.extra?.upstream_balance_pause ?? null)
+          const prevBalancePause = acc.extra?.upstream_balance_pause ?? null
+          const syncRateGuardPause = hasSchedulable || 'rate_guard_pause' in item
+          const nextRateGuardPause = syncRateGuardPause ? (item.rate_guard_pause ?? null) : (acc.extra?.upstream_rate_guard_pause ?? null)
+          const prevRateGuardPause = acc.extra?.upstream_rate_guard_pause ?? null
           const snapshotChanged = JSON.stringify(prevSnapshot) !== JSON.stringify(nextSnapshot)
           const alertStateChanged = JSON.stringify(prevAlertState) !== JSON.stringify(nextAlertState)
-          if (!snapshotChanged && !alertStateChanged) return acc
+          const balancePauseChanged = syncBalancePause && JSON.stringify(prevBalancePause) !== JSON.stringify(nextBalancePause)
+          const rateGuardPauseChanged = syncRateGuardPause && JSON.stringify(prevRateGuardPause) !== JSON.stringify(nextRateGuardPause)
+          if (!snapshotChanged && !alertStateChanged && !schedulableChanged && !balancePauseChanged && !rateGuardPauseChanged) return acc
           if (
             acc.extra?.upstream_billing_rate_sync_enabled === true &&
             nextSnapshot?.synced_rate_multiplier !== prevSnapshot?.synced_rate_multiplier
@@ -375,8 +410,20 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
           else delete nextExtra.upstream_billing_probe
           if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
           else delete nextExtra.upstream_balance_alert_state
+          if (syncBalancePause) {
+            if (nextBalancePause) nextExtra.upstream_balance_pause = nextBalancePause
+            else delete nextExtra.upstream_balance_pause
+          }
+          if (syncRateGuardPause) {
+            if (nextRateGuardPause) nextExtra.upstream_rate_guard_pause = nextRateGuardPause
+            else delete nextExtra.upstream_rate_guard_pause
+          }
           changed = true
-          return { ...acc, extra: nextExtra }
+          return {
+            ...acc,
+            ...(hasSchedulable ? { schedulable: item.schedulable! } : {}),
+            extra: nextExtra
+          }
         })
         if (changed) {
           adapter.accounts.value = nextAccounts
@@ -407,12 +454,24 @@ export function useAccountUpstreamBilling(adapter: AccountUpstreamBillingAdapter
       upstreamBillingNow.value = Date.now()
       void refreshUpstreamBillingRates()
     }, intervalMs)
+    if (typeof document !== 'undefined') {
+      visibilityChangeHandler = () => {
+        if (!document.hidden) {
+          upstreamBillingNow.value = Date.now()
+        }
+      }
+      document.addEventListener('visibilitychange', visibilityChangeHandler)
+    }
   }
 
   function stopPolling() {
     if (upstreamBillingTimer) {
       clearInterval(upstreamBillingTimer)
       upstreamBillingTimer = null
+    }
+    if (visibilityChangeHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityChangeHandler)
+      visibilityChangeHandler = null
     }
   }
 

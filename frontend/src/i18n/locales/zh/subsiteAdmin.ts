@@ -2079,6 +2079,7 @@ export default {
       probeBilling: '探测上游计费',
       batchProbeBilling: '批量探测计费',
       probeTriggered: '已完成上游计费探测',
+      upstreamBillingTrustWarning: '此倍率由上游站点针对当前 API Key 自行声明。系统无法验证该值是否与实际扣费一致；上游站点或中间代理可能返回伪造、过期或被篡改的数据。请结合账单、余额变化和实际用量自行核验。',
       probeBatchSummary: '批量探测完成：成功 {success} 项，失败 {failed} 项',
       probeEnabledLabel: '开启上游计费探测',
       probeEnabledHint: '开启后定期探测上游接口余额、用量与计费倍率。',
