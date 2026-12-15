@@ -97,6 +97,23 @@ export function buildSiteThemeCss(input: unknown): string {
     ...neutralScale,
     '--ui-primary': darkPrimary
   }
+  // Keep the shipped default `neutral` at pure matte carbon black (#090909 / #121213 /
+  // #2a2a2e / #1e1e21 from nuxt-ui-theme.css). When an admin opts into a tinted neutral
+  // palette (slate/gray/zinc/stone), gently blend it into the dark surfaces & borders in
+  // OKLab so both --ui-* and console --signal-* follow while preserving >= 4.5:1 AA ink.
+  if (neutral !== DEFAULT_SITE_THEME.theme_neutral) {
+    Object.assign(dark, {
+      '--app-page-bg': 'color-mix(in oklab, var(--ui-color-neutral-950) 32%, #090909)',
+      '--app-sidebar-bg': 'color-mix(in oklab, var(--ui-color-neutral-950) 36%, #0c0c0c)',
+      '--ui-bg': 'color-mix(in oklab, var(--ui-color-neutral-950) 38%, #121213)',
+      '--ui-bg-muted': 'color-mix(in oklab, var(--ui-color-neutral-900) 32%, #171719)',
+      '--ui-bg-elevated': 'color-mix(in oklab, var(--ui-color-neutral-900) 36%, #1e1e21)',
+      '--ui-bg-accented': 'color-mix(in oklab, var(--ui-color-neutral-800) 36%, #27272b)',
+      '--ui-border': 'color-mix(in oklab, var(--ui-color-neutral-700) 32%, #2a2a2e)',
+      '--ui-border-muted': 'color-mix(in oklab, var(--ui-color-neutral-800) 28%, #1c1c1e)',
+      '--ui-border-accented': 'color-mix(in oklab, var(--ui-color-neutral-700) 36%, #343438)'
+    })
+  }
   if (theme.theme_radius !== DEFAULT_SITE_THEME.theme_radius) {
     light['--ui-radius'] = dark['--ui-radius'] = `${theme.theme_radius}rem`
   }
@@ -125,14 +142,14 @@ export function buildSiteThemeCss(input: unknown): string {
     }))
     rules.push(rule(`${DARK} ${CONSOLE_SCOPE}`, {
       '--signal-accent': darkPrimary,
-      '--signal-on-accent': '#090909',
+      '--signal-on-accent': 'var(--ui-text-inverted)',
       '--signal-accent-soft': darkRgb(400, 0.13),
       '--signal-command': darkPrimary,
-      '--signal-command-text': '#090909',
+      '--signal-command-text': 'var(--ui-text-inverted)',
       '--signal-command-hover': darkHex(300),
-      '--signal-nav-active': '#1e1e21',
-      '--signal-nav-active-text': '#e6e6e9',
-      '--signal-nav-brand': '#e6e6e9',
+      '--signal-nav-active': 'var(--ui-bg-elevated)',
+      '--signal-nav-active-text': 'var(--ui-text-highlighted)',
+      '--signal-nav-brand': 'var(--ui-text-highlighted)',
       '--signal-hero-mark': darkPrimary,
       '--signal-sakura': darkPrimary
     }))
@@ -148,16 +165,16 @@ export function buildSiteThemeCss(input: unknown): string {
     }))
     rules.push(rule(`${DARK} ${CONSOLE_SCOPE}`, {
       '--signal-accent': '#e6e6e9',
-      '--signal-on-accent': '#090909',
+      '--signal-on-accent': 'var(--ui-text-inverted)',
       '--signal-accent-soft': 'rgb(230 230 233 / 0.11)',
       '--signal-command': '#e6e6e9',
-      '--signal-command-text': '#090909',
+      '--signal-command-text': 'var(--ui-text-inverted)',
       '--signal-command-hover': '#ffffff',
-      '--signal-nav-active': '#1e1e21',
-      '--signal-nav-active-text': '#e6e6e9',
-      '--signal-nav-brand': '#e6e6e9',
-      '--signal-hero-mark': '#e6e6e9',
-      '--signal-sakura': '#d1d1d6'
+      '--signal-nav-active': 'var(--ui-bg-elevated)',
+      '--signal-nav-active-text': 'var(--ui-text-highlighted)',
+      '--signal-nav-brand': 'var(--ui-text-highlighted)',
+      '--signal-hero-mark': 'var(--ui-text-highlighted)',
+      '--signal-sakura': 'var(--ui-text)'
     }))
   }
   rules.unshift(rule(LIGHT, light), rule(DARK, dark))

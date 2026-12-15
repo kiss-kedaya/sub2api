@@ -307,9 +307,10 @@
     outline-offset: -2px;
   }
 
-  /* v4 uses `font: inherit` on form controls, which also inherits font-variant-numeric,
-     font-style, etc. v3 inherited only family/size/weight/line-height, so e.g. pagination
-     buttons inside a tabular-nums container kept proportional digits. */
+  /* v4 uses `font: inherit` on form controls, which also inherits font-style, stretch, etc.
+     Keep `font-variant-numeric` inherited so `tabular-nums` / `lining-nums` cascade cleanly
+     into pagination buttons, metric controls, and numeric inputs, while reverting the other
+     non-v3 font sub-properties back to the UA layer. */
   button,
   input,
   select,
@@ -317,7 +318,6 @@
   textarea,
   ::file-selector-button {
     font-style: revert-layer;
-    font-variant: revert-layer;
     font-stretch: revert-layer;
     font-kerning: revert-layer;
     font-optical-sizing: revert-layer;
