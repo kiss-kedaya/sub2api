@@ -42,6 +42,9 @@ const (
 	upstreamBillingProbeMaxIntervalMinutes     = 24 * 60
 	upstreamBillingProbeCycleInterval          = time.Minute
 	upstreamBillingProbeRequestTimeout         = 10 * time.Second
+	upstreamBillingProbeSingleflightTimeout    = 45 * time.Second
+	upstreamBillingProbeScheduledFlightTimeout = 90 * time.Second
+	upstreamProbeCancelDrainTimeout            = 250 * time.Millisecond
 	upstreamBillingProbeMaxBodyBytes           = 64 * 1024
 	upstreamBillingProbeMaxPerCycle            = 20
 	upstreamBillingProbeConcurrency            = 4
@@ -204,6 +207,7 @@ type UpstreamBillingProbeResult struct {
 // runtime counters, and usage data from the response.
 type UpstreamBillingRateSnapshotItem struct {
 	AccountID         int64                         `json:"account_id"`
+	Schedulable       *bool                         `json:"schedulable,omitempty"`
 	Snapshot          *UpstreamBillingProbeSnapshot `json:"snapshot"`
 	BalanceAlertState *UpstreamBalanceAlertState    `json:"balance_alert_state,omitempty"`
 	BalancePause      *UpstreamBalancePause         `json:"balance_pause,omitempty"`
@@ -216,6 +220,7 @@ type UpstreamBillingRateSnapshotItem struct {
 func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBillingRateSnapshotItem {
 	items := make([]UpstreamBillingRateSnapshotItem, 0, len(accounts))
 	for _, account := range accounts {
+		schedulable := account.Schedulable
 		var snapshot *UpstreamBillingProbeSnapshot
 		var alertState *UpstreamBalanceAlertState
 		var balancePause *UpstreamBalancePause
@@ -231,6 +236,7 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 		}
 		items = append(items, UpstreamBillingRateSnapshotItem{
 			AccountID:         account.ID,
+			Schedulable:       &schedulable,
 			Snapshot:          snapshot,
 			BalanceAlertState: alertState,
 			BalancePause:      balancePause,
@@ -365,13 +371,14 @@ type UpstreamBillingProbeService struct {
 	accountTestService *AccountTestService
 	settingService     *SettingService
 
-	parentCtx            context.Context
-	parentCancel         context.CancelFunc
-	wg                   sync.WaitGroup
-	mu                   sync.Mutex
-	started              bool
-	stopped              bool
-	cycleMu              sync.Mutex
+	parentCtx    context.Context
+	parentCancel context.CancelFunc
+	wg           sync.WaitGroup
+	mu           sync.Mutex
+	started      bool
+	stopped      bool
+	cycleMu      sync.Mutex
+	// probeGroup deduplicates public /api/status metadata fetches in upstream_balance_newapi.go.
 	probeGroup           singleflight.Group
 	probeFlightsMu       sync.Mutex
 	probeFlights         map[string]*upstreamProbeFlight
@@ -587,7 +594,9 @@ func (s *UpstreamBillingProbeService) Stop() {
 		return
 	}
 	s.stopped = true
-	s.parentCancel()
+	if s.parentCancel != nil {
+		s.parentCancel()
+	}
 	s.mu.Unlock()
 	s.wg.Wait()
 }
@@ -740,20 +749,21 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 		due = append(due, account)
 	}
 	sort.SliceStable(due, func(i, j int) bool {
-		left := decodeUpstreamBillingProbeSnapshot(due[i].Extra)
-		right := decodeUpstreamBillingProbeSnapshot(due[j].Extra)
-		leftUnset := left == nil || left.NextProbeAt.IsZero()
-		rightUnset := right == nil || right.NextProbeAt.IsZero()
-		if leftUnset && rightUnset {
+		left, leftOK := upstreamBillingProbeEffectiveNextProbeAt(decodeUpstreamBillingProbeSnapshot(due[i].Extra))
+		right, rightOK := upstreamBillingProbeEffectiveNextProbeAt(decodeUpstreamBillingProbeSnapshot(due[j].Extra))
+		if !leftOK && !rightOK {
 			return due[i].ID < due[j].ID
 		}
-		if leftUnset {
+		if !leftOK {
 			return true
 		}
-		if rightUnset {
+		if !rightOK {
 			return false
 		}
-		return left.NextProbeAt.Before(right.NextProbeAt)
+		if left.Equal(right) {
+			return due[i].ID < due[j].ID
+		}
+		return left.Before(right)
 	})
 	if len(due) > upstreamBillingProbeMaxPerCycle {
 		due = due[:upstreamBillingProbeMaxPerCycle]
@@ -895,12 +905,13 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 }
 
 type upstreamProbeFlight struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
-	val      *UpstreamBillingProbeSnapshot
-	err      error
-	panicVal any
+	done      chan struct{}
+	cancel    context.CancelFunc
+	waiters   int
+	canceling bool
+	val       *UpstreamBillingProbeSnapshot
+	err       error
+	panicVal  any
 }
 
 func (s *UpstreamBillingProbeService) deriveSingleflightExecContext(callerCtx context.Context) (context.Context, context.CancelFunc) {
@@ -908,7 +919,11 @@ func (s *UpstreamBillingProbeService) deriveSingleflightExecContext(callerCtx co
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	execCtx, cancel := context.WithCancel(baseCtx)
+	timeout := upstreamBillingProbeSingleflightTimeout
+	if upstreamBalanceRetryAllowed(callerCtx) {
+		timeout = upstreamBillingProbeScheduledFlightTimeout
+	}
+	execCtx, cancel := context.WithTimeout(baseCtx, timeout)
 	if upstreamProbeIsAutomated(callerCtx) {
 		execCtx = withUpstreamProbeAutomated(execCtx)
 	}
@@ -937,19 +952,46 @@ func (s *UpstreamBillingProbeService) doProbeSingleflight(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 
-	s.probeFlightsMu.Lock()
-	if s.probeFlights == nil {
-		s.probeFlights = make(map[string]*upstreamProbeFlight)
-	}
-	flight, exists := s.probeFlights[key]
-	if exists {
-		flight.waiters++
-		s.probeFlightsMu.Unlock()
-	} else {
+	var flight *upstreamProbeFlight
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		s.probeFlightsMu.Lock()
+		if s.probeFlights == nil {
+			s.probeFlights = make(map[string]*upstreamProbeFlight)
+		}
+		existing, exists := s.probeFlights[key]
+		if exists {
+			if existing.canceling {
+				// Wait for the unwinding flight to exit so we never run two
+				// concurrent probes for the same account or inherit its cancel error.
+				waitDone := existing.done
+				s.probeFlightsMu.Unlock()
+				select {
+				case <-waitDone:
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			existing.waiters++
+			flight = existing
+			s.probeFlightsMu.Unlock()
+			break
+		}
+
+		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			s.probeFlightsMu.Unlock()
+			return nil, context.Canceled
+		}
+		s.wg.Add(1)
+		s.mu.Unlock()
+
 		execCtx, cancel := s.deriveSingleflightExecContext(ctx)
 		flight = &upstreamProbeFlight{
 			done:    make(chan struct{}),
@@ -960,6 +1002,7 @@ func (s *UpstreamBillingProbeService) doProbeSingleflight(
 		s.probeFlightsMu.Unlock()
 
 		go func() {
+			defer s.wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
 					flight.panicVal = r
@@ -974,6 +1017,7 @@ func (s *UpstreamBillingProbeService) doProbeSingleflight(
 			}()
 			flight.val, flight.err = fn(execCtx)
 		}()
+		break
 	}
 
 	select {
@@ -986,13 +1030,27 @@ func (s *UpstreamBillingProbeService) doProbeSingleflight(
 		s.probeFlightsMu.Lock()
 		flight.waiters--
 		lastWaiter := flight.waiters <= 0
-		if lastWaiter && s.probeFlights[key] == flight {
-			delete(s.probeFlights, key)
+		if lastWaiter {
+			flight.canceling = true
 		}
 		s.probeFlightsMu.Unlock()
 		if lastWaiter {
 			flight.cancel()
-			<-flight.done
+			// Drain fast cancellations synchronously while bounding caller wait
+			// so a slow DB/alert hook never blocks a timed-out HTTP caller.
+			if upstreamProbeCancelDrainTimeout > 0 {
+				timer := time.NewTimer(upstreamProbeCancelDrainTimeout)
+				select {
+				case <-flight.done:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				case <-timer.C:
+				}
+			}
 		}
 		return nil, ctx.Err()
 	}
@@ -1252,6 +1310,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		// 拿账号 Key 周期性请求官方域的不存在路径。
 		snapshot := upstreamBillingProbeFailureSnapshot(account, rateIntervalMinutes, now, 0, "unsupported", 0)
 		snapshot.UpstreamKind = UpstreamKindOfficial
+		alignStaleBalanceNextProbeAt(snapshot, now)
 		if err := s.updateSnapshot(ctx, account, snapshot, nil); err != nil {
 			return nil, err
 		}
@@ -1391,11 +1450,13 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		if !snapshot.NextProbeAt.IsZero() {
 			snapshot.Balance.NextProbeAt = probeTimePtr(snapshot.NextProbeAt)
 		}
-	} else if !balanceAllowed && !skipRate && rateResult.failure != "" && snapshot.Balance != nil {
+	} else if !balanceAllowed && !skipRate && rateResult.failure != "" &&
+		snapshot.Balance != nil && snapshot.Balance.Status != UpstreamBillingProbeStatusUnsupported {
 		// Propagate rate-probe transport failures (timeout/connection error/SSRF
 		// block) onto the retained balance snapshot so last_attempt_at, last_error,
 		// retry_count, and next_probe_at stay accurate instead of showing an
-		// unexplained multi-day stale timestamp.
+		// unexplained multi-day stale timestamp. Preserve explicit unsupported
+		// verdicts so custom relays do not flip to pending/failed on rate blips.
 		snapshot.Balance = upstreamBalanceRetryPendingSnapshot(snapshot.Balance, now, 0, rateResult.failure)
 		if !snapshot.NextProbeAt.IsZero() {
 			snapshot.Balance.NextProbeAt = probeTimePtr(snapshot.NextProbeAt)
@@ -1462,6 +1523,7 @@ func reconcileUpstreamBillingProbeSchedule(
 	}
 	if snapshot.UpstreamKind == UpstreamKindNewAPI {
 		snapshot.RateNextProbeAt = nil
+		alignStaleBalanceNextProbeAt(snapshot, now)
 		return
 	}
 	if rateProbedOK && balanceOK &&
@@ -1492,6 +1554,24 @@ func reconcileUpstreamBillingProbeSchedule(
 	}
 	if !earliest.IsZero() {
 		snapshot.NextProbeAt = earliest
+	}
+	alignStaleBalanceNextProbeAt(snapshot, now)
+}
+
+// alignStaleBalanceNextProbeAt prevents any skip/fallback/failure path from
+// persisting a past (or legacy 9999 sentinel) balance.next_probe_at alongside a
+// future top-level next_probe_at, which would otherwise cause the due-scan SQL
+// to repeatedly pull the same row to the front of the bounded queue.
+func alignStaleBalanceNextProbeAt(snapshot *UpstreamBillingProbeSnapshot, now time.Time) {
+	if snapshot == nil || snapshot.Balance == nil || snapshot.Balance.NextProbeAt == nil ||
+		snapshot.NextProbeAt.IsZero() || !snapshot.NextProbeAt.After(now) {
+		return
+	}
+	balNext := *snapshot.Balance.NextProbeAt
+	if balNext.IsZero() || !balNext.After(now) || balNext.Year() >= 9999 {
+		preserved := *snapshot.Balance
+		preserved.NextProbeAt = probeTimePtr(snapshot.NextProbeAt)
+		snapshot.Balance = &preserved
 	}
 }
 
@@ -1600,9 +1680,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			snapshot.FailureCount = previous.FailureCount
 			snapshot.HTTPStatus = previous.HTTPStatus
 		}
+		deferredUntil := now.Add(upstreamNewAPILocalDeferralDelay)
 		if previousBalance != nil {
 			preserved := *previousBalance
 			preserved.LastAttemptAt = now
+			preserved.NextProbeAt = probeTimePtr(deferredUntil)
 			snapshot.Balance = &preserved
 			if previousBalance.Status == UpstreamBillingProbeStatusOK {
 				snapshot.Status = UpstreamBillingProbeStatusOK
@@ -1616,7 +1698,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 				LastAttemptAt: now,
 			}
 		}
-		snapshot.NextProbeAt = now.Add(upstreamNewAPILocalDeferralDelay)
+		snapshot.NextProbeAt = deferredUntil
 	}
 	// applyNewAPIAuthFailure schedules bounded exponential backoff (30m -> 2h ->
 	// 6h -> 24h) on 401/403 instead of parking at 9999-12-31, preserving the
@@ -2417,6 +2499,7 @@ func (s *UpstreamBillingProbeService) persistProbeFailure(
 	retryAfterDuration time.Duration,
 ) (*UpstreamBillingProbeSnapshot, error) {
 	snapshot := upstreamBillingProbeFailureSnapshot(account, intervalMinutes, now, statusCode, reason, retryAfterDuration)
+	alignStaleBalanceNextProbeAt(snapshot, now)
 	if err := s.updateSnapshot(ctx, account, snapshot, nil); err != nil {
 		return nil, err
 	}
@@ -2903,15 +2986,37 @@ func (s *UpstreamBillingProbeService) currentTime() time.Time {
 	return time.Now()
 }
 
-// upstreamBillingProbeNotDueYet reports whether snapshot's NextProbeAt is still
-// in the future. Legacy builds parked New API 401/403 rejections at year 9999;
-// treat that sentinel as immediately due so upgraded instances recover.
+// upstreamBillingProbeEffectiveNextProbeAt returns the earliest scheduled
+// wake-up deadline between snapshot.NextProbeAt and snapshot.Balance.NextProbeAt,
+// mirroring the LEAST(...) ordering in ListDueUpstreamBillingProbeAccounts.
+func upstreamBillingProbeEffectiveNextProbeAt(snapshot *UpstreamBillingProbeSnapshot) (time.Time, bool) {
+	if snapshot == nil || snapshot.NextProbeAt.IsZero() {
+		return time.Time{}, false
+	}
+	earliest := snapshot.NextProbeAt
+	if snapshot.Balance != nil && snapshot.Balance.NextProbeAt != nil && !snapshot.Balance.NextProbeAt.IsZero() {
+		if snapshot.Balance.NextProbeAt.Before(earliest) {
+			earliest = *snapshot.Balance.NextProbeAt
+		}
+	}
+	return earliest, true
+}
+
+// upstreamBillingProbeNotDueYet reports whether both snapshot.NextProbeAt and
+// (when set) snapshot.Balance.NextProbeAt are still in the future. Legacy
+// builds parked New API 401/403 rejections at year 9999; treat that sentinel
+// as immediately due so upgraded instances recover.
 func upstreamBillingProbeNotDueYet(snapshot *UpstreamBillingProbeSnapshot, now time.Time) bool {
 	if snapshot == nil || snapshot.NextProbeAt.IsZero() {
 		return false
 	}
 	if snapshot.NextProbeAt.Year() >= 9999 {
 		return false
+	}
+	if snapshot.Balance != nil && snapshot.Balance.NextProbeAt != nil && !snapshot.Balance.NextProbeAt.IsZero() {
+		if snapshot.Balance.NextProbeAt.Year() >= 9999 || !now.Before(*snapshot.Balance.NextProbeAt) {
+			return false
+		}
 	}
 	return now.Before(snapshot.NextProbeAt)
 }

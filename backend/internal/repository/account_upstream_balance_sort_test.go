@@ -40,6 +40,8 @@ func TestUpstreamBalanceSortExpressionAndOrder(t *testing.T) {
 			require.Contains(t, query, `"accounts"."id"`)
 			require.Contains(t, query, "fresh_until")
 			require.Contains(t, query, "unsupported")
+			require.Contains(t, query, "> CURRENT_TIMESTAMP, FALSE)")
+			require.NotContains(t, query, "> CURRENT_TIMESTAMP, TRUE)")
 		})
 	}
 }
@@ -61,6 +63,9 @@ func TestUpstreamBillingRateSortExpressionSupportsAliasAndFreshnessTier(t *testi
 				require.Contains(t, query, tc.wantDir)
 				require.Contains(t, query, `"accounts"."type" = 'apikey'`)
 				require.Contains(t, query, "fresh_until")
+				require.Contains(t, query, `COALESCE("accounts"."extra" #>> '{upstream_billing_probe,status}', '') = 'ok'`)
+				require.Contains(t, query, "> CURRENT_TIMESTAMP, FALSE)")
+				require.NotContains(t, query, "> CURRENT_TIMESTAMP, TRUE)")
 				require.Contains(t, query, `"accounts"."id"`)
 			})
 		}

@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -335,6 +337,19 @@ func TestUpstreamNewAPICacheIdentityIsolatesSubsites(t *testing.T) {
 	idSubA := upstreamNewAPIResponseIdentity(subAccA, target, base, false)
 	idSubB := upstreamNewAPIResponseIdentity(subAccB, target, base, false)
 
+	// Main-site identity must preserve the legacy hash (without a "subsite" key)
+	// so rolling deploys keep matching persisted main-site wallet_route_identity.
+	legacyIdentity := upstreamBillingProbeIdentity(mainAcc)
+	legacyHeaders := make(http.Header)
+	legacyHeaders.Set("Accept", "application/json")
+	legacyHeaders.Set("Authorization", "Bearer "+target.apiKey)
+	legacyIdentity["effective_headers"] = legacyHeaders
+	legacyIdentity["effective_proxy"] = target.proxyURL
+	legacyIdentity["effective_base"] = base
+	legacyRaw, err := json.Marshal(legacyIdentity)
+	require.NoError(t, err)
+	require.Equal(t, sha256.Sum256(legacyRaw), idMain, "main-site identity must match legacy hash")
+
 	require.NotEqual(t, idMain, idSubA)
 	require.NotEqual(t, idSubA, idSubB)
 	require.NotEqual(t, idMain, idSubB)
@@ -394,9 +409,10 @@ func (r *stubSetProbeSettingsPauseRepo) UpdateExtra(_ context.Context, id int64,
 func TestBuildUpstreamBillingRateSnapshotItemsIncludesPauseMarkers(t *testing.T) {
 	items := BuildUpstreamBillingRateSnapshotItems([]Account{
 		{
-			ID:       10,
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
+			ID:          10,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Schedulable: false,
 			Extra: map[string]any{
 				UpstreamBalancePauseExtraKey: map[string]any{
 					"reason":    UpstreamBalancePauseReasonLowBalance,
@@ -412,21 +428,41 @@ func TestBuildUpstreamBillingRateSnapshotItemsIncludesPauseMarkers(t *testing.T)
 			},
 		},
 		{
-			ID:       11,
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeOAuth,
+			ID:          11,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Schedulable: true,
 			Extra: map[string]any{
 				UpstreamBalancePauseExtraKey: map[string]any{"reason": UpstreamBalancePauseReasonLowBalance},
 			},
 		},
+		{
+			ID:          12,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Schedulable: true,
+		},
 	})
-	require.Len(t, items, 2)
+	require.Len(t, items, 3)
+	require.NotNil(t, items[0].Schedulable)
+	require.False(t, *items[0].Schedulable)
 	require.NotNil(t, items[0].BalancePause)
 	require.Equal(t, UpstreamBalancePauseReasonLowBalance, items[0].BalancePause.Reason)
 	require.NotNil(t, items[0].RateGuardPause)
 	require.Equal(t, UpstreamRateGuardReasonSellingPrice, items[0].RateGuardPause.Reason)
+	require.NotNil(t, items[1].Schedulable)
+	require.True(t, *items[1].Schedulable)
 	require.Nil(t, items[1].BalancePause)
 	require.Nil(t, items[1].RateGuardPause)
+	require.NotNil(t, items[2].Schedulable)
+	require.True(t, *items[2].Schedulable)
+
+	raw, err := json.Marshal(items)
+	require.NoError(t, err)
+	// Explicit "schedulable":false must not be dropped by omitempty so polling
+	// synchronizes both auto-pause and recovery transitions.
+	require.Contains(t, string(raw), `"account_id":10,"schedulable":false`)
+	require.Contains(t, string(raw), `"account_id":12,"schedulable":true`)
 }
 
 func TestInferUpstreamBalanceScope(t *testing.T) {
@@ -483,4 +519,283 @@ func TestCNProviderBalanceCheckPushAdminsIsolatesSubsiteAccounts(t *testing.T) {
 
 	svc.pushAdmins(mainAcc, res, 5.0)
 	require.Equal(t, 1, notifier.calls)
+}
+
+func TestUpstreamBillingRateTransportFailurePreservesUnsupportedBalance(t *testing.T) {
+	baseNow := time.Date(2026, time.December, 15, 14, 0, 0, 0, time.UTC)
+	account := &Account{
+		ID:          90701,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-key", "base_url": "https://custom.example.invalid/v1"},
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey: true,
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status:       UpstreamBillingProbeStatusUnsupported,
+				UpstreamKind: UpstreamKindCustom,
+				Balance: &UpstreamBalanceSnapshot{
+					Status:        UpstreamBillingProbeStatusUnsupported,
+					LastAttemptAt: baseNow.Add(-time.Hour),
+					LastError:     "unsupported",
+				},
+			},
+		},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	upstream := &httpUpstreamRecorder{err: context.DeadlineExceeded}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return baseNow }
+
+	snap, err := svc.ProbeAccount(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.NotNil(t, snap.Balance)
+	require.Equal(t, UpstreamBillingProbeStatusUnsupported, snap.Balance.Status)
+	require.Equal(t, "unsupported", snap.Balance.LastError)
+	require.Zero(t, snap.Balance.RetryCount)
+}
+
+func TestUpstreamBalanceDueSyncPreventsHeadOfLineStarvation(t *testing.T) {
+	now := time.Date(2026, time.December, 15, 15, 0, 0, 0, time.UTC)
+
+	t.Run("not_due_yet_matches_sql_balance_next_probe_at", func(t *testing.T) {
+		future := now.Add(20 * time.Minute)
+		past := now.Add(-time.Minute)
+		sentinel := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+
+		require.False(t, upstreamBillingProbeNotDueYet(&UpstreamBillingProbeSnapshot{
+			Status:      UpstreamBillingProbeStatusOK,
+			NextProbeAt: future,
+			Balance:     &UpstreamBalanceSnapshot{Status: UpstreamBillingProbeStatusOK, NextProbeAt: &past},
+		}, now), "overdue balance.next_probe_at must be due even when top-level next_probe_at is future")
+
+		require.False(t, upstreamBillingProbeNotDueYet(&UpstreamBillingProbeSnapshot{
+			Status:      UpstreamBillingProbeStatusOK,
+			NextProbeAt: future,
+			Balance:     &UpstreamBalanceSnapshot{Status: UpstreamBillingProbeStatusOK, NextProbeAt: &sentinel},
+		}, now), "legacy 9999 balance.next_probe_at sentinel must be immediately due")
+
+		require.True(t, upstreamBillingProbeNotDueYet(&UpstreamBillingProbeSnapshot{
+			Status:      UpstreamBillingProbeStatusFailed,
+			NextProbeAt: future,
+			Balance:     &UpstreamBalanceSnapshot{Status: UpstreamBillingProbeStatusFailed, NextProbeAt: nil},
+		}, now), "nil balance.next_probe_at defers to future top-level next_probe_at")
+	})
+
+	t.Run("defer_newapi_local_pacing_advances_balance_next_probe_at", func(t *testing.T) {
+		oldNext := now.Add(-5 * time.Minute)
+		accA := &Account{
+			ID:          90801,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-newapi-a", "base_url": "https://paced.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       UpstreamBillingProbeStatusOK,
+					UpstreamKind: UpstreamKindNewAPI,
+					NextProbeAt:  oldNext,
+				},
+			},
+		}
+		accB := &Account{
+			ID:          90802,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-newapi-b", "base_url": "https://paced.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       UpstreamBillingProbeStatusOK,
+					UpstreamKind: UpstreamKindNewAPI,
+					NextProbeAt:  oldNext,
+					Balance: &UpstreamBalanceSnapshot{
+						Status:      UpstreamBillingProbeStatusOK,
+						NextProbeAt: &oldNext,
+						Data:        map[string]any{"is_valid": true, "remaining": 20.0, "unit": "USD"},
+					},
+				},
+			},
+		}
+		upstream := &upstreamKindRouteStub{
+			routes: map[string]upstreamKindRoute{
+				upstreamNewAPIUsagePath:  {status: http.StatusOK, body: `{"code":true,"data":{"object":"token_usage","total_available":500000,"total_used":0,"total_granted":500000,"unlimited_quota":false}}`},
+				upstreamNewAPIStatusPath: {status: http.StatusOK, body: `{"success":true,"data":{"quota_per_unit":500000}}`},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{accA.ID: accA, accB.ID: accB}}
+		svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		_, err := svc.ProbeAccount(context.Background(), accA.ID)
+		require.NoError(t, err)
+		snapB, err := svc.ProbeAccount(context.Background(), accB.ID)
+		require.NoError(t, err)
+		require.Equal(t, now.Add(upstreamNewAPILocalDeferralDelay), snapB.NextProbeAt)
+		require.NotNil(t, snapB.Balance)
+		require.NotNil(t, snapB.Balance.NextProbeAt)
+		require.Equal(t, now.Add(upstreamNewAPILocalDeferralDelay), *snapB.Balance.NextProbeAt)
+		require.True(t, upstreamBillingProbeNotDueYet(snapB, now.Add(time.Second)))
+	})
+
+	t.Run("prior_rate_blocked_both_self_heals_stale_balance_next_probe_at_without_http", func(t *testing.T) {
+		rateBackoffUntil := now.Add(2 * time.Hour)
+		staleBalanceNext := now.Add(-10 * time.Minute)
+		acc := &Account{
+			ID:          90803,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-blocked-key", "base_url": "https://blocked.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:          UpstreamBillingProbeStatusFailed,
+					UpstreamKind:    UpstreamKindSub2API,
+					HTTPStatus:      http.StatusForbidden,
+					LastError:       "http_error",
+					ErrorCode:       "ip_forbidden",
+					FailureCount:    2,
+					NextProbeAt:     rateBackoffUntil,
+					RateNextProbeAt: &rateBackoffUntil,
+					Balance: &UpstreamBalanceSnapshot{
+						Status:      UpstreamBillingProbeStatusFailed,
+						LastError:   "ip_forbidden",
+						NextProbeAt: &staleBalanceNext,
+					},
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		upstream := &httpUpstreamRecorder{resp: upstreamBalanceProbeJSONResponse(http.StatusOK, `{}`)}
+		svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		require.NoError(t, svc.RunDue(context.Background()))
+		require.Empty(t, upstream.requests, "priorRateBlockedBoth must not issue any upstream HTTP calls")
+		healed := decodeUpstreamBillingProbeSnapshot(acc.Extra)
+		require.NotNil(t, healed)
+		require.NotNil(t, healed.Balance)
+		require.NotNil(t, healed.Balance.NextProbeAt)
+		require.Equal(t, rateBackoffUntil, *healed.Balance.NextProbeAt)
+		require.True(t, upstreamBillingProbeNotDueYet(healed, now), "healed snapshot must no longer trigger due loop")
+	})
+
+	t.Run("run_due_refreshes_account_when_only_balance_next_probe_at_is_overdue", func(t *testing.T) {
+		rateFuture := now.Add(25 * time.Minute)
+		balPast := now.Add(-time.Minute)
+		acc := &Account{
+			ID:          90804,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-bal-due", "base_url": "https://baldue.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:          UpstreamBillingProbeStatusOK,
+					UpstreamKind:    UpstreamKindSub2API,
+					NextProbeAt:     rateFuture,
+					RateNextProbeAt: &rateFuture,
+					Data:            map[string]any{"object": "sub2api.key_billing", "billing_scope": "token", "resolved_rate_multiplier": 1.0},
+					Balance: &UpstreamBalanceSnapshot{
+						Status:      UpstreamBillingProbeStatusOK,
+						NextProbeAt: &balPast,
+						Data:        map[string]any{"is_valid": true, "remaining": 10.0, "unit": "USD"},
+					},
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		upstream := &httpUpstreamRecorder{
+			resp: upstreamBalanceProbeJSONResponse(http.StatusOK, `{"isValid":true,"mode":"unrestricted","remaining":9.5,"balance":9.5,"unit":"USD"}`),
+		}
+		svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		require.NoError(t, svc.RunDue(context.Background()))
+		require.Len(t, upstream.requests, 1, "only balance endpoint should be queried while rate is fresh")
+		updated := decodeUpstreamBillingProbeSnapshot(acc.Extra)
+		require.NotNil(t, updated.Balance)
+		require.Equal(t, 9.5, updated.Balance.Data["remaining"])
+		require.True(t, updated.Balance.NextProbeAt.After(now))
+	})
+}
+
+func TestUpstreamProbeSingleflightSlowCancelDrainsBoundedAndSerializesNextCaller(t *testing.T) {
+	account := &Account{
+		ID:          90901,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-key", "base_url": "https://slow-cancel.example.invalid/v1"},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	enteredFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	upstream := &upstreamBillingProbeHTTPStub{
+		beforeResponse: func() {
+			if calls.Add(1) == 1 {
+				close(enteredFirst)
+				<-releaseFirst
+			}
+		},
+	}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errChA := make(chan error, 1)
+	go func() {
+		_, err := svc.ProbeAccount(ctxA, account.ID)
+		errChA <- err
+	}()
+	<-enteredFirst
+
+	// Cancel solo caller while the transport ignores cancellation: caller must
+	// still return after upstreamProbeCancelDrainTimeout rather than blocking forever.
+	startCancel := time.Now()
+	cancelA()
+	select {
+	case err := <-errChA:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("solo canceled caller blocked indefinitely on slow flight")
+	}
+	require.Less(t, time.Since(startCancel), 800*time.Millisecond)
+
+	// A second caller arriving while the first flight is still winding down must
+	// serialize behind it (no duplicate concurrent probe) and then succeed cleanly.
+	type probeRes struct {
+		snap *UpstreamBillingProbeSnapshot
+		err  error
+	}
+	resChB := make(chan probeRes, 1)
+	go func() {
+		snap, err := svc.ProbeAccount(context.Background(), account.ID)
+		resChB <- probeRes{snap: snap, err: err}
+	}()
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, int32(1), calls.Load(), "must not start concurrent probe while canceled flight is unwinding")
+
+	close(releaseFirst)
+	resB := <-resChB
+	require.NoError(t, resB.err)
+	require.NotNil(t, resB.snap)
+	require.Equal(t, UpstreamBillingProbeStatusOK, resB.snap.Status)
+	require.Equal(t, int32(2), calls.Load())
+
+	// Stop() must reject subsequent flights cleanly.
+	svc.Stop()
+	_, err := svc.ProbeAccount(context.Background(), account.ID)
+	require.ErrorIs(t, err, context.Canceled)
 }

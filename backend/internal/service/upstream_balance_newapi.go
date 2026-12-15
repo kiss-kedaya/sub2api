@@ -371,9 +371,10 @@ func upstreamNewAPIResponseIdentity(a *Account, target upstreamBillingProbeTarge
 		delete(identity, "api_key")
 		delete(identity, credKeyHeaderOverrides)
 		delete(identity, credKeyHeaderOverrideEnabled)
-	} else {
+	} else if a != nil && a.SubsiteID != nil && *a.SubsiteID > 0 {
 		// Tenant-bind authenticated New API balance cache entries and route proofs
-		// so distinct subsites (or main vs subsite) never reuse each other's cached reads.
+		// for subsite accounts while preserving the legacy main-site hash shape
+		// so rolling deploys keep matching existing main-site wallet_route_identity.
 		identity["subsite"] = upstreamProbeSubsiteScope(a)
 	}
 	identity["effective_headers"] = headers

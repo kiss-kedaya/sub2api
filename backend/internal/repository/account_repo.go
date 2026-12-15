@@ -2184,14 +2184,15 @@ func safeParseRFC3339TimestamptzSQL(textExpr string) string {
 
 func upstreamProbeFreshUntilActiveSQL(freshUntilExpr string) string {
 	parsed := safeParseRFC3339TimestamptzSQL(freshUntilExpr)
-	return "(COALESCE(" + freshUntilExpr + ", '') = '' OR COALESCE(" + parsed + " > CURRENT_TIMESTAMP, TRUE))"
+	return "(COALESCE(" + freshUntilExpr + ", '') = '' OR COALESCE(" + parsed + " > CURRENT_TIMESTAMP, FALSE))"
 }
 
 func upstreamBillingRateFreshnessSortTier(_, extra, rateExpr string) string {
+	status := extra + " #>> '{upstream_billing_probe,status}'"
 	freshUntil := extra + " #>> '{upstream_billing_probe,fresh_until}'"
 	return "CASE " +
 		"WHEN (" + rateExpr + ") IS NULL THEN 2 " +
-		"WHEN " + upstreamProbeFreshUntilActiveSQL(freshUntil) + " THEN 0 " +
+		"WHEN COALESCE(" + status + ", '') = 'ok' AND " + upstreamProbeFreshUntilActiveSQL(freshUntil) + " THEN 0 " +
 		"ELSE 1 END"
 }
 
