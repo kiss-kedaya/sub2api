@@ -1458,10 +1458,7 @@ func (s *BillingCacheService) checkUserInflightBalanceFence(
 	if prefetched != nil && prefetched.InflightFenceChecked {
 		if prefetched.InflightFenceErr != nil {
 			logger.LegacyPrintf("service.billing_cache", "Warning: inflight balance fence check failed for user %d: %v", userID, prefetched.InflightFenceErr)
-			if s.cfg != nil && s.cfg.Billing.InflightReservation.FailClosedOnReserveError {
-				return ErrInsufficientBalance
-			}
-			return nil
+			return ErrServiceUnavailable.WithCause(prefetched.InflightFenceErr)
 		}
 		if prefetched.InflightFenceActive {
 			return ErrInsufficientBalance
@@ -1475,10 +1472,7 @@ func (s *BillingCacheService) checkUserInflightBalanceFence(
 	fenced, err := checker.HasActiveInflightBalanceFence(nonNilContext(ctx), userID)
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight balance fence check failed for user %d: %v", userID, err)
-		if s.cfg != nil && s.cfg.Billing.InflightReservation.FailClosedOnReserveError {
-			return ErrInsufficientBalance
-		}
-		return nil
+		return ErrServiceUnavailable.WithCause(err)
 	}
 	if fenced {
 		return ErrInsufficientBalance

@@ -731,10 +731,57 @@ func (s *BillingCacheService) AcquireUserInflightBalanceFence(ctx context.Contex
 		if err != nil || !acquired {
 			return acquired, noop, err
 		}
+		var (
+			stopRenew   chan struct{}
+			renewDone   chan struct{}
+			cancelRenew context.CancelFunc
+		)
+		if renewer, ok := s.cache.(InflightBalanceFenceRenewer); ok && renewer != nil {
+			interval := ttl / 3
+			if interval <= 0 {
+				interval = time.Millisecond
+			}
+			stopRenew = make(chan struct{})
+			renewDone = make(chan struct{})
+			var renewBaseCtx context.Context
+			renewBaseCtx, cancelRenew = context.WithCancel(context.WithoutCancel(nonNilContext(ctx)))
+			go func() {
+				defer close(renewDone)
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopRenew:
+						return
+					case <-ticker.C:
+						callCtx, cancel := context.WithTimeout(renewBaseCtx, inflightReservationRenewTimeout)
+						renewed, renewErr := renewer.RenewInflightBalanceFence(callCtx, userID, token, ttl)
+						cancel()
+						if renewErr != nil {
+							if renewBaseCtx.Err() != nil {
+								return
+							}
+							logger.LegacyPrintf("service.billing_cache", "Warning: renew user inflight fence failed for user %d: %v", userID, renewErr)
+							continue
+						}
+						if !renewed {
+							return
+						}
+					}
+				}
+			}()
+		}
 		var once sync.Once
 		release := func() {
 			once.Do(func() {
-				relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReleaseTimeout)
+				if cancelRenew != nil {
+					cancelRenew()
+				}
+				if stopRenew != nil {
+					close(stopRenew)
+					<-renewDone
+				}
+				relCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), inflightReservationReleaseTimeout)
 				defer cancel()
 				if relErr := fence.ReleaseInflightBalanceFence(relCtx, userID, token); relErr != nil {
 					logger.LegacyPrintf("service.billing_cache", "Warning: release user inflight fence failed for user %d: %v", userID, relErr)

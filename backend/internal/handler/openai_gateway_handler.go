@@ -2330,6 +2330,13 @@ func wrapDeferredWSUserRelease(c *gin.Context, release func()) func() {
 	return leasedRelease
 }
 
+func setWSRequestContextPreservingSlotLease(c *gin.Context, next context.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	c.Request = c.Request.WithContext(preserveDeferredUserSlotRelease(next, c.Request.Context()))
+}
+
 // openAISlotAcquireResult 是账号槽位获取的四态结果。
 type openAISlotAcquireResult int
 
@@ -3627,7 +3634,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer turnInflight.releaseAll()
 
 	ctx, wsPricingAt := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
-	c.Request = c.Request.WithContext(ctx)
+	setWSRequestContextPreservingSlotLease(c, ctx)
 	turnPreauth := newOpenAIWSTurnPreauth("")
 	defer turnPreauth.refundAll(reqLog)
 	turn1PreauthReqID := turnPreauth.nextRequestID(1)
@@ -3968,7 +3975,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		// 准入完成：门并入连接 ctx，turn 级复核与 failover 重选共用。
 		ctx = admissionCtx
-		c.Request = c.Request.WithContext(ctx)
+		setWSRequestContextPreservingSlotLease(c, ctx)
 		// Account selection starts a fresh upstream attempt. Clear any model
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
@@ -4069,7 +4076,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnPermissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
 				}
 				ctx = service.WithAPIKeyQueueRequestPermissions(ctx, turnPermissions)
-				c.Request = c.Request.WithContext(turnPreauth.contextForTurn(turn, ctx))
+				setWSRequestContextPreservingSlotLease(c, turnPreauth.contextForTurn(turn, ctx))
 				if err := h.concurrencyHelper.RevalidateTurnAuth(ctx); err != nil {
 					return nil, openAIWSUserSlotAcquireError(err)
 				}
@@ -4204,9 +4211,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn > 1 {
 						ctx = h.gatewayService.RefreshSchedulerRequestContext(ctx)
 						if turnCap != nil {
-							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
 						} else {
-							c.Request = c.Request.WithContext(ctx)
+							setWSRequestContextPreservingSlotLease(c, ctx)
 						}
 						turnCtx = ctx
 					}
@@ -4241,9 +4248,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							return soErr
 						}
 						if turnCap != nil {
-							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
 						} else {
-							c.Request = c.Request.WithContext(ctx)
+							setWSRequestContextPreservingSlotLease(c, ctx)
 						}
 					}
 					turnBody := readCyberTurnBody(turn)
@@ -4292,9 +4299,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						}
 						ctx = service.WithAPIKeyQueueRequestPermissions(ctx, turnPermissions)
 						if turnCap != nil {
-							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+							setWSRequestContextPreservingSlotLease(c, zerooutputdiag.WithCapture(ctx, turnCap))
 						} else {
-							c.Request = c.Request.WithContext(ctx)
+							setWSRequestContextPreservingSlotLease(c, ctx)
 						}
 						// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 						releaseTurnSlots()
@@ -4693,7 +4700,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		for {
 			turn1Cap := turnZeroOutputCaptures.reset(attemptInitialTurn, account)
-			proxyCallCtx := zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap)
+			proxyCallCtx := preserveDeferredUserSlotRelease(
+				zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap),
+				c.Request.Context(),
+			)
 			c.Request = c.Request.WithContext(proxyCallCtx)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCallCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {

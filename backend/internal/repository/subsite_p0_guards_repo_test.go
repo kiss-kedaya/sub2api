@@ -552,35 +552,77 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("DeactivateWildcardDomainsNotInBasesAtomic handles partial and full revocation atomically", func(t *testing.T) {
+	t.Run("DeactivateWildcardDomainsNotInBasesAtomic serializes with advisory lock and evaluates authoritative committed settings", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
-		// Partial revocation: keeps keep.pool.net, disables others.
+		// Stale concurrent call passes ["stale.pool.net"], but committed settings already contain
+		// ["keep.pool.net","added.pool.net"] -> deactivation MUST use committed settings, preserving added.pool.net!
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+			WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["keep.pool.net","added.pool.net"]`))
 		mock.ExpectExec(`(?s)UPDATE subsite_domains\s+SET status = 'disabled', is_primary = FALSE, updated_at = NOW\(\)\s+WHERE domain_type = \$1\s+AND status NOT IN \('disabled', 'revoked'\)\s+AND NOT \(LOWER\(BTRIM\(COALESCE\(wildcard_base_domain, ''\)\)\) = ANY\(\$2\)\)`).
-			WithArgs(service.SubsiteDomainTypeWildcard, pq.Array([]string{"keep.pool.net"})).
+			WithArgs(service.SubsiteDomainTypeWildcard, pq.Array([]string{"keep.pool.net", "added.pool.net"})).
 			WillReturnResult(sqlmock.NewResult(0, 3))
 		mock.ExpectCommit()
 
-		n, err := repo.DeactivateWildcardDomainsNotInBasesAtomic(ctx, []string{"Keep.Pool.NET."})
+		n, err := repo.DeactivateWildcardDomainsNotInBasesAtomic(ctx, []string{"stale.pool.net"})
 		require.NoError(t, err)
 		require.Equal(t, int64(3), n)
 
-		// Full revocation (empty allowlist): disables all active/pending wildcard domains.
+		// Full revocation (empty committed allowlist): disables all active/pending wildcard domains.
 		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+			WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`[]`))
 		mock.ExpectExec(`(?s)UPDATE subsite_domains\s+SET status = 'disabled', is_primary = FALSE, updated_at = NOW\(\)\s+WHERE domain_type = \$1\s+AND status NOT IN \('disabled', 'revoked'\)`).
 			WithArgs(service.SubsiteDomainTypeWildcard).
 			WillReturnResult(sqlmock.NewResult(0, 5))
 		mock.ExpectCommit()
 
-		n, err = repo.DeactivateWildcardDomainsNotInBasesAtomic(ctx, []string{})
+		n, err = repo.DeactivateWildcardDomainsNotInBasesAtomic(ctx, []string{"stale-ignored.pool.net"})
 		require.NoError(t, err)
 		require.Equal(t, int64(5), n)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestP02_BillingCache_RenewInflightBalanceFence_TokenOwnership(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, false, 60)
+	ctx := context.Background()
+	userID := int64(888)
+
+	acquired, err := cache.AcquireInflightBalanceFence(ctx, userID, "tok-owner-a", 1200*time.Millisecond)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	mr.FastForward(900 * time.Millisecond)
+
+	// Wrong token must fail and must NOT extend TTL.
+	renewedWrong, err := cache.RenewInflightBalanceFence(ctx, userID, "tok-other-b", 5*time.Second)
+	require.NoError(t, err)
+	require.False(t, renewedWrong)
+	ttlBefore := mr.TTL(userBillingInflightScope.fenceKey(userID))
+	require.LessOrEqual(t, ttlBefore, 500*time.Millisecond)
+
+	// Matching owner token must extend TTL cleanly.
+	renewedOwner, err := cache.RenewInflightBalanceFence(ctx, userID, "tok-owner-a", 5*time.Second)
+	require.NoError(t, err)
+	require.True(t, renewedOwner)
+	ttlAfter := mr.TTL(userBillingInflightScope.fenceKey(userID))
+	require.Greater(t, ttlAfter, 3*time.Second)
+
+	require.NoError(t, cache.ReleaseInflightBalanceFence(ctx, userID, "tok-owner-a"))
+	renewedAfterRelease, err := cache.RenewInflightBalanceFence(ctx, userID, "tok-owner-a", 5*time.Second)
+	require.NoError(t, err)
+	require.False(t, renewedAfterRelease)
 }
 
 func TestP02_SubsiteRepo_UnsettledAsyncGuardMatchesPartialIndexesAndMutationToken(t *testing.T) {

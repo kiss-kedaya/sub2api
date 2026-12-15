@@ -196,6 +196,23 @@ func deferredUserSlotReleaseFromContext(ctx context.Context) *deferredUserSlotRe
 	return lease
 }
 
+// preserveDeferredUserSlotRelease copies any active deferredUserSlotRelease from
+// src onto dst when dst does not already carry one, ensuring WebSocket handlers
+// that rebuild c.Request from an outer connection context never drop the active
+// turn's user-slot lease.
+func preserveDeferredUserSlotRelease(dst, src context.Context) context.Context {
+	if dst == nil {
+		dst = context.Background()
+	}
+	if deferredUserSlotReleaseFromContext(dst) != nil {
+		return dst
+	}
+	if lease := deferredUserSlotReleaseFromContext(src); lease != nil {
+		return context.WithValue(dst, deferredUserSlotReleaseKey{}, lease)
+	}
+	return dst
+}
+
 // submitMandatoryUsageRecordTaskCommon never silently drops billing work on pool overflow.
 func submitMandatoryUsageRecordTaskCommon(
 	parent context.Context,

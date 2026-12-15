@@ -427,36 +427,47 @@ func (s *SubsiteService) resolveVerifiedPrimaryActiveDomain(ctx context.Context,
 	return "", ErrSubsiteDomainNotFound
 }
 
-// isActiveWildcardDomainEligibleForTLS validates Gate 3 for managed wildcard subdomains
-// during Caddy On-Demand TLS ask probes (fail-closed if base domain was removed or conflicted).
-func (s *SubsiteService) isActiveWildcardDomainEligibleForTLS(ctx context.Context, dom *SubsiteDomain) bool {
+// checkActiveWildcardDomainEligibleForTLS validates Gate 3 for managed wildcard
+// subdomains and returns settings-read errors so approval flows fail closed and
+// can be retried instead of silently skipping eligible dns_verified domains.
+func (s *SubsiteService) checkActiveWildcardDomainEligibleForTLS(ctx context.Context, dom *SubsiteDomain) (bool, error) {
 	if s == nil || dom == nil || !dom.IsWildcard() || dom.DNSVerifiedAt == nil {
-		return false
+		return false, nil
 	}
 	base, err := NormalizeSubsiteDomain(dom.WildcardBaseDomain)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	prefix, err := ValidateWildcardPrefix(dom.WildcardPrefix)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	if dom.Domain != prefix+"."+base {
-		return false
+		return false, nil
 	}
 	if s.isConflictingWildcardBaseDomain(ctx, base) {
-		return false
+		return false, nil
 	}
 	cfg, cfgErr := s.ResolveWildcardConfigStrict(ctx)
-	if cfgErr != nil || len(cfg.BaseDomains) == 0 {
-		return false
+	if cfgErr != nil {
+		return false, cfgErr
+	}
+	if len(cfg.BaseDomains) == 0 {
+		return false, nil
 	}
 	for _, allowed := range cfg.BaseDomains {
 		if allowed == base {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// isActiveWildcardDomainEligibleForTLS validates Gate 3 for managed wildcard subdomains
+// during Caddy On-Demand TLS ask probes (fail-closed if base domain was removed or conflicted).
+func (s *SubsiteService) isActiveWildcardDomainEligibleForTLS(ctx context.Context, dom *SubsiteDomain) bool {
+	eligible, err := s.checkActiveWildcardDomainEligibleForTLS(ctx, dom)
+	return err == nil && eligible
 }
 
 // ClaimWildcardDomain provisions `<prefix>.<base_domain>` for a subsite under an

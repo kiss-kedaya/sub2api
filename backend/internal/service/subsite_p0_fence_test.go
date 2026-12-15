@@ -337,16 +337,106 @@ func TestP02_CheckBillingEligibility_AlwaysEnforcesInflightFenceWithPreauthDisab
 		require.NoError(t, bcs.CheckBillingEligibility(ctx, user, key, group, nil, PlatformOpenAI))
 	})
 
-	t.Run("FailClosedOnReserveError rejects on fence check error", func(t *testing.T) {
-		fcCfg := &config.Config{RunMode: config.RunModeStandard}
-		fcCfg.Billing.BalancePreauthorizationEnabled = false
-		fcCfg.Billing.InflightReservation.FailClosedOnReserveError = true
+	t.Run("fence check error always fails closed with ErrServiceUnavailable even when FailClosedOnReserveError is false", func(t *testing.T) {
+		for _, failClosedFlag := range []bool{false, true} {
+			testCfg := &config.Config{RunMode: config.RunModeStandard}
+			testCfg.Billing.BalancePreauthorizationEnabled = false
+			testCfg.Billing.InflightReservation.FailClosedOnReserveError = failClosedFlag
 
-		cache := newP0FenceBillingCacheStub(1000)
-		cache.hasFenceErr = errors.New("redis timeout")
-		bcs := &BillingCacheService{cfg: fcCfg, cache: cache}
+			// Direct (non-prefetch) path.
+			cache := newP0FenceBillingCacheStub(1000)
+			cache.hasFenceErr = errors.New("redis timeout")
+			bcs := &BillingCacheService{cfg: testCfg, cache: cache}
+			require.ErrorIs(t, bcs.CheckBillingEligibility(ctx, user, key, group, nil, PlatformOpenAI), ErrServiceUnavailable)
 
-		require.ErrorIs(t, bcs.CheckBillingEligibility(ctx, user, key, group, nil, PlatformOpenAI), ErrInsufficientBalance)
+			// Prefetch pipeline path.
+			pfBase := newP0FenceBillingCacheStub(1000)
+			pfBase.hasFenceErr = errors.New("redis pipeline timeout")
+			pfCache := &p0FencePrefetchCacheStub{p0FenceBillingCacheStub: pfBase}
+			pfBcs := &BillingCacheService{cfg: testCfg, cache: pfCache}
+			require.ErrorIs(t, pfBcs.CheckBillingEligibility(ctx, user, key, group, nil, PlatformOpenAI), ErrServiceUnavailable)
+		}
+	})
+}
+
+type p0FenceRenewableCacheStub struct {
+	*p0FenceBillingCacheStub
+	renewCalls atomic.Int32
+	renewErr   atomic.Value // error
+	onRenew    func(userID int64, token string, ttl time.Duration)
+}
+
+func (c *p0FenceRenewableCacheStub) RenewInflightBalanceFence(_ context.Context, userID int64, token string, ttl time.Duration) (bool, error) {
+	c.renewCalls.Add(1)
+	if c.onRenew != nil {
+		c.onRenew(userID, token, ttl)
+	}
+	if v := c.renewErr.Load(); v != nil {
+		if err, ok := v.(error); ok && err != nil {
+			return false, err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok := c.fences[userID]
+	return ok && cur == token, nil
+}
+
+func TestP02_AcquireUserInflightBalanceFence_RenewsUntilReleaseAndStopsOnOwnershipLoss(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("renews token-owned fence periodically and stops cleanly on release", func(t *testing.T) {
+		base := newP0FenceBillingCacheStub(1000)
+		cache := &p0FenceRenewableCacheStub{p0FenceBillingCacheStub: base}
+		bcs := &BillingCacheService{cache: cache}
+
+		acquired, release, err := bcs.AcquireUserInflightBalanceFence(ctx, 101, 45*time.Millisecond)
+		require.NoError(t, err)
+		require.True(t, acquired)
+
+		require.Eventually(t, func() bool {
+			return cache.renewCalls.Load() >= 2
+		}, time.Second, 5*time.Millisecond, "fence renewal goroutine must renew every ttl/3 while held")
+
+		release()
+		// Second call is idempotent.
+		release()
+		require.False(t, base.isFenced(101))
+
+		countAfterRelease := cache.renewCalls.Load()
+		time.Sleep(40 * time.Millisecond)
+		require.Equal(t, countAfterRelease, cache.renewCalls.Load(), "renewal goroutine must stop before release returns")
+	})
+
+	t.Run("stops renewing when fence ownership is replaced and never releases another holder", func(t *testing.T) {
+		base := newP0FenceBillingCacheStub(1000)
+		cache := &p0FenceRenewableCacheStub{p0FenceBillingCacheStub: base}
+		bcs := &BillingCacheService{cache: cache}
+
+		acquired, release, err := bcs.AcquireUserInflightBalanceFence(ctx, 101, 45*time.Millisecond)
+		require.NoError(t, err)
+		require.True(t, acquired)
+
+		// Simulate another holder replacing the fence after expiry.
+		base.mu.Lock()
+		base.fences[101] = "newer-holder-token"
+		base.mu.Unlock()
+
+		require.Eventually(t, func() bool {
+			return cache.renewCalls.Load() >= 1
+		}, time.Second, 5*time.Millisecond)
+
+		// Wait briefly to confirm the renewal goroutine exited after seeing renewed=false.
+		time.Sleep(45 * time.Millisecond)
+		beforeStable := cache.renewCalls.Load()
+		time.Sleep(40 * time.Millisecond)
+		require.Equal(t, beforeStable, cache.renewCalls.Load(), "renewal loop must stop once token ownership is lost")
+
+		release()
+		base.mu.Lock()
+		remainingOwner := base.fences[101]
+		base.mu.Unlock()
+		require.Equal(t, "newer-holder-token", remainingOwner, "release must not delete a different holder's fence")
 	})
 }
 

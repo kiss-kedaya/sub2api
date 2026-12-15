@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,10 +13,14 @@ import (
 )
 
 type wildcardTestSettingRepo struct {
-	values map[string]string
+	values      map[string]string
+	getValueErr error
 }
 
 func (r *wildcardTestSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+	if r.getValueErr != nil {
+		return nil, r.getValueErr
+	}
 	v, ok := r.values[key]
 	if !ok {
 		return nil, ErrSettingNotFound
@@ -24,6 +29,9 @@ func (r *wildcardTestSettingRepo) Get(_ context.Context, key string) (*Setting, 
 }
 
 func (r *wildcardTestSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if r.getValueErr != nil {
+		return "", r.getValueErr
+	}
 	v, ok := r.values[key]
 	if !ok {
 		return "", ErrSettingNotFound
@@ -40,6 +48,9 @@ func (r *wildcardTestSettingRepo) Set(_ context.Context, key, value string) erro
 }
 
 func (r *wildcardTestSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	if r.getValueErr != nil {
+		return nil, r.getValueErr
+	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
 		if v, ok := r.values[k]; ok {
@@ -340,4 +351,42 @@ func TestSubsiteService_WildcardClaim_Routing_TLSAsk_Quota_And_Revoke(t *testing
 	consoleSvc := NewSubsiteConsoleService(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	_, err = consoleSvc.AdminActivateDomain(ctx, 11, pendingDom.ID)
 	require.ErrorIs(t, err, ErrSubsiteWildcardBaseDomainNotAllowed)
+}
+
+func TestP1V05_ApproveSubsite_PropagatesWildcardSettingsReadError(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{}
+	settingRepo := &wildcardTestSettingRepo{
+		values: map[string]string{
+			SettingKeySubsiteWildcardBaseDomains:   `["sites.neutral-hub.net"]`,
+			SettingKeySubsiteWildcardMaxPerSubsite: "2",
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	repo := newStubSubsiteRepo()
+	repo.subsitesByID[20] = &Subsite{ID: 20, OwnerUserID: 200, Status: SubsiteStatusPending, SiteName: "PendingSite20"}
+
+	svc := NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	pendingDom, err := svc.ClaimWildcardDomain(ctx, 20, "comet", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, pendingDom.Status)
+
+	// Simulate transient settings-read error during ApproveSubsite: must return error
+	// instead of silently treating the eligible wildcard domain as ineligible.
+	settingRepo.getValueErr = errors.New("settings db timeout")
+	_, err = svc.ApproveSubsite(ctx, 20, 1, "approve retryable")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "settings db timeout")
+	domAfterErr, err := repo.GetDomainByID(ctx, pendingDom.ID)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusDNSVerified, domAfterErr.Status)
+
+	// Once settings DB recovers, retrying ApproveSubsite promotes the wildcard domain cleanly.
+	settingRepo.getValueErr = nil
+	_, err = svc.ApproveSubsite(ctx, 20, 1, "approve retry ok")
+	require.NoError(t, err)
+	domAfterRetry, err := repo.GetDomainByID(ctx, pendingDom.ID)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusActive, domAfterRetry.Status)
+	require.True(t, domAfterRetry.IsPrimary)
 }

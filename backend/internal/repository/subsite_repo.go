@@ -975,6 +975,17 @@ func (r *subsiteRepository) CreateWildcardDomainAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, subsiteWildcardBaseDomainAdvisoryLockSQL); err != nil {
+		return fmt.Errorf("lock wildcard base domains: %w", err)
+	}
+	_, allowedSet, err := loadAllowedWildcardBaseDomainsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !isWildcardSubsiteDomainAllowed(d.Domain, service.SubsiteDomainTypeWildcard, d.WildcardBaseDomain, allowedSet) {
+		return service.ErrSubsiteWildcardBaseDomainNotAllowed
+	}
+
 	var lockedSubsiteID int64
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM subsites WHERE id = $1 FOR UPDATE`, d.SubsiteID).Scan(&lockedSubsiteID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1069,23 +1080,40 @@ func (r *subsiteRepository) ListDomainsBySubsiteID(ctx context.Context, subsiteI
 	return out, rows.Err()
 }
 
-func (r *subsiteRepository) loadAllowedWildcardBaseDomains(ctx context.Context) (map[string]struct{}, error) {
-	allowed := make(map[string]struct{})
-	if r == nil || r.db == nil {
-		return allowed, service.ErrServiceUnavailable
-	}
+// subsiteWildcardBaseDomainAdvisoryLockSQL serializes wildcard base-domain
+// revocation deactivation and wildcard child-domain claims so deactivation
+// always evaluates against the authoritative committed settings row and
+// concurrent claims cannot commit under a just-revoked base domain.
+const subsiteWildcardBaseDomainAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtext('subsite_wildcard_base_domains'))`
+
+func loadAllowedWildcardBaseDomainsTx(ctx context.Context, q subsiteSQLQuerier) ([]string, map[string]struct{}, error) {
+	allowedSet := make(map[string]struct{})
 	var raw string
-	err := r.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, service.SettingKeySubsiteWildcardBaseDomains).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, service.SettingKeySubsiteWildcardBaseDomains).Scan(&raw)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return allowed, nil
+			return nil, allowedSet, nil
 		}
-		return nil, fmt.Errorf("load allowed wildcard base domains: %w", err)
+		return nil, nil, fmt.Errorf("load allowed wildcard base domains: %w", err)
 	}
-	for _, base := range service.ParseSubsiteWildcardBaseDomains(raw) {
-		allowed[base] = struct{}{}
+	parsed := service.ParseSubsiteWildcardBaseDomains(raw)
+	normalized := make([]string, 0, len(parsed))
+	for _, base := range parsed {
+		if _, dup := allowedSet[base]; dup {
+			continue
+		}
+		allowedSet[base] = struct{}{}
+		normalized = append(normalized, base)
 	}
-	return allowed, nil
+	return normalized, allowedSet, nil
+}
+
+func (r *subsiteRepository) loadAllowedWildcardBaseDomains(ctx context.Context) (map[string]struct{}, error) {
+	if r == nil || r.db == nil {
+		return make(map[string]struct{}), service.ErrServiceUnavailable
+	}
+	_, allowed, err := loadAllowedWildcardBaseDomainsTx(ctx, r.db)
+	return allowed, err
 }
 
 func isWildcardSubsiteDomainAllowed(domain, domainType, wildcardBase string, allowed map[string]struct{}) bool {
@@ -1104,24 +1132,13 @@ func isWildcardSubsiteDomainAllowed(domain, domainType, wildcardBase string, all
 }
 
 // DeactivateWildcardDomainsNotInBasesAtomic atomically disables all active/pending
-// child wildcard domains whose base domain is not present in allowedBaseDomains and
-// clears their is_primary flag so revoked wildcard bases immediately stop serving.
-func (r *subsiteRepository) DeactivateWildcardDomainsNotInBasesAtomic(ctx context.Context, allowedBaseDomains []string) (int64, error) {
+// child wildcard domains whose base domain is not present in the authoritative
+// committed settings allowlist and clears their is_primary flag so revoked
+// wildcard bases immediately stop serving without a stale concurrent save
+// revoking domains added by a newer settings commit.
+func (r *subsiteRepository) DeactivateWildcardDomainsNotInBasesAtomic(ctx context.Context, _ []string) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, service.ErrServiceUnavailable
-	}
-	seen := make(map[string]struct{}, len(allowedBaseDomains))
-	normalized := make([]string, 0, len(allowedBaseDomains))
-	for _, raw := range allowedBaseDomains {
-		norm, err := service.NormalizeSubsiteDomain(raw)
-		if err != nil {
-			continue
-		}
-		if _, dup := seen[norm]; dup {
-			continue
-		}
-		seen[norm] = struct{}{}
-		normalized = append(normalized, norm)
 	}
 
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -1129,6 +1146,14 @@ func (r *subsiteRepository) DeactivateWildcardDomainsNotInBasesAtomic(ctx contex
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, subsiteWildcardBaseDomainAdvisoryLockSQL); err != nil {
+		return 0, fmt.Errorf("lock wildcard base domains: %w", err)
+	}
+	normalized, _, err := loadAllowedWildcardBaseDomainsTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
 
 	var res sql.Result
 	if len(normalized) == 0 {

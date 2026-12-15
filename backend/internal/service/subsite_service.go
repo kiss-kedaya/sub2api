@@ -2287,8 +2287,14 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	var firstActiveID int64
 	for _, dom := range domains {
 		if dom.Status == SubsiteDomainStatusDNSVerified && dom.DNSVerifiedAt != nil {
-			if dom.IsWildcard() && !s.isActiveWildcardDomainEligibleForTLS(ctx, &dom) {
-				continue
+			if dom.IsWildcard() {
+				eligible, eligErr := s.checkActiveWildcardDomainEligibleForTLS(ctx, &dom)
+				if eligErr != nil {
+					return nil, fmt.Errorf("check wildcard domain %d eligibility on approve: %w", dom.ID, eligErr)
+				}
+				if !eligible {
+					continue
+				}
 			}
 			nextCertStatus := SubsiteCertStatusPendingCert
 			if dom.CertStatus == SubsiteCertStatusActive {

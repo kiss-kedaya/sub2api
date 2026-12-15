@@ -642,3 +642,62 @@ func TestP02_GeminiCachedContentsPatch_AcquiresUserSlotBeforeBillingCheck(t *tes
 		require.Equal(t, 1, keyRel)
 	})
 }
+
+func TestP02_PreserveDeferredUserSlotRelease_AcrossWSRequestContextRebuilds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	pool := newUsageRecordTestPool(t)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	outerCtx := context.Background()
+	c.Request = httptest.NewRequest(http.MethodGet, "/openai/v1/responses", nil).WithContext(outerCtx)
+
+	var turn1Released atomic.Int32
+	turn1Release := wrapDeferredWSUserRelease(c, func() { turn1Released.Add(1) })
+	require.NotNil(t, turn1Release)
+	require.NotNil(t, deferredUserSlotReleaseFromContext(c.Request.Context()))
+
+	// Simulate WS pricing/admission/BeforeRequest/proxyCallCtx rebuilding c.Request from outerCtx.
+	type markerKey struct{}
+	rebuiltCtx := context.WithValue(outerCtx, markerKey{}, "turn1-rebuilt")
+	setWSRequestContextPreservingSlotLease(c, rebuiltCtx)
+	require.Equal(t, "turn1-rebuilt", c.Request.Context().Value(markerKey{}))
+	require.NotNil(t, deferredUserSlotReleaseFromContext(c.Request.Context()),
+		"rebuilding c.Request from outer WS ctx must preserve the active deferred user-slot lease")
+
+	// Submitting an async billing task using the rebuilt c.Request.Context() must retain turn 1's slot.
+	taskStarted := make(chan struct{})
+	allowFinish := make(chan struct{})
+	submitMandatoryUsageRecordTaskCommon(c.Request.Context(), pool, "test.ws_preserve", "test", func(context.Context) {
+		close(taskStarted)
+		<-allowFinish
+	})
+	turn1Release()
+
+	select {
+	case <-taskStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async task did not start")
+	}
+	require.Equal(t, int32(0), turn1Released.Load(), "slot must stay held while async task runs after WS ctx rebuild")
+
+	close(allowFinish)
+	require.Eventually(t, func() bool {
+		return turn1Released.Load() == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Turn 2 attaching a fresh lease must replace Turn 1's lease and survive subsequent rebuilds.
+	var turn2Released atomic.Int32
+	turn2Release := wrapDeferredWSUserRelease(c, func() { turn2Released.Add(1) })
+	setWSRequestContextPreservingSlotLease(c, context.WithValue(outerCtx, markerKey{}, "turn2-rebuilt"))
+	require.Equal(t, "turn2-rebuilt", c.Request.Context().Value(markerKey{}))
+
+	turn2Lease := deferredUserSlotReleaseFromContext(c.Request.Context())
+	require.NotNil(t, turn2Lease)
+	extraRef := turn2Lease.retain()
+	require.NotNil(t, extraRef, "Turn 2 lease must be active and retainable after rebuild")
+	turn2Release()
+	require.Equal(t, int32(0), turn2Released.Load())
+	extraRef()
+	require.Equal(t, int32(1), turn2Released.Load())
+}
