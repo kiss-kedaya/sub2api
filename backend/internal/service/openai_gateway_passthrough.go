@@ -554,7 +554,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
 		}
-		if searchCount > 0 {
+		if searchCount > 0 && openAINativeSearchBillingApplies(account) {
 			forwardResult.SearchCount = searchCount
 		}
 		return forwardResult
@@ -2994,8 +2994,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		s.deepSeekResponseCompatEnabled()
 
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
-	// 内置检索工具按次计费（issue #491）：透传分支同样要数，否则开了透传的账号
-	// 会整体漏收 web_search 一类的按次费用。计数口径与 Forward 分支一致。
+	// 内置检索工具按次计费（issue #491）：透传分支同样要数（DeepSeek 原生内置
+	// 搜索/读网页免工具费，由 openAINativeSearchBillingApplies 统一排除）。
+	isNativeSearchBilled := openAINativeSearchBillingApplies(account)
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	searchCounter := 0
 	var streamSearchSeen map[string]struct{}
@@ -3061,7 +3062,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if frame.eventType == "" && openAIExplicitUpstreamError(frame.root, "") {
 				frame.eventType = "error"
 			}
-			if openAISSEFrameMayContainGrokSearch(frame) {
+			if isNativeSearchBilled && openAISSEFrameMayContainGrokSearch(frame) {
 				if streamSearchSeen == nil {
 					streamSearchSeen = make(map[string]struct{}, 4)
 				}
@@ -3793,6 +3794,10 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
+	searchCount := 0
+	if openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
+	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:              usage,
 		usage:                    usage,
@@ -3801,7 +3806,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
 	}, nil
 }
 

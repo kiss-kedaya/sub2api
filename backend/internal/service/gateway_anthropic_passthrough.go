@@ -445,7 +445,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		ClientDisconnect:              clientDisconnect,
 		IncompleteStream:              incompleteStream,
 		NonBillableUpstreamError:      nonBillableUpstreamError,
-		SearchCount:                   usage.WebSearchRequests,
+		SearchCount:                   anthropicNativeSearchCount(account, usage.WebSearchRequests),
 	}, nil
 }
 

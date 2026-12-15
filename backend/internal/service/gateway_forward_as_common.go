@@ -370,7 +370,7 @@ func (s *GatewayService) handleAnthropicBridgeBufferedResponse(
 					Stream:           false,
 					Duration:         time.Since(spec.startTime),
 					IncompleteStream: !sawStop,
-					SearchCount:      usage.WebSearchRequests,
+					SearchCount:      anthropicNativeSearchCount(spec.estimate.account, usage.WebSearchRequests),
 				}, wrapStreamOutputHoldTopUpFailure(topUpErr)
 			}
 		}
@@ -404,7 +404,7 @@ func (s *GatewayService) handleAnthropicBridgeBufferedResponse(
 			ClientDisconnect:         true,
 			IncompleteStream:         !sawStop && !sawError,
 			NonBillableUpstreamError: sawError && !sawStop,
-			SearchCount:              usage.WebSearchRequests,
+			SearchCount:              anthropicNativeSearchCount(spec.estimate.account, usage.WebSearchRequests),
 		}, newAnthropicClientGoneError(anthropicGoneStream, scanErr)
 	}
 	scanErr = normalizeNonClientCancelError(scanErr)
@@ -475,7 +475,7 @@ func (s *GatewayService) handleAnthropicBridgeBufferedResponse(
 		Stream:                   false,
 		Duration:                 time.Since(spec.startTime),
 		IncompleteStream:         !sawStop && !sawError,
-		SearchCount:              billedUsage.WebSearchRequests,
+		SearchCount:              anthropicNativeSearchCount(spec.estimate.account, billedUsage.WebSearchRequests),
 	}, nil
 }
 
@@ -569,7 +569,7 @@ func (s *GatewayService) handleAnthropicBridgeStreamingResponse(
 			ClientDisconnect:         clientDisconnected,
 			IncompleteStream:         !sawStop && !sawError,
 			NonBillableUpstreamError: sawError && !sawStop,
-			SearchCount:              usage.WebSearchRequests,
+			SearchCount:              anthropicNativeSearchCount(spec.estimate.account, usage.WebSearchRequests),
 		}
 	}
 

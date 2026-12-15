@@ -3071,13 +3071,17 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
+	searchCount := 0
+	if openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
+	}
 	return &openaiNonStreamingResult{
 		OpenAIUsage:              usage,
 		usage:                    usage,
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
 		nonBillableUpstreamError: nonBillableUpstreamError,
 		evictStickySession:       evictStickySession,
 	}, nil
@@ -3268,6 +3272,10 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 
+	searchCount := 0
+	if openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromSSEBody(bodyText, openAINativeSearchSkipFunctionTools(c))
+	}
 	return &openaiNonStreamingResult{
 		OpenAIUsage:              usage,
 		usage:                    usage,
@@ -3276,7 +3284,7 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIImageOutputsFromSSEBody(bodyText),
 		imageOutputSizes:         collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		searchCount:              countNativeSearchCallsFromSSEBody(bodyText, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
 	}, nil
 }
 

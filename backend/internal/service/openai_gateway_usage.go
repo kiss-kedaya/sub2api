@@ -291,6 +291,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ApplyOpenAIImageBillingResolution(result)
 	}
 	logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+	if isDeepSeekUnbilledNativeSearch(account, apiKeyGroup(apiKey), result.FixedToolBilling) && (result.SearchCount > 0 || result.FetchCount > 0) {
+		localResult := *result
+		localResult.SearchCount = 0
+		localResult.FetchCount = 0
+		result = &localResult
+	}
 
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
@@ -1200,7 +1206,10 @@ func (s *OpenAIGatewayService) calculateOpenAIHostedToolSurcharge(
 		return nil
 	}
 	group := apiKeyGroup(apiKey)
-	isDeepSeekHosted := result.FixedToolBilling || (group != nil && group.Platform == PlatformDeepseek)
+	if isDeepSeekUnbilledNativeSearch(nil, group, result.FixedToolBilling) {
+		return nil
+	}
+	isDeepSeekHosted := result.FixedToolBilling
 	combined := &CostBreakdown{BillingMode: string(BillingModePerRequest)}
 	if result.SearchCount > 0 {
 		price := groupSearchPricePer1kFromAPIKey(apiKey)

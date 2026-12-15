@@ -1030,7 +1030,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		ClientDisconnect:              clientDisconnect,
 		IncompleteStream:              incompleteStream,
 		NonBillableUpstreamError:      nonBillableUpstreamError,
-		SearchCount:                   usage.WebSearchRequests,
+		SearchCount:                   anthropicNativeSearchCount(account, usage.WebSearchRequests),
 	}, nil
 }
 
