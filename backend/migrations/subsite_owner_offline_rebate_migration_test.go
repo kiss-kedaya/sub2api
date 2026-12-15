@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubsiteOwnerOfflineRebateMigration(t *testing.T) {
-	content, err := FS.ReadFile("486_subsite_owner_offline_rebate.sql")
+	content, err := FS.ReadFile("488_subsite_owner_offline_rebate.sql")
 	require.NoError(t, err)
 
 	sqlText := strings.Join(strings.Fields(string(content)), " ")
