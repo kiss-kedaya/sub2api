@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	stdsql "database/sql"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -55,6 +56,9 @@ func (s *PromoService) ValidatePromoCode(ctx context.Context, code string) (*Pro
 	if code == "" {
 		return nil, nil // 空码不报错，直接返回
 	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return nil, ErrPromoCodeDisabled
+	}
 
 	promoCode, err := s.promoRepo.GetByCode(ctx, code)
 	if err != nil {
@@ -86,12 +90,52 @@ func (s *PromoService) validatePromoCodeStatus(promoCode *PromoCode) error {
 	return nil
 }
 
+func lockAndCheckUserSubsiteForPromoTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64) (*int64, error) {
+	if client == nil || tx == nil || userID <= 0 {
+		return nil, ErrUserNotFound
+	}
+	query := "SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL"
+	if client.Dialect() == dbent.DialectPostgres {
+		query += " FOR UPDATE"
+	}
+	rows, err := tx.Client().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("lock user for promo code: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read user subsite_id for promo code: %w", err)
+		}
+		return nil, ErrUserNotFound
+	}
+	var subsiteID stdsql.NullInt64
+	if err := rows.Scan(&subsiteID); err != nil {
+		return nil, fmt.Errorf("scan user subsite_id for promo code: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user subsite_id for promo code: %w", err)
+	}
+	if subsiteID.Valid {
+		id := subsiteID.Int64
+		return &id, nil
+	}
+	return nil, nil
+}
+
 // ApplyPromoCode 应用优惠码（注册成功后调用）
 // 使用事务和行锁确保并发安全
 func (s *PromoService) ApplyPromoCode(ctx context.Context, userID int64, code string) error {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return nil
+	}
+	// V-02: Main-site promo codes are strictly forbidden on active subsite hosts.
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return ErrPromoCodeDisabled
+	}
+	if s == nil || s.entClient == nil {
+		return ErrServiceUnavailable
 	}
 
 	// 开启事务
@@ -102,6 +146,20 @@ func (s *PromoService) ApplyPromoCode(ctx context.Context, userID int64, code st
 	defer func() { _ = tx.Rollback() }()
 
 	txCtx := dbent.NewTxContext(ctx, tx)
+
+	// V-02: Re-check SubsiteTenantFromContext and lock users.subsite_id FOR UPDATE inside
+	// the same transaction so subsite users (including OAuth callbacks or concurrent migrations)
+	// can never claim main-site promo bonuses.
+	if tenant, ok := SubsiteTenantFromContext(txCtx); ok && tenant != nil && tenant.IsActive() {
+		return ErrPromoCodeDisabled
+	}
+	userSubsiteID, err := lockAndCheckUserSubsiteForPromoTx(txCtx, s.entClient, tx, userID)
+	if err != nil {
+		return err
+	}
+	if userSubsiteID != nil {
+		return ErrPromoCodeDisabled
+	}
 
 	// 在事务中获取并锁定优惠码记录（FOR UPDATE）
 	promoCode, err := s.promoRepo.GetByCodeForUpdate(txCtx, code)

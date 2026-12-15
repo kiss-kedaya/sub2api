@@ -344,11 +344,24 @@ func (c *billingCache) ReleaseInflightBalanceFence(ctx context.Context, userID i
 	return c.releaseScopedInflightBalanceFence(ctx, userBillingInflightScope, userID, token)
 }
 
+// HasActiveInflightBalanceFence 实现 service.InflightBalanceFenceChecker。
+func (c *billingCache) HasActiveInflightBalanceFence(ctx context.Context, userID int64) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, nil
+	}
+	n, err := c.rdb.Exists(ctx, userBillingInflightScope.fenceKey(userID)).Result()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 var (
 	_ service.InflightBalanceReservationCache   = (*billingCache)(nil)
 	_ service.InflightBalanceReservationRenewer = (*billingCache)(nil)
 	_ service.InflightBalanceActivityChecker    = (*billingCache)(nil)
 	_ service.InflightBalanceFence              = (*billingCache)(nil)
+	_ service.InflightBalanceFenceChecker       = (*billingCache)(nil)
 	_ service.SubsiteBonusInflightCache         = (*billingCache)(nil)
 )
 

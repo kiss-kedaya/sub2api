@@ -59,9 +59,9 @@ func TestSubsiteRepoClawback_PreviewAndOwnership(t *testing.T) {
 		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger\s+WHERE subsite_id = \$1\s+AND user_id = \$2\s+AND source_type = 'sub_user_transfer'`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("20.00000000"))
-		mock.ExpectQuery(`(?s)FROM redeem_codes\s+WHERE subsite_id = \$1\s+AND used_by = \$2\s+AND status = 'used'\s+AND type = 'balance'`).
+		mock.ExpectQuery(`(?s)FROM redeem_codes rc.*WHERE rc\.subsite_id = \$1\s+AND rc\.used_by = \$2\s+AND rc\.status = 'used'\s+AND rc\.type = 'balance'`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("30.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("30.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(debt_offset \+ owner_refunded\), 0\)::text\s+FROM subsite_offline_clawbacks\s+WHERE subsite_id = \$1\s+AND user_id = \$2\s+AND channel = 'balance'`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("10.00000000"))
@@ -297,6 +297,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-bal-1").
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
 			WithArgs(int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("10.00000000"))
@@ -305,7 +308,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("30.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("5.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("5.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
@@ -378,6 +381,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-split-1").
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
 			WithArgs(int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
@@ -386,7 +392,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("0.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("20.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("20.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
@@ -453,6 +459,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-forfeit-only").
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
 			WithArgs(int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("6.50000000"))
@@ -461,7 +470,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("0.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("0.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("0.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
@@ -533,7 +542,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 		WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("30.00000000"))
 	mock.ExpectQuery(`(?s)FROM redeem_codes`).
 		WithArgs(int64(7), int64(101)).
-		WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("5.00000000"))
+		WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("5.00000000", "0.00000000"))
 	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 		WithArgs(int64(7), int64(101)).
 		WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("15.00000000"))
@@ -587,6 +596,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_disable_reclaims`)).
 			WithArgs(int64(7), "k-dis-1").
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 		// Step 1: disable user
 		mock.ExpectExec(`UPDATE users\s+SET status = \$1, updated_at = NOW\(\)\s+WHERE id = \$2 AND subsite_id = \$3`).
 			WithArgs(service.StatusDisabled, int64(101), int64(7)).
@@ -600,7 +612,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("0.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("10.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("10.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
@@ -742,6 +754,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_disable_reclaims`)).
 			WithArgs(int64(7), "k-zero-1").
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"m", "g", "b", "p"}).AddRow(false, false, false, false))
 		mock.ExpectExec(`UPDATE users\s+SET status = \$1, updated_at = NOW\(\)\s+WHERE id = \$2 AND subsite_id = \$3`).
 			WithArgs(service.StatusDisabled, int64(101), int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -754,7 +769,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("10.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes`).
 			WithArgs(int64(7), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("0.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("0.00000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))

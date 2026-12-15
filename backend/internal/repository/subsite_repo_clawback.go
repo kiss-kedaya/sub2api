@@ -69,6 +69,73 @@ func sumUnsettledPersonalSettlementsQuery(ctx context.Context, q subsiteSQLQueri
 	return d, nil
 }
 
+func ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx context.Context, q subsiteSQLQuerier, userID int64) error {
+	var (
+		hasUnsettledMedia       bool
+		hasUnsettledGeminiCache bool
+		hasUnsettledBatchImage  bool
+		hasProvisionalDeposit   bool
+	)
+	if err := q.QueryRowContext(ctx, `
+		SELECT
+			EXISTS(
+				SELECT 1
+				  FROM media_billing_jobs j
+				  INNER JOIN api_keys k ON k.id = j.api_key_id
+				 WHERE j.user_id = $1
+				   AND k.team_id IS NULL
+				   AND j.status IN ('creating', 'submitted', 'reconciliation', 'ready', 'billed')
+			),
+			EXISTS(
+				SELECT 1
+				  FROM gemini_cached_contents c
+				  INNER JOIN api_keys k ON k.id = c.api_key_id
+				 WHERE c.user_id = $1
+				   AND k.team_id IS NULL
+				   AND c.deleted_at IS NULL
+				   AND (c.charge_intent IS NOT NULL OR NOT c.billing_ready)
+			),
+			EXISTS(
+				SELECT 1
+				  FROM batch_image_jobs
+				 WHERE user_id = $1
+				   AND team_id IS NULL
+				   AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+			),
+			EXISTS(
+				SELECT 1
+				  FROM deposit_transactions d
+				  JOIN payment_orders o ON o.id = d.order_id
+				 WHERE o.user_id = $1
+				   AND d.provisional = TRUE
+				   AND d.status = 'credited'
+				   AND d.revoked_at IS NULL
+				UNION ALL
+				SELECT 1
+				  FROM deposit_transactions d
+				  JOIN deposit_addresses da ON da.chain = d.chain AND da.address = d.to_address
+				 WHERE da.user_id = $1
+				   AND d.provisional = TRUE
+				   AND d.status = 'credited'
+				   AND d.revoked_at IS NULL
+			)
+	`, userID).Scan(
+		&hasUnsettledMedia,
+		&hasUnsettledGeminiCache,
+		&hasUnsettledBatchImage,
+		&hasProvisionalDeposit,
+	); err != nil {
+		return fmt.Errorf("check unsettled personal async billing or provisional deposits: %w", err)
+	}
+	if hasUnsettledMedia || hasUnsettledGeminiCache || hasUnsettledBatchImage {
+		return service.ErrSubsiteUnsettledPersonalBilling
+	}
+	if hasProvisionalDeposit {
+		return service.ErrSubsiteProvisionalDepositPending
+	}
+	return nil
+}
+
 func computeOwnerNetFundedQuery(ctx context.Context, q affiliateQueryExecer, subsiteID, userID int64) (decimal.Decimal, error) {
 	transferDec, err := querySingleAffiliateDecimalText(ctx, q, `
 		SELECT COALESCE(SUM(-spread_amount), 0)::text
@@ -114,22 +181,93 @@ func computeOwnerNetFundedQuery(ctx context.Context, q affiliateQueryExecer, sub
 	return net, nil
 }
 
+func computeOwnerNetFundedAndInvoicedQuery(ctx context.Context, q subsiteSQLQuerier, subsiteID, userID int64) (decimal.Decimal, decimal.Decimal, error) {
+	transferDec, err := querySingleAffiliateDecimalText(ctx, q, `
+		SELECT COALESCE(SUM(-spread_amount), 0)::text
+		FROM subsite_commission_ledger
+		WHERE subsite_id = $1
+		  AND user_id = $2
+		  AND source_type = 'sub_user_transfer'
+		  AND status = 'settled'
+		  AND spread_amount < 0
+	`, subsiteID, userID)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	var (
+		uninvoicedRedeemStr string
+		invoicedRedeemStr   string
+	)
+	if err := q.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN ir.id IS NULL THEN rc.value ELSE 0 END), 0)::text,
+			COALESCE(SUM(CASE WHEN ir.id IS NOT NULL THEN rc.value ELSE 0 END), 0)::text
+		FROM redeem_codes rc
+		LEFT JOIN invoice_request_redeem_codes irrc
+		       ON irrc.redeem_code_id = rc.id AND irrc.active = TRUE
+		LEFT JOIN invoice_requests ir
+		       ON ir.id = irrc.invoice_request_id
+		      AND ir.status NOT IN ('REJECTED', 'CANCELLED')
+		WHERE rc.subsite_id = $1
+		  AND rc.used_by = $2
+		  AND rc.status = 'used'
+		  AND rc.type = 'balance'
+		  AND rc.value > 0
+	`, subsiteID, userID).Scan(&uninvoicedRedeemStr, &invoicedRedeemStr); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	redeemDec := subsiteTrunc8(subsiteParseDecimal(uninvoicedRedeemStr))
+	invoicedRedeemDec := subsiteTrunc8(subsiteParseDecimal(invoicedRedeemStr))
+	if invoicedRedeemDec.IsNegative() {
+		invoicedRedeemDec = decimal.Zero
+	}
+	// Subtract only amounts actually returned to the owner (debt_offset + owner_refunded),
+	// never forfeited accounting-only deductions above owner_net_funded, so future owner
+	// transfers/redeem codes keep exact conservation without over-penalizing the owner.
+	clawbackReturnedDec, err := querySingleAffiliateDecimalText(ctx, q, `
+		SELECT COALESCE(SUM(debt_offset + owner_refunded), 0)::text
+		FROM subsite_offline_clawbacks
+		WHERE subsite_id = $1
+		  AND user_id = $2
+		  AND channel = 'balance'
+	`, subsiteID, userID)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	net := subsiteTrunc8(transferDec.Add(redeemDec).Sub(clawbackReturnedDec))
+	if net.IsNegative() {
+		return decimal.Zero, invoicedRedeemDec, nil
+	}
+	return net, invoicedRedeemDec, nil
+}
+
 // computeProtectedClawbackLimits enforces two-tier funding sovereignty while protecting
-// pre-migration main-site balance from owner Tier 2 forfeiture:
+// pre-migration main-site balance from owner Tier 2 forfeiture and blocking clawback
+// of any subsite balance redeem principal locked by active/approved VAT invoices:
+//   - withdrawable   = max(0, targetBal - unsettled)
+//   - clawbackable   = max(0, withdrawable - max(0, invoicedSubsiteRedeem))
 //   - protected      = min(max(0, targetBal), max(0, preMigrationBal))
-//   - maxRefundable  = min(withdrawable, max(0, ownerNetFunded))  (Tier 1, unchanged)
-//   - maxForfeitable = max(0, withdrawable - maxRefundable - protected) (Tier 2 capped)
-//   - maxDeductible  = maxRefundable + maxForfeitable (<= withdrawable)
-func computeProtectedClawbackLimits(targetBal, unsettled, ownerNetFunded, preMigrationBal decimal.Decimal) (withdrawable, maxRefundable, maxForfeitable, maxDeductible, protected decimal.Decimal) {
+//   - maxRefundable  = min(clawbackable, max(0, ownerNetFunded))        (Tier 1)
+//   - maxForfeitable = max(0, clawbackable - maxRefundable - protected) (Tier 2 capped)
+//   - maxDeductible  = maxRefundable + maxForfeitable (<= clawbackable <= withdrawable)
+func computeProtectedClawbackLimits(targetBal, unsettled, ownerNetFunded, preMigrationBal, invoicedSubsiteRedeem decimal.Decimal) (withdrawable, maxRefundable, maxForfeitable, maxDeductible, protected decimal.Decimal) {
 	withdrawable = subsiteTrunc8(targetBal.Sub(unsettled))
 	if withdrawable.IsNegative() {
 		withdrawable = decimal.Zero
+	}
+	invoicedProtected := invoicedSubsiteRedeem
+	if invoicedProtected.IsNegative() {
+		invoicedProtected = decimal.Zero
+	}
+	clawbackable := subsiteTrunc8(withdrawable.Sub(invoicedProtected))
+	if clawbackable.IsNegative() {
+		clawbackable = decimal.Zero
 	}
 	netFunded := ownerNetFunded
 	if netFunded.IsNegative() {
 		netFunded = decimal.Zero
 	}
-	maxRefundable = withdrawable
+	maxRefundable = clawbackable
 	if netFunded.LessThan(maxRefundable) {
 		maxRefundable = netFunded
 	}
@@ -144,7 +282,7 @@ func computeProtectedClawbackLimits(targetBal, unsettled, ownerNetFunded, preMig
 	if positiveBal.LessThan(protected) {
 		protected = positiveBal
 	}
-	maxForfeitable = subsiteTrunc8(withdrawable.Sub(maxRefundable).Sub(protected))
+	maxForfeitable = subsiteTrunc8(clawbackable.Sub(maxRefundable).Sub(protected))
 	if maxForfeitable.IsNegative() {
 		maxForfeitable = decimal.Zero
 	}
@@ -193,7 +331,7 @@ func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, s
 	if err != nil {
 		return nil, err
 	}
-	ownerNetFunded, err := computeOwnerNetFundedQuery(ctx, r.db, subsiteID, userID)
+	ownerNetFunded, invoicedSubsiteRedeem, err := computeOwnerNetFundedAndInvoicedQuery(ctx, r.db, subsiteID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +351,7 @@ func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, s
 	if bonusBal.IsNegative() {
 		bonusBal = decimal.Zero
 	}
-	availBal, maxRefundable, forfeitable, maxDeductible, protectedBal := computeProtectedClawbackLimits(userBal, unsettled, ownerNetFunded, preMigBal)
+	availBal, maxRefundable, forfeitable, maxDeductible, protectedBal := computeProtectedClawbackLimits(userBal, unsettled, ownerNetFunded, preMigBal, invoicedSubsiteRedeem)
 	debtBal := subsiteTrunc8(subsiteParseDecimal(debtStr))
 	if debtBal.IsNegative() {
 		debtBal = decimal.Zero
@@ -603,11 +741,11 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		if uErr != nil {
 			return nil, uErr
 		}
-		netFunded, nErr := computeOwnerNetFundedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
+		netFunded, invoicedRedeem, nErr := computeOwnerNetFundedAndInvoicedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
 		if nErr != nil {
 			return nil, nErr
 		}
-		withdrawable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(targetBal, unsettled, netFunded, targetPreMigrationBal)
+		withdrawable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(targetBal, unsettled, netFunded, targetPreMigrationBal, invoicedRedeem)
 		deductedF, _ := subsiteTrunc8(subsiteParseDecimal(storedAmtStr)).Float64()
 		debtOffsetF, _ := subsiteTrunc8(subsiteParseDecimal(storedDebtStr)).Float64()
 		ownerRefundedF, _ := subsiteTrunc8(subsiteParseDecimal(storedRefundStr)).Float64()
@@ -636,15 +774,18 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		return nil, err
 	}
 
+	if err := ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx, tx, input.TargetUserID); err != nil {
+		return nil, err
+	}
 	unsettledPersonal, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, input.TargetUserID)
 	if err != nil {
 		return nil, err
 	}
-	ownerNetFunded, err := computeOwnerNetFundedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
+	ownerNetFunded, invoicedSubsiteRedeem, err := computeOwnerNetFundedAndInvoicedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
 	if err != nil {
 		return nil, err
 	}
-	_, _, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal)
+	_, _, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal, invoicedSubsiteRedeem)
 
 	deduct := normalizedReqAmt
 	if input.ZeroOut {
@@ -753,7 +894,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	if netFundedRem.IsNegative() {
 		netFundedRem = decimal.Zero
 	}
-	targetSpendable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(afterBal, unsettledPersonal, netFundedRem, targetPreMigrationBal)
+	targetSpendable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(afterBal, unsettledPersonal, netFundedRem, targetPreMigrationBal, invoicedSubsiteRedeem)
 
 	deductF, _ := deduct.Float64()
 	beforeF, _ := targetBal.Float64()
@@ -1004,6 +1145,12 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		}
 	}
 
+	if input.ReclaimMode == service.SubsiteDisableReclaimModeOwnerFunded || input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
+		if err := ensureNoUnsettledPersonalAsyncOrProvisionalTx(ctx, tx, input.TargetUserID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Step 1: Disable user account inside the same atomic transaction.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE users
@@ -1028,11 +1175,11 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		if err != nil {
 			return nil, err
 		}
-		ownerNetFunded, nErr := computeOwnerNetFundedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
+		ownerNetFunded, invoicedSubsiteRedeem, nErr := computeOwnerNetFundedAndInvoicedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
 		if nErr != nil {
 			return nil, nErr
 		}
-		withdrawable, maxRefundable, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal)
+		withdrawable, maxRefundable, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal, invoicedSubsiteRedeem)
 
 		deduct := maxDeductible
 		zeroOutFlag := deduct.Equal(withdrawable)

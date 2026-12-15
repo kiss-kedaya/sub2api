@@ -1476,7 +1476,16 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 		if err := s.settingService.SetRawSettings(ctx, updates); err != nil {
 			return AdminSubsiteConfigResult{}, err
 		}
-		s.InvalidateCaches(ctx)
+		// Always invalidate tenant/domain caches after settings commit, even if
+		// child-domain deactivation fails and must be retried.
+		defer s.InvalidateCaches(ctx)
+	}
+	if wildcard.BaseDomains != nil && s.repo != nil {
+		if deactivator, ok := s.repo.(subsiteWildcardDomainDeactivator); ok && deactivator != nil {
+			if _, deactErr := deactivator.DeactivateWildcardDomainsNotInBasesAtomic(ctx, validatedWildcardDomains); deactErr != nil {
+				return AdminSubsiteConfigResult{}, fmt.Errorf("deactivate revoked wildcard domains: %w", deactErr)
+			}
+		}
 	}
 
 	if wildcardCfg.BaseDomains == nil {
@@ -1796,6 +1805,22 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 			}
 			return entry, nil
 		}
+		// P1-V05: Fail-closed verify wildcard domains against the current allowed
+		// wildcard base domain allowlist (including main-site/reserved conflict checks).
+		if strings.EqualFold(strings.TrimSpace(tenant.DomainType), SubsiteDomainTypeWildcard) {
+			allowed, wcErr := s.isWildcardTenantAllowed(sfCtx, tenant)
+			if wcErr != nil {
+				// Never negative-cache transient settings read failures.
+				return nil, wcErr
+			}
+			if !allowed {
+				entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+				if s.tenantCacheGen.Load() == gen {
+					s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+				}
+				return entry, nil
+			}
+		}
 		// Suspended/closed subsites on any previously verified/active domain MUST return
 		// found=true so SubsiteTenant middleware serves neutral 503 SUBSITE_UNAVAILABLE
 		// instead of silently falling through to the main site (even after CloseSubsite
@@ -1892,7 +1917,7 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 			}
 			return entry, nil
 		}
-		primaryDomain, domErr := s.repo.GetPrimaryActiveDomain(sfCtx, subsiteID)
+		primaryDomain, domErr := s.resolveVerifiedPrimaryActiveDomain(sfCtx, subsiteID)
 		if domErr != nil {
 			if !errors.Is(domErr, ErrSubsiteDomainNotFound) {
 				return nil, domErr
@@ -2262,6 +2287,9 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	var firstActiveID int64
 	for _, dom := range domains {
 		if dom.Status == SubsiteDomainStatusDNSVerified && dom.DNSVerifiedAt != nil {
+			if dom.IsWildcard() && !s.isActiveWildcardDomainEligibleForTLS(ctx, &dom) {
+				continue
+			}
 			nextCertStatus := SubsiteCertStatusPendingCert
 			if dom.CertStatus == SubsiteCertStatusActive {
 				nextCertStatus = SubsiteCertStatusActive

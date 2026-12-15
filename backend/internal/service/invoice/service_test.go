@@ -2153,22 +2153,31 @@ func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *t
 	})
 	require.NoError(t, err)
 
-	// 1. Subsite 10 user on subsite 10 host: options, preview, submit (order + subsite balance redeem code) all succeed.
+	// 1. Subsite 10 user on subsite 10 host: options, preview, submit succeed for CNY payment orders,
+	// while subsite-issued redeem codes (even balance type) are blocked from VAT invoicing (H-01).
 	opts, err := svc.GetUserOptions(sub10Ctx, 42)
 	require.NoError(t, err)
 	require.True(t, opts.Enabled)
 
-	prev, err := svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{
+	_, err = svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{
 		PaymentOrderIDs: []int64{2},
 		RedeemCodeIDs:   []int64{201},
 		Category:        "normal",
 		Seller:          "default",
 		TaxRate:         "EXEMPT",
 	})
+	require.ErrorIs(t, err, ErrRedeemTypeUnsupported)
+
+	prev, err := svc.PreviewInvoice(sub10Ctx, 42, InvoicePreviewRequest{
+		PaymentOrderIDs: []int64{2},
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
 	require.NoError(t, err)
-	require.Equal(t, 2, prev.OrderCount)
-	require.Equal(t, 200.0, prev.InvoiceAmountCNY)
-	require.Equal(t, 8.0, prev.FeeAmountCNY)
+	require.Equal(t, 1, prev.OrderCount)
+	require.Equal(t, 150.0, prev.InvoiceAmountCNY)
+	require.Equal(t, 6.0, prev.FeeAmountCNY)
 
 	// 2. Cross-tenant host rejections (user 42 on subsite 20 host, main user 7 on subsite 10 host).
 	_, err = svc.GetUserOptions(sub20Ctx, 42)
@@ -2205,9 +2214,19 @@ func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *t
 	})
 	require.NoError(t, err)
 
-	subReq, replay, err := svc.SubmitInvoiceRequest(sub10Ctx, 42, SubmitInvoiceRequestInput{
+	_, _, err = svc.SubmitInvoiceRequest(sub10Ctx, 42, SubmitInvoiceRequestInput{
 		PaymentOrderIDs: []int64{2},
 		RedeemCodeIDs:   []int64{201},
+		IdempotencyKey:  "sub10-idem-blocked-redeem",
+		BuyerName:       "分站企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.ErrorIs(t, err, ErrRedeemTypeUnsupported)
+
+	subReq, replay, err := svc.SubmitInvoiceRequest(sub10Ctx, 42, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
 		IdempotencyKey:  "sub10-idem-1",
 		BuyerName:       "分站企业",
 		Category:        "normal",
@@ -2243,7 +2262,8 @@ func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *t
 	require.NoError(t, err)
 	require.Empty(t, orderMapCross)
 
-	// EnrichRedeemHistoryForUser enriches matching subsite balance code only, excluding subsite_bonus & cross-tenant codes.
+	// EnrichRedeemHistoryForUser excludes all subsite redeem codes from VAT invoicing (H-01)
+	// as well as cross-tenant and main-site codes on a subsite host.
 	sid10 := int64(10)
 	sid20 := int64(20)
 	enriched, err := svc.EnrichRedeemHistoryForUser(sub10Ctx, 42, []RedeemCodeSnapshot{
@@ -2254,12 +2274,7 @@ func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *t
 		{ID: 205, SubsiteID: &sid10, Type: RedeemTypeBalance, Value: 40, Status: StatusUsed},
 	})
 	require.NoError(t, err)
-	require.NotNil(t, enriched[201].Invoice)
-	require.False(t, enriched[201].InvoiceEligible)
-	require.True(t, enriched[205].InvoiceEligible)
-	require.NotContains(t, enriched, int64(202))
-	require.NotContains(t, enriched, int64(203))
-	require.NotContains(t, enriched, int64(204))
+	require.Empty(t, enriched)
 
 	// 5. Super-admin unified visibility, source filtering, detail, and approval on subsite invoice.
 	allAdmin, err := svc.ListAdminInvoices(mainCtx, InvoiceListParams{Page: 1, PageSize: 20})

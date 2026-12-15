@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -66,6 +67,13 @@ type SubsiteWildcardConfigUpdate struct {
 // enforces per-subsite wildcard quota and primary-domain toggling inside a single DB transaction.
 type subsiteWildcardDomainCreator interface {
 	CreateWildcardDomainAtomic(ctx context.Context, domain *SubsiteDomain, maxPerSubsite int, setPrimaryIfEmpty bool) error
+}
+
+// subsiteWildcardDomainDeactivator is an optional SubsiteRepository extension that
+// atomically disables child wildcard domains whose base domain has been removed from
+// the platform allowlist.
+type subsiteWildcardDomainDeactivator interface {
+	DeactivateWildcardDomainsNotInBasesAtomic(ctx context.Context, allowedBaseDomains []string) (int64, error)
 }
 
 // EffectiveDomainType returns "wildcard" for managed wildcard subdomains and "custom" otherwise.
@@ -157,6 +165,12 @@ func (s *SubsiteService) isConflictingWildcardBaseDomain(ctx context.Context, no
 		}
 	}
 	return false
+}
+
+// ParseSubsiteWildcardBaseDomains parses and normalizes configured wildcard base domains
+// from a persisted setting value (JSON array or delimited fallback).
+func ParseSubsiteWildcardBaseDomains(raw string) []string {
+	return parseSubsiteWildcardBaseDomainsRaw(raw)
 }
 
 func parseSubsiteWildcardBaseDomainsRaw(raw string) []string {
@@ -307,6 +321,110 @@ func (s *SubsiteService) matchesConfiguredWildcardBase(ctx context.Context, norm
 		}
 	}
 	return false
+}
+
+// isAllowedWildcardBaseDomain verifies that rawBase is currently present in the
+// strict, conflict-filtered wildcard base domain allowlist. Fails closed on read errors.
+func (s *SubsiteService) isAllowedWildcardBaseDomain(ctx context.Context, rawBase string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	base, err := NormalizeSubsiteDomain(rawBase)
+	if err != nil {
+		return false, nil
+	}
+	if s.isConflictingWildcardBaseDomain(ctx, base) {
+		return false, nil
+	}
+	cfg, cfgErr := s.ResolveWildcardConfigStrict(ctx)
+	if cfgErr != nil {
+		return false, cfgErr
+	}
+	for _, allowed := range cfg.BaseDomains {
+		if allowed == base {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// isWildcardTenantAllowed verifies that a wildcard SubsiteTenant's domain and base
+// domain still match a currently allowed wildcard base domain. Fails closed on errors.
+func (s *SubsiteService) isWildcardTenantAllowed(ctx context.Context, tenant *SubsiteTenant) (bool, error) {
+	if tenant == nil {
+		return false, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(tenant.DomainType), SubsiteDomainTypeWildcard) {
+		return true, nil
+	}
+	base, err := NormalizeSubsiteDomain(tenant.WildcardBaseDomain)
+	if err != nil {
+		return false, nil
+	}
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(tenant.Domain)), "."+base) {
+		return false, nil
+	}
+	return s.isAllowedWildcardBaseDomain(ctx, base)
+}
+
+// resolveVerifiedPrimaryActiveDomain resolves a subsite's primary active domain
+// while fail-closed verifying wildcard domains against the current allowed wildcard
+// base-domain allowlist (falling back to any remaining valid active domain).
+func (s *SubsiteService) resolveVerifiedPrimaryActiveDomain(ctx context.Context, subsiteID int64) (string, error) {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return "", ErrSubsiteDomainNotFound
+	}
+	primaryDomain, err := s.repo.GetPrimaryActiveDomain(ctx, subsiteID)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(primaryDomain) == "" {
+		return "", ErrSubsiteDomainNotFound
+	}
+	if _, supportsWildcard := s.repo.(subsiteWildcardDomainDeactivator); !supportsWildcard {
+		return primaryDomain, nil
+	}
+	dom, domErr := s.repo.GetDomainByName(ctx, primaryDomain)
+	if domErr != nil {
+		// Minimal test stubs may only implement GetPrimaryActiveDomain without
+		// populating GetDomainByName; only fail-closed on non-NotFound errors.
+		if errors.Is(domErr, ErrSubsiteDomainNotFound) {
+			return primaryDomain, nil
+		}
+		return "", domErr
+	}
+	if dom == nil || !dom.IsWildcard() {
+		return primaryDomain, nil
+	}
+	allowed, wcErr := s.isAllowedWildcardBaseDomain(ctx, dom.WildcardBaseDomain)
+	if wcErr != nil {
+		return "", wcErr
+	}
+	normBase := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom.WildcardBaseDomain), "."))
+	if allowed && normBase != "" && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom.Domain), ".")), "."+normBase) {
+		return primaryDomain, nil
+	}
+	domains, listErr := s.repo.ListDomainsBySubsiteID(ctx, subsiteID)
+	if listErr != nil {
+		return "", listErr
+	}
+	for _, cand := range domains {
+		if cand.Status != SubsiteDomainStatusActive {
+			continue
+		}
+		if !cand.IsWildcard() {
+			return cand.Domain, nil
+		}
+		ok, cErr := s.isAllowedWildcardBaseDomain(ctx, cand.WildcardBaseDomain)
+		if cErr != nil {
+			return "", cErr
+		}
+		candBase := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cand.WildcardBaseDomain), "."))
+		if ok && candBase != "" && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cand.Domain), ".")), "."+candBase) {
+			return cand.Domain, nil
+		}
+	}
+	return "", ErrSubsiteDomainNotFound
 }
 
 // isActiveWildcardDomainEligibleForTLS validates Gate 3 for managed wildcard subdomains

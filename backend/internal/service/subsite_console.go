@@ -2588,6 +2588,14 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 		}
 	}
 
+	if fundingSource == "balance" {
+		releaseFence, fenceErr := s.acquireUserInflightBalanceFence(ctx, subsite.OwnerUserID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
+	}
+
 	refID := fmt.Sprintf("subsite-xfer:%d:%d:%s", subsite.ID, targetUserID, subsiteRandomHex(8))
 	limitDec := decimal.NewFromFloat(subsite.DailyTransferLimit).Truncate(8)
 	if err := repo.TransferFromOwnerToSubUserAtomic(ctx, SubsiteOwnerTransferInput{
@@ -2742,6 +2750,14 @@ func (s *SubsiteConsoleService) IssueOwnerRedeemCodes(
 			SubsiteID: &sid,
 			ExpiresAt: expiresAt,
 		})
+	}
+
+	if fundingSource == "balance" {
+		releaseFence, fenceErr := s.acquireUserInflightBalanceFence(ctx, subsite.OwnerUserID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
 	}
 
 	refID := fmt.Sprintf("subsite-redeem:%d:%s", subsite.ID, subsiteRandomHex(8))
@@ -3525,6 +3541,15 @@ func (s *SubsiteConsoleService) AdminActivateDomain(ctx context.Context, subsite
 	if dom.DNSVerifiedAt == nil {
 		return nil, infraerrors.BadRequest("SUBSITE_DOMAIN_DNS_NOT_VERIFIED", "domain DNS ownership must be verified before activation")
 	}
+	if dom.IsWildcard() && s.subsiteService != nil {
+		allowed, wcErr := s.subsiteService.isAllowedWildcardBaseDomain(ctx, dom.WildcardBaseDomain)
+		if wcErr != nil {
+			return nil, wcErr
+		}
+		if !allowed {
+			return nil, ErrSubsiteWildcardBaseDomainNotAllowed
+		}
+	}
 	currentPrimary, pErr := repo.GetPrimaryActiveDomain(ctx, subsiteID)
 	needsPrimary := !dom.IsPrimary && (pErr != nil || currentPrimary == "")
 	now := time.Now().UTC()
@@ -3877,6 +3902,16 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		maxFeeDec = &d
 	}
 
+	var releaseFence func()
+	if cfg.BalanceFee > 0 && (maxFeeDec == nil || maxFeeDec.IsPositive()) {
+		rel, fenceErr := s.acquireUserInflightBalanceFence(ctx, userID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		releaseFence = rel
+		defer releaseFence()
+	}
+
 	feeRefID := fmt.Sprintf("subsite-app-fee:%d:%s", userID, subsiteRandomHex(8))
 	app, err := repo.CreateSubsiteApplicationAtomic(ctx, SubmitSubsiteApplicationAtomicInput{
 		UserID:            userID,
@@ -3898,6 +3933,9 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 		}
 		syncCommittedLiveBalanceAdjustment(s.billingCache, userID, ref, -app.FeeAmount)
 		s.invalidateAuthCache(ctx, userID)
+	}
+	if releaseFence != nil {
+		releaseFence()
 	}
 
 	var autoApprovedSub *Subsite

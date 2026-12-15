@@ -1127,6 +1127,7 @@ func (c *billingCache) PrefetchBillingEligibility(
 	}
 	pipe := c.rdb.Pipeline()
 	balanceCmd := pipe.Get(ctx, billingBalanceKey(userID))
+	fenceCmd := pipe.Exists(ctx, userBillingInflightScope.fenceKey(userID))
 	var quotaCmd *redis.MapStringStringCmd
 	if platform != "" {
 		quotaCmd = pipe.HGetAll(ctx, userPlatformQuotaCacheKey(userID, platform))
@@ -1144,6 +1145,13 @@ func (c *billingCache) PrefetchBillingEligibility(
 		res.BalanceErr = parseErr
 	} else {
 		res.Balance = parsed
+	}
+
+	res.InflightFenceChecked = true
+	if exists, err := fenceCmd.Result(); err != nil {
+		res.InflightFenceErr = err
+	} else {
+		res.InflightFenceActive = exists > 0
 	}
 
 	if quotaCmd != nil {
