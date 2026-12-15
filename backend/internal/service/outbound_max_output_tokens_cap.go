@@ -411,14 +411,22 @@ func clampOutboundMaxOutputTokens(
 	return work, res
 }
 
-// applyOutboundMaxOutputTokensCap resolves the effective cap for the selected
-// account and model(s), clamps oversized outbound max-output-token fields on a
-// copy of body, and emits a rate-limited structured log when clamping fires.
+// applyOutboundMaxOutputTokensCap clamps absurd outbound max-output-token
+// fields strictly against the configured global safety ceiling (default 1.1M)
+// on a copy of body, and emits a rate-limited structured log when clamping
+// fires.
+//
+// Outbound requests are intentionally NOT clamped down to per-model
+// max_output_tokens metadata (unlike local preauth estimation in
+// resolveEffectiveMaxOutputTokensCap): silently truncating e.g. 393,217 or
+// 1,000,000 down to 393,216 turns upstream HTTP 400 parameter-range rejections
+// into HTTP 200 responses, breaking official API fidelity and causing false
+// negatives in parameter-boundary verification checks.
 func applyOutboundMaxOutputTokensCap(
 	ctx context.Context,
 	c *gin.Context,
 	settingSvc *SettingService,
-	billingSvc *BillingService,
+	_ *BillingService,
 	account *Account,
 	body []byte,
 	protocol incompleteRequestProtocol,
@@ -432,32 +440,23 @@ func applyOutboundMaxOutputTokensCap(
 		return body
 	}
 
-	// Ensure at least one model candidate is available when callers pass none
-	// (e.g. passthrough builders where the mapped model already lives in body).
-	hasModelCandidate := false
-	for _, m := range models {
-		if strings.TrimSpace(m) != "" {
-			hasModelCandidate = true
-			break
-		}
-	}
-	candidates := models
-	if !hasModelCandidate {
-		if bodyModel := strings.TrimSpace(gjson.GetBytes(body, "model").String()); bodyModel != "" {
-			candidates = []string{strings.Clone(bodyModel)}
-		}
-	}
-
 	effectiveCap := cfg.GlobalCap
-	capSource := "global"
-	if modelMax := resolveModelMaxOutputTokens(billingSvc, account, candidates...); modelMax > 0 && modelMax <= cfg.GlobalCap {
-		effectiveCap = modelMax
-		capSource = "model"
-	}
-
 	clampedBody, res := clampOutboundMaxOutputTokens(body, protocol, effectiveCap)
 	if res.Clamped {
-		logOutboundMaxOutputTokensClamped(c, account, res, effectiveCap, capSource, candidates...)
+		candidates := models
+		hasModelCandidate := false
+		for _, m := range models {
+			if strings.TrimSpace(m) != "" {
+				hasModelCandidate = true
+				break
+			}
+		}
+		if !hasModelCandidate {
+			if bodyModel := strings.TrimSpace(gjson.GetBytes(body, "model").String()); bodyModel != "" {
+				candidates = []string{strings.Clone(bodyModel)}
+			}
+		}
+		logOutboundMaxOutputTokensClamped(c, account, res, effectiveCap, "global", candidates...)
 	}
 	return clampedBody
 }

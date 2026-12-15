@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -305,7 +306,7 @@ func TestOutboundBuilders_MaxOutputTokensCapIntegration(t *testing.T) {
 	billingSvc := &BillingService{pricingService: ps}
 	settingSvc := &SettingService{}
 
-	t.Run("Anthropic passthrough clamps oversized max_tokens and leaves normal untouched", func(t *testing.T) {
+	t.Run("Anthropic passthrough preserves per-model out-of-range values and clamps only above global ceiling", func(t *testing.T) {
 		gw := &GatewayService{
 			cfg:            &config.Config{},
 			billingService: billingSvc,
@@ -321,18 +322,26 @@ func TestOutboundBuilders_MaxOutputTokensCapIntegration(t *testing.T) {
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 
-		oversized := []byte(`{"model":"claude-haiku-4-5","max_tokens":128000,"thinking":{"type":"enabled","budget_tokens":96000},"messages":[]}`)
+		// Exceeds model's 64K limit but stays within 1.1M global ceiling: must pass through
+		// untouched so upstream enforces its native parameter bounds (HTTP 400).
+		overModel := []byte(`{"model":"claude-haiku-4-5","max_tokens":128000,"thinking":{"type":"enabled","budget_tokens":96000},"messages":[]}`)
+		_, overModelWire, err := gw.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, overModel, "test-token-value")
+		require.NoError(t, err)
+		require.Equal(t, string(overModel), string(overModelWire))
+
+		// Exceeds 1.1M global ceiling: clamped to 1,100,000 with thinking.budget_tokens < cap.
+		oversized := []byte(`{"model":"claude-haiku-4-5","max_tokens":2000000,"thinking":{"type":"enabled","budget_tokens":1500000},"messages":[]}`)
 		_, wireBody, err := gw.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, oversized, "test-token-value")
 		require.NoError(t, err)
-		require.Equal(t, int64(64000), gjson.GetBytes(wireBody, "max_tokens").Int())
-		require.Equal(t, int64(63999), gjson.GetBytes(wireBody, "thinking.budget_tokens").Int())
+		require.Equal(t, int64(DefaultMaxOutputTokensGlobalCap), gjson.GetBytes(wireBody, "max_tokens").Int())
+		require.Equal(t, int64(DefaultMaxOutputTokensGlobalCap-1), gjson.GetBytes(wireBody, "thinking.budget_tokens").Int())
 
 		normal := []byte(`{"model":"claude-haiku-4-5","max_tokens":8192,"messages":[]}`)
 		_, normalWire, err := gw.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, normal, "test-token-value")
 		require.NoError(t, err)
 		require.Equal(t, string(normal), string(normalWire))
 
-		// Disabled switch leaves even oversized values untouched.
+		// Disabled switch leaves even values above the global ceiling untouched.
 		disabledSettings := &SettingService{}
 		disabledSettings.publishMaxOutputTokensCapSettings(MaxOutputTokensCapSettings{Enabled: false, GlobalCap: DefaultMaxOutputTokensGlobalCap})
 		gwDisabled := &GatewayService{
@@ -345,7 +354,7 @@ func TestOutboundBuilders_MaxOutputTokensCapIntegration(t *testing.T) {
 		require.Equal(t, string(oversized), string(disabledWire))
 	})
 
-	t.Run("OpenAI passthrough clamps oversized max_output_tokens", func(t *testing.T) {
+	t.Run("OpenAI passthrough preserves per-model boundary tests and clamps only above global ceiling", func(t *testing.T) {
 		ogw := &OpenAIGatewayService{
 			cfg:            &config.Config{},
 			billingService: billingSvc,
@@ -360,12 +369,34 @@ func TestOutboundBuilders_MaxOutputTokensCapIntegration(t *testing.T) {
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 
+		// Exceeds gpt-5.4's 128K limit but <= 1.1M global ceiling: untouched.
+		overModel := []byte(`{"model":"gpt-5.4","max_output_tokens":1000000,"input":"hello"}`)
+		reqOverModel, err := ogw.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, acc, overModel, "test-token-value")
+		require.NoError(t, err)
+		var bufOver [512]byte
+		nOver, _ := reqOverModel.Body.Read(bufOver[:])
+		require.Equal(t, int64(1_000_000), gjson.GetBytes(bufOver[:nOver], "max_output_tokens").Int())
+
+		// Absurd value > 1.1M global ceiling: clamped to 1,100,000.
 		oversized := []byte(`{"model":"gpt-5.4","max_output_tokens":99999999,"input":"hello"}`)
 		req, err := ogw.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, acc, oversized, "test-token-value")
 		require.NoError(t, err)
 		var buf [512]byte
 		n, _ := req.Body.Read(buf[:])
-		require.Equal(t, int64(128000), gjson.GetBytes(buf[:n], "max_output_tokens").Int())
+		require.Equal(t, int64(DefaultMaxOutputTokensGlobalCap), gjson.GetBytes(buf[:n], "max_output_tokens").Int())
+	})
+
+	t.Run("DeepSeek chat outbound preserves 393217 and 1000000 so official upstream rejects 400", func(t *testing.T) {
+		acc := &Account{ID: 34747, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+		for _, mt := range []int64{393_216, 393_217, 1_000_000} {
+			body := []byte(fmt.Sprintf(`{"model":"deepseek-v4.1-flash-1214","max_tokens":%d,"messages":[{"role":"user","content":"hi"}]}`, mt))
+			out := applyOutboundMaxOutputTokensCap(context.Background(), nil, settingSvc, billingSvc, acc, body, incompleteProtocolOpenAIChat, "deepseek-v4.1-flash-1214")
+			require.Equal(t, string(body), string(out), "max_tokens=%d must pass through untouched for official validation", mt)
+		}
+
+		absurd := []byte(`{"model":"deepseek-v4.1-flash-1214","max_tokens":99999999,"messages":[{"role":"user","content":"hi"}]}`)
+		outAbsurd := applyOutboundMaxOutputTokensCap(context.Background(), nil, settingSvc, billingSvc, acc, absurd, incompleteProtocolOpenAIChat, "deepseek-v4.1-flash-1214")
+		require.Equal(t, int64(DefaultMaxOutputTokensGlobalCap), gjson.GetBytes(outAbsurd, "max_tokens").Int())
 	})
 
 	t.Run("BalancePreauthorization clamps absurd initial output window consistently", func(t *testing.T) {
