@@ -95,6 +95,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	}
 
 	model := c.Query("model")
+	if len(model) > service.MaxGatewayModelNameLength {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return
+	}
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}
@@ -709,7 +713,7 @@ func grokVoicePreauthUnits(endpoint string, body []byte) float64 {
 		if len(body) > 0 {
 			secs = float64(len(body)) / grokVoiceSTTBytesPerSecond
 		}
-		if gjson.ValidBytes(body) {
+		if service.ValidJSONBytes(body) {
 			if v := gjson.GetBytes(body, "duration_seconds"); v.Exists() && v.Type == gjson.Number {
 				if clientSecs := v.Float(); !math.IsNaN(clientSecs) && !math.IsInf(clientSecs, 0) && clientSecs > secs {
 					secs = clientSecs

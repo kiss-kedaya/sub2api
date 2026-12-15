@@ -2766,6 +2766,80 @@ type openAIWSTurnInflightEntry struct {
 	done func()
 }
 
+// openAIWSTurnZeroOutputCaptures isolates one zerooutputdiag.Capture per logical
+// WebSocket turn (GET /v1/responses skips request_timing.go's HTTP POST capture).
+// Concurrent passthrough relay goroutines obtain the active turn's capture safely
+// without mutating or reading gin.Context across goroutines.
+type openAIWSTurnZeroOutputCaptures struct {
+	mu     sync.Mutex
+	byTurn map[int]*zerooutputdiag.Capture
+}
+
+func newOpenAIWSTurnZeroOutputCaptures() *openAIWSTurnZeroOutputCaptures {
+	return &openAIWSTurnZeroOutputCaptures{
+		byTurn: make(map[int]*zerooutputdiag.Capture, 4),
+	}
+}
+
+func (c *openAIWSTurnZeroOutputCaptures) ensure(turn int, account *service.Account) *zerooutputdiag.Capture {
+	if c == nil || turn <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing := c.byTurn[turn]; existing != nil && !existing.IsDiscarded() {
+		return existing
+	}
+	cap := zerooutputdiag.NewCapture()
+	if account != nil {
+		cap.SetRelayKeepaliveEvents(service.AccountRelayKeepaliveEvents(account))
+	}
+	c.byTurn[turn] = cap
+	return cap
+}
+
+func (c *openAIWSTurnZeroOutputCaptures) reset(turn int, account *service.Account) *zerooutputdiag.Capture {
+	if c == nil || turn <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if prev := c.byTurn[turn]; prev != nil {
+		prev.Discard()
+	}
+	cap := zerooutputdiag.NewCapture()
+	if account != nil {
+		cap.SetRelayKeepaliveEvents(service.AccountRelayKeepaliveEvents(account))
+	}
+	c.byTurn[turn] = cap
+	return cap
+}
+
+func (c *openAIWSTurnZeroOutputCaptures) take(turn int) *zerooutputdiag.Capture {
+	if c == nil || turn <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	cap := c.byTurn[turn]
+	delete(c.byTurn, turn)
+	c.mu.Unlock()
+	return cap
+}
+
+func (c *openAIWSTurnZeroOutputCaptures) discardAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	for turn, cap := range c.byTurn {
+		if cap != nil {
+			cap.Discard()
+		}
+		delete(c.byTurn, turn)
+	}
+	c.mu.Unlock()
+}
+
 type openAIWSTurnInflight struct {
 	mu         sync.Mutex
 	turns      map[int]openAIWSTurnInflightEntry
@@ -3284,7 +3358,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "unsupported websocket message type")
 		return
 	}
-	if !gjson.ValidBytes(firstMessage) {
+	if !service.ValidJSONBytes(firstMessage) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
@@ -3295,9 +3369,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, duplicateWSFrameFieldMessage(field))
 		return
 	}
-	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
+	rawFirstModel := gjson.GetBytes(firstMessage, "model").String()
+	reqModel := strings.TrimSpace(rawFirstModel)
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
+		return
+	}
+	if len(rawFirstModel) > service.MaxGatewayModelNameLength || len(reqModel) > service.MaxGatewayModelNameLength {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.ErrModelNameTooLong.Error())
 		return
 	}
 	// 分组级模型白名单：首帧校验客户端模型，不通过则关闭连接并标记运维原因。
@@ -3941,6 +4020,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
 		attemptInitialTurn := int(nextInitialTurn.Load())
 		turnBilling := newOpenAIWSTurnBillingGuardWithCompleted(openAIWSTurnSettlementTimeout, attemptInitialTurn-1)
+		turnZeroOutputCaptures := newOpenAIWSTurnZeroOutputCaptures()
+		defer turnZeroOutputCaptures.discardAll()
 		hooks := &service.OpenAIWSIngressHooks{
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
@@ -3950,6 +4031,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
+			TurnZeroOutputCapture: func(turn int) *zerooutputdiag.Capture {
+				return turnZeroOutputCaptures.ensure(turn, account)
+			},
 			PrepareTurnPayload: func(turn int, payload []byte, originalModel string) {
 				setCyberTurnBody(turn, payload)
 				setTurnEstimateModel(turn, originalModel)
@@ -3988,10 +4072,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if model == "" {
 					model = reqModel
 				}
+				if len(model) > service.MaxGatewayModelNameLength {
+					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ErrModelNameTooLong.Error(), service.ErrModelNameTooLong)
+				}
 				if turn == 1 {
 					return payload, nil
 				}
-				if !gjson.ValidBytes(payload) {
+				if !service.ValidJSONBytes(payload) {
 					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
 				}
 				if field, conflict := openAIWSConflictingFrameField(payload); conflict {
@@ -4092,9 +4179,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 			BeforeTurn: func(turn int) error {
 				return turnBilling.BeforeTurn(ctx, turn, func(turnCtx context.Context) error {
+					turnCap := turnZeroOutputCaptures.ensure(turn, account)
 					if turn > 1 {
 						ctx = h.gatewayService.RefreshSchedulerRequestContext(ctx)
-						c.Request = c.Request.WithContext(ctx)
+						if turnCap != nil {
+							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+						} else {
+							c.Request = c.Request.WithContext(ctx)
+						}
 						turnCtx = ctx
 					}
 					turnBillingCtx, turnKey, keyErr := turnBillingAPIKeys.begin(turnCtx, h.apiKeyService, turn, apiKey)
@@ -4127,7 +4219,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						if soErr != nil {
 							return soErr
 						}
-						c.Request = c.Request.WithContext(ctx)
+						if turnCap != nil {
+							c.Request = c.Request.WithContext(zerooutputdiag.WithCapture(ctx, turnCap))
+						} else {
+							c.Request = c.Request.WithContext(ctx)
+						}
 						if err := h.billingCacheService.CheckBillingEligibility(
 							turnBillingCtx,
 							turnUser,
@@ -4351,6 +4447,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				})
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
+				turnZOCap := turnZeroOutputCaptures.take(turn)
 				var settleTurn func(context.Context) error
 				defer func() {
 					if err := turnBilling.FinishTurn(ctx, turn, settleTurn); err != nil {
@@ -4358,6 +4455,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							zap.Int("turn", turn),
 							zap.Error(err),
 						)
+					}
+					if turnZOCap != nil {
+						turnZOCap.Discard()
 					}
 					turnPreauth.refund(reqLog, turn)
 					turnInflight.release(turn)
@@ -4484,6 +4584,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnBillingUser = apiKey.User
 				}
 				turnInflightCtx := turnInflight.contextForTurn(turn, ctx)
+				if turnZOCap != nil {
+					if result != nil && result.Usage.OutputTokens > 0 {
+						turnZOCap.DiscardBuffers()
+					}
+					if snap := turnZOCap.Snapshot(0, false); snap != nil {
+						turnInflightCtx = zerooutputdiag.WithSnapshot(turnInflightCtx, snap)
+					}
+					turnZOCap.Discard()
+					turnZOCap = nil
+				}
 				turnPreauthCtx := turnPreauth.contextForTurn(turn, ctx)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				settleTurn = func(settleCtx context.Context) error {
@@ -4549,7 +4659,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
-			proxyCallCtx := turnPreauth.contextForTurn(attemptInitialTurn, ctx)
+			turn1Cap := turnZeroOutputCaptures.reset(attemptInitialTurn, account)
+			proxyCallCtx := zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap)
 			c.Request = c.Request.WithContext(proxyCallCtx)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCallCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {

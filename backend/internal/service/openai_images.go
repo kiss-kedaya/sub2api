@@ -301,7 +301,7 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		if len(body) == 0 {
 			return nil, fmt.Errorf("request body is empty")
 		}
-		if !gjson.ValidBytes(body) {
+		if !validJSON(body) {
 			return nil, fmt.Errorf("failed to parse request body")
 		}
 		if parseErr := parseOpenAIImagesJSONRequest(body, req); parseErr != nil {
@@ -310,6 +310,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	}
 
 	applyOpenAIImagesDefaults(req)
+	if len(req.Model) > MaxGatewayModelNameLength {
+		return nil, ErrModelNameTooLong
+	}
 	req.extraModelPrefixes = s.imagesExtraModelPrefixes()
 	if err := validateCompatibleImagesModelWithExtras(req.Model, req.extraModelPrefixes); err != nil {
 		return nil, err
@@ -434,7 +437,7 @@ var openAIImagesJSONAliasFields = []string{"image", "reference_images", "input_i
 // and mask.image_url shape before forwarding to an API-key upstream. Canonical
 // bodies are returned byte-for-byte untouched.
 func normalizeOpenAIImagesAPIKeyJSONImageRefs(body []byte, parsed *OpenAIImagesRequest) ([]byte, error) {
-	if parsed == nil || parsed.Multipart || !gjson.ValidBytes(body) {
+	if parsed == nil || parsed.Multipart || !validJSON(body) {
 		return body, nil
 	}
 	needsImagesNorm := false
@@ -794,7 +797,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && validJSONStringBytes(value) {
 					maskURL, hasFileID := extractOpenAIImagesJSONImageRef(gjson.Parse(value))
 					if maskURL != "" {
 						req.MaskImageURL = maskURL
@@ -818,7 +821,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && validJSONStringBytes(value) {
 					before := len(req.InputImageURLs)
 					if err := appendOpenAIImagesJSONRefValue(gjson.Parse(value), false, &req.InputImageURLs); err != nil {
 						return err
@@ -1697,7 +1700,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponseWithOptions(
 				return
 			}
 			eventType := ""
-			if gjson.ValidBytes(dataBytes) {
+			if validJSON(dataBytes) {
 				jsonType := strings.TrimSpace(gjson.GetBytes(dataBytes, "type").String())
 				if strings.HasPrefix(jsonType, "image_edit.") {
 					jsonType = strings.Replace(jsonType, "image_edit.", "image_generation.", 1)
@@ -1742,7 +1745,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponseWithOptions(
 		if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 			streamErr = upstreamErr
 		}
-		if !gjson.ValidBytes(dataBytes) {
+		if !validJSON(dataBytes) {
 			streamErr = newOpenAIUpstreamStreamReadError(fmt.Errorf("invalid image stream JSON"))
 			return
 		}
@@ -2039,7 +2042,7 @@ func extractOpenAIImagesBillableCountFromJSONBytes(body []byte) int {
 	if count := extractOpenAIImageCountFromJSONBytes(body); count > 0 {
 		return count
 	}
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !validJSON(body) {
 		return 0
 	}
 	if count := int(gjson.GetBytes(body, "usage.images").Int()); count > 0 {

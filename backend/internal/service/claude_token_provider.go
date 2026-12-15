@@ -162,5 +162,9 @@ func (p *ClaudeTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 }
 
 func (p *ClaudeTokenProvider) getServiceAccountAccessToken(ctx context.Context, account *Account) (string, error) {
-	return getVertexServiceAccountAccessToken(ctx, p.tokenCache, account)
+	var proxyRepo ProxyRepository
+	if p != nil && p.oauthService != nil {
+		proxyRepo = p.oauthService.proxyRepo
+	}
+	return getVertexServiceAccountAccessTokenWithProxyRepo(ctx, p.tokenCache, account, proxyRepo)
 }

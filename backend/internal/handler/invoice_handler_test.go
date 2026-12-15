@@ -160,6 +160,8 @@ type handlerInvoiceRepoStub struct {
 	orders        map[int64]subinvoice.InvoiceEligibleOrder
 	redeemCodes   map[int64]subinvoice.InvoiceEligibleRedeemCode
 	byIdempKey    map[string]*subinvoice.InvoiceRequest
+	byUserAndID   map[int64]*subinvoice.InvoiceRequest
+	listItems     []subinvoice.InvoiceRequest
 }
 
 func (r *handlerInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
@@ -226,11 +228,19 @@ func (r *handlerInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, subin
 func (r *handlerInvoiceRepoStub) GetByID(context.Context, int64) (*subinvoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*subinvoice.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) GetByUserAndID(_ context.Context, userID, id int64) (*subinvoice.InvoiceRequest, error) {
+	if r.byUserAndID != nil {
+		if req, ok := r.byUserAndID[id]; ok && req.UserID == userID {
+			cp := *req
+			return &cp, nil
+		}
+	}
 	return nil, nil
 }
 func (r *handlerInvoiceRepoStub) List(context.Context, subinvoice.InvoiceListParams) (*subinvoice.InvoiceListResult, error) {
-	return &subinvoice.InvoiceListResult{}, nil
+	items := make([]subinvoice.InvoiceRequest, len(r.listItems))
+	copy(items, r.listItems)
+	return &subinvoice.InvoiceListResult{Items: items, Total: int64(len(items))}, nil
 }
 func (r *handlerInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]subinvoice.OrderInvoiceSummary, error) {
 	return nil, nil
@@ -394,4 +404,195 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 	ph.SubmitInvoice(cSubCross)
 	require.Equal(t, http.StatusForbidden, wSubCross.Code, wSubCross.Body.String())
 	require.Contains(t, wSubCross.Body.String(), "INVOICE_DISABLED")
+}
+
+// M6 回归：终端用户侧开票接口（/options、/preview、Submit、List、Get、Sync）必须通过
+// 独立投影 DTO 严格剥离上游底价、平台加价率、覆写标记、上游实扣、审核人 ID、内部错误与
+// 原始上游快照；同时管理端 subinvoice.InvoiceRequest 保持原样不变。
+func TestUserInvoiceEndpointsStripInternalFeeAndUpstreamFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	forbiddenUserKeys := []string{
+		"upstream_rates",
+		"surcharge_percent",
+		"upstream_fee_rate",
+		"surcharge_fee_rate",
+		"upstream_charge_cny",
+		"reviewed_by",
+		"last_error",
+		"upstream_snapshot",
+		"last_webhook_sequence",
+		"upstream_invoice_id",
+		"upstream_status",
+		"upstream_refunded",
+		"subsite_id",
+		"subsite_name",
+		"subsite_domain",
+	}
+	assertNoForbiddenKeys := func(t *testing.T, label, payload string) {
+		t.Helper()
+		for _, k := range forbiddenUserKeys {
+			require.NotContains(t, payload, `"`+k+`"`, "%s must not expose internal key %q: %s", label, k, payload)
+		}
+	}
+
+	// 1. Options DTO projection strips upstream_rates & surcharge_percent while keeping user_rates.
+	optsJSON, err := json.Marshal(toUserInvoiceOptionsDTO(&subinvoice.UserInvoiceOptionsResponse{
+		Enabled:          true,
+		UpstreamRates:    map[string]float64{"EXEMPT": 3.0},
+		UserRates:        map[string]float64{"EXEMPT": 4.0},
+		TaxRates:         map[string][]string{"default_normal": {"EXEMPT"}},
+		SurchargePercent: 1.0,
+		CNYToBalanceRate: 1.0,
+		DefaultItem:      "技术服务费",
+		MinAmountCNY:     1.0,
+		ProcessingDays:   "1-3",
+		AvailableBalance: 100.0,
+		UserBalance:      100.0,
+		UnsettledBalance: 0,
+	}))
+	require.NoError(t, err)
+	assertNoForbiddenKeys(t, "options", string(optsJSON))
+	require.Contains(t, string(optsJSON), `"user_rates":{"EXEMPT":4}`)
+	require.Contains(t, string(optsJSON), `"tax_rates":{"default_normal":["EXEMPT"]}`)
+
+	// 2. Preview DTO projection strips upstream_fee_rate and surcharge_fee_rate while retaining used_override_rate.
+	previewJSON, err := json.Marshal(toUserInvoicePreviewDTO(&subinvoice.InvoicePreviewResponse{
+		OrderCount:          2,
+		InvoiceAmountCNY:    100,
+		CreditedAmountTotal: 100,
+		UpstreamFeeRate:     3.0,
+		SurchargeFeeRate:    1.0,
+		UserFeeRate:         4.0,
+		CNYToBalanceRate:    1.0,
+		UsedOverrideRate:    true,
+		FeeAmountCNY:        4.0,
+		FeeBalanceAmount:    4.0,
+		UserBalance:         200,
+		UnsettledBalance:    0,
+		AvailableBalance:    200,
+		RemainingBalance:    196,
+		SufficientBalance:   true,
+	}))
+	require.NoError(t, err)
+	assertNoForbiddenKeys(t, "preview", string(previewJSON))
+	require.Contains(t, string(previewJSON), `"user_fee_rate":4`)
+	require.Contains(t, string(previewJSON), `"used_override_rate":true`)
+	require.Contains(t, string(previewJSON), `"fee_amount_cny":4`)
+	require.Contains(t, string(previewJSON), `"fee_balance_amount":4`)
+
+	// 3. HTTP Submit / List / Get endpoints never leak internal fields on InvoiceRequest.
+	adminReviewerID := int64(999)
+	now := time.Now().UTC()
+	fullInvoice := subinvoice.InvoiceRequest{
+		ID:                  55,
+		InvoiceNo:           "INV-OPACITY-55",
+		UserID:              7,
+		UserEmail:           "user7@example.com",
+		SubsiteID:           42,
+		SubsiteName:         "SecretSubsite",
+		SubsiteDomain:       "secret.example.com",
+		IdempotencyKey:      "idem-opacity-55",
+		Status:              subinvoice.InvoiceStatusCompleted,
+		UpstreamInvoiceID:   "up_inv_secret_55",
+		UpstreamStatus:      "ISSUED",
+		RedFlushStatus:      subinvoice.InvoiceRedFlushNone,
+		Downloadable:        true,
+		UpstreamRefunded:    true,
+		OrderCount:          1,
+		InvoiceAmountCNY:    100,
+		CreditedAmountTotal: 100,
+		UpstreamFeeRate:     3.0,
+		SurchargeFeeRate:    1.0,
+		UserFeeRate:         4.0,
+		CNYToBalanceRate:    1.0,
+		FeeAmountCNY:        4.0,
+		FeeBalanceAmount:    4.0,
+		UpstreamChargeCNY:   3.0,
+		FeeDeducted:         true,
+		BuyerName:           "测试企业",
+		Category:            "normal",
+		Seller:              "default",
+		TaxRate:             "EXEMPT",
+		ItemName:            subinvoice.DefaultInvoiceItem,
+		ReviewedBy:          &adminReviewerID,
+		ReviewedAt:          &now,
+		LastError:           "internal upstream dial timeout 10.254.0.1",
+		LastWebhookSequence: 12,
+		UpstreamSnapshot:    json.RawMessage(`{"provider_cost":3.0,"internal_note":"do-not-leak"}`),
+		RedeemItems: []subinvoice.InvoiceRequestRedeemItem{
+			{ID: 1, InvoiceRequestID: 55, RedeemCodeID: 101, UserID: 7, CodeDisplay: "REDE****", RedeemType: service.RedeemTypeBalance, ItemPayAmountCNY: 100, ItemCreditedAmount: 100, Active: true},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	// Admin model still preserves every internal field untouched.
+	adminJSON, err := json.Marshal(fullInvoice)
+	require.NoError(t, err)
+	for _, adminKey := range []string{"upstream_fee_rate", "surcharge_fee_rate", "upstream_charge_cny", "reviewed_by", "last_error", "upstream_snapshot"} {
+		require.Contains(t, string(adminJSON), `"`+adminKey+`"`, "admin InvoiceRequest must keep %q", adminKey)
+	}
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	encAPIKey, err := payment.EncryptProviderConfig("test-upstream-key", encKey)
+	require.NoError(t, err)
+	settingRepo := &stubInvoiceSettingRepo{
+		vals: map[string]string{
+			subinvoice.SettingKeyInvoiceEnabled:    "true",
+			subinvoice.SettingKeyInvoiceAPIBaseURL: "https://invoice.example.com",
+			subinvoice.SettingKeyInvoiceAPIKey:     encAPIKey,
+		},
+	}
+	repo := &handlerInvoiceRepoStub{
+		byIdempKey:  map[string]*subinvoice.InvoiceRequest{"idem-opacity-55": &fullInvoice},
+		byUserAndID: map[int64]*subinvoice.InvoiceRequest{55: &fullInvoice},
+		listItems:   []subinvoice.InvoiceRequest{fullInvoice},
+	}
+	invSvc := service.NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
+	ph := NewPaymentHandler(nil, nil)
+	ph.SetInvoiceService(invSvc)
+
+	// Submit (idempotent replay path)
+	wSubmit := httptest.NewRecorder()
+	cSubmit, _ := gin.CreateTestContext(wSubmit)
+	cSubmit.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices", bytes.NewBufferString(`{"redeem_code_ids":[101],"idempotency_key":"idem-opacity-55","buyer_name":"测试企业","category":"normal","seller":"default","tax_rate":"EXEMPT"}`))
+	cSubmit.Request.Header.Set("Content-Type", "application/json")
+	cSubmit.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.SubmitInvoice(cSubmit)
+	require.Equal(t, http.StatusOK, wSubmit.Code, wSubmit.Body.String())
+	assertNoForbiddenKeys(t, "SubmitInvoice", wSubmit.Body.String())
+	require.Contains(t, wSubmit.Body.String(), `"user_fee_rate":4`)
+	require.Contains(t, wSubmit.Body.String(), `"downloadable":true`)
+
+	// ListMyInvoices
+	wList := httptest.NewRecorder()
+	cList, _ := gin.CreateTestContext(wList)
+	cList.Request = httptest.NewRequest(http.MethodGet, "/api/v1/payment/invoices?page=1&page_size=20", nil)
+	cList.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.ListMyInvoices(cList)
+	require.Equal(t, http.StatusOK, wList.Code, wList.Body.String())
+	assertNoForbiddenKeys(t, "ListMyInvoices", wList.Body.String())
+	require.Contains(t, wList.Body.String(), `"invoice_no":"INV-OPACITY-55"`)
+
+	// GetMyInvoice
+	wGet := httptest.NewRecorder()
+	cGet, _ := gin.CreateTestContext(wGet)
+	cGet.Request = httptest.NewRequest(http.MethodGet, "/api/v1/payment/invoices/55", nil)
+	cGet.Params = gin.Params{{Key: "id", Value: "55"}}
+	cGet.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.GetMyInvoice(cGet)
+	require.Equal(t, http.StatusOK, wGet.Code, wGet.Body.String())
+	assertNoForbiddenKeys(t, "GetMyInvoice", wGet.Body.String())
+	require.Contains(t, wGet.Body.String(), `"buyer_name":"测试企业"`)
+
+	// Empty list serializes as [] instead of null
+	repo.listItems = nil
+	wEmptyList := httptest.NewRecorder()
+	cEmptyList, _ := gin.CreateTestContext(wEmptyList)
+	cEmptyList.Request = httptest.NewRequest(http.MethodGet, "/api/v1/payment/invoices", nil)
+	cEmptyList.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.ListMyInvoices(cEmptyList)
+	require.Equal(t, http.StatusOK, wEmptyList.Code, wEmptyList.Body.String())
+	require.Contains(t, wEmptyList.Body.String(), `"items":[]`)
 }

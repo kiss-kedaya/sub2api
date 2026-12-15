@@ -1853,7 +1853,7 @@ func TestFetchCodexModelsManifestAgentIdentityRecoversInvalidTaskOnce(t *testing
 	chatgptCodexModelsURL = server.URL
 	t.Cleanup(func() { chatgptCodexModelsURL = originalModelsURL })
 	originalAuthBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = server.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, server)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = originalAuthBase })
 
 	s := &OpenAIGatewayService{accountRepo: repo}

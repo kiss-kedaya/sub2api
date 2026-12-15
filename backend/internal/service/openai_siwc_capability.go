@@ -194,12 +194,15 @@ func ExtractAnthropicOpenAIMultimodalCapabilities(body []byte) OpenAISIWCCapabil
 		return 0
 	}
 	var mask OpenAISIWCCapabilityMask
-	messages := gjson.GetBytes(body, "messages")
+	messages := gjson.Get(jsonView(body), "messages")
 	if !messages.IsArray() {
 		return 0
 	}
-	var inspectBlocks func(arr gjson.Result)
-	inspectBlocks = func(arr gjson.Result) {
+	var inspectBlocks func(arr gjson.Result, depth int)
+	inspectBlocks = func(arr gjson.Result, depth int) {
+		if depth >= maxOpenAISIWCContentNestingDepth {
+			return
+		}
 		arr.ForEach(func(_, block gjson.Result) bool {
 			blockType := strings.ToLower(strings.TrimSpace(block.Get("type").String()))
 			switch blockType {
@@ -208,7 +211,7 @@ func ExtractAnthropicOpenAIMultimodalCapabilities(body []byte) OpenAISIWCCapabil
 				return false
 			case "tool_result":
 				if nested := block.Get("content"); nested.IsArray() {
-					inspectBlocks(nested)
+					inspectBlocks(nested, depth+1)
 				}
 			}
 			return mask&OpenAISIWCCapabilityMultimodal == 0
@@ -216,7 +219,7 @@ func ExtractAnthropicOpenAIMultimodalCapabilities(body []byte) OpenAISIWCCapabil
 	}
 	messages.ForEach(func(_, msg gjson.Result) bool {
 		if content := msg.Get("content"); content.IsArray() {
-			inspectBlocks(content)
+			inspectBlocks(content, 0)
 		}
 		return mask&OpenAISIWCCapabilityMultimodal == 0
 	})
@@ -472,7 +475,7 @@ func isOpenAIUnsupportedMultimodalInputError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
 		return false
 	}
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !validJSON(body) {
 		return false
 	}
 	code := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))

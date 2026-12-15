@@ -83,7 +83,7 @@ func TestAccountTestServiceOpenAICompactAgentIdentityRecoversInvalidTaskOnce(t *
 	}))
 	defer registerServer.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = registerServer.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, registerServer)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
@@ -125,7 +125,7 @@ func TestOpenAIAgentIdentityPassthroughKeepsSessionAndPromptCacheHeaders(t *test
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
 	c.Request.Header.Set("session_id", "client-session")
 	c.Request.Header.Set("conversation_id", "client-conversation")
-	c.Request.Header.Set("Authorization", "Bearer inbound-must-not-forward")
+	c.Request.Header.Set("Authorization", "Bearer inbound-tok")
 
 	svc := &OpenAIGatewayService{}
 	req, err := svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, account, body, "")
@@ -317,7 +317,7 @@ func TestOpenAIAgentIdentityTaskInvalidRetriesExactlyOnce(t *testing.T) {
 	}))
 	defer registerServer.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = registerServer.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, registerServer)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	successBody := `{"id":"resp-agent-retry","object":"response","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
@@ -421,7 +421,7 @@ func TestOpenAIAgentIdentityCompatRoutesRecoverInvalidTaskOnce(t *testing.T) {
 			}))
 			defer registerServer.Close()
 			oldBase := openAIAgentIdentityAuthAPIBaseURL
-			openAIAgentIdentityAuthAPIBaseURL = registerServer.URL
+			openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, registerServer)
 			t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 			upstream := &httpUpstreamRecorder{responses: []*http.Response{
@@ -462,7 +462,7 @@ func TestOpenAIAgentIdentityChatRecoveryKeepsAutoDerivedSessionIsolationStable(t
 	}))
 	defer registerServer.Close()
 	oldBase := openAIAgentIdentityAuthAPIBaseURL
-	openAIAgentIdentityAuthAPIBaseURL = registerServer.URL
+	openAIAgentIdentityAuthAPIBaseURL = withMockPublicHTTPServerForTest(t, registerServer)
 	t.Cleanup(func() { openAIAgentIdentityAuthAPIBaseURL = oldBase })
 
 	invalidTask := func() *http.Response {

@@ -16,9 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -148,6 +147,10 @@ func vertexServiceAccountCacheKey(account *Account, key *vertexServiceAccountKey
 // getVertexServiceAccountAccessToken obtains an access token for a Vertex service account,
 // using the shared cache and distributed lock to avoid redundant exchanges.
 func getVertexServiceAccountAccessToken(ctx context.Context, cache GeminiTokenCache, account *Account) (string, error) {
+	return getVertexServiceAccountAccessTokenWithProxyRepo(ctx, cache, account, nil)
+}
+
+func getVertexServiceAccountAccessTokenWithProxyRepo(ctx context.Context, cache GeminiTokenCache, account *Account, proxyRepo ProxyRepository) (string, error) {
 	key, err := parseVertexServiceAccountKey(account)
 	if err != nil {
 		return "", err
@@ -176,7 +179,12 @@ func getVertexServiceAccountAccessToken(ctx context.Context, cache GeminiTokenCa
 		}
 	}
 
-	accessToken, ttl, err := exchangeVertexServiceAccountToken(ctx, key, vertexServiceAccountProxyURL(account))
+	proxyURL, err := vertexServiceAccountProxyURL(ctx, account, proxyRepo)
+	if err != nil {
+		return "", fmt.Errorf("resolve service account proxy: %w", err)
+	}
+
+	accessToken, ttl, err := exchangeVertexServiceAccountToken(ctx, key, proxyURL)
 	if err != nil {
 		return "", err
 	}
@@ -186,33 +194,22 @@ func getVertexServiceAccountAccessToken(ctx context.Context, cache GeminiTokenCa
 	return accessToken, nil
 }
 
-func vertexServiceAccountProxyURL(account *Account) string {
-	if account == nil || account.ProxyID == nil || account.Proxy == nil {
-		return ""
-	}
-	return account.Proxy.URL()
+func vertexServiceAccountProxyURL(ctx context.Context, account *Account, proxyRepo ProxyRepository) (string, error) {
+	return ResolveAccountProxyURL(ctx, account, proxyRepo)
 }
 
 func newVertexServiceAccountHTTPClient(proxyURL string) (*http.Client, error) {
-	proxyURL = strings.TrimSpace(proxyURL)
-	if proxyURL == "" {
-		return servertiming.InstrumentClient(&http.Client{Timeout: 15 * time.Second}), nil
-	}
-
-	_, parsedProxy, err := proxyurl.Parse(proxyURL)
+	client, err := httpclient.GetClient(httpclient.Options{
+		ProxyURL:              strings.TrimSpace(proxyURL),
+		Timeout:               15 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, fmt.Errorf("unexpected default transport type %T", http.DefaultTransport)
-	}
-	transport := defaultTransport.Clone()
-	transport.Proxy = nil
-	if err := proxyutil.ConfigureTransportProxy(transport, parsedProxy); err != nil {
-		return nil, err
-	}
-	return servertiming.InstrumentClient(&http.Client{Timeout: 15 * time.Second, Transport: transport}), nil
+	return cloneHTTPClientWithoutRedirects(client), nil
 }
 
 func exchangeVertexServiceAccountToken(ctx context.Context, key *vertexServiceAccountKey, proxyURL string) (string, time.Duration, error) {
@@ -253,7 +250,17 @@ func exchangeVertexServiceAccountToken(ctx context.Context, key *vertexServiceAc
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("service account token request failed: %w", err)
+		slog.Warn("vertex_service_account_token_request_failed", "error", err)
+		switch {
+		case errors.Is(err, urlvalidator.ErrOutboundTargetNotAllowed):
+			return "", 0, fmt.Errorf("service account token request failed: %w", urlvalidator.ErrOutboundTargetNotAllowed)
+		case errors.Is(err, context.DeadlineExceeded):
+			return "", 0, fmt.Errorf("service account token request failed: %w", context.DeadlineExceeded)
+		case errors.Is(err, context.Canceled):
+			return "", 0, fmt.Errorf("service account token request failed: %w", context.Canceled)
+		default:
+			return "", 0, errors.New("service account token request failed")
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 

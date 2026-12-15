@@ -276,6 +276,8 @@ func ProvideSubsiteAdminHandlerWithDeps(
 	settingSvc *service.SettingService,
 	scheduledTestSvc *service.ScheduledTestService,
 	groupQualityCheckSvc *service.GroupQualityCheckService,
+	totpSvc *service.TotpService,
+	userSvc *service.UserService,
 ) *SubsiteAdminHandler {
 	h := NewSubsiteAdminHandler(consoleSvc)
 	h.SetUsageService(usageSvc)
@@ -283,6 +285,7 @@ func ProvideSubsiteAdminHandlerWithDeps(
 	h.SetChannelDeps(channelSvc, billingSvc, pricingSvc)
 	h.SetChannelMonitorV2Deps(channelMonitorV2Svc, settingSvc)
 	h.SetScheduledQualityDeps(scheduledTestSvc, groupQualityCheckSvc)
+	h.SetStepUpDependencies(totpSvc, userSvc)
 	return h
 }
 

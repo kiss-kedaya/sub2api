@@ -1238,7 +1238,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						sawTerminalEvent = true
 						directOutcome.MarkCompleted()
 					}
-					return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
+					outData := sanitizeAnthropicMessagesUsageSSEData(dataBytes)
+					return formatSSEBlock(eventName, jsonView(outData)), true, false, usagePatch, nil
 				}
 			}
 		}
@@ -1352,15 +1353,18 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			directOutcome.MarkCompleted()
 		}
 		if !eventChanged {
-			return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
+			outData := sanitizeAnthropicMessagesUsageSSEData(dataBytes)
+			return formatSSEBlock(eventName, jsonView(outData)), true, false, usagePatch, nil
 		}
 
 		newData, err := json.Marshal(event)
 		if err != nil {
 			// 序列化失败，直接透传原始数据
-			return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
+			outData := sanitizeAnthropicMessagesUsageSSEData(dataBytes)
+			return formatSSEBlock(eventName, jsonView(outData)), true, false, usagePatch, nil
 		}
 
+		newData = sanitizeAnthropicMessagesUsageSSEData(newData)
 		return formatSSEBlock(eventName, jsonView(newData)), true, false, usagePatch, nil
 	}
 
@@ -2119,6 +2123,9 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	}
 
 	body = reverseToolNamesIfPresent(c, body)
+	if !nonBillable {
+		body = sanitizeAnthropicMessagesUsageJSON(body)
+	}
 
 	// 写入响应
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))

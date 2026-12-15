@@ -40,17 +40,20 @@ func TestValidJSONImpliesGJSONValidBytes(t *testing.T) {
 		if v && !g {
 			t.Fatalf("validJSON=true but gjson.ValidBytes=false for %q", doc)
 		}
-		require.Equalf(t, g, v || g, "validJSON||gjson mismatch for %q", doc)
-		require.Equalf(t, g, (BodyTop{body: doc}).Valid(), "BodyTop(nil).Valid mismatch for %q", doc)
+		require.Equalf(t, v, ValidJSONBytes(doc), "ValidJSONBytes mismatch for %q", doc)
+		require.Equalf(t, v, ValidJSONString(string(doc)), "ValidJSONString mismatch for %q", doc)
+		require.Equalf(t, v, (BodyTop{body: doc}).Valid(), "BodyTop(nil).Valid mismatch for %q", doc)
 		top := BodyTop{body: doc, idx: &bodyTopIndex{body: doc}}
-		require.Equalf(t, g, top.Valid(), "BodyTop(idx).Valid mismatch for %q", doc)
+		require.Equalf(t, v, top.Valid(), "BodyTop(idx).Valid mismatch for %q", doc)
 	}
 	for _, c := range jsonValidCases {
 		check([]byte(c))
 	}
 	for _, depth := range []int{1, 64, 9999, 10000, 10001, 10002} {
 		for _, open := range []struct{ o, c string }{{"[", "]"}, {`{"a":`, "}"}} {
-			check([]byte(strings.Repeat(open.o, depth) + "1" + strings.Repeat(open.c, depth)))
+			doc := []byte(strings.Repeat(open.o, depth) + "1" + strings.Repeat(open.c, depth))
+			check(doc)
+			require.Equalf(t, depth <= jsonMaxDepth, (BodyTop{body: doc}).Valid(), "BodyTop must enforce jsonMaxDepth for depth=%d", depth)
 		}
 	}
 	r := rand.New(rand.NewSource(17))

@@ -258,6 +258,31 @@ func ResetNonHTTPAttempt(ctx context.Context, accountID int64) {
 	}
 }
 
+// MarkNonHTTPRequestWritten records that a non-HTTP (e.g. WebSocket) request
+// frame was written to the upstream transport for the active capture in ctx.
+func MarkNonHTTPRequestWritten(ctx context.Context) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.MarkNonHTTPRequestWritten()
+	}
+}
+
+// ObserveNonHTTPFrame records upstream progress for a non-HTTP (e.g. WebSocket)
+// frame using the 3-tier progress rules (none / accepted / delivered).
+func ObserveNonHTTPFrame(ctx context.Context, eventType string, hasDeliveredContent bool) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.ObserveNonHTTPFrame(eventType, hasDeliveredContent)
+	}
+}
+
+// ObserveNonHTTPPayload records upstream progress and metadata for a raw
+// non-HTTP JSON event payload (e.g. WebSocket frame), reusing the SSE parser's
+// sequenced-keepalive and delivered-content classification rules.
+func ObserveNonHTTPPayload(ctx context.Context, eventType string, payload []byte) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.ObserveNonHTTPPayload(eventType, payload)
+	}
+}
+
 // WithSnapshot attaches an immutable redacted Snapshot to a detached context.
 func WithSnapshot(ctx context.Context, s *Snapshot) context.Context {
 	if ctx == nil || s == nil {
@@ -333,10 +358,156 @@ func (c *Capture) ResetNonHTTPAttempt(accountID int64) {
 		c.latest.clearBuffers()
 	}
 	c.latest = &Attempt{
-		accountID:        accountID,
-		upstreamProgress: UpstreamProgressNone,
+		accountID:         accountID,
+		nonHTTP:           true,
+		upstreamProgress:  UpstreamProgressNone,
+		relayKeepaliveSet: buildRelayKeepaliveSet(c.relayKeepaliveEvent),
 	}
 	c.mu.Unlock()
+}
+
+// HasHTTPAttempt reports whether this capture currently holds an active HTTP
+// attempt created via StartAttempt (as opposed to no attempt or a non-HTTP WS attempt).
+func (c *Capture) HasHTTPAttempt() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	has := !c.discarded && c.latest != nil && !c.latest.nonHTTP
+	c.mu.Unlock()
+	return has
+}
+
+func (c *Capture) ensureNonHTTPAttemptLocked() *Attempt {
+	if c.discarded {
+		return nil
+	}
+	if c.latest == nil {
+		if c.attemptCount == 0 {
+			c.attemptCount = 1
+		}
+		c.latest = &Attempt{
+			nonHTTP:           true,
+			upstreamProgress:  UpstreamProgressNone,
+			relayKeepaliveSet: buildRelayKeepaliveSet(c.relayKeepaliveEvent),
+		}
+	}
+	return c.latest
+}
+
+// MarkNonHTTPRequestWritten marks the active non-HTTP attempt as having written
+// its upstream request frame. Safe for concurrent calls and nil receivers.
+func (c *Capture) MarkNonHTTPRequestWritten() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	a := c.ensureNonHTTPAttemptLocked()
+	c.mu.Unlock()
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.requestWritten = true
+	a.mu.Unlock()
+}
+
+// ObserveNonHTTPFrame advances 3-tier progress (none / accepted / delivered)
+// for a non-HTTP upstream frame while keeping relay-only keepalives at "none".
+// Pass eventType="keepalive#seq" for sequenced keepalives carrying a
+// sequence_number, or use ObserveNonHTTPPayload when raw JSON bytes are available.
+func (c *Capture) ObserveNonHTTPFrame(eventType string, hasDeliveredContent bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	a := c.ensureNonHTTPAttemptLocked()
+	c.mu.Unlock()
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requestWritten = true
+	a.sseEventCount++
+	ev := strings.ToLower(strings.TrimSpace(eventType))
+	if ev != "" {
+		if interned, known := internSSEEventTypeBytes([]byte(ev)); known {
+			a.lastSSEEventType = interned
+		} else {
+			a.lastSSEEventType = truncateUTF8(SanitizePGText(ev), MaxSSEEventTypeBytes)
+		}
+		if IsTerminalSSEEventType(ev) {
+			a.sawTerminalEvent = true
+		}
+	}
+	if a.upstreamStatus >= 400 {
+		return
+	}
+	if ev != "" {
+		if isEventMaskedByCustomKeepalives(ev, a.relayKeepaliveSet) {
+			return
+		}
+		switch ev {
+		case "codex.client.keepalive", "response.relay_ready", "ping", "keepalive", "error":
+			return
+		}
+	}
+	if hasDeliveredContent {
+		a.addDeliveredLocked(1)
+		return
+	}
+	if isKnownAcceptedEventName(ev) || isNonHTTPAcceptedEventName(ev) {
+		a.markAcceptedLocked(ev)
+	}
+}
+
+// ObserveNonHTTPPayload observes a raw non-HTTP (e.g. WebSocket) JSON event
+// payload using the exact same 3-tier progress, sequenced-keepalive,
+// delivered-content byte, usage, and stop-reason rules as HTTP SSE streams.
+func (c *Capture) ObserveNonHTTPPayload(eventType string, payload []byte) {
+	if c == nil {
+		return
+	}
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 {
+		c.ObserveNonHTTPFrame(eventType, false)
+		return
+	}
+	c.mu.Lock()
+	a := c.ensureNonHTTPAttemptLocked()
+	c.mu.Unlock()
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requestWritten = true
+	a.sseEventCount++
+	ev := strings.TrimSpace(eventType)
+	eventLowerKnown := false
+	if ev != "" {
+		if interned, known := internSSEEventTypeBytes([]byte(ev)); known {
+			ev = interned
+			eventLowerKnown = true
+		} else {
+			ev = truncateUTF8(SanitizePGText(ev), MaxSSEEventTypeBytes)
+		}
+	} else if typ, known := extractShallowJSONTypeInterned(trimmed); typ != "" {
+		if known {
+			ev = typ
+			eventLowerKnown = true
+		} else {
+			ev = truncateUTF8(SanitizePGText(typ), MaxSSEEventTypeBytes)
+		}
+	}
+	if ev != "" {
+		a.lastSSEEventType = ev
+		if IsTerminalSSEEventType(ev) {
+			a.sawTerminalEvent = true
+		}
+	}
+	a.analyzeSSEPayloadLocked(ev, eventLowerKnown, trimmed)
 }
 
 // IsDiscarded reports whether Discard has already been called.
@@ -355,6 +526,7 @@ type Attempt struct {
 	mu sync.Mutex
 
 	accountID         int64
+	nonHTTP           bool
 	requestWritten    bool
 	upstreamStatus    int
 	upstreamRequestID string
@@ -1477,11 +1649,11 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	bodyEOF := a.bodyEOF
 	errorSummary := a.errorSummary
 	upstreamProgress := a.upstreamProgress
-	if upstreamStatus <= 0 || upstreamStatus >= 400 || upstreamProgress == "" {
+	if (!a.nonHTTP && upstreamStatus <= 0) || upstreamStatus >= 400 || upstreamProgress == "" {
 		upstreamProgress = UpstreamProgressNone
 	}
 	deliveredContentBytes := a.deliveredContentBytes
-	if upstreamStatus <= 0 || upstreamStatus >= 400 {
+	if (!a.nonHTTP && upstreamStatus <= 0) || upstreamStatus >= 400 {
 		deliveredContentBytes = 0
 	} else if deliveredContentBytes > 0 {
 		upstreamProgress = UpstreamProgressDelivered
@@ -2175,6 +2347,26 @@ func isKnownAcceptedEventName(eventLower string) bool {
 		"chat.chunk",
 		"gemini.shell_chunk",
 		"json.response":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNonHTTPAcceptedEventName(eventLower string) bool {
+	switch eventLower {
+	case "response.output_item.done",
+		"response.content_part.done",
+		"response.reasoning_summary_part.done",
+		"response.output_text.done",
+		"response.reasoning_text.done",
+		"response.reasoning_summary_text.done",
+		"response.function_call_arguments.done",
+		"response.custom_tool_call_input.done",
+		"response.mcp_call_arguments.done",
+		"response.custom_tool_call_input.delta",
+		"response.mcp_call_arguments.delta",
+		"response.code_interpreter_call_code.delta":
 		return true
 	default:
 		return false

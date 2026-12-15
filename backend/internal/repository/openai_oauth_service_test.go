@@ -37,7 +37,7 @@ func (s *OpenAIOAuthServiceSuite) TearDownTest() {
 
 func (s *OpenAIOAuthServiceSuite) setupServer(handler http.HandlerFunc) {
 	s.srv = newLocalTestServer(s.T(), handler)
-	s.svc = &openaiOAuthService{tokenURL: s.srv.URL}
+	s.svc = &openaiOAuthService{tokenURL: withMockPublicReqServer(s.T(), s.srv)}
 }
 
 func (s *OpenAIOAuthServiceSuite) TestExchangeCode_DefaultRedirectURI() {
@@ -255,7 +255,11 @@ func (s *OpenAIOAuthServiceSuite) TestContextCancel() {
 		done <- err
 	}()
 
-	<-started
+	select {
+	case <-started:
+	case err := <-done:
+		require.Failf(s.T(), "request exited before reaching server handler", "err=%v", err)
+	}
 	cancel()
 	close(block)
 
@@ -316,7 +320,7 @@ func (s *OpenAIOAuthServiceSuite) TestTokenURL_CanBeOverriddenWithQuery() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"access_token":"at","token_type":"bearer","expires_in":1}`)
 	}))
-	s.svc.tokenURL = s.srv.URL + "?x=1"
+	s.svc.tokenURL = s.svc.tokenURL + "?x=1"
 
 	_, err := s.svc.ExchangeCode(s.ctx, "code", "ver", openai.DefaultRedirectURI, "", "")
 	require.NoError(s.T(), err, "ExchangeCode")

@@ -107,6 +107,33 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	}
 }
 
+// lockUserRowForRefundTx acquires a PostgreSQL row lock on users(id) BEFORE
+// updating payment_orders so refund finalization shares the global
+// users -> payment_orders lock order with CreateInvoiceRequestAtomic,
+// preventing AB-BA deadlocks. On non-Postgres dialects (SQLite unit tests),
+// FOR NO KEY UPDATE is not supported and the lock is skipped.
+func lockUserRowForRefundTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64) error {
+	if client == nil || tx == nil || userID <= 0 || clientDialect(client) != dbent.DialectPostgres {
+		return nil
+	}
+	rows, err := tx.Client().QueryContext(ctx, `SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("lock user row for refund: %w", err)
+	}
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan locked user row for refund: %w", scanErr)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate locked user row for refund: %w", err)
+	}
+	return rows.Close()
+}
+
 func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.Context, p *RefundPlan, deductAtFinalization bool) (_ *RefundResult, err error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -118,6 +145,12 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 		}
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
+
+	if p != nil && p.Order != nil {
+		if err = lockUserRowForRefundTx(txCtx, s.entClient, tx, p.Order.UserID); err != nil {
+			return nil, err
+		}
+	}
 
 	claimArgs := []any{OrderStatusRefunding, time.Now().UTC(), p.OrderID, OrderStatusRefundPending}
 	claimSQL := `UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`
@@ -233,6 +266,12 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 		}
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
+
+	if o != nil {
+		if err = lockUserRowForRefundTx(txCtx, s.entClient, tx, o.UserID); err != nil {
+			return nil, err
+		}
+	}
 
 	claimed, err := paymentExecRowsAffected(
 		txCtx, tx,

@@ -49,7 +49,11 @@ func (s *AccountTestService) DetectUpstreamRequestIDHeader(ctx context.Context, 
 	}
 	req = s.guardModelSyncRequestForAccount(req, account)
 
-	resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
+	proxyURL, err := ResolveAccountProxyURL(probeCtx, account, nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncUpstreamError("Failed to resolve account proxy", err)
+	}
+	resp, err := s.doUpstreamModelsRequest(req, proxyURL, account)
 	if err != nil {
 		return nil, newUpstreamModelSyncUpstreamError("Failed to probe upstream response headers", err)
 	}

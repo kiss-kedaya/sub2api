@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	coderws "github.com/coder/websocket"
 	"go.uber.org/zap"
 )
@@ -285,7 +286,11 @@ type OpenAIWSIngressHooks struct {
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
-	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
+	// TurnZeroOutputCapture returns the per-turn zerooutputdiag.Capture handle
+	// so multi-turn WS sessions track request dispatch and upstream progress
+	// independently per turn.
+	TurnZeroOutputCapture func(turn int) *zerooutputdiag.Capture
+	AfterTurn             func(turn int, result *OpenAIForwardResult, turnErr error)
 }
 
 func (s *OpenAIGatewayService) getOpenAIWSConnPool() *openAIWSConnPool {

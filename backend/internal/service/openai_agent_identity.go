@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,21 @@ const (
 )
 
 var openAIAgentIdentityAuthAPIBaseURL = agentIdentityAuthAPIBaseURL
+
+var openAIAgentRuntimeIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// ValidateOpenAIAgentIdentityRuntimeID ensures agent_runtime_id contains only
+// safe path-segment characters and cannot perform path traversal or URL injection.
+func ValidateOpenAIAgentIdentityRuntimeID(runtimeID string) error {
+	trimmed := strings.TrimSpace(runtimeID)
+	if trimmed == "" {
+		return errors.New("agent identity runtime id is missing")
+	}
+	if trimmed == "." || trimmed == ".." || !openAIAgentRuntimeIDPattern.MatchString(trimmed) {
+		return errors.New("agent identity runtime id format is invalid")
+	}
+	return nil
+}
 
 var agentIdentityTaskLocks sync.Map // map[int64]*sync.Mutex
 
@@ -98,8 +115,8 @@ func agentIdentityKeyFromAccount(account *Account) (agentIdentityKey, error) {
 		return agentIdentityKey{}, err
 	}
 	runtimeID := strings.TrimSpace(account.GetCredential("agent_runtime_id"))
-	if runtimeID == "" {
-		return agentIdentityKey{}, errors.New("agent identity runtime id is missing")
+	if err := ValidateOpenAIAgentIdentityRuntimeID(runtimeID); err != nil {
+		return agentIdentityKey{}, err
 	}
 	return agentIdentityKey{
 		runtimeID:  runtimeID,
@@ -173,6 +190,10 @@ func decryptAgentTaskID(key agentIdentityKey, encoded string) (string, error) {
 }
 
 func registerAgentIdentityTask(ctx context.Context, account *Account) (string, error) {
+	return registerAgentIdentityTaskWithProxyRepo(ctx, account, nil)
+}
+
+func registerAgentIdentityTaskWithProxyRepo(ctx context.Context, account *Account, proxyRepo ProxyRepository) (string, error) {
 	key, err := agentIdentityKeyFromAccount(account)
 	if err != nil {
 		return "", err
@@ -181,18 +202,21 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 	if err != nil {
 		return "", err
 	}
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, proxyRepo)
+	if err != nil {
+		return "", errors.New("failed to resolve proxy for agent task registration")
 	}
 	client, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:              proxyURL,
 		Timeout:               agentIdentityTaskRegistrationTimeout,
 		ResponseHeaderTimeout: 15 * time.Second,
+		ValidateResolvedIP:    true,
+		AllowPrivateHosts:     false,
 	})
 	if err != nil {
 		return "", errors.New("invalid proxy configuration for agent task registration")
 	}
+	client = cloneHTTPClientWithoutRedirects(client)
 	body, err := json.Marshal(map[string]string{
 		"timestamp": timestamp,
 		"signature": signature,
@@ -200,8 +224,8 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 	if err != nil {
 		return "", errors.New("failed to serialize agent task registration")
 	}
-	url := strings.TrimRight(strings.TrimSpace(openAIAgentIdentityAuthAPIBaseURL), "/") + "/v1/agent/" + key.runtimeID + "/task/register"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
+	registerURL := strings.TrimRight(strings.TrimSpace(openAIAgentIdentityAuthAPIBaseURL), "/") + "/v1/agent/" + url.PathEscape(key.runtimeID) + "/task/register"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, registerURL, strings.NewReader(string(body)))
 	if err != nil {
 		return "", errors.New("failed to build agent task registration request")
 	}
@@ -236,6 +260,10 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 }
 
 func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountRepository, wsInvalidator agentIdentityWSConnectionInvalidator, taskMu *sync.Mutex, account *Account, expectedTaskID string) error {
+	return ensureAgentIdentityTaskForAccountWithProxyRepo(ctx, repo, nil, wsInvalidator, taskMu, account, expectedTaskID)
+}
+
+func ensureAgentIdentityTaskForAccountWithProxyRepo(ctx context.Context, repo AccountRepository, proxyRepo ProxyRepository, wsInvalidator agentIdentityWSConnectionInvalidator, taskMu *sync.Mutex, account *Account, expectedTaskID string) error {
 	if account == nil || !account.IsOpenAIAgentIdentity() {
 		return nil
 	}
@@ -281,6 +309,12 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 				}
 			}
 			if refreshed.IsOpenAIAgentIdentity() {
+				if refreshed.Proxy == nil && refreshed.ProxyID != nil &&
+					credAccount.Proxy != nil && credAccount.ProxyID != nil &&
+					*refreshed.ProxyID == *credAccount.ProxyID &&
+					ProxySubsiteIDEqual(refreshed.SubsiteID, credAccount.SubsiteID) {
+					refreshed.Proxy = credAccount.Proxy
+				}
 				credAccount = refreshed
 				if !account.IsShadow() {
 					account.Credentials = shallowCopyMap(credAccount.Credentials)
@@ -292,7 +326,7 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 	if currentTaskID != "" && (expectedTaskID == "" || currentTaskID != expectedTaskID) {
 		return nil
 	}
-	newTaskID, err := registerAgentIdentityTask(ctx, credAccount)
+	newTaskID, err := registerAgentIdentityTaskWithProxyRepo(ctx, credAccount, proxyRepo)
 	if err != nil {
 		return err
 	}
@@ -313,11 +347,18 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 	return nil
 }
 
+func (s *OpenAIGatewayService) proxyRepository() ProxyRepository {
+	if s == nil || s.openAITokenProvider == nil || s.openAITokenProvider.openAIOAuthService == nil {
+		return nil
+	}
+	return s.openAITokenProvider.openAIOAuthService.proxyRepo
+}
+
 func (s *OpenAIGatewayService) ensureAgentIdentityTask(ctx context.Context, account *Account, expectedTaskID string) error {
 	if s == nil {
 		return errors.New("openai gateway service is nil")
 	}
-	return ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s, &s.agentIdentityTaskMu, account, expectedTaskID)
+	return ensureAgentIdentityTaskForAccountWithProxyRepo(ctx, s.accountRepo, s.proxyRepository(), s, &s.agentIdentityTaskMu, account, expectedTaskID)
 }
 
 func isAgentIdentityTaskInvalidHTTPResponse(statusCode int, body []byte) bool {
@@ -382,7 +423,7 @@ func (s *OpenAIGatewayService) buildOpenAIAuthenticationHeaders(ctx context.Cont
 	}
 	headers := make(http.Header)
 	if credAccount != nil && credAccount.IsOpenAIAgentIdentity() {
-		agentHeaders, err := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s, &s.agentIdentityTaskMu, credAccount)
+		agentHeaders, err := buildAgentIdentityAuthenticationHeadersWithProxyRepo(ctx, s.accountRepo, s.proxyRepository(), s, &s.agentIdentityTaskMu, credAccount)
 		if err != nil {
 			return nil, err
 		}
@@ -393,10 +434,14 @@ func (s *OpenAIGatewayService) buildOpenAIAuthenticationHeaders(ctx context.Cont
 }
 
 func buildAgentIdentityAuthenticationHeaders(ctx context.Context, repo AccountRepository, wsInvalidator agentIdentityWSConnectionInvalidator, taskMu *sync.Mutex, account *Account) (http.Header, error) {
+	return buildAgentIdentityAuthenticationHeadersWithProxyRepo(ctx, repo, nil, wsInvalidator, taskMu, account)
+}
+
+func buildAgentIdentityAuthenticationHeadersWithProxyRepo(ctx context.Context, repo AccountRepository, proxyRepo ProxyRepository, wsInvalidator agentIdentityWSConnectionInvalidator, taskMu *sync.Mutex, account *Account) (http.Header, error) {
 	if account == nil || !account.IsOpenAIAgentIdentity() {
 		return nil, errors.New("agent identity account is required")
 	}
-	if err := ensureAgentIdentityTaskForAccount(ctx, repo, wsInvalidator, taskMu, account, ""); err != nil {
+	if err := ensureAgentIdentityTaskForAccountWithProxyRepo(ctx, repo, proxyRepo, wsInvalidator, taskMu, account, ""); err != nil {
 		return nil, err
 	}
 	key, err := agentIdentityKeyFromAccount(account)
@@ -431,7 +476,7 @@ func (s *OpenAIGatewayService) refreshOpenAIAgentIdentityHeaders(ctx context.Con
 	if refreshed == nil {
 		refreshed = make(http.Header)
 	}
-	authHeaders, err := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s, &s.agentIdentityTaskMu, credAccount)
+	authHeaders, err := buildAgentIdentityAuthenticationHeadersWithProxyRepo(ctx, s.accountRepo, s.proxyRepository(), s, &s.agentIdentityTaskMu, credAccount)
 	if err != nil {
 		return nil, err
 	}

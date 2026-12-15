@@ -199,7 +199,7 @@ func ExtractGrokMediaModel(contentType string, body []byte) string {
 
 func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo {
 	info := GrokMediaRequestInfo{N: 1}
-	if gjson.ValidBytes(body) {
+	if validJSON(body) {
 		parseGrokMediaJSONRequest(body, &info)
 	} else {
 		parseGrokMediaMultipartRequest(contentType, body, &info)
@@ -379,7 +379,7 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && validJSONStringBytes(value) {
 					if extracted := extractGrokMediaImageURL(gjson.Parse(value)); extracted != "" {
 						info.MaskImageURL = extracted
 					}
@@ -402,7 +402,7 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && validJSONStringBytes(value) {
 					parsed := gjson.Parse(value)
 					if parsed.IsArray() {
 						for _, item := range parsed.Array() {
@@ -932,7 +932,7 @@ func StableGrokVideoBillingRequestID(taskRequestID string) string {
 // treated as billable, otherwise a finished video is never charged and its
 // reservation is parked until reconciliation.
 func IsGrokVideoStatusBillable(statusBody []byte) bool {
-	if len(statusBody) == 0 || !gjson.ValidBytes(statusBody) {
+	if len(statusBody) == 0 || !validJSON(statusBody) {
 		return false
 	}
 	if !isGrokVideoTerminalSuccess(statusBody) {
@@ -987,7 +987,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 	resolution := ""
 	durationSeconds := 0
 
-	if gjson.ValidBytes(statusBody) {
+	if validJSON(statusBody) {
 		// Official: top-level model.
 		model = strings.TrimSpace(gjson.GetBytes(statusBody, "model").String())
 		// duration: official video.duration, or the relay's top-level seconds/duration.
@@ -1096,7 +1096,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	requestInfo := ParseGrokMediaRequest(contentType, body)
 	upstreamModel := requestInfo.Model
-	if endpoint.RequiresRequestBody() && gjson.ValidBytes(body) {
+	if endpoint.RequiresRequestBody() && validJSON(body) {
 		if mappedModel := strings.TrimSpace(account.GetMappedModel(requestInfo.Model)); mappedModel != "" {
 			upstreamModel = mappedModel
 		}
@@ -1517,7 +1517,7 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	default:
 		return body, contentType, nil
 	}
-	if gjson.ValidBytes(body) {
+	if validJSON(body) {
 		out, err := normalizeGrokMediaJSONImageRefs(body)
 		return out, contentType, err
 	}
@@ -1587,7 +1587,7 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 }
 
 func prepareGrokVideoForwardBody(body []byte, contentType string) ([]byte, string, error) {
-	if gjson.ValidBytes(body) {
+	if validJSON(body) {
 		return body, "application/json", nil
 	}
 	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
@@ -1733,7 +1733,7 @@ func rewriteGrokMediaJSONImageField(body []byte, path string) ([]byte, error) {
 }
 
 func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	if !endpoint.RequiresRequestBody() || !gjson.ValidBytes(body) {
+	if !endpoint.RequiresRequestBody() || !validJSON(body) {
 		return body, contentType, nil
 	}
 	var imageFields []string
@@ -1819,7 +1819,7 @@ func canonicalizeGrokMediaImageURLObject(body []byte, path string) ([]byte, erro
 }
 
 func sanitizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
-	if !endpoint.RequiresRequestBody() || !gjson.ValidBytes(body) {
+	if !endpoint.RequiresRequestBody() || !validJSON(body) {
 		return body, contentType, nil
 	}
 	switch endpoint {
@@ -1910,7 +1910,7 @@ func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMedi
 }
 
 func extractGrokMediaVideoRequestID(body []byte) string {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !validJSON(body) {
 		return ""
 	}
 	for _, path := range []string{"request_id", "id", "data.request_id", "data.id", "video.request_id", "video.id", "task_id", "data.task_id", "video.task_id"} {
@@ -2082,7 +2082,7 @@ func grokVideoClientResponseEndpoint(endpoint GrokMediaEndpoint) bool {
 }
 
 func adaptGrokVideoClientResponse(endpoint GrokMediaEndpoint, requestID string, body []byte) []byte {
-	if !grokVideoClientResponseEndpoint(endpoint) || len(body) == 0 || !gjson.ValidBytes(body) {
+	if !grokVideoClientResponseEndpoint(endpoint) || len(body) == 0 || !validJSON(body) {
 		return body
 	}
 	out := body
@@ -2178,7 +2178,7 @@ func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 }
 
 func rewriteGrokMediaVideoContentURLs(body []byte, requestID, proxyURL string) []byte {
-	if len(body) == 0 || strings.TrimSpace(requestID) == "" || strings.TrimSpace(proxyURL) == "" || !gjson.ValidBytes(body) {
+	if len(body) == 0 || strings.TrimSpace(requestID) == "" || strings.TrimSpace(proxyURL) == "" || !validJSON(body) {
 		return body
 	}
 
