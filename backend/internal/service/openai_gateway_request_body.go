@@ -1273,12 +1273,17 @@ func trimOpenAIEncryptedInputItems(reqBody map[string]any, dropCompaction bool) 
 		return false
 	}
 
+	var recoveryBudget *syntheticCompactionRecoveryBudget
+	if dropCompaction {
+		recoveryBudget = newSyntheticCompactionRecoveryBudget()
+	}
+
 	switch input := inputValue.(type) {
 	case []any:
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, dropCompaction)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItemWithBudget(item, dropCompaction, recoveryBudget)
 			if itemChanged {
 				changed = true
 			}
@@ -1300,7 +1305,7 @@ func trimOpenAIEncryptedInputItems(reqBody map[string]any, dropCompaction bool) 
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item, dropCompaction)
+			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItemWithBudget(item, dropCompaction, recoveryBudget)
 			if itemChanged {
 				changed = true
 			}
@@ -1324,7 +1329,7 @@ func trimOpenAIEncryptedInputItems(reqBody map[string]any, dropCompaction bool) 
 		reqBody["input"] = filtered
 		return true
 	case map[string]any:
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input, dropCompaction)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItemWithBudget(input, dropCompaction, recoveryBudget)
 		if !changed {
 			return false
 		}
@@ -1344,6 +1349,10 @@ func trimOpenAIEncryptedInputItems(reqBody map[string]any, dropCompaction bool) 
 }
 
 func sanitizeEncryptedReasoningInputItem(item any, dropCompaction bool) (next any, changed bool, keep bool) {
+	return sanitizeEncryptedReasoningInputItemWithBudget(item, dropCompaction, nil)
+}
+
+func sanitizeEncryptedReasoningInputItemWithBudget(item any, dropCompaction bool, budget *syntheticCompactionRecoveryBudget) (next any, changed bool, keep bool) {
 	inputItem, ok := item.(map[string]any)
 	if !ok {
 		return item, false, true
@@ -1357,7 +1366,7 @@ func sanitizeEncryptedReasoningInputItem(item any, dropCompaction bool) (next an
 		}
 		if encrypted, hasEncrypted := inputItem["encrypted_content"]; hasEncrypted {
 			if encryptedStr, ok := encrypted.(string); ok {
-				if summary, recovered := decodeOpenAISyntheticCompactionSummary(encryptedStr); recovered {
+				if summary, recovered := decodeOpenAISyntheticCompactionSummaryWithBudget(encryptedStr, budget); recovered {
 					return buildOpenAISyntheticCompactionRecoveryItem(summary), true, true
 				}
 			}
@@ -2809,34 +2818,21 @@ func normalizeOpenAIOAuthResponsesCompatibilityBodyTop(body []byte, top BodyTop)
 	if !input.IsArray() {
 		return normalized, changed, nil
 	}
-	i := 0
-	var deleteErr error
-	input.ForEach(func(_, item gjson.Result) bool {
-		if item.IsObject() {
-			if item.Get("internal_chat_message_metadata_passthrough").Exists() {
-				next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.internal_chat_message_metadata_passthrough", i))
-				if err != nil {
-					deleteErr = fmt.Errorf("normalize oauth input metadata: %w", err)
-					return false
-				}
-				normalized = next
-				changed = true
-			}
-			if isResponsesCompactionItemType(item.Get("type").String()) && item.Get("metadata").Exists() {
-				next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.metadata", i))
-				if err != nil {
-					deleteErr = fmt.Errorf("normalize oauth compaction metadata: %w", err)
-					return false
-				}
-				normalized = next
-				changed = true
-			}
+	rewritten, inputChanged, rewriteErr := rewriteJSONArrayItemsSinglePass(normalized, input, func(item gjson.Result) ([]byte, bool, error) {
+		if !item.IsObject() {
+			return nil, false, nil
 		}
-		i++
-		return true
+		if isResponsesCompactionItemType(item.Get("type").String()) {
+			return sanitizeJSONItemFields(item, openAICompactionDropFields[:]...)
+		}
+		return sanitizeJSONItemFields(item, "internal_chat_message_metadata_passthrough")
 	})
-	if deleteErr != nil {
-		return body, false, deleteErr
+	if rewriteErr != nil {
+		return body, false, fmt.Errorf("normalize oauth input metadata: %w", rewriteErr)
+	}
+	if inputChanged {
+		normalized = rewritten
+		changed = true
 	}
 	return normalized, changed, nil
 }

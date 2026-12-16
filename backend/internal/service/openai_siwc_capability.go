@@ -681,6 +681,10 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		mask |= OpenAISIWCCapabilityAudioVideo
 		explicitNonMultimodal = true
 	}
+	if strings.Contains(msg, "compaction_trigger") {
+		mask |= OpenAISIWCCapabilityNativeCompaction
+		explicitNonMultimodal = true
+	}
 	if strings.Contains(msg, "agent_message") ||
 		strings.Contains(msg, "智能体任务") ||
 		strings.Contains(msg, "configuration_update") {
@@ -716,7 +720,7 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	// when a codex/SIWC rejection explicitly cites audio/video/agent_message/
 	// tool_search/video_read/configuration_update/item_reference/max_tool_calls or
 	// when the request carried any non-multimodal SIWC capability alongside an image.
-	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityFiles
+	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityFiles | OpenAISIWCCapabilityNativeCompaction
 	if explicitNonMultimodal || mask&nonMultimodalBits != 0 {
 		mask &^= OpenAISIWCCapabilityMultimodal
 	}
@@ -806,6 +810,27 @@ func openAISIWCRequiredCapabilitiesFromContext(ctx context.Context) OpenAISIWCCa
 	return mask
 }
 
+// withoutOpenAISIWCCapabilityMask derives a context with dropMask removed from
+// both the required capability mask and any attached capability gate (used on
+// single-account pinned-file routes where soft preferences such as
+// NativeCompaction must never hard-reject the file's sole owner account).
+func withoutOpenAISIWCCapabilityMask(ctx context.Context, dropMask OpenAISIWCCapabilityMask) context.Context {
+	if ctx == nil || dropMask == 0 {
+		return ctx
+	}
+	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
+	nextMask := reqMask &^ dropMask
+	if nextMask == reqMask {
+		return ctx
+	}
+	nextCtx := context.WithValue(ctx, openAISIWCRequiredCapabilitiesCtxKey{}, nextMask)
+	if gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok {
+		gate.mask = nextMask
+		nextCtx = context.WithValue(nextCtx, openAISIWCCapabilityGateCtxKey{}, gate)
+	}
+	return nextCtx
+}
+
 func withOpenAISIWCCapabilityBypass(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -822,20 +847,21 @@ func openAISIWCCapabilityBypassed(ctx context.Context) bool {
 }
 
 type openAISIWCCapabilityEntry struct {
-	mask               OpenAISIWCCapabilityMask
-	expiresAt          time.Time
-	lastTouched        time.Time
-	lastExtraSyncAt    time.Time
-	lastSyntheticLogAt time.Time
-	isMiss             bool
+	mask                      OpenAISIWCCapabilityMask
+	expiresAt                 time.Time
+	nativeCompactionExpiresAt time.Time
+	lastTouched               time.Time
+	lastExtraSyncAt           time.Time
+	isMiss                    bool
 }
 
 type openAISIWCCapabilityCache struct {
-	mu         sync.RWMutex
-	entryCount atomic.Int32
-	ttl        time.Duration
-	maxEntries int
-	entries    map[int64]openAISIWCCapabilityEntry
+	mu             sync.RWMutex
+	entryCount     atomic.Int32
+	ttl            time.Duration
+	maxEntries     int
+	entries        map[int64]openAISIWCCapabilityEntry
+	syntheticLogAt map[int64]time.Time
 }
 
 func newOpenAISIWCCapabilityCache(ttl time.Duration) *openAISIWCCapabilityCache {
@@ -843,9 +869,10 @@ func newOpenAISIWCCapabilityCache(ttl time.Duration) *openAISIWCCapabilityCache 
 		ttl = defaultOpenAISIWCCapabilityTTL
 	}
 	return &openAISIWCCapabilityCache{
-		ttl:        ttl,
-		maxEntries: defaultOpenAISIWCCapabilityMaxEntries,
-		entries:    make(map[int64]openAISIWCCapabilityEntry),
+		ttl:            ttl,
+		maxEntries:     defaultOpenAISIWCCapabilityMaxEntries,
+		entries:        make(map[int64]openAISIWCCapabilityEntry),
+		syntheticLogAt: make(map[int64]time.Time),
 	}
 }
 
@@ -871,7 +898,31 @@ func (c *openAISIWCCapabilityCache) get(accountID int64, now time.Time) (OpenAIS
 	if entry.isMiss {
 		return 0, true
 	}
-	return entry.mask, true
+	mask := entry.mask
+	if mask&OpenAISIWCCapabilityNativeCompaction != 0 &&
+		!entry.nativeCompactionExpiresAt.IsZero() &&
+		!now.Before(entry.nativeCompactionExpiresAt) {
+		mask &^= OpenAISIWCCapabilityNativeCompaction
+		if mask == 0 {
+			c.mu.Lock()
+			if current, exists := c.entries[accountID]; exists &&
+				!current.nativeCompactionExpiresAt.IsZero() &&
+				!now.Before(current.nativeCompactionExpiresAt) {
+				remaining := current.mask &^ OpenAISIWCCapabilityNativeCompaction
+				if remaining == 0 {
+					delete(c.entries, accountID)
+				} else {
+					current.mask = remaining
+					current.nativeCompactionExpiresAt = time.Time{}
+					c.entries[accountID] = current
+				}
+				c.entryCount.Store(int32(len(c.entries)))
+			}
+			c.mu.Unlock()
+			return 0, false
+		}
+	}
+	return mask, true
 }
 
 func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask OpenAISIWCCapabilityMask, now time.Time) OpenAISIWCCapabilityMask {
@@ -882,21 +933,31 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	defer c.mu.Unlock()
 
 	merged := mask
-	var lastExtraSyncAt, lastSyntheticLogAt time.Time
+	var lastExtraSyncAt, nativeExp time.Time
 	if existing, ok := c.entries[accountID]; ok && !existing.isMiss && now.Before(existing.expiresAt) {
-		merged |= existing.mask
+		existingMask := existing.mask
+		if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 &&
+			!existing.nativeCompactionExpiresAt.IsZero() &&
+			!now.Before(existing.nativeCompactionExpiresAt) {
+			existingMask &^= OpenAISIWCCapabilityNativeCompaction
+		} else if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 {
+			nativeExp = existing.nativeCompactionExpiresAt
+		}
+		merged |= existingMask
 		lastExtraSyncAt = existing.lastExtraSyncAt
-		lastSyntheticLogAt = existing.lastSyntheticLogAt
 	} else if !ok {
 		c.ensureCapacityLocked(now)
 	}
+	if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
+		nativeExp = now.Add(c.ttl)
+	}
 	c.entries[accountID] = openAISIWCCapabilityEntry{
-		mask:               merged,
-		expiresAt:          now.Add(c.ttl),
-		lastTouched:        now,
-		lastExtraSyncAt:    lastExtraSyncAt,
-		lastSyntheticLogAt: lastSyntheticLogAt,
-		isMiss:             false,
+		mask:                      merged,
+		expiresAt:                 now.Add(c.ttl),
+		nativeCompactionExpiresAt: nativeExp,
+		lastTouched:               now,
+		lastExtraSyncAt:           lastExtraSyncAt,
+		isMiss:                    false,
 	}
 	c.entryCount.Store(int32(len(c.entries)))
 	return merged
@@ -914,55 +975,58 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	existing, ok := c.entries[accountID]
-	validExisting := ok && !existing.isMiss && now.Before(existing.expiresAt)
-	if !ok {
-		c.ensureCapacityLocked(now)
+	if c.syntheticLogAt == nil {
+		c.syntheticLogAt = make(map[int64]time.Time)
 	}
-
-	hadBit := validExisting && existing.mask&OpenAISIWCCapabilityNativeCompaction != 0
-	if !ok || existing.lastSyntheticLogAt.IsZero() || now.Sub(existing.lastSyntheticLogAt) >= logWindow {
+	lastLogAt, hasLog := c.syntheticLogAt[accountID]
+	if !hasLog || lastLogAt.IsZero() || now.Sub(lastLogAt) >= logWindow {
 		shouldLog = true
-	}
-
-	if !recordBit {
-		if shouldLog {
-			entry := existing
-			if !ok {
-				entry = openAISIWCCapabilityEntry{
-					expiresAt: now.Add(openAISIWCCapabilityRedisMissTTL),
-					isMiss:    true,
+		if len(c.syntheticLogAt) >= c.maxEntries && !hasLog {
+			for id, ts := range c.syntheticLogAt {
+				if now.Sub(ts) >= logWindow {
+					delete(c.syntheticLogAt, id)
 				}
 			}
-			entry.lastSyntheticLogAt = now
-			entry.lastTouched = now
-			c.entries[accountID] = entry
-			c.entryCount.Store(int32(len(c.entries)))
+			if len(c.syntheticLogAt) >= c.maxEntries {
+				clear(c.syntheticLogAt)
+			}
 		}
+		c.syntheticLogAt[accountID] = now
+	}
+
+	existing, ok := c.entries[accountID]
+	validExisting := ok && !existing.isMiss && now.Before(existing.expiresAt)
+	if !recordBit {
+		// Never create an isMiss capability lookup entry when auto-detect is off;
+		// log throttling stays isolated in syntheticLogAt.
 		if validExisting {
 			return existing.mask, false, shouldLog
 		}
 		return 0, false, shouldLog
 	}
 
+	if !ok {
+		c.ensureCapacityLocked(now)
+	}
+	hadBit := validExisting &&
+		existing.mask&OpenAISIWCCapabilityNativeCompaction != 0 &&
+		(existing.nativeCompactionExpiresAt.IsZero() || now.Before(existing.nativeCompactionExpiresAt))
+
 	merged = OpenAISIWCCapabilityNativeCompaction
 	var lastExtraSyncAt time.Time
-	lastSyntheticLogAt := existing.lastSyntheticLogAt
 	if validExisting {
 		merged |= existing.mask
 		lastExtraSyncAt = existing.lastExtraSyncAt
 	}
-	if shouldLog {
-		lastSyntheticLogAt = now
-	}
 	shouldSync = !hadBit || shouldLog
+	expiresAt := now.Add(c.ttl)
 	c.entries[accountID] = openAISIWCCapabilityEntry{
-		mask:               merged,
-		expiresAt:          now.Add(c.ttl),
-		lastTouched:        now,
-		lastExtraSyncAt:    lastExtraSyncAt,
-		lastSyntheticLogAt: lastSyntheticLogAt,
-		isMiss:             false,
+		mask:                      merged,
+		expiresAt:                 expiresAt,
+		nativeCompactionExpiresAt: expiresAt,
+		lastTouched:               now,
+		lastExtraSyncAt:           lastExtraSyncAt,
+		isMiss:                    false,
 	}
 	c.entryCount.Store(int32(len(c.entries)))
 	return merged, shouldSync, shouldLog
@@ -985,11 +1049,16 @@ func (c *openAISIWCCapabilityCache) storeLookup(accountID int64, mask OpenAISIWC
 			isMiss:      true,
 		}
 	} else {
+		var nativeExp time.Time
+		if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
+			nativeExp = now.Add(c.ttl)
+		}
 		c.entries[accountID] = openAISIWCCapabilityEntry{
-			mask:        mask,
-			expiresAt:   now.Add(c.ttl),
-			lastTouched: now,
-			isMiss:      false,
+			mask:                      mask,
+			expiresAt:                 now.Add(c.ttl),
+			nativeCompactionExpiresAt: nativeExp,
+			lastTouched:               now,
+			isMiss:                    false,
 		}
 	}
 	c.entryCount.Store(int32(len(c.entries)))
@@ -1034,6 +1103,9 @@ func (c *openAISIWCCapabilityCache) clearBits(accountID int64, clearMask OpenAIS
 		delete(c.entries, accountID)
 	} else {
 		existing.mask = remaining
+		if clearMask&OpenAISIWCCapabilityNativeCompaction != 0 {
+			existing.nativeCompactionExpiresAt = time.Time{}
+		}
 		existing.lastTouched = now
 		c.entries[accountID] = existing
 	}
@@ -1048,7 +1120,16 @@ func (c *openAISIWCCapabilityCache) hasAnyUnsupported(mask OpenAISIWCCapabilityM
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for _, entry := range c.entries {
-		if !entry.isMiss && now.Before(entry.expiresAt) && entry.mask&mask != 0 {
+		if entry.isMiss || !now.Before(entry.expiresAt) {
+			continue
+		}
+		entryMask := entry.mask
+		if entryMask&OpenAISIWCCapabilityNativeCompaction != 0 &&
+			!entry.nativeCompactionExpiresAt.IsZero() &&
+			!now.Before(entry.nativeCompactionExpiresAt) {
+			entryMask &^= OpenAISIWCCapabilityNativeCompaction
+		}
+		if entryMask&mask != 0 {
 			return true
 		}
 	}

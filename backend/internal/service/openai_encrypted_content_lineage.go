@@ -87,6 +87,7 @@ func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map
 		return 0
 	}
 	stripped := 0
+	recoveryBudget := newSyntheticCompactionRecoveryBudget()
 	stripItem := func(item any) (next any, changed bool, keep bool) {
 		inputItem, ok := item.(map[string]any)
 		if !ok {
@@ -99,7 +100,7 @@ func stripOpenAIInvalidEncryptedContentItems(reqBody map[string]any, invalid map
 		if _, hit := invalid[openAIEncryptedContentDigest(encrypted)]; !hit {
 			return item, false, true
 		}
-		return sanitizeEncryptedReasoningInputItem(item, true)
+		return sanitizeEncryptedReasoningInputItemWithBudget(item, true, recoveryBudget)
 	}
 	switch input := inputValue.(type) {
 	case []any:
@@ -201,6 +202,7 @@ func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, 
 		return items, 0
 	}
 	stripped := 0
+	recoveryBudget := newSyntheticCompactionRecoveryBudget()
 	next := make([]json.RawMessage, 0, len(items))
 	for _, item := range items {
 		var decoded map[string]any
@@ -217,7 +219,7 @@ func stripOpenAIInvalidEncryptedContentFromReplayItems(items []json.RawMessage, 
 			next = append(next, item)
 			continue
 		}
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(decoded, true)
+		nextItem, changed, keep := sanitizeEncryptedReasoningInputItemWithBudget(decoded, true, recoveryBudget)
 		if !changed {
 			next = append(next, item)
 			continue

@@ -81,7 +81,24 @@ func TestSanitizeOpenAICompactionSSEDataForClient(t *testing.T) {
 		delta := []byte(`{"type":"response.output_text.delta","delta":"compaction metadata \u003cscript\u003e"}`)
 		got, changed := sanitizeOpenAICompactionSSEDataForClient(delta, "response.output_text.delta")
 		require.False(t, changed)
-		require.Equal(t, unsafe.SliceData(delta), unsafe.SliceData(got))
+		require.Same(t, unsafe.SliceData(delta), unsafe.SliceData(got))
+	})
+
+	t.Run("sanitizes_cancelled_snapshot_and_multiline_sse_data", func(t *testing.T) {
+		cancelled := []byte(`{"type":"response.cancelled","response":{"id":"resp_cancel","output":[{"id":"cmp_c","type":"compaction","encrypted_content":"gAAAAABc","metadata":{"turn_id":"tc"}}]}}`)
+		gotCancelled, changed := sanitizeOpenAICompactionSSEDataForClient(cancelled, "response.cancelled")
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(gotCancelled, "response.output.0.metadata").Exists())
+		require.Equal(t, "gAAAAABc", gjson.GetBytes(gotCancelled, "response.output.0.encrypted_content").String())
+
+		// Split JSON across two data: lines inside one SSE event.
+		splitSSE := []byte("event: response.output_item.done\n" +
+			"data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"cmp_split\",\"type\":\"compaction\",\n" +
+			"data: \"encrypted_content\":\"gAAAAABsplit\",\"metadata\":{\"turn_id\":\"ts\"}}}\n\n")
+		gotSplit, splitChanged := sanitizeOpenAICompactionSSEBodyForClient(splitSSE)
+		require.True(t, splitChanged)
+		require.NotContains(t, string(gotSplit), `"metadata"`)
+		require.Contains(t, string(gotSplit), "gAAAAABsplit")
 	})
 
 	t.Run("sanitizes_unary_json_compact_sse_bridge_and_ws_write_frame", func(t *testing.T) {
@@ -174,7 +191,17 @@ func TestDetectAndInspectOpenAISyntheticCompaction(t *testing.T) {
 	require.Equal(t, "ocx1:", synUpdates["openai_compact_synthetic_prefix"])
 	require.Contains(t, synUpdates["openai_compact_last_error"], "ocx1:")
 
+	// Bare output_item.added placeholder without encrypted_content must not
+	// report native payload confirmation or wipe openai_compact_synthetic_prefix.
+	placeholderSSE := []byte("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"cmp_add\",\"type\":\"compaction\"}}\n\n")
+	require.False(t, openAICompactProbeHasNativeEncryptedContent(placeholderSSE))
+	placeholderUpdates := buildOpenAICompactProbeExtraUpdates(&http.Response{StatusCode: http.StatusOK}, placeholderSSE, nil, true, now)
+	require.Equal(t, true, placeholderUpdates["openai_compact_supported"])
+	_, clearedPrefix := placeholderUpdates["openai_compact_synthetic_prefix"]
+	require.False(t, clearedPrefix, "placeholder without encrypted_content must not clear synthetic prefix")
+
 	nativeJSON := []byte(`{"id":"resp_n","output":[{"id":"cmp_n","type":"compaction","encrypted_content":"gAAAAABnative"}]}`)
+	require.True(t, openAICompactProbeHasNativeEncryptedContent(nativeJSON))
 	nativeUpdates := buildOpenAICompactProbeExtraUpdates(&http.Response{StatusCode: http.StatusOK}, nativeJSON, nil, true, now)
 	require.Equal(t, true, nativeUpdates["openai_compact_supported"])
 	require.Equal(t, "", nativeUpdates["openai_compact_synthetic_prefix"])
@@ -197,6 +224,13 @@ func TestOpenAISyntheticCompactionSIWCSchedulingAndNonFlapping(t *testing.T) {
 	)
 	require.Zero(t, inferred&OpenAISIWCCapabilityNativeCompaction)
 	require.NotZero(t, inferred&OpenAISIWCCapabilityItemReference)
+
+	// Explicit compaction_trigger rejection still records NativeCompaction without poisoning Multimodal.
+	inferredTrigger := inferOpenAISIWCUnsupportedCapabilities(
+		OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityMultimodal,
+		[]byte(`{"error":{"code":"codex_unsupported_capability","message":"Unsupported input item type: compaction_trigger"}}`),
+	)
+	require.Equal(t, OpenAISIWCCapabilityNativeCompaction, inferredTrigger)
 
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
@@ -244,12 +278,14 @@ func TestOpenAISyntheticCompactionSIWCSchedulingAndNonFlapping(t *testing.T) {
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
 
-	// Mark accSynthetic as synthetic compaction.
+	// Multi-replica Redis RMW: sibling replica's AudioVideo/Multimodal bit in
+	// Redis must be preserved (and merged locally) when this replica writes NativeCompaction.
+	cache.siwcMap[accSynthetic.ID] = uint32(OpenAISIWCCapabilityAudioVideo)
 	svc.RecordOpenAISyntheticCompaction(context.Background(), &accSynthetic, "gpt-6.2-sol", "gpt-6.2-sol", openAISyntheticCompactionMatch{
 		Prefix: "s2c2.", ItemID: "cmp_1", EncryptedLen: 200,
 	})
-	require.Equal(t, OpenAISIWCCapabilityNativeCompaction, svc.lookupAccountSIWCUnsupportedMask(context.Background(), accSynthetic.ID))
-	require.Equal(t, uint32(OpenAISIWCCapabilityNativeCompaction), cache.siwcMap[accSynthetic.ID])
+	require.Equal(t, OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityAudioVideo, svc.lookupAccountSIWCUnsupportedMask(context.Background(), accSynthetic.ID))
+	require.Equal(t, uint32(OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityAudioVideo), cache.siwcMap[accSynthetic.ID])
 
 	// ObserveOpenAISIWCCapabilitySuccess must NOT clear NativeCompaction on HTTP 200
 	// (prevents flapping on mixed pools), while still clearing unrelated bits.
@@ -334,13 +370,24 @@ func TestOpenAISyntheticCompactionReactiveRecoveryAndGzipBombDefense(t *testing.
 		require.Equal(t, "assistant", first["role"])
 		_, hasEnc := first["encrypted_content"]
 		require.False(t, hasEnc)
-		firstContent := first["content"].([]any)[0].(map[string]any)
+		firstContentSlice, ok := first["content"].([]any)
+		require.True(t, ok)
+		require.Len(t, firstContentSlice, 1)
+		firstContent, ok := firstContentSlice[0].(map[string]any)
+		require.True(t, ok)
 		require.Equal(t, "output_text", firstContent["type"])
 		require.Contains(t, firstContent["text"], "ALPHA-99")
 		require.Contains(t, firstContent["text"], "保持中文上下文")
 
-		second := input[1].(map[string]any)
-		secondText := second["content"].([]any)[0].(map[string]any)["text"].(string)
+		second, ok := input[1].(map[string]any)
+		require.True(t, ok)
+		secondContentSlice, ok := second["content"].([]any)
+		require.True(t, ok)
+		require.Len(t, secondContentSlice, 1)
+		secondPart, ok := secondContentSlice[0].(map[string]any)
+		require.True(t, ok)
+		secondText, ok := secondPart["text"].(string)
+		require.True(t, ok)
 		require.Contains(t, secondText, "BETA-42")
 		require.NotContains(t, secondText, "\x00")
 		require.NotContains(t, secondText, "\x07")
@@ -386,6 +433,8 @@ func TestOpenAISyntheticCompactionReactiveRecoveryAndGzipBombDefense(t *testing.
 			encodeTestS2C2(t, []byte(`not json`)),
 			encodeTestS2C2(t, []byte(`{"summary":"   "}`)),
 			"ocx1:" + base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 0xfd}),
+			"ocx1:YQ=====",
+			"ocx1:YQ=A",
 			"ocx1:" + strings.Repeat("A", maxSyntheticCompactionRawBytes+16),
 			"gAAAAABofficial-opaque",
 		}
@@ -398,5 +447,105 @@ func TestOpenAISyntheticCompactionReactiveRecoveryAndGzipBombDefense(t *testing.
 			require.False(t, keep, "malformed/oversized payload must fall back to drop")
 			require.Nil(t, next)
 		}
+		// Valid padded ("YQ==") and unpadded ("YQ") base64 remain accepted.
+		sPadded, okPadded := decodeOpenAISyntheticCompactionSummary("ocx1:YQ==")
+		require.True(t, okPadded)
+		require.Equal(t, "a", sPadded)
+		sUnpadded, okUnpadded := decodeOpenAISyntheticCompactionSummary("ocx1:YQ")
+		require.True(t, okUnpadded)
+		require.Equal(t, "a", sUnpadded)
+	})
+
+	t.Run("per_request_budget_caps_multi_item_bomb_amplification", func(t *testing.T) {
+		items := make([]any, 0, 20)
+		for i := 0; i < 12; i++ {
+			items = append(items, map[string]any{
+				"type":              "compaction",
+				"id":                "cmp_many",
+				"encrypted_content": s2c2Encrypted,
+			})
+		}
+		items = append(items, map[string]any{"type": "message", "role": "user", "content": "final"})
+		reqBody := map[string]any{"model": "gpt-6.3-astra", "input": items}
+		require.True(t, stripOpenAIUnhydratableEncryptedContent(reqBody))
+		out, ok := reqBody["input"].([]any)
+		require.True(t, ok)
+		// Only maxSyntheticCompactionRecoveryItemsReq (4) items recovered; remaining 8 dropped, plus 1 user message = 5.
+		require.Len(t, out, maxSyntheticCompactionRecoveryItemsReq+1)
+		firstOut, ok := out[0].(map[string]any)
+		require.True(t, ok)
+		lastOut, ok := out[len(out)-1].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "message", firstOut["type"])
+		require.Equal(t, "user", lastOut["role"])
+	})
+}
+
+func TestOpenAICompactionSinglePassStripAndCacheInvariants(t *testing.T) {
+	t.Run("single_pass_strips_500_compaction_items_linearly", func(t *testing.T) {
+		var sb strings.Builder
+		_, _ = sb.WriteString(`{"model":"gpt-6.3-astra","input":[`)
+		for i := 0; i < 500; i++ {
+			if i > 0 {
+				_ = sb.WriteByte(',')
+			}
+			_, _ = sb.WriteString(`{"type":"compaction","id":"cmp_x","encrypted_content":"gAAAAABpayload","metadata":{"turn_id":"t"},"internal_chat_message_metadata_passthrough":{"turn_id":"t"}}`)
+		}
+		_, _ = sb.WriteString(`]}`)
+		body := []byte(sb.String())
+
+		out, changed, err := sanitizeOpenAICompactionInputMetadataBodyCtx(nil, body)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.NotContains(t, string(out), `"metadata"`)
+		require.NotContains(t, string(out), `"internal_chat_message_metadata_passthrough"`)
+		require.Equal(t, 500, len(gjson.GetBytes(out, "input").Array()))
+	})
+
+	t.Run("auto_detect_off_log_throttle_does_not_hide_redis_bits", func(t *testing.T) {
+		c := newOpenAISIWCCapabilityCache(time.Hour)
+		now := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+		_, sync1, log1 := c.recordSyntheticCompaction(42, false, now, time.Minute)
+		require.False(t, sync1)
+		require.True(t, log1)
+		_, sync2, log2 := c.recordSyntheticCompaction(42, false, now.Add(10*time.Second), time.Minute)
+		require.False(t, sync2)
+		require.False(t, log2)
+		// Capability lookup must still report cache miss (hit=false), not a confirmed Redis miss.
+		_, hit := c.get(42, now.Add(10*time.Second))
+		require.False(t, hit)
+	})
+
+	t.Run("unrelated_failure_does_not_renew_native_compaction_expiry", func(t *testing.T) {
+		c := newOpenAISIWCCapabilityCache(time.Hour)
+		t0 := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+		c.recordSyntheticCompaction(99, true, t0, time.Minute)
+		// 59 minutes later, an unrelated AudioVideo failure arrives.
+		c.recordUnsupported(99, OpenAISIWCCapabilityAudioVideo, t0.Add(59*time.Minute))
+		// At t0+61m, NativeCompaction must have expired while AudioVideo remains active.
+		mask, hit := c.get(99, t0.Add(61*time.Minute))
+		require.True(t, hit)
+		require.Equal(t, OpenAISIWCCapabilityAudioVideo, mask)
+	})
+
+	t.Run("pinned_file_context_excludes_native_compaction_veto_only", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		acc := &Account{ID: 777, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(acc.ID, OpenAISIWCCapabilityNativeCompaction, time.Now())
+
+		compactCtx := svc.withOpenAISIWCCapabilityGate(WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction))
+		vetoed, _ := svc.openAISIWCCapabilityVetoReason(compactCtx, acc)
+		require.True(t, vetoed)
+
+		pinnedCtx := withoutOpenAISIWCCapabilityMask(compactCtx, OpenAISIWCCapabilityNativeCompaction)
+		vetoedPinned, _ := svc.openAISIWCCapabilityVetoReason(pinnedCtx, acc)
+		require.False(t, vetoedPinned, "pinned file owner must not be rejected solely for NativeCompaction")
+
+		// Other capabilities (e.g. VideoRead) still veto on the pinned context.
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(acc.ID, OpenAISIWCCapabilityVideoRead, time.Now())
+		videoCompactCtx := svc.withOpenAISIWCCapabilityGate(WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityVideoRead))
+		pinnedVideoCtx := withoutOpenAISIWCCapabilityMask(videoCompactCtx, OpenAISIWCCapabilityNativeCompaction)
+		vetoedVideo, _ := svc.openAISIWCCapabilityVetoReason(pinnedVideoCtx, acc)
+		require.True(t, vetoedVideo, "pinned file must still enforce non-compaction capabilities")
 	})
 }

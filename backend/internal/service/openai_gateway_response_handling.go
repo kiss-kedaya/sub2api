@@ -3279,6 +3279,12 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 	} else {
 		s.relayOpenAICodexTurnState(c, account, resp.Header)
 	}
+	if !nonBillableUpstreamError {
+		// Always observe the original upstream SSE body (in addition to the
+		// extracted JSON when ok==true) so synthetic compaction emitted in
+		// output_item.done is recorded even if response.completed omits it.
+		s.observeOpenAICompactionSSEBody(c.Request.Context(), account, originalModel, mappedModel, []byte(bodyText))
+	}
 	if ok {
 		if !nonBillableUpstreamError {
 			s.observeOpenAICompactionResponseJSON(c.Request.Context(), account, originalModel, mappedModel, body)
@@ -3287,9 +3293,6 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 			body = sanitized
 		}
 	} else {
-		if !nonBillableUpstreamError {
-			s.observeOpenAICompactionSSEBody(c.Request.Context(), account, originalModel, mappedModel, body)
-		}
 		if sanitized, changed := sanitizeOpenAICompactionSSEBodyForClient(body); changed {
 			body = sanitized
 		}

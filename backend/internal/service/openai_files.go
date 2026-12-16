@@ -1737,7 +1737,11 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 			Cause:   ErrOpenAIFileAccountUnavailable,
 		}
 	}
-	if vetoed, _ := s.openAISIWCCapabilityVetoReason(ctx, account); vetoed {
+	// NativeCompaction is a soft routing preference for multi-account pools; a
+	// file-pinned request has no alternative owner account and must not fail with
+	// 400 solely because its owner emits synthetic compaction.
+	pinnedCtx := withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction)
+	if vetoed, _ := s.openAISIWCCapabilityVetoReason(pinnedCtx, account); vetoed {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusBadRequest,
 			Code:    "invalid_request_error",
@@ -1778,7 +1782,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 			Cause:   ErrOpenAIFileAccountUnavailable,
 		}
 	}
-	rechecked := s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupIDPtr, PlatformOpenAI, effectiveModel, requireCompact, requiredCapability)
+	rechecked := s.recheckSelectedOpenAIAccountFromDB(pinnedCtx, account, groupIDPtr, PlatformOpenAI, effectiveModel, requireCompact, requiredCapability)
 	if rechecked == nil {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusServiceUnavailable,

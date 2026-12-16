@@ -127,8 +127,10 @@ func buildOpenAICompactProbeExtraUpdates(resp *http.Response, body []byte, probe
 			if match, synthetic := inspectOpenAISyntheticCompactionInCompactProbeBody(body); synthetic {
 				updates["openai_compact_synthetic_prefix"] = match.Prefix
 				updates["openai_compact_last_error"] = "synthetic compaction payload detected (" + match.Prefix + "); cross-upstream portability is limited"
-			} else {
+			} else if openAICompactProbeHasNativeEncryptedContent(body) {
 				updates["openai_compact_synthetic_prefix"] = ""
+				updates["openai_compact_last_error"] = ""
+			} else {
 				updates["openai_compact_last_error"] = ""
 			}
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
