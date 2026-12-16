@@ -1956,6 +1956,44 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 			} else {
 				wb.add(`json_extract(credentials, '$.pool_mode') IN (1, 'true')`)
 			}
+		case "rate_probe_failed":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra -> 'upstream_billing_probe' ->> 'status', '') = 'failed'`)
+			} else {
+				wb.add(`COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.status') AS TEXT), '') = 'failed'`)
+			}
+		case "anomalous":
+			pNow := wb.arg(now)
+			if isPostgres {
+				wb.add(`(` +
+					`status = 'error'` +
+					` OR (status = 'active' AND rate_limit_reset_at > ` + pNow + `)` +
+					` OR (status = 'active' AND overload_until IS NOT NULL AND overload_until > ` + pNow + `)` +
+					` OR (status = 'active' AND temp_unschedulable_until IS NOT NULL AND temp_unschedulable_until > ` + pNow + `)` +
+					` OR (expires_at IS NOT NULL AND expires_at <= ` + pNow + `)` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_billing_probe' ->> 'rate_sync_rejected_reason', '') <> '')` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_billing_probe' ->> 'status', '') = 'failed')` +
+					` OR (schedulable = false AND extra ? 'upstream_rate_guard_pause' AND jsonb_typeof(extra -> 'upstream_rate_guard_pause') = 'object')` +
+					` OR (schedulable = false AND extra ? 'upstream_balance_pause' AND jsonb_typeof(extra -> 'upstream_balance_pause') = 'object')` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_balance_alert_state' ->> 'alerting', '') = 'true')` +
+					` OR (schedulable = false AND extra ? 'chanshui_quality_pauses' AND jsonb_typeof(extra -> 'chanshui_quality_pauses') = 'object' AND extra -> 'chanshui_quality_pauses' <> '{}'::jsonb)` +
+					`)`)
+			} else {
+				wb.add(`(` +
+					`status = 'error'` +
+					` OR (status = 'active' AND rate_limit_reset_at > ` + pNow + `)` +
+					` OR (status = 'active' AND overload_until IS NOT NULL AND overload_until > ` + pNow + `)` +
+					` OR (status = 'active' AND temp_unschedulable_until IS NOT NULL AND temp_unschedulable_until > ` + pNow + `)` +
+					` OR (expires_at IS NOT NULL AND expires_at <= ` + pNow + `)` +
+					` OR (type = 'apikey' AND COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.rate_sync_rejected_reason') AS TEXT), '') <> '')` +
+					` OR (type = 'apikey' AND COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.status') AS TEXT), '') = 'failed')` +
+					` OR (schedulable = 0 AND json_type(extra, '$.upstream_rate_guard_pause') = 'object')` +
+					` OR (schedulable = 0 AND json_type(extra, '$.upstream_balance_pause') = 'object')` +
+					` OR (type = 'apikey' AND json_extract(extra, '$.upstream_balance_alert_state.alerting') IN (1, 'true'))` +
+					` OR (schedulable = 0 AND json_type(extra, '$.chanshui_quality_pauses') = 'object' AND CAST(json_extract(extra, '$.chanshui_quality_pauses') AS TEXT) <> '{}')` +
+					`)`)
+			}
 		default:
 			wb.eq("status", status)
 		}
@@ -6236,6 +6274,159 @@ func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subs
 		filterAccountGroupsForSubsite(&outAccounts[i], subsiteID)
 	}
 	return outAccounts, pageRes, nil
+}
+
+// ListOverviewProjectionBySubsiteID loads a lightweight read-only projection of a subsite's
+// self-operated accounts for overview anomaly and cached upstream balance summaries.
+// It never selects credentials or credentials_cipher, performs zero AES decryption, and never loads proxies.
+func (r *accountRepository) ListOverviewProjectionBySubsiteID(ctx context.Context, subsiteID int64, limit int) ([]service.Account, error) {
+	if subsiteID <= 0 {
+		return []service.Account{}, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	client := clientFromContext(ctx, r.client)
+	isPostgres := isEntPostgresClient(client)
+	rawURLExpr := `COALESCE(
+		NULLIF(TRIM(CAST(json_extract(credentials, '$.base_url') AS TEXT)), ''),
+		NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.chat_completions') AS TEXT)), ''),
+		NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.responses') AS TEXT)), ''),
+		NULLIF(TRIM(CAST(json_extract(extra, '$.upstream_billing_site') AS TEXT)), '')
+	)`
+	extraExpr := `COALESCE(CAST(extra AS TEXT), '{}')`
+	if isPostgres {
+		rawURLExpr = `COALESCE(
+			NULLIF(BTRIM(credentials ->> 'base_url'), ''),
+			NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'chat_completions'), ''),
+			NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'responses'), ''),
+			NULLIF(BTRIM(extra ->> 'upstream_billing_site'), '')
+		)`
+		extraExpr = `COALESCE(extra, '{}'::jsonb)::text`
+	}
+
+	wb := &sqlCondBuilder{}
+	wb.eq("subsite_id", subsiteID)
+	wb.add(softDeleteClause(ctx, ""))
+	args := append([]any{}, wb.args...)
+	args = append(args, limit)
+	query := `SELECT id, name, platform, type, status, schedulable, subsite_id,
+		COALESCE(error_message, ''), rate_limit_reset_at, overload_until,
+		temp_unschedulable_until, COALESCE(temp_unschedulable_reason, ''),
+		expires_at, ` + extraExpr + `, ` + rawURLExpr + `
+		FROM accounts` + wb.whereSQL() + ` ORDER BY id ASC LIMIT $` + strconv.Itoa(len(args))
+
+	rows, err := client.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	accounts := make([]service.Account, 0)
+	accountIDs := make([]int64, 0)
+	idxByID := make(map[int64]int)
+	for rows.Next() {
+		var (
+			acc            service.Account
+			subID          sql.NullInt64
+			errMsg         string
+			rateLimitReset sql.NullTime
+			overloadUntil  sql.NullTime
+			tempUnsched    sql.NullTime
+			tempReason     string
+			expiresAt      sql.NullTime
+			extraRaw       sql.NullString
+			rawUpstreamURL sql.NullString
+		)
+		if scanErr := rows.Scan(
+			&acc.ID,
+			&acc.Name,
+			&acc.Platform,
+			&acc.Type,
+			&acc.Status,
+			&acc.Schedulable,
+			&subID,
+			&errMsg,
+			&rateLimitReset,
+			&overloadUntil,
+			&tempUnsched,
+			&tempReason,
+			&expiresAt,
+			&extraRaw,
+			&rawUpstreamURL,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		if subID.Valid {
+			v := subID.Int64
+			acc.SubsiteID = &v
+		}
+		acc.ErrorMessage = errMsg
+		if rateLimitReset.Valid {
+			t := rateLimitReset.Time
+			acc.RateLimitResetAt = &t
+		}
+		if overloadUntil.Valid {
+			t := overloadUntil.Time
+			acc.OverloadUntil = &t
+		}
+		if tempUnsched.Valid {
+			t := tempUnsched.Time
+			acc.TempUnschedulableUntil = &t
+		}
+		acc.TempUnschedulableReason = tempReason
+		if expiresAt.Valid {
+			t := expiresAt.Time
+			acc.ExpiresAt = &t
+		}
+		if extraRaw.Valid && extraRaw.String != "" && extraRaw.String != "null" {
+			var extraMap map[string]any
+			if unmarshalErr := json.Unmarshal([]byte(extraRaw.String), &extraMap); unmarshalErr == nil {
+				acc.Extra = extraMap
+			}
+		}
+		if rawUpstreamURL.Valid {
+			acc.UpstreamHost = service.NormalizeAccountUpstreamHostDisplay(rawUpstreamURL.String)
+		}
+		idxByID[acc.ID] = len(accounts)
+		accountIDs = append(accountIDs, acc.ID)
+		accounts = append(accounts, acc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(accountIDs) == 0 {
+		return accounts, nil
+	}
+
+	// Single batched query for owned self-operated group bindings (never leaks main-site/other-subsite groups).
+	gwb := &sqlCondBuilder{}
+	gwb.inInt64("ag.account_id", accountIDs)
+	gwb.eq("g.subsite_id", subsiteID)
+	gwb.add("g.deleted_at IS NULL")
+	groupRows, gErr := client.QueryContext(
+		ctx,
+		`SELECT ag.account_id, ag.group_id FROM account_groups ag JOIN groups g ON g.id = ag.group_id`+gwb.whereSQL()+` ORDER BY ag.account_id ASC, ag.group_id ASC`,
+		gwb.args...,
+	)
+	if gErr != nil {
+		return nil, gErr
+	}
+	defer func() { _ = groupRows.Close() }()
+
+	for groupRows.Next() {
+		var accID, grpID int64
+		if scanErr := groupRows.Scan(&accID, &grpID); scanErr != nil {
+			return nil, scanErr
+		}
+		if idx, ok := idxByID[accID]; ok {
+			accounts[idx].GroupIDs = append(accounts[idx].GroupIDs, grpID)
+		}
+	}
+	if err := groupRows.Err(); err != nil {
+		return nil, err
+	}
+	return accounts, nil
 }
 
 func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {

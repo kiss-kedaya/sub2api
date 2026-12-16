@@ -327,6 +327,7 @@ type SubsiteOverviewResult struct {
 	ActiveGroupsCount   int
 	OpenTicketsCount    int64
 	TwoFactorEnabled    bool
+	SelfOperatedSummary *SubsiteSelfOperatedOverviewSummary
 }
 
 func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *Subsite) (*SubsiteOverviewResult, error) {
@@ -410,6 +411,7 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 	}
 
 	cnameTarget, _, _ := s.subsiteService.ResolveCnameTarget(ctx)
+	selfOperatedSummary := s.buildOwnerSelfOperatedOverviewSummary(ctx, subsite, now)
 	return &SubsiteOverviewResult{
 		Subsite:             subsite,
 		Wallet:              wallet,
@@ -423,6 +425,7 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 		ActiveGroupsCount:   activeGroupsCount,
 		OpenTicketsCount:    openTicketsCount,
 		TwoFactorEnabled:    twoFactorEnabled,
+		SelfOperatedSummary: selfOperatedSummary,
 	}, nil
 }
 

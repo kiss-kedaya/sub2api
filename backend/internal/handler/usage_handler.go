@@ -123,7 +123,7 @@ func (h *UsageHandler) SetChannelService(channelService *service.ChannelService)
 // userUsageLogs 将使用记录转换为普通用户 DTO。对于所属渠道开启了
 // "向用户显示实际响应模型"的记录，额外填充 response_model。
 // 渠道开关一次性从渠道内存缓存中批量读取，不产生额外数据库查询。
-func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog) []dto.UsageLog {
+func (h *UsageHandler) userUsageLogs(c *gin.Context, viewerUserID int64, records []service.UsageLog) []dto.UsageLog {
 	var exposed map[int64]bool
 	if h.channelService != nil && len(records) > 0 {
 		seen := make(map[int64]struct{}, 2)
@@ -147,6 +147,14 @@ func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog)
 		item := dto.UsageLogFromService(&records[i])
 		if records[i].ChannelID != nil && exposed[*records[i].ChannelID] {
 			item.ApplyResponseModel(&records[i])
+		}
+		// Team usage view can return rows belonging to other teammates; never expose
+		// another user's personal balance or recharge totals.
+		if viewerUserID > 0 && item.User != nil && item.UserID != viewerUserID {
+			item.User.Balance = 0
+			item.User.FrozenBalance = 0
+			item.User.TotalRecharged = 0
+			item.User.RefundedAmount = 0
 		}
 		out = append(out, *item)
 	}
@@ -485,7 +493,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	out := h.userUsageLogs(c, records)
+	out := h.userUsageLogs(c, parsed.ViewerUserID, records)
 	if !cursorMode && page == 1 && (service.QueryIncludesUsageInflight(c.Query("include_inflight")) || parsed.Filters.RequestID != "") {
 		finished := make(map[string]struct{}, len(out))
 		for i := range out {
@@ -693,7 +701,7 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	items := h.userUsageLogs(c, []service.UsageLog{*record})
+	items := h.userUsageLogs(c, subject.UserID, []service.UsageLog{*record})
 	out := &items[0]
 	h.overlaySubsiteUsageLog(c.Request.Context(), subject.UserID, out)
 	response.Success(c, out)

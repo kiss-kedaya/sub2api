@@ -770,6 +770,8 @@ export default {
     type: '类型',
     tokens: 'Token',
     cost: '费用',
+    currentBalance: '当前余额',
+    currentBalanceTooltip: '当前个人账户剩余余额',
     inflightReservedHint: '不是最终价格，只是预留余额',
     inflightRunning: '正在请求',
     inflightFold: '在途请求',

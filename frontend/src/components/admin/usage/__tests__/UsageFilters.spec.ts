@@ -1063,4 +1063,33 @@ describe('UsageFilters — custom fetchers and scoped visibility props', () => {
 
     wrapper.unmount()
   })
+
+  it('visibly hydrates pre-selected user_id and account_id and clears hidden IDs when input text is emptied (#1234)', async () => {
+    window.innerWidth = 390
+    const filters = {
+      ...defaultFilters(),
+      user_id: 42,
+      account_id: 7001,
+    }
+    const wrapper = mountFilters(filters)
+    await flushPromises()
+
+    // Account filter is auto-expanded on narrow screens so jumped account_id is visibly displayed
+    const userInput = fieldByLabel(wrapper, 'User').get('input')
+    expect((userInput.element as HTMLInputElement).value).toBe('#42')
+    const accountInput = fieldByLabel(wrapper, 'Account').get('input')
+    expect((accountInput.element as HTMLInputElement).value).toBe('#7001')
+
+    // Emptying user text clears user_id without requiring full Reset
+    ;(userInput.element as HTMLInputElement).value = ''
+    await userInput.trigger('input')
+    expect(filters.user_id).toBeUndefined()
+
+    // Emptying account text clears account_id without requiring full Reset
+    ;(accountInput.element as HTMLInputElement).value = ''
+    await accountInput.trigger('input')
+    expect(filters.account_id).toBeUndefined()
+
+    wrapper.unmount()
+  })
 })

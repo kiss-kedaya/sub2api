@@ -334,7 +334,14 @@ const USAGE_CACHE_KEY = 'admin:usage:init'
 
 const route = useRoute()
 const router = typeof useRouter === 'function' ? useRouter() : null
-const hasRouteQueryFilters = Boolean(route.query.user_id || route.query.start_date || route.query.end_date)
+const hasRouteQueryFilters = Boolean(
+  route.query.user_id ||
+  route.query.account_id ||
+  route.query.group_id ||
+  route.query.api_key_id ||
+  route.query.start_date ||
+  route.query.end_date
+)
 const initialPageSize = getPersistedPageSize()
 const cachedUsageInit = !hasRouteQueryFilters
   ? getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
@@ -449,7 +456,7 @@ const handleUserClick = async (userId: number) => {
 const handleRankingSelectUser = (userId: number, email: string) => {
   filters.value = { ...filters.value, user_id: userId }
   draftFilters.value = { ...draftFilters.value, user_id: userId }
-  usageFiltersRef.value?.setUserKeyword?.(email || '')
+  usageFiltersRef.value?.setUserKeyword?.(email || `#${userId}`)
   activeTab.value = 'usage'
   applyFilters()
 }
@@ -515,6 +522,9 @@ const applyRouteQueryFilters = () => {
   const queryStartDate = getSingleQueryValue(route.query.start_date)
   const queryEndDate = getSingleQueryValue(route.query.end_date)
   const queryUserId = getNumericQueryValue(route.query.user_id)
+  const queryAccountId = getNumericQueryValue(route.query.account_id)
+  const queryGroupId = getNumericQueryValue(route.query.group_id)
+  const queryApiKeyId = getNumericQueryValue(route.query.api_key_id)
 
   if (queryStartDate) {
     startDate.value = queryStartDate
@@ -528,11 +538,27 @@ const applyRouteQueryFilters = () => {
   filters.value = {
     ...filters.value,
     user_id: queryUserId,
+    account_id: queryAccountId,
+    group_id: queryGroupId,
+    api_key_id: queryApiKeyId,
     start_date: startDate.value,
     end_date: endDate.value
   }
   draftFilters.value = { ...filters.value }
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
+
+  if (queryUserId) {
+    usageFiltersRef.value?.setUserKeyword?.(`#${queryUserId}`)
+  }
+  if (queryApiKeyId) {
+    usageFiltersRef.value?.setApiKeyKeyword?.(`#${queryApiKeyId}`)
+  }
+  if (queryAccountId) {
+    usageFiltersRef.value?.setAccountKeyword?.(`#${queryAccountId}`)
+    usageFiltersRef.value?.setAdvancedOpen?.(true)
+  } else if (queryGroupId) {
+    usageFiltersRef.value?.setAdvancedOpen?.(true)
+  }
 }
 
 const loadRouteUserFilterLabel = async () => {
@@ -556,6 +582,30 @@ const loadRouteUserFilterLabel = async () => {
   } catch {
     if (!routeUserFilterIsCurrent()) return
     usageFiltersRef.value?.setUserKeyword?.(String(requestedUserId))
+  }
+}
+
+const loadRouteAccountFilterLabel = async () => {
+  const requestedAccountId = filters.value.account_id
+  if (!requestedAccountId) return
+  if (isObserver.value || typeof adminAPI.accounts?.getById !== 'function') {
+    usageFiltersRef.value?.setAccountKeyword?.(`#${requestedAccountId}`)
+    return
+  }
+  const accountSearchRevision = usageFiltersRef.value?.getAccountSearchRevision?.()
+
+  const routeAccountFilterIsCurrent = () => (
+    filters.value.account_id === requestedAccountId
+    && usageFiltersRef.value?.getAccountSearchRevision?.() === accountSearchRevision
+  )
+
+  try {
+    const account = await adminAPI.accounts.getById(requestedAccountId)
+    if (!routeAccountFilterIsCurrent()) return
+    usageFiltersRef.value?.setAccountKeyword?.(account.name || `#${requestedAccountId}`)
+  } catch {
+    if (!routeAccountFilterIsCurrent()) return
+    usageFiltersRef.value?.setAccountKeyword?.(`#${requestedAccountId}`)
   }
 }
 
@@ -988,9 +1038,10 @@ const HIDDEN_COLUMNS_VERSION_KEY = 'usage-hidden-columns-version'
 const HIDDEN_COLUMNS_PREV_VERSION = 'request-id-hidden-by-default'
 const HIDDEN_COLUMNS_CURRENT_VERSION = 'upstream-request-id-hidden-by-default'
 
-const observerHiddenColumns = new Set(['endpoint', 'request_id', 'response_msg_id', 'upstream_request_id', 'user_agent', 'ip_address'])
+const observerHiddenColumns = new Set(['user_balance', 'endpoint', 'request_id', 'response_msg_id', 'upstream_request_id', 'user_agent', 'ip_address'])
 const allColumns = computed(() => [
   { key: 'user', label: t('admin.usage.user'), sortable: false },
+  { key: 'user_balance', label: t('admin.usage.userBalance'), sortable: false },
   { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
   { key: 'account', label: t('admin.usage.account'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },
@@ -1265,9 +1316,31 @@ const columnMenuItems = computed<DropdownMenuItem[]>(() => (
       }))
 ))
 
+let routeQueryMounted = false
+
+watch(
+  [
+    () => route.query.user_id,
+    () => route.query.account_id,
+    () => route.query.group_id,
+    () => route.query.api_key_id,
+    () => route.query.start_date,
+    () => route.query.end_date,
+  ],
+  () => {
+    if (!routeQueryMounted) return
+    applyRouteQueryFilters()
+    void loadRouteUserFilterLabel()
+    void loadRouteAccountFilterLabel()
+    applyFilters()
+  },
+)
+
 onMounted(() => {
+  routeQueryMounted = true
   applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
+  void loadRouteAccountFilterLabel()
   loadLogs(hydratedUsageLogs)
   loadStats()
   loadModelStats(modelDistributionSource.value, true)

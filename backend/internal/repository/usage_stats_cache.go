@@ -245,6 +245,7 @@ type usageFiltersFingerprint struct {
 	PersonalOnly          bool   `json:"personal_only,omitempty"`
 	UserID                int64  `json:"user_id,omitempty"`
 	UserSubsiteID         int64  `json:"user_subsite_id,omitempty"`
+	SelfOperatedSubsiteID int64  `json:"self_operated_subsite_id,omitempty"`
 	APIKeyID              int64  `json:"api_key_id,omitempty"`
 	AccountID             int64  `json:"account_id,omitempty"`
 	GroupID               int64  `json:"group_id,omitempty"`
@@ -270,6 +271,7 @@ func usageFiltersFingerprintOf(filters UsageLogFilters) *usageFiltersFingerprint
 		PersonalOnly:          filters.PersonalOnly,
 		UserID:                filters.UserID,
 		UserSubsiteID:         filters.UserSubsiteID,
+		SelfOperatedSubsiteID: filters.SelfOperatedSubsiteID,
 		APIKeyID:              filters.APIKeyID,
 		AccountID:             filters.AccountID,
 		GroupID:               filters.GroupID,

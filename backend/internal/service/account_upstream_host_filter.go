@@ -52,6 +52,65 @@ func NormalizeAccountUpstreamHostFilter(raw string) string {
 	return formatCanonicalUpstreamHost(parsed.Hostname(), parsed.Port(), "")
 }
 
+// NormalizeAccountUpstreamHostDisplay canonicalizes a raw upstream URL/host into a safe
+// lowercase host[:port] suitable for admin/subsite-self-operated display. It strips
+// scheme, userinfo, path, query, fragment, and default ports, and never returns the
+// sentinel AccountListUpstreamHostDefaultFilter.
+func NormalizeAccountUpstreamHostDisplay(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, AccountListUpstreamHostDefaultFilter) {
+		return ""
+	}
+	normalized := NormalizeAccountUpstreamHostFilter(trimmed)
+	if normalized == "" || normalized == AccountListUpstreamHostDefaultFilter {
+		return ""
+	}
+	return normalized
+}
+
+// ExtractAccountUpstreamHostDisplay returns the canonicalized upstream host for display
+// from an Account's non-sensitive URL fields (preferring the compact UpstreamHost projection
+// when already computed).
+func ExtractAccountUpstreamHostDisplay(acc *Account) string {
+	if acc == nil {
+		return ""
+	}
+	if host := NormalizeAccountUpstreamHostDisplay(acc.UpstreamHost); host != "" {
+		return host
+	}
+	if acc.Credentials != nil {
+		if raw, ok := acc.Credentials["base_url"].(string); ok {
+			if host := NormalizeAccountUpstreamHostDisplay(raw); host != "" {
+				return host
+			}
+		}
+		if rawMap, ok := acc.Credentials["api_base_urls"].(map[string]any); ok {
+			for _, key := range []string{"chat_completions", "responses"} {
+				if raw, ok := rawMap[key].(string); ok {
+					if host := NormalizeAccountUpstreamHostDisplay(raw); host != "" {
+						return host
+					}
+				}
+			}
+		}
+		if rawMap, ok := acc.Credentials["api_base_urls"].(map[string]string); ok {
+			for _, key := range []string{"chat_completions", "responses"} {
+				if host := NormalizeAccountUpstreamHostDisplay(rawMap[key]); host != "" {
+					return host
+				}
+			}
+		}
+	}
+	if acc.Extra != nil {
+		if raw, ok := acc.Extra["upstream_billing_site"].(string); ok {
+			if host := NormalizeAccountUpstreamHostDisplay(raw); host != "" {
+				return host
+			}
+		}
+	}
+	return ""
+}
+
 func formatCanonicalUpstreamHost(hostname, port, scheme string) string {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
 	if host == "" {

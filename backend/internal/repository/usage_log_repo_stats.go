@@ -2888,6 +2888,10 @@ func usageStatsFilterConditionsWithSubsiteUsers(filters UsageLogFilters, subsite
 		conditions = append(conditions, fmt.Sprintf("account_id = $%d", len(args)+1))
 		args = append(args, filters.AccountID)
 	}
+	if filters.SelfOperatedSubsiteID > 0 {
+		conditions = append(conditions, fmt.Sprintf("subsite_id = $%d", len(args)+1))
+		args = append(args, filters.SelfOperatedSubsiteID)
+	}
 	if filters.GroupID > 0 {
 		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
 		args = append(args, filters.GroupID)

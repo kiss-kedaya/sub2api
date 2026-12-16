@@ -94,3 +94,36 @@ func TestScopedAdminUsageListEmptyRemainsArray(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), `"items":[]`)
 }
+
+func TestScopedAdminUsageLogResponse_OmitsUserBalanceAndUpstreamHost(t *testing.T) {
+	rec := &service.UsageLog{
+		ID:                  11,
+		UserID:              22,
+		APIKeyID:            33,
+		AccountID:           44,
+		Model:               "gpt-5",
+		AssociationsCompact: true,
+		AccountNameOnly:     true,
+		User: &service.User{
+			ID:      22,
+			Email:   "customer@example.test",
+			Balance: 1234.56,
+		},
+		Account: &service.Account{
+			ID:           44,
+			Name:         "Upstream-Secret",
+			UpstreamHost: "secret.upstream.internal",
+		},
+	}
+
+	got := scopedAdminUsageLogResponse(rec)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	body := string(raw)
+	require.NotContains(t, body, "1234.56")
+	require.NotContains(t, body, "secret.upstream.internal")
+	require.NotContains(t, body, "Upstream-Secret")
+	require.NotContains(t, body, "user_summary")
+	require.NotContains(t, body, "account_summary")
+	require.Equal(t, int64(44), got["account_id"])
+}

@@ -103,9 +103,10 @@
           :column-menu-items="activeTab === 'usage' ? columnMenuItems : []"
           :search-users-fn="subsiteAdminAPI.searchUsageUsers"
           :search-api-keys-fn="subsiteAdminAPI.searchUsageApiKeys"
+          :search-accounts-fn="searchSelfOperatedAccounts"
           :load-groups-fn="subsiteAdminAPI.listUsageGroups"
           :show-cleanup="false"
-          :show-account-filter="false"
+          :show-account-filter="true"
           :show-upstream-audit-filter="false"
           :show-billing-mode-filter="false"
           :show-excel-export="false"
@@ -139,6 +140,7 @@
           :show-account-billing="false"
           :show-upstream-endpoint="false"
           :owner-cost-label="t('subsiteAdmin.usage.ownerCost')"
+          :distributed-upstream-label="t('admin.usage.distributedUpstream')"
           :server-side-sort="true"
           :default-sort-key="sortState.sort_by"
           :default-sort-order="sortState.sort_order"
@@ -290,6 +292,7 @@ const endDate = ref(defaultRange.end)
 const buildInitialFilters = (): SubsiteUsageQueryParams => ({
   user_id: undefined,
   api_key_id: undefined,
+  account_id: undefined,
   group_id: undefined,
   model: undefined,
   request_id: undefined,
@@ -393,7 +396,9 @@ const hiddenColumns = reactive<Set<string>>(loadInitialHiddenColumns())
 
 const allColumns = computed(() => [
   { key: 'user', label: t('subsiteAdmin.usage.columns.user'), sortable: false },
+  { key: 'user_balance', label: t('subsiteAdmin.usage.columns.userBalance'), sortable: false },
   { key: 'api_key', label: t('subsiteAdmin.usage.columns.apiKey'), sortable: false },
+  { key: 'account', label: t('subsiteAdmin.usage.columns.account'), sortable: false },
   { key: 'model', label: t('subsiteAdmin.usage.columns.model'), sortable: true },
   { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
   { key: 'endpoint', label: t('subsiteAdmin.usage.columns.endpoint'), sortable: false },
@@ -448,6 +453,7 @@ const buildQueryParams = (includePagination = true): SubsiteUsageQueryParams => 
     end_date: filters.value.end_date || endDate.value,
     user_id: filters.value.user_id,
     api_key_id: filters.value.api_key_id,
+    account_id: filters.value.account_id,
     group_id: filters.value.group_id,
     model: filters.value.model?.trim() || undefined,
     request_id: filters.value.request_id?.trim() || undefined,
@@ -777,13 +783,23 @@ const switchToRanking = () => {
   activeTab.value = 'ranking'
 }
 
-const handleRankingSelectUser = (userId: number) => {
+const searchSelfOperatedAccounts = async (keyword: string): Promise<Array<{ id: number; name: string }>> => {
+  if (typeof subsiteAdminAPI.listSelfOperatedAccounts !== 'function') return []
+  try {
+    const res = await subsiteAdminAPI.listSelfOperatedAccounts({
+      page: 1,
+      page_size: 20,
+      search: keyword.trim() || undefined,
+    })
+    return (res.items || []).map((a) => ({ id: a.id, name: a.name }))
+  } catch {
+    return []
+  }
+}
+
+const handleRankingSelectUser = (userId: number, email?: string) => {
   if (userId <= 0) return
-  draftFilters.value.user_id = userId
-  filters.value.user_id = userId
-  activeTab.value = 'usage'
-  pagination.page = 1
-  void loadAll()
+  filterByUser(userId, email)
 }
 
 const loadAll = async () => {
@@ -903,10 +919,59 @@ onMounted(() => {
   void loadRankingPublicSetting()
 })
 
-const filterByUser = (userId: number) => {
+const resolveUserFilterLabel = async (userId: number) => {
+  if (typeof subsiteAdminAPI.searchUsageUsers !== 'function') return
+  const revision = usageFiltersRef.value?.getUserSearchRevision?.()
+  const isCurrent = () =>
+    filters.value.user_id === userId &&
+    usageFiltersRef.value?.getUserSearchRevision?.() === revision
+  try {
+    const matches = await subsiteAdminAPI.searchUsageUsers(String(userId))
+    if (!isCurrent()) return
+    const exact = matches.find((item) => item.id === userId)
+    if (exact?.email) {
+      usageFiltersRef.value?.setUserKeyword?.(exact.email)
+    }
+  } catch {
+    // keep #id fallback
+  }
+}
+
+const filterByUser = (userId: number, label?: string) => {
   if (!Number.isFinite(userId) || userId <= 0) return
-  draftFilters.value.user_id = userId
-  filters.value.user_id = userId
+  const normalizedLabel = label?.trim() || ''
+  draftFilters.value = {
+    ...draftFilters.value,
+    user_id: userId,
+    api_key_id: undefined,
+  }
+  filters.value = {
+    ...filters.value,
+    user_id: userId,
+    api_key_id: undefined,
+  }
+  usageFiltersRef.value?.setUserKeyword?.(normalizedLabel || `#${userId}`)
+  if (!normalizedLabel) {
+    void resolveUserFilterLabel(userId)
+  }
+  activeTab.value = 'usage'
+  pagination.page = 1
+  void loadAll()
+}
+
+const filterByAccount = (accountId: number, label?: string) => {
+  if (!Number.isFinite(accountId) || accountId <= 0) return
+  const normalizedLabel = label?.trim() || ''
+  draftFilters.value = {
+    ...draftFilters.value,
+    account_id: accountId,
+  }
+  filters.value = {
+    ...filters.value,
+    account_id: accountId,
+  }
+  usageFiltersRef.value?.setAdvancedOpen?.(true)
+  usageFiltersRef.value?.setAccountKeyword?.(normalizedLabel || `#${accountId}`)
   activeTab.value = 'usage'
   pagination.page = 1
   void loadAll()
@@ -915,5 +980,6 @@ const filterByUser = (userId: number) => {
 defineExpose({
   reload: loadAll,
   filterByUser,
+  filterByAccount,
 })
 </script>

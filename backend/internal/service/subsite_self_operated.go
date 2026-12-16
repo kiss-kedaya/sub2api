@@ -370,6 +370,13 @@ type SubsiteFilteredAccountRepository interface {
 	ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter SubsiteAccountListFilter) ([]Account, *pagination.PaginationResult, error)
 }
 
+// SubsiteOverviewAccountReader fetches lightweight read-only account projections for
+// subsite overview aggregation without selecting or decrypting credentials/credentials_cipher
+// or loading proxies.
+type SubsiteOverviewAccountReader interface {
+	ListOverviewProjectionBySubsiteID(ctx context.Context, subsiteID int64, limit int) ([]Account, error)
+}
+
 // SubsiteAccountLoadReader reads live account concurrency loads for subsite console views.
 type SubsiteAccountLoadReader interface {
 	GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error)

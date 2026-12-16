@@ -408,6 +408,10 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		conditions = append(conditions, fmt.Sprintf("account_id = $%d", len(args)+1))
 		args = append(args, filters.AccountID)
 	}
+	if filters.SelfOperatedSubsiteID > 0 {
+		conditions = append(conditions, fmt.Sprintf("subsite_id = $%d", len(args)+1))
+		args = append(args, filters.SelfOperatedSubsiteID)
+	}
 	if filters.GroupID > 0 {
 		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
 		args = append(args, filters.GroupID)
@@ -1058,7 +1062,7 @@ func (r *usageLogRepository) loadAccounts(ctx context.Context, ids []int64, comp
 	}
 	client := clientFromContext(ctx, r.client)
 	if compact {
-		return queryAccountsByIDsCompact(ctx, client, ids)
+		return queryAccountsByIDsCompact(ctx, client, ids, isEntPostgresClient(client))
 	}
 	return queryAccountsByIDs(ctx, client, ids)
 }

@@ -792,6 +792,7 @@ const accountTypeFilterOptions = computed<SelectOption[]>(() => [
 
 const accountStatusFilterOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'anomalous', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.anomalous'), icon: 'i-lucide-alert-octagon', iconClass: 'text-error' },
   { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
   { value: 'disabled', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
   { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
@@ -802,6 +803,7 @@ const accountStatusFilterOptions = computed<SelectOption[]>(() => [
   { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-lucide-calendar-x', iconClass: 'text-amber-500' },
   { value: 'rate_sync_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncEnabled'), icon: 'i-lucide-link', iconClass: 'text-emerald-500' },
   { value: 'rate_sync_anomaly', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'rate_probe_failed', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateProbeFailed'), icon: 'i-lucide-wifi-off', iconClass: 'text-error' },
   { value: 'probe_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.probeEnabled'), icon: 'i-lucide-radar', iconClass: 'text-primary' },
   { value: 'rate_guard_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateGuardPaused'), icon: 'i-lucide-shield-alert', iconClass: 'text-error' },
   { value: 'balance_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balancePaused'), icon: 'i-lucide-wallet', iconClass: 'text-error' },
@@ -825,6 +827,7 @@ const pageStatusCounts = computed(() => {
   let rateSync = 0
   let probeOn = 0
   let rateAnomaly = 0
+  let rateProbeFailed = 0
   let rateLimited = 0
   let overloaded = 0
   let balancePaused = 0
@@ -836,6 +839,9 @@ const pageStatusCounts = computed(() => {
     if (acc.type === 'apikey' && extra?.upstream_billing_probe_enabled === true) probeOn += 1
     if (acc.type === 'apikey' && typeof extra?.upstream_billing_probe?.rate_sync_rejected_reason === 'string' && extra.upstream_billing_probe.rate_sync_rejected_reason.trim() !== '') {
       rateAnomaly += 1
+    }
+    if (acc.type === 'apikey' && extra?.upstream_billing_probe?.status === 'failed') {
+      rateProbeFailed += 1
     }
     if (
       acc.status === 'active' &&
@@ -853,6 +859,7 @@ const pageStatusCounts = computed(() => {
     rateSync,
     probeOn,
     rateAnomaly,
+    rateProbeFailed,
     rateLimited,
     overloaded,
     balancePaused,
@@ -872,6 +879,14 @@ const quickStatusChips = computed(() => {
       pageCount: total.value,
       showCount: false,
       tone: 'neutral' as const,
+    },
+    {
+      value: 'anomalous',
+      label: t('subsiteAdmin.selfOperated.accounts.statusFilters.anomalous'),
+      icon: 'i-lucide-alert-octagon',
+      pageCount: counts.rateAnomaly + counts.rateProbeFailed + counts.rateLimited + counts.overloaded + counts.balancePaused + counts.rateGuardPaused,
+      showCount: showPageCounts,
+      tone: 'error' as const,
     },
     {
       value: 'rate_sync_enabled',
@@ -896,6 +911,14 @@ const quickStatusChips = computed(() => {
       pageCount: counts.rateAnomaly,
       showCount: showPageCounts,
       tone: 'warning' as const,
+    },
+    {
+      value: 'rate_probe_failed',
+      label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateProbeFailed'),
+      icon: 'i-lucide-wifi-off',
+      pageCount: counts.rateProbeFailed,
+      showCount: showPageCounts,
+      tone: 'error' as const,
     },
     {
       value: 'rate_limited',
@@ -1856,6 +1879,33 @@ async function confirmBatchOperation() {
   }
 }
 
+async function applyExternalFilter(preset: {
+  group?: string
+  status?: string
+  search?: string
+  has_upstream_balance?: boolean
+}) {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  filters.platform = ''
+  filters.type = ''
+  filters.upstream_host = ''
+  filters.group = preset.group ?? ''
+  filters.status = preset.status ?? ''
+  filters.search = preset.search ?? ''
+  filters.has_upstream_balance = Boolean(preset.has_upstream_balance)
+  page.value = 1
+  loaded.value = true
+  clearSelection()
+  await Promise.all([
+    loadAccounts(),
+    groupsLoaded.value ? Promise.resolve() : loadSubsiteGroupsPool(),
+    proxiesLoaded.value ? Promise.resolve() : loadSubsiteProxiesPool(),
+  ])
+}
+
 async function ensureLoaded() {
   if (!loaded.value) {
     await Promise.all([
@@ -1892,6 +1942,7 @@ defineExpose({
   refresh,
   refreshProxies: loadSubsiteProxiesPool,
   loadAccounts,
+  applyExternalFilter,
   openCreateAccountDialog,
   openEditAccountDialog,
   handleFixTestedAccount,

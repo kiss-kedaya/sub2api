@@ -105,9 +105,36 @@
           >
             <template #badge>
               <UBadge color="success" variant="subtle" size="xs">{{ stats.normal_accounts }} {{ t('common.active') }}</UBadge>
-              <UBadge v-if="stats.error_accounts > 0" color="error" variant="subtle" size="xs">{{ stats.error_accounts }} {{ t('common.error') }}</UBadge>
-              <UBadge v-if="stats.ratelimit_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.ratelimit_accounts }} {{ t('opsCenter.rateLimited') }}</UBadge>
-              <UBadge v-if="stats.overload_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.overload_accounts }} {{ t('opsCenter.overloaded') }}</UBadge>
+              <button
+                v-if="stats.error_accounts > 0 && !authStore.isAdminObserver"
+                type="button"
+                class="inline-flex cursor-pointer"
+                data-testid="admin-dashboard-error-accounts-link"
+                @click="goToAccountsStatus('error')"
+              >
+                <UBadge color="error" variant="subtle" size="xs">{{ stats.error_accounts }} {{ t('common.error') }}</UBadge>
+              </button>
+              <UBadge v-else-if="stats.error_accounts > 0" color="error" variant="subtle" size="xs">{{ stats.error_accounts }} {{ t('common.error') }}</UBadge>
+              <button
+                v-if="stats.ratelimit_accounts > 0 && !authStore.isAdminObserver"
+                type="button"
+                class="inline-flex cursor-pointer"
+                data-testid="admin-dashboard-ratelimit-accounts-link"
+                @click="goToAccountsStatus('rate_limited')"
+              >
+                <UBadge color="warning" variant="subtle" size="xs">{{ stats.ratelimit_accounts }} {{ t('opsCenter.rateLimited') }}</UBadge>
+              </button>
+              <UBadge v-else-if="stats.ratelimit_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.ratelimit_accounts }} {{ t('opsCenter.rateLimited') }}</UBadge>
+              <button
+                v-if="stats.overload_accounts > 0 && !authStore.isAdminObserver"
+                type="button"
+                class="inline-flex cursor-pointer"
+                data-testid="admin-dashboard-overload-accounts-link"
+                @click="goToAccountsStatus('overloaded')"
+              >
+                <UBadge color="warning" variant="subtle" size="xs">{{ stats.overload_accounts }} {{ t('opsCenter.overloaded') }}</UBadge>
+              </button>
+              <UBadge v-else-if="stats.overload_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.overload_accounts }} {{ t('opsCenter.overloaded') }}</UBadge>
             </template>
             <template v-if="stats.total_accounts > 0" #sub>
               <div class="flex items-center gap-2 pt-0.5">
@@ -241,6 +268,124 @@
           <DashboardQuickLinks :items="quickLinks" :label="t('admin.dashboard.quickActions')" />
         </section>
 
+        <!-- #1237/#1236: Cached Upstream Balance & Anomalies Summary (non-observer admins only) -->
+        <section
+          v-if="showUpstreamBalanceCard && upstreamOverview"
+          class="rounded-xl bg-default p-4 ring-1 ring-default sm:p-5"
+          data-testid="admin-dashboard-upstream-balance"
+          :aria-label="t('admin.dashboard.upstreamBalance.title')"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <h2 class="text-sm font-semibold text-highlighted">
+                  {{ t('admin.dashboard.upstreamBalance.title') }}
+                </h2>
+                <UBadge color="neutral" variant="subtle" size="xs" class="tabular-nums">
+                  {{ t('admin.dashboard.upstreamBalance.withBalanceCount', { count: upstreamOverview.with_balance }) }}
+                </UBadge>
+              </div>
+              <p class="mt-0.5 text-xs text-muted">
+                {{ t('admin.dashboard.upstreamBalance.subtitle') }}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="upstreamOverview.failed > 0 || upstreamOverview.open_alerts > 0 || upstreamOverview.rate_changes_24h > 0"
+                size="xs"
+                color="error"
+                variant="soft"
+                trailing-icon="i-lucide-arrow-right"
+                :to="{ path: '/admin/accounts', query: { status: 'anomalous' } }"
+                data-testid="admin-dashboard-upstream-anomalies-btn"
+              >
+                {{ t('admin.dashboard.upstreamBalance.viewAnomalies') }}
+              </UButton>
+              <UButton
+                size="xs"
+                color="primary"
+                variant="soft"
+                trailing-icon="i-lucide-arrow-right"
+                :to="{ path: '/admin/accounts', query: { has_upstream_balance: '1' } }"
+                data-testid="admin-dashboard-upstream-accounts-btn"
+              >
+                {{ t('admin.dashboard.upstreamBalance.viewAccounts') }}
+              </UButton>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                trailing-icon="i-lucide-external-link"
+                to="/admin/accounts/upstream-ops"
+                data-testid="admin-dashboard-upstream-monitor-btn"
+              >
+                {{ t('admin.dashboard.upstreamBalance.viewMonitor') }}
+              </UButton>
+            </div>
+          </div>
+
+          <div
+            v-if="upstreamOverview.currencies.length > 0"
+            class="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+            data-testid="admin-dashboard-upstream-currencies"
+          >
+            <RouterLink
+              v-for="item in upstreamOverview.currencies"
+              :key="item.unit"
+              :to="{ path: '/admin/accounts', query: { has_upstream_balance: '1' } }"
+              class="flex min-w-0 flex-col rounded-lg bg-elevated/60 px-3 py-2.5 ring-1 ring-inset ring-default transition-colors hover:bg-elevated"
+            >
+              <span class="text-[11px] font-medium uppercase tracking-wide text-muted">{{ item.unit || 'USD' }}</span>
+              <span class="mt-0.5 text-base font-semibold tabular-nums text-highlighted">
+                {{ formatUpstreamCurrency(item.unit, item.total) }}
+              </span>
+              <span class="mt-0.5 text-[11px] tabular-nums text-muted">
+                {{ t('admin.dashboard.upstreamBalance.withBalanceCount', { count: item.accounts }) }}
+              </span>
+            </RouterLink>
+          </div>
+          <p v-else class="mt-3 text-xs text-muted">
+            {{ t('admin.dashboard.upstreamBalance.noBalanceData') }}
+          </p>
+
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            <UBadge color="success" variant="subtle" size="xs" class="tabular-nums">
+              {{ t('admin.dashboard.upstreamBalance.healthyCount', { count: upstreamOverview.healthy }) }}
+            </UBadge>
+            <UBadge v-if="upstreamOverview.stale > 0" color="warning" variant="subtle" size="xs" class="tabular-nums">
+              {{ t('admin.dashboard.upstreamBalance.staleCount', { count: upstreamOverview.stale }) }}
+            </UBadge>
+            <RouterLink
+              v-if="upstreamOverview.failed > 0"
+              :to="{ path: '/admin/accounts', query: { status: 'rate_probe_failed' } }"
+              class="inline-flex"
+            >
+              <UBadge color="error" variant="subtle" size="xs" class="tabular-nums">
+                {{ t('admin.dashboard.upstreamBalance.failedCount', { count: upstreamOverview.failed }) }}
+              </UBadge>
+            </RouterLink>
+            <RouterLink
+              v-if="upstreamOverview.open_alerts > 0"
+              to="/admin/accounts/upstream-ops"
+              class="inline-flex"
+            >
+              <UBadge color="error" variant="subtle" size="xs" class="tabular-nums">
+                {{ t('admin.dashboard.upstreamBalance.openAlertsCount', { count: upstreamOverview.open_alerts }) }}
+              </UBadge>
+            </RouterLink>
+            <RouterLink
+              v-if="upstreamOverview.rate_changes_24h > 0"
+              to="/admin/accounts/upstream-ops"
+              class="inline-flex"
+            >
+              <UBadge color="warning" variant="subtle" size="xs" class="tabular-nums">
+                {{ t('admin.dashboard.upstreamBalance.rateChanges24h', { count: upstreamOverview.rate_changes_24h }) }}
+              </UBadge>
+            </RouterLink>
+          </div>
+        </section>
+
         <!-- Charts: trend first (HomeChart), then the model table, then the per-user trend -->
         <DashboardChartCard
           class="admin-trend-card"
@@ -302,10 +447,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
+import { getOverview as getUpstreamMonitorOverview, type UpstreamMonitorOverview } from '@/api/admin/upstreamMonitor'
 import type {
   DashboardStats,
   TrendDataPoint,
@@ -359,6 +505,7 @@ const ticketNotificationStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 interface AdminDashboardCache {
   stats: DashboardStats
+  upstreamOverview?: UpstreamMonitorOverview | null
   trend?: TrendDataPoint[]
   models?: ModelStat[]
   userTrend?: UserUsageTrendPoint[]
@@ -403,6 +550,21 @@ const cachedRangeMatches = Boolean(
 )
 
 const stats = ref<DashboardStats | null>(cachedDashboard?.stats ?? null)
+const upstreamOverview = ref<UpstreamMonitorOverview | null>(
+  authStore.isAdminObserver ? null : (cachedDashboard?.upstreamOverview ?? null)
+)
+const showUpstreamBalanceCard = computed(() => {
+  if (authStore.isAdminObserver || !upstreamOverview.value) return false
+  const ov = upstreamOverview.value
+  return (
+    ov.with_balance > 0 ||
+    ov.currencies.length > 0 ||
+    ov.failed > 0 ||
+    ov.stale > 0 ||
+    ov.open_alerts > 0 ||
+    ov.rate_changes_24h > 0
+  )
+})
 const manualRefreshing = ref(false)
 const loading = ref(false)
 const dashboardError = ref(false)
@@ -484,6 +646,7 @@ const showRankingLoading = useDelayedLoading(rankingLoading, {
 })
 
 let overviewLoadSeq = 0
+let upstreamOverviewSeq = 0
 let chartLoadSeq = 0
 let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
@@ -505,6 +668,10 @@ const persistDashboardCache = (
   const next: AdminDashboardCache = existingMatchesDefault
     ? { ...existing!, stats: nextStats }
     : { stats: nextStats }
+
+  if (!authStore.isAdminObserver && patch.upstreamOverview !== undefined) {
+    next.upstreamOverview = patch.upstreamOverview
+  }
 
   if (sectionRangeKey !== undefined) {
     if (sectionRangeKey !== defaultRangeKey) return
@@ -839,6 +1006,18 @@ const formatDuration = (value: number | null | undefined): string => {
   return `${Math.round(safeMs)}ms`
 }
 
+const formatUpstreamCurrency = (unit: string, value: number): string => {
+  const safe = toFiniteNumber(value)
+  const formatted = Math.abs(safe) >= 1000
+    ? safe.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : safe.toFixed(2)
+  const upper = (unit || 'USD').trim().toUpperCase()
+  if (upper === 'USD') return `$${formatted}`
+  if (upper === 'CNY' || upper === 'RMB') return `¥${formatted}`
+  if (upper === 'EUR') return `€${formatted}`
+  return `${formatted} ${upper}`
+}
+
 const goToUserUsage = (item: UserSpendingRankingItem) => {
   void router.push({
     path: '/admin/usage',
@@ -847,6 +1026,13 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
       start_date: startDate.value,
       end_date: endDate.value
     }
+  })
+}
+
+const goToAccountsStatus = (status: string) => {
+  void router.push({
+    path: '/admin/accounts',
+    query: { status }
   })
 }
 
@@ -1092,12 +1278,28 @@ const loadChartData = async (silent = false, forceRefresh = false) => {
   ])
 }
 
+const loadUpstreamOverview = async () => {
+  if (authStore.isAdminObserver) return
+  if (typeof getUpstreamMonitorOverview !== 'function') return
+  const currentSeq = ++upstreamOverviewSeq
+  const cacheGen = getViewCacheGeneration()
+  try {
+    const res = await getUpstreamMonitorOverview()
+    if (currentSeq !== upstreamOverviewSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    upstreamOverview.value = res
+    persistDashboardCache(cacheGen, { upstreamOverview: res })
+  } catch {
+    // Non-blocking supplementary card: never fail the primary dashboard on monitor errors.
+  }
+}
+
 const onRefresh = async () => {
   manualRefreshing.value = true
   try {
     await Promise.all([
       loadDashboardOverview(false, true),
-      loadChartData(false, true)
+      loadChartData(false, true),
+      loadUpstreamOverview()
     ])
   } finally {
     manualRefreshing.value = false
@@ -1107,6 +1309,7 @@ const onRefresh = async () => {
 onMounted(() => {
   void refreshBatchImageAccess()
   void loadDashboardStats(Boolean(stats.value))
+  void loadUpstreamOverview()
 })
 </script>
 

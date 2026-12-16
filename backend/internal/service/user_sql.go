@@ -311,7 +311,7 @@ func ListUsersByIDsSQL(ctx context.Context, exec UserSQLExecutor, ids []int64) (
 	return out, nil
 }
 
-// ListUsersByIDsCompactSQL batch-fetches minimal user fields (id, email, username, deleted_at),
+// ListUsersByIDsCompactSQL batch-fetches minimal user fields (id, email, username, balance, subsite_id, deleted_at),
 // honoring mixins.IsSkipSoftDelete(ctx).
 func ListUsersByIDsCompactSQL(ctx context.Context, exec UserSQLExecutor, ids []int64) (out map[int64]*User, err error) {
 	out = make(map[int64]*User)
@@ -327,7 +327,7 @@ func ListUsersByIDsCompactSQL(ctx context.Context, exec UserSQLExecutor, ids []i
 		for i, id := range chunk {
 			args[i] = id
 		}
-		query := `SELECT id, email, username, deleted_at FROM users WHERE id IN (` + userSQLPlaceholders(1, len(chunk)) + `)`
+		query := `SELECT id, email, username, balance, subsite_id, deleted_at FROM users WHERE id IN (` + userSQLPlaceholders(1, len(chunk)) + `)`
 		if sd != "" {
 			query += ` AND ` + sd
 		}
@@ -338,11 +338,16 @@ func ListUsersByIDsCompactSQL(ctx context.Context, exec UserSQLExecutor, ids []i
 		for rows.Next() {
 			var (
 				u         User
+				subsiteID stdsql.NullInt64
 				deletedAt stdsql.NullTime
 			)
-			if scanErr := rows.Scan(&u.ID, &u.Email, &u.Username, &deletedAt); scanErr != nil {
+			if scanErr := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Balance, &subsiteID, &deletedAt); scanErr != nil {
 				_ = rows.Close()
 				return nil, scanErr
+			}
+			if subsiteID.Valid {
+				sid := subsiteID.Int64
+				u.SubsiteID = &sid
 			}
 			if deletedAt.Valid {
 				t := deletedAt.Time

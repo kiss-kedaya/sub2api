@@ -854,10 +854,12 @@ type UsageLog struct {
 
 // UsageUserSummary is the minimum user identity needed by usage list rows.
 type UsageUserSummary struct {
-	ID        int64      `json:"id"`
-	Email     string     `json:"email"`
-	Username  string     `json:"username,omitempty"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	ID           int64      `json:"id"`
+	Email        string     `json:"email"`
+	Username     string     `json:"username,omitempty"`
+	Balance      *float64   `json:"balance,omitempty"`
+	BonusBalance *float64   `json:"bonus_balance,omitempty"`
+	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
 }
 
 // UsageAPIKeySummary is the minimum API key identity needed by usage list rows.
@@ -968,8 +970,9 @@ type UsageCleanupTask struct {
 // AccountSummary is a minimal account info for usage log display.
 // It intentionally excludes sensitive fields like Credentials, Proxy, etc.
 type AccountSummary struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	UpstreamHost string `json:"upstream_host,omitempty"`
 }
 
 type Setting struct {
