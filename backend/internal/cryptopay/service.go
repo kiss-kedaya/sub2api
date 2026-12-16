@@ -398,6 +398,25 @@ func (s *Service) notifyUserCredited(userID int64) {
 	}
 }
 
+func (s *Service) lookupDepositUserID(ctx context.Context, chain, txHash string, logIndex int) int64 {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	var uid int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(o.user_id, a.user_id, 0)
+		  FROM deposit_transactions d
+		  LEFT JOIN payment_orders o ON o.id = d.order_id
+		  LEFT JOIN deposit_addresses a
+		    ON ((a.chain IN ('evm', d.chain) AND d.chain <> 'solana' AND lower(a.address) = lower(d.to_address))
+		        OR (a.chain = 'solana' AND d.chain = 'solana' AND a.address = d.to_address))
+		 WHERE d.chain = $1 AND d.tx_hash = $2 AND d.log_index = $3
+		 LIMIT 1`, chain, strings.ToLower(txHash), logIndex).Scan(&uid); err != nil {
+		return 0
+	}
+	return uid
+}
+
 // NewService builds the facade and starts the scan worker when enabled.
 func NewService(
 	db *sql.DB,
@@ -805,6 +824,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		}
 		if !revoked {
 			return false, nil
+		}
+		if uid := s.lookupDepositUserID(ctx, chain, txHash, logIndex); uid > 0 {
+			s.notifyUserCredited(uid)
 		}
 		slog.Warn("[cryptopay] instant deposit credit revoked",
 			"chain", chain, "tx", txHash, "log_index", logIndex, "reason", reason)

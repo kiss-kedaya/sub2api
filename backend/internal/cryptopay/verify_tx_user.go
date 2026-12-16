@@ -3,6 +3,7 @@ package cryptopay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
@@ -19,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -36,14 +39,19 @@ const (
 	userTxVerifyWindow          = time.Minute
 	userTxVerifyMaxPerWindow    = 20
 	userTxVerifyMaxTrackedUsers = 8192
-	userTxVerifyNegCacheTTL     = 3 * time.Second
+	// 2s negative cache stays strictly shorter than the 3s per-user cooldown so
+	// a legitimate user retrying right after cooldown never hits their own stale miss.
+	userTxVerifyNegCacheTTL     = 2 * time.Second
 	userTxVerifyMaxNegCacheSize = 8192
 	userTxVerifySecCacheTTL     = 30 * time.Second
 	userTxVerifyMaxSecCacheSize = 4096
+	userTxVerifyMaxInflightRPC  = 16
 	userTxVerifyRPCTimeout      = 12 * time.Second
 	userTxVerifySecurityTimeout = 10 * time.Second
 	userTxVerifyProcessTimeout  = 20 * time.Second
 	userTxVerifyReadBackTimeout = 5 * time.Second
+
+	walletSecuritySettingKey = "crypto.wallet.security.v1"
 )
 
 var (
@@ -56,7 +64,7 @@ var (
 	ErrUserTxVerifyRPCUnavailable = errors.New("blockchain rpc is temporarily unavailable")
 )
 
-// UserTxVerifyRateLimitError signals that the caller hit the per-user verify-tx rate limit.
+// UserTxVerifyRateLimitError signals that the caller hit per-user or global verify-tx throttling.
 type UserTxVerifyRateLimitError struct {
 	RetryAfterSeconds int
 }
@@ -103,6 +111,11 @@ type userTxVerifyRateEntry struct {
 	timestamps []time.Time
 }
 
+type cachedVerifyRPCPool struct {
+	rawRPC string
+	pool   *rpc.Pool
+}
+
 type userTxVerifyState struct {
 	rateMu sync.Mutex
 	rates  map[int64]*userTxVerifyRateEntry
@@ -112,6 +125,12 @@ type userTxVerifyState struct {
 
 	secMu    sync.Mutex
 	secCache map[string]time.Time
+
+	poolMu         sync.Mutex
+	delegatedPools map[string]cachedVerifyRPCPool
+
+	inflightRPC    atomic.Int32
+	maxInflightRPC int32 // defaults to userTxVerifyMaxInflightRPC when <= 0
 
 	receiptSF singleflight.Group
 	secSF     singleflight.Group
@@ -134,6 +153,26 @@ func (st *userTxVerifyState) clock() time.Time {
 		return st.now()
 	}
 	return time.Now()
+}
+
+func (st *userTxVerifyState) tryAcquireRPCSlot() bool {
+	limit := st.maxInflightRPC
+	if limit <= 0 {
+		limit = userTxVerifyMaxInflightRPC
+	}
+	for {
+		cur := st.inflightRPC.Load()
+		if cur >= limit {
+			return false
+		}
+		if st.inflightRPC.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (st *userTxVerifyState) releaseRPCSlot() {
+	st.inflightRPC.Add(-1)
 }
 
 // allowUser enforces 1 request / 3s AND 20 requests / 1 minute per userID.
@@ -300,10 +339,17 @@ func userConfirmationsAt(head, block, required uint64) uint64 {
 // without waiting for the full-address scanner cycle.
 //
 // Security invariants:
+//   - Per-user rate limit executes right after pure in-memory format checks,
+//     before acquiring wallet mutexes or querying PostgreSQL/RPC.
+//   - Wallet security lock always checks PostgreSQL crypto.wallet.security.v1
+//     directly (even when a v3 shard vault is sealed with st.Ready == false).
 //   - Only transfers to the caller's own active assigned HD EVM address and
-//     trusted watched token contracts are considered.
-//   - Non-existent, unmined, reverted, unwatched, or third-party transactions
-//     all collapse to the identical neutral "not_found_yet" response (zero IDOR).
+//     trusted watched token contracts are considered; all non-owned / unmined /
+//     reverted transactions return identical neutral "not_found_yet" (zero IDOR).
+//   - Final crediting re-verifies canonical block header AFTER finality check
+//     (matching scanner/worker.go) to block multi-node fork races.
+//   - Existing unlinked pending rows whose canonical block/log shifted on reorg
+//     are CAS-updated before crediting so recheckCredited never claws back valid funds.
 //   - Any crediting path (both 0-conf provisional and final) runs a single-block
 //     [block, block] outflow security check first and executes exclusively through
 //     the standard ledger.Ledger + DepositCreditor pipeline (preserving unique
@@ -319,10 +365,20 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 		return nil, ErrUserTxVerifyInvalid
 	}
 
+	// Pure in-memory format validation before consuming rate limit or touching locks/DB.
 	chain := strings.ToLower(strings.TrimSpace(req.Chain))
 	txHash, validHash := normalizeUserVerifyTxHash(req.TxHash)
 	if !validHash {
 		return nil, ErrUserTxVerifyInvalidTxHash
+	}
+	if !IsEVMChain(chain) {
+		return nil, ErrUserTxVerifyInvalidChain
+	}
+
+	// Enforce per-user throttling BEFORE wallet lock / PG security / config DB reads
+	// so spam cannot contend on wallet.Manager.mu or hammer PostgreSQL.
+	if allowed, retryAfter := s.userVerify.allowUser(userID); !allowed {
+		return nil, &UserTxVerifyRateLimitError{RetryAfterSeconds: retryAfter}
 	}
 
 	if err := s.userVerifySecurityGate(ctx); err != nil {
@@ -333,7 +389,7 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	if !cfg.Enabled {
 		return nil, ErrUserTxVerifyDisabled
 	}
-	if !IsEVMChain(chain) || !slices.Contains(cfg.Chains, chain) {
+	if !slices.Contains(cfg.Chains, chain) {
 		return nil, ErrUserTxVerifyInvalidChain
 	}
 
@@ -348,11 +404,6 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	chainCfg, ok := chainScanConfig(chain, confDepth, scanSpan, cfg.ScanConcurrency[chain])
 	if !ok {
 		return nil, ErrUserTxVerifyInvalidChain
-	}
-
-	// Enforce per-user throttling before touching DB/RPC for transaction lookup.
-	if allowed, retryAfter := s.userVerify.allowUser(userID); !allowed {
-		return nil, &UserTxVerifyRateLimitError{RetryAfterSeconds: retryAfter}
 	}
 
 	// Strict ownership boundary: load only THIS caller's active HD EVM addresses.
@@ -370,17 +421,18 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 		return neutral, nil
 	}
 
-	// Fast DB short-circuit for already-resolved transfers belonging to this user.
+	// Load any existing DB rows for this caller & tx_hash so we can:
+	//   1) CAS-sync pending rows whose canonical block/log shifted on reorg,
+	//   2) skip redundant processing for individual logs already settled in DB,
+	//   3) gracefully fall back to already_credited if RPC is temporarily down
+	//      or the old receipt was pruned.
+	// Crucially, we NEVER short-circuit BEFORE checking the on-chain receipt:
+	// a multi-log batch transaction may have one already-credited or below_min
+	// log in DB alongside another unscanned valid transfer to the same user.
 	existingRows, err := s.loadUserTxDepositRows(ctx, userID, chain, txHash, ownAddrs, nil)
 	if err != nil {
 		slog.Warn("[cryptopay] user tx verify pre-check failed", "user_id", userID, "chain", chain, "tx", txHash, "cause", rpc.SafeError(err))
 		return nil, ErrUserTxVerifyUnavailable
-	}
-	if res, done := summarizeExistingUserTxRows(existingRows, chain, txHash, chainCfg.Confirmations, cfg.CreditMinAmount); done {
-		if res.Status == UserTxVerifyStatusAlreadyCredited {
-			s.notifyUserCredited(userID)
-		}
-		return res, nil
 	}
 
 	// Chain-level negative cache & singleflight keyed by (chain, tx_hash).
@@ -388,14 +440,26 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	// filtering happens strictly outside singleflight per caller.
 	flightKey := chain + "|" + txHash
 	if s.userVerify.isNegCached(flightKey) {
+		if res, ok := summarizeAlreadyCreditedUserTxRows(existingRows, chain, txHash, chainCfg.Confirmations); ok {
+			s.notifyUserCredited(userID)
+			return res, nil
+		}
 		return neutral, nil
 	}
 
-	snapshot, err := s.loadVerifiedTxSnapshot(ctx, flightKey, chain, chainCfg, txHash)
+	snapshot, err := s.loadVerifiedTxSnapshot(ctx, flightKey, chain, chainCfg, cfg, txHash)
 	if err != nil {
+		if res, ok := summarizeAlreadyCreditedUserTxRows(existingRows, chain, txHash, chainCfg.Confirmations); ok {
+			s.notifyUserCredited(userID)
+			return res, nil
+		}
 		return nil, err
 	}
 	if snapshot == nil || snapshot.notFound {
+		if res, ok := summarizeAlreadyCreditedUserTxRows(existingRows, chain, txHash, chainCfg.Confirmations); ok {
+			s.notifyUserCredited(userID)
+			return res, nil
+		}
 		return neutral, nil
 	}
 
@@ -440,8 +504,39 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 		confs = chainCfg.Confirmations
 	}
 
+	// Determine which matched logs still need ledger processing vs are already
+	// settled in DB (credited non-revoked, or ignored on the same canonical block).
+	settledByLog := make(map[int]userTxDepositRow, len(existingRows))
+	for _, r := range existingRows {
+		if r.status == "credited" && !r.revokedAt.Valid {
+			settledByLog[r.logIndex] = r
+		} else if r.status == "ignored" && r.blockNumber == int64(snapshot.blockNumber) && strings.EqualFold(r.blockHash, snapshot.blockHash) {
+			settledByLog[r.logIndex] = r
+		}
+	}
+	var toProcess []matchedTransfer
+	for _, item := range matched {
+		if _, settled := settledByLog[item.transfer.LogIndex]; !settled {
+			toProcess = append(toProcess, item)
+		}
+	}
+	if len(toProcess) == 0 {
+		matchedExisting := make([]userTxDepositRow, 0, len(matchedLogs))
+		for _, idx := range matchedLogs {
+			if row, ok := settledByLog[idx]; ok {
+				matchedExisting = append(matchedExisting, row)
+			}
+		}
+		result := buildUserVerifyResultFromRows(matchedExisting, chain, txHash, confs, chainCfg.Confirmations, cfg.CreditMinAmount, 0)
+		if result.Status == UserTxVerifyStatusAlreadyCredited {
+			s.notifyUserCredited(userID)
+		}
+		return result, nil
+	}
+
 	// Any credit (final or 0-conf provisional) MUST pass single-block [block, block]
-	// outflow security scanning first. Failure fails closed to pending-only.
+	// outflow security scanning bound to this verified canonical block first.
+	// Transient scanner failure fails closed to pending-only.
 	wantCredit := snapshot.final || cfg.InstantCreditOn()
 	securityOK := false
 	if wantCredit {
@@ -463,7 +558,23 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 
 	newlyCredited := 0
 	var lastProcessErr error
-	for _, item := range matched {
+	for _, item := range toProcess {
+		// If an earlier scan recorded this transfer as pending at a now-orphaned
+		// block/log_index, CAS-sync its canonical (block_number, block_hash, log_index)
+		// before crediting so recheckCredited will never falsely claw back valid funds.
+		canCreditItem, syncErr := s.syncReincludedPendingRow(processCtx, existingRows, item.transfer, item.decimals)
+		if syncErr != nil {
+			lastProcessErr = syncErr
+			slog.Warn("[cryptopay] user tx verify pending reorg sync failed",
+				"user_id", userID, "chain", chain, "tx", txHash, "log_index", item.transfer.LogIndex, "cause", rpc.SafeError(syncErr))
+			continue
+		}
+		if !canCreditItem {
+			// A prior linked/conflicting order exists on the old log identity; leave
+			// untouched for reconcile/manual reconciliation instead of minting twice.
+			continue
+		}
+
 		if snapshot.final && securityOK {
 			credited, pErr := processor.Process(processCtx, item.transfer, item.decimals)
 			if pErr != nil {
@@ -533,7 +644,17 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	return result, nil
 }
 
+// userVerifySecurityGate enforces BOTH in-memory/wallet security status AND a
+// direct PostgreSQL read of crypto.wallet.security.v1. On sealed v3 shard
+// vaults (where wallet.Status reports Ready=false and skips reading the
+// security snapshot), this guarantees a persisted security lock is NEVER bypassed.
 func (s *Service) userVerifySecurityGate(ctx context.Context) error {
+	if s.securityPaused.Load() {
+		return ErrUserTxVerifySecurityLocked
+	}
+	if err := s.checkPersistedWalletSecurityLock(ctx); err != nil {
+		return err
+	}
 	if err := s.depositConfirmGate(ctx); err != nil {
 		if errors.Is(err, ErrDepositConfirmSecurityLocked) {
 			return ErrUserTxVerifySecurityLocked
@@ -541,6 +662,57 @@ func (s *Service) userVerifySecurityGate(ctx context.Context) error {
 		return ErrUserTxVerifyUnavailable
 	}
 	return nil
+}
+
+func (s *Service) checkPersistedWalletSecurityLock(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return ErrUserTxVerifyUnavailable
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, walletSecuritySettingKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		slog.Warn("[cryptopay] user tx verify failed to read persisted wallet security lock", "cause", rpc.SafeError(err))
+		return ErrUserTxVerifyUnavailable
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	locked, parseErr := parseWalletSecurityLocked(raw)
+	if parseErr != nil {
+		slog.Warn("[cryptopay] user tx verify persisted wallet security snapshot unreadable; failing closed", "cause", parseErr)
+		return ErrUserTxVerifySecurityLocked
+	}
+	if locked {
+		return ErrUserTxVerifySecurityLocked
+	}
+	return nil
+}
+
+func parseWalletSecurityLocked(raw string) (bool, error) {
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+		Locked  *bool           `json:"locked"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		return true, err
+	}
+	if len(envelope.Payload) > 0 {
+		var payload struct {
+			Locked bool `json:"locked"`
+		}
+		if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
+			return true, err
+		}
+		return payload.Locked, nil
+	}
+	if envelope.Locked != nil {
+		return *envelope.Locked, nil
+	}
+	return true, errors.New("wallet security snapshot missing payload")
 }
 
 func (s *Service) loadUserActiveEVMAddresses(ctx context.Context, userID int64) (map[string]struct{}, error) {
@@ -567,6 +739,11 @@ type userTxDepositRow struct {
 	provisional   bool
 	revokedAt     sql.NullTime
 	credited      float64
+	blockNumber   int64
+	blockHash     string
+	orderID       sql.NullInt64
+	fromAddress   string
+	toAddress     string
 }
 
 func (s *Service) loadUserTxDepositRows(
@@ -592,7 +769,9 @@ func (s *Service) loadUserTxDepositRows(
 	}
 	query := `
 		SELECT d.log_index, d.token, d.amount::text, d.status, COALESCE(d.reason, ''),
-		       d.confirmations, d.provisional, d.revoked_at, COALESCE(o.amount, 0)
+		       d.confirmations, d.provisional, d.revoked_at, COALESCE(o.amount, 0),
+		       d.block_number, COALESCE(d.block_hash, ''), d.order_id,
+		       lower(d.from_address), lower(d.to_address)
 		  FROM deposit_transactions d
 		  LEFT JOIN payment_orders o ON o.id = d.order_id AND o.user_id = $3
 		 WHERE d.chain = $1 AND d.tx_hash = $2 AND lower(d.to_address) IN (` + strings.Join(addrPlaceholders, ", ") + `)`
@@ -614,8 +793,11 @@ func (s *Service) loadUserTxDepositRows(
 	var out []userTxDepositRow
 	for rows.Next() {
 		var r userTxDepositRow
-		if err := rows.Scan(&r.logIndex, &r.token, &r.amount, &r.status, &r.reason,
-			&r.confirmations, &r.provisional, &r.revokedAt, &r.credited); err != nil {
+		if err := rows.Scan(
+			&r.logIndex, &r.token, &r.amount, &r.status, &r.reason,
+			&r.confirmations, &r.provisional, &r.revokedAt, &r.credited,
+			&r.blockNumber, &r.blockHash, &r.orderID, &r.fromAddress, &r.toAddress,
+		); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -623,88 +805,202 @@ func (s *Service) loadUserTxDepositRows(
 	return out, rows.Err()
 }
 
-func summarizeExistingUserTxRows(
+// syncReincludedPendingRow ensures a previously observed pending row whose
+// canonical block/log_index shifted after a chain reorg is CAS-updated before
+// crediting (matching scanner/reconcile.go:242-291). Returns canCredit=false
+// only when a prior linked/deterministic order conflicts and requires reconcile.
+func (s *Service) syncReincludedPendingRow(
+	ctx context.Context,
+	existingRows []userTxDepositRow,
+	transfer scanner.Transfer,
+	decimals int,
+) (bool, error) {
+	if len(existingRows) == 0 {
+		return true, nil
+	}
+	// Case 1: existing row at the exact same log_index.
+	for i := range existingRows {
+		r := &existingRows[i]
+		if r.logIndex != transfer.LogIndex {
+			continue
+		}
+		if r.status != "pending" {
+			return true, nil
+		}
+		if r.blockNumber == int64(transfer.BlockNumber) && strings.EqualFold(r.blockHash, transfer.BlockHash) {
+			return true, nil
+		}
+		if r.orderID.Valid {
+			// Linked pending order on a stale block: let reconcile handle safely.
+			return false, nil
+		}
+		result, err := s.db.ExecContext(ctx,
+			`UPDATE deposit_transactions
+			    SET block_number = $1, block_hash = $2, last_attempt_at = NOW()
+			  WHERE chain = $3 AND tx_hash = $4 AND log_index = $5
+			    AND status = 'pending' AND COALESCE(reason, '') = $6 AND order_id IS NULL
+			    AND block_number = $7 AND COALESCE(block_hash, '') = $8`,
+			int64(transfer.BlockNumber), transfer.BlockHash,
+			transfer.Chain, strings.ToLower(transfer.TxHash), r.logIndex,
+			r.reason, r.blockNumber, r.blockHash,
+		)
+		if err != nil {
+			return false, fmt.Errorf("sync reincluded pending block: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if affected <= 0 {
+			// Row changed concurrently (e.g. scanner already moved/credited it); skip to read-back.
+			return false, nil
+		}
+		r.blockNumber = int64(transfer.BlockNumber)
+		r.blockHash = transfer.BlockHash
+		return true, nil
+	}
+
+	// Case 2: no row at transfer.LogIndex, check if a unique unlinked pending row
+	// for the exact same (from, to, token, amount) exists at an older log_index
+	// with a stale block (tx re-mined at a shifted log_index after reorg).
+	wantAmount := decimal.NewFromBigInt(transfer.Amount, -int32(decimals))
+	var matchRow *userTxDepositRow
+	matchCount := 0
+	for i := range existingRows {
+		r := &existingRows[i]
+		if r.status != "pending" {
+			continue
+		}
+		if r.blockNumber == int64(transfer.BlockNumber) && strings.EqualFold(r.blockHash, transfer.BlockHash) {
+			continue
+		}
+		if !strings.EqualFold(r.fromAddress, transfer.From) ||
+			!strings.EqualFold(r.toAddress, transfer.To) ||
+			!strings.EqualFold(r.token, transfer.Token) {
+			continue
+		}
+		rowDec, decErr := decimal.NewFromString(strings.TrimSpace(r.amount))
+		if decErr != nil || !rowDec.Equal(wantAmount) {
+			continue
+		}
+		matchRow = r
+		matchCount++
+	}
+	if matchCount == 0 {
+		return true, nil
+	}
+	if matchCount > 1 || matchRow.orderID.Valid {
+		// Ambiguous batch logs or already linked order: defer to reconcile.
+		return false, nil
+	}
+	_, oldTradeNo := ledger.OrderIdentity(transfer.Chain, strings.ToLower(transfer.TxHash), matchRow.logIndex)
+	var oldOrderExists bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM payment_orders WHERE out_trade_no = $1)`, oldTradeNo,
+	).Scan(&oldOrderExists); err != nil {
+		return false, fmt.Errorf("check prior order before relocating pending log: %w", err)
+	}
+	if oldOrderExists {
+		return false, nil
+	}
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE deposit_transactions
+		    SET log_index = $1, block_number = $2, block_hash = $3, last_attempt_at = NOW()
+		  WHERE chain = $4 AND tx_hash = $5 AND log_index = $6
+		    AND status = 'pending' AND COALESCE(reason, '') = $7 AND order_id IS NULL
+		    AND block_number = $8 AND COALESCE(block_hash, '') = $9`,
+		transfer.LogIndex, int64(transfer.BlockNumber), transfer.BlockHash,
+		transfer.Chain, strings.ToLower(transfer.TxHash), matchRow.logIndex,
+		matchRow.reason, matchRow.blockNumber, matchRow.blockHash,
+	)
+	if err != nil {
+		return false, fmt.Errorf("relocate reincluded pending log: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected <= 0 {
+		return false, nil
+	}
+	matchRow.logIndex = transfer.LogIndex
+	matchRow.blockNumber = int64(transfer.BlockNumber)
+	matchRow.blockHash = transfer.BlockHash
+	return true, nil
+}
+
+// aggregateRowAmounts sums token amounts across rows when every row shares the
+// same display token symbol; otherwise falls back to the first row's amount.
+func aggregateRowAmounts(chain string, rows []userTxDepositRow) (symbol, amount string) {
+	if len(rows) == 0 {
+		return "", ""
+	}
+	firstSym := tokenSymbol(chain, rows[0].token)
+	sum := decimal.Zero
+	sameToken := true
+	for _, r := range rows {
+		if tokenSymbol(chain, r.token) != firstSym {
+			sameToken = false
+			break
+		}
+		d, err := decimal.NewFromString(strings.TrimSpace(r.amount))
+		if err != nil {
+			sameToken = false
+			break
+		}
+		sum = sum.Add(d)
+	}
+	if sameToken {
+		return firstSym, trimDecimalZeros(sum.String())
+	}
+	return firstSym, trimDecimalZeros(rows[0].amount)
+}
+
+// summarizeAlreadyCreditedUserTxRows provides a read-only DB fallback ONLY when
+// on-chain RPC is unavailable or an old receipt has been pruned, and every
+// recorded row for this caller is already credited (no pending/ignored rows).
+func summarizeAlreadyCreditedUserTxRows(
 	rows []userTxDepositRow,
 	chain, txHash string,
 	requiredConfs uint64,
-	minAmount float64,
 ) (*UserDepositTxVerifyResult, bool) {
 	if len(rows) == 0 {
 		return nil, false
 	}
-	// If any row is still pending, proceed to live RPC verification so we can
-	// immediately credit it if now final or 0-conf eligible.
+	var creditedRows []userTxDepositRow
+	var creditedSum float64
+	var anyProvisional bool
+	var maxConfs uint64
 	for _, r := range rows {
-		if r.status == "pending" {
+		if r.status != "credited" || r.revokedAt.Valid {
 			return nil, false
 		}
-	}
-	var creditedSum float64
-	var anyCredited, anyProvisional bool
-	var maxConfs uint64
-	var firstToken, firstAmount string
-	for _, r := range rows {
-		if r.status == "credited" && !r.revokedAt.Valid {
-			anyCredited = true
-			creditedSum += r.credited
-			if r.provisional {
-				anyProvisional = true
-			}
-			if r.confirmations > 0 && uint64(r.confirmations) > maxConfs {
-				maxConfs = uint64(r.confirmations)
-			}
-			if firstToken == "" {
-				firstToken = tokenSymbol(chain, r.token)
-				firstAmount = trimDecimalZeros(r.amount)
-			}
+		creditedRows = append(creditedRows, r)
+		creditedSum += r.credited
+		if r.provisional {
+			anyProvisional = true
+		}
+		if r.confirmations > 0 && uint64(r.confirmations) > maxConfs {
+			maxConfs = uint64(r.confirmations)
 		}
 	}
-	if anyCredited {
-		if !anyProvisional && maxConfs < requiredConfs {
-			maxConfs = requiredConfs
-		}
-		return &UserDepositTxVerifyResult{
-			Status:                UserTxVerifyStatusAlreadyCredited,
-			Chain:                 chain,
-			TxHash:                txHash,
-			Token:                 firstToken,
-			Amount:                firstAmount,
-			Credited:              creditedSum,
-			Provisional:           anyProvisional,
-			Confirmations:         maxConfs,
-			RequiredConfirmations: requiredConfs,
-		}, true
+	if len(creditedRows) == 0 {
+		return nil, false
 	}
-	for _, r := range rows {
-		if r.status == "ignored" && r.reason == ledger.ReasonBelowMin {
-			return &UserDepositTxVerifyResult{
-				Status:    UserTxVerifyStatusBelowMin,
-				Chain:     chain,
-				TxHash:    txHash,
-				Token:     tokenSymbol(chain, r.token),
-				Amount:    trimDecimalZeros(r.amount),
-				MinAmount: minAmount,
-				Reason:    r.reason,
-			}, true
-		}
+	if !anyProvisional && maxConfs < requiredConfs {
+		maxConfs = requiredConfs
 	}
-	for _, r := range rows {
-		if r.status == "ignored" && r.reason == ledger.ReasonAboveMax {
-			return &UserDepositTxVerifyResult{
-				Status: UserTxVerifyStatusAboveMax,
-				Chain:  chain,
-				TxHash: txHash,
-				Token:  tokenSymbol(chain, r.token),
-				Amount: trimDecimalZeros(r.amount),
-				Reason: r.reason,
-			}, true
-		}
-	}
-	// Revoked / reverted / dead_letter rows are terminal blacklists; return neutral.
+	sym, amt := aggregateRowAmounts(chain, creditedRows)
 	return &UserDepositTxVerifyResult{
-		Status: UserTxVerifyStatusNotFoundYet,
-		Chain:  chain,
-		TxHash: txHash,
+		Status:                UserTxVerifyStatusAlreadyCredited,
+		Chain:                 chain,
+		TxHash:                txHash,
+		Token:                 sym,
+		Amount:                amt,
+		Credited:              creditedSum,
+		Provisional:           anyProvisional,
+		Confirmations:         maxConfs,
+		RequiredConfirmations: requiredConfs,
 	}, true
 }
 
@@ -715,37 +1011,29 @@ func buildUserVerifyResultFromRows(
 	minAmount float64,
 	newlyCredited int,
 ) *UserDepositTxVerifyResult {
+	var creditedRows []userTxDepositRow
+	var pendingRows []userTxDepositRow
 	var creditedSum float64
-	var anyCredited, anyProvisional, anyPending bool
-	var firstCreditedToken, firstCreditedAmount string
-	var firstPendingToken, firstPendingAmount string
+	var anyProvisional bool
 	var belowMinRow, aboveMaxRow *userTxDepositRow
 	for i := range rows {
 		r := &rows[i]
 		switch {
 		case r.status == "credited" && !r.revokedAt.Valid:
-			anyCredited = true
+			creditedRows = append(creditedRows, *r)
 			creditedSum += r.credited
 			if r.provisional {
 				anyProvisional = true
 			}
-			if firstCreditedToken == "" {
-				firstCreditedToken = tokenSymbol(chain, r.token)
-				firstCreditedAmount = trimDecimalZeros(r.amount)
-			}
 		case r.status == "pending":
-			anyPending = true
-			if firstPendingToken == "" {
-				firstPendingToken = tokenSymbol(chain, r.token)
-				firstPendingAmount = trimDecimalZeros(r.amount)
-			}
+			pendingRows = append(pendingRows, *r)
 		case r.status == "ignored" && r.reason == ledger.ReasonBelowMin && belowMinRow == nil:
 			belowMinRow = r
 		case r.status == "ignored" && r.reason == ledger.ReasonAboveMax && aboveMaxRow == nil:
 			aboveMaxRow = r
 		}
 	}
-	if anyCredited {
+	if len(creditedRows) > 0 {
 		status := UserTxVerifyStatusAlreadyCredited
 		if newlyCredited > 0 {
 			if anyProvisional {
@@ -758,25 +1046,27 @@ func buildUserVerifyResultFromRows(
 		if !anyProvisional && confs < requiredConfs {
 			confs = requiredConfs
 		}
+		sym, amt := aggregateRowAmounts(chain, creditedRows)
 		return &UserDepositTxVerifyResult{
 			Status:                status,
 			Chain:                 chain,
 			TxHash:                txHash,
-			Token:                 firstCreditedToken,
-			Amount:                firstCreditedAmount,
+			Token:                 sym,
+			Amount:                amt,
 			Credited:              creditedSum,
 			Provisional:           anyProvisional,
 			Confirmations:         confs,
 			RequiredConfirmations: requiredConfs,
 		}
 	}
-	if anyPending {
+	if len(pendingRows) > 0 {
+		sym, amt := aggregateRowAmounts(chain, pendingRows)
 		return &UserDepositTxVerifyResult{
 			Status:                UserTxVerifyStatusPending,
 			Chain:                 chain,
 			TxHash:                txHash,
-			Token:                 firstPendingToken,
-			Amount:                firstPendingAmount,
+			Token:                 sym,
+			Amount:                amt,
 			Confirmations:         liveConfs,
 			RequiredConfirmations: requiredConfs,
 		}
@@ -809,10 +1099,35 @@ func buildUserVerifyResultFromRows(
 	}
 }
 
+func (s *Service) verifyDepositPool(chain string, cfg CryptoConfig) (*rpc.Pool, error) {
+	if shared := s.livePool(chain); shared != nil && len(shared.Endpoints()) > 0 {
+		return shared, nil
+	}
+	rawRPC := strings.TrimSpace(cfg.RPC[chain])
+	if rawRPC == "" {
+		return nil, errDepositNoRPC
+	}
+	// Delegated instances have empty s.pools; cache one read-only pool per chain
+	// keyed by raw RPC config so 429 cooldowns and backoff survive across requests
+	// and rebuild cleanly whenever the configured endpoint list changes.
+	s.userVerify.poolMu.Lock()
+	defer s.userVerify.poolMu.Unlock()
+	if s.userVerify.delegatedPools == nil {
+		s.userVerify.delegatedPools = make(map[string]cachedVerifyRPCPool, 8)
+	}
+	if cached, ok := s.userVerify.delegatedPools[chain]; ok && cached.rawRPC == rawRPC && cached.pool != nil {
+		return cached.pool, nil
+	}
+	pool := rpc.NewPool(rawRPC)
+	s.userVerify.delegatedPools[chain] = cachedVerifyRPCPool{rawRPC: rawRPC, pool: pool}
+	return pool, nil
+}
+
 func (s *Service) loadVerifiedTxSnapshot(
 	ctx context.Context,
 	flightKey, chain string,
 	chainCfg scanner.ChainConfig,
+	cfg CryptoConfig,
 	txHash string,
 ) (*verifiedTxSnapshot, error) {
 	if err := ctx.Err(); err != nil {
@@ -821,6 +1136,11 @@ func (s *Service) loadVerifiedTxSnapshot(
 	// Detach from a single caller's cancellation so concurrent waiters sharing
 	// the singleflight key are not aborted if one caller closes its tab.
 	resCh := s.userVerify.receiptSF.DoChan(flightKey, func() (any, error) {
+		if !s.userVerify.tryAcquireRPCSlot() {
+			return nil, &UserTxVerifyRateLimitError{RetryAfterSeconds: 2}
+		}
+		defer s.userVerify.releaseRPCSlot()
+
 		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userTxVerifyRPCTimeout)
 		defer cancel()
 		var snap *verifiedTxSnapshot
@@ -828,7 +1148,7 @@ func (s *Service) loadVerifiedTxSnapshot(
 		if s.userVerify.fetchVerifiedTx != nil {
 			snap, err = s.userVerify.fetchVerifiedTx(rpcCtx, chain, chainCfg, txHash)
 		} else {
-			snap, err = s.fetchVerifiedTxOnChain(rpcCtx, chain, chainCfg, txHash)
+			snap, err = s.fetchVerifiedTxOnChain(rpcCtx, chain, chainCfg, cfg, txHash)
 		}
 		if err == nil && snap != nil && snap.notFound {
 			s.userVerify.putNegCache(flightKey)
@@ -851,9 +1171,10 @@ func (s *Service) fetchVerifiedTxOnChain(
 	ctx context.Context,
 	chain string,
 	chainCfg scanner.ChainConfig,
+	cfg CryptoConfig,
 	txHash string,
 ) (*verifiedTxSnapshot, error) {
-	basePool, err := s.depositPool(chain)
+	basePool, err := s.verifyDepositPool(chain, cfg)
 	if err != nil {
 		return nil, ErrUserTxVerifyRPCUnavailable
 	}
@@ -890,6 +1211,22 @@ func (s *Service) fetchVerifiedTxOnChain(
 	if finalErr != nil {
 		// Fail closed on finality: never claim final when safe/finalized check failed.
 		final = false
+	}
+	if finalErr == nil && final {
+		// Re-verify canonical block header AFTER finality check (mirroring
+		// scanner/worker.go:2414-2422) so a multi-node RPC polling fork race can
+		// never permanently credit an orphan block with provisional=false.
+		recheckTime, recheckErr := scanner.VerifyCanonicalBlockTimestamp(ctx, pool, receipt)
+		if recheckErr != nil {
+			if errors.Is(recheckErr, scanner.ErrNonCanonicalBlock) {
+				return &verifiedTxSnapshot{notFound: true}, nil
+			}
+			slog.Warn("[cryptopay] user tx verify post-finality canonical check failed; deferring finality",
+				"chain", chain, "tx", txHash, "cause", rpc.SafeError(recheckErr))
+			final = false
+		} else {
+			blockTime = recheckTime
+		}
 	}
 	return &verifiedTxSnapshot{
 		pool:        pool,

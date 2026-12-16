@@ -1857,5 +1857,6 @@ func (s *Service) creditBoundSharedOrder(
 		return fmt.Errorf("commit finalize shared order: %w", err)
 	}
 	s.invalidateSharedAddrCache(order.chain)
+	s.notifyUserCredited(order.userID)
 	return nil
 }

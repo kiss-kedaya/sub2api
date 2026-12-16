@@ -456,8 +456,20 @@ export function createMockApi(now = new Date()) {
     provisional?: boolean
     confirmations?: number
     required_confirmations?: number
+    block_number?: number
     created_at: string
   }> = []
+  const buildDemoSeededDepositHistory = () => [
+    // 0.5 ETH at the quoted $3210.12, credited at the settlement
+    // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
+    { chain: 'ethereum', tx_hash: '0x' + 'a1'.repeat(32), token: 'ETH', amount: '0.5', status: 'credited',
+      credited: 10753.902, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
+    { chain: 'bsc', tx_hash: '0x' + 'b2'.repeat(32), token: 'BNB', amount: '1.25', status: 'pending',
+      credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
+      created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
+    { chain: 'ethereum', tx_hash: '0x' + 'c3'.repeat(32), token: 'USDT', amount: '100', status: 'credited',
+      credited: 670, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 55 * 60_000).toISOString() }
+  ]
   const customUsageAccount = (id: number) => {
     const account = data.adminAccounts.find(item => item.id === id)
     if (!account) throw new PreviewError(404, '本地演示账号不存在')
@@ -3460,19 +3472,8 @@ export function createMockApi(now = new Date()) {
           if (!found) throw new PreviewError(404, '本地演示共享订单不存在')
           return { data: toUserSharedOrder(found) }
         }
-        const demoDepositHistory = [
-          // 0.5 ETH at the quoted $3210.12, credited at the settlement
-          // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
-          { chain: 'ethereum', tx_hash: '0x' + 'a1'.repeat(32), token: 'ETH', amount: '0.5', status: 'credited',
-            credited: 10753.902, credited_known: true, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
-          { chain: 'bsc', tx_hash: '0x' + 'b2'.repeat(32), token: 'BNB', amount: '1.25', status: 'pending',
-            credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
-            created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
-          { chain: 'ethereum', tx_hash: '0x' + 'c3'.repeat(32), token: 'USDT', amount: '100', status: 'credited',
-            credited: 670, credited_known: true, created_at: new Date(Date.now() - 55 * 60_000).toISOString() }
-        ]
         if (path === '/api/v1/crypto/deposit-history') {
-          return { data: [...demoVerifiedDepositHistory, ...demoDepositHistory] }
+          return { data: [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()] }
         }
         if (path === '/api/v1/crypto/deposit-network-status') {
           const baseMs = Math.max(now.getTime(), Date.now())
@@ -4139,18 +4140,32 @@ export function createMockApi(now = new Date()) {
         if (!enabledEvmChains.has(chain)) {
           throw new PreviewError(400, '不支持或未启用的充值网络')
         }
-        const existingVerified = demoVerifiedDepositHistory.find(row => row.chain === chain && row.tx_hash === txHash)
-        if (existingVerified) {
+        const existingDeposit = [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()].find(
+          row => row.chain === chain && row.tx_hash.toLowerCase() === txHash
+        )
+        if (existingDeposit) {
+          const reqConfs = existingDeposit.required_confirmations ?? (chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3)
+          if (existingDeposit.status === 'pending') {
+            return {
+              status: 'pending',
+              chain,
+              tx_hash: txHash,
+              token: existingDeposit.token,
+              amount: existingDeposit.amount,
+              confirmations: existingDeposit.confirmations ?? 1,
+              required_confirmations: reqConfs,
+            }
+          }
           return {
             status: 'already_credited',
             chain,
             tx_hash: txHash,
-            token: existingVerified.token,
-            amount: existingVerified.amount,
-            credited: existingVerified.credited,
-            provisional: Boolean(existingVerified.provisional),
-            confirmations: existingVerified.confirmations ?? 3,
-            required_confirmations: existingVerified.required_confirmations ?? 3,
+            token: existingDeposit.token,
+            amount: existingDeposit.amount,
+            credited: existingDeposit.credited,
+            provisional: Boolean(existingDeposit.provisional),
+            confirmations: existingDeposit.confirmations ?? reqConfs,
+            required_confirmations: reqConfs,
           }
         }
         if (txHash.endsWith('0000')) {

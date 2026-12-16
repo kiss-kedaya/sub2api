@@ -149,16 +149,6 @@ func (c *authCurrentUserCache) putWithVersion(userID int64, value *currentUserRe
 	}
 }
 
-// delete removes a single user's cached entry immediately.
-func (c *authCurrentUserCache) delete(userID int64) {
-	if c == nil || userID <= 0 {
-		return
-	}
-	c.mu.Lock()
-	delete(c.entries, userID)
-	c.mu.Unlock()
-}
-
 // clear drops all cached /auth/me entries immediately (called when subsite state invalidates).
 func (c *authCurrentUserCache) clear() {
 	if c == nil {

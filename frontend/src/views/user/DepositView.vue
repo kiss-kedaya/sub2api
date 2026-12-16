@@ -205,18 +205,21 @@
               class="mt-5 rounded-xl border border-default bg-elevated/35 transition-colors"
               data-testid="deposit-verify-tx-card"
             >
-              <button
+              <UButton
                 type="button"
-                class="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-elevated/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                color="neutral"
+                variant="ghost"
+                block
                 :aria-expanded="verifyPanelOpen"
+                class="h-auto w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-elevated/60"
                 data-testid="deposit-verify-tx-toggle"
                 @click="toggleVerifyPanel"
               >
-                <span class="flex min-w-0 items-start gap-2.5">
+                <span class="flex min-w-0 flex-1 items-start gap-2.5 text-left">
                   <span class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
                     <UIcon name="i-lucide-zap" class="size-4" aria-hidden="true" />
                   </span>
-                  <span class="min-w-0">
+                  <span class="min-w-0 flex-1">
                     <span class="block text-sm font-semibold text-highlighted">{{ t('deposit.verifyTx.toggleTitle') }}</span>
                     <span class="mt-0.5 block text-xs leading-relaxed text-muted">{{ t('deposit.verifyTx.toggleHint') }}</span>
                   </span>
@@ -227,7 +230,7 @@
                   :class="verifyPanelOpen ? 'rotate-180' : ''"
                   aria-hidden="true"
                 />
-              </button>
+              </UButton>
 
               <div
                 v-if="verifyPanelOpen"
@@ -683,6 +686,7 @@ const canPollHistory = computed(() =>
 )
 let disposed = false
 let historyInFlight = false
+let historyAbortController: AbortController | null = null
 let historyConsecutiveErrors = 0
 let fastPollUntil = 0
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -771,8 +775,9 @@ watch(
 const verifyResultCardClass = computed(() => {
   switch (verifyResult.value?.status) {
     case 'credited':
-    case 'already_credited':
       return 'border-success/35 bg-success/10'
+    case 'already_credited':
+      return verifyResult.value?.provisional ? 'border-primary/35 bg-primary/10' : 'border-success/35 bg-success/10'
     case 'provisional':
       return 'border-primary/35 bg-primary/10'
     case 'pending':
@@ -787,8 +792,9 @@ const verifyResultCardClass = computed(() => {
 const verifyResultIcon = computed(() => {
   switch (verifyResult.value?.status) {
     case 'credited':
-    case 'already_credited':
       return 'i-lucide-circle-check'
+    case 'already_credited':
+      return verifyResult.value?.provisional ? 'i-lucide-zap' : 'i-lucide-circle-check'
     case 'provisional':
       return 'i-lucide-zap'
     case 'pending':
@@ -804,8 +810,9 @@ const verifyResultIcon = computed(() => {
 const verifyResultIconClass = computed(() => {
   switch (verifyResult.value?.status) {
     case 'credited':
-    case 'already_credited':
       return 'text-success'
+    case 'already_credited':
+      return verifyResult.value?.provisional ? 'text-primary' : 'text-success'
     case 'provisional':
       return 'text-primary'
     case 'pending':
@@ -817,6 +824,14 @@ const verifyResultIconClass = computed(() => {
   }
 })
 
+const verifyPendingConfsMet = computed(() => {
+  const res = verifyResult.value
+  if (!res || res.status !== 'pending') return false
+  const required = res.required_confirmations ?? 0
+  const done = res.confirmations ?? 0
+  return required > 0 && done >= required
+})
+
 const verifyResultTitle = computed(() => {
   const res = verifyResult.value
   if (!res) return ''
@@ -826,9 +841,13 @@ const verifyResultTitle = computed(() => {
     case 'provisional':
       return t('deposit.verifyTx.statusProvisionalTitle', { amount: fmtCredited(res.credited ?? 0) })
     case 'already_credited':
-      return t('deposit.verifyTx.statusAlreadyCreditedTitle', { amount: fmtCredited(res.credited ?? 0) })
+      return res.provisional
+        ? t('deposit.verifyTx.statusAlreadyCreditedProvisionalTitle', { amount: fmtCredited(res.credited ?? 0) })
+        : t('deposit.verifyTx.statusAlreadyCreditedTitle', { amount: fmtCredited(res.credited ?? 0) })
     case 'pending':
-      return t('deposit.verifyTx.statusPendingTitle')
+      return verifyPendingConfsMet.value
+        ? t('deposit.verifyTx.statusPendingReviewTitle')
+        : t('deposit.verifyTx.statusPendingTitle')
     case 'below_min':
       return t('deposit.verifyTx.statusBelowMinTitle', { min: res.min_amount ?? info.value?.min_amount ?? 0 })
     case 'above_max':
@@ -852,9 +871,13 @@ const verifyResultDescription = computed(() => {
     case 'provisional':
       return t('deposit.verifyTx.statusProvisionalDesc', { rawAmount, token, done, required })
     case 'already_credited':
-      return t('deposit.verifyTx.statusAlreadyCreditedDesc', { rawAmount, token })
+      return res.provisional
+        ? t('deposit.verifyTx.statusAlreadyCreditedProvisionalDesc', { rawAmount, token, done, required })
+        : t('deposit.verifyTx.statusAlreadyCreditedDesc', { rawAmount, token })
     case 'pending':
-      return t('deposit.verifyTx.statusPendingDesc', { rawAmount, token, done, required })
+      return verifyPendingConfsMet.value
+        ? t('deposit.verifyTx.statusPendingReviewDesc', { rawAmount, token, done, required })
+        : t('deposit.verifyTx.statusPendingDesc', { rawAmount, token, done, required })
     case 'below_min':
       return t('deposit.verifyTx.statusBelowMinDesc', { rawAmount, token })
     case 'above_max':
@@ -880,12 +903,13 @@ async function submitVerifyTx() {
   verifyResult.value = null
   verifyingTx.value = true
   boostHistoryPolling()
+  const cacheGen = getViewCacheGeneration()
   try {
     const res = await verifyUserDepositTx({
       chain: verifyChain.value,
       tx_hash: trimmedVerifyTxHash.value,
     })
-    if (disposed) return
+    if (disposed || depositBlocked.value || !isViewCacheGenerationCurrent(cacheGen)) return
     verifyResult.value = res
     if (res.status === 'credited' || res.status === 'provisional' || res.status === 'already_credited') {
       invalidateViewCache('user:billing')
@@ -897,13 +921,13 @@ async function submitVerifyTx() {
           appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(res.credited) }))
         }
       }
-      void authStore.refreshUser({ force: true }).catch(() => undefined)
+      void authStore.refreshUser({ force: true, bypassInflight: true }).catch(() => undefined)
       void refreshHistory()
     } else if (res.status === 'pending' || res.status === 'below_min' || res.status === 'above_max') {
       void refreshHistory()
     }
   } catch (error) {
-    if (disposed) return
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     if (isKeyRotationRequiredError(error)) {
       keyRotationDenied.value = true
       invalidateViewCache('user:deposit')
@@ -1425,7 +1449,7 @@ function announceCredited(next: DepositRecord[]) {
     if (announcedVerifyTxHashes.has(txKey)) continue
     appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(r.credited) }))
   }
-  void authStore.refreshUser({ force: true }).catch(() => undefined)
+  void authStore.refreshUser({ force: true, bypassInflight: true }).catch(() => undefined)
 }
 
 function hasActiveConfirmingHistory(): boolean {
@@ -1454,6 +1478,14 @@ function stopPolling() {
   pollTimer = null
 }
 
+function abortHistoryRequest() {
+  if (!historyAbortController) return
+  historyAbortController.abort()
+  historyAbortController = null
+  historyInFlight = false
+  manualRefreshingHistory.value = false
+}
+
 function schedulePoll() {
   stopPolling()
   if (disposed || !canPollHistory.value || document.visibilityState === 'hidden') return
@@ -1471,10 +1503,12 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
   stopPolling()
   historyInFlight = true
   if (options.manual) manualRefreshingHistory.value = true
+  const controller = new AbortController()
+  historyAbortController = controller
   const cacheGen = getViewCacheGeneration()
   try {
-    const next = await getDepositHistory()
-    if (disposed || depositBlocked.value || !isViewCacheGenerationCurrent(cacheGen)) return
+    const next = await getDepositHistory(controller.signal)
+    if (disposed || depositBlocked.value || controller.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     setViewCache(DEPOSIT_HISTORY_CACHE_KEY, next, { generation: cacheGen })
     const hadLoaded = historyLoadedOnce.value
     historyLoadedOnce.value = true
@@ -1492,7 +1526,7 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
     history.value = next
     if (addedKeys.length) markFreshRecords(addedKeys)
   } catch (error) {
-    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (disposed || controller.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     if (isKeyRotationRequiredError(error)) {
       keyRotationDenied.value = true
       invalidateViewCache('user:deposit')
@@ -1501,10 +1535,13 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
       historyConsecutiveErrors = Math.min(historyConsecutiveErrors + 1, HISTORY_ERROR_BACKOFF_MS.length)
     }
   } finally {
-    historyInFlight = false
-    initialHistoryLoading.value = false
-    manualRefreshingHistory.value = false
-    schedulePoll()
+    if (historyAbortController === controller) {
+      historyAbortController = null
+      historyInFlight = false
+      initialHistoryLoading.value = false
+      manualRefreshingHistory.value = false
+      schedulePoll()
+    }
   }
 }
 
@@ -1674,6 +1711,7 @@ watch(depositBlocked, (blocked) => {
   if (blocked) {
     invalidateViewCache('user:deposit')
     stopPolling()
+    abortHistoryRequest()
     stopRateRefresh()
     resetNetworkStatuses()
     clearFreshRecords()
@@ -1720,6 +1758,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('focus', onWindowFocus)
   stopPolling()
+  abortHistoryRequest()
   stopRateRefresh()
   resetNetworkStatuses()
   clearFreshRecords()

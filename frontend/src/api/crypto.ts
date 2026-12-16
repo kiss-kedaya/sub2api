@@ -231,8 +231,8 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
   return statuses
 }
 
-export async function getDepositHistory(): Promise<DepositRecord[]> {
-  const { data } = await apiClient.get('/crypto/deposit-history')
+export async function getDepositHistory(signal?: AbortSignal): Promise<DepositRecord[]> {
+  const { data } = await apiClient.get('/crypto/deposit-history', { signal })
   return data.data ?? []
 }
 

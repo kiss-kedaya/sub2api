@@ -2091,5 +2091,14 @@ describe('local custom usage fixtures', () => {
 
     const duplicate = api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: validHash })
     expect(duplicate).toMatchObject({ status: 'already_credited', tx_hash: validHash })
+
+    // Seeded history entries are also deduplicated (no duplicate credit on already-seeded hashes).
+    const seededCreditedHash = '0x' + 'c3'.repeat(32)
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'ethereum', tx_hash: seededCreditedHash }))
+      .toMatchObject({ status: 'already_credited', chain: 'ethereum', tx_hash: seededCreditedHash, credited: 670 })
+    const seededPendingHash = '0x' + 'b2'.repeat(32)
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: seededPendingHash }))
+      .toMatchObject({ status: 'pending', chain: 'bsc', tx_hash: seededPendingHash, confirmations: 1, required_confirmations: 3 })
+    expect((api.handle('GET', '/api/v1/auth/me', query()) as { balance: number }).balance).toBeCloseTo(afterBalance, 3)
   })
 })
