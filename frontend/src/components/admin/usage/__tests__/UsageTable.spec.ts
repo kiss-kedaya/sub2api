@@ -1748,4 +1748,72 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
 
     wrapper.unmount()
   })
+
+  it('renders user_balance, bonus_balance, upstream_host, and distributed neutral label while hiding them for observers (#1235 & #1240)', () => {
+    const BalanceAccountStub = {
+      props: ['data'],
+      template: `
+        <div>
+          <div v-for="row in data" :key="row.request_id" :data-row="row.request_id">
+            <slot name="cell-user_balance" :row="row" />
+            <slot name="cell-account" :row="row" />
+          </div>
+        </div>
+      `,
+    }
+    const rows = [
+      {
+        ...baseImageRow,
+        request_id: 'self-op-row',
+        is_self_operated: true,
+        account_id: 7001,
+        account: { id: 7001, name: 'SelfOp-Alpha', upstream_host: 'api.vendor.example' },
+        user_summary: { id: 101, email: 'alice@sub.test', balance: 33.5, bonus_balance: 9.25 },
+      },
+      {
+        ...baseImageRow,
+        request_id: 'dist-row',
+        is_self_operated: false,
+        account_id: 0,
+        user_summary: { id: 102, email: 'bob@sub.test', balance: -1.5 },
+      },
+    ]
+
+    const subsiteTable = mount(UsageTable, {
+      props: {
+        data: rows as never,
+        loading: false,
+        columns: [],
+        distributedUpstreamLabel: 'Distributed',
+      },
+      global: { stubs: { DataTable: BalanceAccountStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    const selfRow = subsiteTable.get('[data-row="self-op-row"]')
+    expect(selfRow.get('[data-testid="usage-user-balance"]').text()).toContain('$33.50')
+    expect(selfRow.find('[data-testid="usage-user-bonus-balance"]').exists()).toBe(true)
+    expect(selfRow.text()).toContain('SelfOp-Alpha')
+    expect(selfRow.get('[data-testid="usage-upstream-host"]').text()).toBe('api.vendor.example')
+
+    const distRow = subsiteTable.get('[data-row="dist-row"]')
+    expect(distRow.get('[data-testid="usage-user-balance"]').text()).toContain('-$1.50')
+    expect(distRow.find('[data-testid="usage-user-bonus-balance"]').exists()).toBe(false)
+    expect(distRow.get('[data-testid="usage-distributed-upstream"]').text()).toBe('Distributed')
+    expect(distRow.find('[data-testid="usage-upstream-host"]').exists()).toBe(false)
+    subsiteTable.unmount()
+
+    // Observer must never see user_balance or upstream_host
+    const observerTable = mount(UsageTable, {
+      props: {
+        data: rows as never,
+        loading: false,
+        columns: [],
+        observer: true,
+      },
+      global: { stubs: { DataTable: BalanceAccountStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    expect(observerTable.find('[data-testid="usage-user-balance"]').exists()).toBe(false)
+    expect(observerTable.find('[data-testid="usage-upstream-host"]').exists()).toBe(false)
+    observerTable.unmount()
+  })
 })

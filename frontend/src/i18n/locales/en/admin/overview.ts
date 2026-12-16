@@ -85,7 +85,21 @@ export default {
       groupPricingDesc: 'Configure batch discount and hold ratio',
       systemSettings: 'System Settings',
       configureSystem: 'Configure system settings',
-      failedToLoad: 'Failed to load dashboard statistics'
+      failedToLoad: 'Failed to load dashboard statistics',
+      upstreamBalance: {
+        title: 'Upstream Balance Summary',
+        subtitle: 'Aggregated from cached upstream balance probes (no live upstream calls)',
+        withBalanceCount: '{count} account(s) with balance',
+        healthyCount: '{count} healthy',
+        staleCount: '{count} stale',
+        failedCount: '{count} failed',
+        openAlertsCount: '{count} open alert(s)',
+        rateChanges24h: '{count} rate change(s) (24h)',
+        noBalanceData: 'No cached upstream balances yet',
+        viewMonitor: 'Upstream Monitor',
+        viewAccounts: 'Accounts with Balance',
+        viewAnomalies: 'Inspect Anomalies'
+      }
     },
 
     backup: {

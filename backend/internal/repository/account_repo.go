@@ -1956,6 +1956,44 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 			} else {
 				wb.add(`json_extract(credentials, '$.pool_mode') IN (1, 'true')`)
 			}
+		case "rate_probe_failed":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra -> 'upstream_billing_probe' ->> 'status', '') = 'failed'`)
+			} else {
+				wb.add(`COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.status') AS TEXT), '') = 'failed'`)
+			}
+		case "anomalous":
+			pNow := wb.arg(now)
+			if isPostgres {
+				wb.add(`(` +
+					`status = 'error'` +
+					` OR (status = 'active' AND rate_limit_reset_at > ` + pNow + `)` +
+					` OR (status = 'active' AND overload_until IS NOT NULL AND overload_until > ` + pNow + `)` +
+					` OR (status = 'active' AND temp_unschedulable_until IS NOT NULL AND temp_unschedulable_until > ` + pNow + `)` +
+					` OR (expires_at IS NOT NULL AND expires_at <= ` + pNow + `)` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_billing_probe' ->> 'rate_sync_rejected_reason', '') <> '')` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_billing_probe' ->> 'status', '') = 'failed')` +
+					` OR (schedulable = false AND extra ? 'upstream_rate_guard_pause' AND jsonb_typeof(extra -> 'upstream_rate_guard_pause') = 'object')` +
+					` OR (schedulable = false AND extra ? 'upstream_balance_pause' AND jsonb_typeof(extra -> 'upstream_balance_pause') = 'object')` +
+					` OR (type = 'apikey' AND COALESCE(extra -> 'upstream_balance_alert_state' ->> 'alerting', '') = 'true')` +
+					` OR (schedulable = false AND extra ? 'chanshui_quality_pauses' AND jsonb_typeof(extra -> 'chanshui_quality_pauses') = 'object' AND extra -> 'chanshui_quality_pauses' <> '{}'::jsonb)` +
+					`)`)
+			} else {
+				wb.add(`(` +
+					`status = 'error'` +
+					` OR (status = 'active' AND rate_limit_reset_at > ` + pNow + `)` +
+					` OR (status = 'active' AND overload_until IS NOT NULL AND overload_until > ` + pNow + `)` +
+					` OR (status = 'active' AND temp_unschedulable_until IS NOT NULL AND temp_unschedulable_until > ` + pNow + `)` +
+					` OR (expires_at IS NOT NULL AND expires_at <= ` + pNow + `)` +
+					` OR (type = 'apikey' AND COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.rate_sync_rejected_reason') AS TEXT), '') <> '')` +
+					` OR (type = 'apikey' AND COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.status') AS TEXT), '') = 'failed')` +
+					` OR (schedulable = 0 AND json_type(extra, '$.upstream_rate_guard_pause') = 'object')` +
+					` OR (schedulable = 0 AND json_type(extra, '$.upstream_balance_pause') = 'object')` +
+					` OR (type = 'apikey' AND json_extract(extra, '$.upstream_balance_alert_state.alerting') IN (1, 'true'))` +
+					` OR (schedulable = 0 AND json_type(extra, '$.chanshui_quality_pauses') = 'object' AND CAST(json_extract(extra, '$.chanshui_quality_pauses') AS TEXT) <> '{}')` +
+					`)`)
+			}
 		default:
 			wb.eq("status", status)
 		}

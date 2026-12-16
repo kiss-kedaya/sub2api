@@ -3109,22 +3109,84 @@ const parseGroupFilterQuery = (query: Record<string, unknown> | undefined): stri
   return Number.isInteger(parsed) && parsed > 0 ? String(parsed) : ''
 }
 
-const syncGroupFilterFromRoute = (shouldReload: boolean) => {
+const ALLOWED_ROUTE_STATUS_FILTERS = new Set([
+  'active',
+  'inactive',
+  'disabled',
+  'error',
+  'rate_limited',
+  'overloaded',
+  'temp_unschedulable',
+  'unschedulable',
+  'expired',
+  'anomalous',
+  'rate_sync_enabled',
+  'rate_sync_anomaly',
+  'rate_probe_failed',
+  'probe_enabled',
+  'rate_guard_paused',
+  'balance_paused',
+  'balance_alerting',
+  'quality_paused',
+  'pool_mode',
+])
+
+const parseStatusFilterQuery = (query: Record<string, unknown> | undefined): string => {
+  if (!query) return ''
+  const raw = query.status
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string') return ''
+  const normalized = val.trim().toLowerCase()
+  return ALLOWED_ROUTE_STATUS_FILTERS.has(normalized) ? normalized : ''
+}
+
+const parseBooleanQueryFlag = (raw: unknown): boolean => {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (val === true || val === 1) return true
+  if (typeof val === 'string') {
+    const normalized = val.trim().toLowerCase()
+    return normalized === '1' || normalized === 'true'
+  }
+  return false
+}
+
+const syncRouteFilters = (shouldReload: boolean) => {
   if (!route) return
-  const queryGroup = parseGroupFilterQuery(route.query as Record<string, unknown>)
-  if (!queryGroup || params.group === queryGroup) return
-  params.group = queryGroup
+  const query = route.query as Record<string, unknown>
+  const queryGroup = parseGroupFilterQuery(query)
+  const queryStatus = parseStatusFilterQuery(query)
+  const queryHasUpstreamBalance = parseBooleanQueryFlag(query?.has_upstream_balance)
+  let changed = false
+  if (queryGroup && params.group !== queryGroup) {
+    params.group = queryGroup
+    changed = true
+  }
+  if (queryStatus && params.status !== queryStatus) {
+    params.status = queryStatus
+    changed = true
+  }
+  if (queryHasUpstreamBalance && !(params as Record<string, unknown>).has_upstream_balance) {
+    const mutableParams = params as Record<string, unknown>
+    mutableParams.has_upstream_balance = true
+    changed = true
+  }
+  if (!changed) return
   resetCacheStatsEtags()
   if (shouldReload && hasLoadedOnce.value) {
     void reload()
   }
 }
 
-syncGroupFilterFromRoute(false)
+syncRouteFilters(false)
 watch(
-  () => [route?.query?.group, route?.query?.group_id],
+  () => [
+    route?.query?.group,
+    route?.query?.group_id,
+    route?.query?.status,
+    route?.query?.has_upstream_balance,
+  ],
   () => {
-    syncGroupFilterFromRoute(true)
+    syncRouteFilters(true)
   }
 )
 const handleRowMoreIntent = (account: Pick<AccountListItem, 'id'>) => {

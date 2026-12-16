@@ -1632,6 +1632,7 @@ func (r *usageLogRepository) queryGlobalHourlyMetrics(ctx context.Context, start
 func hasNoCommonExtraUsageRollupFilters(filters UsageLogFilters) bool {
 	return filters.TeamID == nil &&
 		!filters.PersonalOnly &&
+		filters.SelfOperatedSubsiteID == 0 &&
 		strings.TrimSpace(filters.Model) == "" &&
 		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
 		filters.RequestType == nil &&

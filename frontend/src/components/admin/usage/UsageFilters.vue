@@ -797,6 +797,15 @@ const accountResults = ref<SimpleAccount[]>([])
 const showAccountDropdown = ref(false)
 const accountSearching = ref(false)
 let accountSearchTimeout: ReturnType<typeof setTimeout> | null = null
+let accountSearchSequence = 0
+
+const clearPendingAccountSearch = () => {
+  if (accountSearchTimeout) {
+    clearTimeout(accountSearchTimeout)
+    accountSearchTimeout = null
+  }
+  accountSearchSequence += 1
+}
 
 // --- 清理二次确认 ---
 const confirmCleanupOpen = ref(false)
@@ -940,6 +949,11 @@ const debounceUserSearch = (value?: string | number | null) => {
   if (!query) {
     userResults.value = []
     userSearching.value = false
+    showUserDropdown.value = false
+    if (filters.value.user_id != null && filters.value.user_id !== '') {
+      filters.value.user_id = undefined
+      clearApiKey()
+    }
     return
   }
 
@@ -974,16 +988,20 @@ const debounceUserSearch = (value?: string | number | null) => {
   }, 300)
 }
 
-const debounceApiKeySearch = () => {
+const debounceApiKeySearch = (value?: string | number | null) => {
   if (props.observer) return
   if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
+  const query = String(value ?? apiKeyKeyword.value).trim()
+  if (!query && filters.value.api_key_id != null && filters.value.api_key_id !== '') {
+    filters.value.api_key_id = undefined
+  }
   showApiKeyDropdown.value = true
   apiKeySearching.value = true
   apiKeySearchTimeout = setTimeout(async () => {
     try {
       apiKeyResults.value = props.searchApiKeysFn
-        ? await props.searchApiKeysFn(filters.value.user_id, apiKeyKeyword.value || '')
-        : await adminAPI.usage.searchApiKeys(filters.value.user_id, apiKeyKeyword.value || '')
+        ? await props.searchApiKeysFn(filters.value.user_id, query)
+        : await adminAPI.usage.searchApiKeys(filters.value.user_id, query)
     } catch {
       apiKeyResults.value = []
     } finally {
@@ -1046,34 +1064,43 @@ const onClearApiKey = () => {
   clearApiKey()
 }
 
-const debounceAccountSearch = () => {
+const debounceAccountSearch = (value?: string | number | null) => {
   if (props.observer) return
-  if (accountSearchTimeout) clearTimeout(accountSearchTimeout)
-  const query = accountKeyword.value.trim()
+  clearPendingAccountSearch()
+  const query = String(value ?? accountKeyword.value).trim()
   if (!query) {
     accountResults.value = []
     accountSearching.value = false
+    showAccountDropdown.value = false
+    if (filters.value.account_id != null && filters.value.account_id !== '') {
+      filters.value.account_id = undefined
+    }
     return
   }
+  const sequence = accountSearchSequence
   showAccountDropdown.value = true
   accountSearching.value = true
   accountSearchTimeout = setTimeout(async () => {
+    accountSearchTimeout = null
     try {
-      if (props.searchAccountsFn) {
-        accountResults.value = await props.searchAccountsFn(query)
-      } else {
-        const res = await adminAPI.accounts.list(1, 20, { search: query })
-        accountResults.value = res.items.map((a) => ({ id: a.id, name: a.name }))
+      const results = props.searchAccountsFn
+        ? await props.searchAccountsFn(query)
+        : (await adminAPI.accounts.list(1, 20, { search: query })).items.map((a) => ({ id: a.id, name: a.name }))
+      if (sequence === accountSearchSequence) {
+        accountResults.value = results
       }
     } catch {
-      accountResults.value = []
+      if (sequence === accountSearchSequence) {
+        accountResults.value = []
+      }
     } finally {
-      accountSearching.value = false
+      if (sequence === accountSearchSequence) accountSearching.value = false
     }
   }, 300)
 }
 
 const selectAccount = (a: SimpleAccount) => {
+  clearPendingAccountSearch()
   accountKeyword.value = a.name
   showAccountDropdown.value = false
   filters.value.account_id = a.id
@@ -1081,10 +1108,7 @@ const selectAccount = (a: SimpleAccount) => {
 }
 
 const clearAccount = () => {
-  if (accountSearchTimeout) {
-    clearTimeout(accountSearchTimeout)
-    accountSearchTimeout = null
-  }
+  clearPendingAccountSearch()
   accountSearching.value = false
   accountKeyword.value = ''
   accountResults.value = []
@@ -1178,8 +1202,11 @@ watch(
       clearPendingUserSearch()
       userKeyword.value = ''
       userResults.value = []
+    } else if (!userKeyword.value.trim()) {
+      userKeyword.value = `#${userId}`
     }
-  }
+  },
+  { immediate: true }
 )
 
 watch(
@@ -1188,38 +1215,63 @@ watch(
     if (!apiKeyId) {
       apiKeyKeyword.value = ''
       apiKeyResults.value = []
+    } else if (!apiKeyKeyword.value.trim()) {
+      apiKeyKeyword.value = `#${apiKeyId}`
     }
-  }
+  },
+  { immediate: true }
 )
 
 watch(
   () => filters.value.account_id,
   (accountId) => {
     if (!accountId) {
+      clearPendingAccountSearch()
       accountKeyword.value = ''
       accountResults.value = []
+    } else {
+      if (!accountKeyword.value.trim()) {
+        accountKeyword.value = `#${accountId}`
+      }
+      if (props.showAccountFilter) {
+        advancedOpen.value = true
+      }
     }
-  }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => filters.value.group_id,
+  (groupId) => {
+    if (groupId && !props.observer) {
+      advancedOpen.value = true
+    }
+  },
+  { immediate: true }
 )
 
 // 供外部（如用户排行下钻、清理弹窗回显）在程序化设置 ID 后回显选中项文本
 const setUserKeyword = (email: string) => {
   clearPendingUserSearch()
-  userKeyword.value = email
+  const trimmed = email.trim()
+  userKeyword.value = trimmed || (filters.value.user_id ? `#${filters.value.user_id}` : '')
   userResults.value = []
   showUserDropdown.value = false
 }
 
 const setApiKeyKeyword = (name: string) => {
   if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
-  apiKeyKeyword.value = name
+  const trimmed = name.trim()
+  apiKeyKeyword.value = trimmed || (filters.value.api_key_id ? `#${filters.value.api_key_id}` : '')
   apiKeyResults.value = []
   showApiKeyDropdown.value = false
 }
 
 const setAccountKeyword = (name: string) => {
-  if (accountSearchTimeout) clearTimeout(accountSearchTimeout)
-  accountKeyword.value = name
+  clearPendingAccountSearch()
+  const trimmed = name.trim()
+  accountKeyword.value = trimmed || (filters.value.account_id ? `#${filters.value.account_id}` : '')
   accountResults.value = []
   showAccountDropdown.value = false
 }
@@ -1229,6 +1281,7 @@ const setAdvancedOpen = (open: boolean) => {
 }
 
 const getUserSearchRevision = () => userSearchSequence
+const getAccountSearchRevision = () => accountSearchSequence
 
 // refreshActivePreset re-applies the active quick time-range preset (近24小时
 // 等) so the refresh button slides a relative window to "now". Returns null
@@ -1238,6 +1291,7 @@ const refreshActivePreset = (): { startDate: string; endDate: string } | null =>
 
 defineExpose({
   getUserSearchRevision,
+  getAccountSearchRevision,
   setUserKeyword,
   setApiKeyKeyword,
   setAccountKeyword,

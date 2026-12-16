@@ -19,6 +19,7 @@ const {
   searchUsageUsersMock,
   searchUsageApiKeysMock,
   listUsageGroupsMock,
+  listSelfOperatedAccountsMock,
 } = vi.hoisted(() => ({
   saveAsMock: vi.fn(),
   showSuccessMock: vi.fn(),
@@ -36,6 +37,7 @@ const {
   searchUsageUsersMock: vi.fn(),
   searchUsageApiKeysMock: vi.fn(),
   listUsageGroupsMock: vi.fn(),
+  listSelfOperatedAccountsMock: vi.fn(),
 }))
 
 vi.mock('@/utils/downloadBlob', () => ({
@@ -76,8 +78,13 @@ vi.mock('@/api/subsiteAdmin', () => ({
     searchUsageUsers: (...args: unknown[]) => searchUsageUsersMock(...args),
     searchUsageApiKeys: (...args: unknown[]) => searchUsageApiKeysMock(...args),
     listUsageGroups: (...args: unknown[]) => listUsageGroupsMock(...args),
+    listSelfOperatedAccounts: (...args: unknown[]) => listSelfOperatedAccountsMock(...args),
   },
 }))
+
+const setUserKeywordSpy = vi.fn()
+const setAccountKeywordSpy = vi.fn()
+const setAdvancedOpenSpy = vi.fn()
 
 function mountPanel() {
   return mount(SubsiteUsagePanel, {
@@ -123,6 +130,7 @@ function mountPanel() {
             'modelOptions',
             'searchUsersFn',
             'searchApiKeysFn',
+            'searchAccountsFn',
             'loadGroupsFn',
             'showCleanup',
             'showAccountFilter',
@@ -131,12 +139,18 @@ function mountPanel() {
             'showExcelExport',
             'showUsageDetailFilters',
           ],
+          methods: {
+            setUserKeyword: (...args: unknown[]) => setUserKeywordSpy(...args),
+            setAccountKeyword: (...args: unknown[]) => setAccountKeywordSpy(...args),
+            setAdvancedOpen: (...args: unknown[]) => setAdvancedOpenSpy(...args),
+            getUserSearchRevision: () => 0,
+          },
           emits: ['query', 'refresh', 'reset', 'export-csv', 'date-range-change'],
           template: '<div data-testid="usage-filters-stub"><slot name="after-reset" /></div>',
         },
         UsageTable: {
           name: 'UsageTable',
-          props: ['data', 'loading', 'columns', 'showAccountBilling', 'showUpstreamEndpoint', 'ownerCostLabel'],
+          props: ['data', 'loading', 'columns', 'showAccountBilling', 'showUpstreamEndpoint', 'ownerCostLabel', 'distributedUpstreamLabel'],
           emits: ['sort', 'user-click'],
           template: '<div data-testid="usage-table-stub"><button data-testid="trigger-user-click" @click="$emit(\'user-click\', 910001)">user</button></div>',
         },
@@ -254,6 +268,10 @@ describe('SubsiteUsagePanel', () => {
     searchUsageUsersMock.mockResolvedValue([])
     searchUsageApiKeysMock.mockResolvedValue([])
     listUsageGroupsMock.mockResolvedValue([])
+    listSelfOperatedAccountsMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    setUserKeywordSpy.mockReset()
+    setAccountKeywordSpy.mockReset()
+    setAdvancedOpenSpy.mockReset()
     getUsageUserBreakdownMock.mockResolvedValue({
       users: [
         {
@@ -314,7 +332,8 @@ describe('SubsiteUsagePanel', () => {
 
     const filters = wrapper.findComponent({ name: 'UsageFilters' })
     expect(filters.props('showCleanup')).toBe(false)
-    expect(filters.props('showAccountFilter')).toBe(false)
+    expect(filters.props('showAccountFilter')).toBe(true)
+    expect(typeof filters.props('searchAccountsFn')).toBe('function')
     expect(filters.props('showUpstreamAuditFilter')).toBe(false)
     expect(filters.props('showBillingModeFilter')).toBe(false)
     expect(filters.props('showExcelExport')).toBe(false)
@@ -323,8 +342,10 @@ describe('SubsiteUsagePanel', () => {
     expect(table.props('showAccountBilling')).toBe(false)
     expect(table.props('showUpstreamEndpoint')).toBe(false)
     expect(table.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
+    expect(table.props('distributedUpstreamLabel')).toBe('admin.usage.distributedUpstream')
     const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
-    expect(columnKeys).not.toContain('account')
+    expect(columnKeys).toContain('user_balance')
+    expect(columnKeys).toContain('account')
     expect(columnKeys).not.toContain('upstream_request_id')
 
     wrapper.unmount()
@@ -515,6 +536,35 @@ describe('SubsiteUsagePanel', () => {
     // Capped at 500 * 50 = 25000
     expect(table.props('total')).toBe(25000)
     expect(wrapper.find('[data-testid="subsite-usage-errors-cap-hint"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('hydrates visible filter keywords when jumped via filterByUser or filterByAccount (#1234)', async () => {
+    searchUsageUsersMock.mockResolvedValueOnce([
+      { id: 910001, email: 'jumped-user@sub.test', username: 'jumped' },
+    ])
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    ;(wrapper.vm as any).filterByUser(910001, 'alice@sub.test')
+    await flushPromises()
+    expect(setUserKeywordSpy).toHaveBeenCalledWith('alice@sub.test')
+    expect(listUsageMock).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 910001 }))
+
+    // When called without a label, falls back to #id immediately then resolves email
+    setUserKeywordSpy.mockClear()
+    ;(wrapper.vm as any).filterByUser(910001)
+    await flushPromises()
+    expect(setUserKeywordSpy).toHaveBeenNthCalledWith(1, '#910001')
+    expect(setUserKeywordSpy).toHaveBeenNthCalledWith(2, 'jumped-user@sub.test')
+
+    // Jumping by self-operated account opens advanced filters and displays account label
+    ;(wrapper.vm as any).filterByAccount(7001, 'SelfOp-Claude')
+    await flushPromises()
+    expect(setAdvancedOpenSpy).toHaveBeenCalledWith(true)
+    expect(setAccountKeywordSpy).toHaveBeenCalledWith('SelfOp-Claude')
+    expect(listUsageMock).toHaveBeenLastCalledWith(expect.objectContaining({ account_id: 7001 }))
+
     wrapper.unmount()
   })
 })

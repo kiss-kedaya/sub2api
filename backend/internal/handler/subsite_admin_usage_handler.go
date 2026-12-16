@@ -115,7 +115,14 @@ func subsiteUpstreamReasoningEffort(l *service.UsageLog) *string {
 	return &forwarded
 }
 
-func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map[int64]string, ownedChannelIDs map[int64]struct{}, platformCosts map[string]float64) SubsiteUsageLogDTO {
+func toSubsiteUsageLogDTO(
+	l *service.UsageLog,
+	subsiteID int64,
+	groupNameMap map[int64]string,
+	ownedChannelIDs map[int64]struct{},
+	platformCosts map[string]float64,
+	bonusBalances map[int64]float64,
+) SubsiteUsageLogDTO {
 	base := dto.UsageLogFromService(l)
 	if base != nil && len(groupNameMap) > 0 {
 		if base.GroupSummary != nil && base.GroupSummary.ID > 0 {
@@ -126,6 +133,18 @@ func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map
 		if base.Group != nil && base.Group.ID > 0 {
 			if name, ok := groupNameMap[base.Group.ID]; ok && name != "" {
 				base.Group.Name = name
+			}
+		}
+	}
+	// Populate current remaining balance on UserSummary only when the user is verified
+	// to belong to this subsite (defense-in-depth tenant isolation).
+	if base != nil && base.UserSummary != nil && l != nil && l.User != nil && l.User.SubsiteID != nil && *l.User.SubsiteID == subsiteID {
+		bal := l.User.Balance
+		base.UserSummary.Balance = &bal
+		if bonusBalances != nil {
+			if bonus, ok := bonusBalances[l.User.ID]; ok && bonus > 0 {
+				b := bonus
+				base.UserSummary.BonusBalance = &b
 			}
 		}
 	}
@@ -161,11 +180,15 @@ func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map
 	if base != nil {
 		base.UpstreamEndpoint = l.UpstreamEndpoint
 	}
-	if l.AccountID > 0 {
-		aid := l.AccountID
-		out.AccountID = &aid
+	// Defense-in-depth: never expose an account belonging to a different subsite.
+	accountOwnedOrUnscoped := l.Account == nil || l.Account.SubsiteID == nil || *l.Account.SubsiteID == subsiteID
+	if accountOwnedOrUnscoped {
+		if l.AccountID > 0 {
+			aid := l.AccountID
+			out.AccountID = &aid
+		}
+		out.Account = dto.AccountSummaryFromService(l.Account)
 	}
-	out.Account = dto.AccountSummaryFromService(l.Account)
 	out.AccountRateMultiplier = l.AccountRateMultiplier
 	if l.ChannelID != nil && *l.ChannelID > 0 && ownedChannelIDs != nil {
 		if _, owned := ownedChannelIDs[*l.ChannelID]; owned {
@@ -276,7 +299,7 @@ func validateSubsiteUsageRequestIDSearch(input string, start, end *time.Time) er
 }
 
 func (h *SubsiteAdminHandler) parseSubsiteUsageFilters(c *gin.Context, subsite *service.Subsite, statsMode, exportMode bool) (usagestats.UsageLogFilters, bool) {
-	var userID, apiKeyID, groupID int64
+	var userID, apiKeyID, groupID, accountID int64
 	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {
@@ -301,10 +324,26 @@ func (h *SubsiteAdminHandler) parseSubsiteUsageFilters(c *gin.Context, subsite *
 		}
 		groupID = id
 	}
+	if raw := strings.TrimSpace(c.Query("account_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid account_id", "INVALID_REQUEST", nil)
+			return usagestats.UsageLogFilters{}, false
+		}
+		accountID = id
+	}
 
 	if err := h.consoleSvc.ValidateOwnerUsageScopeFilters(c.Request.Context(), subsite, userID, apiKeyID, groupID); err != nil {
 		response.ErrorFrom(c, err)
 		return usagestats.UsageLogFilters{}, false
+	}
+	// Fail-closed anti-enumeration check: any account_id not owned by this subsite
+	// (including non-existent, main-site, or other-subsite accounts) uniformly returns 404.
+	if accountID > 0 {
+		if err := h.consoleSvc.ValidateOwnerUsageAccountFilter(c.Request.Context(), subsite, accountID); err != nil {
+			response.ErrorWithDetails(c, http.StatusNotFound, "Account not found", "ACCOUNT_NOT_FOUND", nil)
+			return usagestats.UsageLogFilters{}, false
+		}
 	}
 
 	var requestType *int16
@@ -429,10 +468,17 @@ func (h *SubsiteAdminHandler) parseSubsiteUsageFilters(c *gin.Context, subsite *
 		statsScope = usagestats.StatsScopeSummary
 	}
 
+	var selfOperatedSubsiteID int64
+	if accountID > 0 {
+		selfOperatedSubsiteID = subsite.ID
+	}
+
 	return usagestats.UsageLogFilters{
 		UserID:                         userID,
 		UserSubsiteID:                  subsite.ID,
+		SelfOperatedSubsiteID:          selfOperatedSubsiteID,
 		APIKeyID:                       apiKeyID,
+		AccountID:                      accountID,
 		GroupID:                        groupID,
 		RequestID:                      requestID,
 		ExcludeUpstreamRequestIDSearch: true,
@@ -511,8 +557,13 @@ func (h *SubsiteAdminHandler) resolveSubsiteUsageChartFilters(
 	}
 
 	// Enforce strict tenant isolation and zero wholesale/account cost leakage.
+	// AccountID was already verified fail-closed to belong to this subsite's self-operated pool.
 	filters.UserSubsiteID = subsite.ID
-	filters.AccountID = 0
+	if filters.AccountID > 0 {
+		filters.SelfOperatedSubsiteID = subsite.ID
+	} else {
+		filters.SelfOperatedSubsiteID = 0
+	}
 	filters.OmitAccountCost = true
 	filters.ModelFilterSource = usagestats.ModelSourceRequested
 	filters.ExcludeUpstreamRequestIDSearch = true
@@ -724,9 +775,21 @@ func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 	groupNameMap := h.consoleSvc.OwnerUsageGroupNameMap(c.Request.Context(), subsite)
 	ownedChannelIDs := h.resolveOwnedUsageChannelIDs(c.Request.Context(), subsite.ID, records)
 	platformCosts := h.loadSubsiteUsagePlatformCosts(c.Request.Context(), subsite.ID, records)
+	var bonusBalances map[int64]float64
+	if len(records) > 0 {
+		userIDs := make([]int64, 0, len(records))
+		for i := range records {
+			if records[i].User != nil && records[i].User.SubsiteID != nil && *records[i].User.SubsiteID == subsite.ID {
+				userIDs = append(userIDs, records[i].User.ID)
+			}
+		}
+		if len(userIDs) > 0 {
+			bonusBalances = h.consoleSvc.ListOwnerUserBonusBalances(c.Request.Context(), subsite, userIDs)
+		}
+	}
 	out := make([]SubsiteUsageLogDTO, 0, len(records))
 	for i := range records {
-		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs, platformCosts))
+		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs, platformCosts, bonusBalances))
 	}
 	var total int64
 	if pageRes != nil {
@@ -838,7 +901,7 @@ func (h *SubsiteAdminHandler) ExportUsage(c *gin.Context) {
 				truncated = true
 				break
 			}
-			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, nil, platformCosts)
+			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, nil, platformCosts, nil)
 			var userEmail, apiKeyName, groupIDStr, groupName, accountName string
 			if rowDTO.UserSummary != nil {
 				userEmail = rowDTO.UserSummary.Email

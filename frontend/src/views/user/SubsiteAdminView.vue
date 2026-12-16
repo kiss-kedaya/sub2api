@@ -505,6 +505,25 @@
                   <span class="text-muted">{{ t('subsiteAdmin.overview.activeGroups') }}</span>
                   <span class="font-semibold tabular-nums text-highlighted">{{ overview.active_groups_count ?? groups.length }}</span>
                 </div>
+                <div v-if="overview.self_operated_summary" class="flex items-center justify-between gap-2 py-2.5">
+                  <span class="text-muted">{{ t('subsiteAdmin.overview.selfOperatedGroups') }}</span>
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold tabular-nums text-highlighted hover:text-primary"
+                    data-testid="overview-quick-self-operated-groups"
+                    @click="jumpToSelfOperatedGroups"
+                  >
+                    <span>{{ overview.self_operated_summary.total_groups }}</span>
+                    <UBadge
+                      v-if="overview.self_operated_summary.anomalous_accounts > 0"
+                      color="error"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      {{ t('subsiteAdmin.overview.selfOperated.groupAnomalyBadge', { count: overview.self_operated_summary.anomalous_accounts }) }}
+                    </UBadge>
+                  </button>
+                </div>
                 <div class="flex items-center justify-between gap-2 py-2.5">
                   <span class="text-muted">{{ t('subsiteAdmin.overview.openTickets') }}</span>
                   <UBadge :color="(overview.open_tickets_count ?? 0) > 0 ? 'warning' : 'neutral'" variant="subtle" size="sm">
@@ -520,6 +539,13 @@
               </div>
             </div>
           </div>
+
+          <SubsiteOverviewSelfOperatedCard
+            v-if="overview.self_operated_summary && (overview.self_operated_summary.total_groups > 0 || overview.self_operated_summary.total_accounts > 0)"
+            :summary="overview.self_operated_summary"
+            @inspect-accounts="jumpToSelfOperatedAccounts"
+            @manage-groups="jumpToSelfOperatedGroups"
+          />
 
           <SubsiteOverviewCharts
             ref="overviewChartsRef"
@@ -4647,6 +4673,9 @@ import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
+import SubsiteOverviewSelfOperatedCard, {
+  type SubsiteSelfOperatedAccountJumpPreset,
+} from '@/components/user/subsite/SubsiteOverviewSelfOperatedCard.vue'
 import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
 import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
 import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
@@ -4907,7 +4936,11 @@ const mountedTabs = reactive<Record<MainTab, boolean>>({
   finance: false,
   security: false,
 })
-const pendingUsageFilterUserId = ref<number | null>(null)
+const pendingUsageFilterUser = ref<{ id: number; label?: string } | null>(null)
+const pendingSelfOperatedTarget = ref<{
+  subtab: 'groups' | 'accounts'
+  filter?: SubsiteSelfOperatedAccountJumpPreset
+} | null>(null)
 const pendingOrdersSearch = ref<string | null>(null)
 const pendingRedeemCodesReload = ref(false)
 const pendingAnnouncementsLoadMode = ref<'ensure' | 'force' | null>(null)
@@ -8157,13 +8190,39 @@ async function confirmBatchDisableUserApiKeys() {
 
 async function handleUserJumpToUsage(user: SubsiteDownstreamUser) {
   if (!user?.id) return
+  const label = (user.email || user.username || '').trim() || undefined
   mountedTabs.usage = true
   activeTab.value = 'usage'
-  pendingUsageFilterUserId.value = user.id
+  pendingUsageFilterUser.value = { id: user.id, label }
   await nextTick()
-  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUserId.value === user.id) {
-    pendingUsageFilterUserId.value = null
-    usagePanelRef.value.filterByUser(user.id)
+  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUser.value?.id === user.id) {
+    pendingUsageFilterUser.value = null
+    usagePanelRef.value.filterByUser(user.id, label)
+  }
+}
+
+async function jumpToSelfOperatedGroups() {
+  mountedTabs.selfOperated = true
+  activeTab.value = 'selfOperated'
+  pendingSelfOperatedTarget.value = { subtab: 'groups' }
+  await nextTick()
+  if (typeof selfOperatedPanelRef.value?.switchSubtab === 'function' && pendingSelfOperatedTarget.value?.subtab === 'groups') {
+    pendingSelfOperatedTarget.value = null
+    await selfOperatedPanelRef.value.switchSubtab('groups')
+  }
+}
+
+async function jumpToSelfOperatedAccounts(preset: SubsiteSelfOperatedAccountJumpPreset) {
+  mountedTabs.selfOperated = true
+  activeTab.value = 'selfOperated'
+  pendingSelfOperatedTarget.value = { subtab: 'accounts', filter: preset }
+  await nextTick()
+  if (
+    typeof selfOperatedPanelRef.value?.openAccountsWithFilter === 'function' &&
+    pendingSelfOperatedTarget.value?.subtab === 'accounts'
+  ) {
+    pendingSelfOperatedTarget.value = null
+    await selfOperatedPanelRef.value.openAccountsWithFilter(preset)
   }
 }
 
@@ -8261,10 +8320,10 @@ function copyValue(value: string) {
 
 watch(usagePanelRef, (panel) => {
   if (!panel || typeof panel.filterByUser !== 'function') return
-  if (pendingUsageFilterUserId.value != null) {
-    const uid = pendingUsageFilterUserId.value
-    pendingUsageFilterUserId.value = null
-    panel.filterByUser(uid)
+  if (pendingUsageFilterUser.value != null) {
+    const pending = pendingUsageFilterUser.value
+    pendingUsageFilterUser.value = null
+    panel.filterByUser(pending.id, pending.label)
   }
 })
 
@@ -8295,7 +8354,20 @@ watch(announcementsPanelRef, (panel) => {
 })
 
 watch(selfOperatedPanelRef, (panel) => {
-  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
+  if (!panel) return
+  if (pendingSelfOperatedTarget.value) {
+    const target = pendingSelfOperatedTarget.value
+    pendingSelfOperatedTarget.value = null
+    if (target.subtab === 'accounts' && typeof panel.openAccountsWithFilter === 'function') {
+      void panel.openAccountsWithFilter(target.filter ?? {})
+      return
+    }
+    if (target.subtab === 'groups' && typeof panel.switchSubtab === 'function') {
+      void panel.switchSubtab('groups')
+      return
+    }
+  }
+  if (typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
     void panel.ensureLoaded()
   }
 })

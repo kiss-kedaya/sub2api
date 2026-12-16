@@ -766,6 +766,8 @@ export default {
     type: 'Type',
     tokens: 'Tokens',
     cost: 'Cost',
+    currentBalance: 'Remaining Balance',
+    currentBalanceTooltip: 'Current remaining balance of your personal account',
     inflightReservedHint: 'Not the final price. Reserved balance only.',
     inflightRunning: 'In progress',
     inflightFold: 'In-flight requests',

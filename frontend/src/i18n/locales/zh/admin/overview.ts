@@ -85,7 +85,21 @@ export default {
       groupPricingDesc: '设置批量折扣和冻结比例',
       systemSettings: '系统设置',
       configureSystem: '配置系统设置',
-      failedToLoad: '加载仪表盘数据失败'
+      failedToLoad: '加载仪表盘数据失败',
+      upstreamBalance: {
+        title: '上游余额概览',
+        subtitle: '基于已探测的上游余额缓存统计（不触发实时上游请求）',
+        withBalanceCount: '{count} 个账号已同步余额',
+        healthyCount: '正常 {count}',
+        staleCount: '待刷新 {count}',
+        failedCount: '探测失败 {count}',
+        openAlertsCount: '{count} 条未处理告警',
+        rateChanges24h: '24h 倍率变动 {count}',
+        noBalanceData: '暂无已探测的上游余额缓存',
+        viewMonitor: '上游监控中心',
+        viewAccounts: '查看上游余额账号',
+        viewAnomalies: '检查异常账号'
+      }
     },
 
     backup: {

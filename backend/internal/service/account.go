@@ -65,6 +65,7 @@ type Account struct {
 	CreatedBy       *int64 // 上传这只号的管理员；空表示功能上线前的历史号
 	QuotaDimension  string // 用量维度："" / "global" / "spark"
 	SubsiteID       *int64 // non-nil → 分站自营账号归属 subsite_id
+	UpstreamHost    string // 非持久化展示字段：由用量列表 compact 投影填充的规范化上游主机名（不含敏感凭据/路径）
 
 	Proxy         *Proxy
 	AccountGroups []AccountGroup

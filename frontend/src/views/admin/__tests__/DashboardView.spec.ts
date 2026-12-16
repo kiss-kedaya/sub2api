@@ -8,11 +8,16 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketNotificationStore } from '@/stores/ticketNotifications'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, ticketsStats } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, ticketsStats, getUpstreamMonitorOverview } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
   getUserSpendingRanking: vi.fn(),
-  ticketsStats: vi.fn()
+  ticketsStats: vi.fn(),
+  getUpstreamMonitorOverview: vi.fn()
+}))
+
+vi.mock('@/api/admin/upstreamMonitor', () => ({
+  getOverview: getUpstreamMonitorOverview
 }))
 
 vi.mock('@/api/tickets', () => ({
@@ -117,6 +122,22 @@ describe('admin DashboardView', () => {
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
     ticketsStats.mockReset()
+    getUpstreamMonitorOverview.mockReset()
+    getUpstreamMonitorOverview.mockResolvedValue({
+      generated_at: '2026-12-16T00:00:00Z',
+      total_accounts: 0,
+      with_balance: 0,
+      healthy: 0,
+      stale: 0,
+      failed: 0,
+      unsupported: 0,
+      rate_known: 0,
+      rate_changes_24h: 0,
+      currencies: [],
+      attention: [],
+      spend: [],
+      open_alerts: 0
+    })
     ticketsStats.mockResolvedValue({ unread: 0, total: 0 })
 
     getSnapshotV2.mockResolvedValue({
@@ -493,6 +514,77 @@ describe('admin DashboardView', () => {
       expect(toolbar.props('refreshing')).toBe(false)
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('shows cached upstream balance summary for non-observer admins and skips it completely for observers (#1237)', async () => {
+    getUpstreamMonitorOverview.mockResolvedValueOnce({
+      generated_at: '2026-12-16T00:00:00Z',
+      total_accounts: 4,
+      with_balance: 3,
+      healthy: 2,
+      stale: 0,
+      failed: 1,
+      unsupported: 0,
+      rate_known: 3,
+      rate_changes_24h: 1,
+      currencies: [
+        { unit: 'USD', total: 240.5, accounts: 2 },
+        { unit: 'CNY', total: 880, accounts: 1 }
+      ],
+      attention: [],
+      spend: [],
+      open_alerts: 1
+    })
+
+    const adminWrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(getUpstreamMonitorOverview).toHaveBeenCalledTimes(1)
+    const card = adminWrapper.get('[data-testid="admin-dashboard-upstream-balance"]')
+    expect(card.text()).toContain('$240.50')
+    expect(card.text()).toContain('¥880.00')
+    expect(adminWrapper.find('[data-testid="admin-dashboard-upstream-anomalies-btn"]').exists()).toBe(true)
+    expect(adminWrapper.find('[data-testid="admin-dashboard-upstream-accounts-btn"]').exists()).toBe(true)
+    adminWrapper.unmount()
+
+    // Admin observer (non-primary admin ID != 1) MUST never call upstream monitor overview and MUST not see the card
+    getUpstreamMonitorOverview.mockClear()
+    const authStore = useAuthStore()
+    authStore.setAuthFromResponse({
+      access_token: 'test-token',
+      token_type: 'Bearer',
+      user: { id: 2, email: 'obs@test.com', role: 'admin', run_mode: 'standard' } as NonNullable<typeof authStore.user>
+    })
+    const observerWrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+    try {
+      await flushPromises()
+
+      expect(getUpstreamMonitorOverview).not.toHaveBeenCalled()
+      expect(observerWrapper.find('[data-testid="admin-dashboard-upstream-balance"]').exists()).toBe(false)
+    } finally {
+      authStore.clearAuth()
+      observerWrapper.unmount()
     }
   })
 })

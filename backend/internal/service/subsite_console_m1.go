@@ -55,6 +55,11 @@ type SubsiteUsageFilterRepository interface {
 	VerifySubsiteAPIKeyBelongs(ctx context.Context, subsiteID, apiKeyID int64) (bool, error)
 }
 
+// SubsiteBonusBalanceBatchReader batch-fetches bonus wallet balances for a set of users within a subsite.
+type SubsiteBonusBalanceBatchReader interface {
+	ListSubsiteBonusBalances(ctx context.Context, subsiteID int64, userIDs []int64) (map[int64]float64, error)
+}
+
 // SubsiteBatchTicketRepository atomically updates ticket statuses scoped to a subsite.
 type SubsiteBatchTicketRepository interface {
 	BatchUpdateSubsiteTicketStatus(ctx context.Context, subsiteID, ownerUserID int64, ids []int64, status string) (*SubsiteBatchUpdateResult, error)
@@ -376,6 +381,40 @@ func (s *SubsiteConsoleService) ValidateOwnerUsageScopeFilters(ctx context.Conte
 		return ErrGroupNotFound
 	}
 	return nil
+}
+
+// ValidateOwnerUsageAccountFilter verifies that accountID is a self-operated account owned by subsite.
+// Fails closed with ErrAccountNotFound for any non-existent, main-site, or cross-subsite account
+// to prevent cross-tenant enumeration.
+func (s *SubsiteConsoleService) ValidateOwnerUsageAccountFilter(ctx context.Context, subsite *Subsite, accountID int64) error {
+	if accountID <= 0 {
+		return nil
+	}
+	if s == nil || subsite == nil || subsite.ID <= 0 {
+		return ErrAccountNotFound
+	}
+	acc, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, accountID)
+	if err != nil || acc == nil || acc.SubsiteID == nil || *acc.SubsiteID != subsite.ID {
+		return ErrAccountNotFound
+	}
+	return nil
+}
+
+// ListOwnerUserBonusBalances batch-reads bonus balances for a bounded set of subsite user IDs.
+// Returns an empty map with zero DB queries when userIDs is empty.
+func (s *SubsiteConsoleService) ListOwnerUserBonusBalances(ctx context.Context, subsite *Subsite, userIDs []int64) map[int64]float64 {
+	if s == nil || subsite == nil || subsite.ID <= 0 || len(userIDs) == 0 {
+		return nil
+	}
+	reader, ok := s.repo().(SubsiteBonusBalanceBatchReader)
+	if !ok || reader == nil {
+		return nil
+	}
+	res, err := reader.ListSubsiteBonusBalances(ctx, subsite.ID, userIDs)
+	if err != nil {
+		return nil
+	}
+	return res
 }
 
 // --- R3: Batch Operations ---

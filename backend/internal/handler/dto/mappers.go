@@ -909,14 +909,15 @@ func GeneratedRedeemCodeFromService(rc *service.RedeemCode) *GeneratedRedeemCode
 }
 
 // AccountSummaryFromService returns a minimal AccountSummary for usage log display.
-// Only includes ID and Name - no sensitive fields like Credentials, Proxy, etc.
+// Only includes ID, Name, and canonicalized non-sensitive UpstreamHost - never Credentials or Proxy.
 func AccountSummaryFromService(a *service.Account) *AccountSummary {
 	if a == nil {
 		return nil
 	}
 	return &AccountSummary{
-		ID:   a.ID,
-		Name: a.Name,
+		ID:           a.ID,
+		Name:         a.Name,
+		UpstreamHost: service.ExtractAccountUpstreamHostDisplay(a),
 	}
 }
 
@@ -1036,6 +1037,12 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
+	// Defense in depth: regular user DTO must never expose upstream account metadata or other users' balances.
+	u.AccountSummary = nil
+	if u.UserSummary != nil {
+		u.UserSummary.Balance = nil
+		u.UserSummary.BonusBalance = nil
+	}
 	return &u
 }
 
@@ -1072,6 +1079,10 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 	}
 	usageLog := usageLogFromServiceUser(l)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
+	if usageLog.UserSummary != nil && l.User != nil {
+		bal := l.User.Balance
+		usageLog.UserSummary.Balance = &bal
+	}
 	return &AdminUsageLog{
 		UsageLog:                usageLog,
 		AccountID:               l.AccountID,
