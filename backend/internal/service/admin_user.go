@@ -956,7 +956,8 @@ func (s *adminServiceImpl) GetUserBalanceHistoryWithRefund(ctx context.Context, 
 		grossTotalRecharged float64
 		err                 error
 	)
-	if codeType == RedeemTypeAffiliateBalance {
+	switch codeType {
+	case RedeemTypeAffiliateBalance:
 		codes, total, err = s.listAffiliateBalanceHistory(ctx, userID, params)
 		if err != nil {
 			return nil, 0, 0, 0, err
@@ -965,12 +966,12 @@ func (s *adminServiceImpl) GetUserBalanceHistoryWithRefund(ctx context.Context, 
 		if err != nil {
 			return nil, 0, 0, 0, err
 		}
-	} else if codeType == "" {
+	case "":
 		codes, total, grossTotalRecharged, err = s.getAllUserBalanceHistory(ctx, userID, params)
 		if err != nil {
 			return nil, 0, 0, 0, err
 		}
-	} else {
+	default:
 		var result *pagination.PaginationResult
 		codes, result, err = s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
 		if err != nil {
