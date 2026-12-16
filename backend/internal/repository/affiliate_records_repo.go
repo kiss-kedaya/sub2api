@@ -57,8 +57,26 @@ END`
         (ual.source_order_id IS NOT NULL AND ord_rev.reversed_amount > 0 AND ord_rev.reversed_amount >= GREATEST(ual.amount, 0) - 0.00000001)
         OR (sofr.id IS NOT NULL AND sofr.reversed_rebate > 0 AND sofr.reversed_rebate >= LEAST(GREATEST(ual.amount, 0), sofr.rebate_amount) - 0.00000001)
     ) THEN 'reversed'
-    WHEN ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() THEN 'frozen'
+    WHEN ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > ref.cutoff THEN 'frozen'
     ELSE 'available'
+END`
+
+	// Mirrors service.maskEmail(invitee.email) in SQL so user search can match
+	// only already-visible masked characters and NEVER acts as an oracle for
+	// hidden characters of invitee.email.
+	affiliateMaskedInviteeEmailExpr = `CASE
+    WHEN btrim(COALESCE(invitee.email, '')) = '' THEN ''
+    WHEN strpos(btrim(invitee.email), '@') <= 1
+      OR strpos(btrim(invitee.email), '@') >= char_length(btrim(invitee.email)) THEN '***'
+    WHEN strpos(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1), '.') = 0
+      OR strpos(reverse(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1)), '.') = 1
+      OR strpos(reverse(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1)), '.') = char_length(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1)) THEN
+        left(btrim(invitee.email), 1) || '***@' ||
+        left(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1), 1) || '***'
+    ELSE
+        left(btrim(invitee.email), 1) || '***@' ||
+        left(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1), 1) || '***.' ||
+        reverse(split_part(reverse(substr(btrim(invitee.email), strpos(btrim(invitee.email), '@') + 1)), '.', 1))
 END`
 
 	affiliateLedgerFrozenUntilSortExpr = `CASE WHEN (` + affiliateLedgerStatusExpr + `) = 'frozen' THEN ual.frozen_until ELSE NULL END`
@@ -75,6 +93,9 @@ END`
 	//   platform_amount + subsite_owner_excess_amount == rebate_amount
 	// holds on every accrue AND refund_reversal row, including legacy/main-site
 	// accruals where raw platform_amount and subsite_owner_excess_amount are 0.
+	// Note: owner_commission_deducted and owner_balance_deducted strictly record
+	// owner excess-rate subsidy funding/refunds (never inviter-side offline
+	// clawback balance debits, which are not persisted per ledger row).
 	affiliateLedgerOwnerExcessExpr = `CASE
     WHEN ual.action = 'refund_reversal' THEN (ual.owner_commission_deducted + ual.owner_balance_deducted)
     ELSE ual.subsite_owner_excess_amount
@@ -123,7 +144,7 @@ LEFT JOIN (
                        FROM (
                            SELECT source_order_id, SUM(amount) AS matured_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW() AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= $2::timestamptz AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) a
                        LEFT JOIN (
@@ -137,13 +158,13 @@ LEFT JOIN (
                        SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
                        FROM user_affiliate_ledger ual
                        JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
                    ), 0)
                    + GREATEST(
                        COALESCE((
                            SELECT SUM(ual.amount)
                            FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
                              AND NOT EXISTS (
                                  SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                              )
@@ -171,7 +192,7 @@ LEFT JOIN (
                        FROM (
                            SELECT source_order_id, SUM(amount) AS locked_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until > NOW() AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until > $2::timestamptz AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) l
                        LEFT JOIN (
@@ -185,13 +206,13 @@ LEFT JOIN (
                        SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
                        FROM user_affiliate_ledger ual
                        JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
                    ), 0)
                    + GREATEST(
                        COALESCE((
                            SELECT SUM(ual.amount)
                            FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
                              AND NOT EXISTS (
                                  SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                              )
@@ -221,6 +242,7 @@ type affiliateLedgerWhereOpts struct {
 	SourceUserID  *int64
 	StartAt       *time.Time
 	EndAt         *time.Time
+	EndExclusive  bool
 	Search        string
 	SearchColumns []string
 }
@@ -248,7 +270,11 @@ func appendAffiliateLedgerConditions(clauses []string, args []any, opts affiliat
 	}
 	if opts.EndAt != nil {
 		args = append(args, *opts.EndAt)
-		clauses = append(clauses, fmt.Sprintf("ual.created_at <= $%d", len(args)))
+		op := "<="
+		if opts.EndExclusive {
+			op = "<"
+		}
+		clauses = append(clauses, fmt.Sprintf("ual.created_at %s $%d", op, len(args)))
 	}
 	search := strings.TrimSpace(opts.Search)
 	if search != "" && len(opts.SearchColumns) > 0 {
@@ -305,21 +331,26 @@ func (r *affiliateRepository) ListUserAffiliateRecords(
 		return nil, 0, nil, errors.New("affiliate repository is not initialized")
 	}
 
+	cutoff := time.Now().UTC()
 	clauses := []string{"ual.user_id = $1"}
-	args := []any{userID}
+	args := []any{userID, cutoff}
 	clauses, args = appendAffiliateLedgerConditions(clauses, args, affiliateLedgerWhereOpts{
-		Action:        filter.Action,
-		SourceType:    filter.SourceType,
-		Status:        filter.Status,
-		SourceUserID:  filter.SourceUserID,
-		StartAt:       filter.StartAt,
-		EndAt:         filter.EndAt,
-		Search:        filter.Search,
-		SearchColumns: []string{"invitee.email", "invitee.username"},
+		Action:       filter.Action,
+		SourceType:   filter.SourceType,
+		Status:       filter.Status,
+		SourceUserID: filter.SourceUserID,
+		StartAt:      filter.StartAt,
+		EndAt:        filter.EndAt,
+		EndExclusive: filter.EndExclusive,
+		Search:       filter.Search,
+		// Match ONLY invitee.username and the masked email representation
+		// (NEVER raw invitee.email) to prevent email character-oracle leaks.
+		SearchColumns: []string{"invitee.username", affiliateMaskedInviteeEmailExpr},
 	})
 
 	baseFrom := `
 FROM user_affiliate_ledger ual
+CROSS JOIN (SELECT $2::timestamptz AS cutoff) ref
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
 LEFT JOIN users invitee ON invitee.id = ual.source_user_id` +
 		affiliateLedgerSofrLateralJoinSQL +
@@ -416,7 +447,7 @@ LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 	}
 
 	fetchSummary := func(qctx context.Context) (*service.UserAffiliateRecordSummary, error) {
-		rows, err := client.QueryContext(qctx, userAffiliateRecordSummarySQL, userID)
+		rows, err := client.QueryContext(qctx, userAffiliateRecordSummarySQL, userID, cutoff)
 		if err != nil {
 			return nil, err
 		}
@@ -497,8 +528,9 @@ func (r *affiliateRepository) ListSubsiteAffiliateRecords(
 		return nil, 0, nil, errors.New("affiliate repository is not initialized")
 	}
 
+	cutoff := time.Now().UTC()
 	clauses := []string{"ual.subsite_id = $1"}
-	args := []any{subsiteID}
+	args := []any{subsiteID, cutoff}
 	if filter.Action == "" {
 		clauses = append(clauses, "ual.action IN ('accrue', 'refund_reversal')")
 	}
@@ -508,12 +540,14 @@ func (r *affiliateRepository) ListSubsiteAffiliateRecords(
 		Status:        filter.Status,
 		StartAt:       filter.StartAt,
 		EndAt:         filter.EndAt,
+		EndExclusive:  filter.EndExclusive,
 		Search:        filter.Search,
 		SearchColumns: []string{"inviter.email", "inviter.username", "invitee.email", "invitee.username"},
 	})
 
 	baseFrom := `
 FROM user_affiliate_ledger ual
+CROSS JOIN (SELECT $2::timestamptz AS cutoff) ref
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
 LEFT JOIN users inviter ON inviter.id = ual.user_id
 LEFT JOIN users invitee ON invitee.id = ual.source_user_id` +

@@ -2661,18 +2661,20 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 		return nil, 0, errors.New("affiliate repository is not initialized")
 	}
 
+	cutoff := time.Now().UTC()
 	clauses := make([]string, 0, 8)
-	args := make([]any, 0, 8)
+	args := []any{cutoff}
 	if filter.Action == "" {
 		clauses = append(clauses, "ual.action IN ('accrue', 'refund_reversal')")
 	}
 	clauses, args = appendAffiliateLedgerConditions(clauses, args, affiliateLedgerWhereOpts{
-		Action:     filter.Action,
-		SourceType: filter.SourceType,
-		Status:     filter.Status,
-		StartAt:    filter.StartAt,
-		EndAt:      filter.EndAt,
-		Search:     filter.Search,
+		Action:       filter.Action,
+		SourceType:   filter.SourceType,
+		Status:       filter.Status,
+		StartAt:      filter.StartAt,
+		EndAt:        filter.EndAt,
+		EndExclusive: filter.EndExclusive,
+		Search:       filter.Search,
 		SearchColumns: []string{
 			"inviter.email", "inviter.username", "invitee.email", "invitee.username",
 			"po.id::text", "po.out_trade_no", "po.payment_type", "po.status",
@@ -2681,6 +2683,7 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 
 	baseJoin := `
 FROM user_affiliate_ledger ual
+CROSS JOIN (SELECT $1::timestamptz AS cutoff) ref
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
 LEFT JOIN users invitee ON invitee.id = ual.source_user_id
 LEFT JOIN users inviter ON inviter.id = ual.user_id` +
@@ -2993,7 +2996,11 @@ func buildAffiliateRecordWhere(filter service.AffiliateRecordFilter, timeColumn 
 	}
 	if filter.EndAt != nil {
 		args = append(args, *filter.EndAt)
-		clauses = append(clauses, fmt.Sprintf("%s <= $%d", timeColumn, len(args)))
+		op := "<="
+		if filter.EndExclusive {
+			op = "<"
+		}
+		clauses = append(clauses, fmt.Sprintf("%s %s $%d", timeColumn, op, len(args)))
 	}
 	search := strings.TrimSpace(filter.Search)
 	if search != "" && len(searchColumns) > 0 {

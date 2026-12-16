@@ -124,4 +124,19 @@ func TestAffiliateRebateRecordsFilterForwardingAndValidation(t *testing.T) {
 	h.ListRebateRecords(c)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), `"INVALID_ACTION"`)
+
+	// Malformed start_at / end_at return 400 INVALID_START_AT / INVALID_END_AT.
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/?start_at=not-a-date", nil)
+	h.ListRebateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_START_AT"`)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/?end_at=not-a-date", nil)
+	h.ListRebateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_END_AT"`)
 }

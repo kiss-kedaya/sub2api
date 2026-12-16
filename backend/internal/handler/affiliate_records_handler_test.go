@@ -85,7 +85,7 @@ func TestUserHandler_ListAffiliateRecords_IDORPrivacyAndValidation(t *testing.T)
 	// 2. Spoofed user_id query param is ignored; strictly scoped to authenticated subject.UserID=7.
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/aff/records?user_id=999&source_user_id=99&action=accrue&status=frozen&page=1&page_size=250", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/aff/records?user_id=999&source_user_id=99&action=accrue&status=frozen&end_at=2026-12-16&timezone=Asia/Shanghai&page=1&page_size=250", nil)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
 	response.SetPaginationLimitsLoader(c, func() (int, int) { return 20, 1000 })
 	h.ListAffiliateRecords(c)
@@ -94,9 +94,11 @@ func TestUserHandler_ListAffiliateRecords_IDORPrivacyAndValidation(t *testing.T)
 	require.Equal(t, 100, stub.lastUserFilt.PageSize)
 	require.NotNil(t, stub.lastUserFilt.SourceUserID)
 	require.Equal(t, int64(99), *stub.lastUserFilt.SourceUserID)
+	require.True(t, stub.lastUserFilt.EndExclusive)
 
 	body := w.Body.String()
 	for _, forbidden := range []string{
+		"invitee@example.test",
 		"out_trade_no", "pay_amount", "payment_type",
 		"platform_amount", "subsite_owner_excess_amount",
 		"owner_commission_deducted", "owner_balance_deducted",
@@ -104,6 +106,7 @@ func TestUserHandler_ListAffiliateRecords_IDORPrivacyAndValidation(t *testing.T)
 	} {
 		require.NotContains(t, strings.ToLower(body), forbidden)
 	}
+	require.Contains(t, body, `"i***@e***.test"`)
 
 	var parsed struct {
 		Code int `json:"code"`
@@ -117,6 +120,7 @@ func TestUserHandler_ListAffiliateRecords_IDORPrivacyAndValidation(t *testing.T)
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &parsed))
 	require.Equal(t, 0, parsed.Code)
 	require.Len(t, parsed.Data.Items, 1)
+	require.Equal(t, "i***@e***.test", parsed.Data.Items[0].InviteeEmail)
 	require.Equal(t, 100, parsed.Data.PageSize)
 	require.InDelta(t, 10.0, parsed.Data.Summary.FrozenAmount, 1e-9)
 
@@ -128,6 +132,23 @@ func TestUserHandler_ListAffiliateRecords_IDORPrivacyAndValidation(t *testing.T)
 	h.ListAffiliateRecords(c)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), `"INVALID_SOURCE_USER_ID"`)
+
+	// 4. Malformed start_at / end_at -> 400 INVALID_START_AT / INVALID_END_AT.
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/aff/records?start_at=bad-date", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	h.ListAffiliateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_START_AT"`)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/aff/records?end_at=2026-99-99", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	h.ListAffiliateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_END_AT"`)
 }
 
 func TestSubsiteAdminHandler_ListAffiliateRecords_StrictTenantAndWhiteLabel(t *testing.T) {
@@ -189,7 +210,7 @@ func TestSubsiteAdminHandler_ListAffiliateRecords_StrictTenantAndWhiteLabel(t *t
 	require.Contains(t, body, `"subsite_owner_excess_amount":5`)
 	require.Contains(t, body, `"platform_amount":10`)
 
-	// Rejects transfer action on subsite-admin endpoint.
+	// Rejects transfer action and malformed date params on subsite-admin endpoint.
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/affiliate-records?action=transfer", nil)
@@ -198,4 +219,13 @@ func TestSubsiteAdminHandler_ListAffiliateRecords_StrictTenantAndWhiteLabel(t *t
 	h.ListAffiliateRecords(c)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), `"INVALID_ACTION"`)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/affiliate-records?end_at=invalid", nil)
+	c.Set(middleware2.ContextKeySubsiteOwnerSubsite, &service.Subsite{ID: 77, OwnerUserID: 101, Status: service.SubsiteStatusActive})
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 101})
+	h.ListAffiliateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_END_AT"`)
 }

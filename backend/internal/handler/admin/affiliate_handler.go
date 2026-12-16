@@ -249,7 +249,11 @@ func (h *AffiliateHandler) DeleteUserAffiliateCode(c *gin.Context) {
 // GET /api/v1/admin/affiliates/invites
 func (h *AffiliateHandler) ListInviteRecords(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
-	filter := parseAffiliateRecordFilter(c, page, pageSize)
+	filter, err := parseAffiliateRecordFilter(c, page, pageSize)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	items, total, err := h.affiliateService.AdminListInviteRecords(c.Request.Context(), filter)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -263,7 +267,11 @@ func (h *AffiliateHandler) ListInviteRecords(c *gin.Context) {
 // GET /api/v1/admin/affiliates/rebates
 func (h *AffiliateHandler) ListRebateRecords(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
-	filter := parseAffiliateRecordFilter(c, page, pageSize)
+	filter, err := parseAffiliateRecordFilter(c, page, pageSize)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	filter.Action = c.Query("action")
 	filter.SourceType = c.Query("source_type")
 	filter.Status = c.Query("status")
@@ -279,7 +287,11 @@ func (h *AffiliateHandler) ListRebateRecords(c *gin.Context) {
 // GET /api/v1/admin/affiliates/transfers
 func (h *AffiliateHandler) ListTransferRecords(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
-	filter := parseAffiliateRecordFilter(c, page, pageSize)
+	filter, err := parseAffiliateRecordFilter(c, page, pageSize)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	items, total, err := h.affiliateService.AdminListTransferRecords(c.Request.Context(), filter)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -288,7 +300,7 @@ func (h *AffiliateHandler) ListTransferRecords(c *gin.Context) {
 	response.Paginated(c, items, total, filter.Page, filter.PageSize)
 }
 
-func parseAffiliateRecordFilter(c *gin.Context, page, pageSize int) service.AffiliateRecordFilter {
+func parseAffiliateRecordFilter(c *gin.Context, page, pageSize int) (service.AffiliateRecordFilter, error) {
 	filter := service.AffiliateRecordFilter{
 		Search:   c.Query("search"),
 		Page:     page,
@@ -300,11 +312,16 @@ func parseAffiliateRecordFilter(c *gin.Context, page, pageSize int) service.Affi
 		filter.PageSize = 100
 	}
 	userTZ := c.Query("timezone")
-	if t := service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ); t != nil {
-		filter.StartAt = t
+	startAt, err := service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ)
+	if err != nil {
+		return filter, err
 	}
-	if t := service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ); t != nil {
-		filter.EndAt = t
+	endAt, endExclusive, err := service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ)
+	if err != nil {
+		return filter, err
 	}
-	return filter
+	filter.StartAt = startAt
+	filter.EndAt = endAt
+	filter.EndExclusive = endExclusive
+	return filter, nil
 }

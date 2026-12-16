@@ -314,14 +314,25 @@ func (h *UserHandler) ListAffiliateRecords(c *gin.Context) {
 	}
 
 	userTZ := c.Query("timezone")
+	startAt, err := service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	endAt, endExclusive, err := service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	filter := service.UserAffiliateRecordFilter{
 		Action:       c.Query("action"),
 		SourceType:   c.Query("source_type"),
 		Status:       c.Query("status"),
 		SourceUserID: sourceUserID,
 		Search:       c.Query("search"),
-		StartAt:      service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ),
-		EndAt:        service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ),
+		StartAt:      startAt,
+		EndAt:        endAt,
+		EndExclusive: endExclusive,
 		SortBy:       c.Query("sort_by"),
 		SortDesc:     c.Query("sort_order") != "asc",
 		Page:         page,

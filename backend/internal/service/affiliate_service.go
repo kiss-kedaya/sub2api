@@ -184,16 +184,17 @@ type AffiliateAdminEntry struct {
 }
 
 type AffiliateRecordFilter struct {
-	Search     string
-	Action     string
-	SourceType string
-	Status     string
-	Page       int
-	PageSize   int
-	StartAt    *time.Time
-	EndAt      *time.Time
-	SortBy     string
-	SortDesc   bool
+	Search       string
+	Action       string
+	SourceType   string
+	Status       string
+	Page         int
+	PageSize     int
+	StartAt      *time.Time
+	EndAt        *time.Time
+	EndExclusive bool
+	SortBy       string
+	SortDesc     bool
 }
 
 type AffiliateInviteRecord struct {

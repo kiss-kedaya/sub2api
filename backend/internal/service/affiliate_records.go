@@ -32,6 +32,8 @@ var (
 	ErrAffiliateInvalidSourceType   = infraerrors.BadRequest("INVALID_SOURCE_TYPE", "invalid source_type filter")
 	ErrAffiliateInvalidStatus       = infraerrors.BadRequest("INVALID_STATUS", "invalid status filter")
 	ErrAffiliateInvalidSourceUserID = infraerrors.BadRequest("INVALID_SOURCE_USER_ID", "invalid source_user_id")
+	ErrAffiliateInvalidStartAt      = infraerrors.BadRequest("INVALID_START_AT", "invalid start_at parameter")
+	ErrAffiliateInvalidEndAt        = infraerrors.BadRequest("INVALID_END_AT", "invalid end_at parameter")
 )
 
 // UserAffiliateRecordFilter carries validated query parameters for
@@ -44,6 +46,7 @@ type UserAffiliateRecordFilter struct {
 	Search       string
 	StartAt      *time.Time
 	EndAt        *time.Time
+	EndExclusive bool
 	SortBy       string
 	SortDesc     bool
 	Page         int
@@ -85,21 +88,29 @@ type UserAffiliateRecordSummary struct {
 // SubsiteAffiliateRecordFilter carries validated query parameters for
 // GET /api/v1/subsite-admin/affiliate-records.
 type SubsiteAffiliateRecordFilter struct {
-	Action     string
-	SourceType string
-	Status     string
-	Search     string
-	StartAt    *time.Time
-	EndAt      *time.Time
-	SortBy     string
-	SortDesc   bool
-	Page       int
-	PageSize   int
+	Action       string
+	SourceType   string
+	Status       string
+	Search       string
+	StartAt      *time.Time
+	EndAt        *time.Time
+	EndExclusive bool
+	SortBy       string
+	SortDesc     bool
+	Page         int
+	PageSize     int
 }
 
 // SubsiteAffiliateRecord represents one subsite-scoped affiliate accrual or
 // reversal row visible to the subsite owner. White-label neutral: never exposes
 // out_trade_no, pay_amount, payment_type, upstream costs, or main-site users.
+//
+// Accounting semantics: PlatformAmount and SubsiteOwnerExcessAmount partition
+// RebateAmount (PlatformAmount + SubsiteOwnerExcessAmount == RebateAmount).
+// OwnerCommissionDeducted and OwnerBalanceDeducted strictly track the subsite
+// owner's excess-rate subsidy funding (accrue >= 0) and proportional refund
+// (refund_reversal <= 0); they intentionally exclude inviter-side balance
+// clawbacks when an offline-funded rebate already moved out of affiliate quota.
 type SubsiteAffiliateRecord struct {
 	ID                       int64      `json:"id"`
 	Action                   string     `json:"action"`
@@ -139,37 +150,94 @@ type AffiliateLedgerRecordReader interface {
 	ListSubsiteAffiliateRecords(ctx context.Context, subsiteID int64, filter SubsiteAffiliateRecordFilter) ([]SubsiteAffiliateRecord, int64, *SubsiteAffiliateRecordSummary, error)
 }
 
-// ParseAffiliateRecordStartTime parses an RFC3339 timestamp or YYYY-MM-DD date
-// string in userTZ for affiliate record filtering.
-func ParseAffiliateRecordStartTime(raw, userTZ string) *time.Time {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
+func resolveAffiliateTimeLocation(userTZ string) *time.Location {
+	loc := timezone.Location()
+	if trimmed := strings.TrimSpace(userTZ); trimmed != "" {
+		if userLoc, err := time.LoadLocation(trimmed); err == nil {
+			loc = userLoc
+		}
 	}
-	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-		return &parsed
-	}
-	if parsed, err := timezone.ParseInUserLocation("2006-01-02", raw, userTZ); err == nil {
-		return &parsed
-	}
-	return nil
+	return loc
 }
 
-// ParseAffiliateRecordEndTime parses an RFC3339 timestamp or inclusive
-// YYYY-MM-DD end date (23:59:59.999999999 in userTZ) for affiliate filtering.
-func ParseAffiliateRecordEndTime(raw, userTZ string) *time.Time {
+// civilDayStartInLocation returns the earliest valid instant on civil date
+// (year, month, day) in loc. Computing next-day bounds from the UTC civil date
+// avoids a 1-hour shift when a DST spring-forward skips midnight (e.g.
+// America/Sao_Paulo 2018-11-04).
+func civilDayStartInLocation(year int, month time.Month, day int, loc *time.Location) time.Time {
+	t := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	if t.Year() == year && t.Month() == month && t.Day() == day {
+		if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
+			return t
+		}
+		// Spring-forward gap normalized forward (e.g. 00:00 -> 01:00): verify
+		// whether any earlier instant on the same civil day exists.
+		lo := t.Add(-2 * time.Hour)
+		hi := t
+		for hi.Sub(lo) > time.Second {
+			mid := lo.Add(hi.Sub(lo) / 2)
+			if mid.Year() == year && mid.Month() == month && mid.Day() == day {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		return hi
+	}
+	// Defensive fallback if a skipped midnight normalized backwards into the
+	// previous civil day: advance to the target civil day and locate its start.
+	hi := t
+	for i := 0; i < 6 && (hi.Year() != year || hi.Month() != month || hi.Day() != day); i++ {
+		hi = hi.Add(time.Hour)
+	}
+	lo := hi.Add(-time.Hour)
+	for hi.Sub(lo) > time.Second {
+		mid := lo.Add(hi.Sub(lo) / 2)
+		if mid.Year() == year && mid.Month() == month && mid.Day() == day {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
+}
+
+// ParseAffiliateRecordStartTime parses an RFC3339 timestamp or YYYY-MM-DD civil
+// date string in userTZ for affiliate record filtering. Returns
+// ErrAffiliateInvalidStartAt if non-empty input cannot be parsed.
+func ParseAffiliateRecordStartTime(raw, userTZ string) (*time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
 	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-		return &parsed
+		return &parsed, nil
 	}
-	if parsed, err := timezone.ParseInUserLocation("2006-01-02", raw, userTZ); err == nil {
-		end := parsed.AddDate(0, 0, 1).Add(-time.Nanosecond)
-		return &end
+	if d, err := time.Parse("2006-01-02", raw); err == nil {
+		start := civilDayStartInLocation(d.Year(), d.Month(), d.Day(), resolveAffiliateTimeLocation(userTZ))
+		return &start, nil
 	}
-	return nil
+	return nil, ErrAffiliateInvalidStartAt
+}
+
+// ParseAffiliateRecordEndTime parses an RFC3339 timestamp (inclusive:
+// exclusive=false) or YYYY-MM-DD civil date string (exclusive next-day start
+// in userTZ: exclusive=true) for affiliate record filtering. Returns
+// ErrAffiliateInvalidEndAt if non-empty input cannot be parsed.
+func ParseAffiliateRecordEndTime(raw, userTZ string) (*time.Time, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false, nil
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &parsed, false, nil
+	}
+	if d, err := time.Parse("2006-01-02", raw); err == nil {
+		next := d.AddDate(0, 0, 1)
+		end := civilDayStartInLocation(next.Year(), next.Month(), next.Day(), resolveAffiliateTimeLocation(userTZ))
+		return &end, true, nil
+	}
+	return nil, false, ErrAffiliateInvalidEndAt
 }
 
 // ValidateAffiliateRecordAction normalizes and validates the action query filter.
@@ -338,6 +406,10 @@ func (s *AffiliateService) ListUserAffiliateRecords(
 	}
 	if items == nil {
 		items = []UserAffiliateRecord{}
+	}
+	// Mask invitee emails identically to GET /api/v1/user/aff (listInvitees).
+	for i := range items {
+		items[i].InviteeEmail = maskEmail(items[i].InviteeEmail)
 	}
 	if summary == nil {
 		summary = &UserAffiliateRecordSummary{}
