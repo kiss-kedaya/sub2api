@@ -42,7 +42,7 @@ const (
 	maxOpenAIFileDownloadNameBytes          = 128
 	maxOpenAIFileIDLength                   = 128
 	maxOpenAIRequestFileIDs                 = 64
-	maxOpenAIRequestScanDepth               = 8
+	maxOpenAIRequestScanDepth               = 16
 	openAIFileListMinLimit                  = 1
 	openAIFileListMaxLimit                  = 100
 	openAIFileListDefaultLimit              = 100
@@ -342,17 +342,15 @@ type SpooledOpenAIFileUpload struct {
 	closed        bool
 }
 
-// ResetForAttempt rewinds the spooled upload and returns a non-closing reader
-// suitable for passing as http.Request.Body across failover retries.
+// ResetForAttempt returns a stateless, race-free non-closing reader over the
+// spooled upload suitable for passing as http.Request.Body / GetBody across
+// failover retries without sharing mutable OS file seek offsets.
 func (u *SpooledOpenAIFileUpload) ResetForAttempt() (io.ReadCloser, error) {
 	if u == nil || u.closed {
 		return nil, errors.New("spooled upload is closed")
 	}
 	if u.tempFile != nil {
-		if _, err := u.tempFile.Seek(0, io.SeekStart); err != nil {
-			return nil, fmt.Errorf("rewind spooled upload: %w", err)
-		}
-		return io.NopCloser(u.tempFile), nil
+		return io.NopCloser(io.NewSectionReader(u.tempFile, 0, u.Size)), nil
 	}
 	return io.NopCloser(bytes.NewReader(u.memBytes)), nil
 }
@@ -1208,16 +1206,32 @@ func (e *OpenAIFileRoutingError) Unwrap() error {
 	return e.Cause
 }
 
-// ExtractOpenAIRequestFileIDs extracts all distinct file_id references from an
-// inbound OpenAI Responses, Responses WebSocket, or Chat Completions JSON body.
-// Uses a fast substring guard so ordinary text requests allocate nothing.
+func decodeGJSONString(r gjson.Result) string {
+	if r.Type != gjson.String {
+		return ""
+	}
+	if strings.ContainsRune(r.Raw, '\\') {
+		var unescaped string
+		if err := json.Unmarshal([]byte(r.Raw), &unescaped); err == nil {
+			return unescaped
+		}
+	}
+	return r.Str
+}
+
+// ExtractOpenAIRequestFileIDs extracts all distinct file_id / file_ids references
+// from an inbound OpenAI Responses, Responses WebSocket, or Chat Completions JSON
+// body (including attachments, tools[].container.file_ids, and unicode-escaped
+// JSON keys/values such as "file\u005fid"). Uses a fast substring guard so
+// ordinary ASCII text requests allocate nothing.
 func ExtractOpenAIRequestFileIDs(body []byte, isChat bool) ([]string, error) {
 	if len(body) == 0 {
 		return nil, nil
 	}
-	hasFileIDKey := bytes.Contains(body, []byte(`"file_id"`))
+	hasEscape := bytes.Contains(body, []byte(`\u`))
+	hasFileIDKey := bytes.Contains(body, []byte(`"file_id"`)) || bytes.Contains(body, []byte(`"file_ids"`))
 	hasVideoRefKey := !isChat && bytes.Contains(body, []byte(`"input_video_reference"`))
-	if !hasFileIDKey && !hasVideoRefKey {
+	if !hasEscape && !hasFileIDKey && !hasVideoRefKey {
 		return nil, nil
 	}
 
@@ -1265,55 +1279,75 @@ func ExtractOpenAIRequestFileIDs(body []byte, isChat bool) ([]string, error) {
 		if !node.IsObject() {
 			return true
 		}
-		typ := strings.ToLower(strings.TrimSpace(node.Get("type").String()))
-		if !isChat && typ == "input_video_reference" {
-			execution := strings.ToLower(strings.TrimSpace(node.Get("execution").String()))
-			fid := strings.TrimSpace(node.Get("file_id").String())
-			if execution == "server" && fid == "" {
-				scanErr = ErrOpenAIFileMissingServerFileID
+
+		var typ, execution string
+		var hasFileIDOnNode bool
+		node.ForEach(func(k, v gjson.Result) bool {
+			if scanErr != nil {
 				return false
 			}
-			if fid != "" && !addFileID(fid) {
-				return false
+			keyName := decodeGJSONString(k)
+			// Skip inert user-defined metadata map at request root.
+			if depth == 0 && keyName == "metadata" {
+				return true
 			}
-		} else {
-			if fid := node.Get("file_id"); fid.Exists() && fid.Type == gjson.String {
-				if !addFileID(fid.Str) {
-					return false
+			switch keyName {
+			case "type":
+				if v.Type == gjson.String {
+					typ = strings.ToLower(strings.TrimSpace(decodeGJSONString(v)))
 				}
-			}
-			if fileObj := node.Get("file"); fileObj.Exists() && fileObj.IsObject() {
-				if fid := fileObj.Get("file_id"); fid.Exists() && fid.Type == gjson.String {
-					if !addFileID(fid.Str) {
+			case "execution":
+				if v.Type == gjson.String {
+					execution = strings.ToLower(strings.TrimSpace(decodeGJSONString(v)))
+				}
+			case "file_id":
+				if v.Type == gjson.String {
+					fid := strings.TrimSpace(decodeGJSONString(v))
+					if fid != "" {
+						hasFileIDOnNode = true
+						if !addFileID(fid) {
+							return false
+						}
+					}
+				}
+			case "file_ids":
+				if v.IsArray() {
+					v.ForEach(func(_, elem gjson.Result) bool {
+						if elem.Type == gjson.String {
+							if !addFileID(decodeGJSONString(elem)) {
+								return false
+							}
+						}
+						return true
+					})
+					if scanErr != nil {
+						return false
+					}
+				} else if v.Type == gjson.String {
+					if !addFileID(decodeGJSONString(v)) {
+						return false
+					}
+				}
+			default:
+				if v.IsArray() || v.IsObject() {
+					if !scanNode(v, depth+1) {
 						return false
 					}
 				}
 			}
+			return scanErr == nil
+		})
+		if scanErr != nil {
+			return false
 		}
-		if content := node.Get("content"); content.Exists() && (content.IsArray() || content.IsObject()) {
-			if !scanNode(content, depth+1) {
-				return false
-			}
-		}
-		if !isChat {
-			if output := node.Get("output"); output.Exists() && (output.IsArray() || output.IsObject()) {
-				if !scanNode(output, depth+1) {
-					return false
-				}
-			}
+		if !isChat && typ == "input_video_reference" && execution == "server" && !hasFileIDOnNode {
+			scanErr = ErrOpenAIFileMissingServerFileID
+			return false
 		}
 		return true
 	}
 
-	if isChat {
-		if messages := root.Get("messages"); messages.IsArray() {
-			scanNode(messages, 0)
-		}
-	} else {
-		if input := root.Get("input"); input.IsArray() || input.IsObject() {
-			scanNode(input, 0)
-		}
-	}
+	scanNode(root, 0)
 	if scanErr != nil {
 		return nil, scanErr
 	}
@@ -1326,49 +1360,76 @@ func HasOpenAIServerVideoReadRequest(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	if !bytes.Contains(body, []byte(`"video_read"`)) && !bytes.Contains(body, []byte(`"input_video_reference"`)) {
+	hasEscape := bytes.Contains(body, []byte(`\u`))
+	if !hasEscape && !bytes.Contains(body, []byte(`"video_read"`)) && !bytes.Contains(body, []byte(`"input_video_reference"`)) {
 		return false
 	}
 	root := openAIRequestPayloadView(body)
-	if tools := root.Get("tools"); tools.IsArray() {
-		found := false
-		tools.ForEach(func(_, tool gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(tool.Get("type").String()), "video_read") &&
-				strings.EqualFold(strings.TrimSpace(tool.Get("execution").String()), "server") {
-				found = true
-				return false
+	if !root.IsObject() {
+		return false
+	}
+	isServerVideoObj := func(obj gjson.Result, wantType string) bool {
+		if !obj.IsObject() {
+			return false
+		}
+		var typ, execution string
+		obj.ForEach(func(k, v gjson.Result) bool {
+			switch decodeGJSONString(k) {
+			case "type":
+				if v.Type == gjson.String {
+					typ = strings.ToLower(strings.TrimSpace(decodeGJSONString(v)))
+				}
+			case "execution":
+				if v.Type == gjson.String {
+					execution = strings.ToLower(strings.TrimSpace(decodeGJSONString(v)))
+				}
 			}
 			return true
 		})
-		if found {
-			return true
-		}
+		return typ == wantType && execution == "server"
 	}
-	if input := root.Get("input"); input.IsArray() {
-		found := false
-		input.ForEach(func(_, item gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "input_video_reference") &&
-				strings.EqualFold(strings.TrimSpace(item.Get("execution").String()), "server") {
-				found = true
-				return false
-			}
-			if content := item.Get("content"); content.IsArray() {
-				content.ForEach(func(_, part gjson.Result) bool {
-					if strings.EqualFold(strings.TrimSpace(part.Get("type").String()), "input_video_reference") &&
-						strings.EqualFold(strings.TrimSpace(part.Get("execution").String()), "server") {
+
+	found := false
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch decodeGJSONString(k) {
+		case "tools":
+			if v.IsArray() {
+				v.ForEach(func(_, tool gjson.Result) bool {
+					if isServerVideoObj(tool, "video_read") {
 						found = true
 						return false
 					}
 					return true
 				})
 			}
-			return !found
-		})
-		if found {
-			return true
+		case "input":
+			if v.IsArray() {
+				v.ForEach(func(_, item gjson.Result) bool {
+					if isServerVideoObj(item, "input_video_reference") {
+						found = true
+						return false
+					}
+					if item.IsObject() {
+						item.ForEach(func(ik, iv gjson.Result) bool {
+							if decodeGJSONString(ik) == "content" && iv.IsArray() {
+								iv.ForEach(func(_, part gjson.Result) bool {
+									if isServerVideoObj(part, "input_video_reference") {
+										found = true
+										return false
+									}
+									return true
+								})
+							}
+							return !found
+						})
+					}
+					return !found
+				})
+			}
 		}
-	}
-	return false
+		return !found
+	})
+	return found
 }
 
 // HasOpenAIVideoReadOrVideoReferenceRequest reports whether a Responses JSON body
@@ -1378,7 +1439,9 @@ func HasOpenAIVideoReadOrVideoReferenceRequest(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	if !bytes.Contains(body, []byte(`"video_read"`)) &&
+	hasEscape := bytes.Contains(body, []byte(`\u`))
+	if !hasEscape &&
+		!bytes.Contains(body, []byte(`"video_read"`)) &&
 		!bytes.Contains(body, []byte(`"input_video_reference"`)) &&
 		!bytes.Contains(body, []byte(`"input_video"`)) &&
 		!bytes.Contains(body, []byte(`"video_metadata_call"`)) &&
@@ -1386,23 +1449,48 @@ func HasOpenAIVideoReadOrVideoReferenceRequest(body []byte) bool {
 		return false
 	}
 	root := openAIRequestPayloadView(body)
-	if tools := root.Get("tools"); tools.IsArray() {
-		found := false
-		tools.ForEach(func(_, tool gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(tool.Get("type").String()), "video_read") {
-				found = true
-				return false
-			}
-			return true
-		})
-		if found {
-			return true
+	if !root.IsObject() {
+		return false
+	}
+	found := false
+	var scanVideoType func(node gjson.Result, depth int)
+	scanVideoType = func(node gjson.Result, depth int) {
+		if found || depth > maxOpenAIRequestScanDepth || !node.Exists() {
+			return
 		}
+		if node.IsArray() {
+			node.ForEach(func(_, elem gjson.Result) bool {
+				scanVideoType(elem, depth+1)
+				return !found
+			})
+			return
+		}
+		if !node.IsObject() {
+			return
+		}
+		node.ForEach(func(k, v gjson.Result) bool {
+			keyName := decodeGJSONString(k)
+			if keyName == "type" && v.Type == gjson.String {
+				switch strings.ToLower(strings.TrimSpace(decodeGJSONString(v))) {
+				case "video_read", "input_video_reference", "input_video", "video_metadata_call", "video_read_call":
+					found = true
+					return false
+				}
+			}
+			if v.IsArray() || v.IsObject() {
+				scanVideoType(v, depth+1)
+			}
+			return !found
+		})
 	}
-	if input := root.Get("input"); input.IsArray() {
-		return hasResponsesVideoInput(nil, json.RawMessage(input.Raw))
-	}
-	return false
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch decodeGJSONString(k) {
+		case "tools", "input":
+			scanVideoType(v, 0)
+		}
+		return !found
+	})
+	return found
 }
 
 // ResolveOpenAIRequestPinnedFile resolves and authorizes all file_id references
@@ -1570,8 +1658,34 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 		targetGroupID = pinned.Record.GroupID
 	}
 	if targetGroupID > 0 {
-		if resolved, err := s.ResolveAPIKeyRouteGroup(ctx, apiKey, targetGroupID); err == nil && resolved != nil {
+		sameGroup := apiKey.GroupID != nil && *apiKey.GroupID == targetGroupID && apiKey.Group != nil && apiKey.Group.ID == targetGroupID
+		if !sameGroup {
+			resolved, resolveErr := s.ResolveAPIKeyRouteGroup(ctx, apiKey, targetGroupID)
+			if resolveErr != nil || resolved == nil || resolved.GroupID == nil || *resolved.GroupID != targetGroupID {
+				if errors.Is(resolveErr, ErrSchedulerCacheNotReady) {
+					return nil, decision, apiKey, &OpenAIFileRoutingError{
+						Status:  http.StatusServiceUnavailable,
+						Code:    "service_unavailable",
+						Message: fmt.Sprintf("The upstream account holding file %q is currently unavailable; please retry later", pinned.Record.FileID),
+						Cause:   ErrOpenAIFileAccountUnavailable,
+					}
+				}
+				return nil, decision, apiKey, &OpenAIFileRoutingError{
+					Status:  http.StatusNotFound,
+					Code:    "not_found",
+					Message: ErrOpenAIFileNotFound.Error(),
+					Cause:   ErrOpenAIFileNotFound,
+				}
+			}
 			routedKey = resolved
+		}
+	}
+	if routedKey.Group != nil && (!IsGroupContextValid(routedKey.Group) || !routedKey.Group.IsActiveForSubsiteID(routedKey.EffectiveSubsiteID())) {
+		return nil, decision, apiKey, &OpenAIFileRoutingError{
+			Status:  http.StatusNotFound,
+			Code:    "not_found",
+			Message: ErrOpenAIFileNotFound.Error(),
+			Cause:   ErrOpenAIFileNotFound,
 		}
 	}
 
@@ -1582,6 +1696,13 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 	} else if targetGroupID > 0 {
 		gid := targetGroupID
 		groupIDPtr = &gid
+	}
+
+	effectiveModel := strings.TrimSpace(requestedModel)
+	if effectiveModel != "" && groupIDPtr != nil {
+		if mapping, _ := s.ResolveChannelMappingAndRestrict(ctx, groupIDPtr, effectiveModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+			effectiveModel = strings.TrimSpace(mapping.MappedModel)
+		}
 	}
 
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
@@ -1608,7 +1729,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 			Cause:   ErrOpenAIFileAccountUnavailable,
 		}
 	}
-	if requestedModel != "" && !account.IsModelSupported(requestedModel) {
+	if effectiveModel != "" && !account.IsModelSupported(effectiveModel) {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusBadRequest,
 			Code:    "invalid_request_error",
@@ -1649,7 +1770,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 			Cause:   ErrOpenAIFileAccountUnavailable,
 		}
 	}
-	if !account.IsSchedulableForModelWithContext(ctx, requestedModel) {
+	if !account.IsSchedulableForModelWithContext(ctx, effectiveModel) {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "service_unavailable",
@@ -1657,7 +1778,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 			Cause:   ErrOpenAIFileAccountUnavailable,
 		}
 	}
-	rechecked := s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupIDPtr, PlatformOpenAI, requestedModel, requireCompact, requiredCapability)
+	rechecked := s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupIDPtr, PlatformOpenAI, effectiveModel, requireCompact, requiredCapability)
 	if rechecked == nil {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusServiceUnavailable,
@@ -1725,7 +1846,7 @@ func buildOpenAIFilesURL(baseURL string, fileID string, content bool) string {
 	return buildOpenAIEndpointURL(baseURL, endpoint)
 }
 
-func (s *OpenAIGatewayService) resolveOpenAIFilesUpstreamTarget(account *Account, fileID string, content bool) (apiKey string, targetURL string, proxyURL string, err error) {
+func (s *OpenAIGatewayService) resolveOpenAIFilesUpstreamTarget(ctx context.Context, account *Account, fileID string, content bool) (apiKey string, targetURL string, proxyURL string, err error) {
 	if account == nil || !account.IsOpenAI() {
 		return "", "", "", ErrOpenAIFileAccountUnavailable
 	}
@@ -1744,10 +1865,20 @@ func (s *OpenAIGatewayService) resolveOpenAIFilesUpstreamTarget(account *Account
 	if err != nil {
 		return "", "", "", fmt.Errorf("invalid base_url: %w", err)
 	}
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err = ResolveAccountProxyURL(nonNilContext(ctx), account, s.proxyRepository())
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve account proxy: %w", err)
 	}
 	return apiKey, buildOpenAIFilesURL(validatedURL, fileID, content), proxyURL, nil
+}
+
+// isOpenAIFilesUpstreamFaultStatus reports upstream statuses that represent
+// upstream credential/provider faults (401/403/5xx) rather than client input
+// errors and must never be leaked raw to downstream tenants.
+func isOpenAIFilesUpstreamFaultStatus(statusCode int) bool {
+	return statusCode == http.StatusUnauthorized ||
+		statusCode == http.StatusForbidden ||
+		statusCode >= http.StatusInternalServerError
 }
 
 // isOpenAIFilesEndpointUnsupportedError detects explicit upstream /v1/files
@@ -1803,7 +1934,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileUpload(
 	if spooled == nil {
 		return nil, newOpenAIFileValidationError("upload payload is required")
 	}
-	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(account, "", false)
+	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(ctx, account, "", false)
 	if err != nil {
 		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: []byte(err.Error())}
 	}
@@ -1818,6 +1949,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileUpload(
 	}
 	upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileOpenAI))
 	upstreamReq.ContentLength = spooled.Size
+	upstreamReq.GetBody = spooled.ResetForAttempt
 	upstreamReq.Header.Set("Content-Type", spooled.ContentType)
 	upstreamReq.Header.Set("Authorization", "Bearer "+apiKey)
 	upstreamReq.Header.Set("Accept", "application/json")
@@ -1845,7 +1977,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileUpload(
 				ResponseBody: respBody,
 			}
 		}
-		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) || isOpenAIFilesUpstreamFaultStatus(resp.StatusCode) {
 			shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, "")
 			retryableOnSameAccount := !shouldDisable && PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody)
 			return nil, &UpstreamFailoverError{
@@ -1922,13 +2054,14 @@ func (s *OpenAIGatewayService) BestEffortDeleteUpstreamOpenAIFile(ctx context.Co
 	if s == nil || account == nil || !ValidateOpenAIFileID(fileID) {
 		return
 	}
-	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(account, fileID, false)
-	if err != nil {
-		return
-	}
+	baseCtx := context.WithoutCancel(nonNilContext(ctx))
 	go func() {
-		delCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), openAIFileOrphanDeleteTimeout)
+		delCtx, cancel := context.WithTimeout(baseCtx, openAIFileOrphanDeleteTimeout)
 		defer cancel()
+		apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(delCtx, account, fileID, false)
+		if err != nil {
+			return
+		}
 		req, reqErr := http.NewRequestWithContext(delCtx, http.MethodDelete, targetURL, nil)
 		if reqErr != nil {
 			return
@@ -1962,7 +2095,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileMetadata(
 	if !ValidateOpenAIFileID(fileID) {
 		return 0, nil, nil, ErrOpenAIFileInvalidID
 	}
-	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(account, fileID, false)
+	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(ctx, account, fileID, false)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -1989,6 +2122,11 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileMetadata(
 
 	if resp.StatusCode >= 400 {
 		body, _ := s.readUpstreamErrorBodyWithError(resp)
+		if isOpenAIFilesUpstreamFaultStatus(resp.StatusCode) {
+			s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, "")
+			setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)), "")
+			return 0, nil, nil, fmt.Errorf("upstream file %s returned status %d", method, resp.StatusCode)
+		}
 		return resp.StatusCode, body, resp.Header.Clone(), nil
 	}
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
@@ -2011,7 +2149,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileContent(
 	if !ValidateOpenAIFileID(fileID) {
 		return ErrOpenAIFileInvalidID
 	}
-	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(account, fileID, true)
+	apiKey, targetURL, proxyURL, err := s.resolveOpenAIFilesUpstreamTarget(ctx, account, fileID, true)
 	if err != nil {
 		return err
 	}
@@ -2042,6 +2180,11 @@ func (s *OpenAIGatewayService) ForwardOpenAIFileContent(
 
 	if resp.StatusCode >= 400 {
 		errBody, _ := s.readUpstreamErrorBodyWithError(resp)
+		if isOpenAIFilesUpstreamFaultStatus(resp.StatusCode) {
+			s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, errBody, "")
+			setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(errBody)), "")
+			return fmt.Errorf("upstream file content returned status %d", resp.StatusCode)
+		}
 		defer GuardUpstreamFinancialError(c, resp.StatusCode, errBody)()
 		WriteOpenAIFilesUpstreamJSON(c, resp.StatusCode, errBody, resp.Header, s.responseHeaderFilter)
 		return nil

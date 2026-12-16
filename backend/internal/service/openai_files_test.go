@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -263,6 +264,248 @@ func TestExtractOpenAIRequestFileIDsAndVideoReadDetection(t *testing.T) {
 	badIDBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"../etc/passwd"}]}]}`)
 	_, err = ExtractOpenAIRequestFileIDs(badIDBody, false)
 	require.ErrorIs(t, err, ErrOpenAIFileInvalidID)
+
+	// Unicode-escaped JSON keys & values must not bypass file_id extraction.
+	escapedRespBody := []byte(`{"model":"gpt-6.3-astra","\u0069nput":[{"role":"user","content":[{"type":"input_file","file\u005fid":"file-escaped-1"}]}]}`)
+	ids, err = ExtractOpenAIRequestFileIDs(escapedRespBody, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"file-escaped-1"}, ids)
+
+	escapedChatBody := []byte(`{"model":"gpt-4o","\u006dessages":[{"role":"user","content":[{"type":"file","file":{"\u0066ile\u005fid":"file-escaped-chat"}}]}]}`)
+	ids, err = ExtractOpenAIRequestFileIDs(escapedChatBody, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"file-escaped-chat"}, ids)
+
+	// tools[].container.file_ids and attachments[].file_id must be extracted (even unicode-escaped).
+	containerAndAttachments := []byte(`{
+		"model":"gpt-6.3-astra",
+		"tools":[{"type":"code_interpreter","container":{"type":"auto","file\u005fids":["file-container-1","file-container-2"]}}],
+		"input":[{"role":"user","content":[{"type":"input_text","text":"run"}],"attachments":[{"file_id":"file-attach-1"}]}],
+		"metadata":{"file_id":"inert-user-tag"}
+	}`)
+	ids, err = ExtractOpenAIRequestFileIDs(containerAndAttachments, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"file-container-1", "file-container-2", "file-attach-1"}, ids)
+
+	// Unicode-escaped server video_read must still be detected.
+	escapedVideoRead := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video\u005fread","execution":"\u0073erver"}],"input":[]}`)
+	require.True(t, HasOpenAIServerVideoReadRequest(escapedVideoRead))
+	require.True(t, HasOpenAIVideoReadOrVideoReferenceRequest(escapedVideoRead))
+}
+
+func TestResolveOpenAIFilesUpstreamTargetProxyFailClosed(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	ctx := context.Background()
+	proxyID := int64(42)
+	sub1 := int64(1)
+	sub2 := int64(2)
+
+	// ProxyID != nil && Proxy == nil (no proxyRepo) -> must fail closed, never direct IP.
+	accMissingProxy := &Account{
+		ID:          1,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		ProxyID:     &proxyID,
+		Credentials: map[string]any{"api_key": "k-1", "base_url": "https://api.openai.com"},
+	}
+	_, _, _, err := svc.resolveOpenAIFilesUpstreamTarget(ctx, accMissingProxy, "", false)
+	require.ErrorIs(t, err, ErrProxyNotFound)
+
+	// Cross-subsite proxy mismatch -> must fail closed with ErrProxyNotFound.
+	accCrossSubsite := &Account{
+		ID:        2,
+		Platform:  PlatformOpenAI,
+		Type:      AccountTypeAPIKey,
+		SubsiteID: &sub1,
+		ProxyID:   &proxyID,
+		Proxy: &Proxy{
+			ID:        proxyID,
+			Protocol:  "http",
+			Host:      "proxy.example",
+			Port:      8080,
+			SubsiteID: &sub2,
+		},
+		Credentials: map[string]any{"api_key": "k-2", "base_url": "https://api.openai.com"},
+	}
+	_, _, _, err = svc.resolveOpenAIFilesUpstreamTarget(ctx, accCrossSubsite, "", false)
+	require.ErrorIs(t, err, ErrProxyNotFound)
+
+	// Matching subsite proxy -> succeeds and returns proxy URL.
+	accMatchedProxy := &Account{
+		ID:        3,
+		Platform:  PlatformOpenAI,
+		Type:      AccountTypeAPIKey,
+		SubsiteID: &sub1,
+		ProxyID:   &proxyID,
+		Proxy: &Proxy{
+			ID:        proxyID,
+			Protocol:  "http",
+			Host:      "proxy.example",
+			Port:      8080,
+			SubsiteID: &sub1,
+		},
+		Credentials: map[string]any{"api_key": "k-3", "base_url": "https://api.openai.com"},
+	}
+	_, targetURL, proxyURL, err := svc.resolveOpenAIFilesUpstreamTarget(ctx, accMatchedProxy, "file-1", true)
+	require.NoError(t, err)
+	require.Equal(t, "https://api.openai.com/v1/files/file-1/content", targetURL)
+	require.Equal(t, "http://proxy.example:8080", proxyURL)
+}
+
+func TestSpooledOpenAIFileUploadConcurrentResetForAttemptRaceFree(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	payload := bytes.Repeat([]byte("V"), int(openAIFileMemorySpoolThreshold)+32768)
+	ct, raw := buildTestMultipartUpload(t, []struct {
+		field, filename, contentType string
+		content                      []byte
+	}{
+		{field: "purpose", content: []byte("user_data")},
+		{field: "file", filename: "race.mp4", contentType: "video/mp4", content: payload},
+	})
+	spooled, err := svc.SpoolOpenAIFileUpload(ct, bytes.NewReader(raw))
+	require.NoError(t, err)
+	defer func() { _ = spooled.Close() }()
+	require.NotNil(t, spooled.tempFile, "must spill to temp file to test concurrent SectionReader reads")
+
+	const readers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, readers)
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, rErr := spooled.ResetForAttempt()
+			if rErr != nil {
+				errs <- rErr
+				return
+			}
+			got, readErr := io.ReadAll(r)
+			_ = r.Close()
+			if readErr != nil {
+				errs <- readErr
+				return
+			}
+			if !bytes.Equal(raw, got) {
+				errs <- io.ErrUnexpectedEOF
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		require.NoError(t, e)
+	}
+}
+
+func TestSelectPinnedOpenAIFileAccountGroupIsolationAndChannelModelMapping(t *testing.T) {
+	const groupID int64 = 10
+	const otherGroupID int64 = 20
+
+	acc := Account{
+		ID:          7,
+		Name:        "acc-mapped",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{
+			"api_key":       "k-7",
+			"base_url":      "https://mapped.example",
+			"model_mapping": map[string]any{"gpt-6.3-astra": "gpt-6.3-astra"},
+		},
+		Extra: map[string]any{},
+	}
+
+	ch := Channel{
+		ID:       1,
+		Status:   StatusActive,
+		GroupIDs: []int64{groupID},
+		ModelMapping: map[string]map[string]string{
+			PlatformOpenAI: {
+				"public-video-alias": "gpt-6.3-astra",
+			},
+		},
+	}
+	chSvc := newTestChannelService(makeStandardRepo(ch, map[int64]string{groupID: PlatformOpenAI}))
+
+	accountRepo := &openAIGatewayAccountRepoStub{accounts: []Account{acc}}
+	svc := &OpenAIGatewayService{
+		accountRepo:    accountRepo,
+		channelService: chSvc,
+	}
+
+	gid := groupID
+	apiKey := &APIKey{
+		ID:      101,
+		UserID:  1,
+		GroupID: &gid,
+		Group: &Group{
+			ID:       groupID,
+			Platform: PlatformOpenAI,
+			Status:   StatusActive,
+			Hydrated: true,
+		},
+	}
+
+	// 1. Channel maps "public-video-alias" -> "gpt-6.3-astra"; pinned account supporting
+	// only "gpt-6.3-astra" must be admitted (not falsely rejected with 400).
+	pinnedMapped := &OpenAIFilePinnedResolution{
+		AccountID: 7,
+		Account:   &acc,
+		Record: &OpenAIFileRecord{
+			FileID:        "file-mapped",
+			AccountID:     7,
+			UserID:        1,
+			GroupID:       groupID,
+			RoutedGroupID: groupID,
+		},
+	}
+	sel, _, _, err := svc.SelectPinnedOpenAIFileAccount(
+		context.Background(), apiKey, pinnedMapped, "public-video-alias",
+		OpenAIUpstreamTransportAny, OpenAIEndpointCapabilityFilesResponses, false,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, int64(7), sel.Account.ID)
+
+	// 2. Different RoutedGroupID that cannot be resolved must fail closed (never silently
+	// fall back to apiKey's primary group).
+	pinnedRevokedGroup := &OpenAIFilePinnedResolution{
+		AccountID: 7,
+		Account:   &acc,
+		Record: &OpenAIFileRecord{
+			FileID:        "file-other-group",
+			AccountID:     7,
+			UserID:        1,
+			GroupID:       otherGroupID,
+			RoutedGroupID: otherGroupID,
+		},
+	}
+	_, _, _, err = svc.SelectPinnedOpenAIFileAccount(
+		context.Background(), apiKey, pinnedRevokedGroup, "gpt-6.3-astra",
+		OpenAIUpstreamTransportAny, OpenAIEndpointCapabilityFilesResponses, false,
+	)
+	require.Error(t, err)
+	var routeErr *OpenAIFileRoutingError
+	require.ErrorAs(t, err, &routeErr)
+	require.Equal(t, http.StatusServiceUnavailable, routeErr.Status)
+}
+
+type openAIGatewayAccountRepoStub struct {
+	AccountRepository
+	accounts []Account
+}
+
+func (r *openAIGatewayAccountRepoStub) GetByID(_ context.Context, id int64) (*Account, error) {
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			cp := r.accounts[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrAccountNotFound
 }
 
 func TestOpenAIFilesEndpointCapabilitiesAndErrorClassifier(t *testing.T) {

@@ -610,10 +610,18 @@ func TestOpenAIResponsesAndChatPinnedFileRoutingIDORConflictsAndBillingGates(t *
 	require.Equal(t, int64(2), calls[0].AccountID, "must route to exact bound account 2")
 	require.Equal(t, "https://acc2.example/v1/responses", calls[0].URL)
 
-	// 2. Cross-user IDOR on /v1/responses -> 404 without hitting upstream.
-	cIDOR, recIDOR := newFilesGinContext(http.MethodPost, "/v1/responses", respBody, "application/json", user2Key, nil)
-	h.Responses(cIDOR)
-	require.Equal(t, http.StatusNotFound, recIDOR.Code)
+	// 2. Cross-user IDOR on /v1/responses -> 404 without hitting upstream
+	// (including unicode-escaped keys, tools[].container.file_ids, and attachments[].file_id).
+	for _, idorPayload := range [][]byte{
+		respBody,
+		[]byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"role":"user","content":[{"type":"input_file","file\u005fid":"file-on-acc2"}]}]}`),
+		[]byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"code_interpreter","container":{"type":"auto","file_ids":["file-on-acc2"]}}],"input":[{"role":"user","content":[{"type":"input_text","text":"run"}]}]}`),
+		[]byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}],"attachments":[{"file_id":"file-on-acc2"}]}]}`),
+	} {
+		cIDOR, recIDOR := newFilesGinContext(http.MethodPost, "/v1/responses", idorPayload, "application/json", user2Key, nil)
+		h.Responses(cIDOR)
+		require.Equal(t, http.StatusNotFound, recIDOR.Code, string(idorPayload))
+	}
 	require.Len(t, upstream.snapshot(), 1)
 
 	// 3. Cross-user IDOR on /v1/chat/completions -> 404 without hitting upstream;
@@ -864,4 +872,61 @@ func TestOpenAIWSClientFileErrorsDoNotPenalizeUpstreamAccount(t *testing.T) {
 		Code:    "service_unavailable",
 		Message: "store down",
 	}))
+}
+
+func TestOpenAIFilesScrubsUpstream401403And5xxOnGetDeleteAndContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 10
+	accounts := []service.Account{
+		makeOpenAIFilesTestAccount(5, service.AccountTypeAPIKey, groupID, 1, "https://files-fault.example"),
+	}
+	var currentStatus int
+	upstream := &filesTestUpstream{
+		handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: currentStatus,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(bytes.NewReader([]byte(
+					`{"error":{"message":"Incorrect API key provided: upstream-provider-secret-hint","type":"invalid_request_error"}}`,
+				))),
+			}, nil
+		},
+	}
+
+	h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, nil)
+	userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+	tenant := service.ResolveOpenAIFileTenant(userKey, 1)
+	require.NoError(t, h.gatewayService.SaveOpenAIFileBinding(context.Background(), tenant, &service.OpenAIFileRecord{
+		FileID: "file-fault-1", AccountID: 5, UserID: 1, APIKeyID: 101, GroupID: groupID, RoutedGroupID: groupID,
+		Filename: "clip.mp4", Bytes: 12, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+	}, time.Hour))
+
+	for _, upstreamCode := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+		currentStatus = upstreamCode
+
+		// GET /v1/files/:id -> scrubbed 502, never leaks upstream 401/403/500 body.
+		cGet, recGet := newFilesGinContext(http.MethodGet, "/v1/files/file-fault-1", nil, "", userKey, gin.Params{{Key: "id", Value: "file-fault-1"}})
+		h.FilesGet(cGet)
+		require.Equal(t, http.StatusBadGateway, recGet.Code)
+		require.NotContains(t, recGet.Body.String(), "upstream-provider-secret-hint")
+		require.Equal(t, "upstream_error", gjson.GetBytes(recGet.Body.Bytes(), "error.type").String())
+
+		// DELETE /v1/files/:id -> scrubbed 502 and preserves binding so user can retry.
+		cDel, recDel := newFilesGinContext(http.MethodDelete, "/v1/files/file-fault-1", nil, "", userKey, gin.Params{{Key: "id", Value: "file-fault-1"}})
+		h.FilesDelete(cDel)
+		require.Equal(t, http.StatusBadGateway, recDel.Code)
+		require.NotContains(t, recDel.Body.String(), "upstream-provider-secret-hint")
+
+		// GET /v1/files/:id/content -> scrubbed 502, never leaks upstream 401/403/500 body.
+		cContent, recContent := newFilesGinContext(http.MethodGet, "/v1/files/file-fault-1/content", nil, "", userKey, gin.Params{{Key: "id", Value: "file-fault-1"}})
+		h.FilesContent(cContent)
+		require.Equal(t, http.StatusBadGateway, recContent.Code)
+		require.NotContains(t, recContent.Body.String(), "upstream-provider-secret-hint")
+	}
+
+	// Verify Redis binding was preserved after failed upstream DELETEs.
+	cList, recList := newFilesGinContext(http.MethodGet, "/v1/files", nil, "", userKey, nil)
+	h.FilesList(cList)
+	require.Equal(t, http.StatusOK, recList.Code)
+	require.Equal(t, int64(1), gjson.GetBytes(recList.Body.Bytes(), "data.#").Int())
 }
