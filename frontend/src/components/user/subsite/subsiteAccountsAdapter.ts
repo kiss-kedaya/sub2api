@@ -35,6 +35,9 @@ export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
   'upstream_balance_alert_state',
   'upstream_balance_pause',
   'upstream_rate_guard_pause',
+  'quality_pauses',
+  'chanshui_quality_pauses',
+  'schedulable_manual_off',
 ])
 
 const SUBSITE_FORBIDDEN_EXTRA_PREFIXES = [
@@ -184,6 +187,11 @@ export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount
     }
   }
 
+  const credentials: Record<string, unknown> = { ...(raw.credentials ?? {}) }
+  if (raw.pool_mode === true && credentials.pool_mode === undefined) {
+    credentials.pool_mode = true
+  }
+
   return {
     ...(rawRecord as unknown as Partial<Account>),
     id: raw.id,
@@ -191,7 +199,7 @@ export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount
     notes: raw.notes ?? null,
     platform: toAccountPlatform(raw.platform),
     type: raw.type as Account['type'],
-    credentials: raw.credentials ?? {},
+    credentials,
     credentials_status: credentialsStatus,
     extra: (raw.extra ?? {}) as Account['extra'],
     proxy_id:

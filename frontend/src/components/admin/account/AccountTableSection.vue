@@ -130,8 +130,20 @@
               :privacy-mode="caps.allowPrivacyFilter ? (row.extra?.privacy_mode || row.parent_privacy_mode) : undefined"
               :subscription-expires-at="caps.allowOAuthCredActions ? (row.credentials?.subscription_expires_at || row.parent_subscription_expires_at) : undefined"
             />
-            <div v-if="upstreamKindOf(row)" class="flex flex-wrap items-center gap-1">
-              <UpstreamKindBadge :kind="upstreamKindOf(row)!" :white-label="mode === 'subsite'" />
+            <div v-if="upstreamKindOf(row) || isPoolMode(row)" class="flex flex-wrap items-center gap-1">
+              <UpstreamKindBadge v-if="upstreamKindOf(row)" :kind="upstreamKindOf(row)!" :white-label="mode === 'subsite'" />
+              <UBadge
+                v-if="isPoolMode(row)"
+                color="info"
+                variant="subtle"
+                size="sm"
+                icon="i-lucide-layers"
+                class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
+                :title="poolModeTitle(row)"
+                data-testid="account-pool-mode-badge"
+              >
+                {{ t('admin.accounts.poolMode') }}
+              </UBadge>
             </div>
           </div>
         </template>
@@ -189,6 +201,34 @@
             >
               {{ t('admin.accounts.schedulableRateGuardPause') }}
             </UBadge>
+            <UBadge
+              v-if="getBalancePause(row)"
+              color="error"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-wallet"
+              class="cursor-help"
+              data-testid="schedulable-balance-pause"
+              :title="formatBalancePauseHint(getBalancePause(row)!)"
+            >
+              {{
+                mode === 'subsite'
+                  ? t('subsiteAdmin.selfOperated.accounts.balanceAlert.autoPauseSummaryBadge')
+                  : t('admin.accounts.upstreamBalanceAlert.autoPauseSummaryBadge')
+              }}
+            </UBadge>
+            <UBadge
+              v-if="mode === 'subsite' && getQualityPauseCount(row) > 0"
+              color="warning"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-shield-alert"
+              class="cursor-help"
+              data-testid="schedulable-quality-pause"
+              :title="t('subsiteAdmin.selfOperated.accounts.statusBadges.qualityPausedHint', { count: getQualityPauseCount(row) })"
+            >
+              {{ t('subsiteAdmin.selfOperated.accounts.statusBadges.qualityPaused') }}
+            </UBadge>
             <slot name="schedulable-extra" :row="row" />
           </div>
         </template>
@@ -228,18 +268,39 @@
         </template>
 
         <template #cell-rate_multiplier="{ row }">
-          <span class="inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted">
-            <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
-            <span
-              v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
-              class="inline-flex cursor-help items-center justify-center rounded bg-emerald-500/12 p-0.5 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
-              :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
-              :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
-              data-testid="account-rate-sync-indicator"
-            >
-              <UIcon name="i-lucide-link" class="size-3" />
+          <div class="flex flex-col items-start gap-1">
+            <span class="inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted">
+              <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
+              <span
+                v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
+                class="inline-flex cursor-help items-center gap-1 rounded-md bg-emerald-500/12 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 text-emerald-600 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-400"
+                :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
+                :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
+                data-testid="account-rate-sync-indicator"
+              >
+                <UIcon name="i-lucide-link" class="size-3 shrink-0" />
+                <span v-if="mode === 'subsite'">{{ t('subsiteAdmin.selfOperated.accounts.statusBadges.rateSync') }}</span>
+              </span>
+              <span
+                v-else-if="mode === 'subsite' && row.type === 'apikey' && row.extra?.upstream_billing_probe_enabled === true"
+                class="inline-flex cursor-help items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 text-primary ring-1 ring-inset ring-primary/20"
+                :title="t('subsiteAdmin.selfOperated.accounts.statusBadges.autoProbeHint')"
+                data-testid="account-auto-probe-indicator"
+              >
+                <UIcon name="i-lucide-radar" class="size-3 shrink-0" />
+                <span>{{ t('subsiteAdmin.selfOperated.accounts.statusBadges.autoProbe') }}</span>
+              </span>
             </span>
-          </span>
+            <span
+              v-if="mode === 'subsite' && isRateGuardArmed(row)"
+              class="inline-flex cursor-help items-center gap-1 rounded-md bg-elevated px-1.5 py-0.5 text-[10px] font-medium leading-3.5 text-muted ring-1 ring-inset ring-default"
+              :title="t('subsiteAdmin.selfOperated.accounts.statusBadges.rateGuardArmedHint')"
+              data-testid="account-rate-guard-armed"
+            >
+              <UIcon name="i-lucide-shield-check" class="size-3 shrink-0 text-primary" />
+              <span>{{ t('subsiteAdmin.selfOperated.accounts.statusBadges.rateGuardArmed') }}</span>
+            </span>
+          </div>
         </template>
 
         <template #header-upstream_billing_rate="{ column }">
@@ -862,6 +923,69 @@ function resolveRowGroups(row: AccountRow): GroupSummary[] {
       subscription_type: 'standard',
     }
   })
+}
+
+function isPoolMode(row: AccountRow): boolean {
+  const rowRec = row as AccountRow & { pool_mode?: unknown }
+  if (rowRec.pool_mode === true) return true
+  const creds = row.credentials as Record<string, unknown> | undefined
+  return creds?.pool_mode === true
+}
+
+function poolModeTitle(row: AccountRow): string {
+  const creds = row.credentials as Record<string, unknown> | undefined
+  const retryCount = creds?.pool_mode_retry_count
+  const hint = t('admin.accounts.poolModeHint')
+  if (typeof retryCount === 'number' && Number.isFinite(retryCount) && retryCount >= 0) {
+    return `${hint} (${t('admin.accounts.poolModeRetryCount')}: ${retryCount})`
+  }
+  return hint
+}
+
+function isRateGuardArmed(row: AccountRow): boolean {
+  const guard = (row.extra as Record<string, unknown> | undefined)?.upstream_rate_guard as
+    | { enabled?: unknown }
+    | undefined
+  return guard?.enabled === true
+}
+
+function getBalancePause(row: AccountRow) {
+  if (row.schedulable) return null
+  const pause = (row.extra as Record<string, unknown> | undefined)?.upstream_balance_pause
+  if (typeof pause !== 'object' || pause === null || Array.isArray(pause)) return null
+  return pause as {
+    at?: string
+    threshold?: number
+    balance?: number
+    unit?: string
+  }
+}
+
+function formatBalancePauseHint(pause: {
+  at?: string
+  threshold?: number
+  balance?: number
+  unit?: string
+}): string {
+  const rawThreshold =
+    typeof pause.threshold === 'number' && Number.isFinite(pause.threshold)
+      ? Number(pause.threshold.toFixed(4)).toString()
+      : '0'
+  const unit = (pause.unit || 'USD').trim().toUpperCase()
+  const threshold = unit === 'USD' || unit === '' ? `$${rawThreshold}` : unit === 'CNY' || unit === 'RMB' ? `¥${rawThreshold}` : `${rawThreshold} ${pause.unit}`
+  const time = pause.at ? formatDateTime(pause.at) : '-'
+  if (props.mode === 'subsite') {
+    return t('subsiteAdmin.selfOperated.accounts.balanceAlert.autoPausedBannerDesc', { threshold, time })
+  }
+  return t('admin.accounts.upstreamBalanceAlert.autoPausedBannerDesc', { threshold, time })
+}
+
+function getQualityPauseCount(row: AccountRow): number {
+  if (row.schedulable) return 0
+  const extra = row.extra as Record<string, unknown> | undefined
+  const raw = extra?.quality_pauses ?? extra?.chanshui_quality_pauses
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 0
+  return Object.keys(raw as Record<string, unknown>).length
 }
 
 function isManualSchedulingOff(row: AccountRow): boolean {

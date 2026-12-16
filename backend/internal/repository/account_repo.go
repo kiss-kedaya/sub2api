@@ -1872,6 +1872,7 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 	}
 	if status != "" {
 		now := time.Now()
+		isPostgres := isEntPostgresClient(r.client)
 		switch status {
 		case service.StatusActive:
 			wb.eq("status", status)
@@ -1885,6 +1886,9 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 			wb.add("rate_limit_reset_at > " + wb.arg(now))
 			pTemp := wb.arg(now)
 			wb.add("(temp_unschedulable_until IS NULL OR temp_unschedulable_until <= " + pTemp + ")")
+		case "overloaded":
+			wb.eq("status", service.StatusActive)
+			wb.add("(overload_until IS NOT NULL AND overload_until > " + wb.arg(now) + ")")
 		case "temp_unschedulable":
 			wb.eq("status", service.StatusActive)
 			wb.add("(temp_unschedulable_until IS NOT NULL AND temp_unschedulable_until > " + wb.arg(now) + ")")
@@ -1895,6 +1899,63 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 			wb.add("(rate_limit_reset_at IS NULL OR rate_limit_reset_at <= " + pRate + ")")
 			pTemp := wb.arg(now)
 			wb.add("(temp_unschedulable_until IS NULL OR temp_unschedulable_until <= " + pTemp + ")")
+		case "expired":
+			wb.add("(expires_at IS NOT NULL AND expires_at <= " + wb.arg(now) + ")")
+		case "rate_sync_enabled":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra ->> 'upstream_billing_rate_sync_enabled', '') = 'true'`)
+			} else {
+				wb.add(`json_extract(extra, '$.upstream_billing_rate_sync_enabled') IN (1, 'true')`)
+			}
+		case "probe_enabled":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra ->> 'upstream_billing_probe_enabled', '') = 'true'`)
+			} else {
+				wb.add(`json_extract(extra, '$.upstream_billing_probe_enabled') IN (1, 'true')`)
+			}
+		case "rate_sync_anomaly":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra -> 'upstream_billing_probe' ->> 'rate_sync_rejected_reason', '') <> ''`)
+			} else {
+				wb.add(`COALESCE(CAST(json_extract(extra, '$.upstream_billing_probe.rate_sync_rejected_reason') AS TEXT), '') <> ''`)
+			}
+		case "rate_guard_paused":
+			wb.eq("schedulable", false)
+			if isPostgres {
+				wb.add(`(extra ? 'upstream_rate_guard_pause' AND jsonb_typeof(extra -> 'upstream_rate_guard_pause') = 'object')`)
+			} else {
+				wb.add(`json_type(extra, '$.upstream_rate_guard_pause') = 'object'`)
+			}
+		case "balance_paused":
+			wb.eq("schedulable", false)
+			if isPostgres {
+				wb.add(`(extra ? 'upstream_balance_pause' AND jsonb_typeof(extra -> 'upstream_balance_pause') = 'object')`)
+			} else {
+				wb.add(`json_type(extra, '$.upstream_balance_pause') = 'object'`)
+			}
+		case "balance_alerting":
+			wb.eq("type", service.AccountTypeAPIKey)
+			if isPostgres {
+				wb.add(`COALESCE(extra -> 'upstream_balance_alert_state' ->> 'alerting', '') = 'true'`)
+			} else {
+				wb.add(`json_extract(extra, '$.upstream_balance_alert_state.alerting') IN (1, 'true')`)
+			}
+		case "quality_paused":
+			wb.eq("schedulable", false)
+			if isPostgres {
+				wb.add(`(extra ? 'chanshui_quality_pauses' AND jsonb_typeof(extra -> 'chanshui_quality_pauses') = 'object' AND extra -> 'chanshui_quality_pauses' <> '{}'::jsonb)`)
+			} else {
+				wb.add(`(json_type(extra, '$.chanshui_quality_pauses') = 'object' AND CAST(json_extract(extra, '$.chanshui_quality_pauses') AS TEXT) <> '{}')`)
+			}
+		case "pool_mode":
+			if isPostgres {
+				wb.add(`COALESCE(credentials ->> 'pool_mode', '') = 'true'`)
+			} else {
+				wb.add(`json_extract(credentials, '$.pool_mode') IN (1, 'true')`)
+			}
 		default:
 			wb.eq("status", status)
 		}
@@ -6203,6 +6264,31 @@ func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID
 	)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	var proxyIDs []int64
+	if out.ProxyID != nil && *out.ProxyID > 0 {
+		proxyIDs = append(proxyIDs, *out.ProxyID)
+	}
+	if out.ProxyFallbackOriginID != nil && *out.ProxyFallbackOriginID > 0 {
+		proxyIDs = append(proxyIDs, *out.ProxyFallbackOriginID)
+	}
+	if len(proxyIDs) > 0 {
+		proxyMap, pErr := r.loadProxies(ctx, proxyIDs)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if out.ProxyID != nil {
+			if proxy, ok := proxyMap[*out.ProxyID]; ok && proxy != nil && service.ProxySubsiteIDEqual(out.SubsiteID, proxy.SubsiteID) {
+				copied := *proxy
+				out.Proxy = &copied
+			}
+		}
+		if out.ProxyFallbackOriginID != nil {
+			if originProxy, ok := proxyMap[*out.ProxyFallbackOriginID]; ok && originProxy != nil && service.ProxySubsiteIDEqual(out.SubsiteID, originProxy.SubsiteID) {
+				name := originProxy.Name
+				out.ProxyFallbackOriginName = &name
+			}
+		}
 	}
 	groupsByAccount, _, accountGroupsByAccount, err := r.loadAccountGroups(ctx, []int64{out.ID})
 	if err != nil {

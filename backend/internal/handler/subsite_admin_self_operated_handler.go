@@ -87,11 +87,33 @@ func toSubsiteSelfOperatedGroupDTO(
 type subsiteSelfOperatedAccountDTO struct {
 	*dto.Account
 	CurrentConcurrency *int `json:"current_concurrency,omitempty"`
+	PoolMode           bool `json:"pool_mode"`
+}
+
+func isSubsiteAccountPoolMode(acc *service.Account) bool {
+	if acc == nil || acc.Credentials == nil {
+		return false
+	}
+	v, ok := acc.Credentials["pool_mode"].(bool)
+	return ok && v
 }
 
 func toSubsiteSelfOperatedAccountDTO(acc *service.Account, concurrencyMap map[int64]int, hasConcurrency bool) subsiteSelfOperatedAccountDTO {
+	accountDTO := dto.AccountFromService(acc)
+	if accountDTO != nil {
+		if accountDTO.ErrorMessage != "" {
+			accountDTO.ErrorMessage = service.SanitizeSubsiteErrorMessage(accountDTO.ErrorMessage)
+		}
+		if strings.TrimSpace(accountDTO.TempUnschedulableReason) != "" {
+			accountDTO.TempUnschedulableReason = service.SanitizeSubsiteErrorMessage(accountDTO.TempUnschedulableReason)
+		}
+		if accountDTO.Extra != nil {
+			accountDTO.Extra = service.SanitizeSubsiteSelfOperatedExtra(accountDTO.Extra)
+		}
+	}
 	out := subsiteSelfOperatedAccountDTO{
-		Account: dto.AccountFromService(acc),
+		Account:  accountDTO,
+		PoolMode: isSubsiteAccountPoolMode(acc),
 	}
 	if hasConcurrency && acc != nil {
 		v := concurrencyMap[acc.ID]
@@ -256,7 +278,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedAccount(c *gin.Context) {
 		"platform": acc.Platform,
 		"type":     acc.Type,
 	}, ip.GetClientIP(c))
-	response.Success(c, dto.AccountFromService(acc))
+	response.Success(c, toSubsiteSelfOperatedAccountDTO(acc, nil, false))
 }
 
 // UpdateSelfOperatedAccount PUT /api/v1/subsite-admin/self-operated/accounts/:id
@@ -328,7 +350,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		"name":   acc.Name,
 		"status": acc.Status,
 	}, ip.GetClientIP(c))
-	response.Success(c, dto.AccountFromService(acc))
+	response.Success(c, toSubsiteSelfOperatedAccountDTO(acc, nil, false))
 }
 
 // ToggleSelfOperatedAccountStatus PATCH /api/v1/subsite-admin/self-operated/accounts/:id/status
@@ -358,7 +380,7 @@ func (h *SubsiteAdminHandler) ToggleSelfOperatedAccountStatus(c *gin.Context) {
 		"status":      acc.Status,
 		"schedulable": acc.Schedulable,
 	}, ip.GetClientIP(c))
-	response.Success(c, dto.AccountFromService(acc))
+	response.Success(c, toSubsiteSelfOperatedAccountDTO(acc, nil, false))
 }
 
 // DeleteSelfOperatedAccount DELETE /api/v1/subsite-admin/self-operated/accounts/:id
@@ -844,7 +866,7 @@ func (h *SubsiteAdminHandler) DuplicateSelfOperatedAccount(c *gin.Context) {
 			"new_id":    dup.ID,
 			"name":      dup.Name,
 		}, ip.GetClientIP(c))
-		return dto.AccountFromService(dup), nil
+		return toSubsiteSelfOperatedAccountDTO(dup, nil, false), nil
 	}
 
 	if coordinator := service.DefaultIdempotencyCoordinator(); coordinator != nil {
@@ -875,7 +897,7 @@ func (h *SubsiteAdminHandler) DuplicateSelfOperatedAccount(c *gin.Context) {
 					slog.Warn("subsite_account_duplicate_recovery_failed", "subsite_id", subsite.ID, "account_id", accountID, "reason", reason, "error", recoverErr)
 				} else if recovered != nil {
 					c.Header("X-Idempotency-Recovered", "true")
-					response.Success(c, dto.AccountFromService(recovered))
+					response.Success(c, toSubsiteSelfOperatedAccountDTO(recovered, nil, false))
 					return
 				}
 			}
@@ -912,16 +934,20 @@ func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
 		return
 	}
 	var req struct {
-		IDs            []int64                    `json:"ids"`
-		Action         string                     `json:"action"`
-		Schedulable    *bool                      `json:"schedulable"`
-		RateMultiplier *float64                   `json:"rate_multiplier"`
-		Concurrency    *int                       `json:"concurrency"`
-		Priority       *int                       `json:"priority"`
-		GroupIDs       *[]int64                   `json:"group_ids"`
-		ProxyID        dto.NullableInt64Field     `json:"proxy_id"`
-		ClearProxy     bool                       `json:"clear_proxy"`
-		Updates        map[string]json.RawMessage `json:"updates"`
+		IDs                    []int64                    `json:"ids"`
+		Action                 string                     `json:"action"`
+		Schedulable            *bool                      `json:"schedulable"`
+		RateMultiplier         *float64                   `json:"rate_multiplier"`
+		Concurrency            *int                       `json:"concurrency"`
+		Priority               *int                       `json:"priority"`
+		GroupIDs               *[]int64                   `json:"group_ids"`
+		ProxyID                dto.NullableInt64Field     `json:"proxy_id"`
+		ClearProxy             bool                       `json:"clear_proxy"`
+		ProbeEnabled           *bool                      `json:"probe_enabled"`
+		UpstreamProbeEnabled   *bool                      `json:"upstream_billing_probe_enabled"`
+		RateSyncEnabled        *bool                      `json:"rate_sync_enabled"`
+		UpstreamRateSyncEnable *bool                      `json:"upstream_billing_rate_sync_enabled"`
+		Updates                map[string]json.RawMessage `json:"updates"`
 	}
 	rawBytes, err := json.Marshal(raw)
 	if err != nil || json.Unmarshal(rawBytes, &req) != nil || len(req.IDs) == 0 || strings.TrimSpace(req.Action) == "" {
@@ -934,25 +960,31 @@ func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
 	if act == "batch_update" {
 		for k := range raw {
 			switch k {
-			case "ids", "action", "updates", "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable", "proxy_id", "clear_proxy":
+			case "ids", "action", "updates", "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable", "proxy_id", "clear_proxy",
+				"probe_enabled", "upstream_billing_probe_enabled", "rate_sync_enabled", "upstream_billing_rate_sync_enabled":
 			default:
 				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+k+" is not allowed in batch_update"))
 				return
 			}
 		}
 		var nested struct {
-			RateMultiplier *float64               `json:"rate_multiplier"`
-			Concurrency    *int                   `json:"concurrency"`
-			Priority       *int                   `json:"priority"`
-			GroupIDs       *[]int64               `json:"group_ids"`
-			Schedulable    *bool                  `json:"schedulable"`
-			ProxyID        dto.NullableInt64Field `json:"proxy_id"`
-			ClearProxy     bool                   `json:"clear_proxy"`
+			RateMultiplier         *float64               `json:"rate_multiplier"`
+			Concurrency            *int                   `json:"concurrency"`
+			Priority               *int                   `json:"priority"`
+			GroupIDs               *[]int64               `json:"group_ids"`
+			Schedulable            *bool                  `json:"schedulable"`
+			ProxyID                dto.NullableInt64Field `json:"proxy_id"`
+			ClearProxy             bool                   `json:"clear_proxy"`
+			ProbeEnabled           *bool                  `json:"probe_enabled"`
+			UpstreamProbeEnabled   *bool                  `json:"upstream_billing_probe_enabled"`
+			RateSyncEnabled        *bool                  `json:"rate_sync_enabled"`
+			UpstreamRateSyncEnable *bool                  `json:"upstream_billing_rate_sync_enabled"`
 		}
 		if len(req.Updates) > 0 {
 			for k := range req.Updates {
 				switch k {
-				case "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable", "proxy_id", "clear_proxy":
+				case "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable", "proxy_id", "clear_proxy",
+					"probe_enabled", "upstream_billing_probe_enabled", "rate_sync_enabled", "upstream_billing_rate_sync_enabled":
 				default:
 					response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+k+" is not allowed in batch_update"))
 					return
@@ -964,12 +996,22 @@ func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
 				return
 			}
 		}
+		resolveBool := func(candidates ...*bool) *bool {
+			for _, candidate := range candidates {
+				if candidate != nil {
+					return candidate
+				}
+			}
+			return nil
+		}
 		fields := service.SubsiteSelfOperatedAccountBatchUpdateFields{
-			RateMultiplier: nested.RateMultiplier,
-			Concurrency:    nested.Concurrency,
-			Priority:       nested.Priority,
-			GroupIDs:       nested.GroupIDs,
-			Schedulable:    nested.Schedulable,
+			RateMultiplier:  nested.RateMultiplier,
+			Concurrency:     nested.Concurrency,
+			Priority:        nested.Priority,
+			GroupIDs:        nested.GroupIDs,
+			Schedulable:     nested.Schedulable,
+			ProbeEnabled:    resolveBool(nested.ProbeEnabled, nested.UpstreamProbeEnabled, req.ProbeEnabled, req.UpstreamProbeEnabled),
+			RateSyncEnabled: resolveBool(nested.RateSyncEnabled, nested.UpstreamRateSyncEnable, req.RateSyncEnabled, req.UpstreamRateSyncEnable),
 			ProxyID: func() *int64 {
 				if nested.ClearProxy || (nested.ProxyID.Set && (nested.ProxyID.Value == nil || *nested.ProxyID.Value == 0)) {
 					return nil
@@ -1385,7 +1427,7 @@ func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Con
 	}
 	response.Success(c, service.UpstreamBillingProbeResult{
 		AccountID: accountID,
-		Snapshot:  snapshot,
+		Snapshot:  service.SanitizeSubsiteBillingProbeSnapshot(snapshot),
 	})
 }
 
@@ -1413,7 +1455,16 @@ func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountsUpstreamBillingBatch(c *g
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"results": results})
+	sanitizedResults := make([]service.UpstreamBillingProbeResult, len(results))
+	for i, res := range results {
+		cp := res
+		cp.Snapshot = service.SanitizeSubsiteBillingProbeSnapshot(res.Snapshot)
+		if cp.Error != "" {
+			cp.Error = service.SanitizeSubsiteErrorMessage(cp.Error)
+		}
+		sanitizedResults[i] = cp
+	}
+	response.Success(c, gin.H{"results": sanitizedResults})
 }
 
 // SetSelfOperatedAccountUpstreamBillingProbeEnabled PUT /api/v1/subsite-admin/self-operated/accounts/:id/upstream-billing-probe
@@ -1444,16 +1495,21 @@ func (h *SubsiteAdminHandler) SetSelfOperatedAccountUpstreamBillingProbeEnabled(
 		response.ErrorFrom(c, err)
 		return
 	}
+	effectiveRateSync := req.RateSyncEnabled
+	if !*req.Enabled {
+		disabled := false
+		effectiveRateSync = &disabled
+	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_account.probe_settings", "account", strconv.FormatInt(accountID, 10), map[string]any{
 		"enabled":           *req.Enabled,
-		"rate_sync_enabled": req.RateSyncEnabled,
+		"rate_sync_enabled": effectiveRateSync,
 	}, ip.GetClientIP(c))
 	out := gin.H{
 		"account_id": accountID,
 		"enabled":    *req.Enabled,
 	}
-	if req.RateSyncEnabled != nil {
-		out["rate_sync_enabled"] = *req.RateSyncEnabled
+	if effectiveRateSync != nil {
+		out["rate_sync_enabled"] = *effectiveRateSync
 	}
 	response.Success(c, out)
 }
@@ -1480,7 +1536,7 @@ func (h *SubsiteAdminHandler) GetSelfOperatedAccountUpstreamBillingRates(c *gin.
 		return
 	}
 	payload := admin.UpstreamBillingRatesResponse{
-		Items:    items,
+		Items:    service.SanitizeSubsiteBillingRateSnapshotItems(items),
 		Total:    total,
 		Page:     params.Page,
 		PageSize: params.PageSize,

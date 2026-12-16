@@ -1526,7 +1526,36 @@ export interface SubsiteSelfOperatedAccount {
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     upstream_balance_alert?: UpstreamBalanceAlertConfig
     upstream_balance_alert_state?: UpstreamBalanceAlertState
+    upstream_balance_pause?: {
+      at?: string
+      threshold?: number
+      balance?: number
+      unit?: string
+      confirm_count?: number
+    }
+    upstream_rate_guard?: {
+      enabled: boolean
+      mode: 'selling_price' | 'custom' | 'both'
+      max_rate_multiplier?: number | null
+      auto_resume?: boolean
+    }
+    upstream_rate_guard_pause?: {
+      at?: string
+      reason?: string
+      upstream_rate?: number
+      rate_source?: string
+      threshold?: number
+      group_id?: number | null
+      group_name?: string
+    }
+    schedulable_manual_off?: {
+      at?: string
+      by?: number | null
+      source?: string
+    }
+    quality_pauses?: Record<string, { at?: string; reason?: string; plan_id?: number }>
   } & Record<string, unknown>)
+  pool_mode?: boolean
   concurrency: number
   current_concurrency?: number | null
   load_factor?: number | null
@@ -1544,6 +1573,11 @@ export interface SubsiteSelfOperatedAccount {
   rate_multiplier?: number | null
   status: 'active' | 'disabled' | 'error' | string
   error_message?: string
+  rate_limited_at?: string | null
+  rate_limit_reset_at?: string | null
+  overload_until?: string | null
+  temp_unschedulable_until?: string | null
+  temp_unschedulable_reason?: string | null
   last_used_at?: string | null
   expires_at?: number | null
   auto_pause_on_expired?: boolean
@@ -2413,6 +2447,8 @@ export interface BatchSelfOperatedAccountUpdates {
   schedulable?: boolean
   proxy_id?: number | null
   clear_proxy?: boolean
+  probe_enabled?: boolean
+  rate_sync_enabled?: boolean
 }
 
 export interface BatchSelfOperatedAccountsRequest {
