@@ -248,3 +248,65 @@ func pairCodexIdentityHeaders(h http.Header) {
 		h.Set("version", resolveCodexOutboundIdentity("").version)
 	}
 }
+
+// resolveCodexOutboundOriginator computes the exact outbound originator value
+// that enforceCodexIdentityHeadersWithUA will write on the wire.
+// When codexIdentityEnforcement is enabled (default), it always resolves from
+// overrideUA via resolveCodexOutboundIdentity; when disabled, it pairs from
+// overrideUA (or clientUA when empty), falling back to the canonical identity.
+func resolveCodexOutboundOriginator(overrideUA, clientUA string) string {
+	if codexIdentityEnforcement.Load() {
+		return resolveCodexOutboundIdentity(overrideUA).originator
+	}
+	candidateUA := strings.TrimSpace(overrideUA)
+	if candidateUA == "" {
+		candidateUA = strings.TrimSpace(clientUA)
+	}
+	if originator, _, ok := openai.PairCodexClientIdentity(candidateUA); ok {
+		return originator
+	}
+	return resolveCodexOutboundIdentity("").originator
+}
+
+// resolveCodexOutboundOriginatorForRequest resolves the final outbound
+// originator header value for an OpenAI Codex OAuth request/WebSocket session,
+// accounting for ForceCodexCLI, account custom UA, and client UA fallback.
+// Returns "" for non-Codex-protocol accounts (e.g. standard API key accounts).
+func (s *OpenAIGatewayService) resolveCodexOutboundOriginatorForRequest(account *Account, clientHeaders http.Header) string {
+	if account == nil || !account.UsesOpenAICodexProtocol() {
+		return ""
+	}
+	if codexIdentityEnforcement.Load() {
+		return resolveCodexOutboundIdentity(s.codexIdentityOverrideUA(account)).originator
+	}
+	candidateUA := ""
+	if s != nil && s.cfg != nil && s.cfg.Gateway.ForceCodexCLI {
+		candidateUA = CodexCanonicalUserAgent()
+	} else if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {
+		candidateUA = customUA
+	} else if clientHeaders != nil {
+		candidateUA = strings.TrimSpace(clientHeaders.Get("User-Agent"))
+	}
+	return resolveCodexOutboundOriginator(candidateUA, "")
+}
+
+// syncCodexClientMetadataOriginator keeps body client_metadata.originator
+// consistent with the final outbound originator HTTP/WS header (Codex #68053).
+// It rewrites the field ONLY when already present as a non-empty string;
+// requests without client_metadata.originator are left untouched.
+func syncCodexClientMetadataOriginator(values map[string]any, outboundOriginator string) bool {
+	outboundOriginator = strings.TrimSpace(outboundOriginator)
+	if values == nil || outboundOriginator == "" {
+		return false
+	}
+	raw, exists := values["originator"]
+	if !exists {
+		return false
+	}
+	current, ok := raw.(string)
+	if !ok || strings.TrimSpace(current) == "" || current == outboundOriginator {
+		return false
+	}
+	values["originator"] = outboundOriginator
+	return true
+}

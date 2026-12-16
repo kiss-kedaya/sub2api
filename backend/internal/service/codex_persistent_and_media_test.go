@@ -271,8 +271,8 @@ func TestReasoningEffortPolicyAndTelemetryForPersistentMode(t *testing.T) {
 	})
 }
 
-func TestCodexCLIVersionBumpedTo01773(t *testing.T) {
-	require.Equal(t, "0.177.3", codexCLIVersion)
+func TestCodexCLIVersionBumpedTo01780(t *testing.T) {
+	require.Equal(t, "0.178.0", codexCLIVersion)
 }
 
 func TestAntigravityForwardUpstreamPopulatesUpstreamModel(t *testing.T) {

@@ -304,3 +304,28 @@ func TestWriteFilteredHeadersDeduplicatesRequestID(t *testing.T) {
 		t.Fatalf("expected single upstream Request-Id, got %v", vals)
 	}
 }
+
+func TestFilterHeadersAllowsCodexModelsETagAndOpenAIModelByDefault(t *testing.T) {
+	src := http.Header{}
+	src.Set("X-Models-Etag", `"etag-codex-v0180"`)
+	src.Set("Openai-Model", "gpt-6.3-astra")
+
+	filtered := FilterHeaders(src, CompileHeaderFilter(config.ResponseHeaderConfig{}))
+	if got := filtered.Get("X-Models-Etag"); got != `"etag-codex-v0180"` {
+		t.Fatalf("expected X-Models-Etag passthrough, got %q", got)
+	}
+	if got := filtered.Get("Openai-Model"); got != "gpt-6.3-astra" {
+		t.Fatalf("expected Openai-Model passthrough, got %q", got)
+	}
+
+	blocked := FilterHeaders(src, CompileHeaderFilter(config.ResponseHeaderConfig{
+		Enabled:     true,
+		ForceRemove: []string{"x-models-etag", "openai-model"},
+	}))
+	if got := blocked.Get("X-Models-Etag"); got != "" {
+		t.Fatalf("expected ForceRemove to block X-Models-Etag, got %q", got)
+	}
+	if got := blocked.Get("Openai-Model"); got != "" {
+		t.Fatalf("expected ForceRemove to block Openai-Model, got %q", got)
+	}
+}

@@ -50,6 +50,7 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 		skipBillingCheck := c != nil && c.Request != nil && c.Request.URL != nil &&
 			(isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) ||
 				c.Request.URL.Path == "/v1/usage" ||
+				isCodexUsageMeRequest(c.Request.Method, c.Request.URL.Path) ||
 				isKeySelfServicePath(c.Request.URL.Path) ||
 				isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path))
 		revalidate := newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, key, skipBillingCheck)

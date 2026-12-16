@@ -130,7 +130,7 @@ func trackUsageInflight(c *gin.Context) func() {
 
 func skipUsageInflightPath(path string) bool {
 	switch {
-	case strings.HasSuffix(path, "/usage"), strings.HasSuffix(path, "/billing"), strings.HasSuffix(path, "/count_tokens"):
+	case strings.HasSuffix(path, "/usage"), strings.HasSuffix(path, "/usage/me"), strings.HasSuffix(path, "/billing"), strings.HasSuffix(path, "/count_tokens"):
 		return true
 	case strings.Contains(path, "/models"):
 		return true

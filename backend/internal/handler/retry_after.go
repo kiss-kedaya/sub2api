@@ -88,7 +88,8 @@ func circuitRecoveryIn() (time.Duration, bool) {
 // isQuotaLimitMarker 判断是不是计费/额度/Key 限流类 429 的错误码：这类错误等多久都不会好，不带 Retry-After。
 func isQuotaLimitMarker(v string) bool {
 	switch v {
-	case "rate_limit_exceeded", "API_KEY_QUOTA_EXHAUSTED", "insufficient_quota":
+	case "rate_limit_exceeded", "API_KEY_QUOTA_EXHAUSTED", "insufficient_quota",
+		"usage_limit_reached", "spend_limit_reached":
 		return true
 	}
 	return false

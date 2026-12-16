@@ -27,7 +27,9 @@ type openAIResponsesAudioPartPatch struct {
 // (byte-for-byte identical) to preserve prompt-cache key order and avoid copies.
 func normalizeOpenAIResponsesInputAudioParts(body []byte) ([]byte, bool, error) {
 	if len(body) == 0 ||
-		(!bytes.Contains(body, []byte(`"input_audio"`)) && !bytes.Contains(body, []byte(`"audio_url"`))) {
+		(!bytes.Contains(body, []byte(`"input_audio"`)) &&
+			!bytes.Contains(body, []byte(`"audio_url"`)) &&
+			!bytes.Contains(body, []byte(`\u`))) {
 		return body, false, nil
 	}
 	input := gjson.GetBytes(body, "input")

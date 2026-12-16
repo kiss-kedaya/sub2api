@@ -140,6 +140,12 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		}
 		return true
 	}
+	// Strong-session rejections (Codex #67964) indicate this OAuth session needs
+	// re-authentication. Route through the standard OpenAI 403 cooldown policy
+	// even if an intermediary wrapped the error in a non-403 HTTP status.
+	if account != nil && account.Platform == PlatformOpenAI && isOpenAIStrongSessionRequiredError(responseBody) && statusCode != http.StatusForbidden {
+		statusCode = http.StatusForbidden
+	}
 
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIContextWindowError("", responseBody) {
 		return false

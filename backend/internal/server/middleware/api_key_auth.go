@@ -247,10 +247,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		c.Request = c.Request.WithContext(ctx)
 		// /v1/sub2api/billing and the key self-service endpoints (key, groups, usage, account): authentication only.
 		keySelfServiceRequest := isKeySelfServicePath(c.Request.URL.Path)
+		// Codex 0.178+ gateway usage endpoint (GET /v1/usage/me and /usage/me):
+		// requires valid, non-expired, non-disabled key authentication (including
+		// active-subsite tenant isolation) while skipping billing enforcement so
+		// exhausted/zero-balance keys can query reached=true without bumping last_used_at.
+		codexUsageMeRequest := isCodexUsageMeRequest(c.Request.Method, c.Request.URL.Path)
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || codexUsageMeRequest || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -262,7 +267,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			})
 			c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 			setGroupContext(c, apiKey.Group)
-			if !keySelfServiceRequest {
+			if !keySelfServiceRequest && !codexUsageMeRequest {
 				_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 			}
 			nextWithAPIKeyAdmissionOwner(c, apiKeyService, apiKeyString, ip.GetClientIP(c), apiKey, false)
@@ -316,14 +321,26 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					return
 				}
 				if apiKey.TeamMember.IsQuotaExhausted() {
+					if isCodexOfficialClientRequest(c) {
+						abortWithCodexSpendLimitError(c, "Team member spend limit reached. Please contact your team administrator to adjust your quota.")
+						return
+					}
 					AbortWithError(c, http.StatusTooManyRequests, "TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
 					return
 				}
 				if apiKey.Team == nil || apiKey.Team.IsBudgetExhausted() {
+					if isCodexOfficialClientRequest(c) {
+						abortWithCodexSpendLimitError(c, "Team spend budget limit reached. Please contact your team administrator to adjust the budget.")
+						return
+					}
 					AbortWithError(c, http.StatusTooManyRequests, "TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
 					return
 				}
 				if apiKeyBalanceBelowAuthThreshold(apiKey.Team.Balance, cfg) {
+					if isCodexOfficialClientRequest(c) {
+						abortWithCodexSpendLimitError(c, "Team balance exhausted. Please contact your team administrator to top up the team balance.")
+						return
+					}
 					AbortWithError(c, http.StatusTooManyRequests, "INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance")
 					return
 				}
@@ -400,7 +417,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
 		setGroupContext(c, apiKey.Group)
-		if !keySelfServiceRequest {
+		if !keySelfServiceRequest && !codexUsageMeRequest {
 			_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 		}
 
@@ -427,6 +444,10 @@ func hasAPIKeyCredentialInput(c *gin.Context) bool {
 }
 
 func abortWithAPIKeyQuotaError(c *gin.Context) {
+	if isCodexOfficialClientRequest(c) && !isAccountSummarySelfServicePath(c.FullPath(), path.Clean(c.Request.URL.Path)) {
+		abortWithCodexSpendLimitError(c, "API key spend limit reached. Please increase this API key's quota limit or create a new API key in the console.")
+		return
+	}
 	const message = "API key 额度已用完"
 	if isOpenAICompatibleAPIKeyRequest(c) {
 		abortWithOpenAIQuotaError(c, http.StatusTooManyRequests, message)
@@ -450,6 +471,10 @@ func notifyBalanceExhausted(ctx context.Context, user *service.User) {
 }
 
 func abortWithInsufficientBalance(c *gin.Context) {
+	if isCodexOfficialClientRequest(c) {
+		abortWithCodexSpendLimitError(c, "Account balance exhausted. Please top up your balance in the console to continue.")
+		return
+	}
 	const message = "Insufficient account balance"
 	if isOpenAICompatibleAPIKeyRequest(c) || isOpenAIV1APIKeyRequest(c) {
 		abortWithOpenAIQuotaError(c, http.StatusTooManyRequests, message)
@@ -459,6 +484,10 @@ func abortWithInsufficientBalance(c *gin.Context) {
 }
 
 func abortWithInsufficientSubsiteBonus(c *gin.Context) {
+	if isCodexOfficialClientRequest(c) {
+		abortWithCodexSpendLimitError(c, "Account balance exhausted. Please top up your balance in the console to continue.")
+		return
+	}
 	const message = "Insufficient bonus balance"
 	if isOpenAICompatibleAPIKeyRequest(c) || isOpenAIV1APIKeyRequest(c) {
 		abortWithOpenAIQuotaError(c, http.StatusTooManyRequests, message)
@@ -561,6 +590,14 @@ func isAsyncImageTaskRead(method, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+}
+
+func isCodexUsageMeRequest(method, rawPath string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	clean := strings.TrimRight(path.Clean(rawPath), "/")
+	return clean == "/v1/usage/me" || clean == "/usage/me"
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key

@@ -100,6 +100,9 @@ func writeBillingErrorResponse(
 	err error,
 	writeErr func(c *gin.Context, status int, code, message string),
 ) {
+	if writeCodexSpendLimitError(c, err, false) {
+		return
+	}
 	status, code, message, retryAfter := billingErrorDetails(err)
 	if retryAfter > 0 {
 		c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -638,6 +641,9 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 			}); bindErr != nil {
 				releaseRejectedKeyRouteSelection(selection)
+				if writeCodexSpendLimitError(c, bindErr, false) {
+					return
+				}
 				status, code, message, _ := billingErrorDetails(bindErr)
 				spec.writeErr(c, status, code, message)
 				return
@@ -857,14 +863,16 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		if err != nil {
 			if service.IsBalanceHoldTopUpError(err) {
 				if !service.IsResponseCommitted(c) && !gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-					status, code, message, retryAfter := billingErrorDetails(err)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
-					}
-					if streamStarted || c.Writer.Written() {
-						h.handleStreamingAwareError(c, status, code, message, true)
-					} else {
-						spec.writeErr(c, status, code, message)
+					if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+						status, code, message, retryAfter := billingErrorDetails(err)
+						if retryAfter > 0 {
+							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						}
+						if streamStarted || c.Writer.Written() {
+							h.handleStreamingAwareError(c, status, code, message, true)
+						} else {
+							spec.writeErr(c, status, code, message)
+						}
 					}
 				}
 				reqLog.Warn(spec.logPrefix+".balance_hold_topup_aborted",

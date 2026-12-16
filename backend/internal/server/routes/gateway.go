@@ -319,6 +319,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(ipSharing)
 	gateway.Use(ipNotice)
 	gateway.GET("/account/billing", h.Gateway.KeyBillingInfo)
+	gateway.GET("/usage/me", middleware.KeyInfoRateLimit(redisClient, "usage_me"), h.Gateway.CodexUsageMe)
 	registerKeySelfServiceRoutes(gateway, h, redisClient)
 	gateway.Use(countTokensBodyLimit)
 	gateway.Use(groupModelAllowlist)
@@ -476,6 +477,9 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
+	// Codex 0.178+ gateway usage endpoint alias (base_url without /v1). Mounted
+	// directly with API-key auth + per-key rate limit, leaving SPA /usage untouched.
+	r.GET("/usage/me", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, middleware.KeyInfoRateLimit(redisClient, "usage_me"), h.Gateway.CodexUsageMe)
 	rootRoute(http.MethodPost, "/messages", bodyLimit, messagesHandler)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	// Anthropic SDK base_url 兼容前缀（例如 DeepSeek 官方文档 https://<host>/anthropic

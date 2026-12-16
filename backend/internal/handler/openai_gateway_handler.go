@@ -700,6 +700,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 2. Re-check billing eligibility after wait
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai.billing_eligibility_check_failed", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -724,6 +727,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -796,6 +802,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		pricingAt, validatedServiceTier,
 	)
 	if err != nil {
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -917,6 +926,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 			}); bindErr != nil {
 				releaseRejectedKeyRouteSelection(selection)
+				if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+					return
+				}
 				status, code, message, _ := billingErrorDetails(bindErr)
 				h.handleStreamingAwareError(c, status, code, message, streamStarted)
 				return
@@ -1185,11 +1197,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if err != nil {
 			if service.IsBalanceHoldTopUpError(err) {
 				if !service.IsResponseCommitted(c) && !openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-					status, code, message, retryAfter := billingErrorDetails(err)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+						status, code, message, retryAfter := billingErrorDetails(err)
+						if retryAfter > 0 {
+							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						}
+						h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
-					h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 				}
 				reqLog.Warn("openai.balance_hold_topup_aborted",
 					zap.Int64("account_id", account.ID),
@@ -1648,6 +1662,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_messages.billing_eligibility_check_failed", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -1667,6 +1684,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
 	if inflightErr != nil {
+		if writeCodexSpendLimitError(c, inflightErr, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -1714,6 +1734,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		)
 	}()
 	if err != nil {
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -1806,6 +1829,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				Mapping: &channelMappingMsg, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 			}); bindErr != nil {
 				releaseRejectedKeyRouteSelection(selection)
+				if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+					return
+				}
 				status, code, message, _ := billingErrorDetails(bindErr)
 				h.anthropicStreamingAwareError(c, status, code, message, streamStarted)
 				return
@@ -1993,11 +2019,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if err != nil {
 			if service.IsBalanceHoldTopUpError(err) {
 				if !service.IsResponseCommitted(c) && !openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-					status, code, message, retryAfter := billingErrorDetails(err)
-					if retryAfter > 0 {
-						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+						status, code, message, retryAfter := billingErrorDetails(err)
+						if retryAfter > 0 {
+							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						}
+						h.anthropicStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
-					h.anthropicStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 				}
 				reqLog.Warn("openai_messages.balance_hold_topup_aborted",
 					zap.Int64("account_id", account.ID),
@@ -3425,6 +3453,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		defer ingressLease.Release()
 		ctx = ingressLease.Context()
 		c.Request = c.Request.WithContext(ctx)
+	}
+
+	if apiKey.Group != nil &&
+		(apiKey.Group.Platform == service.PlatformOpenAI || apiKey.Group.Platform == service.PlatformComposite) &&
+		!h.gatewayService.IsResponseHeaderForceRemoved("x-models-etag") {
+		if modelsETag := h.gatewayService.CachedGroupCodexModelsETag(apiKey.Group); modelsETag != "" {
+			c.Header("X-Models-Etag", modelsETag)
+		}
 	}
 
 	rawWSConn, err := coderws.Accept(c.Writer, c.Request, streamengine.NewWSAcceptOptions())
@@ -5726,6 +5762,9 @@ func (h *OpenAIGatewayHandler) attachTextPricingContext(c *gin.Context, groupID 
 func (h *OpenAIGatewayHandler) handlePreauthorizationError(c *gin.Context, err error, streamStarted bool) bool {
 	if err == nil {
 		return false
+	}
+	if writeCodexSpendLimitError(c, err, streamStarted) {
+		return true
 	}
 	status, code, message, retryAfter := billingErrorDetails(err)
 	if retryAfter > 0 {
