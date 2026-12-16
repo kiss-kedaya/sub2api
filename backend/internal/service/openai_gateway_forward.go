@@ -45,6 +45,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return nil, err
 		}
 		body = normalized
+		if !shouldPreemptivelyConvertInboundResponsesToChat(account) {
+			if audioNormalized, audioChanged, audioErr := normalizeOpenAIResponsesInputAudioParts(body); audioErr == nil && audioChanged {
+				body = audioNormalized
+			}
+		}
 	}
 	filteredBody, filterErr := filterOpenAIResponsesNoneReasoningEffortForAccount(c, account, body)
 	if filterErr != nil {

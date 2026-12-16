@@ -602,7 +602,8 @@ func IsOpenAIUnsupportedMultimodalInputError(statusCode int, body []byte) bool {
 
 func isOpenAICapabilityMismatchUpstreamError(statusCode int, body []byte) bool {
 	return isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, body) ||
-		isOpenAIUnsupportedMultimodalInputError(statusCode, body)
+		isOpenAIUnsupportedMultimodalInputError(statusCode, body) ||
+		isOpenAIUnsupportedAudioInputError(statusCode, body)
 }
 
 func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, responseBody []byte) OpenAISIWCCapabilityMask {
@@ -622,6 +623,15 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") &&
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") {
 		return OpenAISIWCCapabilityVideoRead
+	}
+
+	// Pure audio input rejection (without an explicit SIWC/Codex error code)
+	// marks AudioVideo only so future audio/video requests skip this account
+	// without tainting image/file Multimodal, VideoRead, HostedTools, or text.
+	if isOpenAIUnsupportedAudioInputError(http.StatusBadRequest, responseBody) &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") {
+		return OpenAISIWCCapabilityAudioVideo
 	}
 
 	mask := reqMask
@@ -649,6 +659,7 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		explicitNonMultimodal = true
 	}
 	if strings.Contains(msg, "input_audio") ||
+		strings.Contains(msg, "audio input") ||
 		strings.Contains(msg, "audio_url") ||
 		strings.Contains(msg, "input_video") ||
 		strings.Contains(msg, "video_url") ||

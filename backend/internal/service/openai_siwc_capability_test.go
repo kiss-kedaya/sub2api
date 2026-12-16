@@ -612,12 +612,17 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
 
-	// 1. Classifier matches genuine upstream 400 "Unsupported tool type: video_read" variants.
+	// 1. Classifier matches genuine upstream 400 "Unsupported tool type: video_read"
+	//    and route-level "This route does not support video_read." (#1230) variants.
 	trueBodies := []string{
 		`{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`,
 		`{"error":{"message":"Unsupported tool type: 'video_read'","type":"invalid_request_error"}}`,
 		`{"error":{"message":"Unsupported tool type: \"video_read\".","type":"invalid_request_error"}}`,
 		`{"error":{"code":"unsupported_tool_type","message":"Unsupported tool type: video_read is not enabled on this channel","type":"invalid_request_error"}}`,
+		`{"error":{"message":"This route does not support video_read.","type":"invalid_request_error"}}`,
+		`{"error":{"message":"This route does not support video_read","type":"invalid_request_error"}}`,
+		`{"error":{"message":"This route does not support 'video_read'.","type":"bad_request"}}`,
+		`{"error":{"message":"This route does not support \"video_read\".","type":"invalid_request_error"}}`,
 	}
 	for _, body := range trueBodies {
 		require.True(t, IsOpenAISubscriptionSharingUnsupportedCapabilityError(http.StatusBadRequest, []byte(body)), body)
@@ -629,10 +634,14 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		body   string
 	}{
 		{http.StatusInternalServerError, `{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`},
+		{http.StatusInternalServerError, `{"error":{"message":"This route does not support video_read.","type":"invalid_request_error"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unsupported tool type: bogus_tool","type":"invalid_request_error"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unsupported tool type: video_read_v2","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"This route does not support video_read_v2.","type":"invalid_request_error"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Prompt echoed Unsupported tool type: video_read","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Prompt echoed This route does not support video_read.","type":"invalid_request_error"}}`},
 		{http.StatusBadRequest, `Unsupported tool type: video_read`},
+		{http.StatusBadRequest, `This route does not support video_read.`},
 	}
 	for _, tc := range falseCases {
 		require.False(t, IsOpenAISubscriptionSharingUnsupportedCapabilityError(tc.status, []byte(tc.body)), tc.body)
@@ -716,6 +725,130 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	vetoed, reason := svc.openAISIWCCapabilityVetoReason(videoCtx, &accSIWC)
 	require.True(t, vetoed)
 	require.Equal(t, openAISIWCCapabilityVetoReasonName, reason)
+
+	// 4. Issue #1230 regression: "This route does not support video_read." triggers the
+	//    exact same VideoRead-only capability recording and sticky failover.
+	accRouteNoVideo := accNoVideo
+	accRouteNoVideo.ID = 604
+	cacheRoute := newStubSIWCRedisGatewayCache(map[string]int64{cacheKey: accRouteNoVideo.ID})
+	svcRoute := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accRouteNoVideo, accVideoCapable}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accRouteNoVideo, accVideoCapable),
+		},
+		cache:            cacheRoute,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	routeErrBody := []byte(`{"error":{"message":"This route does not support video_read.","type":"invalid_request_error"}}`)
+	require.True(t, svcRoute.shouldFailoverOpenAIUpstreamResponse(&accRouteNoVideo, http.StatusBadRequest, "This route does not support video_read.", routeErrBody))
+	require.False(t, svcRoute.handleOpenAIAccountUpstreamError(videoCtx, &accRouteNoVideo, http.StatusBadRequest, http.Header{}, routeErrBody, "gpt-6.3-astra"))
+	require.Equal(t, uint32(OpenAISIWCCapabilityVideoRead), cacheRoute.siwcMap[accRouteNoVideo.ID])
+	selRouteVideo, _, err := svcRoute.SelectAccountWithScheduler(videoCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accVideoCapable.ID, selRouteVideo.Account.ID)
+}
+
+func TestOpenAIUnsupportedAudioInputCapabilityFailover(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	// 1. Classifier matches genuine upstream audio-unsupported errors.
+	trueBodies := []string{
+		`{"error":{"message":"Audio input is not supported by this model.","type":"invalid_request_error"}}`,
+		`{"error":{"message":"Audio input not supported on this route.","type":"invalid_request_error"}}`,
+		`{"error":{"message":"This route does not support audio input.","type":"invalid_request_error"}}`,
+		`{"error":{"message":"Model gpt-6.3-astra does not support audio input.","type":"bad_request"}}`,
+		`{"error":{"code":"audio_input_not_supported","message":"audio disabled","type":"invalid_request_error"}}`,
+		`{"error":{"message":"当前渠道不支持音频输入","type":"invalid_request_error"}}`,
+	}
+	for _, body := range trueBodies {
+		require.True(t, IsOpenAIUnsupportedAudioInputError(http.StatusBadRequest, []byte(body)), body)
+		require.True(t, isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, []byte(body)), body)
+	}
+
+	// Client-side audio errors (duration/size/format/missing param) and spoofed prompt echoes MUST NOT match.
+	falseCases := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusInternalServerError, `{"error":{"message":"Audio input is not supported by this model.","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"The audio input is too long.","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"code":"audio_too_long","message":"Audio input is not supported over 600s","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"code":"missing_required_parameter","message":"Missing required parameter: 'input[0].content[1].audio_url'.","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Unsupported audio format: wma","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Invalid audio payload: failed to decode base64","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Prompt echoed Audio input is not supported by this model.","type":"invalid_request_error"}}`},
+		{http.StatusBadRequest, `Audio input is not supported by this model.`},
+	}
+	for _, tc := range falseCases {
+		require.False(t, IsOpenAIUnsupportedAudioInputError(tc.status, []byte(tc.body)), tc.body)
+		require.False(t, isOpenAICapabilityMismatchUpstreamError(tc.status, []byte(tc.body)), tc.body)
+	}
+
+	// 2. Failover marks ONLY AudioVideo (never Multimodal or VideoRead) and evicts sticky binding.
+	groupID := int64(220)
+	const sessionHash = "audio-input-sticky-session"
+	const cacheKey = "openai:" + sessionHash
+
+	accNoAudio := Account{
+		ID:          611,
+		Name:        "no-audio",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	accAudioCapable := Account{
+		ID:          612,
+		Name:        "audio-capable",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    50,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	extraRepo := newMultimodalProbeTestAccountRepo(accNoAudio, accAudioCapable)
+	accountRepo := &multimodalSchedulerTestRepo{
+		schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoAudio, accAudioCapable}},
+		extraRepo:                      extraRepo,
+	}
+	settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+		values: map[string]string{
+			openAIAdvancedSchedulerSettingKey:           "false",
+			SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+		},
+	}
+	cache := newStubSIWCRedisGatewayCache(map[string]int64{cacheKey: accNoAudio.ID})
+	svc := &OpenAIGatewayService{
+		accountRepo:      accountRepo,
+		cache:            cache,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+
+	audioReqBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_audio","audio_url":"data:audio/wav;base64,UklG"}]}]}`)
+	audioCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), audioReqBody)
+	errBody := []byte(`{"error":{"message":"Audio input is not supported by this model.","type":"invalid_request_error"}}`)
+
+	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(&accNoAudio, http.StatusBadRequest, "Audio input is not supported by this model.", errBody))
+	disabled := svc.handleOpenAIAccountUpstreamError(audioCtx, &accNoAudio, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra")
+	require.False(t, disabled)
+	require.Equal(t, uint32(OpenAISIWCCapabilityAudioVideo), cache.siwcMap[accNoAudio.ID])
+
+	// Subsequent audio request evicts sticky accNoAudio and routes to accAudioCapable.
+	selAudio, _, err := svc.SelectAccountWithScheduler(audioCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accAudioCapable.ID, selAudio.Account.ID)
+
+	// Image-only requests MUST still route to priority-1 accNoAudio (Multimodal untouched).
+	imgCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`))
+	selImg, _, err := svc.SelectAccountWithScheduler(imgCtx, &groupID, "", "fresh-img", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accNoAudio.ID, selImg.Account.ID)
 }
 
 func TestOpenAISIWCCapabilityAudioVideoIsolation(t *testing.T) {

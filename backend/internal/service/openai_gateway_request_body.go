@@ -3205,6 +3205,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithContext(
 		normalized = sanitized
 		changed = true
 	}
+	if audioNormalized, audioChanged, err := normalizeOpenAIResponsesInputAudioParts(normalized); err != nil {
+		return body, false, fmt.Errorf("normalize Responses input_audio parts: %w", err)
+	} else if audioChanged {
+		normalized = audioNormalized
+		changed = true
+	}
 
 	top := resolveOrLocalBodyTop(c, normalized)
 	skipDuplicateOAuthPasses := alreadyOAuthNormalized && !legacyChanged

@@ -5268,12 +5268,16 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
 			streamStarted = true
 		}
+		fallbackCode := "subscription_sharing_unsupported_capability"
+		if service.IsOpenAIUnsupportedAudioInputError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+			fallbackCode = "audio_input_not_supported"
+		}
 		if !streamStarted {
-			normalizedBody := service.NormalizeOpenAISIWCClientErrorBody(failoverErr.ResponseBody, "subscription_sharing_unsupported_capability", "invalid_request_error")
+			normalizedBody := service.NormalizeOpenAISIWCClientErrorBody(failoverErr.ResponseBody, fallbackCode, "invalid_request_error")
 			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, normalizedBody, upstreamMsg)
 			return
 		}
-		errCode := service.ExtractOpenAISIWCUpstreamErrorCode(failoverErr.ResponseBody, "subscription_sharing_unsupported_capability")
+		errCode := service.ExtractOpenAISIWCUpstreamErrorCode(failoverErr.ResponseBody, fallbackCode)
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
 			status = http.StatusBadRequest

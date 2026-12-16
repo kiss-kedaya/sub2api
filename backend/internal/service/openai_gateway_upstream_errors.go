@@ -626,8 +626,9 @@ func IsOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 
 // isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
 // 400 JSON error explicitly rejects the native Responses video_read tool
-// ("Unsupported tool type: video_read"), allowing managed gateways to record the
-// capability gap and fail over to an upstream that supports native video_read.
+// ("Unsupported tool type: video_read" or "This route does not support video_read."),
+// allowing managed gateways to record the capability gap and fail over to an
+// upstream that supports native video_read.
 func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
@@ -637,6 +638,12 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	trimmedMsg := strings.TrimRight(msg, ".! ")
+	if trimmedMsg == "this route does not support video_read" ||
+		trimmedMsg == "this route does not support 'video_read'" ||
+		trimmedMsg == `this route does not support "video_read"` {
+		return true
+	}
 	const prefix = "unsupported tool type:"
 	if !strings.HasPrefix(msg, prefix) {
 		return false
@@ -655,6 +662,86 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	default:
 		return false
 	}
+}
+
+// IsOpenAIUnsupportedAudioInputError reports whether an OpenAI upstream
+// 400/422 JSON error explicitly rejects audio inputs as an unsupported model
+// or route capability (as opposed to client audio size/format/decode errors).
+func IsOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedAudioInputError(statusCode, body)
+}
+
+func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+		return false
+	}
+	errCode := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))
+	switch errCode {
+	case "audio_not_supported",
+		"audio_input_not_supported",
+		"unsupported_audio_input":
+		return true
+	case "invalid_audio",
+		"invalid_audio_format",
+		"audio_too_long",
+		"content_policy_violation",
+		"context_length_exceeded",
+		"missing_required_parameter",
+		"invalid_value":
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	if msg == "" {
+		return false
+	}
+	// Exclude client-side bad audio / duration / size / format / parameter errors.
+	for _, clientErr := range []string{
+		"too long",
+		"too large",
+		"exceeds",
+		"corrupt",
+		"decode",
+		"invalid audio",
+		"invalid_audio",
+		"unsupported audio format",
+		"supported audio formats",
+		"mime type",
+		"base64",
+		"missing required parameter",
+		"could not download",
+		"failed to download",
+		"downloading audio",
+	} {
+		if strings.Contains(msg, clientErr) {
+			return false
+		}
+	}
+	for _, prefix := range []string{
+		"audio input is not supported",
+		"audio input not supported",
+		"audio inputs are not supported",
+		"input_audio is not supported",
+		"audio content is not supported",
+		"this route does not support audio",
+		"this route does not support input_audio",
+		"this model does not support audio",
+		"this model does not support input_audio",
+		"the model does not support audio",
+		"the model does not support input_audio",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(msg, "model ") &&
+		(strings.Contains(msg, "does not support audio") || strings.Contains(msg, "does not support input_audio")) {
+		return true
+	}
+	return strings.Contains(msg, "不支持音频输入")
 }
 
 // isOpenAICodexUpstreamRelayRouteError reports whether an OpenAI upstream HTTP
