@@ -195,6 +195,7 @@
               :loading="passkeyLoading"
               :disabled="authActionDisabled"
               icon="i-lucide-key-round"
+              data-testid="login-passkey-btn"
               class="justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
               :label="passkeyLoading ? t('auth.passkeySigningIn') : t('auth.passkeySignIn')"
               @click="() => handlePasskeyLogin()"
