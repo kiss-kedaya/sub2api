@@ -6,7 +6,7 @@
       variant="ghost"
       square
       :aria-label="t('announcements.title')"
-      @click="openModal"
+      @click="() => openModal()"
     >
       <UChip color="error" :show="totalUnreadCount > 0" inset>
         <UIcon name="i-lucide-bell" class="size-5 shrink-0" />
@@ -29,196 +29,199 @@
           icon="i-lucide-check-check"
           :label="t('announcements.markAllRead')"
           :disabled="activeTab === 'announcements' ? loading : groupWatchLoading"
-          @click="markActiveAllRead"
+          @click="() => markActiveAllRead()"
         />
       </template>
 
       <template #body>
         <!-- 分区切换：站点公告 / 分组订阅 -->
-        <div
-          class="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-elevated p-1"
-          role="tablist"
-          :aria-label="t('announcements.title')"
+        <UTabs
+          v-model="activeTab"
+          :items="bellTabItems"
+          color="neutral"
+          variant="pill"
+          size="sm"
+          class="w-full"
+          :ui="{ list: 'mb-4 grid w-full grid-cols-2', trigger: 'justify-center gap-1.5 text-xs' }"
+          data-test="bell-tabs"
+          @update:model-value="onTabChange"
         >
-          <button
-            id="bell-tab-announcements"
-            ref="announcementsTabRef"
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'announcements'"
-            aria-controls="bell-panel-announcements"
-            :tabindex="activeTab === 'announcements' ? 0 : -1"
-            class="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
-            :class="activeTab === 'announcements' ? 'bg-default text-highlighted shadow-xs ring-1 ring-default' : 'text-muted hover:text-highlighted'"
-            data-test="bell-tab-announcements"
-            @click="switchTab('announcements')"
-            @keydown="onTabKeydown"
-          >
-            <span>{{ t('announcements.tabAnnouncements') }}</span>
-            <UBadge v-if="unreadCount > 0" color="error" variant="subtle" size="xs" class="tabular-nums">{{ unreadCount }}</UBadge>
-          </button>
-          <button
-            id="bell-tab-group-watch"
-            ref="groupWatchTabRef"
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'group_watch'"
-            aria-controls="bell-panel-group-watch"
-            :tabindex="activeTab === 'group_watch' ? 0 : -1"
-            class="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
-            :class="activeTab === 'group_watch' ? 'bg-default text-highlighted shadow-xs ring-1 ring-default' : 'text-muted hover:text-highlighted'"
-            data-test="bell-tab-group-watch"
-            @click="switchTab('group_watch')"
-            @keydown="onTabKeydown"
-          >
-            <span>{{ t('announcements.tabGroupWatch') }}</span>
-            <UBadge v-if="groupWatchUnreadCount > 0" color="error" variant="subtle" size="xs" class="tabular-nums">{{ groupWatchUnreadCount }}</UBadge>
-          </button>
-        </div>
-
-        <div
-          v-if="activeTab === 'announcements'"
-          id="bell-panel-announcements"
-          role="tabpanel"
-          aria-labelledby="bell-tab-announcements"
-          tabindex="0"
-        >
-          <!-- Loading -->
-          <div v-if="loading && announcements.length === 0" class="flex items-center justify-center py-16">
-            <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
-          </div>
-
-          <!-- Failure: keep it visible instead of falling back to an empty timeline -->
-          <div v-else-if="listError" class="flex flex-col items-center gap-3 py-16 text-center">
-            <UIcon name="i-lucide-triangle-alert" class="size-6 text-error" />
-            <p class="text-sm text-muted">{{ t('announcements.loadFailed') }}</p>
-            <UButton
-              color="neutral"
-              variant="subtle"
-              size="sm"
-              icon="i-lucide-refresh-cw"
-              :label="t('common.tryAgain')"
-              @click="retryList"
-            />
-          </div>
-
-          <!-- Announcements List -->
-          <div v-else-if="announcements.length > 0" class="-mx-3 -my-3 space-y-0.5">
-            <UButton
-              v-for="item in announcements"
-              :key="item.id"
-              color="neutral"
-              variant="ghost"
-              block
-              class="justify-start gap-3 px-3 py-2.5 text-left font-normal hover:bg-elevated/50"
-              data-test="announcement-row"
-              @click="openDetail(item)"
+          <template #announcements>
+            <!-- Loading -->
+            <div
+              v-if="loading && announcements.length === 0"
+              class="space-y-3 py-2"
+              data-test="announcements-skeleton"
+              aria-busy="true"
             >
-              <UChip color="error" :show="!item.read_at" inset>
-                <UAvatar
-                  :icon="item.read_at ? 'i-lucide-megaphone' : 'i-lucide-bell-ring'"
-                  size="md"
-                  :ui="{ root: item.read_at ? 'bg-elevated' : 'bg-primary/10', icon: item.read_at ? 'text-dimmed' : 'text-primary' }"
-                />
-              </UChip>
-              <div class="min-w-0 flex-1 text-sm">
-                <p class="flex items-center justify-between gap-3">
-                  <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
-                  <time class="shrink-0 text-xs text-muted tabular-nums">{{ formatRelativeTime(item.created_at) }}</time>
-                </p>
-                <p class="truncate text-dimmed">{{ rowExcerpt(item) }}</p>
+              <div v-for="n in 3" :key="n" class="flex items-start gap-3 px-1 py-2">
+                <USkeleton class="size-9 shrink-0 rounded-full" />
+                <div class="min-w-0 flex-1 space-y-2">
+                  <div class="flex items-center justify-between gap-3">
+                    <USkeleton class="h-4 w-3/5" />
+                    <USkeleton class="h-3 w-12" />
+                  </div>
+                  <USkeleton class="h-3.5 w-4/5" />
+                </div>
               </div>
-            </UButton>
-          </div>
-
-          <!-- Empty State -->
-          <EmptyState
-            v-else
-            :title="t('announcements.empty')"
-            :description="t('announcements.emptyDescription')"
-          />
-        </div>
-
-        <div
-          v-else
-          id="bell-panel-group-watch"
-          role="tabpanel"
-          aria-labelledby="bell-tab-group-watch"
-          tabindex="0"
-        >
-          <div v-if="groupWatchLoading && groupWatchNotifications.length === 0" class="flex items-center justify-center py-16">
-            <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
-          </div>
-
-          <div v-else-if="groupWatchError" class="flex flex-col items-center gap-3 py-16 text-center">
-            <UIcon name="i-lucide-triangle-alert" class="size-6 text-error" />
-            <p class="text-sm text-muted">{{ t('announcements.groupWatchLoadFailed') }}</p>
-            <UButton
-              color="neutral"
-              variant="subtle"
-              size="sm"
-              icon="i-lucide-refresh-cw"
-              :label="t('common.tryAgain')"
-              @click="retryGroupWatchList"
-            />
-          </div>
-
-          <div v-else-if="groupWatchNotifications.length > 0" class="-mx-2 space-y-1.5">
-            <button
-              v-for="item in groupWatchNotifications"
-              :key="item.id"
-              type="button"
-              class="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-elevated/60"
-              :class="!item.read_at ? 'bg-primary/[0.04]' : ''"
-              data-test="group-watch-row"
-              @click="openGroupWatchItem(item)"
-            >
-              <UChip color="error" :show="!item.read_at" inset>
-                <span
-                  class="grid size-9 shrink-0 place-items-center rounded-xl"
-                  :class="groupWatchEventIconClass(item.event_type)"
-                >
-                  <UIcon :name="groupWatchEventIcon(item.event_type)" class="size-4" />
-                </span>
-              </UChip>
-              <div class="min-w-0 flex-1 text-sm">
-                <p class="flex items-center justify-between gap-2">
-                  <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
-                  <time class="shrink-0 text-xs text-muted tabular-nums">{{ formatRelativeTime(item.created_at) }}</time>
-                </p>
-                <p class="mt-0.5 whitespace-pre-line break-words text-xs leading-relaxed text-muted">{{ item.content }}</p>
-              </div>
-            </button>
-
-            <div class="pt-2 text-center">
-              <UButton
-                color="neutral"
-                variant="subtle"
-                size="xs"
-                icon="i-lucide-activity"
-                :label="t('announcements.goToChannelStatus')"
-                @click="goToChannelStatus"
-              />
             </div>
-          </div>
 
-          <EmptyState
-            v-else
-            :title="t('announcements.groupWatchEmpty')"
-            :description="t('announcements.groupWatchEmptyDescription')"
-          >
-            <template #action>
+            <!-- Failure: keep it visible instead of falling back to an empty timeline -->
+            <UAlert
+              v-else-if="listError"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-triangle-alert"
+              :title="t('announcements.loadFailed')"
+              data-test="announcements-error"
+            >
+              <template #actions>
+                <UButton
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                  icon="i-lucide-refresh-cw"
+                  :label="t('common.tryAgain')"
+                  @click="() => retryList()"
+                />
+              </template>
+            </UAlert>
+
+            <!-- Announcements List -->
+            <div v-else-if="announcements.length > 0" class="-mx-3 -my-3 space-y-0.5">
               <UButton
-                color="primary"
-                variant="soft"
-                size="sm"
-                icon="i-lucide-activity"
-                :label="t('announcements.goToChannelStatus')"
-                @click="goToChannelStatus"
-              />
-            </template>
-          </EmptyState>
-        </div>
+                v-for="item in announcements"
+                :key="item.id"
+                color="neutral"
+                variant="ghost"
+                block
+                class="justify-start gap-3 px-3 py-2.5 text-left font-normal hover:bg-elevated/50"
+                data-test="announcement-row"
+                @click="() => openDetail(item)"
+              >
+                <UChip color="error" :show="!item.read_at" inset>
+                  <UAvatar
+                    :icon="item.read_at ? 'i-lucide-megaphone' : 'i-lucide-bell-ring'"
+                    size="md"
+                    :ui="{ root: item.read_at ? 'bg-elevated' : 'bg-primary/10', icon: item.read_at ? 'text-dimmed' : 'text-primary' }"
+                  />
+                </UChip>
+                <div class="min-w-0 flex-1 text-sm">
+                  <p class="flex items-center justify-between gap-3">
+                    <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
+                    <time class="shrink-0 text-xs text-muted tabular-nums">{{ formatRelativeTime(item.created_at) }}</time>
+                  </p>
+                  <p class="truncate text-dimmed">{{ rowExcerpt(item) }}</p>
+                </div>
+              </UButton>
+            </div>
+
+            <!-- Empty State -->
+            <EmptyState
+              v-else
+              :title="t('announcements.empty')"
+              :description="t('announcements.emptyDescription')"
+            />
+          </template>
+
+          <template #group_watch>
+            <div
+              v-if="groupWatchLoading && groupWatchNotifications.length === 0"
+              class="space-y-3 py-2"
+              data-test="group-watch-skeleton"
+              aria-busy="true"
+            >
+              <div v-for="n in 3" :key="n" class="flex items-start gap-3 px-1 py-2">
+                <USkeleton class="size-9 shrink-0 rounded-xl" />
+                <div class="min-w-0 flex-1 space-y-2">
+                  <div class="flex items-center justify-between gap-3">
+                    <USkeleton class="h-4 w-3/5" />
+                    <USkeleton class="h-3 w-12" />
+                  </div>
+                  <USkeleton class="h-3.5 w-4/5" />
+                </div>
+              </div>
+            </div>
+
+            <UAlert
+              v-else-if="groupWatchError"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-triangle-alert"
+              :title="t('announcements.groupWatchLoadFailed')"
+              data-test="group-watch-error"
+            >
+              <template #actions>
+                <UButton
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                  icon="i-lucide-refresh-cw"
+                  :label="t('common.tryAgain')"
+                  @click="() => retryGroupWatchList()"
+                />
+              </template>
+            </UAlert>
+
+            <div v-else-if="groupWatchNotifications.length > 0" class="-mx-2 space-y-1.5">
+              <UButton
+                v-for="item in groupWatchNotifications"
+                :key="item.id"
+                color="neutral"
+                variant="ghost"
+                block
+                class="items-start justify-start gap-3 rounded-xl px-3 py-2.5 text-left font-normal hover:bg-elevated/60"
+                :class="!item.read_at ? 'bg-primary/[0.04]' : ''"
+                data-test="group-watch-row"
+                @click="() => openGroupWatchItem(item)"
+              >
+                <UChip color="error" :show="!item.read_at" inset>
+                  <span
+                    class="grid size-9 shrink-0 place-items-center rounded-xl"
+                    :class="groupWatchEventIconClass(item.event_type)"
+                  >
+                    <UIcon :name="groupWatchEventIcon(item.event_type)" class="size-4" />
+                  </span>
+                </UChip>
+                <div class="min-w-0 flex-1 text-sm">
+                  <p class="flex items-center justify-between gap-2">
+                    <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
+                    <time class="shrink-0 text-xs text-muted tabular-nums">{{ formatRelativeTime(item.created_at) }}</time>
+                  </p>
+                  <p class="mt-0.5 whitespace-pre-line break-words text-xs leading-relaxed text-muted">{{ item.content }}</p>
+                </div>
+              </UButton>
+
+              <div class="pt-2 text-center">
+                <UButton
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                  icon="i-lucide-activity"
+                  :label="t('announcements.goToChannelStatus')"
+                  @click="() => goToChannelStatus()"
+                />
+              </div>
+            </div>
+
+            <EmptyState
+              v-else
+              :title="t('announcements.groupWatchEmpty')"
+              :description="t('announcements.groupWatchEmptyDescription')"
+            >
+              <template #action>
+                <UButton
+                  color="primary"
+                  variant="soft"
+                  size="sm"
+                  icon="i-lucide-activity"
+                  :label="t('announcements.goToChannelStatus')"
+                  @click="() => goToChannelStatus()"
+                />
+              </template>
+            </EmptyState>
+          </template>
+        </UTabs>
       </template>
     </USlideover>
 
@@ -245,21 +248,31 @@
       </template>
 
       <template #body>
-        <div v-if="detailLoading" class="flex items-center justify-center py-12">
-          <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
+        <div v-if="detailLoading" class="space-y-3 py-4" data-test="announcement-detail-skeleton" aria-busy="true">
+          <USkeleton class="h-4 w-3/4" />
+          <USkeleton class="h-4 w-full" />
+          <USkeleton class="h-4 w-5/6" />
+          <USkeleton class="h-4 w-2/3" />
         </div>
-        <div v-else-if="detailError" class="flex flex-col items-center gap-3 py-12 text-center">
-          <UIcon name="i-lucide-triangle-alert" class="size-6 text-error" />
-          <p class="text-sm text-muted">{{ t('announcements.loadFailed') }}</p>
-          <UButton
-            color="neutral"
-            variant="subtle"
-            size="sm"
-            icon="i-lucide-refresh-cw"
-            :label="t('common.tryAgain')"
-            @click="retryDetail"
-          />
-        </div>
+        <UAlert
+          v-else-if="detailError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="t('announcements.loadFailed')"
+          data-test="announcement-detail-error"
+        >
+          <template #actions>
+            <UButton
+              color="neutral"
+              variant="subtle"
+              size="xs"
+              icon="i-lucide-refresh-cw"
+              :label="t('common.tryAgain')"
+              @click="() => retryDetail()"
+            />
+          </template>
+        </UAlert>
         <AnnouncementMarkdownBody
           v-else-if="detailContent"
           :content="detailContent"
@@ -273,13 +286,13 @@
           {{ selectedRead ? t('announcements.readStatus') : t('announcements.markReadHint') }}
         </span>
         <div class="flex items-center gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="closeDetail" />
+          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="() => closeDetail()" />
           <UButton
             v-if="selectedAnnouncement && !selectedRead"
             color="primary"
             icon="i-lucide-check"
             :label="t('announcements.markRead')"
-            @click="markAsReadAndClose(selectedAnnouncement.id)"
+            @click="() => markAsReadAndClose(selectedAnnouncement!.id)"
           />
         </div>
       </template>
@@ -337,11 +350,28 @@ const {
 // Local overlay state (the slideover / modal handle Escape, outside click and body scroll lock)
 const isModalOpen = ref(false)
 const activeTab = ref<'announcements' | 'group_watch'>('announcements')
-const announcementsTabRef = ref<HTMLButtonElement | null>(null)
-const groupWatchTabRef = ref<HTMLButtonElement | null>(null)
 const detailModalOpen = ref(false)
 const selectedAnnouncement = ref<AnnouncementListItem | null>(null)
 const detailId = ref<number | null>(null)
+
+const bellTabItems = computed(() => [
+  {
+    value: 'announcements',
+    slot: 'announcements' as const,
+    label: t('announcements.tabAnnouncements'),
+    badge: unreadCount.value > 0
+      ? { label: unreadCount.value, color: 'error' as const, variant: 'subtle' as const, size: 'xs' as const, class: 'tabular-nums' }
+      : undefined,
+  },
+  {
+    value: 'group_watch',
+    slot: 'group_watch' as const,
+    label: t('announcements.tabGroupWatch'),
+    badge: groupWatchUnreadCount.value > 0
+      ? { label: groupWatchUnreadCount.value, color: 'error' as const, variant: 'subtle' as const, size: 'xs' as const, class: 'tabular-nums' }
+      : undefined,
+  },
+])
 
 const activeUnreadCount = computed(() => (
   activeTab.value === 'announcements' ? unreadCount.value : groupWatchUnreadCount.value
@@ -425,22 +455,9 @@ function switchTab(tab: 'announcements' | 'group_watch') {
   }
 }
 
-function onTabKeydown(event: KeyboardEvent) {
-  let nextTab: 'announcements' | 'group_watch' | null = null
-  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-    nextTab = activeTab.value === 'announcements' ? 'group_watch' : 'announcements'
-  } else if (event.key === 'Home') {
-    nextTab = 'announcements'
-  } else if (event.key === 'End') {
-    nextTab = 'group_watch'
-  }
-  if (!nextTab) return
-  event.preventDefault()
-  switchTab(nextTab)
-  if (nextTab === 'announcements') {
-    announcementsTabRef.value?.focus()
-  } else {
-    groupWatchTabRef.value?.focus()
+function onTabChange(value: string | number) {
+  if (value === 'announcements' || value === 'group_watch') {
+    switchTab(value)
   }
 }
 
@@ -470,7 +487,7 @@ function groupWatchEventIconClass(eventType: GroupWatchEventType): string {
     case 'price_changed':
       return 'bg-amber-500/12 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
     case 'status_black':
-      return 'bg-neutral-900 text-white dark:bg-zinc-800 dark:text-zinc-100 dark:ring-1 dark:ring-zinc-600/70'
+      return 'bg-inverted text-inverted ring-1 ring-default'
     case 'status_green':
       return 'bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
     default:
