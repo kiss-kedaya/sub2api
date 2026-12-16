@@ -2789,15 +2789,61 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'GET' && path === '/api/v1/subsite-admin/users') {
         const search = (query.get('search') || '').trim().toLowerCase()
         const status = query.get('status') || ''
+        const excludeDisabled = query.get('exclude_disabled') === 'true' || query.get('exclude_disabled') === '1'
         const bd = query.get('balance_disabled') || ''
-        const filtered = downstreamUsers.filter((u) => {
-          if (status && u.status !== status) return false
-          if (bd === 'true' && !u.balance_disabled) return false
-          if (bd === 'false' && u.balance_disabled) return false
-          if (search && !`${u.email} ${u.username} ${u.id}`.toLowerCase().includes(search)) return false
-          return true
+        const sortBy = (query.get('sort_by') || 'id').trim().toLowerCase()
+        const sortDir = (query.get('sort_order') || 'desc').trim().toLowerCase() === 'asc' ? 1 : -1
+        const filtered = downstreamUsers
+          .filter((u) => {
+            if (status && u.status !== status) return false
+            if (excludeDisabled && u.status === 'disabled') return false
+            if (bd === 'true' && !u.balance_disabled) return false
+            if (bd === 'false' && u.balance_disabled) return false
+            if (search && !`${u.email} ${u.username} ${u.id}`.toLowerCase().includes(search)) return false
+            return true
+          })
+          .map(enrichDownstreamUser)
+        filtered.sort((a, b) => {
+          let cmp = 0
+          switch (sortBy) {
+            case 'id':
+              cmp = a.id - b.id
+              break
+            case 'email':
+            case 'user':
+              cmp = a.email.localeCompare(b.email)
+              break
+            case 'username':
+              cmp = (a.username || '').localeCompare(b.username || '')
+              break
+            case 'status':
+              cmp = a.status.localeCompare(b.status)
+              break
+            case 'balance':
+              cmp = a.balance - b.balance
+              break
+            case 'total_recharged':
+              cmp = a.total_recharged - b.total_recharged
+              break
+            case 'total_funded':
+            case 'funding_breakdown':
+              cmp = (a.funding_breakdown?.total_funded ?? a.total_recharged) - (b.funding_breakdown?.total_funded ?? b.total_recharged)
+              break
+            case 'total_spent':
+            case 'usage':
+              cmp = a.total_spent - b.total_spent
+              break
+            case 'created_at':
+              cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+              break
+            default:
+              cmp = a.id - b.id
+              break
+          }
+          if (cmp !== 0) return cmp * sortDir
+          return (a.id - b.id) * sortDir
         })
-        return paginate(filtered.map(enrichDownstreamUser), query)
+        return paginate(filtered, query)
       }
       const userDetail = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)$/)
       if (method === 'GET' && userDetail) {

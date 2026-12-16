@@ -732,6 +732,7 @@ export default {
       summaryTriggerAria: 'View funding breakdown for {email}',
       ownerTransferIn: 'Owner Transfer',
       userRecharged: 'User Recharge',
+      refundedAmount: 'Refunded',
       ownerRedeemIn: 'Redeem Code',
       ownerClawbackOut: 'Owner Clawback',
       totalFunded: 'Total Funded',
@@ -742,9 +743,20 @@ export default {
       bonusBalance: 'Bonus Balance',
       shortTransfer: 'Transfer',
       shortRecharged: 'Top-up',
+      shortRefunded: 'Ref',
       shortRedeem: 'Code',
       shortClawback: 'Deduct',
       spentAuthorityNote: 'Total spent reflects actual usage only and is unaffected by owner transfers or clawbacks.'
+    },
+    sort: {
+      createdAt: 'Joined',
+      id: 'User ID',
+      email: 'Email',
+      status: 'Status',
+      balance: 'Balance',
+      totalFunded: 'Total Funded',
+      totalRecharged: 'Net Recharged',
+      totalSpent: 'Total Spent'
     },
     allGroupsLabel: 'All Enabled Groups',
     noGroupsAllowedLabel: 'No Groups Allowed (0)',

@@ -659,6 +659,7 @@ export default {
       failedToLoadBalanceHistory: '加载余额记录失败',
       createdAt: '创建时间',
       totalRecharged: '总充值',
+      refundedDeducted: '已退 -{amount}',
       // Settings Dropdowns
       filterSettings: '筛选设置',
       columnSettings: '列设置',

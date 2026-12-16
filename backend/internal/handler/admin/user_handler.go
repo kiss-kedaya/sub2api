@@ -927,6 +927,10 @@ func (h *UserHandler) GetUserUsage(c *gin.Context) {
 	response.Success(c, stats)
 }
 
+type userBalanceHistoryRefundReader interface {
+	GetUserBalanceHistoryWithRefund(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]service.RedeemCode, int64, float64, float64, error)
+}
+
 // GetBalanceHistory handles getting user's balance/concurrency change history
 // GET /api/v1/admin/users/:id/balance-history
 // Query params:
@@ -941,7 +945,17 @@ func (h *UserHandler) GetBalanceHistory(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	codeType := c.Query("type")
 
-	codes, total, totalRecharged, err := h.adminService.GetUserBalanceHistory(c.Request.Context(), userID, page, pageSize, codeType)
+	var (
+		codes          []service.RedeemCode
+		total          int64
+		totalRecharged float64
+		refundedAmount float64
+	)
+	if reader, ok := h.adminService.(userBalanceHistoryRefundReader); ok {
+		codes, total, totalRecharged, refundedAmount, err = reader.GetUserBalanceHistoryWithRefund(c.Request.Context(), userID, page, pageSize, codeType)
+	} else {
+		codes, total, totalRecharged, err = h.adminService.GetUserBalanceHistory(c.Request.Context(), userID, page, pageSize, codeType)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -953,19 +967,23 @@ func (h *UserHandler) GetBalanceHistory(c *gin.Context) {
 		out = append(out, *dto.RedeemCodeFromServiceAdmin(&codes[i]))
 	}
 
-	// Custom response with total_recharged alongside pagination
+	// Custom response with total_recharged (net of settled refunds) alongside pagination
 	pages := int((total + int64(pageSize) - 1) / int64(pageSize))
 	if pages < 1 {
 		pages = 1
 	}
-	response.Success(c, gin.H{
+	payload := gin.H{
 		"items":           out,
 		"total":           total,
 		"page":            page,
 		"page_size":       pageSize,
 		"pages":           pages,
 		"total_recharged": totalRecharged,
-	})
+	}
+	if refundedAmount > 0 {
+		payload["refunded_amount"] = refundedAmount
+	}
+	response.Success(c, payload)
 }
 
 // ReplaceGroupRequest represents the request to replace a user's exclusive group

@@ -14,7 +14,49 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/shopspring/decimal"
 )
+
+func (s *adminServiceImpl) applySettledBalanceRefunds(ctx context.Context, users []User) {
+	if s == nil || s.entClient == nil || len(users) == 0 {
+		return
+	}
+	userIDs := make([]int64, 0, len(users))
+	for i := range users {
+		if users[i].ID > 0 {
+			userIDs = append(userIDs, users[i].ID)
+		}
+	}
+	if len(userIDs) == 0 {
+		return
+	}
+	refundedByUser, err := QuerySettledBalanceRefundTotalsByUserIDs(ctx, s.entClient, userIDs)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "failed to load settled balance refunds in batch: err=%v", err)
+		return
+	}
+	for i := range users {
+		refundedDec, ok := refundedByUser[users[i].ID]
+		if !ok || !refundedDec.IsPositive() {
+			continue
+		}
+		net, refundedOut := NetRechargedAmount(users[i].TotalRecharged, refundedDec)
+		users[i].TotalRecharged = net
+		users[i].RefundedAmount = refundedOut
+	}
+}
+
+func (s *adminServiceImpl) settledBalanceRefundForUser(ctx context.Context, userID int64) decimal.Decimal {
+	if s == nil || s.entClient == nil || userID <= 0 {
+		return decimal.Zero
+	}
+	refundedByUser, err := QuerySettledBalanceRefundTotalsByUserIDs(ctx, s.entClient, []int64{userID})
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "failed to load settled balance refunds: user_id=%d err=%v", userID, err)
+		return decimal.Zero
+	}
+	return refundedByUser[userID]
+}
 
 // User management implementations
 func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, filters UserListFilters, sortBy, sortOrder string) ([]User, int64, error) {
@@ -60,6 +102,7 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, fi
 			s.loadUserGroupRatesOneByOne(ctx, users)
 		}
 	}
+	s.applySettledBalanceRefunds(ctx, users)
 	return users, result.Total, nil
 }
 
@@ -97,11 +140,27 @@ func (s *adminServiceImpl) GetUser(ctx context.Context, id int64) (*User, error)
 			user.GroupRates = rates
 		}
 	}
+	if refundedDec := s.settledBalanceRefundForUser(ctx, user.ID); refundedDec.IsPositive() {
+		net, refundedOut := NetRechargedAmount(user.TotalRecharged, refundedDec)
+		user.TotalRecharged = net
+		user.RefundedAmount = refundedOut
+	}
 	return user, nil
 }
 
 func (s *adminServiceImpl) GetUserIncludeDeleted(ctx context.Context, id int64) (*User, error) {
-	return s.userRepo.GetByIDIncludeDeleted(ctx, id)
+	user, err := s.userRepo.GetByIDIncludeDeleted(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if user != nil {
+		if refundedDec := s.settledBalanceRefundForUser(ctx, user.ID); refundedDec.IsPositive() {
+			net, refundedOut := NetRechargedAmount(user.TotalRecharged, refundedDec)
+			user.TotalRecharged = net
+			user.RefundedAmount = refundedOut
+		}
+	}
+	return user, nil
 }
 
 // normalizeUserRole 校验并归一化角色输入。
@@ -876,36 +935,54 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 	}, nil
 }
 
-// GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
+// GetUserBalanceHistory returns paginated balance/concurrency change records for a user
+// along with net total recharged after deducting settled balance-order refunds.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
+	codes, total, totalRecharged, _, err := s.GetUserBalanceHistoryWithRefund(ctx, userID, page, pageSize, codeType)
+	return codes, total, totalRecharged, err
+}
+
+// GetUserBalanceHistoryWithRefund returns paginated balance/concurrency change records
+// alongside both net total recharged and settled refunded amount for balance orders.
+func (s *adminServiceImpl) GetUserBalanceHistoryWithRefund(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
+	var (
+		codes               []RedeemCode
+		total               int64
+		grossTotalRecharged float64
+		err                 error
+	)
 	if codeType == RedeemTypeAffiliateBalance {
-		codes, total, err := s.listAffiliateBalanceHistory(ctx, userID, params)
+		codes, total, err = s.listAffiliateBalanceHistory(ctx, userID, params)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, 0, err
 		}
-		totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+		grossTotalRecharged, err = s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, 0, err
 		}
-		return codes, total, totalRecharged, nil
+	} else if codeType == "" {
+		codes, total, grossTotalRecharged, err = s.getAllUserBalanceHistory(ctx, userID, params)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+	} else {
+		var result *pagination.PaginationResult
+		codes, result, err = s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		total = result.Total
+		// Aggregate total recharged amount (only once, regardless of type filter)
+		grossTotalRecharged, err = s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
 	}
 
-	if codeType == "" {
-		return s.getAllUserBalanceHistory(ctx, userID, params)
-	}
-
-	codes, result, err := s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	total := result.Total
-	// Aggregate total recharged amount (only once, regardless of type filter)
-	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	return codes, total, totalRecharged, nil
+	refundedDec := s.settledBalanceRefundForUser(ctx, userID)
+	netTotalRecharged, refundedAmount := NetRechargedAmount(grossTotalRecharged, refundedDec)
+	return codes, total, netTotalRecharged, refundedAmount, nil
 }
 
 func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, float64, error) {

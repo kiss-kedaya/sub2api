@@ -658,6 +658,7 @@ export default {
       failedToLoadBalanceHistory: 'Failed to load balance history',
       createdAt: 'Created',
       totalRecharged: 'Total Recharged',
+      refundedDeducted: 'Refunded -{amount}',
       roles: {
         admin: 'Admin',
         user: 'User'

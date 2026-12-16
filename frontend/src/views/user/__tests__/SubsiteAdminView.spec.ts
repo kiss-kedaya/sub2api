@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import DataTable from '@/components/common/DataTable.vue'
 import SubsiteAdminView from '@/views/user/SubsiteAdminView.vue'
 
 const {
@@ -4138,6 +4139,108 @@ describe('SubsiteAdminView', () => {
       expect.objectContaining({ exclude_disabled: true }),
     )
     expect(localStorage.getItem('subsite-admin-users-hide-disabled')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('supports desktop header sort and mobile sort controls with page reset and filter preservation (#1203)', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 901,
+          email: 'refunded@sub.test',
+          username: 'Refunded',
+          status: 'active',
+          balance: 60,
+          total_spent: 25,
+          total_recharged: 60,
+          refunded_amount: 40,
+          funding_breakdown: {
+            owner_transfer_in: 0,
+            owner_redeem_in: 0,
+            owner_clawback_out: 0,
+            owner_net_funded: 0,
+            user_recharged: 60,
+            refunded_amount: 40,
+            total_funded: 60,
+          },
+          allowed_groups: null,
+          created_at: '2026-12-10T00:00:00Z',
+        },
+      ],
+      total: 40,
+      page: 1,
+      page_size: 20,
+      pages: 2,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        sort_by: 'created_at',
+        sort_order: 'desc',
+      }),
+    )
+
+    // Set status filter first and verify sort changes preserve active filters and reset page to 1
+    const statusSelect = wrapper.findComponent('[data-testid="users-status-filter"]')
+    expect(statusSelect.exists()).toBe(true)
+    statusSelect.vm.$emit('update:modelValue', 'active')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        status: 'active',
+        sort_by: 'created_at',
+        sort_order: 'desc',
+      }),
+    )
+
+    // Toggle mobile sort direction -> switches to asc, resets page to 1, preserves status filter
+    const sortOrderBtn = wrapper.get('[data-testid="mobile-users-sort-order-btn"]')
+    await sortOrderBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        status: 'active',
+        sort_by: 'created_at',
+        sort_order: 'asc',
+      }),
+    )
+
+    // Switch mobile sort field to total_recharged via Select.vue
+    const sortSelect = wrapper.findComponent('[data-testid="mobile-users-sort-select"]')
+    expect(sortSelect.exists()).toBe(true)
+    sortSelect.vm.$emit('update:modelValue', 'total_recharged')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        status: 'active',
+        sort_by: 'total_recharged',
+        sort_order: 'asc',
+      }),
+    )
+
+    // Desktop DataTable sort emission for funding_breakdown maps to total_funded
+    const usersPanel = wrapper.get('[data-testid="subsite-panel-users"]')
+    const dt = usersPanel.findComponent(DataTable)
+    expect(dt.exists()).toBe(true)
+    dt.vm.$emit('sort', 'funding_breakdown', 'desc')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        status: 'active',
+        sort_by: 'total_funded',
+        sort_order: 'desc',
+      }),
+    )
+
     wrapper.unmount()
   })
 })

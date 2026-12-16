@@ -135,6 +135,19 @@
               {{ formatSubsiteUsd(breakdown.user_recharged) }}
             </dd>
           </div>
+          <div
+            v-if="breakdown.refunded_amount > 0"
+            class="flex items-center justify-between gap-3"
+            :data-testid="`user-funding-refunded-row-${user.id}`"
+          >
+            <dt class="text-muted">{{ t('subsiteAdmin.users.funding.refundedAmount') }}</dt>
+            <dd
+              class="font-mono font-medium tabular-nums text-error"
+              :data-testid="`user-funding-refunded-${user.id}`"
+            >
+              -{{ formatSubsiteUsd(breakdown.refunded_amount) }}
+            </dd>
+          </div>
           <div class="flex items-center justify-between gap-3">
             <dt class="text-muted">{{ t('subsiteAdmin.users.funding.ownerRedeemIn') }}</dt>
             <dd
@@ -300,7 +313,7 @@ function sanitizeAmount(val: unknown): number {
   return n
 }
 
-const breakdown = computed<SubsiteUserFundingBreakdown>(() => {
+const breakdown = computed<SubsiteUserFundingBreakdown & { refunded_amount: number }>(() => {
   const raw = props.user.funding_breakdown
   if (raw) {
     return {
@@ -309,6 +322,7 @@ const breakdown = computed<SubsiteUserFundingBreakdown>(() => {
       owner_clawback_out: sanitizeAmount(raw.owner_clawback_out),
       owner_net_funded: sanitizeAmount(raw.owner_net_funded),
       user_recharged: sanitizeAmount(raw.user_recharged),
+      refunded_amount: sanitizeAmount(raw.refunded_amount ?? props.user.refunded_amount),
       total_funded: sanitizeAmount(raw.total_funded),
     }
   }
@@ -319,6 +333,7 @@ const breakdown = computed<SubsiteUserFundingBreakdown>(() => {
     owner_clawback_out: 0,
     owner_net_funded: sanitizeAmount(props.user.owner_net_funded),
     user_recharged: fallbackRecharged,
+    refunded_amount: sanitizeAmount(props.user.refunded_amount),
     total_funded: fallbackRecharged,
   }
 })
@@ -360,6 +375,14 @@ const allHints = computed<InlineHint[]>(() => {
       label: t('subsiteAdmin.users.funding.shortRecharged'),
       amount: formatSubsiteUsd(fb.user_recharged, 2),
       toneClass: 'text-success',
+    })
+  }
+  if (fb.refunded_amount > 0) {
+    list.push({
+      key: 'refunded',
+      label: t('subsiteAdmin.users.funding.shortRefunded'),
+      amount: `-${formatSubsiteUsd(fb.refunded_amount, 2)}`,
+      toneClass: 'text-error',
     })
   }
   if (fb.owner_redeem_in > 0) {

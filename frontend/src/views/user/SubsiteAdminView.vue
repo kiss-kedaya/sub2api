@@ -2914,6 +2914,34 @@
 
             <!-- Mobile-First User Cards (390px touch-friendly labeled controls) -->
             <div class="space-y-3 bg-elevated/35 p-3 md:hidden" data-testid="mobile-user-cards">
+              <div
+                class="flex items-center gap-2 rounded-xl border border-default bg-default px-2.5 py-2"
+                data-testid="mobile-users-sort-bar"
+              >
+                <span class="shrink-0 text-xs font-medium text-muted">{{ t('common.sortBy') }}</span>
+                <div class="min-w-0 flex-1">
+                  <Select
+                    :model-value="usersQuery.sort_by"
+                    size="sm"
+                    :options="userSortOptions"
+                    :searchable="false"
+                    data-testid="mobile-users-sort-select"
+                    @update:model-value="(val) => handleMobileUsersSortChange(val)"
+                  />
+                </div>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  square
+                  class="shrink-0 justify-center"
+                  :icon="usersQuery.sort_order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'"
+                  :title="usersQuery.sort_order === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
+                  :aria-label="usersQuery.sort_order === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
+                  data-testid="mobile-users-sort-order-btn"
+                  @click="() => toggleUsersSortOrder()"
+                />
+              </div>
               <div v-if="usersLoading" class="space-y-3">
                 <Skeleton v-for="n in 3" :key="n" class="h-40 w-full rounded-2xl" />
               </div>
@@ -3076,7 +3104,11 @@
                 :loading="usersLoading"
                 :selectable="!isSubsiteReadOnly"
                 :selected-keys="userSelection.selectedIds.value"
+                :server-side-sort="true"
+                :default-sort-key="usersTableSortKey"
+                :default-sort-order="usersQuery.sort_order"
                 row-key="id"
+                @sort="(key, order) => handleUsersTableSort(key, order)"
                 @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
@@ -4735,6 +4767,7 @@ import {
   type SubsiteGroupConfig,
   type SubsiteOverview,
   type SubsiteRedeemCode,
+  type SubsiteUserSortBy,
   type UpdateSubsiteGroupAutoSyncRuleRequest,
   type UpdateSubsiteGroupRequest,
 } from '@/api/subsiteAdmin'
@@ -4935,13 +4968,13 @@ const groupColumns = computed<Column[]>(() => [
 ])
 
 const userColumns = computed<Column[]>(() => [
-  { key: 'user', label: t('subsiteAdmin.users.columns.user') },
-  { key: 'status', label: t('subsiteAdmin.users.columns.status') },
-  { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right' },
-  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right' },
-  { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right' },
+  { key: 'user', label: t('subsiteAdmin.users.columns.user'), sortable: true },
+  { key: 'status', label: t('subsiteAdmin.users.columns.status'), sortable: true },
+  { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right', sortable: true },
+  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right', sortable: true },
+  { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right', sortable: true },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
-  { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt') },
+  { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt'), sortable: true },
   { key: 'actions', label: t('subsiteAdmin.users.columns.actions'), class: 'text-right' },
 ])
 
@@ -7081,7 +7114,72 @@ const usersQuery = reactive({
   status: '',
   hide_disabled: loadSubsiteUsersHideDisabled(),
   balance_disabled: '',
+  sort_by: 'created_at' as SubsiteUserSortBy,
+  sort_order: 'desc' as 'asc' | 'desc',
 })
+
+const SUBSITE_USER_SORT_KEYS = new Set<SubsiteUserSortBy>([
+  'id',
+  'email',
+  'username',
+  'status',
+  'balance',
+  'total_recharged',
+  'total_funded',
+  'total_spent',
+  'created_at',
+])
+
+const userSortOptions = computed(() => [
+  { value: 'created_at', label: t('subsiteAdmin.users.sort.createdAt') },
+  { value: 'id', label: t('subsiteAdmin.users.sort.id') },
+  { value: 'balance', label: t('subsiteAdmin.users.sort.balance') },
+  { value: 'total_funded', label: t('subsiteAdmin.users.sort.totalFunded') },
+  { value: 'total_recharged', label: t('subsiteAdmin.users.sort.totalRecharged') },
+  { value: 'total_spent', label: t('subsiteAdmin.users.sort.totalSpent') },
+  { value: 'status', label: t('subsiteAdmin.users.sort.status') },
+  { value: 'email', label: t('subsiteAdmin.users.sort.email') },
+])
+
+const usersTableSortKey = computed(() => {
+  if (usersQuery.sort_by === 'email' || usersQuery.sort_by === 'id' || usersQuery.sort_by === 'username') {
+    return 'user'
+  }
+  if (usersQuery.sort_by === 'total_funded' || usersQuery.sort_by === 'total_recharged') {
+    return 'funding_breakdown'
+  }
+  return usersQuery.sort_by
+})
+
+function mapUsersTableSortKey(key: string): SubsiteUserSortBy {
+  if (key === 'user') return 'email'
+  if (key === 'funding_breakdown') return 'total_funded'
+  if (SUBSITE_USER_SORT_KEYS.has(key as SubsiteUserSortBy)) {
+    return key as SubsiteUserSortBy
+  }
+  return 'created_at'
+}
+
+function handleUsersTableSort(key: string, order: 'asc' | 'desc') {
+  usersQuery.sort_by = mapUsersTableSortKey(key)
+  usersQuery.sort_order = order
+  usersQuery.page = 1
+  void loadUsers()
+}
+
+function handleMobileUsersSortChange(value: string | number | boolean | null) {
+  const next = typeof value === 'string' ? value : ''
+  if (!SUBSITE_USER_SORT_KEYS.has(next as SubsiteUserSortBy)) return
+  usersQuery.sort_by = next as SubsiteUserSortBy
+  usersQuery.page = 1
+  void loadUsers()
+}
+
+function toggleUsersSortOrder() {
+  usersQuery.sort_order = usersQuery.sort_order === 'asc' ? 'desc' : 'asc'
+  usersQuery.page = 1
+  void loadUsers()
+}
 const createUserModalOpen = ref(false)
 
 function openCreateUserModal() {
@@ -7224,6 +7322,8 @@ async function loadUsers() {
     const res = await subsiteAdminAPI.listUsers({
       page: usersQuery.page,
       page_size: usersQuery.page_size,
+      sort_by: usersQuery.sort_by,
+      sort_order: usersQuery.sort_order,
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
       ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),

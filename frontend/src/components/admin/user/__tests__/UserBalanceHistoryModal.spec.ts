@@ -129,4 +129,18 @@ describe('UserBalanceHistoryModal chain claw-back ledger rows', () => {
     expect(text).toContain('crypto_deposit:12:bsc:0xabc:1')
     expect(text).not.toContain('****')
   })
+
+  it('displays net total_recharged and refunded deduction badge when refunded_amount > 0', async () => {
+    mocks.getUserBalanceHistory.mockResolvedValueOnce({
+      total: 1,
+      total_recharged: 60,
+      refunded_amount: 40,
+      items: [{ id: 9, code: 'pay-9', type: 'payment_balance', value: 100, notes: '' }]
+    })
+    const wrapper = await openDialog()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('$60.00')
+    expect(wrapper.find('[data-testid="balance-history-refunded-badge"]').exists()).toBe(true)
+  })
 })

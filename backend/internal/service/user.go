@@ -55,6 +55,9 @@ type User struct {
 	BalanceNotifyExtraEmails          []NotifyEmailEntry
 	BalanceNotifyPrimaryEmailDisabled bool
 	TotalRecharged                    float64
+	// RefundedAmount is the settled balance-order refund total deducted from
+	// displayed TotalRecharged (derived at read time; not persisted on users).
+	RefundedAmount float64
 
 	// RPMLimit 用户级每分钟请求数上限（0 = 不限制）。仅在所用分组未设置 rpm_limit
 	// 且该 (用户, 分组) 无 rpm_override 时作为全局兜底生效，计数键 rpm:u:{userID}:{min}。

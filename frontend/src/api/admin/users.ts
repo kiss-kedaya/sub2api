@@ -320,9 +320,10 @@ export interface BalanceHistoryItem {
   group?: { id: number; name: string } | null
 }
 
-// Balance history response extends pagination with total_recharged summary
+// Balance history response extends pagination with total_recharged (net of settled refunds) summary
 export interface BalanceHistoryResponse extends PaginatedResponse<BalanceHistoryItem> {
   total_recharged: number
+  refunded_amount?: number
 }
 
 /**

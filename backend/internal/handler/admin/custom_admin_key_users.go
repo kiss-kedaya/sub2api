@@ -37,6 +37,9 @@ func adminUserResponse(c *gin.Context, user *service.User) any {
 		out["balance"] = user.Balance
 		out["frozen_balance"] = user.FrozenBalance
 		out["total_recharged"] = user.TotalRecharged
+		if user.RefundedAmount > 0 {
+			out["refunded_amount"] = user.RefundedAmount
+		}
 	}
 	if slices.Contains(permissions, "groups.read") {
 		out["allowed_groups"] = user.AllowedGroups

@@ -4451,7 +4451,8 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		args = append(args, *filter.BalanceDisabled)
 		where = append(where, fmt.Sprintf("u.balance_disabled = $%d", len(args)))
 	}
-	orderBy := "u.id DESC"
+	joinSQL, baseOrderBy := subsiteUserListSortSQL(filter.SortBy, filter.SortOrder)
+	orderBy := baseOrderBy
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
 		args = append(args, pattern)
@@ -4460,7 +4461,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 			args = append(args, parsedID)
 			idPos := len(args)
 			where = append(where, fmt.Sprintf(`(u.id = $%d OR u.email ILIKE $%d ESCAPE '\' OR u.username ILIKE $%d ESCAPE '\')`, idPos, p, p))
-			orderBy = fmt.Sprintf(`(u.id = $%d) DESC, u.id DESC`, idPos)
+			orderBy = fmt.Sprintf(`(u.id = $%d) DESC, %s`, idPos, baseOrderBy)
 		} else {
 			where = append(where, fmt.Sprintf(`(u.email ILIKE $%d ESCAPE '\' OR u.username ILIKE $%d ESCAPE '\')`, p, p))
 		}
@@ -4476,10 +4477,10 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		fmt.Sprintf(`SELECT u.id, u.email, COALESCE(u.username, ''), u.status, u.balance_disabled,
 		                    u.balance::double precision, u.total_recharged::double precision,
 		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at
-		               FROM users u
+		               FROM users u%s
 		              WHERE %s
 		              ORDER BY %s
-		              LIMIT $%d OFFSET $%d`, whereSQL, orderBy, len(args)-1, len(args)),
+		              LIMIT $%d OFFSET $%d`, joinSQL, whereSQL, orderBy, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {
@@ -4680,6 +4681,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		  GROUP BY s.user_id`,
 		pq.Array(ids),
 	)
+	refundedMap, _ := service.QuerySettledBalanceRefundTotalsByUserIDs(ctx, r.db, ids)
 
 	for i := range users {
 		uid := users[i].ID
@@ -4707,12 +4709,19 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		}
 		users[i].BonusBalance, _ = bonusDec.Float64()
 
+		grossTotalRecharged := users[i].TotalRecharged
+		refundedDec := refundedMap[uid]
+		netTotalRecharged, refundedF := service.NetRechargedAmount(grossTotalRecharged, refundedDec)
+		users[i].TotalRecharged = netTotalRecharged
+		users[i].RefundedAmount = refundedF
+
 		breakdown, netFunded := computeSubsiteUserFundingBreakdown(
-			users[i].TotalRecharged,
+			grossTotalRecharged,
 			transferMap[uid],
 			redeemMap[uid],
 			redeemDebtMap[uid],
 			clawbackMap[uid],
+			refundedDec,
 		)
 		users[i].OwnerNetFunded = breakdown.OwnerNetFunded
 		users[i].FundingBreakdown = breakdown
@@ -4730,9 +4739,90 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 	}
 }
 
+func subsiteUserListSortSQL(sortBy, sortOrder string) (string, string) {
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(sortOrder), pagination.SortOrderAsc) {
+		dir = "ASC"
+	}
+
+	const refundJoinSQL = `
+		               LEFT JOIN (
+		                   SELECT po.user_id,
+		                          COALESCE(SUM(
+		                              CASE
+		                                  WHEN po.status = 'REFUNDED' THEN
+		                                      CASE WHEN COALESCE(po.refund_amount, 0) > 0 THEN LEAST(GREATEST(po.amount, 0), po.refund_amount) ELSE GREATEST(po.amount, 0) END
+		                                  WHEN po.status = 'PARTIALLY_REFUNDED' THEN
+		                                      LEAST(GREATEST(po.amount, 0), GREATEST(COALESCE(po.refund_amount, 0), 0))
+		                                  ELSE 0
+		                              END
+		                          ), 0) AS refunded_amount
+		                     FROM payment_orders po
+		                    WHERE po.order_type = 'balance'
+		                      AND po.status IN ('REFUNDED', 'PARTIALLY_REFUNDED')
+		                      AND po.user_id IN (SELECT id FROM users WHERE subsite_id = $1 AND deleted_at IS NULL)
+		                    GROUP BY po.user_id
+		               ) refund_agg ON refund_agg.user_id = u.id`
+
+	const totalFundedJoinSQL = refundJoinSQL + `
+		               LEFT JOIN (
+		                   SELECT user_id, COALESCE(SUM(-spread_amount), 0) AS owner_transfer_in
+		                     FROM subsite_commission_ledger
+		                    WHERE subsite_id = $1
+		                      AND source_type = 'sub_user_transfer'
+		                      AND status = 'settled'
+		                      AND spread_amount < 0
+		                    GROUP BY user_id
+		               ) transfer_agg ON transfer_agg.user_id = u.id
+		               LEFT JOIN (
+		                   SELECT used_by AS user_id, COALESCE(SUM(value), 0) AS owner_redeem_in
+		                     FROM redeem_codes
+		                    WHERE subsite_id = $1
+		                      AND status = 'used'
+		                      AND type = 'balance'
+		                      AND value > 0
+		                    GROUP BY used_by
+		               ) redeem_agg ON redeem_agg.user_id = u.id`
+
+	const totalSpentJoinSQL = `
+		               LEFT JOIN (
+		                   SELECT udhu.user_id, COALESCE(SUM(udhu.actual_cost), 0) AS total_spent
+		                     FROM usage_dashboard_hourly_users udhu
+		                    WHERE udhu.user_id IN (SELECT id FROM users WHERE subsite_id = $1 AND deleted_at IS NULL)
+		                    GROUP BY udhu.user_id
+		               ) spend_agg ON spend_agg.user_id = u.id`
+
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "id":
+		return "", "u.id " + dir
+	case "email", "user":
+		return "", fmt.Sprintf("u.email %s, u.id %s", dir, dir)
+	case "username":
+		return "", fmt.Sprintf("COALESCE(u.username, '') %s, u.id %s", dir, dir)
+	case "status":
+		return "", fmt.Sprintf("u.status %s, u.id %s", dir, dir)
+	case "balance":
+		return "", fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
+	case "created_at":
+		return "", fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
+	case "total_recharged":
+		expr := "GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0)"
+		return refundJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+	case "total_funded", "funding_breakdown":
+		expr := "(GREATEST(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) - COALESCE(redeem_agg.owner_redeem_in, 0), 0) + COALESCE(transfer_agg.owner_transfer_in, 0) + COALESCE(redeem_agg.owner_redeem_in, 0))"
+		return totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+	case "total_spent", "usage":
+		expr := "COALESCE(spend_agg.total_spent, 0)"
+		return totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+	default:
+		return "", "u.id " + dir
+	}
+}
+
 func computeSubsiteUserFundingBreakdown(
 	totalRecharged float64,
 	transferIn, redeemIn, redeemDebtRepaid, clawbackOut decimal.Decimal,
+	refundedOpt ...decimal.Decimal,
 ) (service.SubsiteUserFundingBreakdown, decimal.Decimal) {
 	transferDec := subsiteTrunc8(transferIn)
 	if transferDec.IsNegative() {
@@ -4753,6 +4843,13 @@ func computeSubsiteUserFundingBreakdown(
 	if clawbackDec.IsNegative() {
 		clawbackDec = decimal.Zero
 	}
+	var refundedDec decimal.Decimal
+	if len(refundedOpt) > 0 {
+		refundedDec = subsiteTrunc8(refundedOpt[0])
+		if refundedDec.IsNegative() {
+			refundedDec = decimal.Zero
+		}
+	}
 
 	netFunded := subsiteTrunc8(transferDec.Add(redeemDec).Sub(clawbackDec))
 	if netFunded.IsNegative() {
@@ -4763,12 +4860,17 @@ func computeSubsiteUserFundingBreakdown(
 	if !math.IsNaN(totalRecharged) && !math.IsInf(totalRecharged, 0) && totalRecharged > 0 {
 		totalRechargedDec = subsiteTrunc8(decimal.NewFromFloat(totalRecharged))
 	}
+	netTotalRechargedDec := subsiteTrunc8(totalRechargedDec.Sub(refundedDec))
+	if netTotalRechargedDec.IsNegative() {
+		netTotalRechargedDec = decimal.Zero
+	}
 	// users.total_recharged receives only the balance-credited remainder (value - debt_repaid)
 	// of redeemed subsite balance codes via redeem_service -> payDownUserDebt -> UpdateBalance.
-	// Subtract only ownerRedeemCredited so owner redeem codes are never double-counted while
-	// debt-repaid portions never under-report user_recharged or total_funded on mixed users.
+	// Subtract settled balance-order refunds and ownerRedeemCredited so owner redeem codes are
+	// never double-counted, refunded payments are deducted, and debt-repaid portions never
+	// under-report user_recharged or total_funded on mixed users.
 	ownerRedeemCreditedDec := subsiteTrunc8(redeemDec.Sub(redeemDebtDec))
-	userRechargedDec := subsiteTrunc8(totalRechargedDec.Sub(ownerRedeemCreditedDec))
+	userRechargedDec := subsiteTrunc8(netTotalRechargedDec.Sub(ownerRedeemCreditedDec))
 	if userRechargedDec.IsNegative() {
 		userRechargedDec = decimal.Zero
 	}
@@ -4779,6 +4881,7 @@ func computeSubsiteUserFundingBreakdown(
 	ownerClawbackOutF, _ := clawbackDec.Float64()
 	ownerNetFundedF, _ := netFunded.Float64()
 	userRechargedF, _ := userRechargedDec.Float64()
+	refundedF, _ := refundedDec.Float64()
 	totalFundedF, _ := totalFundedDec.Float64()
 
 	return service.SubsiteUserFundingBreakdown{
@@ -4787,6 +4890,7 @@ func computeSubsiteUserFundingBreakdown(
 		OwnerClawbackOut: ownerClawbackOutF,
 		OwnerNetFunded:   ownerNetFundedF,
 		UserRecharged:    userRechargedF,
+		RefundedAmount:   refundedF,
 		TotalFunded:      totalFundedF,
 	}, netFunded
 }

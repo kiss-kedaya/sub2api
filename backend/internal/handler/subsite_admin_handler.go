@@ -279,6 +279,7 @@ type subsiteUserFundingBreakdownDTO struct {
 	OwnerClawbackOut float64 `json:"owner_clawback_out"`
 	OwnerNetFunded   float64 `json:"owner_net_funded"`
 	UserRecharged    float64 `json:"user_recharged"`
+	RefundedAmount   float64 `json:"refunded_amount,omitempty"`
 	TotalFunded      float64 `json:"total_funded"`
 }
 
@@ -295,6 +296,7 @@ type subsiteUserDTO struct {
 	MaxBalanceClawback    float64                        `json:"max_balance_clawback"`
 	TotalSpent            float64                        `json:"total_spent"`
 	TotalRecharged        float64                        `json:"total_recharged"`
+	RefundedAmount        float64                        `json:"refunded_amount,omitempty"`
 	FundingBreakdown      subsiteUserFundingBreakdownDTO `json:"funding_breakdown"`
 	TotalRequests         int64                          `json:"total_requests"`
 	AllowedGroups         []int64                        `json:"allowed_groups"`
@@ -587,12 +589,14 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 		MaxBalanceClawback:    u.MaxBalanceClawback,
 		TotalSpent:            u.TotalSpent,
 		TotalRecharged:        u.TotalRecharged,
+		RefundedAmount:        u.RefundedAmount,
 		FundingBreakdown: subsiteUserFundingBreakdownDTO{
 			OwnerTransferIn:  u.FundingBreakdown.OwnerTransferIn,
 			OwnerRedeemIn:    u.FundingBreakdown.OwnerRedeemIn,
 			OwnerClawbackOut: u.FundingBreakdown.OwnerClawbackOut,
 			OwnerNetFunded:   u.FundingBreakdown.OwnerNetFunded,
 			UserRecharged:    u.FundingBreakdown.UserRecharged,
+			RefundedAmount:   u.FundingBreakdown.RefundedAmount,
 			TotalFunded:      u.FundingBreakdown.TotalFunded,
 		},
 		TotalRequests: u.TotalRequests,
@@ -1594,11 +1598,16 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 		excludeDisabled = true
 	}
 	items, pageRes, err := h.consoleSvc.ListOwnerUsers(c.Request.Context(), subsite, service.SubsiteUserFilter{
-		Search:           strings.TrimSpace(c.Query("search")),
-		Status:           strings.TrimSpace(c.Query("status")),
-		ExcludeDisabled:  excludeDisabled,
-		BalanceDisabled:  balanceDisabledFilter,
-		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
+		Search:          strings.TrimSpace(c.Query("search")),
+		Status:          strings.TrimSpace(c.Query("status")),
+		ExcludeDisabled: excludeDisabled,
+		BalanceDisabled: balanceDisabledFilter,
+		PaginationParams: pagination.PaginationParams{
+			Page:      page,
+			PageSize:  pageSize,
+			SortBy:    strings.TrimSpace(c.Query("sort_by")),
+			SortOrder: strings.TrimSpace(c.Query("sort_order")),
+		},
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
