@@ -180,6 +180,9 @@ func buildOpenAICompactSSEPayload(finalResponse []byte) ([]byte, bool) {
 		return nil, false
 	}
 	response := compacted.Bytes()
+	if sanitized, changed := sanitizeOpenAICompactionResponseJSONForClient(response); changed {
+		response = sanitized
+	}
 	root := gjson.ParseBytes(response)
 	if strings.TrimSpace(root.Get("id").String()) == "" {
 		next, err := sjson.SetBytes(response, "id", "resp_"+strings.ReplaceAll(uuid.NewString(), "-", ""))

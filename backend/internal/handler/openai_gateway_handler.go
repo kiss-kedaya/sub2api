@@ -836,7 +836,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 	}
 	defer stopStreamHeaderKeepalive()
-	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)))
+	siwcCtx := service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)
+	if legacyCompact || nativeV2 {
+		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityNativeCompaction)
+	}
+	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(siwcCtx))
 
 	var precomputedCyberPlan cyberSessionBlockWritePlan
 	var precomputedCyberLastUserTurn string

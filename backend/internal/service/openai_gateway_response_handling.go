@@ -1305,6 +1305,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				eventType = frame.eventType
 			}
+			if !nonBillableUpstreamError {
+				s.observeOpenAICompactionSSEFrame(ctx, account, originalModel, mappedModel, eventType, dataBytes)
+			}
+			if sanitizedData, sanitized := sanitizeOpenAICompactionSSEDataForClient(dataBytes, eventType); sanitized {
+				dataBytes = sanitizedData
+				line = prependSSEDataPrefix(sanitizedData)
+				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+			}
 			if eventType == "response.failed" || eventType == "error" {
 				if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClientWithRedaction(
 					dataBytes,
@@ -3052,6 +3060,12 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 	body = restoreCodexToolNamesFromContext(c, body)
 	body = InjectResponsesCacheCreation(body, resp.Header)
+	if !nonBillableUpstreamError {
+		s.observeOpenAICompactionResponseJSON(ctx, account, originalModel, mappedModel, body)
+	}
+	if sanitized, changed := sanitizeOpenAICompactionResponseJSONForClient(body); changed {
+		body = sanitized
+	}
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi {
@@ -3264,6 +3278,24 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 		}
 	} else {
 		s.relayOpenAICodexTurnState(c, account, resp.Header)
+	}
+	if !nonBillableUpstreamError {
+		// Always observe the original upstream SSE body (in addition to the
+		// extracted JSON when ok==true) so synthetic compaction emitted in
+		// output_item.done is recorded even if response.completed omits it.
+		s.observeOpenAICompactionSSEBody(c.Request.Context(), account, originalModel, mappedModel, []byte(bodyText))
+	}
+	if ok {
+		if !nonBillableUpstreamError {
+			s.observeOpenAICompactionResponseJSON(c.Request.Context(), account, originalModel, mappedModel, body)
+		}
+		if sanitized, changed := sanitizeOpenAICompactionResponseJSONForClient(body); changed {
+			body = sanitized
+		}
+	} else {
+		if sanitized, changed := sanitizeOpenAICompactionSSEBodyForClient(body); changed {
+			body = sanitized
+		}
 	}
 
 	contentType := "application/json; charset=utf-8"

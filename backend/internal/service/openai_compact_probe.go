@@ -124,7 +124,15 @@ func buildOpenAICompactProbeExtraUpdates(resp *http.Response, body []byte, probe
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300 && compactionFound:
 			updates["openai_compact_supported"] = true
-			updates["openai_compact_last_error"] = ""
+			if match, synthetic := inspectOpenAISyntheticCompactionInCompactProbeBody(body); synthetic {
+				updates["openai_compact_synthetic_prefix"] = match.Prefix
+				updates["openai_compact_last_error"] = "synthetic compaction payload detected (" + match.Prefix + "); cross-upstream portability is limited"
+			} else if openAICompactProbeHasNativeEncryptedContent(body) {
+				updates["openai_compact_synthetic_prefix"] = ""
+				updates["openai_compact_last_error"] = ""
+			} else {
+				updates["openai_compact_last_error"] = ""
+			}
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			updates["openai_compact_supported"] = false
 			updates["openai_compact_last_error"] = "upstream returned 2xx without a compaction output item (native remote compaction v2 unsupported)"
