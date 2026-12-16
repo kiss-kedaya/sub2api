@@ -290,7 +290,7 @@ function handleRetry(): void {
             :data-release-index="idx"
             :ui="{
               root: 'relative pl-7 lg:grid-cols-1',
-              indicator: 'absolute left-0 top-1.5 flex items-center justify-center',
+              indicator: 'absolute left-0 top-2.5 flex w-5 items-center justify-center',
               dot: 'flex size-5 items-center justify-center rounded-full bg-elevated ring-1 ring-default',
               dotInner: idx === 0 || isExpanded(idx) ? 'size-2 rounded-full bg-primary' : 'size-2 rounded-full bg-accented',
               container: 'mx-0 max-w-none flex flex-col gap-2.5',

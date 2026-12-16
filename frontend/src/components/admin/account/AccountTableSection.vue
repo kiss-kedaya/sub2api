@@ -99,8 +99,11 @@
               >
                 {{ accountDisplayEmail(row) }}
               </span>
-              <template v-else-if="copyableNameId && accountBaseUrl(row)">
-                <span class="max-w-[130px] truncate font-mono">{{ accountBaseUrl(row) }}</span>
+              <span
+                v-else-if="copyableNameId && accountBaseUrl(row)"
+                class="inline-flex min-w-0 max-w-full items-center gap-1"
+              >
+                <span class="min-w-0 max-w-[130px] truncate font-mono">{{ accountBaseUrl(row) }}</span>
                 <button
                   type="button"
                   class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
@@ -109,7 +112,7 @@
                 >
                   <Icon name="copy" size="xs" />
                 </button>
-              </template>
+              </span>
             </div>
             <p v-if="row.error_message && caps.allowInlineStatusToggle" class="mt-0.5 line-clamp-2 text-xs text-error">
               {{ row.error_message }}
