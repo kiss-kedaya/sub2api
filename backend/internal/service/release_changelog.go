@@ -84,6 +84,7 @@ var (
 	changelogMDLinkRe       = regexp.MustCompile(`\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)`)
 	changelogURLRe          = regexp.MustCompile(`(?i)\b(?:https?://|www\.)\S+`)
 	changelogRepoRefRe      = regexp.MustCompile(`(?i)\b(?:github\.com|gitlab\.com|ghcr\.io)/[^\s,，。;；)）]+`)
+	changelogBracketPRRe    = regexp.MustCompile(`\s*[\[【][^\]】]*#\d+[^\]】]*[\]】]\s*`)
 	changelogPRSuffixRe     = regexp.MustCompile(`\s*[（(][^()（）]*#\d+[^()（）]*[)）]`)
 	changelogMigrationRe    = regexp.MustCompile(`\s*[（(]\s*迁移\s*[0-9/、，,\s]+[)）]|\s*[，,]\s*迁移\s*[0-9/、]+`)
 	changelogIssueTagRe     = regexp.MustCompile(`(?:^|\s)#\d+\b`)
@@ -98,7 +99,7 @@ var (
 	changelogInlineCodeRe   = regexp.MustCompile("`([^`]+)`")
 	changelogTitleBrandRe   = regexp.MustCompile(`(?i)^\s*(?:sub2api|kedaya)\s*`)
 	changelogTitleVerRe     = regexp.MustCompile(`(?i)^\s*v?\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?\s*(?:[-—–:·|]\s*)?`)
-	changelogSubsiteVerRe   = regexp.MustCompile(`(?i)\bv\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?\b`)
+	changelogSubsiteVerRe   = regexp.MustCompile(`(?i)\bv?\d+\.\d+\.\d+(?:-[0-9a-zA-Z]+(?:\.[0-9a-zA-Z]+)*)?\b`)
 
 	// Redundant GitHub Release / GoReleaser boilerplate stripped before rendering in-app changelogs.
 	changelogTaglineRe = regexp.MustCompile(
@@ -117,8 +118,8 @@ var (
 
 	// Strict zero-trace forbidden vocabulary for subsite-hosted changelog payloads.
 	changelogSubsiteForbiddenRe = regexp.MustCompile(
-		`(?i)subsite|sub2api|kedaya|kiss-kedaya|wei-shaw|chanshui|掺水|可达鸭|分站|主站|站长|自营|` +
-			`\bmain[- ]site\b|\bself[- ]operated\b|platform administrator|平台管理员|` +
+		`(?i)subsite|sub2api|kedaya|kiss-kedaya|wei-shaw|chanshui|掺水|可达鸭|分站|主站|站长|站主|自营|白标|超管|` +
+			`\bmain[- ]site\b|\bself[- ]operated\b|\bwhite[- ]?label\b|\breseller\b|platform administrator|平台管理员|` +
 			`is_self_operated|self_operated_funding_mode|show_on_subsites|github|mitnpkwxvfr|bsmkweb`,
 	)
 	// Platform/repo tokens stripped even on main-site user-facing changelogs.
@@ -281,6 +282,35 @@ func stripChangelogBoilerplate(raw string) string {
 	return strings.Join(kept, " ")
 }
 
+func isChangelogASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+// stripSubsiteSemver strips both v-prefixed and bare 3-part semver strings (e.g. v2.5.10, 2.5.10)
+// while preserving IPv4 / 4-part dotted addresses such as 127.0.0.1.
+func stripSubsiteSemver(s string) string {
+	locs := changelogSubsiteVerRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start > 0 && (s[start-1] == '.' || isChangelogASCIIDigit(s[start-1])) {
+			continue
+		}
+		if end < len(s) && (isChangelogASCIIDigit(s[end]) || (s[end] == '.' && end+1 < len(s) && isChangelogASCIIDigit(s[end+1]))) {
+			continue
+		}
+		b.WriteString(s[last:start])
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	s := stripControlCharsAndTrim(cleanInlineMarkdown(stripChangelogBoilerplate(raw)))
 	if s == "" {
@@ -289,6 +319,7 @@ func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	s = changelogHTMLTagRe.ReplaceAllString(s, " ")
 	s = changelogURLRe.ReplaceAllString(s, "")
 	s = changelogRepoRefRe.ReplaceAllString(s, "")
+	s = changelogBracketPRRe.ReplaceAllString(s, " ")
 	s = changelogPRSuffixRe.ReplaceAllString(s, "")
 	s = changelogMigrationRe.ReplaceAllString(s, "")
 	s = changelogIssueTagRe.ReplaceAllString(s, " ")
@@ -317,7 +348,7 @@ func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 		return tok
 	})
 	if forSubsite {
-		s = changelogSubsiteVerRe.ReplaceAllString(s, "")
+		s = stripSubsiteSemver(s)
 	}
 	s = changelogMultiSpaceRe.ReplaceAllString(s, " ")
 	s = strings.TrimSpace(strings.Trim(s, "·-—:;"))
@@ -645,7 +676,7 @@ func ParseGitHubReleaseToChangelogEntry(rel *GitHubRelease) (ReleaseChangelogEnt
 			entry.SummaryEN = intro
 		}
 	}
-	if len(bodyLines) > 0 {
+	if len(entry.Items) == 0 && len(bodyLines) > 0 {
 		entry.Body = truncateChangelogRunes(strings.Join(bodyLines, "\n"), releaseChangelogMaxBodyRune)
 	}
 	hasContent := len(entry.Items) > 0 || entry.SummaryZH != "" || entry.SummaryEN != "" || entry.Body != ""
@@ -688,10 +719,11 @@ func sanitizeChangelogEntry(raw ReleaseChangelogEntry, forSubsite bool) (Release
 		PublishedAt: sanitizeChangelogDate(raw.PublishedAt),
 		Items:       sanitizeChangelogItems(raw.Items, forSubsite),
 	}
+	rawVer := sanitizeChangelogVersion(raw.Version)
 	if !forSubsite {
-		out.Version = sanitizeChangelogVersion(raw.Version)
+		out.Version = rawVer
 	}
-	out.Title = sanitizeChangelogTitle(raw.Title, out.Version, forSubsite)
+	out.Title = sanitizeChangelogTitle(raw.Title, rawVer, forSubsite)
 	out.SummaryZH = sanitizeChangelogText(raw.SummaryZH, releaseChangelogMaxSummaryRune, forSubsite)
 	out.SummaryEN = sanitizeChangelogText(raw.SummaryEN, releaseChangelogMaxSummaryRune, forSubsite)
 	if forSubsite {
@@ -701,7 +733,9 @@ func sanitizeChangelogEntry(raw ReleaseChangelogEntry, forSubsite bool) (Release
 			out.SummaryEN = ""
 		}
 	}
-	out.Body = sanitizeChangelogBody(raw.Body, forSubsite)
+	if len(out.Items) == 0 {
+		out.Body = sanitizeChangelogBody(raw.Body, forSubsite)
+	}
 
 	hasContent := len(out.Items) > 0 || out.SummaryZH != "" || out.SummaryEN != "" || out.Body != "" || out.Title != ""
 	return out, hasContent
@@ -766,7 +800,7 @@ func SanitizeReleaseChangelog(raw *ReleaseChangelog, forSubsite bool) *ReleaseCh
 		if !forSubsite && out.Version == "" {
 			out.Version = latest.Version
 		}
-		if out.PublishedAt == "" {
+		if latest.PublishedAt != "" {
 			out.PublishedAt = latest.PublishedAt
 		}
 		out.SummaryZH = latest.SummaryZH
@@ -923,7 +957,16 @@ func (s *SettingService) GetReleaseChangelog(ctx context.Context, buildVersion s
 		}
 	}
 
-	githubHistory := s.loadCachedGitHubReleaseHistory(ctx)
+	effectiveVer := strings.TrimSpace(buildVersion)
+	if effectiveVer == "" && s != nil {
+		effectiveVer = strings.TrimSpace(s.version)
+	}
+	cleanEffectiveVer := sanitizeChangelogVersion(effectiveVer)
+
+	var githubHistory []ReleaseChangelogEntry
+	if override == nil || len(override.Releases) <= 1 {
+		githubHistory = s.loadCachedGitHubReleaseHistory(ctx)
+	}
 
 	var source *ReleaseChangelog
 	usedGitHubHistory := false
@@ -940,6 +983,9 @@ func (s *SettingService) GetReleaseChangelog(ctx context.Context, buildVersion s
 				if overrideVer == "" {
 					overrideVer = sanitizeChangelogVersion(source.Releases[0].Version)
 				}
+			}
+			if overrideVer == "" {
+				overrideVer = cleanEffectiveVer
 			}
 			for _, hist := range githubHistory {
 				if len(combined) >= releaseChangelogMaxReleases {
@@ -974,11 +1020,6 @@ func (s *SettingService) GetReleaseChangelog(ctx context.Context, buildVersion s
 	}
 
 	if !forSubsite {
-		effectiveVer := strings.TrimSpace(buildVersion)
-		if effectiveVer == "" && s != nil {
-			effectiveVer = strings.TrimSpace(s.version)
-		}
-		cleanEffectiveVer := sanitizeChangelogVersion(effectiveVer)
 		if sanitized.Version == "" && cleanEffectiveVer != "" {
 			sanitized.Version = cleanEffectiveVer
 		}

@@ -16,6 +16,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+const maxGitHubReleasesResponseBytes = 4 << 20 // 4 MiB cap on GitHub Releases API JSON payloads
+
 type githubReleaseClient struct {
 	httpClient         *http.Client
 	downloadHTTPClient *http.Client
@@ -171,7 +173,7 @@ func (c *githubReleaseClient) FetchRecentReleases(ctx context.Context, repo stri
 	}
 
 	var releases []*service.GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGitHubReleasesResponseBytes)).Decode(&releases); err != nil {
 		return nil, err
 	}
 

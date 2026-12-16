@@ -168,7 +168,7 @@ function handleRetry(): void {
     :show="modalOpen"
     :title="t('appUpdate.changelogTitle')"
     :description="t('appUpdate.changelogDescription')"
-    :width="hasMultipleReleases ? 'wide' : 'normal'"
+    width="wide"
     :close-on-click-outside="true"
     :z-index="80"
     @close="closeChangelog"
@@ -213,6 +213,28 @@ function handleRetry(): void {
 
       <!-- Historical Releases Timeline -->
       <template v-else>
+        <div
+          v-if="error"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/[0.08] px-3.5 py-2.5 text-xs text-default"
+          role="alert"
+          data-testid="release-changelog-refresh-error"
+        >
+          <span class="inline-flex min-w-0 items-center gap-1.5 text-pretty">
+            <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>{{ t('appUpdate.changelogLoadError') }}</span>
+          </span>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-refresh-cw"
+            :label="t('appUpdate.changelogRetry')"
+            data-testid="release-changelog-retry"
+            @click="() => handleRetry()"
+          />
+        </div>
+
         <div
           v-if="hasMultipleReleases"
           class="flex flex-wrap items-center justify-between gap-2 border-b border-default pb-3"

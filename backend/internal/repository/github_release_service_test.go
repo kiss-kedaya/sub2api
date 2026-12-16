@@ -410,6 +410,36 @@ func (s *GitHubReleaseServiceSuite) TestFetchRecentReleases_Non200() {
 	require.Contains(s.T(), err.Error(), "403")
 }
 
+func (s *GitHubReleaseServiceSuite) TestFetchRecentReleases_OversizedBodyTruncatedByLimit() {
+	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte(`[{"tag_name":"v1.0.0","body":"`)); err != nil {
+			return
+		}
+		chunk := make([]byte, 64*1024)
+		for i := range chunk {
+			chunk[i] = 'a'
+		}
+		for written := 0; written <= maxGitHubReleasesResponseBytes; written += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`"}]`))
+	}))
+
+	s.client = &githubReleaseClient{
+		httpClient: &http.Client{
+			Transport: &testTransport{testServerURL: s.srv.URL},
+		},
+		downloadHTTPClient: &http.Client{},
+	}
+
+	_, err := s.client.FetchRecentReleases(context.Background(), "test/repo", 20)
+	require.Error(s.T(), err, "response exceeding 4 MiB limit must be rejected cleanly")
+}
+
 func (s *GitHubReleaseServiceSuite) TestFetchLatestRelease_Non200() {
 	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

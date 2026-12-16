@@ -45,10 +45,11 @@ const BaseDialogStub = defineComponent({
     show: { type: Boolean, default: false },
     title: { type: String, default: '' },
     description: { type: String, default: '' },
+    width: { type: String, default: 'normal' },
   },
   emits: ['close'],
   template: `
-    <div v-if="show" data-testid="base-dialog-stub">
+    <div v-if="show" data-testid="base-dialog-stub" :data-width="width">
       <div class="title">{{ title }}</div>
       <slot />
       <slot name="footer" />
@@ -482,6 +483,66 @@ describe('AppUpdateBanner & ReleaseChangelogModal (#1072)', () => {
     expect(modal.text()).not.toContain('2.5.10')
     expect(modal.text()).not.toContain('2.5.9')
     expect(modal.findAll('a')).toHaveLength(0)
+    modal.unmount()
+  })
+
+  it('keeps fixed wide modal width and surfaces refresh errors calmly while preserving loaded changelog', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          code: 0,
+          data: {
+            version: '2.5.10',
+            published_at: '2026-12-16',
+            summary_zh: '已加载版本摘要',
+            items: [{ category: 'feature', title_zh: '稳定功能项' }],
+            releases: [
+              {
+                version: '2.5.10',
+                published_at: '2026-12-16',
+                summary_zh: '已加载版本摘要',
+                items: [{ category: 'feature', title_zh: '稳定功能项' }],
+              },
+              {
+                version: '2.5.9',
+                published_at: '2026-12-15',
+                items: [{ category: 'fix', title_zh: '历史修复' }],
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+
+    const modal = mount(ReleaseChangelogModal, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Button: UButtonStub,
+          UButton: UButtonStub,
+          Badge: UBadgeStub,
+          UBadge: UBadgeStub,
+          Alert: UAlertStub,
+          UAlert: UAlertStub,
+          Skeleton: USkeletonStub,
+          USkeleton: USkeletonStub,
+        },
+      },
+    })
+
+    const { openChangelog } = useReleaseChangelog()
+    await openChangelog()
+    await flushPromises()
+
+    expect(modal.get('[data-testid="base-dialog-stub"]').attributes('data-width')).toBe('wide')
+    expect(modal.find('[data-testid="release-changelog-refresh-error"]').exists()).toBe(false)
+
+    await modal.get('[data-testid="release-changelog-reload"]').trigger('click')
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-refresh-error"]').exists()).toBe(true)
+    expect(modal.text()).toContain('稳定功能项')
     modal.unmount()
   })
 })

@@ -96,6 +96,31 @@ describe('version controls follow the owner permission', () => {
     document.body.innerHTML = ''
   })
 
+  it('shows in-app changelog button in Priority 3 source-build update popover', async () => {
+    auth.isAdmin = true
+    app.hasUpdate = true
+    app.buildType = 'source'
+    app.latestVersion = '2.5.11'
+    try {
+      const wrapper = mount(VersionBadge, { props: { version: '2.5.10' } })
+      await flushPromises()
+
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+
+      const changelogBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="version-badge-open-changelog"]')
+      expect(changelogBtn).not.toBeNull()
+      changelogBtn!.click()
+      expect(openChangelog).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      document.body.innerHTML = ''
+    } finally {
+      app.hasUpdate = false
+      app.buildType = 'release'
+      app.latestVersion = ''
+    }
+  })
+
   it.each([
     { label: 'regular user', admin: false },
     { label: 'owner administrator', admin: true },

@@ -131,6 +131,17 @@
                 </UButton>
                 <!-- Source build hint -->
                 <UAlert color="info" variant="subtle" icon="i-lucide-info" :description="t('version.sourceModeHint')" />
+                <UButton
+                  type="button"
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                  block
+                  icon="i-lucide-history"
+                  :label="t('appUpdate.whatsNew')"
+                  data-testid="version-badge-open-changelog"
+                  @click="() => handleOpenChangelog()"
+                />
               </div>
 
               <!-- Priority 4: Update available for release build - show update button -->
