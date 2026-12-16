@@ -45,6 +45,10 @@ const (
 	// successes (e.g. mcp_call / image_generation_call / agent_message) never
 	// clear learned audio/video restrictions.
 	OpenAISIWCCapabilityAudioVideo
+	// OpenAISIWCCapabilityFiles covers the OpenAI /v1/files API so accounts whose
+	// upstream rejects /v1/files (e.g. 404/405/501 or explicit unsupported error)
+	// are skipped on subsequent file uploads without affecting text/responses traffic.
+	OpenAISIWCCapabilityFiles
 )
 
 const (
@@ -91,6 +95,9 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	}
 	if m&OpenAISIWCCapabilityAudioVideo != 0 {
 		parts = append(parts, "audio_video")
+	}
+	if m&OpenAISIWCCapabilityFiles != 0 {
+		parts = append(parts, "files")
 	}
 	return strings.Join(parts, ",")
 }
@@ -686,7 +693,7 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	// when a codex/SIWC rejection explicitly cites audio/video/agent_message/
 	// tool_search/video_read/configuration_update/item_reference/max_tool_calls or
 	// when the request carried any non-multimodal SIWC capability alongside an image.
-	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityAudioVideo
+	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityFiles
 	if explicitNonMultimodal || mask&nonMultimodalBits != 0 {
 		mask &^= OpenAISIWCCapabilityMultimodal
 	}
@@ -752,14 +759,20 @@ func openAISIWCCapabilityVetoReasonFromContext(ctx context.Context, account *Acc
 // WithOpenAISIWCRequiredCapabilities attaches the request's SIWC/Codex
 // capability requirements to ctx for capability-aware account routing.
 func WithOpenAISIWCRequiredCapabilities(ctx context.Context, body []byte) context.Context {
-	mask := ExtractOpenAISIWCRequiredCapabilities(body)
-	if mask == 0 {
+	return WithOpenAISIWCRequiredCapabilityMask(ctx, ExtractOpenAISIWCRequiredCapabilities(body))
+}
+
+// WithOpenAISIWCRequiredCapabilityMask merges explicit capability requirements
+// onto ctx for capability-aware OpenAI account routing.
+func WithOpenAISIWCRequiredCapabilityMask(ctx context.Context, extraMask OpenAISIWCCapabilityMask) context.Context {
+	if extraMask == 0 {
 		return ctx
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, openAISIWCRequiredCapabilitiesCtxKey{}, mask)
+	merged := openAISIWCRequiredCapabilitiesFromContext(ctx) | extraMask
+	return context.WithValue(ctx, openAISIWCRequiredCapabilitiesCtxKey{}, merged)
 }
 
 func openAISIWCRequiredCapabilitiesFromContext(ctx context.Context) OpenAISIWCCapabilityMask {
@@ -1063,6 +1076,64 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 			return s.accountRepo.UpdateExtra(writeCtx, accountID, updates)
 		}
 		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "mm_cap_extra", "persist_multimodal_unsupported", persistFn)
+	}
+}
+
+// RecordOpenAIFilesUnsupportedCapability marks OpenAISIWCCapabilityFiles for an
+// OpenAI account whose upstream explicitly does not support /v1/files, without
+// poisoning multimodal, video_read, or general text routing.
+func (s *OpenAIGatewayService) RecordOpenAIFilesUnsupportedCapability(ctx context.Context, account *Account) {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return
+	}
+	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	now := time.Now()
+	merged := cache.recordUnsupported(account.ID, OpenAISIWCCapabilityFiles, now)
+	slog.Info("openai_files_capability_auto_detected_unsupported",
+		"account_id", account.ID,
+		"merged", merged.String(),
+		"ttl", cache.ttl.String(),
+	)
+	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+		accountID := account.ID
+		ttl := cache.ttl
+		writeFn := func(opCtx context.Context) error {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), openAISIWCCapabilityRedisOpTimeout)
+			defer cancel()
+			return redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(merged), ttl)
+		}
+		if s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "siwc_cap", "set_files_unsupported_cap", writeFn) != nil {
+			_ = writeFn(context.Background())
+		}
+	}
+}
+
+// ObserveOpenAIFilesCapabilitySuccess clears a previously learned Files
+// capability restriction after /v1/files succeeds on account.
+func (s *OpenAIGatewayService) ObserveOpenAIFilesCapabilitySuccess(ctx context.Context, account *Account) {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	remaining, changed := cache.clearBits(account.ID, OpenAISIWCCapabilityFiles, time.Now())
+	if !changed {
+		return
+	}
+	if redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache); ok && redisCache != nil {
+		accountID := account.ID
+		ttl := cache.ttl
+		writeFn := func(opCtx context.Context) error {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(opCtx), openAISIWCCapabilityRedisOpTimeout)
+			defer cancel()
+			if remaining == 0 {
+				return redisCache.DeleteOpenAISIWCUnsupportedCapabilities(writeCtx, accountID)
+			}
+			return redisCache.SetOpenAISIWCUnsupportedCapabilities(writeCtx, accountID, uint32(remaining), ttl)
+		}
+		_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, "siwc_cap", "heal_files_unsupported_cap", writeFn)
 	}
 }
 

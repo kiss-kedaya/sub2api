@@ -169,6 +169,13 @@ const (
 	// credentials["openai_capabilities"] 配置集。仅用于生图意图的 /v1/responses
 	// 调度，避免把请求调度到会在 forward 阶段被降级为 Chat Completions 的账号（#4417）。
 	OpenAIEndpointCapabilityResponses OpenAIEndpointCapability = "responses"
+	// OpenAIEndpointCapabilityFiles requires an OpenAI API-key account capable of
+	// serving the public /v1/files API (excluding ChatGPT OAuth/SIWC & Copilot SDK).
+	OpenAIEndpointCapabilityFiles OpenAIEndpointCapability = "files"
+	// OpenAIEndpointCapabilityFilesResponses requires an OpenAI API-key account that
+	// supports both /v1/files and native /v1/responses (used for video uploads and
+	// server-side video_read execution:"server").
+	OpenAIEndpointCapabilityFilesResponses OpenAIEndpointCapability = "files_responses"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2305,6 +2312,14 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		if a.Type != AccountTypeAPIKey {
 			return false
 		}
+	case OpenAIEndpointCapabilityFiles:
+		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsCopilotSDKEnabled() {
+			return false
+		}
+	case OpenAIEndpointCapabilityFilesResponses:
+		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsCopilotSDKEnabled() || !openai_compat.ShouldUseResponsesAPI(a.Extra) {
+			return false
+		}
 	default:
 		return false
 	}
@@ -2314,6 +2329,10 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return true
 	}
 	if capability == OpenAIEndpointCapabilityAlphaSearch && configured[string(OpenAIEndpointCapabilityChatCompletions)] {
+		return true
+	}
+	if (capability == OpenAIEndpointCapabilityFiles || capability == OpenAIEndpointCapabilityFilesResponses) &&
+		(configured[string(OpenAIEndpointCapabilityFiles)] || configured[string(OpenAIEndpointCapabilityChatCompletions)]) {
 		return true
 	}
 	return configured[string(capability)]

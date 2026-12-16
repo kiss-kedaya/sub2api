@@ -554,6 +554,10 @@ type OpenAIGatewayService struct {
 	openaiSIWCCapabilityCacheOnce       sync.Once
 	openaiSIWCCapabilityCache           *openAISIWCCapabilityCache
 	openaiSIWCCapabilityFailOpenLogAt   atomic.Int64
+	openaiFilesMemStoreOnce             sync.Once
+	openaiFilesMemStore                 *memOpenAIFilesCache
+	openaiFilesSpoolBudgetOnce          sync.Once
+	openaiFilesSpoolBudget              *openAIFileSpoolBudget
 	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	codexQuotaOverdraftOnce             sync.Once
 	codexQuotaOverdraft                 *CodexQuotaOverdraftCoordinator
