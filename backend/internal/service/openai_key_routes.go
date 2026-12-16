@@ -178,6 +178,7 @@ func (s *OpenAIGatewayService) InvalidateAvailableModelsCache(groupID *int64) {
 		s.modelsListGroupGen[gid]++
 	}
 	s.modelsListGenMu.Unlock()
+	s.codexGroupModelsETagCache.invalidate(groupID)
 
 	if s.modelsListCache == nil {
 		return

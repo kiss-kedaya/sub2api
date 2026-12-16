@@ -170,6 +170,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		Body: body,
 		ETag: codexModelsManifestBodyETag(body),
 	}
+	s.RememberGroupCodexModelsETag(group, manifest.ETag)
 	if codexModelsManifestETagMatches(ifNoneMatch, manifest.ETag) {
 		manifest.Body = nil
 		manifest.NotModified = true
@@ -232,6 +233,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		manifest.Body = body
 		manifest.ETag = codexModelsManifestBodyETag(body)
 	}
+	s.RememberGroupCodexModelsETag(group, manifest.ETag)
 	if codexModelsManifestETagMatches(ifNoneMatch, manifest.ETag) {
 		manifest.Body = nil
 		manifest.NotModified = true
@@ -2205,6 +2207,146 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 func codexModelsManifestBodyETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return fmt.Sprintf(`"%x"`, sum)
+}
+
+const codexGroupModelsETagCacheMaxEntries = 2048
+
+type codexGroupModelsETagEntry struct {
+	groupID   int64
+	etag      string
+	expiresAt time.Time
+}
+
+// codexGroupModelsETagCache caches the final Codex models catalog ETag per
+// group configuration in memory so WebSocket 101 handshakes can attach
+// X-Models-Etag (Codex #63533) with zero database or upstream I/O.
+type codexGroupModelsETagCache struct {
+	mu      sync.RWMutex
+	entries map[string]codexGroupModelsETagEntry
+}
+
+func codexGroupModelsETagCacheKey(group *Group) string {
+	if group == nil || group.ID <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "g:%d|p:%s|pin:%t|al:%t:", group.ID, group.Platform, group.CodexModelsManifestConfig.Enabled, group.ModelAllowlistEnabled())
+	if group.ModelAllowlistEnabled() && len(group.ModelAllowlist.Models) > 0 {
+		for i, m := range group.ModelAllowlist.Models {
+			if i > 0 {
+				_ = b.WriteByte(',')
+			}
+			_, _ = b.WriteString(strings.ToLower(strings.TrimSpace(m)))
+		}
+	}
+	_, _ = fmt.Fprintf(&b, "|sfc:%t|sd:", group.SubsiteModelsFailClosed)
+	if len(group.SubsiteDisabledModels) > 0 {
+		disabled := make([]string, 0, len(group.SubsiteDisabledModels))
+		for _, m := range group.SubsiteDisabledModels {
+			if norm := strings.ToLower(strings.TrimSpace(m)); norm != "" {
+				disabled = append(disabled, norm)
+			}
+		}
+		sort.Strings(disabled)
+		for i, m := range disabled {
+			if i > 0 {
+				_ = b.WriteByte(',')
+			}
+			_, _ = b.WriteString(m)
+		}
+	}
+	return b.String()
+}
+
+func (c *codexGroupModelsETagCache) get(key string, now time.Time) string {
+	if c == nil || key == "" {
+		return ""
+	}
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return ""
+	}
+	return entry.etag
+}
+
+func (c *codexGroupModelsETagCache) set(key string, groupID int64, etag string, now time.Time) {
+	etag = strings.TrimSpace(etag)
+	if c == nil || key == "" || etag == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]codexGroupModelsETagEntry)
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= codexGroupModelsETagCacheMaxEntries {
+		for k, entry := range c.entries {
+			if !now.Before(entry.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= codexGroupModelsETagCacheMaxEntries {
+			// Bounded cap: drop one arbitrary key to keep memory O(1).
+			for k := range c.entries {
+				delete(c.entries, k)
+				break
+			}
+		}
+	}
+	c.entries[key] = codexGroupModelsETagEntry{
+		groupID:   groupID,
+		etag:      etag,
+		expiresAt: now.Add(openAIModelsCacheTTL),
+	}
+}
+
+func (c *codexGroupModelsETagCache) invalidate(groupID *int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) == 0 {
+		return
+	}
+	if groupID == nil {
+		clear(c.entries)
+		return
+	}
+	gid := *groupID
+	for k, entry := range c.entries {
+		if entry.groupID == gid {
+			delete(c.entries, k)
+		}
+	}
+}
+
+// RememberGroupCodexModelsETag stores the latest Codex models catalog ETag for
+// group in memory for zero-overhead reuse on WebSocket 101 handshakes.
+func (s *OpenAIGatewayService) RememberGroupCodexModelsETag(group *Group, etag string) {
+	if s == nil || group == nil {
+		return
+	}
+	key := codexGroupModelsETagCacheKey(group)
+	if key == "" {
+		return
+	}
+	s.codexGroupModelsETagCache.set(key, group.ID, etag, time.Now())
+}
+
+// CachedGroupCodexModelsETag returns the cached Codex models catalog ETag for
+// group without touching the database or upstream network.
+func (s *OpenAIGatewayService) CachedGroupCodexModelsETag(group *Group) string {
+	if s == nil || group == nil {
+		return ""
+	}
+	key := codexGroupModelsETagCacheKey(group)
+	if key == "" {
+		return ""
+	}
+	return s.codexGroupModelsETagCache.get(key, time.Now())
 }
 
 // CodexModelsManifestETag returns the strong ETag for a generated client

@@ -269,6 +269,7 @@ type codexFingerprintIDs struct {
 	threadID                      string
 	turnID                        string
 	windowID                      string
+	originator                    string
 	turnStartedAtUnixMs           int64
 	originalBodySessionID         string
 	originalBodySessionIDCaptured bool
@@ -292,6 +293,9 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 		accountID:           account.ID,
 		mode:                mode,
 		turnStartedAtUnixMs: time.Now().UnixMilli(),
+	}
+	if account.UsesOpenAICodexProtocol() && codexIdentityEnforcement.Load() {
+		ids.originator = resolveCodexOutboundOriginator(account.GetOpenAIUserAgent(), "")
 	}
 
 	ids.installationID = resolveConvergedInstallationID(account, seed)
@@ -346,10 +350,24 @@ func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.
 		return nil
 	}
 	clientSessionID := ""
+	clientUA := ""
 	if clientHeaders != nil {
 		clientSessionID = extractClientSessionID(clientHeaders)
+		clientUA = strings.TrimSpace(clientHeaders.Get("User-Agent"))
 	}
-	return resolveCodexFingerprintIDs(account, clientSessionID, mode)
+	ids := resolveCodexFingerprintIDs(account, clientSessionID, mode)
+	if ids != nil && account.UsesOpenAICodexProtocol() {
+		ids.originator = resolveCodexOutboundOriginator(account.GetOpenAIUserAgent(), clientUA)
+	}
+	return ids
+}
+
+func (s *OpenAIGatewayService) resolveCodexFingerprintIDsForRequest(account *Account, clientHeaders http.Header) *codexFingerprintIDs {
+	ids := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+	if ids != nil && account != nil && account.UsesOpenAICodexProtocol() {
+		ids.originator = s.resolveCodexOutboundOriginatorForRequest(account, clientHeaders)
+	}
+	return ids
 }
 
 // applyCodexFingerprintHeaders 按预计算的收敛 ID 改写出站 HTTP 头中的设备指纹。
@@ -366,6 +384,7 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 		rewriteCodexTurnMetadataFields(h, map[string]any{
 			"installation_id": ids.installationID,
 		})
+		syncCodexTurnMetadataHeaderOriginator(h, ids.originator)
 		return
 	}
 
@@ -385,6 +404,7 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 		"window_id":               ids.windowID,
 		"turn_started_at_unix_ms": ids.turnStartedAtUnixMs,
 	})
+	syncCodexTurnMetadataHeaderOriginator(h, ids.originator)
 }
 
 // rewriteCodexTurnMetadataFields 解析 x-codex-turn-metadata 头中的 JSON，
@@ -445,6 +465,9 @@ func applyCodexFingerprintToClientMetadataMap(existing map[string]any, ids *code
 
 	if ids.installationID != "" {
 		existing["x-codex-installation-id"] = ids.installationID
+		modified = true
+	}
+	if syncCodexClientMetadataOriginator(existing, ids.originator) {
 		modified = true
 	}
 

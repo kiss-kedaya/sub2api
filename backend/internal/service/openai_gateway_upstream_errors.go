@@ -129,7 +129,7 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		if code == "" {
 			code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()))
 		}
-		return code == "server_is_overloaded" || code == "slow_down"
+		return code == "server_is_overloaded" || code == "slow_down" || code == "policy_capacity_unavailable"
 	}
 
 	if len(upstreamBody) > 0 && hasOpenAIServerOverloadedCode(upstreamBody) {
@@ -141,8 +141,30 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		(!gjson.ValidBytes(upstreamBody) && isOpenAICapacityShedMessage(string(upstreamBody))) {
 		return true
 	}
-	if upstreamStatusCode != http.StatusBadRequest && upstreamStatusCode != http.StatusServiceUnavailable {
-		return false
+
+	// Upstream deployments also emit "selected model is at capacity" on non-400
+	// capacity statuses (429/500/502/503/529) in addition to 400.
+	switch upstreamStatusCode {
+	case http.StatusBadRequest,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		529:
+		isAtCapacity := func(text string) bool {
+			return strings.Contains(strings.ToLower(strings.TrimSpace(text)), "selected model is at capacity")
+		}
+		if isAtCapacity(upstreamMsg) {
+			return true
+		}
+		if len(upstreamBody) > 0 {
+			if isAtCapacity(gjson.GetBytes(upstreamBody, "error.message").String()) ||
+				isAtCapacity(gjson.GetBytes(upstreamBody, "response.error.message").String()) ||
+				isAtCapacity(gjson.GetBytes(upstreamBody, "message").String()) ||
+				(!gjson.ValidBytes(upstreamBody) && isAtCapacity(string(upstreamBody))) {
+				return true
+			}
+		}
 	}
 	if upstreamStatusCode != http.StatusBadRequest {
 		return false
@@ -154,9 +176,6 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 			return false
 		}
 		if strings.Contains(lower, "an error occurred while processing your request") {
-			return true
-		}
-		if strings.Contains(lower, "selected model is at capacity") {
 			return true
 		}
 		return strings.Contains(lower, "you can retry your request") &&
@@ -523,7 +542,8 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIDeterministicClientErrorMessage(upstreamMsg, upstreamBody) {
 		return false
 	}
-	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
+	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) ||
+		isOpenAIStrongSessionRequiredError(upstreamBody) {
 		return true
 	}
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) {
@@ -687,7 +707,11 @@ func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
 		return true
 	case "invalid_audio",
 		"invalid_audio_format",
+		"invalid_audio_data",
 		"audio_too_long",
+		"audio_too_large",
+		"audio_too_short",
+		"missing_audio_sample_rate",
 		"content_policy_violation",
 		"context_length_exceeded",
 		"missing_required_parameter",
@@ -702,6 +726,13 @@ func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
 	for _, clientErr := range []string{
 		"too long",
 		"too large",
+		"too short",
+		"audio_too_large",
+		"audio_too_short",
+		"invalid_audio_data",
+		"missing_audio_sample_rate",
+		"audio output",
+		"audio format",
 		"exceeds",
 		"corrupt",
 		"decode",
@@ -741,7 +772,21 @@ func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
 		(strings.Contains(msg, "does not support audio") || strings.Contains(msg, "does not support input_audio")) {
 		return true
 	}
-	return strings.Contains(msg, "不支持音频输入")
+	for _, zhPrefix := range []string{
+		"当前模型不支持音频输入",
+		"该模型不支持音频输入",
+		"此模型不支持音频输入",
+		"模型不支持音频输入",
+		"当前接口不支持音频输入",
+		"当前路由不支持音频输入",
+		"当前渠道不支持音频输入",
+		"不支持音频输入",
+	} {
+		if strings.HasPrefix(msg, zhPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isOpenAICodexUpstreamRelayRouteError reports whether an OpenAI upstream HTTP
@@ -937,6 +982,15 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.Stage = GatewayFailureStageAccountAuth
 		failoverErr.Scope = GatewayFailureScopeAccount
 		failoverErr.Reason = OpenAIUpstreamAccessStateReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	} else if isOpenAIStrongSessionRequiredError(responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageAccountAuth
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = OpenAIStrongSessionRequiredReason
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
@@ -1144,6 +1198,22 @@ func isOpenAIUpstreamAccessStateCode(value string) bool {
 		}
 	}
 	return false
+}
+
+// OpenAIStrongSessionRequiredReason marks upstream rejections carrying
+// daybreak_red_strong_session_required (Codex #67964), indicating the upstream
+// OAuth session needs interactive re-authentication. Managed pools rotate away
+// and apply 403 cooldown instead of stalling the user.
+const OpenAIStrongSessionRequiredReason GatewayFailureReason = "openai_strong_session_required"
+
+func isOpenAIStrongSessionRequiredError(body []byte) bool {
+	return openAIStructuredUpstreamErrorCodeMatches(body, "daybreak_red_strong_session_required")
+}
+
+// IsOpenAIStrongSessionRequiredError exposes the Codex #67964 strong-session
+// rejection classifier for tests and handlers.
+func IsOpenAIStrongSessionRequiredError(body []byte) bool {
+	return isOpenAIStrongSessionRequiredError(body)
 }
 
 // isOpenAIHTTPUpstreamAccessStateError is deliberately status-independent:
@@ -1424,7 +1494,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		reqModel, _, _ = extractOpenAIRequestMetaFromBody(requestBody)
 		reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
 	}
-	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body)
+	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !isOpenAIStrongSessionRequiredError(body)
 	shouldDisable := false
 	if !clientFailure {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)

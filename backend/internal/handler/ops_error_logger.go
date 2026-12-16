@@ -60,6 +60,8 @@ const (
 	opsCodeAPIKeyDisabled        = "API_KEY_DISABLED"
 	opsCodeUserNotFound          = "USER_NOT_FOUND"
 	opsCodeAPIKeyQuotaExhausted  = "API_KEY_QUOTA_EXHAUSTED"
+	opsCodeSpendLimitReached     = "spend_limit_reached"
+	opsCodeUsageLimitReached     = "usage_limit_reached"
 	opsCodeAPIKeyQueryDeprecated = "api_key_in_query_deprecated"
 	opsCodeGroupDeleted          = "GROUP_DELETED"
 	opsCodeGroupDisabled         = "GROUP_DISABLED"
@@ -3027,11 +3029,14 @@ func normalizeOpsErrorType(errType string, code string) string {
 		return errType
 	}
 	switch strings.TrimSpace(code) {
-	case opsCodeInsufficientBalance:
+	case opsCodeInsufficientBalance, opsCodeSpendLimitReached, opsCodeUsageLimitReached:
 		return "billing_error"
 	case opsCodeUsageLimitExceeded, opsCodeSubscriptionNotFound, opsCodeSubscriptionInvalid:
 		return "subscription_error"
 	default:
+		if strings.TrimSpace(errType) == opsCodeUsageLimitReached {
+			return "billing_error"
+		}
 		return "api_error"
 	}
 }
@@ -3179,6 +3184,8 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		opsCodeSubscriptionNotFound,
 		opsCodeSubscriptionInvalid,
 		opsCodeAPIKeyQuotaExhausted,
+		opsCodeSpendLimitReached,
+		opsCodeUsageLimitReached,
 		opsCodeAPIKeyQueryDeprecated:
 		return true
 	}
@@ -3188,6 +3195,8 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		strings.Contains(msg, "subscription is invalid or expired") ||
 		strings.Contains(msg, opsErrInsufficientBalance) ||
 		strings.Contains(msg, "insufficient account balance") ||
+		strings.Contains(msg, "api key spend limit reached") ||
+		strings.Contains(msg, "account balance exhausted") ||
 		strings.Contains(msg, "api key group platform is not gemini") ||
 		strings.Contains(msg, "api key 额度已用完") ||
 		strings.Contains(msg, "api key 5小时限额已用完") ||
@@ -3370,7 +3379,9 @@ func shouldSkipOpsErrorLog(ctx context.Context, ops *service.OpsService, message
 	if settings.IgnoreInsufficientBalanceErrors {
 		if strings.Contains(bodyLower, opsErrInsufficientBalance) || strings.Contains(bodyLower, opsErrInsufficientAccountBalance) ||
 			strings.Contains(bodyLower, opsErrInsufficientQuota) ||
-			strings.Contains(msgLower, opsErrInsufficientBalance) || strings.Contains(msgLower, opsErrInsufficientAccountBalance) {
+			(!isUpstream && (strings.Contains(bodyLower, opsCodeSpendLimitReached) || strings.Contains(bodyLower, opsCodeUsageLimitReached))) ||
+			strings.Contains(msgLower, opsErrInsufficientBalance) || strings.Contains(msgLower, opsErrInsufficientAccountBalance) ||
+			(!isUpstream && (strings.Contains(msgLower, "api key spend limit reached") || strings.Contains(msgLower, "account balance exhausted"))) {
 			return true
 		}
 	}

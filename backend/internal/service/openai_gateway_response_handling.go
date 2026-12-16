@@ -278,8 +278,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		} else if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
 			attemptResponseHeaders = http.Header{"X-Request-Id": []string{requestID}}
 		}
+		s.reconcileOpenAIOutboundResponseHeaders(attemptResponseHeaders, c, originalModel, mappedModel)
 	} else if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	}
 	// x-codex-turn-state 不在通用响应头白名单内，按 Codex 协议显式回传：
 	// 客户端会在同回合的后续请求中回带（openai_codex_turn_state.go）。
@@ -3051,6 +3053,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	body = restoreCodexToolNamesFromContext(c, body)
 	body = InjectResponsesCacheCreation(body, resp.Header)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi {
 		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
@@ -3235,6 +3238,7 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, 
 	} else {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi && ok {
 		if five, one, parsed := parseCacheCreationBucketsFromJSONBytes(body); parsed {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
@@ -3667,6 +3671,7 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		}
 		if resp != nil {
 			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, "", "")
 		}
 		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 		errorBody := gin.H{
@@ -3696,6 +3701,7 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 	}
 	if resp != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, "", "")
 	}
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.JSON(http.StatusBadGateway, gin.H{
@@ -3705,6 +3711,52 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		},
 	})
 	return fmt.Errorf("non-streaming openai protocol error: %s", message)
+}
+
+func groupHasLocalCodexModelsFilter(group *Group) bool {
+	if group == nil {
+		return false
+	}
+	return group.ModelAllowlistEnabled() ||
+		group.HasSubsiteModelRestrictions() ||
+		group.CodexModelsManifestConfig.Enabled
+}
+
+// reconcileOpenAIOutboundResponseHeaders keeps client-facing Codex/OpenAI
+// response headers consistent with gateway policies:
+//  1. X-Models-Etag: overrides raw upstream ETag with the locally cached
+//     filtered group catalog ETag (when available and not force-removed). On a
+//     cache miss, strips raw upstream X-Models-Etag whenever local catalog
+//     filtering is active (allowlist / subsite blacklist / pinned manifest) to
+//     prevent subsite leakage and Codex infinite model-refresh loops.
+//  2. Openai-Model: restores originalModel whenever model mapping rewrote the
+//     requested model, preventing upstream mapped model names from leaking.
+func (s *OpenAIGatewayService) reconcileOpenAIOutboundResponseHeaders(
+	dst http.Header,
+	c *gin.Context,
+	originalModel, mappedModel string,
+) {
+	if dst == nil {
+		return
+	}
+	var group *Group
+	if apiKey := getAPIKeyFromContext(c); apiKey != nil {
+		group = apiKey.Group
+	}
+	if s != nil && group != nil && !s.IsResponseHeaderForceRemoved("X-Models-Etag") {
+		if etag := strings.TrimSpace(s.CachedGroupCodexModelsETag(group)); etag != "" {
+			if dst.Get("X-Models-Etag") != "" {
+				dst.Set("X-Models-Etag", etag)
+			}
+		} else if groupHasLocalCodexModelsFilter(group) {
+			dst.Del("X-Models-Etag")
+		}
+	}
+	if orig := strings.TrimSpace(originalModel); orig != "" && orig != strings.TrimSpace(mappedModel) {
+		if dst.Get("Openai-Model") != "" {
+			dst.Set("Openai-Model", orig)
+		}
+	}
 }
 
 func extractCodexFinalResponse(body string) ([]byte, bool) {

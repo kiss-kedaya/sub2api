@@ -944,6 +944,8 @@ func TestSPADeployContract(t *testing.T) {
 			"/api/v1/auth/login",
 			"/v1/chat/completions",
 			"/v1/responses",
+			"/v1/usage/me",
+			"/usage/me",
 			"/v1beta/models",
 			"/models",
 			"/models/gpt-5",

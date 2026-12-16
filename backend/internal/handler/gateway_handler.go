@@ -354,6 +354,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 2. 【新增】Wait后二次检查余额/订阅
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.billing_eligibility_check_failed", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -386,6 +389,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		)
 	}()
 	if err != nil {
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -414,6 +420,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
 	if err != nil {
 		reqLog.Info("gateway.inflight_reservation_rejected", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -535,6 +544,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 				}); bindErr != nil {
 					releaseRejectedKeyRouteSelection(selection)
+					if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+						return
+					}
 					status, code, message, _ := billingErrorDetails(bindErr)
 					h.handleStreamingAwareError(c, status, code, message, streamStarted)
 					return
@@ -836,11 +848,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if service.IsBalanceHoldTopUpError(err) {
 					if !service.IsResponseCommitted(c) && !gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-						status, code, message, retryAfter := billingErrorDetails(err)
-						if retryAfter > 0 {
-							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+							status, code, message, retryAfter := billingErrorDetails(err)
+							if retryAfter > 0 {
+								c.Header("Retry-After", strconv.Itoa(retryAfter))
+							}
+							h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 						}
-						h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
 					reqLog.Warn("gateway.balance_hold_topup_aborted",
 						zap.Int64("account_id", account.ID),
@@ -982,6 +996,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 				}); bindErr != nil {
 					releaseRejectedKeyRouteSelection(selection)
+					if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+						return
+					}
 					status, code, message, _ := billingErrorDetails(bindErr)
 					h.handleStreamingAwareError(c, status, code, message, streamStarted)
 					return
@@ -1385,11 +1402,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if service.IsBalanceHoldTopUpError(err) {
 					if !service.IsResponseCommitted(c) && !gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-						status, code, message, retryAfter := billingErrorDetails(err)
-						if retryAfter > 0 {
-							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+							status, code, message, retryAfter := billingErrorDetails(err)
+							if retryAfter > 0 {
+								c.Header("Retry-After", strconv.Itoa(retryAfter))
+							}
+							h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 						}
-						h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
 					reqLog.Warn("gateway.balance_hold_topup_aborted",
 						zap.Int64("account_id", account.ID),
@@ -1449,6 +1468,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							Previous: currentAPIKey, Selected: fallbackAPIKey, Subscription: &currentSubscription,
 							Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 						}); err != nil {
+							if writeCodexSpendLimitError(c, err, streamStarted) {
+								return
+							}
 							status, code, message, retryAfter := billingErrorDetails(err)
 							if retryAfter > 0 {
 								c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -3111,6 +3133,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 
 	// 校验 billing eligibility（订阅/余额）
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+		if writeCodexSpendLimitError(c, err, false) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -3501,6 +3526,90 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 		msg = "Billing error"
 	}
 	return http.StatusForbidden, "billing_error", msg, 0
+}
+
+func isCodexOfficialGatewayClient(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	return openai.IsCodexOfficialClientByHeaders(
+		c.GetHeader("User-Agent"),
+		c.GetHeader("originator"),
+	)
+}
+
+// codexSpendLimitErrorDetails maps balance or API-key quota exhaustion errors
+// to the Codex 0.178+ 429 spend_limit_reached protocol (codex-api/src/api_bridge.rs)
+// exclusively for official Codex clients, with neutral white-label guidance.
+// Non-Codex clients and unrelated billing errors return ok=false so existing
+// behavior stays 100% backward compatible.
+func codexSpendLimitErrorDetails(c *gin.Context, err error) (status int, errType, errCode, message string, ok bool) {
+	if !isCodexOfficialGatewayClient(c) || err == nil {
+		return 0, "", "", "", false
+	}
+	if errors.Is(err, service.ErrAPIKeyQuotaExhausted) {
+		return http.StatusTooManyRequests, "usage_limit_reached", "spend_limit_reached",
+			"API key spend limit reached. Please increase this API key's quota limit or create a new API key in the console.", true
+	}
+	if errors.Is(err, service.ErrInsufficientBalance) || errors.Is(err, service.ErrBalanceWithholdingFailed) {
+		return http.StatusTooManyRequests, "usage_limit_reached", "spend_limit_reached",
+			"Account balance exhausted. Please top up your balance in the console to continue.", true
+	}
+	return 0, "", "", "", false
+}
+
+// writeCodexSpendLimitError writes the Codex 429 spend_limit_reached response
+// (or a streaming response.failed / error SSE frame if headers are already
+// committed). Returns true when handled; callers proceed with their legacy
+// billing error response otherwise.
+func writeCodexSpendLimitError(c *gin.Context, err error, streamStarted bool) bool {
+	status, errType, errCode, message, ok := codexSpendLimitErrorDetails(c, err)
+	if !ok {
+		return false
+	}
+	if c == nil || c.Writer == nil {
+		return true
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+		streamStarted = true
+	}
+	if c.Writer.Written() {
+		streamStarted = true
+	}
+	if streamStarted {
+		service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+			ErrType: errType, Code: errCode, Message: message, IntendedStatus: status,
+		})
+		if inboundIsResponses(c) && writeResponsesFailedSSE(c, errType, errCode, message) {
+			return true
+		}
+		if flusher, ok := c.Writer.(http.Flusher); ok {
+			payload, marshalErr := json.Marshal(gin.H{
+				"error": gin.H{
+					"type":    errType,
+					"code":    errCode,
+					"message": message,
+				},
+			})
+			if marshalErr == nil {
+				if _, writeErr := fmt.Fprint(c.Writer, "event: error\ndata: "+string(payload)+"\n\n"); writeErr != nil {
+					_ = c.Error(writeErr)
+				}
+				flusher.Flush()
+				return true
+			}
+		}
+		return true
+	}
+	c.JSON(status, gin.H{
+		"error": gin.H{
+			"type":    errType,
+			"code":    errCode,
+			"message": message,
+		},
+	})
+	return true
 }
 
 func (h *GatewayHandler) metadataBridgeEnabled() bool {

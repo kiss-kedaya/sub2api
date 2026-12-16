@@ -618,10 +618,18 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 			changed:  false,
 		},
 		{
+			name:     "unknown fallback does not override recognized ultra without explicit mapping",
+			body:     `{"reasoning_effort":"ultra"}`,
+			mappings: []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}},
+			path:     "reasoning_effort",
+			want:     "ultra",
+			changed:  false,
+		},
+		{
 			name: "explicit custom mapping beats unknown fallback even with more specific fallback scope",
-			body: `{"model":"gpt-5.4","reasoning_effort":"ultra"}`,
+			body: `{"model":"gpt-5.4","reasoning_effort":"hyper"}`,
 			mappings: []ReasoningEffortMapping{
-				{From: "ultra", To: "max"},
+				{From: "hyper", To: "max"},
 				{From: ReasoningEffortSourceUnknown, To: "low", MatchType: domain.ReasoningEffortMatchExact, Model: "gpt-5.4"},
 			},
 			path:    "reasoning_effort",
@@ -630,9 +638,9 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 		},
 		{
 			name: "unknown fallback applies when explicit mapping scope does not match model",
-			body: `{"model":"gpt-5.4","reasoning_effort":"ultra"}`,
+			body: `{"model":"gpt-5.4","reasoning_effort":"hyper"}`,
 			mappings: []ReasoningEffortMapping{
-				{From: "ultra", To: "max", MatchType: domain.ReasoningEffortMatchExact, Model: "o3"},
+				{From: "hyper", To: "max", MatchType: domain.ReasoningEffortMatchExact, Model: "o3"},
 				{From: ReasoningEffortSourceUnknown, To: "low", MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt-5"},
 			},
 			path:    "reasoning_effort",

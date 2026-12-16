@@ -4468,7 +4468,7 @@ func normalizeOpenAIReasoningEffort(raw string) string {
 	switch value {
 	case "none", "minimal":
 		return ""
-	case "low", "medium", "high":
+	case "low", "medium", "high", "ultra":
 		return value
 	case "xhigh", "extrahigh", "max":
 		return "xhigh"

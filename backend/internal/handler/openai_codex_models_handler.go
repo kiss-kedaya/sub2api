@@ -83,6 +83,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			if c.Request.Context().Err() != nil {
 				return
 			}
+			h.gatewayService.RememberGroupCodexModelsETag(apiKey.Group, pinnedManifest.ETag)
 			writeOpenAIModelsResponse(c, pinnedManifest)
 			return
 		}
@@ -102,6 +103,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			return
 		}
 		if configured {
+			h.gatewayService.RememberGroupCodexModelsETag(apiKey.Group, configuredManifest.ETag)
 			writeOpenAIModelsResponse(c, configuredManifest)
 			return
 		}
@@ -163,6 +165,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			return
 		}
 
+		h.gatewayService.RememberGroupCodexModelsETag(apiKey.Group, manifest.ETag)
 		writeOpenAIModelsResponse(c, manifest)
 		return
 	}

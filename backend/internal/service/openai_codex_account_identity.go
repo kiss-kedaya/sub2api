@@ -123,26 +123,43 @@ var codexAccountIdentityFields = []struct {
 	{name: "x-client-request-id", kind: "request"},
 }
 
-func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
-	if values == nil || codexAccountIdentityNamespace(account) == "" {
+func resolveCodexAccountIdentityOriginator(account *Account, outboundOriginator ...string) string {
+	if len(outboundOriginator) > 0 {
+		if explicit := strings.TrimSpace(outboundOriginator[0]); explicit != "" {
+			return explicit
+		}
+	}
+	if account != nil && account.UsesOpenAICodexProtocol() && codexIdentityEnforcement.Load() {
+		return resolveCodexOutboundOriginator(account.GetOpenAIUserAgent(), "")
+	}
+	return ""
+}
+
+func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64, outboundOriginator ...string) bool {
+	if values == nil {
 		return false
 	}
 	changed := false
-	for _, field := range codexAccountIdentityFields {
-		raw, ok := values[field.name].(string)
-		if !ok || strings.TrimSpace(raw) == "" {
-			continue
+	if codexAccountIdentityNamespace(account) != "" {
+		for _, field := range codexAccountIdentityFields {
+			raw, ok := values[field.name].(string)
+			if !ok || strings.TrimSpace(raw) == "" {
+				continue
+			}
+			next := scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw)
+			if next != raw {
+				values[field.name] = next
+				changed = true
+			}
 		}
-		next := scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw)
-		if next != raw {
-			values[field.name] = next
-			changed = true
-		}
+	}
+	if syncCodexClientMetadataOriginator(values, resolveCodexAccountIdentityOriginator(account, outboundOriginator...)) {
+		changed = true
 	}
 	return changed
 }
 
-func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64) bool {
+func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64, outboundOriginator ...string) bool {
 	raw, ok := values[openAIWSTurnMetadataHeader].(string)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return false
@@ -151,7 +168,7 @@ func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *A
 	if err := json.Unmarshal([]byte(raw), &metadata); err != nil || metadata == nil {
 		return false
 	}
-	if !applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+	if !applyCodexAccountIdentityFields(metadata, account, apiKeyID, outboundOriginator...) {
 		return false
 	}
 	rebuilt, err := json.Marshal(metadata)
@@ -162,8 +179,13 @@ func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *A
 	return true
 }
 
-func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, account *Account, apiKeyID int64) bool {
-	if requestBody == nil || codexAccountIdentityNamespace(account) == "" {
+func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, account *Account, apiKeyID int64, outboundOriginator ...string) bool {
+	if requestBody == nil {
+		return false
+	}
+	hasNamespace := codexAccountIdentityNamespace(account) != ""
+	originator := resolveCodexAccountIdentityOriginator(account, outboundOriginator...)
+	if !hasNamespace && originator == "" {
 		return false
 	}
 	changed := false
@@ -171,22 +193,24 @@ func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, acco
 	originalBodySessionID := ""
 	if clientMetadata != nil {
 		originalBodySessionID, _ = clientMetadata["session_id"].(string)
-		if applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID) {
+		if applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID, originator) {
 			changed = true
 		}
-		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID) {
+		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID, originator) {
 			changed = true
 		}
 	}
-	if raw, ok := requestBody["prompt_cache_key"].(string); ok && strings.TrimSpace(raw) != "" {
-		kind := "prompt-cache"
-		if strings.TrimSpace(originalBodySessionID) != "" && raw == originalBodySessionID {
-			kind = "session"
-		}
-		next := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
-		if next != raw {
-			requestBody["prompt_cache_key"] = next
-			changed = true
+	if hasNamespace {
+		if raw, ok := requestBody["prompt_cache_key"].(string); ok && strings.TrimSpace(raw) != "" {
+			kind := "prompt-cache"
+			if strings.TrimSpace(originalBodySessionID) != "" && raw == originalBodySessionID {
+				kind = "session"
+			}
+			next := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
+			if next != raw {
+				requestBody["prompt_cache_key"] = next
+				changed = true
+			}
 		}
 	}
 	return changed
@@ -195,8 +219,13 @@ func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, acco
 // applyCodexAccountIdentityClientMetadataRaw scopes only the small identity
 // subobjects with gjson/sjson. The passthrough hot path never unmarshals the
 // potentially multi-megabyte request body.
-func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, apiKeyID int64) ([]byte, bool, error) {
-	if len(body) == 0 || codexAccountIdentityNamespace(account) == "" {
+func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, apiKeyID int64, outboundOriginator ...string) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	hasNamespace := codexAccountIdentityNamespace(account) != ""
+	originator := resolveCodexAccountIdentityOriginator(account, outboundOriginator...)
+	if !hasNamespace && originator == "" {
 		return body, false, nil
 	}
 	root := gjson.ParseBytes(body)
@@ -208,49 +237,71 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 	changed := false
 	originalBodySessionID := ""
 	if cm := gjson.GetBytes(body, "client_metadata"); cm.IsObject() {
-		clientMetadata := map[string]any{}
-		if err := json.Unmarshal([]byte(cm.Raw), &clientMetadata); err != nil {
-			return body, false, fmt.Errorf("decode client_metadata for account identity: %w", err)
-		}
-		originalBodySessionID, _ = clientMetadata["session_id"].(string)
-		metadataChanged := applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID)
-		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID) {
-			metadataChanged = true
-		}
-		if metadataChanged {
-			raw, err := json.Marshal(clientMetadata)
-			if err != nil {
-				return body, false, fmt.Errorf("encode account-scoped client_metadata: %w", err)
+		// Fast path: when there is no account namespace to scope, skip decoding
+		// client_metadata unless an originator or embedded turn metadata field exists.
+		shouldDecode := hasNamespace ||
+			gjson.Get(cm.Raw, "originator").Type == gjson.String ||
+			gjson.Get(cm.Raw, openAIWSTurnMetadataHeader).Type == gjson.String
+		if shouldDecode {
+			clientMetadata := map[string]any{}
+			if err := json.Unmarshal([]byte(cm.Raw), &clientMetadata); err != nil {
+				return body, false, fmt.Errorf("decode client_metadata for account identity: %w", err)
 			}
-			var setErr error
-			next, setErr = sjson.SetRawBytes(next, "client_metadata", raw)
-			if setErr != nil {
-				return body, false, fmt.Errorf("splice account-scoped client_metadata: %w", setErr)
+			originalBodySessionID, _ = clientMetadata["session_id"].(string)
+			metadataChanged := applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID, originator)
+			if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID, originator) {
+				metadataChanged = true
 			}
-			changed = true
+			if metadataChanged {
+				raw, err := json.Marshal(clientMetadata)
+				if err != nil {
+					return body, false, fmt.Errorf("encode account-scoped client_metadata: %w", err)
+				}
+				var setErr error
+				next, setErr = sjson.SetRawBytes(next, "client_metadata", raw)
+				if setErr != nil {
+					return body, false, fmt.Errorf("splice account-scoped client_metadata: %w", setErr)
+				}
+				changed = true
+			}
 		}
 	}
-	if promptCacheKey := gjson.GetBytes(body, "prompt_cache_key"); promptCacheKey.Type == gjson.String && strings.TrimSpace(promptCacheKey.String()) != "" {
-		raw := promptCacheKey.String()
-		kind := "prompt-cache"
-		if strings.TrimSpace(originalBodySessionID) != "" && raw == originalBodySessionID {
-			kind = "session"
-		}
-		scoped := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
-		if scoped != raw {
-			rewritten, err := sjson.SetBytes(next, "prompt_cache_key", scoped)
-			if err != nil {
-				return body, false, fmt.Errorf("splice account-scoped prompt_cache_key: %w", err)
+	if hasNamespace {
+		if promptCacheKey := gjson.GetBytes(body, "prompt_cache_key"); promptCacheKey.Type == gjson.String && strings.TrimSpace(promptCacheKey.String()) != "" {
+			raw := promptCacheKey.String()
+			kind := "prompt-cache"
+			if strings.TrimSpace(originalBodySessionID) != "" && raw == originalBodySessionID {
+				kind = "session"
 			}
-			next = rewritten
-			changed = true
+			scoped := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
+			if scoped != raw {
+				rewritten, err := sjson.SetBytes(next, "prompt_cache_key", scoped)
+				if err != nil {
+					return body, false, fmt.Errorf("splice account-scoped prompt_cache_key: %w", err)
+				}
+				next = rewritten
+				changed = true
+			}
 		}
 	}
 	return next, changed, nil
 }
 
-func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, apiKeyID int64) {
-	if headers == nil || codexAccountIdentityNamespace(account) == "" {
+func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, apiKeyID int64, outboundOriginator ...string) {
+	if headers == nil {
+		return
+	}
+	originator := ""
+	if len(outboundOriginator) > 0 {
+		originator = strings.TrimSpace(outboundOriginator[0])
+	}
+	if originator == "" && account != nil && account.UsesOpenAICodexProtocol() {
+		originator = strings.TrimSpace(headers.Get("originator"))
+	}
+	if codexAccountIdentityNamespace(account) == "" {
+		if originator != "" {
+			syncCodexTurnMetadataHeaderOriginator(headers, originator)
+		}
 		return
 	}
 	for _, field := range codexAccountIdentityFields {
@@ -266,7 +317,7 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 	}
 	if raw := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader)); raw != "" {
 		metadata := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID, originator) {
 			if rebuilt, err := json.Marshal(metadata); err == nil {
 				headers.Set(openAIWSTurnMetadataHeader, string(rebuilt))
 			}

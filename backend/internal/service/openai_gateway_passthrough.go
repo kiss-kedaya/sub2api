@@ -346,7 +346,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		alreadyOAuthNormalized = true
 		reqStream = RequestBodyTop(c, body).Get("stream").Bool()
 
-		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		outboundOriginator := s.resolveCodexOutboundOriginatorForRequest(account, clientHeaders)
+		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), outboundOriginator)
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
@@ -360,11 +365,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// 手术，透传热路径禁全量 Unmarshal），出站头改写由请求构造器读取
 		// context 中的同一份 IDs 完成（turn_id 等随机字段两侧必须一致）。
 		if !isOpenAIResponsesCompactPath(c) {
-			var clientHeaders http.Header
-			if c != nil && c.Request != nil {
-				clientHeaders = c.Request.Header
-			}
-			fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+			fpIDs := s.resolveCodexFingerprintIDsForRequest(account, clientHeaders)
 			if fpIDs != nil {
 				fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
 				if fpErr != nil {
@@ -2053,7 +2054,7 @@ func openAIStreamFailedEventErrorCode(payload []byte) string {
 // （code=server_is_overloaded / slow_down）并以 response.failed 收尾。
 func isOpenAIUpstreamCapacityShedEvent(payload []byte) bool {
 	switch openAIStreamFailedEventErrorCode(payload) {
-	case "server_is_overloaded", "slow_down":
+	case "server_is_overloaded", "slow_down", "policy_capacity_unavailable":
 		return true
 	}
 	for _, path := range []string{"response.error.message", "error.message", "message"} {
@@ -2126,7 +2127,7 @@ func sanitizeOpenAICapacityShedErrorCodeForClient(payload []byte) ([]byte, bool)
 			continue
 		}
 		code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(updated, path).String()))
-		if code != "" && code != "server_is_overloaded" && code != "slow_down" && code != openAICapacityShedRetryableClientCode {
+		if code != "" && code != "server_is_overloaded" && code != "slow_down" && code != "policy_capacity_unavailable" && code != openAICapacityShedRetryableClientCode {
 			continue
 		}
 		if code != openAICapacityShedRetryableClientCode {
@@ -2213,6 +2214,8 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		return http.StatusBadGateway
 	}
 	switch {
+	case isOpenAIStrongSessionRequiredError(payload):
+		return http.StatusForbidden
 	case strings.Contains(combined, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "invalid_request"):
@@ -2305,7 +2308,9 @@ func openAIStreamCredentialAuthFailure(payload []byte) bool {
 }
 
 func openAIStream403AccountFailure(payload []byte, message string) bool {
-	return isOpenAIUpstreamAccessStateError(message, payload) || openAIStreamCredentialAuthFailure(payload)
+	return isOpenAIUpstreamAccessStateError(message, payload) ||
+		isOpenAIStrongSessionRequiredError(payload) ||
+		openAIStreamCredentialAuthFailure(payload)
 }
 
 func openAIStreamFailedEventPassthroughBody(payload []byte, failedMessage string) []byte {
@@ -2398,7 +2403,7 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}
-	if isOpenAIUpstreamAccessStateError(message, payload) {
+	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
 		return true
 	}
 	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
@@ -2462,7 +2467,7 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}
-	if isOpenAIUpstreamAccessStateError(message, payload) {
+	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
 		return true
 	}
 	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
@@ -2583,6 +2588,9 @@ func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, 
 		if openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
 			return true
 		}
+	}
+	if isOpenAIStrongSessionRequiredError(payload) {
+		return false
 	}
 	if !account.IsPoolMode() {
 		return false
@@ -2838,6 +2846,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 
 	// SSE headers
 	streamengine.WriteSSEHeaders(c.Writer.Header())
@@ -3840,6 +3849,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 
 	body = InjectResponsesCacheCreation(body, resp.Header)
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi {
 		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)

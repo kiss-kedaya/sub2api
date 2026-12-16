@@ -6,6 +6,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -93,6 +94,34 @@ func abortWithOpenAIQuotaError(c *gin.Context, statusCode int, message string) {
 			"type":    "insufficient_quota",
 			"param":   nil,
 			"code":    "insufficient_quota",
+		},
+	})
+	c.Abort()
+}
+
+func isCodexOfficialClientRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	return openai.IsCodexOfficialClientByHeaders(
+		c.GetHeader("User-Agent"),
+		c.GetHeader("originator"),
+	)
+}
+
+// abortWithCodexSpendLimitError writes the Codex 0.178+ 429 spend_limit_reached
+// response (codex-api/src/api_bridge.rs) so official Codex clients stop retrying
+// immediately and display the actionable white-label message verbatim.
+func abortWithCodexSpendLimitError(c *gin.Context, message string) {
+	if c != nil {
+		c.Set("response_error_reason", "spend_limit_reached")
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	}
+	c.JSON(http.StatusTooManyRequests, gin.H{
+		"error": gin.H{
+			"type":    "usage_limit_reached",
+			"code":    "spend_limit_reached",
+			"message": message,
 		},
 	})
 	c.Abort()

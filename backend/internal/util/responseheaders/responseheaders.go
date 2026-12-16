@@ -47,6 +47,10 @@ var defaultAllowed = map[string]struct{}{
 	// Codex uses this response header to avoid estimating reasoning tokens a
 	// second time when upstream usage already includes them.
 	"x-reasoning-included": {},
+	// Codex uses x-models-etag for catalog hot-refresh and openai-model to
+	// observe the resolved upstream model slug.
+	"x-models-etag": {},
+	"openai-model":  {},
 	// Kimi/Moonshot reports prompt-cache writes per TTL bucket in these
 	// response headers. Clients use them to verify cache warm-up.
 	"msh-usage-cache-write-tokens-5m": {},

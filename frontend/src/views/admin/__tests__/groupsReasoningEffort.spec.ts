@@ -31,13 +31,13 @@ describe("groupsReasoningEffort", () => {
       "high",
       "xhigh",
       "max",
+      "ultra",
     ];
     const expectedSources = [
       "none",
       "disabled",
       "off",
       ...expected,
-      "ultra",
       reasoningEffortSourceUnknown,
     ];
     for (const platform of ["openai", "composite"] as const) {
@@ -231,17 +231,42 @@ describe("groupsReasoningEffort", () => {
 
   it("clears values unsupported by OpenAI or used on another platform", () => {
     expect(normalizeReasoningEffortForPlatform("openai", " MAX ")).toBe("max");
+    expect(normalizeReasoningEffortForPlatform("openai", " ULTRA ")).toBe(
+      "ultra",
+    );
     expect(normalizeReasoningEffortForPlatform("composite", " MAX ")).toBe(
       "max",
+    );
+    expect(normalizeReasoningEffortForPlatform("composite", " ultra ")).toBe(
+      "ultra",
     );
     expect(normalizeReasoningEffortForPlatform("anthropic", "xhigh")).toBe(
       "xhigh",
     );
+    expect(normalizeReasoningEffortForPlatform("anthropic", "ultra")).toBe("");
+    expect(normalizeReasoningEffortTargetForPlatform("openai", " ULTRA ")).toBe(
+      "ultra",
+    );
+    expect(
+      normalizeReasoningEffortTargetForPlatform("anthropic", "ultra"),
+    ).toBe("");
     expect(normalizeReasoningEffortForPlatform("anthropic", "minimal")).toBe(
       "",
     );
     expect(normalizeReasoningEffortForPlatform("grok", "max")).toBe("");
     expect(normalizeReasoningEffortForPlatform("openai", "none")).toBe("");
+
+    // Mapping rows with ultra as target are preserved on OpenAI/Composite and dropped on Anthropic.
+    const ultraTargetRows = reasoningEffortMappingsToRows(
+      [{ from: "high", to: " ULTRA " }],
+      "openai",
+    );
+    expect(reasoningEffortMappingsToAPI(ultraTargetRows)).toEqual([
+      { from: "high", to: "ultra" },
+    ]);
+    expect(
+      reasoningEffortMappingsToRows([{ from: "high", to: "ultra" }], "anthropic"),
+    ).toEqual([]);
   });
 
   it("normalizes match type to exact, prefix, suffix, or empty", () => {

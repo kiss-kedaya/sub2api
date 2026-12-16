@@ -11,6 +11,7 @@ const openAIReasoningEffortValues = [
   "high",
   "xhigh",
   "max",
+  "ultra",
 ] as const;
 
 const anthropicReasoningEffortValues = [
@@ -41,7 +42,6 @@ const reasoningEffortSourcePresetValues = [
   "disabled",
   "off",
   ...openAIReasoningEffortValues,
-  "ultra",
   reasoningEffortSourceUnknown,
 ] as const;
 
@@ -53,6 +53,7 @@ const knownReasoningEffortAliases: Record<string, string> = {
   xhigh: "xhigh",
   extrahigh: "xhigh",
   max: "max",
+  ultra: "ultra",
   persistent: "persistent",
 };
 

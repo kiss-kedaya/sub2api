@@ -33,7 +33,7 @@ const (
 	ReasoningEffortSourceUnknown = domain.ReasoningEffortSourceUnknown
 )
 
-var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max", "persistent"}
+var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
 var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
 
@@ -222,6 +222,8 @@ func NormalizeMaxReasoningEffort(raw string) string {
 		return "xhigh"
 	case "max":
 		return "max"
+	case "ultra":
+		return "ultra"
 	case "persistent":
 		return "persistent"
 	default:
@@ -320,8 +322,10 @@ func reasoningEffortRank(raw string) (int, bool) {
 		return 5, true
 	case "max":
 		return 6, true
-	case "persistent":
+	case "ultra":
 		return 7, true
+	case "persistent":
+		return 8, true
 	default:
 		return 0, false
 	}
@@ -486,7 +490,7 @@ func thinkingBudgetForEffort(effort string) int {
 		return 10240
 	case "xhigh":
 		return 20480
-	case "max":
+	case "max", "ultra":
 		return 32768
 	default:
 		return 1024
@@ -497,6 +501,9 @@ func clampAnthropicEffortForModel(model, effort string) string {
 	canonical := NormalizeMaxReasoningEffort(effort)
 	if canonical == "" || canonical == "minimal" {
 		canonical = "low"
+	}
+	if canonical == "ultra" {
+		canonical = "max"
 	}
 	levels := claude.EffortLevelsForModel(model)
 	if len(levels) == 0 {
@@ -960,6 +967,12 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 		// reasoning.effort="disabled" on GPT-6.3). Never emit "persistent" here.
 		if effective == "persistent" {
 			continue
+		}
+		// Anthropic output_config.effort does not support OpenAI's "ultra" tier;
+		// when a composite group maps or passes "ultra" to a Claude request, clamp
+		// it to the highest level supported by the target Claude model catalog.
+		if path == "output_config.effort" && effective == "ultra" {
+			effective = clampAnthropicEffortForModel(requestModel, effective)
 		}
 		if effective == original {
 			continue
