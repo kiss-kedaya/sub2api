@@ -3577,10 +3577,23 @@ export function createMockApi(now = new Date()) {
             if (Number.isFinite(endMs) && ts > endMs) return false
             return true
           })
+          const sortAliasMap: Record<string, string> = {
+            order: 'order_id',
+            inviter: 'inviter_id',
+            invitee: 'invitee_id',
+          }
+          const rawSortBy = (query.get('sort_by') || '').trim()
+          const sortQuery = rawSortBy && sortAliasMap[rawSortBy]
+            ? (() => {
+                const next = new URLSearchParams(query)
+                next.set('sort_by', sortAliasMap[rawSortBy])
+                return next
+              })()
+            : query
           return page(
             sort(
               filtered,
-              query,
+              sortQuery,
               ['created_at', 'order_id', 'inviter_id', 'invitee_id', 'order_amount', 'pay_amount', 'rebate_amount', 'payment_type', 'order_status', 'frozen_until', 'platform_amount', 'subsite_owner_excess_amount'],
               'created_at',
             ),

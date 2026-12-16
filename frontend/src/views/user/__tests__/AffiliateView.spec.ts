@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import Pagination from '@/components/common/Pagination.vue'
 import { invalidateViewCache } from '@/utils/viewCache'
 
 import AffiliateView from '../AffiliateView.vue'
@@ -497,5 +498,135 @@ describe('AffiliateView', () => {
       wrapper?.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('distinguishes same-query refresh failure from filter-change failure, clamps out-of-range pages, and clears loading after silent supersede', async () => {
+    const sampleItem = {
+      id: 701,
+      action: 'accrue' as const,
+      source_type: 'payment_order' as const,
+      status: 'available' as const,
+      amount: 10,
+      order_amount: 50,
+      source_user_id: 201,
+      invitee_email: 'a***@example.test',
+      invitee_username: 'alice',
+      snapshot_available: false,
+      created_at: '2026-12-16T10:00:00Z',
+    }
+    getAffiliateRecords.mockResolvedValueOnce({
+      items: [sampleItem],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 1. Same-query refresh failure preserves existing rows AND shows persistent error banner
+    getAffiliateRecords.mockRejectedValueOnce(new Error('temporary refresh failure'))
+    await wrapper.get('[data-testid="affiliate-records-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 2. Filter-change failure clears stale mismatched rows AND shows error banner
+    getAffiliateRecords.mockRejectedValueOnce(new Error('filter failure'))
+    await wrapper.get('[data-testid="affiliate-action-chip-transfer"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('a***@example.test')
+
+    // 3. Out-of-range page clamps back to maxPage (1) and reloads
+    getAffiliateRecords.mockResolvedValueOnce({
+      items: [sampleItem],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await wrapper.get('[data-testid="affiliate-action-chip-all"]').trigger('click')
+    await flushPromises()
+    // Jump to page 2 while total=1 (pages=1) -> empty items triggers automatic clamp to page 1
+    getAffiliateRecords.mockClear()
+    getAffiliateRecords
+      .mockResolvedValueOnce({
+        items: [],
+        total: 1,
+        page: 2,
+        page_size: 20,
+        pages: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [sampleItem],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+    const paginationCmp = wrapper.findComponent(Pagination)
+    paginationCmp.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(getAffiliateRecords).toHaveBeenCalledTimes(2)
+    expect(getAffiliateRecords).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }))
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 4. Silent refresh after transfer superseding an in-flight foreground load must clear recordsLoading
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 1,
+      aff_quota: 10,
+      aff_frozen_quota: 0,
+      aff_history_quota: 20,
+      effective_rebate_rate_percent: 10,
+      invitees: [],
+    })
+    invalidateViewCache('user:affiliate')
+    wrapper.unmount()
+
+    let resolveSilent!: (val: unknown) => void
+    getAffiliateRecords
+      .mockResolvedValueOnce({ items: [sampleItem], total: 1, page: 1, page_size: 20, pages: 1 })
+      .mockImplementationOnce(() => new Promise(() => {})) // foreground load stays hung
+      .mockImplementationOnce(() => new Promise((r) => { resolveSilent = r })) // silent refresh after transfer
+
+    const wrapper2 = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    // Start hung foreground refresh (sets recordsLoading = true, disables refresh button)
+    await wrapper2.get('[data-testid="affiliate-records-refresh"]').trigger('click')
+    await nextTick()
+    expect(wrapper2.get('[data-testid="affiliate-records-refresh"]').attributes('disabled')).toBeDefined()
+
+    // Trigger transfer -> calls loadRebateRecords(true) silently superseding hung foreground load
+    const transferBtn = wrapper2.findAll('button').find((b) => b.text().includes('affiliate.transfer.button'))
+    expect(transferBtn).toBeDefined()
+    await transferBtn!.trigger('click')
+    await flushPromises()
+    resolveSilent({ items: [sampleItem], total: 1, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+    // Refresh button must no longer be stuck disabled
+    expect(wrapper2.get('[data-testid="affiliate-records-refresh"]').attributes('disabled')).toBeUndefined()
+    wrapper2.unmount()
   })
 })

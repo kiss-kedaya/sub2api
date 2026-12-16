@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '@/components/common/DataTable.vue'
+import Select from '@/components/common/Select.vue'
 import SubsiteAffiliatePanel from '../SubsiteAffiliatePanel.vue'
 
 const {
@@ -407,5 +408,34 @@ describe('SubsiteAffiliatePanel', () => {
       wrapper?.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('preserves rows with inline error on same-query refresh failure and clears stale rows on filter-change failure', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="subsite-affiliate-tab-records"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+
+    // Same-query refresh fails -> keeps existing table + shows persistent inline error alert
+    listAffiliateRecords.mockRejectedValueOnce(new Error('refresh boom'))
+    await wrapper.get('[data-testid="subsite-affiliate-records-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+
+    // Filter change fails -> clears stale rows & summary + shows error alert
+    listAffiliateRecords.mockRejectedValueOnce(new Error('filter boom'))
+    const selects = wrapper.findAllComponents(Select)
+    selects[0].vm.$emit('update:modelValue', 'refund_reversal')
+    selects[0].vm.$emit('change', 'refund_reversal')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-summary"]').exists()).toBe(false)
+
+    wrapper.unmount()
   })
 })

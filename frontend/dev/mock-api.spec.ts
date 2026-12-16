@@ -473,6 +473,12 @@ describe('local demo API contracts', () => {
           (item) => item.action === 'refund_reversal',
         ),
       ).toBe(true)
+      for (const alias of ['order', 'inviter', 'invitee', 'order_id', 'inviter_id', 'invitee_id']) {
+        const sortedRebates = api.handle('GET', '/api/v1/admin/affiliates/rebates', query(`sort_by=${alias}&sort_order=asc`)) as {
+          items: Array<{ order_id: number }>
+        }
+        expect(sortedRebates.items.length).toBeGreaterThanOrEqual(4)
+      }
       expect(api.handle('GET', '/api/v1/admin/affiliates/transfers', query())).toMatchObject({ items: [], total: 0 })
 
       expect(fetchSpy).not.toHaveBeenCalled()

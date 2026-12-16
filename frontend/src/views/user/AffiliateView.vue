@@ -433,6 +433,30 @@
               />
             </div>
 
+            <!-- Persistent inline error alert (both empty-body failure & same-query refresh failure) -->
+            <UAlert
+              v-if="recordsError && !showRecordsSkeleton && !(recordsLoading && rebateRecords.length === 0)"
+              role="alert"
+              color="error"
+              variant="subtle"
+              orientation="horizontal"
+              icon="i-lucide-circle-alert"
+              :title="t('affiliate.records.loadFailed')"
+              data-testid="affiliate-records-error"
+            >
+              <template #actions>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-refresh-cw"
+                  @click="() => loadRebateRecords()"
+                >
+                  {{ t('common.refresh') }}
+                </UButton>
+              </template>
+            </UAlert>
+
             <!-- Cold skeleton -->
             <div
               v-if="showRecordsSkeleton"
@@ -457,33 +481,9 @@
               data-testid="affiliate-records-pending"
             ></div>
 
-            <!-- Error state -->
-            <UAlert
-              v-else-if="recordsError && rebateRecords.length === 0"
-              role="alert"
-              color="error"
-              variant="subtle"
-              orientation="horizontal"
-              icon="i-lucide-circle-alert"
-              :title="t('affiliate.records.loadFailed')"
-              data-testid="affiliate-records-error"
-            >
-              <template #actions>
-                <UButton
-                  color="neutral"
-                  variant="outline"
-                  size="sm"
-                  icon="i-lucide-refresh-cw"
-                  @click="() => loadRebateRecords()"
-                >
-                  {{ t('common.refresh') }}
-                </UButton>
-              </template>
-            </UAlert>
-
-            <!-- Empty state -->
+            <!-- Empty state (only when no blocking empty error) -->
             <div
-              v-else-if="!recordsLoading && rebateRecords.length === 0"
+              v-else-if="!recordsError && !recordsLoading && rebateRecords.length === 0"
               class="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-accented px-4 py-10 text-center"
               data-testid="affiliate-records-empty"
             >
@@ -504,7 +504,7 @@
 
             <!-- Records table + custom mobile cards -->
             <div
-              v-else
+              v-else-if="rebateRecords.length > 0"
               class="space-y-3"
               :class="recordsLoading ? 'opacity-70 transition-opacity duration-150' : ''"
               data-testid="affiliate-records-table"
@@ -684,16 +684,16 @@
                   </div>
                 </template>
               </DataTable>
-
-              <Pagination
-                v-if="recordsTotal > 0"
-                :page="recordsPagination.page"
-                :total="recordsTotal"
-                :page-size="recordsPagination.page_size"
-                @update:page="handleRecordsPageChange"
-                @update:pageSize="handleRecordsPageSizeChange"
-              />
             </div>
+
+            <Pagination
+              v-if="recordsTotal > 0 && !showRecordsSkeleton && !(recordsLoading && rebateRecords.length === 0) && !(recordsError && rebateRecords.length === 0)"
+              :page="recordsPagination.page"
+              :total="recordsTotal"
+              :page-size="recordsPagination.page_size"
+              @update:page="handleRecordsPageChange"
+              @update:pageSize="handleRecordsPageSizeChange"
+            />
           </div>
 
           <!-- Tab 2: 邀请记录 -->
@@ -866,6 +866,21 @@ const selectedInvitee = ref<AffiliateInvitee | null>(null)
 let recordsLoadSeq = 0
 let recordsSearchTimer: ReturnType<typeof setTimeout> | null = null
 
+function buildRecordsQueryKey(): string {
+  return JSON.stringify({
+    page: recordsPagination.page,
+    page_size: recordsPagination.page_size,
+    action: recordsFilters.action,
+    status: recordsFilters.status,
+    search: recordsFilters.search.trim(),
+    start_at: recordsFilters.start_at,
+    end_at: recordsFilters.end_at,
+    source_user_id: recordsFilters.source_user_id,
+  })
+}
+
+let lastLoadedRecordsQueryKey = cachedRecords ? buildRecordsQueryKey() : ''
+
 const inviteeColumns = computed<Column[]>(() => [
   { key: 'email', label: t('affiliate.invitees.columns.email') },
   { key: 'username', label: t('affiliate.invitees.columns.username') },
@@ -1017,6 +1032,7 @@ async function loadRebateRecords(silent = false): Promise<void> {
   const seq = ++recordsLoadSeq
   const cacheGen = getViewCacheGeneration()
   const cacheable = isDefaultRecordsQuery()
+  const queryKey = buildRecordsQueryKey()
   if (!isSilent) {
     recordsLoading.value = true
   }
@@ -1034,22 +1050,37 @@ async function loadRebateRecords(silent = false): Promise<void> {
       timezone: recordsFilters.start_at || recordsFilters.end_at ? userTimezone() : undefined,
     })
     if (seq !== recordsLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
-    rebateRecords.value = next.items ?? []
-    recordsTotal.value = next.total ?? 0
+    const items = next.items ?? []
+    const total = next.total ?? 0
+    const effectivePageSize = next.page_size > 0 ? next.page_size : recordsPagination.page_size
+    const maxPage = total > 0 ? Math.max(1, next.pages > 0 ? next.pages : Math.ceil(total / effectivePageSize)) : 1
+    if (total > 0 && recordsPagination.page > maxPage && items.length === 0) {
+      recordsPagination.page = maxPage
+      void loadRebateRecords(isSilent)
+      return
+    }
+    rebateRecords.value = items
+    recordsTotal.value = total
     recordsLoaded.value = true
+    recordsError.value = false
+    lastLoadedRecordsQueryKey = queryKey
     if (cacheable) {
       setViewCache(AFFILIATE_RECORDS_CACHE_KEY, next, { generation: cacheGen })
     }
   } catch (error) {
     if (seq !== recordsLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
-    if (rebateRecords.value.length === 0) {
-      recordsError.value = true
+    const isQueryChange = lastLoadedRecordsQueryKey !== '' && queryKey !== lastLoadedRecordsQueryKey
+    if (isQueryChange) {
+      rebateRecords.value = []
+      recordsTotal.value = 0
+      lastLoadedRecordsQueryKey = ''
     }
-    if (!isSilent || rebateRecords.value.length === 0) {
+    recordsError.value = true
+    if (!isSilent || rebateRecords.value.length === 0 || isQueryChange) {
       appStore.showError(extractApiErrorMessage(error, t('affiliate.records.loadFailed')))
     }
   } finally {
-    if (seq === recordsLoadSeq && !isSilent) {
+    if (seq === recordsLoadSeq) {
       recordsLoading.value = false
     }
   }

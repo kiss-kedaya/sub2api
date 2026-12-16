@@ -549,9 +549,9 @@
           </div>
         </div>
 
-        <!-- Error state -->
+        <!-- Persistent inline error alert (both empty-body failure & same-query refresh failure) -->
         <UAlert
-          v-if="recordsError && affiliateRecords.length === 0"
+          v-if="recordsError && !(recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0)"
           role="alert"
           color="error"
           variant="subtle"
@@ -575,14 +575,14 @@
 
         <!-- Quiet cold-load spacer (<180ms) to avoid flashing EmptyState before delayed skeleton -->
         <div
-          v-else-if="recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0"
+          v-if="recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0"
           class="min-h-48"
           aria-hidden="true"
           data-testid="subsite-affiliate-records-pending"
         ></div>
 
         <div
-          v-else
+          v-else-if="!(recordsError && affiliateRecords.length === 0)"
           class="-mx-4 max-md:bg-elevated/35 max-md:p-3 sm:-mx-5"
           :class="recordsLoading && affiliateRecords.length > 0 ? 'opacity-70 transition-opacity duration-150' : ''"
           data-testid="subsite-affiliate-records-table"
@@ -1066,6 +1066,20 @@ const recordsQuery = reactive<{
 })
 let recordsLoadSeq = 0
 let recordsSearchTimer: ReturnType<typeof setTimeout> | null = null
+let lastLoadedRecordsQueryKey = ''
+
+function buildSubsiteRecordsQueryKey(): string {
+  return JSON.stringify({
+    page: recordsQuery.page,
+    page_size: recordsQuery.page_size,
+    action: recordsQuery.action,
+    source_type: recordsQuery.source_type,
+    status: recordsQuery.status,
+    search: recordsQuery.search.trim(),
+    start_at: recordsQuery.start_at,
+    end_at: recordsQuery.end_at,
+  })
+}
 
 const editingUser = ref<SubsiteAffiliateUserRate | null>(null)
 const editingRateInput = ref('')
@@ -1259,6 +1273,7 @@ async function loadAffiliateRecords() {
     return
   }
   const seq = ++recordsLoadSeq
+  const queryKey = buildSubsiteRecordsQueryKey()
   recordsLoading.value = true
   recordsError.value = false
   try {
@@ -1274,15 +1289,31 @@ async function loadAffiliateRecords() {
       timezone: recordsQuery.start_at || recordsQuery.end_at ? userTimezone() : undefined,
     })
     if (seq !== recordsLoadSeq) return
-    affiliateRecords.value = res.items ?? []
-    recordsTotal.value = res.total ?? 0
+    const items = res.items ?? []
+    const total = res.total ?? 0
+    const effectivePageSize = res.page_size > 0 ? res.page_size : recordsQuery.page_size
+    const maxPage = total > 0 ? Math.max(1, res.pages > 0 ? res.pages : Math.ceil(total / effectivePageSize)) : 1
+    if (total > 0 && recordsQuery.page > maxPage && items.length === 0) {
+      recordsQuery.page = maxPage
+      void loadAffiliateRecords()
+      return
+    }
+    affiliateRecords.value = items
+    recordsTotal.value = total
     recordsSummary.value = res.summary ?? null
     recordsLoaded.value = true
+    recordsError.value = false
+    lastLoadedRecordsQueryKey = queryKey
   } catch (error) {
     if (seq !== recordsLoadSeq) return
-    if (affiliateRecords.value.length === 0) {
-      recordsError.value = true
+    const isQueryChange = lastLoadedRecordsQueryKey !== '' && queryKey !== lastLoadedRecordsQueryKey
+    if (isQueryChange) {
+      affiliateRecords.value = []
+      recordsTotal.value = 0
+      recordsSummary.value = null
+      lastLoadedRecordsQueryKey = ''
     }
+    recordsError.value = true
     appStore.showError(extractSubsiteErrorMessage(error, t('subsiteAdmin.affiliate.records.loadFailed'), t))
   } finally {
     if (seq === recordsLoadSeq) {

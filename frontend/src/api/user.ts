@@ -199,7 +199,7 @@ export async function getAffiliateRecords(
       action: params.action || undefined,
       source_type: params.source_type || undefined,
       status: params.status || undefined,
-      source_user_id: params.source_user_id || undefined,
+      source_user_id: params.source_user_id !== undefined ? params.source_user_id : undefined,
       search: params.search?.trim() || undefined,
       start_at: params.start_at || undefined,
       end_at: params.end_at || undefined,
