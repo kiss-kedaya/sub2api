@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"sort"
 	"sync"
 	"time"
 )
@@ -54,11 +55,26 @@ type endpointHealth struct {
 	// eth_blockNumber probes within a short window.
 	lastHead uint64
 	headAt   time.Time
+	// ewmaLatencyNS tracks the smoothed response latency of this endpoint so
+	// fast peers are preferred over slow/degraded ones without starving peers
+	// in the same latency tier.
+	ewmaLatencyNS float64
+	latencyAt     time.Time
+	// batchUnsupportedUntil remembers an endpoint that rejected a JSON-RPC batch
+	// array so CallBatch transparently falls back to single calls without
+	// repeating rejected batch probes or cooling down a healthy node.
+	batchUnsupportedUntil time.Time
 }
 
 // endpointHeadRetainTTL caps how long an observed endpoint head stays cached
 // on the shared health tracker.
-const endpointHeadRetainTTL = time.Minute
+const (
+	endpointHeadRetainTTL    = time.Minute
+	endpointLatencyRetainTTL = 10 * time.Minute
+	batchUnsupportedTTL      = 10 * time.Minute
+	ewmaLatencyAlpha         = 0.3
+	ewmaTieTolerance         = 30 * time.Millisecond
+)
 
 // learnedSpanTTL bounds how long a node's stated block-range limit is trusted.
 // Operators upgrade plans, so a limit must expire rather than pin a node to a
@@ -453,9 +469,160 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 	now := nowFunc()
 	hasSpan := state.maxSpan != 0 && now.Before(state.spanUntil)
 	hasHead := !state.headAt.IsZero() && now.Sub(state.headAt) < endpointHeadRetainTTL
-	if !hasSpan && !hasHead {
+	hasLatency := !state.latencyAt.IsZero() && now.Sub(state.latencyAt) < endpointLatencyRetainTTL
+	hasBatchFlag := now.Before(state.batchUnsupportedUntil)
+	if !hasSpan && !hasHead && !hasLatency && !hasBatchFlag {
 		delete(t.states, endpoint)
 	}
+}
+
+// recordLatency updates the EWMA latency estimate for endpoint.
+func (t *endpointHealthTracker) recordLatency(endpoint string, elapsed time.Duration) {
+	if endpoint == "" || elapsed < 0 {
+		return
+	}
+	sample := float64(elapsed.Nanoseconds())
+	if sample < 1 {
+		sample = 1
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	if state.latencyAt.IsZero() || now.Sub(state.latencyAt) >= endpointLatencyRetainTTL || state.ewmaLatencyNS <= 0 {
+		state.ewmaLatencyNS = sample
+	} else {
+		state.ewmaLatencyNS = ewmaLatencyAlpha*sample + (1-ewmaLatencyAlpha)*state.ewmaLatencyNS
+	}
+	state.latencyAt = now
+}
+
+// noteBatchUnsupported remembers that endpoint rejected JSON-RPC batch arrays.
+func (t *endpointHealthTracker) noteBatchUnsupported(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	state.batchUnsupportedUntil = now.Add(batchUnsupportedTTL)
+}
+
+// supportsBatch reports whether endpoint is eligible for JSON-RPC batch calls.
+func (t *endpointHealthTracker) supportsBatch(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	return state == nil || !now.Before(state.batchUnsupportedUntil)
+}
+
+// hasAtLeastTwoHealthy reports whether at least two endpoints in candidates are
+// outside any active failure cooldown window (prerequisite for hedged racing).
+func (t *endpointHealthTracker) hasAtLeastTwoHealthy(candidates []string) bool {
+	if len(candidates) < 2 {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	healthy := 0
+	for _, endpoint := range candidates {
+		state := t.states[endpoint]
+		if state == nil || !now.Before(state.until) {
+			healthy++
+			if healthy >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// orderByLatency orders candidates with fastest EWMA endpoints first.
+// Endpoints within ewmaTieTolerance (or 25%) of the fastest peer — as well as
+// unmeasured endpoints — form the fast tier and rotate via rotate so healthy
+// equal-speed peers load-balance evenly while degraded/slow nodes are demoted.
+func (t *endpointHealthTracker) orderByLatency(candidates []string, rotate uint64) []string {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	type scored struct {
+		endpoint string
+		ewma     float64
+		measured bool
+	}
+	now := nowFunc()
+	items := make([]scored, len(candidates))
+	var minEWMA float64
+	hasMin := false
+	t.mu.Lock()
+	for i, ep := range candidates {
+		s := scored{endpoint: ep}
+		if state := t.states[ep]; state != nil && !state.latencyAt.IsZero() && now.Sub(state.latencyAt) < endpointLatencyRetainTTL && state.ewmaLatencyNS > 0 {
+			s.ewma = state.ewmaLatencyNS
+			s.measured = true
+			if !hasMin || s.ewma < minEWMA {
+				minEWMA = s.ewma
+				hasMin = true
+			}
+		}
+		items[i] = s
+	}
+	t.mu.Unlock()
+
+	if !hasMin {
+		// Nothing measured yet: preserve pure round-robin rotation.
+		start := int(rotate % uint64(len(candidates)))
+		out := make([]string, len(candidates))
+		for i := range candidates {
+			out[i] = candidates[(start+i)%len(candidates)]
+		}
+		return out
+	}
+
+	slack := float64(ewmaTieTolerance.Nanoseconds())
+	if quarter := minEWMA * 0.25; quarter > slack {
+		slack = quarter
+	}
+	cutoff := minEWMA + slack
+
+	fast := make([]string, 0, len(candidates))
+	slow := make([]scored, 0, len(candidates))
+	for _, item := range items {
+		if !item.measured || item.ewma <= cutoff {
+			fast = append(fast, item.endpoint)
+		} else {
+			slow = append(slow, item)
+		}
+	}
+	sort.SliceStable(slow, func(i, j int) bool {
+		return slow[i].ewma < slow[j].ewma
+	})
+
+	out := make([]string, 0, len(candidates))
+	if len(fast) > 0 {
+		start := int(rotate % uint64(len(fast)))
+		for i := range fast {
+			out = append(out, fast[(start+i)%len(fast)])
+		}
+	}
+	for _, item := range slow {
+		out = append(out, item.endpoint)
+	}
+	return out
 }
 
 // noteHead records a valid block height directly observed from endpoint.

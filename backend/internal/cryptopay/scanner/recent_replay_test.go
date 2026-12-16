@@ -139,7 +139,8 @@ func TestRecentReplayWalksTheGapInsteadOfJumpingToNewForwardCursor(t *testing.T)
 	expectReplayLoad(t, mock, &previous, time.Now().Add(-time.Minute))
 	want := recentReplayState{Through: 200, Next: 1, After: -1}
 	expectReplaySave(mock, want).WillReturnResult(sqlmock.NewResult(0, 1))
-	state, err := worker.prepareRecentReplay(t.Context(), "bsc", 10000, 100, []string{testTransfer().To})
+	// Within recentReplayWindow (lag 1400 <= 2000), replay walks the gap smoothly.
+	state, err := worker.prepareRecentReplay(t.Context(), "bsc", 1500, 100, []string{testTransfer().To})
 	if err != nil || state == nil || *state != want {
 		t.Fatal("lagging overlap jumped over late-indexed payments after forward progress", state, err)
 	}

@@ -917,7 +917,8 @@ func TestMultiBatchDepositScanStartsOnlyAfterSecurityScanReturned(t *testing.T) 
 		}
 		return nil
 	})
-	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(100))
+	// Span > unfilteredGetLogsMaxBlocks (55 blocks) so deposit scan executes sharded multi-batch eth_getLogs.
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(50))
 	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).WithArgs("bsc", int64(105)).WillReturnResult(sqlmock.NewResult(0, 1))
 	if err := worker.ScanOnce(t.Context()); err != nil {
 		t.Fatal(err)

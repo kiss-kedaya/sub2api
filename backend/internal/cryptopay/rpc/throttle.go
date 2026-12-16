@@ -32,6 +32,13 @@ func NewEndpointThrottle(interval time.Duration) *EndpointThrottle {
 
 // Wait blocks until this endpoint may be called, or the context ends.
 func (t *EndpointThrottle) Wait(ctx context.Context) error {
+	return t.WaitBounded(ctx, 0)
+}
+
+// WaitBounded blocks until this endpoint may be called, or returns
+// errLocalRateLimit immediately (without claiming a slot) when maxWait > 0 and
+// the required spacing exceeds maxWait so Pool can rotate to a free endpoint.
+func (t *EndpointThrottle) WaitBounded(ctx context.Context, maxWait time.Duration) error {
 	if t == nil || t.interval <= 0 {
 		return nil
 	}
@@ -41,10 +48,14 @@ func (t *EndpointThrottle) Wait(ctx context.Context) error {
 	if start.Before(now) {
 		start = now
 	}
+	delay := start.Sub(now)
+	if maxWait > 0 && delay > maxWait {
+		t.mu.Unlock()
+		return errLocalRateLimit
+	}
 	t.next = start.Add(t.interval)
 	t.mu.Unlock()
 
-	delay := time.Until(start)
 	if delay <= 0 {
 		return nil
 	}

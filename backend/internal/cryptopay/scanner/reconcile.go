@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
@@ -23,6 +24,20 @@ const missingReceiptThreshold = 3
 const pendingSharedMissingReceiptThreshold = 6
 const reconcileRPCBudget = 2 * time.Second
 const reconcilePersistenceReserve = 500 * time.Millisecond
+
+// reconcileConcurrency bounds concurrent receipt/finality workers within one
+// reconcile pass (4~8 workers). Shared reconcileBatchCache deduplicates chain
+// head / finality tags / canonical block headers across workers.
+var reconcileConcurrency = 6
+
+// reconcileRPCErrorBackoffBase / Max pace pending retries ONLY when RPC
+// verification errors occur; healthy confirmations stay at the fast 2s/6s SQL cadence.
+var (
+	reconcileRPCErrorBackoffBase = 5 * time.Second
+	reconcileRPCErrorBackoffMax  = 60 * time.Second
+)
+
+const maxReconcileBackoffEntries = 2048
 
 // A pending observation whose chain or token left the configuration can never
 // be verified again: no pool would answer for it and no decimals would make its
@@ -178,7 +193,11 @@ func (w *Worker) retryPending(ctx context.Context, scope ...string) error {
 		  FROM deposit_transactions
 		 WHERE status = 'pending'
 		   AND (last_attempt_at IS NULL OR last_attempt_at < NOW() -
-		       CASE WHEN chain = 'bsc' THEN INTERVAL '5 seconds' ELSE INTERVAL '1 minute' END)`+filter+`
+		       CASE
+		           WHEN chain IN ('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer', 'solana') THEN INTERVAL '2 seconds'
+		           WHEN chain = 'ethereum' THEN INTERVAL '6 seconds'
+		           ELSE INTERVAL '15 seconds'
+		       END)`+filter+`
 		 ORDER BY COALESCE(last_attempt_at, created_at), id
 		 LIMIT 50`, args...)
 	if err != nil {
@@ -339,188 +358,331 @@ func (p depositObservation) transfer(decimals int) (Transfer, error) {
 		BlockNumber: p.blockNumber, BlockHash: p.blockHash}, nil
 }
 
+func reconcileBackoffKey(p depositObservation) string {
+	return p.chain + "|" + strings.ToLower(p.txHash) + "|" + strconv.Itoa(p.logIndex)
+}
+
+func (w *Worker) inReconcileRPCBackoff(p depositObservation, now time.Time) bool {
+	if w == nil || p.status != "pending" || reconcileRPCErrorBackoffBase <= 0 {
+		return false
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.reconcileErrBackoff == nil {
+		return false
+	}
+	entry := w.reconcileErrBackoff[reconcileBackoffKey(p)]
+	return entry != nil && now.Before(entry.next)
+}
+
+func (w *Worker) noteReconcileRPCError(p depositObservation, now time.Time) {
+	if w == nil || p.status != "pending" || reconcileRPCErrorBackoffBase <= 0 {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.reconcileErrBackoff == nil {
+		w.reconcileErrBackoff = make(map[string]*reconcileBackoffEntry)
+	}
+	if len(w.reconcileErrBackoff) >= maxReconcileBackoffEntries {
+		for k, v := range w.reconcileErrBackoff {
+			if !now.Before(v.next) {
+				delete(w.reconcileErrBackoff, k)
+			}
+		}
+		if len(w.reconcileErrBackoff) >= maxReconcileBackoffEntries {
+			w.reconcileErrBackoff = make(map[string]*reconcileBackoffEntry)
+		}
+	}
+	key := reconcileBackoffKey(p)
+	entry := w.reconcileErrBackoff[key]
+	if entry == nil {
+		entry = &reconcileBackoffEntry{}
+		w.reconcileErrBackoff[key] = entry
+	}
+	entry.failures++
+	delay := reconcileRPCErrorBackoffBase
+	for i := 1; i < entry.failures && delay < reconcileRPCErrorBackoffMax; i++ {
+		delay *= 2
+	}
+	if delay > reconcileRPCErrorBackoffMax {
+		delay = reconcileRPCErrorBackoffMax
+	}
+	entry.next = now.Add(delay)
+}
+
+func (w *Worker) clearReconcileRPCError(p depositObservation) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	if w.reconcileErrBackoff != nil {
+		delete(w.reconcileErrBackoff, reconcileBackoffKey(p))
+	}
+	w.replayMu.Unlock()
+}
+
+type reconcilePoolCheck struct {
+	pool *rpc.Pool
+	err  error
+}
+
 func (w *Worker) reconcile(ctx context.Context, observations []depositObservation) error {
+	if len(observations) == 0 {
+		return nil
+	}
 	// A backlog of slow receipt/reorg checks must not monopolize the shared
-	// scanner lock and keep newly mined deposits waiting. Completed attempts
+	// reconcile lock and keep newly mined deposits waiting. Completed attempts
 	// rotate durably; the remaining rows get the next bounded pass.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var errs []error
-	type poolCheck struct {
-		pool *rpc.Pool
-		err  error
-	}
-	verified := make(map[string]poolCheck)
-	batchCache := newReconcileBatchCache()
+	deadline, _ := ctx.Deadline() // The pass always has a ten-second cap.
+
+	// Pre-resolve verifiedChainPool concurrently ONCE per unique configured chain
+	// in this batch so concurrent workers never duplicate eth_chainId probes.
+	uniqueChains := make([]string, 0, len(w.chains))
+	seenChains := make(map[string]bool, len(w.chains))
 	for _, p := range observations {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(errs, err)...)
+		if seenChains[p.chain] {
+			continue
 		}
-		pool := w.pools[p.chain]
 		chain, configured := w.chainConfig(p.chain)
-		decimals, watched := transferDecimals(chain, p.token)
-		if !configured || !watched {
-			// Disabled chains/tokens can otherwise occupy the first page
-			// forever and starve every configured chain behind them.
-			if p.status == "pending" {
-				reason := deadLetterTokenRemoved
-				if !configured {
-					reason = deadLetterChainRemoved
-				}
-				changed, err := w.deadLetterObservation(ctx, p, reason)
-				if err != nil {
-					errs = append(errs, err)
-				} else if changed {
-					// One error per row, at the transition: the durable reason is
-					// what an operator acts on, the log is what makes it visible.
-					slog.Error("[cryptopay] pending deposit dead-lettered: chain or token no longer configured",
-						"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "reason", reason)
-				}
-				continue
-			}
-			if _, err := w.updateObservation(ctx, p, p.status, p.reason); err != nil {
-				errs = append(errs, err)
-			}
+		_, watched := transferDecimals(chain, p.token)
+		if !configured || !watched || w.pools[p.chain] == nil {
 			continue
 		}
-		if pool == nil {
-			// The chain is still configured; a missing RPC pool (no endpoint, a
-			// failed reload) is an operator problem that can be fixed, not the
-			// permanent loss of verification that dead_letter records.
-			slog.Warn("[cryptopay] deposit recheck skipped: no RPC pool", "chain", p.chain, "tx", p.txHash)
-			if _, err := w.updateObservation(ctx, p, p.status, p.reason); err != nil {
-				errs = append(errs, err)
-			}
-			continue
-		}
-		// A slow receipt must leave time to persist this row's check clock.
-		// Using the same expiring context for RPC and UPDATE otherwise leaves
-		// the oldest row first forever, starving every pending row behind it.
-		deadline, _ := ctx.Deadline() // The pass always has a ten-second cap.
-		if time.Until(deadline) <= reconcilePersistenceReserve {
-			return errors.Join(append(errs, context.DeadlineExceeded)...)
-		}
-		reason, status := p.reason, p.status
-		progressBlock := p.blockNumber
-		reincluded := false
-		observedThisTick := false
-		obs, hasObs := w.handler.(headConfirmingObserver)
-		isShared := hasObs && obs.TracksSharedTransfer(ctx, p.chain, p.to)
-		// An RPC failure breaks a sequence of confirmed absences; it is never
-		// evidence of a reorg. Successful observations clear the suspicion too.
-		if strings.HasPrefix(reason, missingReceiptPrefix) {
-			reason = ""
-		}
-		check, checked := verified[p.chain]
-		if !checked {
-			// Chain probing isolates stalled endpoints for up to three seconds.
-			// Keep that once-per-chain budget separate from receipt work, or a
-			// two-second parent would discard healthy results with a slow peer.
+		seenChains[p.chain] = true
+		uniqueChains = append(uniqueChains, p.chain)
+	}
+	verified := make(map[string]reconcilePoolCheck, len(uniqueChains))
+	if len(uniqueChains) == 1 {
+		ch := uniqueChains[0]
+		if time.Until(deadline) > reconcilePersistenceReserve {
 			poolCtx, cancelPool := context.WithDeadline(ctx, deadline.Add(-reconcilePersistenceReserve))
-			check.pool, check.err = verifiedChainPool(poolCtx, pool, p.chain)
+			pool, err := verifiedChainPool(poolCtx, w.pools[ch], ch)
 			cancelPool()
-			// A per-row timeout is inconclusive. The next row gets a fresh
-			// attempt rather than inheriting an exhausted verification budget.
-			if !errors.Is(check.err, context.DeadlineExceeded) && !errors.Is(check.err, context.Canceled) {
-				verified[p.chain] = check
-			}
+			verified[ch] = reconcilePoolCheck{pool: pool, err: err}
 		}
-		budget := min(reconcileRPCBudget, time.Until(deadline)-reconcilePersistenceReserve)
-		rpcCtx, cancelObservation := context.WithTimeout(ctx, max(0, budget))
-		pool, verifyErr := check.pool, check.err
-		if verifyErr == nil {
-			receipt, receiptErr := VerifyTransaction(rpcCtx, pool, p.txHash)
-			switch {
-			case errors.Is(receiptErr, ErrReceiptNotFound):
-				if p.status == "pending" && (!isShared || p.hasOrderID) {
-					// A pending HD transfer, or a pending transfer already linked to a
-					// payment_order (balance fulfillment may already have committed),
-					// must never be reverted on missing receipts; keep it retryable.
-					status, reason = "pending", ""
-					break
+	} else if len(uniqueChains) > 1 {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for _, ch := range uniqueChains {
+			wg.Add(1)
+			go func(chainName string) {
+				defer wg.Done()
+				if time.Until(deadline) <= reconcilePersistenceReserve {
+					return
 				}
-				threshold := missingReceiptThreshold
-				if p.status == "pending" && isShared {
-					threshold = pendingSharedMissingReceiptThreshold
-				}
-				count := 0
-				if strings.HasPrefix(p.reason, missingReceiptPrefix) {
-					count, _ = strconv.Atoi(strings.TrimPrefix(p.reason, missingReceiptPrefix))
-				}
-				count++
-				if count >= threshold {
-					status, reason = "reverted", "reorg_receipt_missing"
-				} else {
-					reason = missingReceiptPrefix + strconv.Itoa(count)
-				}
-			case receiptErr != nil && !errors.Is(receiptErr, ErrTransactionReverted):
-				verifyErr = receiptErr
-			default:
-				var blockTime time.Time
-				blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache, isShared)
-				if errors.Is(verifyErr, ErrNonCanonicalBlock) {
-					status, reason, verifyErr = "reverted", "reorg_noncanonical_block", nil
-				} else if verifyErr == nil && errors.Is(receiptErr, ErrTransactionReverted) {
-					status, reason = "reverted", "reorg_receipt_reverted"
-				} else if verifyErr == nil {
-					transfer, err := p.transfer(decimals)
-					verifyErr = err
-					if verifyErr == nil {
-						transfer.BlockTimestamp = blockTime
-						if transfer.Native {
-							// The transaction itself is the evidence; a native
-							// transfer has no log to relocate, so a mismatch
-							// means the row no longer describes this chain.
-							verifyErr = verifyNativeTransfer(rpcCtx, pool, transfer, receipt)
-						} else {
-							verifyErr = verifyReceiptTransfer(transfer, receipt)
-						}
+				poolCtx, cancelPool := context.WithDeadline(ctx, deadline.Add(-reconcilePersistenceReserve))
+				pool, err := verifiedChainPool(poolCtx, w.pools[chainName], chainName)
+				cancelPool()
+				mu.Lock()
+				verified[chainName] = reconcilePoolCheck{pool: pool, err: err}
+				mu.Unlock()
+			}(ch)
+		}
+		wg.Wait()
+	}
+
+	batchCache := newReconcileBatchCache()
+	rowErrs := make([]error, len(observations))
+	workers := min(max(reconcileConcurrency, 1), len(observations))
+	if workers <= 1 {
+		for idx, p := range observations {
+			if err := ctx.Err(); err != nil {
+				rowErrs[idx] = err
+				break
+			}
+			rowErrs[idx] = w.reconcileOne(ctx, deadline, p, verified, batchCache)
+		}
+	} else {
+		jobs := make(chan int, len(observations))
+		for i := range observations {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if err := ctx.Err(); err != nil {
+						rowErrs[idx] = err
+						continue
 					}
-					if errors.Is(verifyErr, ErrTransferMismatch) {
-						if p.status == "pending" && !transfer.Native {
-							transfer, verifyErr = findReincludedTransfer(receipt, p, decimals)
-							if errors.Is(verifyErr, ErrTransferMismatch) {
-								status, reason, verifyErr = "reverted", "reorg_transfer_changed", nil
-							} else if verifyErr == nil {
-								transfer.BlockTimestamp = blockTime
-								progressBlock = transfer.BlockNumber
-								reincluded = true
-							}
-						} else {
+					rowErrs[idx] = w.reconcileOne(ctx, deadline, observations[idx], verified, batchCache)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	return errors.Join(rowErrs...)
+}
+
+func (w *Worker) reconcileOne(
+	ctx context.Context,
+	deadline time.Time,
+	p depositObservation,
+	verified map[string]reconcilePoolCheck,
+	batchCache *reconcileBatchCache,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if w.inReconcileRPCBackoff(p, w.now()) {
+		return nil
+	}
+	pool := w.pools[p.chain]
+	chain, configured := w.chainConfig(p.chain)
+	decimals, watched := transferDecimals(chain, p.token)
+	if !configured || !watched {
+		// Disabled chains/tokens can otherwise occupy the first page
+		// forever and starve every configured chain behind them.
+		if p.status == "pending" {
+			reason := deadLetterTokenRemoved
+			if !configured {
+				reason = deadLetterChainRemoved
+			}
+			changed, err := w.deadLetterObservation(ctx, p, reason)
+			if err != nil {
+				return err
+			}
+			if changed {
+				slog.Error("[cryptopay] pending deposit dead-lettered: chain or token no longer configured",
+					"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "reason", reason)
+			}
+			return nil
+		}
+		_, err := w.updateObservation(ctx, p, p.status, p.reason)
+		return err
+	}
+	if pool == nil {
+		slog.Warn("[cryptopay] deposit recheck skipped: no RPC pool", "chain", p.chain, "tx", p.txHash)
+		_, err := w.updateObservation(ctx, p, p.status, p.reason)
+		return err
+	}
+	// A slow receipt must leave time to persist this row's check clock.
+	// Using the same expiring context for RPC and UPDATE otherwise leaves
+	// the oldest row first forever, starving every pending row behind it.
+	if time.Until(deadline) <= reconcilePersistenceReserve {
+		return context.DeadlineExceeded
+	}
+	reason, status := p.reason, p.status
+	progressBlock := p.blockNumber
+	reincluded := false
+	observedThisTick := false
+	obs, hasObs := w.handler.(headConfirmingObserver)
+	isShared := hasObs && obs.TracksSharedTransfer(ctx, p.chain, p.to)
+	if strings.HasPrefix(reason, missingReceiptPrefix) {
+		reason = ""
+	}
+	check, checked := verified[p.chain]
+	if !checked || errors.Is(check.err, context.DeadlineExceeded) || errors.Is(check.err, context.Canceled) {
+		poolCtx, cancelPool := context.WithDeadline(ctx, deadline.Add(-reconcilePersistenceReserve))
+		check.pool, check.err = verifiedChainPool(poolCtx, pool, p.chain)
+		cancelPool()
+	}
+	budget := min(reconcileRPCBudget, time.Until(deadline)-reconcilePersistenceReserve)
+	rpcCtx, cancelObservation := context.WithTimeout(ctx, max(0, budget))
+	pool, verifyErr := check.pool, check.err
+	if verifyErr == nil {
+		var (
+			receipt    *ReceiptCheck
+			receiptErr error
+			blockTime  time.Time
+			final      bool
+			hasFinal   bool
+		)
+		effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+		if p.status == "pending" {
+			// Batch receipt + canonical block + finality tag + head in 1 RTT!
+			receipt, receiptErr, blockTime, final, verifyErr = batchVerifyTransferWithFinality(
+				rpcCtx, pool, chain.Chain, p.txHash, p.blockNumber, effectiveConf, isShared, batchCache,
+			)
+			hasFinal = true
+		} else {
+			// Batch receipt + canonical block in 1 RTT for credited rows!
+			receipt, receiptErr, blockTime, verifyErr = batchVerifyReceiptAndBlock(
+				rpcCtx, pool, chain.Chain, p.txHash, p.blockNumber, isShared, batchCache,
+			)
+		}
+		switch {
+		case errors.Is(receiptErr, ErrReceiptNotFound):
+			verifyErr = nil
+			if p.status == "pending" && (!isShared || p.hasOrderID) {
+				status, reason = "pending", ""
+				break
+			}
+			threshold := missingReceiptThreshold
+			if p.status == "pending" && isShared {
+				threshold = pendingSharedMissingReceiptThreshold
+			}
+			count := 0
+			if strings.HasPrefix(p.reason, missingReceiptPrefix) {
+				count, _ = strconv.Atoi(strings.TrimPrefix(p.reason, missingReceiptPrefix))
+			}
+			count++
+			if count >= threshold {
+				status, reason = "reverted", "reorg_receipt_missing"
+			} else {
+				reason = missingReceiptPrefix + strconv.Itoa(count)
+			}
+		case receiptErr != nil && !errors.Is(receiptErr, ErrTransactionReverted):
+			verifyErr = receiptErr
+		default:
+			if errors.Is(verifyErr, ErrNonCanonicalBlock) {
+				status, reason, verifyErr = "reverted", "reorg_noncanonical_block", nil
+			} else if verifyErr == nil && errors.Is(receiptErr, ErrTransactionReverted) {
+				status, reason = "reverted", "reorg_receipt_reverted"
+			} else if verifyErr == nil {
+				transfer, err := p.transfer(decimals)
+				verifyErr = err
+				if verifyErr == nil {
+					transfer.BlockTimestamp = blockTime
+					if transfer.Native {
+						verifyErr = verifyNativeTransfer(rpcCtx, pool, transfer, receipt)
+					} else {
+						verifyErr = verifyReceiptTransfer(transfer, receipt)
+					}
+				}
+				if errors.Is(verifyErr, ErrTransferMismatch) {
+					if p.status == "pending" && !transfer.Native {
+						transfer, verifyErr = findReincludedTransfer(receipt, p, decimals)
+						if errors.Is(verifyErr, ErrTransferMismatch) {
 							status, reason, verifyErr = "reverted", "reorg_transfer_changed", nil
+						} else if verifyErr == nil {
+							transfer.BlockTimestamp = blockTime
+							progressBlock = transfer.BlockNumber
+							reincluded = true
+						}
+					} else {
+						status, reason, verifyErr = "reverted", "reorg_transfer_changed", nil
+					}
+				}
+				if verifyErr == nil && p.status == "credited" && p.provisional {
+					canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
+					var finalErr error
+					final, finalErr = transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
+					if batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
+						recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+						if errors.Is(recheckErr, ErrNonCanonicalBlock) {
+							status, reason, final = "reverted", "reorg_noncanonical_block", false
+						} else if recheckErr != nil {
+							verifyErr, final = recheckErr, false
 						}
 					}
-					if verifyErr == nil && p.status == "credited" && p.provisional {
-						// A provisional credit becomes final once the chain
-						// reaches final depth. No balance moves here: the amount
-						// already landed at detection time and finalization only
-						// ends the risk-window recheck.
-						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
-						final, finalErr := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
-						if batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
-							// A mid-batch tip regression flushed cached canonical
-							// headers after our earlier check; re-verify live before
-							// finalizing or keeping the provisional credit intact.
-							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
-							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
-								status, reason, final = "reverted", "reorg_noncanonical_block", false
-							} else if recheckErr != nil {
-								verifyErr, final = recheckErr, false
-							}
-						}
-						if verifyErr == nil && status == "credited" && finalErr == nil && final {
-							w.finalizeProvisional(ctx, chain, p)
-						}
+					if verifyErr == nil && status == "credited" && finalErr == nil && final {
+						w.finalizeProvisional(ctx, chain, p)
 					}
-					if verifyErr == nil && p.status == "pending" {
-						effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+				}
+				if verifyErr == nil && p.status == "pending" {
+					if !hasFinal {
 						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
-						final, err := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, effectiveConf, batchCache)
+						var err error
+						final, err = transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, effectiveConf, batchCache)
 						verifyErr = err
 						if verifyErr == nil && batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
-							// A mid-batch tip regression flushed cached canonical
-							// headers after our earlier check; re-verify live before
-							// crediting or promoting provisional credit.
 							recheckTime, recheckErr := verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache, isShared)
 							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
 								status, reason, final = "reverted", "reorg_noncanonical_block", false
@@ -530,157 +692,136 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 								transfer.BlockTimestamp = recheckTime
 							}
 						}
-						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
-							// If this pending deposit sits inside an intentionally skipped gap
-							// (e.g. discovered via native txlist after a stale fast-forward),
-							// screen its exact single block on demand rather than leaving it
-							// permanently stuck or restarting a full historical backfill.
-							if w.securityRange != nil && w.blockInRecordedSecurityGap(chain.Chain, transfer.BlockNumber) {
-								if screenErr := w.securityRange(rpcCtx, chain.evmScanner(pool), pool, chain, transfer.BlockNumber, transfer.BlockNumber); screenErr == nil {
-									w.markSecurityCovered(chain.Chain, transfer.BlockNumber, transfer.BlockNumber)
-								} else {
-									slog.Debug("[cryptopay] pending deposit single-block security screen deferred",
-										"chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber, "cause", rpc.SafeError(screenErr))
+					}
+					if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						if w.securityRange != nil && w.blockInRecordedSecurityGap(chain.Chain, transfer.BlockNumber) {
+							if screenErr := w.securityRange(rpcCtx, chain.evmScanner(pool), pool, chain, transfer.BlockNumber, transfer.BlockNumber); screenErr == nil {
+								w.markSecurityCovered(chain.Chain, transfer.BlockNumber, transfer.BlockNumber)
+							} else {
+								slog.Debug("[cryptopay] pending deposit single-block security screen deferred",
+									"chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber, "cause", rpc.SafeError(screenErr))
+							}
+						}
+					}
+					if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						slog.Debug("[cryptopay] pending credit waits for security scan", "chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber)
+						final = false
+					}
+					if verifyErr == nil && status == "pending" && final {
+						cancelObservation()
+						w.clearReconcileRPCError(p)
+						var changed bool
+						var err error
+						if reincluded {
+							var beforeMove func() error
+							if hasObs {
+								beforeMove = func() error {
+									return obs.OnPendingReincluded(ctx, p.chain, p.txHash, p.logIndex, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp)
 								}
 							}
+							changed, err = w.updateReincludedObservation(ctx, p, transfer, beforeMove)
+						} else {
+							changed, err = w.updateObservation(ctx, p, status, reason)
 						}
-						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
-							// Head observation records pending rows before any security
-							// range reached their block. Final alone is not enough: wait
-							// until the cursor or a successful security range covers it.
-							slog.Debug("[cryptopay] pending credit waits for security scan", "chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber)
-							final = false
+						if err != nil {
+							return err
 						}
-						if verifyErr == nil && status == "pending" && final {
-							cancelObservation()
-							var changed bool
-							if reincluded {
-								// Sync the linked confirming shared order BEFORE moving deposit_transactions
-								// to the new log_index so any callback failure leaves deposit_transactions at
-								// the old log_index and retries cleanly on the next pass.
-								var beforeMove func() error
-								if hasObs {
-									beforeMove = func() error {
-										return obs.OnPendingReincluded(ctx, p.chain, p.txHash, p.logIndex, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp)
-									}
-								}
-								changed, err = w.updateReincludedObservation(ctx, p, transfer, beforeMove)
-							} else {
-								// Persist the attempt before fulfillment. Failure keeps
-								// the deposit retryable and must never be hidden.
-								changed, err = w.updateObservation(ctx, p, status, reason)
-							}
-							if err != nil {
-								errs = append(errs, err)
-								continue
-							}
-							if !changed {
-								continue
-							}
-							if !reincluded && status != "pending" {
-								continue
-							}
-							credited, err := w.handler.Process(ctx, transfer, decimals)
-							if err != nil {
-								errs = append(errs, err)
-							} else if credited {
-								w.markCreditedConfirmations(ctx, chain, transfer)
-							}
-							continue
+						if !changed {
+							return nil
 						}
-						if verifyErr == nil && status == "pending" && !final && !reincluded && hasObs {
-							var conf uint64
-							if head, hasHead := w.passHead(p.chain); hasHead {
-								conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
-							}
-							if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
-								slog.Warn("[cryptopay] confirming observation failed during reconcile",
-									"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
-							} else {
-								observedThisTick = true
-							}
+						if !reincluded && status != "pending" {
+							return nil
 						}
-						if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
-							// Instant credit: verified on the canonical chain but
-							// not final yet. The ledger credits now (provisional)
-							// or records pending when the switch/floor says to
-							// wait; either way this row stays durable.
-							cancelObservation()
-							credited, handled, creditErr := w.creditProvisional(ctx, chain, transfer, decimals)
-							if creditErr != nil {
-								errs = append(errs, fmt.Errorf("provisional credit %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, creditErr))
-								continue
-							}
-							if credited {
-								w.markCreditedConfirmations(ctx, chain, transfer)
-								continue
-							}
-							if handled {
-								// Not eligible or already recorded as pending by
-								// the ledger; the normal path below rotates the
-								// retry clock.
-								_ = handled
-							}
+						processCtx := WithVerifiedFinality(ctx, chain.Chain, transfer.BlockNumber, transfer.BlockHash, effectiveConf)
+						credited, err := w.handler.Process(processCtx, transfer, decimals)
+						if err != nil {
+							return err
+						}
+						if credited {
+							w.markCreditedConfirmations(ctx, chain, transfer)
+						}
+						return nil
+					}
+					if verifyErr == nil && status == "pending" && !final && !reincluded && hasObs {
+						var conf uint64
+						if head, hasHead := w.passHead(p.chain); hasHead {
+							conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
+						}
+						if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
+							slog.Warn("[cryptopay] confirming observation failed during reconcile",
+								"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
+						} else {
+							observedThisTick = true
+						}
+					}
+					if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
+						cancelObservation()
+						w.clearReconcileRPCError(p)
+						credited, handled, creditErr := w.creditProvisional(ctx, chain, transfer, decimals)
+						if creditErr != nil {
+							return fmt.Errorf("provisional credit %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, creditErr)
+						}
+						if credited {
+							w.markCreditedConfirmations(ctx, chain, transfer)
+							return nil
+						}
+						if handled {
+							_ = handled
 						}
 					}
 				}
 			}
-		}
-		// A provisional credit that the chain invalidated is clawed back
-		// automatically (exactly once). Only a non-provisional credit, or a
-		// provisional one the revoker declined, still needs the manual-
-		// reconciliation alert. A successful claw-back wrote its own terminal
-		// status, so updateObservation below must not run for it.
-		if verifyErr == nil && p.status == "credited" && p.provisional && status == "reverted" && w.onProvisionalRevoke != nil {
-			cancelObservation()
-			revoked, revokeErr := w.onProvisionalRevoke(ctx, p.chain, p.txHash, p.logIndex, reason)
-			if revokeErr != nil {
-				errs = append(errs, fmt.Errorf("revoke provisional %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, revokeErr))
-				continue
-			}
-			if revoked {
-				continue
-			}
-		}
-		cancelObservation()
-		if verifyErr != nil {
-			if strings.HasPrefix(p.reason, missingReceiptPrefix) {
-				reason = missingReceiptPrefix + "0"
-			}
-			errs = append(errs, fmt.Errorf("recheck %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, verifyErr))
-		}
-		changed, err := w.updateObservation(ctx, p, status, reason)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if changed && status == "pending" && w.liveProgress {
-			if head, ok := w.passHead(p.chain); ok {
-				conf := confirmationsAt(head, progressBlock, chain.Confirmations)
-				if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex, conf); err != nil {
-					errs = append(errs, err)
-				}
-				if hasObs && !observedThisTick {
-					effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
-					sharedConf := confirmationsAt(head, progressBlock, effectiveConf)
-					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, sharedConf, effectiveConf); err != nil {
-						errs = append(errs, err)
-					}
-				}
-			}
-		}
-		if changed && p.status == "pending" && status == "reverted" && hasObs {
-			if err := obs.OnPendingReverted(ctx, p.chain, p.txHash, p.logIndex, reason); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		// Persist first, notify once on the guarded credited -> reverted
-		// transition. No refund or debit is attempted here.
-		if changed && p.status == "credited" && status == "reverted" && w.onReorg != nil {
-			w.onReorg(p.chain, p.txHash)
 		}
 	}
-	return errors.Join(errs...)
+	if verifyErr == nil && p.status == "credited" && p.provisional && status == "reverted" && w.onProvisionalRevoke != nil {
+		cancelObservation()
+		revoked, revokeErr := w.onProvisionalRevoke(ctx, p.chain, p.txHash, p.logIndex, reason)
+		if revokeErr != nil {
+			return fmt.Errorf("revoke provisional %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, revokeErr)
+		}
+		if revoked {
+			return nil
+		}
+	}
+	cancelObservation()
+	var rowErrs []error
+	if verifyErr != nil {
+		w.noteReconcileRPCError(p, w.now())
+		if strings.HasPrefix(p.reason, missingReceiptPrefix) {
+			reason = missingReceiptPrefix + "0"
+		}
+		rowErrs = append(rowErrs, fmt.Errorf("recheck %s/%s/%d: %w", p.chain, p.txHash, p.logIndex, verifyErr))
+	} else {
+		w.clearReconcileRPCError(p)
+	}
+	changed, err := w.updateObservation(ctx, p, status, reason)
+	if err != nil {
+		return errors.Join(append(rowErrs, err)...)
+	}
+	if changed && status == "pending" && w.liveProgress {
+		if head, ok := w.passHead(p.chain); ok {
+			conf := confirmationsAt(head, progressBlock, chain.Confirmations)
+			if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex, conf); err != nil {
+				rowErrs = append(rowErrs, err)
+			}
+			if hasObs && !observedThisTick {
+				effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+				sharedConf := confirmationsAt(head, progressBlock, effectiveConf)
+				if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, sharedConf, effectiveConf); err != nil {
+					rowErrs = append(rowErrs, err)
+				}
+			}
+		}
+	}
+	if changed && p.status == "pending" && status == "reverted" && hasObs {
+		if err := obs.OnPendingReverted(ctx, p.chain, p.txHash, p.logIndex, reason); err != nil {
+			rowErrs = append(rowErrs, err)
+		}
+	}
+	if changed && p.status == "credited" && status == "reverted" && w.onReorg != nil {
+		w.onReorg(p.chain, p.txHash)
+	}
+	return errors.Join(rowErrs...)
 }
 
 func (w *Worker) updateObservation(ctx context.Context, p depositObservation, status, reason string) (bool, error) {

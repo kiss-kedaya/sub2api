@@ -92,6 +92,7 @@ func TestPendingReconcileSlowFirstReceiptRotatesAndCreditsNextRow(t *testing.T) 
 	slow.TxHash = "0x" + strings.Repeat("66", 32)
 	fixture := &receiptBudgetFixture{stalled: slow.TxHash, good: good}
 	worker, mock, handler := workerFixture(t, newRPCFixture(good))
+	mock.MatchExpectationsInOrder(false)
 	worker.pools["bsc"] = fixture.pool(t)
 	// The first row is older. A blocked receipt used to consume the entire
 	// pass, cancel its UPDATE too, and remain first on every subsequent pass.
@@ -112,7 +113,12 @@ func TestPendingReconcileSlowFirstReceiptRotatesAndCreditsNextRow(t *testing.T) 
 	if len(handler.processed) != 1 || handler.processed[0].TxHash != good.TxHash || len(handler.pending) != 0 {
 		t.Fatal("a timed-out observation was credited or prevented the verified next payment", handler.processed)
 	}
-	if got := fixture.requestOrder(); len(got) != 2 || got[0] != slow.TxHash || got[1] != good.TxHash {
+	got := fixture.requestOrder()
+	seen := make(map[string]bool, len(got))
+	for _, h := range got {
+		seen[h] = true
+	}
+	if len(got) != 2 || !seen[slow.TxHash] || !seen[good.TxHash] {
 		t.Fatal("both rows did not receive real receipt verification", got)
 	}
 	// The persisted attempt makes this older never-attempted row eligible

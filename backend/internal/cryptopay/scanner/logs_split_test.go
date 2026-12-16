@@ -171,6 +171,11 @@ func TestGetLogsDoesNotSplitRateLimitedQueriesAndKeepsSuccessfulBatches(t *testi
 			return
 		}
 		filter := request.Params[0]
+		if len(filter.Topics) < 3 {
+			// Simulate provider rejecting unfiltered logs so sharded batch retry is exercised.
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if len(filter.Topics) > 2 && len(filter.Topics[2]) > 0 && filter.Topics[2][0] == limitedTopic {
 			mu.Lock()
@@ -225,6 +230,11 @@ func TestGetLogsRateLimitedBatchSucceedsOnReRun(t *testing.T) {
 			return
 		}
 		filter := request.Params[0]
+		if len(filter.Topics) < 3 {
+			// Simulate provider rejecting unfiltered logs so sharded batch re-run is exercised.
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if len(filter.Topics) > 2 && len(filter.Topics[2]) > 0 && filter.Topics[2][0] == limitedTopic {
 			if limitedCalls.Add(1) == 1 {

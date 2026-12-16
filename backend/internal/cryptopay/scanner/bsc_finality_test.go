@@ -128,7 +128,7 @@ func TestPendingRetryShortensOnlyBSCWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	mock.ExpectQuery(`(?s)status = 'pending'.*CASE WHEN chain = 'bsc' THEN INTERVAL '5 seconds' ELSE INTERVAL '1 minute' END.*LIMIT 50`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`(?s)status = 'pending'.*WHEN chain IN \('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer', 'solana'\) THEN INTERVAL '2 seconds'.*WHEN chain = 'ethereum' THEN INTERVAL '6 seconds'.*LIMIT 50`).WillReturnRows(observationRows())
 	worker := &Worker{db: db}
 	if err := worker.retryPending(t.Context()); err != nil {
 		t.Fatal(err)
@@ -178,6 +178,7 @@ func TestOneChainRPCFailureDoesNotBlockFollowingChain(t *testing.T) {
 	first.fail = "eth_getLogs"
 	second.chainID, second.logs = "0x89", nil
 	worker, mock, _ := workerFixture(t, first)
+	mock.MatchExpectationsInOrder(false)
 	worker.pools["polygon"] = second.pool(t)
 	other := worker.chains[0]
 	other.Chain = "polygon"
@@ -213,9 +214,10 @@ func TestBackloggedChainsYieldBeforeReleasingSharedScanLock(t *testing.T) {
 		t.Fatal("catch-up was unbounded or starved another configured chain")
 	}
 	scannerAssertIdle(t, worker, pg, false)
-	scannerAssertSteps(t, pg, "acquire", "load cursor",
-		"save cursor", "save cursor", "save cursor", "save cursor", "load cursor",
-		"save cursor", "save cursor", "save cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg,
+		"acquire", "load cursor", "save cursor", "save cursor", "save cursor", "save cursor", "release",
+		"acquire", "load cursor", "save cursor", "save cursor", "save cursor", "save cursor", "release",
+		"acquire", "pending", "recheck", "release")
 }
 
 func TestScanInstallsPerChainDeadline(t *testing.T) {

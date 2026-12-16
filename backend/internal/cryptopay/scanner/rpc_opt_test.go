@@ -70,12 +70,12 @@ func TestHeadChangeGatingSkipsDuplicateObserveAndAlwaysRunsHeadSecurity(t *testi
 		t.Fatalf("pass 1 eth_getLogs = %d, want 1", logsAfterPass1)
 	}
 
-	// Pass 2 (T0+5s, head=110 unchanged): skips observeHead (0 extra eth_getLogs),
-	// while failing closed by always scanning the full head security window [1,110].
+	// Pass 2 (T0+5s, head=110 unchanged, continuous hash): skips observeHead (0 extra eth_getLogs)
+	// and deduplicates the already-verified head security window while preserving securityCovered(110).
 	now = now.Add(5 * time.Second)
 	runPass(105)
-	if len(secRanges) != 2 || secRanges[1] != [2]uint64{1, 110} {
-		t.Fatalf("head-unchanged pass must still run full head security [1,110]: %v", secRanges)
+	if len(secRanges) != 1 {
+		t.Fatalf("continuous head-unchanged pass should deduplicate head security [1,110]: %v", secRanges)
 	}
 	if got := fixture.callCount("eth_getLogs"); got != logsAfterPass1 {
 		t.Fatalf("head-unchanged pass issued %d extra observeHead eth_getLogs calls (want 0)", got-logsAfterPass1)
@@ -84,15 +84,15 @@ func TestHeadChangeGatingSkipsDuplicateObserveAndAlwaysRunsHeadSecurity(t *testi
 		t.Fatal("head-unchanged pass did not cover securityCovered(110)")
 	}
 
-	// Pass 3 (T0+10s, head=112): head advanced by 2 blocks -> runs full head security [1,112]
-	// and observeHead runs for 112.
+	// Pass 3 (T0+10s, head=112, continuous parentHash 110<-111<-112): scans only the delta [111,112]
+	// while preserving full coverage [1,112], and observeHead runs for 112.
 	now = now.Add(5 * time.Second)
 	fixture.mu.Lock()
 	fixture.head = "0x70" // 112
 	fixture.mu.Unlock()
 	runPass(107) // cursor already at confirmed=107 so only head security + observeHead run
-	if len(secRanges) != 3 || secRanges[2] != [2]uint64{1, 112} {
-		t.Fatalf("head-advance pass security ranges = %v, want full [1 112]", secRanges)
+	if len(secRanges) != 2 || secRanges[1] != [2]uint64{111, 112} {
+		t.Fatalf("continuous head-advance pass security ranges = %v, want delta [111 112]", secRanges)
 	}
 	if !w.securityCovered("bsc", 110) || !w.securityCovered("bsc", 112) {
 		t.Fatal("head-advance pass did not cover [1,112]")
@@ -114,7 +114,7 @@ func TestHeadChangeGatingSkipsDuplicateObserveAndAlwaysRunsHeadSecurity(t *testi
 	fixture.head = "0x6d" // 109
 	fixture.mu.Unlock()
 	runPass(104)
-	if len(secRanges) != 4 || secRanges[3] != [2]uint64{1, 109} {
+	if len(secRanges) != 3 || secRanges[2] != [2]uint64{1, 109} {
 		t.Fatalf("head-regression pass security ranges = %v, want full [1 109]", secRanges)
 	}
 	if _, ok := w.nativeBlockCache().get("bsc", 112); ok {
@@ -129,7 +129,7 @@ func TestHeadChangeGatingSkipsDuplicateObserveAndAlwaysRunsHeadSecurity(t *testi
 	// forced refresh re-observes head as well as running full head security window.
 	now = now.Add(35 * time.Second)
 	runPass(104)
-	if len(secRanges) != 5 || secRanges[4] != [2]uint64{1, 109} {
+	if len(secRanges) != 4 || secRanges[3] != [2]uint64{1, 109} {
 		t.Fatalf("forced-refresh pass security ranges = %v, want full [1 109]", secRanges)
 	}
 	if got := fixture.callCount("eth_getLogs"); got != logsAfterPass4+1 {
@@ -243,15 +243,20 @@ func TestPerChainScanIntervalGatingInPeriodicPasses(t *testing.T) {
 	w.clock = func() time.Time { return now }
 
 	expectPassSQL := func(chains ...string) {
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
-			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 		for _, ch := range chains {
+			key := scanLockKeyForChain(ch)
+			mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(key).
+				WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 			mock.ExpectQuery(`SELECT last_block`).WithArgs(ch).
 				WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+			mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(key).
+				WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 		}
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 			WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 	}
 
@@ -755,6 +760,7 @@ func TestRecheckCreditedIntervalsAndBatchHeaderCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reconcileMock.MatchExpectationsInOrder(false)
 	t.Cleanup(func() { _ = reconcileDB.Close() })
 	t.Cleanup(func() {
 		if err := reconcileMock.ExpectationsWereMet(); err != nil {
@@ -1002,8 +1008,9 @@ func TestGetLogsAddressBatchSizeAndRPCLimitsClamp(t *testing.T) {
 	pool := nodePool(node)
 	recipients := splitRecipients(500)
 
+	// Use span > unfilteredGetLogsMaxBlocks (101 blocks) to exercise sharded AddressBatchSize clamping.
 	// Default batchSize=200 -> 3 eth_getLogs calls.
-	if _, err := NewEVMScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+	if _, err := NewEVMScanner(pool).ScanRange(t.Context(), "bsc", 100, 200, []string{splitToken}, recipients); err != nil {
 		t.Fatal(err)
 	}
 	if got := node.logCalls.Load(); got != 3 {
@@ -1013,7 +1020,7 @@ func TestGetLogsAddressBatchSizeAndRPCLimitsClamp(t *testing.T) {
 	// Configured AddressBatchSize=500 -> 1 eth_getLogs call (66.7% reduction).
 	node.logCalls.Store(0)
 	cfg := ChainConfig{Chain: "bsc", AddressBatchSize: 500}
-	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 200, []string{splitToken}, recipients); err != nil {
 		t.Fatal(err)
 	}
 	if got := node.logCalls.Load(); got != 1 {
@@ -1026,7 +1033,7 @@ func TestGetLogsAddressBatchSizeAndRPCLimitsClamp(t *testing.T) {
 	})
 	t.Cleanup(func() { rpc.ReplaceEndpointLimits(nil) })
 	node.logCalls.Store(0)
-	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 110, []string{splitToken}, recipients); err != nil {
+	if _, err := cfg.evmScanner(pool).ScanRange(t.Context(), "bsc", 100, 200, []string{splitToken}, recipients); err != nil {
 		t.Fatal(err)
 	}
 	if got := node.logCalls.Load(); got != 5 {
@@ -1113,15 +1120,20 @@ func TestPerChainScanIntervalKeepsDepositScanRoundContinuousAndBreaksOnContentio
 	})
 
 	expectLockedPass := func(chains ...string) {
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
-			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 		for _, ch := range chains {
+			key := scanLockKeyForChain(ch)
+			mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(key).
+				WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 			mock.ExpectQuery(`SELECT last_block`).WithArgs(ch).
 				WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+			mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(key).
+				WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 		}
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 			WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 	}
 	periodicCtx := context.WithValue(t.Context(), periodicPassKey{}, true)
@@ -1248,25 +1260,41 @@ func TestScanAllRateLimitRetryDoesNotSkipSlowerPerChainInterval(t *testing.T) {
 	w.clock = func() time.Time { return now }
 
 	// Pass 1: bsc succeeds, ethereum gets HTTP 429 on eth_blockNumber.
-	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("bsc")).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("bsc")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 	// Immediate 429 retry inside scanAll: ethereum MUST be retried (not skipped by 30s ScanInterval!).
-	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("bsc")).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("bsc")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("ethereum").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 	w.scanAll(t.Context())
@@ -1950,6 +1978,10 @@ func TestVerifyCanonicalBlockCachedRefreshesHeaderOnMidBatchReorgConflict(t *tes
 	canonicalHash = hashA
 	mu.Unlock()
 
+	prevReconcileConc := reconcileConcurrency
+	reconcileConcurrency = 1
+	t.Cleanup(func() { reconcileConcurrency = prevReconcileConc })
+
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -2407,21 +2439,33 @@ func TestScanAllRetainsSkippedChainErrorAcrossImmediateRateLimitRetry(t *testing
 	w.clock = func() time.Time { return now }
 
 	// Pass 1: both ethereum (429) and bsc (500) fail before cursor load.
-	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("bsc")).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("bsc")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 	// Immediate retry: bsc is skipped (30s ScanInterval already marked), ethereum succeeds!
-	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(scanLockKeyForChain("ethereum")).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("ethereum").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(105))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKeyForChain("ethereum")).
+		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(reconcileLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows())
-	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(scanLockKey).
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(reconcileLockKey).
 		WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 	w.scanAll(t.Context())

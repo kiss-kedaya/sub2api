@@ -319,7 +319,12 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 
 	// Enforce mandatory shared-order finality before auto-crediting, including draining
 	// orders when shared_address.enabled=false and HD mode uses confirmations=0 (e.g. ETH).
-	if m.finalityCheck != nil || m.cfg.Confirmations[t.Chain] < requiredConf || !m.cfg.SharedAddressEnabled() || m.svc.livePool(t.Chain) != nil {
+	// When scanner already proved canonical finality for this exact (chain, blockNumber,
+	// blockHash) at depth >= requiredConf in the same call chain, reuse that proof instead
+	// of repeating uncached VerifiedChainPool + TransactionIsFinalForChain RPCs.
+	if m.finalityCheck == nil && scanner.HasVerifiedFinality(ctx, t.Chain, t.BlockNumber, t.BlockHash, uint64(requiredConf)) {
+		verifiedConf = requiredConf
+	} else if m.finalityCheck != nil || m.cfg.Confirmations[t.Chain] < requiredConf || !m.cfg.SharedAddressEnabled() || m.svc.livePool(t.Chain) != nil {
 		final, conf, finErr := m.verifySharedFinality(ctx, t.Chain, t.BlockNumber, uint64(requiredConf))
 		if finErr != nil {
 			return false, fmt.Errorf("verify shared order finality for %s/%s/%d: %w", t.Chain, txHash, t.LogIndex, finErr)
@@ -361,6 +366,10 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 		}
 		if attempt == 1 {
 			return false, fmt.Errorf("shared order finality requirement increased concurrently for %s/%s/%d", t.Chain, txHash, t.LogIndex)
+		}
+		if m.finalityCheck == nil && scanner.HasVerifiedFinality(ctx, t.Chain, t.BlockNumber, t.BlockHash, uint64(recheckRequired)) {
+			verifiedConf = recheckRequired
+			continue
 		}
 		final, conf, finErr := m.verifySharedFinality(ctx, t.Chain, t.BlockNumber, uint64(recheckRequired))
 		if finErr != nil {

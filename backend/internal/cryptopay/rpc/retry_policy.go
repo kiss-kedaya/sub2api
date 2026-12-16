@@ -41,6 +41,23 @@ func isReadOnlyMethod(method string) bool {
 	return ok
 }
 
+// hedgeSafeMethods is the explicit subset of read-only JSON-RPC methods allowed
+// to issue a hedged secondary request after hedgedRaceDelay when at least two
+// healthy endpoints exist. State-changing methods and uncategorised calls are
+// never hedged.
+var hedgeSafeMethods = map[string]struct{}{
+	"eth_blockNumber":           {},
+	"eth_getLogs":               {},
+	"eth_getTransactionReceipt": {},
+	"eth_getBlockByNumber":      {},
+	"eth_getTransactionByHash":  {},
+}
+
+func isHedgeSafeMethod(method string) bool {
+	_, ok := hedgeSafeMethods[method]
+	return ok
+}
+
 // staleConnMarkers are error texts of a connection that died while idle and could
 // not be told apart from a live one until a request was written to it. Only errors
 // without an exported type are matched by text (HTTP/2 keeps them unexported).
