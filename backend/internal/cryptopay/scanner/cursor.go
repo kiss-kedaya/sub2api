@@ -122,6 +122,45 @@ func gapsOverlapRange(gaps []securityGap, from, to uint64) bool {
 	return false
 }
 
+// rangeCoveredByGaps reports whether every block in [from, to] is already
+// covered by the union of gaps (which may be unsorted or overlapping).
+func rangeCoveredByGaps(gaps []securityGap, from, to uint64) bool {
+	if from == 0 || to < from {
+		return true
+	}
+	if len(gaps) == 0 {
+		return false
+	}
+	sorted := make([]securityGap, 0, len(gaps))
+	for _, g := range gaps {
+		if g.From > 0 && g.To >= g.From && g.From <= to && g.To >= from {
+			sorted = append(sorted, g)
+		}
+	}
+	if len(sorted) == 0 {
+		return false
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].From != sorted[j].From {
+			return sorted[i].From < sorted[j].From
+		}
+		return sorted[i].To < sorted[j].To
+	})
+	covered := from
+	for _, g := range sorted {
+		if g.From > covered {
+			return false
+		}
+		if g.To >= to {
+			return true
+		}
+		if g.To+1 > covered {
+			covered = g.To + 1
+		}
+	}
+	return false
+}
+
 func blockInSecurityGaps(gaps []securityGap, block uint64) bool {
 	for _, g := range gaps {
 		if block >= g.From && block <= g.To {
@@ -400,4 +439,73 @@ func (s *CursorStore) saveCursorSubtractingSecurityGap(
 		return nil, fmt.Errorf("commit gap subtract tx %s: %w", cursorKey, err)
 	}
 	return remaining, nil
+}
+
+// saveRecentReplayWithSecurityGap atomically fast-forwards a severely lagging
+// recent-replay checkpoint alongside persisting the skipped outflow-audit gap
+// into security-gaps:<chain> in one DB transaction.
+func (s *CursorStore) saveRecentReplayWithSecurityGap(
+	ctx context.Context,
+	chain string,
+	state *recentReplayState,
+	gap securityGap,
+) ([]securityGap, error) {
+	if err := mode.CheckWritable(); err != nil {
+		return nil, err
+	}
+	encodedState, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	replayKey := recentReplayPrefix + s.prefix + chain
+	gapKey := SecurityGapPrefix + s.prefix + chain
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin replay fast-forward tx %s: %w", chain, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var merged []securityGap
+	if gap.From > 0 && gap.To >= gap.From {
+		var raw sql.NullString
+		err = tx.QueryRowContext(ctx,
+			`SELECT last_signature FROM crypto_scan_cursors WHERE chain = $1 FOR UPDATE`, gapKey).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("lock security gaps %s: %w", gapKey, err)
+		}
+		var existing []securityGap
+		if raw.Valid && raw.String != "" {
+			if err := json.Unmarshal([]byte(raw.String), &existing); err != nil {
+				return nil, fmt.Errorf("decode security gaps %s: %w", gapKey, err)
+			}
+		}
+		merged = mergeSecurityGaps(existing, gap)
+		encodedGaps, err := json.Marshal(merged)
+		if err != nil {
+			return nil, fmt.Errorf("encode security gaps %s: %w", gapKey, err)
+		}
+		maxTo := merged[len(merged)-1].To
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO crypto_scan_cursors (chain, last_block, last_signature, updated_at)
+			 VALUES ($1, $2, $3, NOW())
+			 ON CONFLICT (chain) DO UPDATE
+			 SET last_block = GREATEST(crypto_scan_cursors.last_block, EXCLUDED.last_block),
+			     last_signature = EXCLUDED.last_signature,
+			     updated_at = NOW()`,
+			gapKey, int64(maxTo), string(encodedGaps)); err != nil {
+			return nil, fmt.Errorf("save security gaps %s: %w", gapKey, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO crypto_scan_cursors (chain, last_block, last_signature, updated_at)
+		 VALUES ($1, $2, $3, NOW())
+		 ON CONFLICT (chain) DO UPDATE SET last_block = EXCLUDED.last_block,
+		 last_signature = EXCLUDED.last_signature, updated_at = NOW()`,
+		replayKey, int64(state.Next-1), string(encodedState)); err != nil {
+		return nil, fmt.Errorf("save recent replay checkpoint %s: %w", chain, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit replay fast-forward tx %s: %w", chain, err)
+	}
+	return merged, nil
 }

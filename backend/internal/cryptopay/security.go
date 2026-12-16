@@ -781,6 +781,9 @@ func (s *Service) Close() {
 	if w != nil {
 		w.Stop()
 	}
+	if closer, ok := s.creditor.(interface{ Close() }); ok {
+		closer.Close()
+	}
 	if s.wallet != nil {
 		s.wallet.Close()
 	}

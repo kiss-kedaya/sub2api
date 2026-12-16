@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
@@ -15,6 +16,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/shopspring/decimal"
 )
+
+const (
+	defaultUserPushQueueSize    = 256
+	defaultUserPushWorkers      = 4
+	defaultUserPushTimeout      = 10 * time.Second
+	defaultUserPushCloseTimeout = 10 * time.Second
+)
+
+type userPushJob struct {
+	notifier UserPushNotifier
+	userID   int64
+	title    string
+	body     string
+	group    string
+	kind     string
+}
 
 // DepositCreditor turns an observed deposit into a balance top-up by
 // creating a PAID order through BalanceOrderHost and reusing the host's
@@ -26,8 +43,21 @@ type DepositCreditor struct {
 	fulfill func(context.Context, int64) error
 	// orderIDGen overrides random order ID generation in tests.
 	orderIDGen func() (int64, error)
-	// userPush delivers per-user credit and revocation alerts. Optional.
-	userPush UserPushNotifier
+	// userPush delivers per-user credit and revocation alerts via a bounded
+	// asynchronous worker pool so slow Bark/Feishu HTTP calls never block
+	// crediting or scanner loops. Optional.
+	pushMu           sync.Mutex
+	userPush         UserPushNotifier
+	pushQueue        chan userPushJob
+	pushCtx          context.Context
+	pushCancel       context.CancelFunc
+	pushWG           sync.WaitGroup
+	pushStarted      bool
+	pushClosed       bool
+	pushTimeout      time.Duration
+	pushCloseTimeout time.Duration
+	pushCap          int
+	pushWorkers      int
 }
 
 func NewDepositCreditor(host BalanceOrderHost, db *sql.DB) *DepositCreditor {
@@ -50,7 +80,132 @@ func (c *DepositCreditor) SetUserPushNotifier(push UserPushNotifier) {
 	if c == nil {
 		return
 	}
+	c.pushMu.Lock()
 	c.userPush = push
+	c.pushMu.Unlock()
+}
+
+func (c *DepositCreditor) enqueueUserPush(userID int64, title, body, group, kind string) {
+	if c == nil || userID <= 0 {
+		return
+	}
+	c.pushMu.Lock()
+	notifier := c.userPush
+	if notifier == nil || c.pushClosed {
+		c.pushMu.Unlock()
+		return
+	}
+	if !c.pushStarted {
+		queueCap := c.pushCap
+		if queueCap <= 0 {
+			queueCap = defaultUserPushQueueSize
+		}
+		workers := c.pushWorkers
+		if workers <= 0 {
+			workers = defaultUserPushWorkers
+		}
+		timeout := c.pushTimeout
+		if timeout <= 0 {
+			timeout = defaultUserPushTimeout
+		}
+		c.pushQueue = make(chan userPushJob, queueCap)
+		c.pushCtx, c.pushCancel = context.WithCancel(context.Background())
+		c.pushStarted = true
+		for range workers {
+			c.pushWG.Add(1)
+			go c.runUserPushWorker(c.pushCtx, c.pushQueue, timeout)
+		}
+	}
+	job := userPushJob{
+		notifier: notifier,
+		userID:   userID,
+		title:    title,
+		body:     body,
+		group:    group,
+		kind:     kind,
+	}
+	select {
+	case c.pushQueue <- job:
+	default:
+		slog.Warn("[cryptopay] user push queue full; dropping notification", "kind", kind, "user", userID)
+	}
+	c.pushMu.Unlock()
+}
+
+func (c *DepositCreditor) runUserPushWorker(parentCtx context.Context, queue <-chan userPushJob, timeout time.Duration) {
+	defer c.pushWG.Done()
+	for job := range queue {
+		if parentCtx.Err() != nil {
+			return
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Warn("[cryptopay] user push panicked", "kind", job.kind, "user", job.userID, "panic", r)
+				}
+			}()
+			pushCtx, cancel := context.WithTimeout(parentCtx, timeout)
+			defer cancel()
+			if err := job.notifier.PushToUser(pushCtx, job.userID, job.title, job.body, job.group); err != nil {
+				slog.Warn("[cryptopay] "+job.kind+" push failed", "user", job.userID, "error", err)
+			}
+		}()
+	}
+}
+
+// Close stops accepting new user push jobs and gracefully drains any queued
+// notifications up to a bounded deadline before canceling remaining in-flight
+// HTTP calls so Service.Close never hangs indefinitely. Safe to call multiple
+// times or on nil.
+func (c *DepositCreditor) Close() {
+	if c == nil {
+		return
+	}
+	c.pushMu.Lock()
+	if c.pushClosed {
+		c.pushMu.Unlock()
+		return
+	}
+	c.pushClosed = true
+	started := c.pushStarted
+	cancel := c.pushCancel
+	closeTimeout := c.pushCloseTimeout
+	if closeTimeout <= 0 {
+		closeTimeout = defaultUserPushCloseTimeout
+	}
+	if started {
+		close(c.pushQueue)
+	}
+	c.pushMu.Unlock()
+	if !started {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.pushWG.Wait()
+	}()
+	timer := time.NewTimer(closeTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		slog.Warn("[cryptopay] user push drain timed out; canceling remaining pushes", "timeout", closeTimeout.String())
+		if cancel != nil {
+			cancel()
+		}
+		// Give workers a brief moment to observe context cancellation cleanly.
+		grace := time.NewTimer(500 * time.Millisecond)
+		defer grace.Stop()
+		select {
+		case <-done:
+		case <-grace.C:
+		}
+		return
+	}
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // CreditDeposit creates the order and runs fulfillment.
@@ -272,14 +427,10 @@ func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, 
 	if completed == nil || completed.Status != BalanceOrderStatusCompleted {
 		return fmt.Errorf("cryptopay credit: order has not completed")
 	}
-	// Notify after the balance landed: a push that arrives before the credit
-	// would send users looking at a balance that has not changed yet.
-	if c.userPush != nil {
-		if err := c.userPush.PushToUser(ctx, req.UserID, "充值到账", fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash), "deposit"); err != nil {
-			// A failed push must never fail the credit that already landed.
-			slog.Warn("[cryptopay] deposit push failed", "user", req.UserID, "error", err)
-		}
-	}
+	// Notify asynchronously after the balance landed: a push that arrives before
+	// the credit would send users looking at a balance that has not changed yet,
+	// and slow Bark/Feishu endpoints must never block crediting or scanning.
+	c.enqueueUserPush(req.UserID, "充值到账", fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash), "deposit", "deposit")
 	return nil
 }
 
@@ -318,13 +469,11 @@ func (c *DepositCreditor) RevokeProvisionalDeposit(ctx context.Context, chain, t
 	if result == nil || !result.Revoked {
 		return false, nil
 	}
-	// Notify after the balance moved; a push that arrives first would send the
-	// user looking at a balance that has not changed yet.
-	if result.UserID > 0 && c.userPush != nil {
+	// Notify asynchronously after the balance moved; a push that arrives first
+	// would send the user looking at a balance that has not changed yet.
+	if result.UserID > 0 {
 		body := fmt.Sprintf("一笔充值未最终确认，已回滚 %.3f（%s）。请重新转账或联系客服", result.Amount, strings.ToLower(txHash))
-		if err := c.userPush.PushToUser(ctx, result.UserID, "充值回滚", body, "deposit"); err != nil {
-			slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
-		}
+		c.enqueueUserPush(result.UserID, "充值回滚", body, "deposit", "provisional revoke")
 	}
 	return true, nil
 }

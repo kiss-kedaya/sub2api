@@ -62,7 +62,7 @@ func TestManualScanRunsFullPassUnderSharedLock(t *testing.T) {
 	if err := w.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 	scannerAssertIdle(t, w, pg, false)
 }
 
@@ -90,7 +90,7 @@ func TestManualScanReturnsFailuresAndAlwaysUnlocks(t *testing.T) {
 	if err := w.RunOnce(t.Context()); !errors.Is(err, problem) {
 		t.Fatalf("pending error hidden: %v", err)
 	}
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 	scannerAssertIdle(t, w, pg, false)
 }
 
@@ -104,7 +104,7 @@ func TestManualScanOnlyScansSelectedChain(t *testing.T) {
 	require.NoError(t, w.RunOnceFrom(t.Context(), 0, "bsc"))
 	require.Positive(t, selected.callCount("eth_blockNumber"))
 	require.Zero(t, other.callCount("eth_chainId"))
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 	_, _, events, _ := pg.snapshot()
 	for _, event := range events {
 		if event.step == "pending" || event.step == "recheck" {

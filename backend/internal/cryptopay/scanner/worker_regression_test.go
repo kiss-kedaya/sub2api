@@ -18,16 +18,21 @@ import (
 )
 
 type recordingHandler struct {
+	mu                     sync.Mutex
 	pendingErr, processErr error
 	pending, processed     []Transfer
 }
 
 func (h *recordingHandler) ProcessPending(_ context.Context, tr Transfer, _ int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.pending = append(h.pending, tr)
 	return h.pendingErr
 }
 
 func (h *recordingHandler) Process(_ context.Context, tr Transfer, _ int) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.processed = append(h.processed, tr)
 	return h.processErr == nil, h.processErr
 }
@@ -83,22 +88,18 @@ func setFixtureMapValue(target any, key string, value any) {
 
 func (f *rpcFixture) pool(t *testing.T) *rpc.Pool {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Method string            `json:"method"`
-			Params []json.RawMessage `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			w.WriteHeader(400)
-			return
-		}
+	type singleReq struct {
+		ID     any               `json:"id"`
+		Method string            `json:"method"`
+		Params []json.RawMessage `json:"params"`
+	}
+	handleOne := func(request singleReq) (httpStatus int, reply map[string]any) {
 		key := request.Method
 		var blockTag string
 		if key == "eth_getBlockByNumber" {
 			if len(request.Params) == 0 || json.Unmarshal(request.Params[0], &blockTag) != nil {
 				t.Error("missing block tag")
-				return
+				return http.StatusBadRequest, nil
 			}
 			switch blockTag {
 			case "safe":
@@ -131,14 +132,15 @@ func (f *rpcFixture) pool(t *testing.T) *rpc.Pool {
 		}
 		f.mu.Unlock()
 		if key == httpFail {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			return http.StatusServiceUnavailable, nil
 		}
-		w.Header().Set("Content-Type", "application/json")
+		id := request.ID
+		if id == nil {
+			id = 1
+		}
 		if key == rpcFail {
-			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1,
-				"error": map[string]any{"code": -32000, "message": "fixture RPC unavailable"}})
-			return
+			return http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": id,
+				"error": map[string]any{"code": -32000, "message": "fixture RPC unavailable"}}
 		}
 		var result any
 		switch key {
@@ -163,7 +165,49 @@ func (f *rpcFixture) pool(t *testing.T) *rpc.Pool {
 		default:
 			t.Errorf("unexpected RPC %q", request.Method)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+		return http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(trimmed, "[") {
+			var batch []singleReq
+			if err := json.Unmarshal(raw, &batch); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			replies := make([]map[string]any, 0, len(batch))
+			for _, req := range batch {
+				status, rep := handleOne(req)
+				if status != http.StatusOK {
+					w.WriteHeader(status)
+					return
+				}
+				replies = append(replies, rep)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(replies)
+			return
+		}
+		var request singleReq
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		status, rep := handleOne(request)
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rep)
 	}))
 	t.Cleanup(server.Close)
 	return rpc.NewPoolWithHTTPClient(server.URL, server.Client())
@@ -710,6 +754,7 @@ func TestDisabledChainRowsRotateOutOfTheRecheckPage(t *testing.T) {
 	tr := testTransfer()
 	fixture := newRPCFixture(tr)
 	w, mock, handler := workerFixture(t, fixture)
+	mock.MatchExpectationsInOrder(false)
 	firstPage := observationRows()
 	for index := 0; index < 200; index++ {
 		tx := fmt.Sprintf("disabled-tx-%d", index)

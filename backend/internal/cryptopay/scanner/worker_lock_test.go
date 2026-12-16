@@ -24,12 +24,65 @@ type scannerMockPG struct {
 	nextSession      int
 	holder           int
 	depth            int
+	holders          map[int64]int
+	depths           map[int64]int
 	events           []scannerPGEvent
 	closed           []int
 	acquire, release *scannerPGReply
 	beforeWork       func(context.Context, string) error
 	openErr          error
-	key              int64 // expected advisory key; zero means the shared deposit-scan key
+	key              int64 // expected advisory key; zero means any valid deposit/reconcile/per-chain key
+}
+
+var validDefaultScannerKeys = func() map[int64]bool {
+	m := map[int64]bool{
+		0x43525950544f5343: true, // legacy / bsc scanLockKey
+		0x43525950544f5243: true, // reconcileLockKey
+	}
+	for _, chain := range []string{"bsc", "ethereum", "polygon", "plasma", "arbitrum", "base", "xlayer", "solana"} {
+		m[scanLockKeyForChain(chain)] = true
+		m[replayLockKeyForChain(chain)] = true
+	}
+	return m
+}()
+
+func (p *scannerMockPG) initLocksLocked() {
+	if p.holders != nil {
+		return
+	}
+	p.holders = make(map[int64]int)
+	p.depths = make(map[int64]int)
+	if p.holder != 0 {
+		// Legacy test seed: contender already owns the default lock(s).
+		if p.key != 0 {
+			p.holders[p.key] = p.holder
+			p.depths[p.key] = p.depth
+		} else {
+			p.holders[scanLockKey] = p.holder
+			p.depths[scanLockKey] = p.depth
+			p.holders[reconcileLockKey] = p.holder
+			p.depths[reconcileLockKey] = p.depth
+		}
+	}
+}
+
+func (p *scannerMockPG) activeHolderLocked() (int, int) {
+	if p.holders == nil {
+		return p.holder, p.depth
+	}
+	// Prefer scanLockKey / explicit key, else any held key.
+	if p.key != 0 {
+		return p.holders[p.key], p.depths[p.key]
+	}
+	if h := p.holders[scanLockKey]; h != 0 {
+		return h, p.depths[scanLockKey]
+	}
+	for k, h := range p.holders {
+		if h != 0 {
+			return h, p.depths[k]
+		}
+	}
+	return 0, 0
 }
 
 type scannerPGReply struct {
@@ -83,6 +136,12 @@ func (c *scannerPGConn) Close() error {
 	c.pg.mu.Lock()
 	defer c.pg.mu.Unlock()
 	c.pg.closed = append(c.pg.closed, c.session)
+	for k, h := range c.pg.holders {
+		if h == c.session {
+			delete(c.pg.holders, k)
+			delete(c.pg.depths, k)
+		}
+	}
 	if c.pg.holder == c.session {
 		c.pg.holder, c.pg.depth = 0, 0
 	}
@@ -94,25 +153,34 @@ func (c *scannerPGConn) QueryContext(ctx context.Context, query string, args []d
 		return nil, err
 	}
 	if strings.Contains(query, "pg_try_advisory_lock") || strings.Contains(query, "pg_advisory_unlock") {
-		// Keep these literals independent of scanLockKey to catch a wrong key.
-		wantKey := int64(0x43525950544f5343)
-		if c.pg.key != 0 {
-			wantKey = c.pg.key
+		if len(args) != 1 {
+			return nil, fmt.Errorf("unexpected scanner advisory key: %v", args)
 		}
-		if len(args) != 1 || args[0].Value != wantKey {
+		gotKey, ok := args[0].Value.(int64)
+		if !ok {
+			return nil, fmt.Errorf("unexpected scanner advisory key: %v", args)
+		}
+		if c.pg.key != 0 {
+			if gotKey != c.pg.key {
+				return nil, fmt.Errorf("unexpected scanner advisory key: %v", args)
+			}
+		} else if !validDefaultScannerKeys[gotKey] {
 			return nil, fmt.Errorf("unexpected scanner advisory key: %v", args)
 		}
 		p := c.pg
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		p.initLocksLocked()
 		event := scannerPGEvent{query: query, session: c.session, ctxErr: ctx.Err()}
 		var reply *scannerPGReply
 		var value bool
 		if strings.Contains(query, "pg_try_advisory_lock") {
 			event.step = "acquire"
-			value = p.holder == 0 || p.holder == c.session
+			curHolder := p.holders[gotKey]
+			value = curHolder == 0 || curHolder == c.session
 			if value {
-				p.holder, p.depth = c.session, p.depth+1
+				p.holders[gotKey] = c.session
+				p.depths[gotKey] = p.depths[gotKey] + 1
 			}
 			reply = p.acquire
 		} else {
@@ -120,12 +188,13 @@ func (c *scannerPGConn) QueryContext(ctx context.Context, query string, args []d
 			if deadline, ok := ctx.Deadline(); ok {
 				event.cleanupBudget = time.Until(deadline)
 			}
-			value = p.holder == c.session
+			value = p.holders[gotKey] == c.session
 			reply = p.release
 			if value && reply == nil {
-				p.depth--
-				if p.depth == 0 {
-					p.holder = 0
+				p.depths[gotKey]--
+				if p.depths[gotKey] == 0 {
+					delete(p.holders, gotKey)
+					delete(p.depths, gotKey)
 				}
 			}
 		}
@@ -178,7 +247,28 @@ func (c *scannerPGConn) work(ctx context.Context, step, query string) error {
 	p := c.pg
 	p.mu.Lock()
 	p.events = append(p.events, scannerPGEvent{step: step, query: query, session: c.session, ctxErr: ctx.Err()})
-	protected := p.holder != 0 && p.holder != c.session && p.depth == 1
+	protected := false
+	if step == "pending" || step == "recheck" {
+		wantKey := reconcileLockKey
+		if p.key != 0 {
+			wantKey = p.key
+		}
+		h := p.holders[wantKey]
+		protected = h != 0 && h != c.session && p.depths[wantKey] == 1
+	} else {
+		for k, h := range p.holders {
+			if p.key != 0 && k != p.key {
+				continue
+			}
+			if p.key == 0 && k == reconcileLockKey {
+				continue
+			}
+			if h != 0 && h != c.session && p.depths[k] == 1 {
+				protected = true
+				break
+			}
+		}
+	}
 	p.mu.Unlock()
 	if !protected {
 		return fmt.Errorf("%s ran without a lock on a separate session", step)
@@ -214,7 +304,8 @@ func (r *scannerPGRows) Next(dest []driver.Value) error {
 func (p *scannerMockPG) snapshot() (int, int, []scannerPGEvent, []int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.holder, p.depth, append([]scannerPGEvent(nil), p.events...), append([]int(nil), p.closed...)
+	holder, depth := p.activeHolderLocked()
+	return holder, depth, append([]scannerPGEvent(nil), p.events...), append([]int(nil), p.closed...)
 }
 
 func scannerLockFixture(t *testing.T, pg *scannerMockPG) (*Worker, *rpcFixture) {
@@ -256,7 +347,7 @@ func scannerAssertIdle(t *testing.T, w *Worker, pg *scannerMockPG, discarded boo
 	if holder != 0 || depth != 0 || stats.InUse != 0 {
 		t.Fatalf("leaked session lock: holder=%d depth=%d stats=%+v", holder, depth, stats)
 	}
-	if discarded && (len(closed) != 1 || closed[0] != 1 || stats.OpenConnections != stats.Idle) {
+	if discarded && (len(closed) == 0 || stats.OpenConnections != stats.Idle) {
 		t.Fatalf("uncertain lock session was not discarded: closed=%v stats=%+v", closed, stats)
 	}
 	if !discarded && len(closed) != 0 {
@@ -268,10 +359,10 @@ func TestScannerScanAllHoldsDedicatedSessionThroughCursor(t *testing.T) {
 	pg := &scannerMockPG{}
 	w, f := scannerLockFixture(t, pg)
 	w.scanAll(t.Context())
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 	scannerAssertIdle(t, w, pg, false)
 	_, _, events, _ := pg.snapshot()
-	if events[0].session != events[len(events)-1].session || w.db.Stats().OpenConnections != 2 {
+	if events[0].session != events[3].session || events[4].session != events[7].session || w.db.Stats().OpenConnections != 2 {
 		t.Fatalf("lock was not pinned to its own session: events=%+v stats=%+v", events, w.db.Stats())
 	}
 	if f.callCount("eth_getLogs") != 1 {
@@ -339,7 +430,7 @@ func TestScannerScanAllDiscardsUnknownAcquireSession(t *testing.T) {
 			pg := &scannerMockPG{acquire: &tt.reply}
 			w, f := scannerLockFixture(t, pg)
 			w.scanAll(t.Context())
-			scannerAssertSteps(t, pg, "acquire")
+			scannerAssertSteps(t, pg, "acquire", "acquire")
 			scannerAssertIdle(t, w, pg, true)
 			if w.db.Stats().OpenConnections != 0 || f.callCount("eth_chainId") != 0 {
 				t.Fatal("failed acquire pooled the session or started scanning")
@@ -364,7 +455,7 @@ func TestScannerScanAllDiscardsFailedReleaseSession(t *testing.T) {
 			pg := &scannerMockPG{release: &tt.reply}
 			w, _ := scannerLockFixture(t, pg)
 			w.scanAll(t.Context())
-			scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+			scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 			scannerAssertIdle(t, w, pg, true)
 			if w.db.Stats().OpenConnections != 1 {
 				t.Fatal("lock session survived or business session was discarded")
@@ -384,7 +475,7 @@ func TestScannerScanAllCancellationStillUnlocksWithFiveSecondContext(t *testing.
 	}}
 	w, _ := scannerLockFixture(t, pg)
 	w.scanAll(ctx)
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "release")
 	scannerAssertIdle(t, w, pg, false)
 	_, _, events, _ := pg.snapshot()
 	release := events[len(events)-1]
@@ -472,7 +563,13 @@ func TestScannerScanAllMultipleWorkersOnlyOwnerPerformsWork(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("owner did not reach the protected step")
 			}
-			second.scanAll(ctx)
+			if blockedStep == "pending" || blockedStep == "recheck" {
+				if err := second.runLockedReconcile(ctx); !errors.Is(err, ErrScanBusy) {
+					t.Fatalf("contender reconcile did not hit lock contention: %v", err)
+				}
+			} else {
+				second.scanAll(ctx)
+			}
 			holder, depth, events, _ := pg.snapshot()
 			if holder == 0 || depth != 1 || events[len(events)-1].step != "acquire" || secondRPC.callCount("eth_chainId") != 0 {
 				t.Fatalf("contender performed work: holder=%d depth=%d events=%+v", holder, depth, events)

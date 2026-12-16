@@ -31,7 +31,7 @@ func TestWorkerAcquiresAndReleasesTheConfiguredAdvisoryLock(t *testing.T) {
 	if err := w.RunOnce(t.Context()); err != nil {
 		t.Fatalf("the mock rejects any key but the guard's: %v", err)
 	}
-	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "pending", "recheck", "release")
+	scannerAssertSteps(t, pg, "acquire", "load cursor", "save cursor", "release", "acquire", "pending", "recheck", "release")
 	scannerAssertIdle(t, w, pg, false)
 
 	// and a default worker against a mock that wants the guard key is rejected,

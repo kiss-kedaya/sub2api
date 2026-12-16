@@ -77,7 +77,8 @@ func TestHeadObservationPersistsSuccessfulBatchesDespiteRateLimit(t *testing.T) 
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			Method string `json:"method"`
+			Method string          `json:"method"`
+			Params []getLogsParams `json:"params"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("invalid RPC request: %v", err)
@@ -93,6 +94,11 @@ func TestHeadObservationPersistsSuccessfulBatchesDespiteRateLimit(t *testing.T) 
 		if request.Method != "eth_getLogs" {
 			t.Errorf("invalid RPC request: %q", request.Method)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(request.Params) == 1 && len(request.Params[0].Topics) < 3 {
+			// Force fail-safe fallback from unfiltered getLogs to sharded address batches.
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
 		call := calls.Add(1)

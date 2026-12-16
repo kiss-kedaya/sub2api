@@ -63,9 +63,16 @@ const (
 	// rotationMaxWait is how long a call waits for an endpoint's turn while the pool
 	// still has another endpoint to try (see the header comment).
 	rotationMaxWait = 250 * time.Millisecond
-	// rateFloor keeps a throttled endpoint probed (one call per two seconds) so it
-	// can be seen recovering.
-	rateFloor = 0.5
+	// rateFloor keeps a throttled endpoint probed (two calls per second -> 500ms
+	// per token) so it stays well inside limiterMaxWait (2s) and reconcileRPCBudget
+	// (2s, half-deadline 1s) and can actually recover instead of self-deadlocking
+	// on local 429 rejections.
+	rateFloor = 2.0
+	// idleRateRecoveryDelay allows an endpoint that was throttled and then skipped
+	// by rotation to resume recovering after a quiet stretch with no 429s, instead
+	// of remaining pinned at rateFloor indefinitely until a call happens to slip
+	// through. Must stay well above short Retry-After follow-up probes.
+	idleRateRecoveryDelay = 30 * time.Second
 	// rateRecoverySpan is how long a stretch of answers takes to climb from zero
 	// back to the ceiling, additively: ceiling/60 per second.
 	rateRecoverySpan = 60 * time.Second
@@ -158,11 +165,28 @@ func newEndpointTraffic(host string, ceiling float64, clock func() time.Time, si
 
 // advanceLocked adds the tokens earned since the last call. Nothing is earned
 // while a Retry-After is in force, so the burst that piled up during the wait is
-// not released the moment it ends.
+// not released the moment it ends. After an extended quiet stretch past both
+// Retry-After and the last 429 cut, idle recovery also nudges a previously
+// throttled rate back towards the ceiling so skipped endpoints do not stay
+// trapped at rateFloor forever.
 func (e *endpointTraffic) advanceLocked(now time.Time) {
 	from := e.refilledAt
 	if e.blockedUntil.After(from) {
 		from = e.blockedUntil
+	}
+	if e.rate < e.ceiling && !now.Before(e.blockedUntil) && !e.lastCut.IsZero() {
+		quietAnchor := e.lastRaise
+		if e.lastCut.After(quietAnchor) {
+			quietAnchor = e.lastCut
+		}
+		if e.blockedUntil.After(quietAnchor) {
+			quietAnchor = e.blockedUntil
+		}
+		if idleElapsed := now.Sub(quietAnchor); idleElapsed > idleRateRecoveryDelay {
+			recoverSec := (idleElapsed - idleRateRecoveryDelay).Seconds()
+			e.rate = math.Min(e.ceiling, e.rate+e.ceiling*recoverSec/rateRecoverySpan.Seconds())
+			e.lastRaise = now
+		}
 	}
 	if now.After(from) {
 		e.tokens = math.Min(rateBurst, e.tokens+e.rate*now.Sub(from).Seconds())
