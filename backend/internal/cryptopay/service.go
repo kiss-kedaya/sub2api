@@ -365,6 +365,37 @@ type Service struct {
 	sharedDrainChains    []string
 	sharedAddrCache      sharedChainAddrCache
 	configCheckedAt      time.Time
+	// userVerify holds per-user throttling, negative cache and singleflight
+	// state for self-service txHash verification. Zero value is ready to use.
+	userVerify userTxVerifyState
+	// onUserCredited notifies process-local caches (e.g. /api/v1/auth/me) the
+	// instant a deposit credits so balance reads never wait for a TTL expiry.
+	onUserCreditedMu sync.RWMutex
+	onUserCredited   func(userID int64)
+}
+
+// SetOnUserCredited registers an optional non-blocking hook fired whenever a
+// user's deposit credits (provisional or final) so local profile/balance caches
+// can invalidate immediately.
+func (s *Service) SetOnUserCredited(fn func(userID int64)) {
+	if s == nil {
+		return
+	}
+	s.onUserCreditedMu.Lock()
+	s.onUserCredited = fn
+	s.onUserCreditedMu.Unlock()
+}
+
+func (s *Service) notifyUserCredited(userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	s.onUserCreditedMu.RLock()
+	fn := s.onUserCredited
+	s.onUserCreditedMu.RUnlock()
+	if fn != nil {
+		fn(userID)
+	}
 }
 
 // NewService builds the facade and starts the scan worker when enabled.
@@ -682,6 +713,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	led.SetUnmatchedNotifier(unmatchedNotifier)
 	led.SetCreditedNotifier(func(_ context.Context, t scanner.Transfer, decimals int, userID int64, _ float64, _ bool) {
+		s.notifyUserCredited(userID)
 		s.mu.RLock()
 		disp := s.autoGas
 		s.mu.RUnlock()

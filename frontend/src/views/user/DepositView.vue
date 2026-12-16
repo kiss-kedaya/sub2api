@@ -198,6 +198,120 @@
               </div>
             </template>
             <div v-else-if="!current" class="deposit-view__empty">{{ t('deposit.noNetworks') }}</div>
+
+            <!-- 用户自助粘贴 txHash 秒速查账卡片（折叠内联，移动端 390px 零溢出） -->
+            <div
+              v-if="verifyChainSelectOptions.length > 0"
+              class="mt-5 rounded-xl border border-default bg-elevated/35 transition-colors"
+              data-testid="deposit-verify-tx-card"
+            >
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-elevated/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                :aria-expanded="verifyPanelOpen"
+                data-testid="deposit-verify-tx-toggle"
+                @click="toggleVerifyPanel"
+              >
+                <span class="flex min-w-0 items-start gap-2.5">
+                  <span class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
+                    <UIcon name="i-lucide-zap" class="size-4" aria-hidden="true" />
+                  </span>
+                  <span class="min-w-0">
+                    <span class="block text-sm font-semibold text-highlighted">{{ t('deposit.verifyTx.toggleTitle') }}</span>
+                    <span class="mt-0.5 block text-xs leading-relaxed text-muted">{{ t('deposit.verifyTx.toggleHint') }}</span>
+                  </span>
+                </span>
+                <UIcon
+                  name="i-lucide-chevron-down"
+                  class="size-4 shrink-0 text-muted transition-transform duration-150"
+                  :class="verifyPanelOpen ? 'rotate-180' : ''"
+                  aria-hidden="true"
+                />
+              </button>
+
+              <div
+                v-if="verifyPanelOpen"
+                class="space-y-3 border-t border-default px-3.5 pb-3.5 pt-3"
+                data-testid="deposit-verify-tx-form"
+              >
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-[11.5rem_minmax(0,1fr)_auto] sm:items-end">
+                  <div class="min-w-0 space-y-1">
+                    <label class="block text-xs font-medium text-muted">{{ t('deposit.verifyTx.chainLabel') }}</label>
+                    <Select
+                      v-model="verifyChain"
+                      :options="verifyChainSelectOptions"
+                      :aria-label="t('deposit.verifyTx.chainLabel')"
+                      data-testid="deposit-verify-tx-chain"
+                      @change="onVerifyChainChange"
+                    />
+                  </div>
+                  <div class="min-w-0 space-y-1">
+                    <label for="deposit-verify-tx-hash-input" class="block text-xs font-medium text-muted">{{ t('deposit.verifyTx.hashLabel') }}</label>
+                    <UInput
+                      id="deposit-verify-tx-hash-input"
+                      v-model="verifyTxHash"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :placeholder="t('deposit.verifyTx.hashPlaceholder')"
+                      :color="verifyHashInvalid ? 'error' : 'neutral'"
+                      :highlight="verifyHashInvalid"
+                      class="w-full"
+                      :ui="{ base: 'h-10 rounded-xl font-mono text-xs sm:text-sm' }"
+                      data-testid="deposit-verify-tx-input"
+                      @keydown.enter.prevent="() => submitVerifyTx()"
+                    />
+                  </div>
+                  <UButton
+                    type="button"
+                    color="primary"
+                    icon="i-lucide-search-check"
+                    class="h-10 w-full justify-center rounded-xl px-4 whitespace-nowrap sm:w-auto"
+                    :loading="verifyingTx"
+                    :disabled="!canSubmitVerifyTx"
+                    data-testid="deposit-verify-tx-submit"
+                    @click="() => submitVerifyTx()"
+                  >
+                    {{ verifyingTx ? t('deposit.verifyTx.verifying') : t('deposit.verifyTx.submit') }}
+                  </UButton>
+                </div>
+
+                <p
+                  v-if="verifyHashInvalid"
+                  class="text-xs text-error"
+                  role="alert"
+                  data-testid="deposit-verify-tx-validation"
+                >
+                  {{ t('deposit.verifyTx.invalidHash') }}
+                </p>
+
+                <UAlert
+                  v-if="verifyError"
+                  role="alert"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :description="verifyError"
+                  data-testid="deposit-verify-tx-error"
+                />
+
+                <div
+                  v-if="verifyResult"
+                  role="status"
+                  aria-live="polite"
+                  class="flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-xs leading-relaxed transition-colors"
+                  :class="verifyResultCardClass"
+                  :data-status="verifyResult.status"
+                  data-testid="deposit-verify-tx-result"
+                >
+                  <UIcon :name="verifyResultIcon" class="mt-0.5 size-4 shrink-0" :class="verifyResultIconClass" aria-hidden="true" />
+                  <div class="min-w-0 flex-1 space-y-0.5">
+                    <p class="font-semibold text-highlighted break-words">{{ verifyResultTitle }}</p>
+                    <p class="text-muted break-words">{{ verifyResultDescription }}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
           </section>
 
           <aside class="card deposit-view__guide">
@@ -263,7 +377,7 @@
           v-if="showHdHistory"
           class="deposit-view__history"
           :title="t('deposit.history')"
-          :subtitle="canPollHistory ? (pendingRows.length ? t('deposit.autoRefreshPending') : t('deposit.autoRefresh')) : ''"
+          :subtitle="canPollHistory && !historyError ? (pendingRows.length ? t('deposit.autoRefreshPending') : t('deposit.autoRefresh')) : ''"
           :items="historyItems"
           :loading="showHistoryLoading"
           :skeleton-rows="3"
@@ -399,12 +513,15 @@ import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
 import DepositHistoryFilters from '@/components/deposit/DepositHistoryFilters.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import TransactionListCard from '@/components/common/TransactionListCard.vue'
 import type { TransactionItem, TransactionStatus, TransactionTone } from '@/components/common/transactionList'
 import {
-  getDepositHistory, getDepositInfo, getDepositNetworkStatus,
+  getDepositHistory, getDepositInfo, getDepositNetworkStatus, verifyUserDepositTx,
   type DepositChain, type DepositInfo, type DepositNetworkState, type DepositNetworkStatus, type DepositRecord,
+  type VerifyUserDepositTxResult,
 } from '@/api/crypto'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
@@ -421,7 +538,7 @@ import { useAuthStore } from '@/stores/auth'
 import { explorerTxURL } from '@/utils/cryptoExplorer'
 import { formatBonusPercent, formatCreditRate, normalizeCreditBonusPercent } from '@/utils/cryptoRate'
 import {
-  depositTransferIdentity, findNewDepositKeys, isSameDepositHistory, uniqueDepositRowKeys,
+  findNewDepositKeys, isSameDepositHistory, uniqueDepositRowKeys,
 } from '@/utils/depositHistorySync'
 import { depositRevokeReasonCopy } from '@/utils/depositRevoke'
 import { supportContactHref } from '@/utils/depositSupport'
@@ -460,11 +577,15 @@ const riskAckActive = computed(
   () => !keyRotationRequired.value && Boolean(keyRotationStatus.value?.risk_ack_expires_at)
 )
 
-// A transfer can be mined between two reads, so the page keeps one cadence
-// whether or not anything is already confirming. Five seconds is short enough
-// that a fresh deposit appears without a manual refresh, while hidden tabs and
-// unmounted views schedule nothing.
-const HISTORY_POLL_MS = 5000
+// Adaptive polling cadence: 1.5s while a transfer is confirming or within 90s
+// after copying the address / submitting a txHash lookup, then settles back to
+// 5s idle. Hidden tabs pause completely; transient errors back off smoothly and
+// resume automatically once the backend recovers.
+const HISTORY_POLL_FAST_MS = 1500
+const HISTORY_POLL_IDLE_MS = 5000
+const FAST_POLL_BOOST_MS = 90_000
+const HISTORY_ERROR_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000] as const
+const VERIFY_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/
 const FRESH_HIGHLIGHT_MS = 2400
 const PENDING_SUMMARY_LIMIT = 3
 // The history endpoint returns the most recent 50 rows and is not paginated;
@@ -558,15 +679,246 @@ watch(
 )
 
 const canPollHistory = computed(() =>
-  !depositBlocked.value && !loading.value && hdEnabled.value && activeDepositMode.value === 'hd' && !historyError.value
+  !depositBlocked.value && !loading.value && hdEnabled.value && activeDepositMode.value === 'hd'
 )
 let disposed = false
 let historyInFlight = false
+let historyConsecutiveErrors = 0
+let fastPollUntil = 0
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 let copiedTxTimer: ReturnType<typeof setTimeout> | null = null
 const freshTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const qrCanvas = ref<HTMLCanvasElement | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+// Track already-announced credited/provisional rows so 0-conf instant credits
+// fire toast + forced balance refresh immediately without duplicating when
+// they later promote from provisional -> credited.
+const announcedCreditKeys = new Set<string>()
+const announcedVerifyTxHashes = new Set<string>()
+const knownDepositStatuses = new Map<string, string>()
+
+function seedKnownDepositState(list: readonly DepositRecord[]) {
+  announcedCreditKeys.clear()
+  knownDepositStatuses.clear()
+  const keys = uniqueDepositRowKeys(list)
+  for (let i = 0; i < list.length; i++) {
+    const row = list[i]
+    const key = keys[i]
+    knownDepositStatuses.set(key, row.status)
+    if ((row.status === 'provisional' || row.status === 'credited') && row.tx_hash) {
+      announcedCreditKeys.add(key)
+    }
+  }
+}
+
+if (cachedHistory) {
+  seedKnownDepositState(cachedHistory)
+}
+
+// ---- 用户自助粘贴 txHash 查账 ----
+const verifyPanelOpen = ref(false)
+const verifyChain = ref<string>(cachedInfo?.chains?.find(c => c.chain !== 'solana')?.chain ?? '')
+const verifyChainCustomized = ref(false)
+const verifyTxHash = ref('')
+const verifyingTx = ref(false)
+const verifyError = ref('')
+const verifyResult = ref<VerifyUserDepositTxResult | null>(null)
+
+const verifyChainSelectOptions = computed<SelectOption[]>(() =>
+  (info.value?.chains ?? [])
+    .filter(c => c.chain !== 'solana')
+    .map(c => ({ value: c.chain, label: chainLabel(c.chain) }))
+)
+
+const trimmedVerifyTxHash = computed(() => verifyTxHash.value.trim())
+const verifyHashValid = computed(() => VERIFY_TX_HASH_RE.test(trimmedVerifyTxHash.value) && !/^0x0{64}$/i.test(trimmedVerifyTxHash.value))
+const verifyHashInvalid = computed(() => trimmedVerifyTxHash.value.length > 0 && !verifyHashValid.value)
+const canSubmitVerifyTx = computed(() =>
+  Boolean(!verifyingTx.value && verifyChain.value && verifyHashValid.value)
+)
+
+function toggleVerifyPanel() {
+  verifyPanelOpen.value = !verifyPanelOpen.value
+  if (verifyPanelOpen.value && !verifyChain.value) {
+    verifyChain.value = String(verifyChainSelectOptions.value[0]?.value ?? '')
+  }
+}
+
+function onVerifyChainChange() {
+  verifyChainCustomized.value = true
+  verifyError.value = ''
+}
+
+watch(
+  [selectedChain, verifyChainSelectOptions],
+  ([activeChain, options]) => {
+    const allowed = new Set(options.map(opt => String(opt.value)))
+    if (!options.length) {
+      verifyChain.value = ''
+      return
+    }
+    if (!verifyChainCustomized.value && activeChain && allowed.has(activeChain)) {
+      verifyChain.value = activeChain
+      return
+    }
+    if (!verifyChain.value || !allowed.has(verifyChain.value)) {
+      verifyChain.value = String(options[0].value)
+    }
+  },
+  { immediate: true }
+)
+
+const verifyResultCardClass = computed(() => {
+  switch (verifyResult.value?.status) {
+    case 'credited':
+    case 'already_credited':
+      return 'border-success/35 bg-success/10'
+    case 'provisional':
+      return 'border-primary/35 bg-primary/10'
+    case 'pending':
+    case 'below_min':
+    case 'above_max':
+      return 'border-warning/35 bg-warning/10'
+    default:
+      return 'border-default bg-default'
+  }
+})
+
+const verifyResultIcon = computed(() => {
+  switch (verifyResult.value?.status) {
+    case 'credited':
+    case 'already_credited':
+      return 'i-lucide-circle-check'
+    case 'provisional':
+      return 'i-lucide-zap'
+    case 'pending':
+      return 'i-lucide-clock-3'
+    case 'below_min':
+    case 'above_max':
+      return 'i-lucide-triangle-alert'
+    default:
+      return 'i-lucide-info'
+  }
+})
+
+const verifyResultIconClass = computed(() => {
+  switch (verifyResult.value?.status) {
+    case 'credited':
+    case 'already_credited':
+      return 'text-success'
+    case 'provisional':
+      return 'text-primary'
+    case 'pending':
+    case 'below_min':
+    case 'above_max':
+      return 'text-warning'
+    default:
+      return 'text-muted'
+  }
+})
+
+const verifyResultTitle = computed(() => {
+  const res = verifyResult.value
+  if (!res) return ''
+  switch (res.status) {
+    case 'credited':
+      return t('deposit.verifyTx.statusCreditedTitle', { amount: fmtCredited(res.credited ?? 0) })
+    case 'provisional':
+      return t('deposit.verifyTx.statusProvisionalTitle', { amount: fmtCredited(res.credited ?? 0) })
+    case 'already_credited':
+      return t('deposit.verifyTx.statusAlreadyCreditedTitle', { amount: fmtCredited(res.credited ?? 0) })
+    case 'pending':
+      return t('deposit.verifyTx.statusPendingTitle')
+    case 'below_min':
+      return t('deposit.verifyTx.statusBelowMinTitle', { min: res.min_amount ?? info.value?.min_amount ?? 0 })
+    case 'above_max':
+      return t('deposit.verifyTx.statusAboveMaxTitle')
+    default:
+      return t('deposit.verifyTx.statusNotFoundTitle')
+  }
+})
+
+const verifyResultDescription = computed(() => {
+  const res = verifyResult.value
+  if (!res) return ''
+  const rawAmount = res.amount || '—'
+  const token = res.token || 'USDT'
+  const network = chainLabel(res.chain)
+  const done = res.confirmations ?? 0
+  const required = res.required_confirmations ?? 0
+  switch (res.status) {
+    case 'credited':
+      return t('deposit.verifyTx.statusCreditedDesc', { rawAmount, token, network })
+    case 'provisional':
+      return t('deposit.verifyTx.statusProvisionalDesc', { rawAmount, token, done, required })
+    case 'already_credited':
+      return t('deposit.verifyTx.statusAlreadyCreditedDesc', { rawAmount, token })
+    case 'pending':
+      return t('deposit.verifyTx.statusPendingDesc', { rawAmount, token, done, required })
+    case 'below_min':
+      return t('deposit.verifyTx.statusBelowMinDesc', { rawAmount, token })
+    case 'above_max':
+      return t('deposit.verifyTx.statusAboveMaxDesc', { rawAmount, token })
+    default:
+      return t('deposit.verifyTx.statusNotFoundDesc')
+  }
+})
+
+function extractVerifyRateLimitSeconds(error: unknown): number | null {
+  if (!error || typeof error !== 'object') return null
+  const errObj = error as { status?: number; metadata?: Record<string, unknown>; response?: { status?: number; data?: { metadata?: Record<string, unknown> } } }
+  const status = errObj.status ?? errObj.response?.status
+  if (status !== 429) return null
+  const raw = errObj.metadata?.retry_after_seconds ?? errObj.response?.data?.metadata?.retry_after_seconds
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : 3
+}
+
+async function submitVerifyTx() {
+  if (!canSubmitVerifyTx.value || depositBlocked.value) return
+  verifyError.value = ''
+  verifyResult.value = null
+  verifyingTx.value = true
+  boostHistoryPolling()
+  try {
+    const res = await verifyUserDepositTx({
+      chain: verifyChain.value,
+      tx_hash: trimmedVerifyTxHash.value,
+    })
+    if (disposed) return
+    verifyResult.value = res
+    if (res.status === 'credited' || res.status === 'provisional' || res.status === 'already_credited') {
+      invalidateViewCache('user:billing')
+      invalidateViewCache('user:dashboard')
+      if (res.status === 'credited' || res.status === 'provisional') {
+        const txKey = `${res.chain}:${res.tx_hash.toLowerCase()}`
+        announcedVerifyTxHashes.add(txKey)
+        if (typeof res.credited === 'number' && Number.isFinite(res.credited) && res.credited > 0) {
+          appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(res.credited) }))
+        }
+      }
+      void authStore.refreshUser({ force: true }).catch(() => undefined)
+      void refreshHistory()
+    } else if (res.status === 'pending' || res.status === 'below_min' || res.status === 'above_max') {
+      void refreshHistory()
+    }
+  } catch (error) {
+    if (disposed) return
+    if (isKeyRotationRequiredError(error)) {
+      keyRotationDenied.value = true
+      invalidateViewCache('user:deposit')
+      return
+    }
+    const retryAfter = extractVerifyRateLimitSeconds(error)
+    if (retryAfter !== null) {
+      verifyError.value = t('deposit.verifyTx.rateLimited', { seconds: retryAfter })
+    } else {
+      verifyError.value = extractApiErrorMessage(error, t('deposit.verifyTx.failed'))
+    }
+  } finally {
+    if (!disposed) verifyingTx.value = false
+  }
+}
 
 const current = computed(() => info.value?.chains.find((c) => c.chain === selectedChain.value))
 const networkStatuses = shallowRef<DepositNetworkStatus[]>(
@@ -984,6 +1336,7 @@ async function copyAddress() {
   copyError.value = false
   if (await copyToClipboard(current.value.address)) {
     copied.value = true
+    boostHistoryPolling()
     if (copyTimer) clearTimeout(copyTimer)
     copyTimer = setTimeout(() => (copied.value = false), 1800)
   } else {
@@ -1014,10 +1367,6 @@ async function renderQR() {
   }
 }
 
-function depositKey(row: DepositRecord): string {
-  return depositTransferIdentity(row)
-}
-
 function clearFreshRecords() {
   for (const timer of freshTimers.values()) clearTimeout(timer)
   freshTimers.clear()
@@ -1042,16 +1391,62 @@ function markFreshRecords(keys: string[]) {
   freshRecordIds.value = next
 }
 
-// A deposit that was confirming on the last read and is credited now has just
-// landed: tell the user and reload the balance shown in the header.
-function announceCredited(previous: DepositRecord[], next: DepositRecord[]) {
-  const wasPending = new Set(previous.filter(r => r.status === 'pending' && r.tx_hash).map(depositKey))
-  const landed = next.filter(r => r.status === 'credited' && r.tx_hash && wasPending.has(depositKey(r)))
-  if (!landed.length) return
+// Detect any newly credited or provisionally credited deposit (including 0-conf
+// instant credits and transfers that landed without first appearing as pending),
+// dedupe via announcedCreditKeys so provisional -> credited never double-toasts,
+// and immediately force-refresh /api/v1/auth/me?fresh=1 so the header balance updates.
+function announceCredited(next: DepositRecord[]) {
+  const nextKeys = uniqueDepositRowKeys(next)
+  const landed: DepositRecord[] = []
+  let balanceStateChanged = false
+  for (let i = 0; i < next.length; i++) {
+    const row = next[i]
+    const key = nextKeys[i]
+    const prevStatus = knownDepositStatuses.get(key)
+    if ((row.status === 'provisional' || row.status === 'credited') && row.tx_hash) {
+      if (!announcedCreditKeys.has(key)) {
+        announcedCreditKeys.add(key)
+        landed.push(row)
+        balanceStateChanged = true
+      }
+    } else if (row.status === 'revoked' && (prevStatus === 'provisional' || prevStatus === 'credited')) {
+      balanceStateChanged = true
+    }
+  }
+  knownDepositStatuses.clear()
+  for (let i = 0; i < next.length; i++) {
+    knownDepositStatuses.set(nextKeys[i], next[i].status)
+  }
+  if (!balanceStateChanged) return
   invalidateViewCache('user:billing')
   invalidateViewCache('user:dashboard')
-  for (const r of landed.filter(hasKnownCredit)) appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(r.credited) }))
+  for (const r of landed.filter(hasKnownCredit)) {
+    const txKey = `${r.chain}:${r.tx_hash.toLowerCase()}`
+    if (announcedVerifyTxHashes.has(txKey)) continue
+    appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(r.credited) }))
+  }
   void authStore.refreshUser({ force: true }).catch(() => undefined)
+}
+
+function hasActiveConfirmingHistory(): boolean {
+  return history.value.some(r => r.status === 'pending' || r.status === 'confirming')
+}
+
+function nextHistoryPollDelayMs(): number {
+  if (historyConsecutiveErrors > 0) {
+    return HISTORY_ERROR_BACKOFF_MS[Math.min(historyConsecutiveErrors - 1, HISTORY_ERROR_BACKOFF_MS.length - 1)]
+  }
+  if (hasActiveConfirmingHistory() || Date.now() < fastPollUntil) {
+    return HISTORY_POLL_FAST_MS
+  }
+  return HISTORY_POLL_IDLE_MS
+}
+
+function boostHistoryPolling(durationMs = FAST_POLL_BOOST_MS) {
+  fastPollUntil = Math.max(fastPollUntil, Date.now() + durationMs)
+  if (!disposed && canPollHistory.value && document.visibilityState !== 'hidden' && !historyInFlight) {
+    schedulePoll()
+  }
 }
 
 function stopPolling() {
@@ -1062,7 +1457,7 @@ function stopPolling() {
 function schedulePoll() {
   stopPolling()
   if (disposed || !canPollHistory.value || document.visibilityState === 'hidden') return
-  pollTimer = setTimeout(() => void refreshHistory(), HISTORY_POLL_MS)
+  pollTimer = setTimeout(() => void refreshHistory(), nextHistoryPollDelayMs())
 }
 
 async function refreshHistory(options: { manual?: boolean } = {}) {
@@ -1083,11 +1478,17 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
     setViewCache(DEPOSIT_HISTORY_CACHE_KEY, next, { generation: cacheGen })
     const hadLoaded = historyLoadedOnce.value
     historyLoadedOnce.value = true
+    historyConsecutiveErrors = 0
     if (historyError.value) historyError.value = false
+    if (!hadLoaded) {
+      seedKnownDepositState(next)
+      history.value = next
+      return
+    }
     // 后台检测若无新增记录也无状态变化，不替换数组引用，避免无意义重绘和页面抖动。
-    if (hadLoaded && isSameDepositHistory(history.value, next)) return
-    const addedKeys = hadLoaded ? findNewDepositKeys(history.value, next) : []
-    announceCredited(history.value, next)
+    if (isSameDepositHistory(history.value, next)) return
+    const addedKeys = findNewDepositKeys(history.value, next)
+    announceCredited(next)
     history.value = next
     if (addedKeys.length) markFreshRecords(addedKeys)
   } catch (error) {
@@ -1097,6 +1498,7 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
       invalidateViewCache('user:deposit')
     } else {
       historyError.value = true
+      historyConsecutiveErrors = Math.min(historyConsecutiveErrors + 1, HISTORY_ERROR_BACKOFF_MS.length)
     }
   } finally {
     historyInFlight = false
@@ -1154,10 +1556,12 @@ async function refreshNetworkStatuses() {
 }
 
 // Window focus is the cheapest signal that the user came back to the page, so
-// the badge is re-read once without a poll. Failures stay silent.
+// re-read network status and deposit history immediately (catching any newly
+// landed 0-conf or finalized deposit without waiting for the next poll tick).
 function onWindowFocus() {
   if (document.visibilityState === 'hidden') return
   void refreshNetworkStatuses()
+  if (canPollHistory.value) void refreshHistory()
 }
 
 function resetNetworkStatuses() {
@@ -1273,6 +1677,13 @@ watch(depositBlocked, (blocked) => {
     stopRateRefresh()
     resetNetworkStatuses()
     clearFreshRecords()
+    announcedCreditKeys.clear()
+    announcedVerifyTxHashes.clear()
+    knownDepositStatuses.clear()
+    historyConsecutiveErrors = 0
+    fastPollUntil = 0
+    verifyResult.value = null
+    verifyError.value = ''
     historyLoadedOnce.value = false
     history.value = []
   } else {

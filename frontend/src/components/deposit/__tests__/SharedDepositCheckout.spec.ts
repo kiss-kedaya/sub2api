@@ -135,15 +135,15 @@ describe('SharedDepositCheckout', () => {
     await wrapper.get('[data-testid="shared-pay-copy-address"]').trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(pendingOrder.receive_address)
 
-    // 4s poll -> confirming -> 4s poll -> paid
+    // Adaptive active polling: 2s pending -> confirming -> 1.5s confirming -> paid
     mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'confirming', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 2, required_confirmations: 3 }))
-    await vi.advanceTimersByTimeAsync(4000)
+    await vi.advanceTimersByTimeAsync(2000)
     await flushPromises()
     expect(wrapper.get('[data-testid="shared-pay-confirm-progress"]').text()).toContain('67%')
     expect(wrapper.get('[data-testid="shared-pay-cancel-btn"]').attributes('disabled')).toBeDefined()
 
     mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'paid', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 3, required_confirmations: 3, paid_at: new Date().toISOString() }))
-    await vi.advanceTimersByTimeAsync(4000)
+    await vi.advanceTimersByTimeAsync(1500)
     await flushPromises()
     expect(wrapper.find('[data-testid="shared-pay-success"]').exists()).toBe(true)
     expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true })
@@ -178,7 +178,7 @@ describe('SharedDepositCheckout', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
 
-    const almostExpired = makeOrder({ expires_at: new Date(Date.now() + 2000).toISOString() })
+    const almostExpired = makeOrder({ expires_at: new Date(Date.now() + 1500).toISOString() })
     mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [almostExpired], total: 1, server_time: almostExpired.server_time })
     mocks.getSharedDepositOrder.mockResolvedValueOnce(almostExpired)
 
@@ -188,7 +188,7 @@ describe('SharedDepositCheckout', () => {
     })
     await flushPromises()
 
-    await vi.advanceTimersByTimeAsync(2500)
+    await vi.advanceTimersByTimeAsync(1800)
     await flushPromises()
 
     // Must NOT mark expired locally; must show grace recheck + manual refresh and query backend
@@ -333,5 +333,31 @@ describe('SharedDepositCheckout', () => {
 
     expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(active.order_no)
     expect(wrapper.find('[data-testid="shared-create-another-active"]').exists()).toBe(false)
+  })
+
+  it('force-refreshes auth user balance immediately when initial load already contains a recently paid order', async () => {
+    const recentlyPaid = makeOrder({
+      id: 205,
+      status: 'paid',
+      tx_hash: '0x' + 'ef'.repeat(32),
+      confirmations: 3,
+      required_confirmations: 3,
+      paid_at: new Date().toISOString(),
+    })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({
+      items: [recentlyPaid],
+      total: 1,
+      server_time: recentlyPaid.server_time,
+    })
+
+    mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true })
+    // Silent initial balance sync must not emit a redundant paid toast for an already-completed order.
+    expect(mocks.showSuccess).not.toHaveBeenCalled()
   })
 })

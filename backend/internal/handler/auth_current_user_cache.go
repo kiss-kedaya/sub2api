@@ -21,6 +21,54 @@ const authCurrentUserCacheOffEnv = "AUTH_ME_CACHE_DISABLED"
 type authCurrentUserCacheEntry struct {
 	value   *currentUserResponse
 	expires time.Time
+	version uint64
+}
+
+const authCurrentUserVersionMaxEntries = 8192
+
+type authCurrentUserVersionTracker struct {
+	mu     sync.Mutex
+	seq    uint64
+	floor  uint64
+	byUser map[int64]uint64
+}
+
+var globalAuthCurrentUserVersions authCurrentUserVersionTracker
+
+func (t *authCurrentUserVersionTracker) version(userID int64) uint64 {
+	if userID <= 0 {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if v, ok := t.byUser[userID]; ok && v > t.floor {
+		return v
+	}
+	return t.floor
+}
+
+func (t *authCurrentUserVersionTracker) invalidate(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seq++
+	if t.byUser == nil {
+		t.byUser = make(map[int64]uint64, 64)
+	}
+	if len(t.byUser) >= authCurrentUserVersionMaxEntries {
+		t.floor = t.seq
+		t.byUser = make(map[int64]uint64, 64)
+	}
+	t.byUser[userID] = t.seq
+}
+
+// InvalidateCurrentUserCacheForUser immediately invalidates the short-lived
+// /api/v1/auth/me cache for one user across all AuthHandler instances in this
+// process (e.g. immediately after a crypto deposit credits).
+func InvalidateCurrentUserCacheForUser(userID int64) {
+	globalAuthCurrentUserVersions.invalidate(userID)
 }
 
 // authCurrentUserCache is a tiny process-local TTL map. It is deliberately not
@@ -44,7 +92,7 @@ func (c *authCurrentUserCache) clock() time.Time {
 	return time.Now()
 }
 
-// get returns a cached payload that has not expired yet.
+// get returns a cached payload that has not expired or been invalidated yet.
 func (c *authCurrentUserCache) get(userID int64) (*currentUserResponse, bool) {
 	if !c.enabled() {
 		return nil, false
@@ -58,18 +106,32 @@ func (c *authCurrentUserCache) get(userID int64) (*currentUserResponse, bool) {
 	if !c.clock().Before(entry.expires) {
 		return nil, false
 	}
+	if entry.version != globalAuthCurrentUserVersions.version(userID) {
+		return nil, false
+	}
 	return entry.value, true
 }
 
-// put stores a payload for the TTL window, dropping expired entries when the
-// map grows so a long-lived process cannot accumulate dead users forever.
+// put stores a payload for the TTL window using the current invalidation version.
 func (c *authCurrentUserCache) put(userID int64, value *currentUserResponse) {
+	c.putWithVersion(userID, value, globalAuthCurrentUserVersions.version(userID))
+}
+
+// putWithVersion stores a payload only if no invalidation occurred since ver
+// was snapshotted before loading the user from the database.
+func (c *authCurrentUserCache) putWithVersion(userID int64, value *currentUserResponse, ver uint64) {
 	if !c.enabled() || value == nil {
+		return
+	}
+	if ver != globalAuthCurrentUserVersions.version(userID) {
 		return
 	}
 	now := c.clock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ver != globalAuthCurrentUserVersions.version(userID) {
+		return
+	}
 	if c.entries == nil {
 		c.entries = make(map[int64]authCurrentUserCacheEntry, 64)
 	}
@@ -80,7 +142,21 @@ func (c *authCurrentUserCache) put(userID int64, value *currentUserResponse) {
 			}
 		}
 	}
-	c.entries[userID] = authCurrentUserCacheEntry{value: value, expires: now.Add(authCurrentUserCacheTTL)}
+	c.entries[userID] = authCurrentUserCacheEntry{
+		value:   value,
+		expires: now.Add(authCurrentUserCacheTTL),
+		version: ver,
+	}
+}
+
+// delete removes a single user's cached entry immediately.
+func (c *authCurrentUserCache) delete(userID int64) {
+	if c == nil || userID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	delete(c.entries, userID)
+	c.mu.Unlock()
 }
 
 // clear drops all cached /auth/me entries immediately (called when subsite state invalidates).

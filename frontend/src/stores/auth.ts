@@ -323,7 +323,7 @@ export const useAuthStore = defineStore('auth', () => {
   function refreshOnReturn(): void {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (!token.value && !cookieSession.value) return
-    refreshUser().catch((error) => {
+    refreshUser({ fresh: true }).catch((error) => {
       console.error('Refresh user on focus failed:', error)
     })
   }
@@ -805,13 +805,14 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the updated user
    * @throws Error if not authenticated or request fails
    */
-  async function refreshUser(options?: { force?: boolean; bypassInflight?: boolean }): Promise<User> {
+  async function refreshUser(options?: { force?: boolean; bypassInflight?: boolean; fresh?: boolean }): Promise<User> {
     if (!token.value && !cookieSession.value) {
       throw new Error('Not authenticated')
     }
 
     const bypassInflight = options?.bypassInflight === true
     const force = options?.force === true || bypassInflight
+    const fresh = force || options?.fresh === true
     if (!force && lastRefreshAt > 0 && Date.now() - lastRefreshAt < AUTH_REFRESH_MIN_INTERVAL && user.value) {
       return user.value
     }
@@ -824,7 +825,7 @@ export const useAuthStore = defineStore('auth', () => {
     const request = (async () => {
       userRefreshing.value = true
       try {
-        const response = force
+        const response = fresh
           ? await authAPI.getCurrentUser({ fresh: true })
           : await authAPI.getCurrentUser()
         if (gen !== refreshGeneration || (!token.value && !cookieSession.value)) {

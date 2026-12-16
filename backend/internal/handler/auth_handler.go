@@ -1342,6 +1342,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 
+	cacheVer := globalAuthCurrentUserVersions.version(subject.UserID)
 	user, err := h.userService.GetByID(reqCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1446,8 +1447,18 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 			payload.OwnedSubsiteID = &idCopy
 		}
 	}
-	h.currentUserCache.put(subject.UserID, payload)
+	h.currentUserCache.putWithVersion(subject.UserID, payload, cacheVer)
 	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
+}
+
+// InvalidateCurrentUserCacheForUser drops one user's cached /api/v1/auth/me
+// entry immediately and bumps their invalidation epoch so an in-flight read
+// cannot repopulate stale balance state.
+func (h *AuthHandler) InvalidateCurrentUserCacheForUser(userID int64) {
+	InvalidateCurrentUserCacheForUser(userID)
+	if h != nil {
+		h.currentUserCache.delete(userID)
+	}
 }
 
 // ValidatePromoCodeRequest 验证优惠码请求

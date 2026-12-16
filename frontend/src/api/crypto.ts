@@ -236,6 +236,41 @@ export async function getDepositHistory(): Promise<DepositRecord[]> {
   return data.data ?? []
 }
 
+export type VerifyUserDepositTxStatus =
+  | 'credited'
+  | 'provisional'
+  | 'pending'
+  | 'already_credited'
+  | 'not_found_yet'
+  | 'below_min'
+  | 'above_max'
+
+export interface VerifyUserDepositTxRequest {
+  chain: string
+  tx_hash: string
+}
+
+export interface VerifyUserDepositTxResult {
+  status: VerifyUserDepositTxStatus
+  chain: string
+  tx_hash: string
+  token?: string
+  amount?: string
+  credited?: number
+  provisional?: boolean
+  confirmations?: number
+  required_confirmations?: number
+  min_amount?: number
+  reason?: string
+}
+
+export async function verifyUserDepositTx(
+  payload: VerifyUserDepositTxRequest
+): Promise<VerifyUserDepositTxResult> {
+  const { data } = await apiClient.post('/crypto/deposits/verify-tx', payload)
+  return data?.data ?? data
+}
+
 export async function createSharedDepositOrder(
   payload: CreateSharedDepositOrderRequest
 ): Promise<SharedDepositOrder> {
