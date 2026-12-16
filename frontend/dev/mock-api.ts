@@ -445,7 +445,7 @@ export function createMockApi(now = new Date()) {
     const { user_email: _e, manual_confirm_note: _n, ...rest } = copy(order)
     return { ...rest, server_time: new Date().toISOString() }
   }
-  const demoVerifiedDepositHistory: Array<{
+  interface DemoDepositHistoryRecord {
     chain: string
     tx_hash: string
     token: string
@@ -458,8 +458,9 @@ export function createMockApi(now = new Date()) {
     required_confirmations?: number
     block_number?: number
     created_at: string
-  }> = []
-  const buildDemoSeededDepositHistory = () => [
+  }
+  const demoVerifiedDepositHistory: DemoDepositHistoryRecord[] = []
+  const buildDemoSeededDepositHistory = (): DemoDepositHistoryRecord[] => [
     // 0.5 ETH at the quoted $3210.12, credited at the settlement
     // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
     { chain: 'ethereum', tx_hash: '0x' + 'a1'.repeat(32), token: 'ETH', amount: '0.5', status: 'credited',
