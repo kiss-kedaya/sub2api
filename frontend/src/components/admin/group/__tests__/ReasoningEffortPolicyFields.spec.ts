@@ -44,6 +44,7 @@ describe("ReasoningEffortPolicyFields", () => {
         .findAll("[data-value]")
         .map((option) => option.attributes("data-value"));
 
+    expect(optionValues("edit-group-reasoning-max-effort")).toContain("ultra");
     expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
       "none",
     );
@@ -59,11 +60,13 @@ describe("ReasoningEffortPolicyFields", () => {
     expect(fromValues).toEqual(
       expect.arrayContaining(["none", "disabled", "off", "ultra", "*"]),
     );
+    expect(fromValues.filter((v) => v === "ultra")).toHaveLength(1);
     expect(fromValues).not.toContain("deny");
     expect(fromValues).not.toContain("remove");
     const toValues = optionValues(
       `edit-group-reasoning-${mapping.pairs[0].id}-to`,
     );
+    expect(toValues).toContain("ultra");
     expect(toValues).not.toContain("none");
     expect(toValues).toContain("remove");
     expect(toValues).toContain("deny");

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -570,4 +571,144 @@ func TestOpenAIOutboundResponseHeadersReconcileETagAndModel(t *testing.T) {
 	svc.reconcileOpenAIOutboundResponseHeaders(dstPass, makeCtx(unfilteredGroup), "gpt-6.3-astra", "gpt-6.3-astra")
 	require.Equal(t, `"raw-upstream-etag"`, dstPass.Get("X-Models-Etag"))
 	require.Equal(t, "gpt-6.3-astra", dstPass.Get("Openai-Model"))
+}
+
+func TestOpenAIStreamingUltraEffortHitsHighFirstOutputTimeout(t *testing.T) {
+	require.Equal(t, "ultra", normalizeOpenAIReasoningEffort(" ULTRA "))
+	require.Equal(t, "ultra", normalizeOpenAIReasoningEffortForModel("ultra", "gpt-6.3-astra"))
+
+	responsesBody := []byte(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"ultra"},"input":"hi"}`)
+	extracted := extractOpenAIReasoningEffortFromBody(nil, responsesBody, "gpt-6.3-astra")
+	require.NotNil(t, extracted)
+	require.Equal(t, "ultra", *extracted)
+
+	chatBody := []byte(`{"model":"gpt-6.3-astra","stream":true,"reasoning_effort":"ultra","messages":[{"role":"user","content":"hi"}]}`)
+	extractedChat := extractOpenAIReasoningEffortFromBody(nil, chatBody, "gpt-6.3-astra")
+	require.NotNil(t, extractedChat)
+	require.Equal(t, "ultra", *extractedChat)
+
+	svc := &OpenAIGatewayService{
+		cfg: &config.Config{
+			Gateway: config.GatewayConfig{
+				OpenAIFirstOutputTimeoutSeconds:           45,
+				OpenAIHighEffortFirstOutputTimeoutSeconds: 180,
+			},
+		},
+	}
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout(*extracted))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout(*extractedChat))
+}
+
+func TestAnthropicCompositeUltraMappingClampsToClaudeCatalog(t *testing.T) {
+	mappings := []ReasoningEffortMapping{{From: "high", To: "ultra"}}
+
+	// Opus 4.6 supports up to "max" -> "ultra" clamps to "max".
+	out46, changed, err := ApplyReasoningEffortPolicy(
+		[]byte(`{"model":"claude-opus-4-6","output_config":{"effort":"high"}}`),
+		"",
+		mappings,
+		"",
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "max", gjson.GetBytes(out46, "output_config.effort").String())
+
+	// Opus 4.5 supports up to "high" -> "medium" -> "ultra" clamps to "high".
+	out45, changed, err := ApplyReasoningEffortPolicy(
+		[]byte(`{"model":"claude-opus-4-5","output_config":{"effort":"medium"}}`),
+		"",
+		[]ReasoningEffortMapping{{From: "medium", To: "ultra"}},
+		"",
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "high", gjson.GetBytes(out45, "output_config.effort").String())
+
+	// Unknown future Claude model (empty catalog) still never receives "ultra".
+	outFuture, changed, err := ApplyReasoningEffortPolicy(
+		[]byte(`{"model":"claude-future-9","output_config":{"effort":"high"}}`),
+		"",
+		mappings,
+		"",
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "max", gjson.GetBytes(outFuture, "output_config.effort").String())
+
+	// Disabled thinking mapped to "ultra" also clamps via applyAnthropicActiveThinking.
+	outDisabled, changed, err := ApplyReasoningEffortPolicy(
+		[]byte(`{"model":"claude-opus-4-6","thinking":{"type":"disabled"}}`),
+		"",
+		[]ReasoningEffortMapping{{From: "disabled", To: "ultra"}},
+		"",
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "max", gjson.GetBytes(outDisabled, "output_config.effort").String())
+
+	// OpenAI route with the exact same composite mapping keeps "ultra" verbatim.
+	outOpenAI, changed, err := ApplyOpenAIReasoningEffortPolicy(
+		[]byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"high"},"input":"hi"}`),
+		"",
+		mappings,
+		"",
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "ultra", gjson.GetBytes(outOpenAI, "reasoning.effort").String())
+}
+
+func build4000EscapedAudioResponsesPayload() []byte {
+	const count = 4000
+	part := `{"type":"\u0069nput_audio","\u0069nput_audio":{"data":"UklGRgAAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=","format":"wav"}}`
+	var b bytes.Buffer
+	b.Grow(count*(len(part)+1) + 128)
+	_, _ = b.WriteString(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[`)
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			_ = b.WriteByte(',')
+		}
+		_, _ = b.WriteString(part)
+	}
+	_, _ = b.WriteString(`]}],"stream":true}`)
+	return b.Bytes()
+}
+
+func TestNormalizeOpenAIResponsesInputAudioParts_Linear4000EscapedParts(t *testing.T) {
+	body := build4000EscapedAudioResponsesPayload()
+
+	start := time.Now()
+	out, changed, err := normalizeOpenAIResponsesInputAudioParts(body)
+	elapsed := time.Since(start)
+
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.True(t, gjson.ValidBytes(out))
+	require.Equal(t, "data:audio/wav;base64,UklGRgAAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=", gjson.GetBytes(out, "input.0.content.0.audio_url").String())
+	require.False(t, gjson.GetBytes(out, "input.0.content.0.input_audio").Exists())
+	require.Equal(t, "data:audio/wav;base64,UklGRgAAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=", gjson.GetBytes(out, "input.0.content.1999.audio_url").String())
+	require.Equal(t, "data:audio/wav;base64,UklGRgAAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=", gjson.GetBytes(out, "input.0.content.3999.audio_url").String())
+	require.False(t, gjson.GetBytes(out, "input.0.content.3999.input_audio").Exists())
+	require.Less(t, elapsed, 500*time.Millisecond, "single-pass O(N) normalization of 4000 escaped audio parts must stay fast (got %v)", elapsed)
+	t.Logf("4000 escaped audio parts (%d bytes) normalized in %v", len(body), elapsed)
+
+	// Output array appearing before content array in the same item must sort spans cleanly.
+	reordered := []byte(`{"model":"gpt-6.3-astra","input":[{"output":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}],"content":[{"type":"input_audio","input_audio":{"data":"BBBB","format":"mp3"}}]}]}`)
+	outReordered, changed, err := normalizeOpenAIResponsesInputAudioParts(reordered)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.True(t, gjson.ValidBytes(outReordered))
+	require.Equal(t, "data:audio/wav;base64,AAAA", gjson.GetBytes(outReordered, "input.0.output.0.audio_url").String())
+	require.Equal(t, "data:audio/mpeg;base64,BBBB", gjson.GetBytes(outReordered, "input.0.content.0.audio_url").String())
+}
+
+func BenchmarkNormalizeOpenAIResponsesInputAudioParts4000Escaped(b *testing.B) {
+	body := build4000EscapedAudioResponsesPayload()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out, changed, err := normalizeOpenAIResponsesInputAudioParts(body)
+		if err != nil || !changed || len(out) == 0 {
+			b.Fatalf("unexpected result: changed=%v err=%v", changed, err)
+		}
+	}
 }

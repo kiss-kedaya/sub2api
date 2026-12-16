@@ -310,7 +310,7 @@ func TestCodexUsageMeHandlerModesAndInvariants(t *testing.T) {
 			Status:             service.SubscriptionStatusActive,
 			MonthlyUsageUSD:    170.25,
 			MonthlyWindowStart: &subStart,
-			ExpiresAt:          fixedNow.Add(10 * 24 * time.Hour),
+			ExpiresAt:          time.Now().UTC().Add(10 * 24 * time.Hour),
 		})
 
 		h.CodexUsageMe(c)
@@ -372,7 +372,7 @@ func TestCodexUsageMeAndSpendLimitThroughAPIKeyAuthMiddleware(t *testing.T) {
 	codexUsageMeNowFunc = func() time.Time { return fixedNow }
 	t.Cleanup(func() { codexUsageMeNowFunc = origNow })
 
-	past := fixedNow.Add(-time.Hour)
+	past := time.Now().UTC().Add(-time.Hour)
 	subsiteID := int64(42)
 	activeGroup := &service.Group{ID: 1, Name: "openai-main", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, Hydrated: true}
 	groupID := activeGroup.ID

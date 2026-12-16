@@ -502,6 +502,9 @@ func clampAnthropicEffortForModel(model, effort string) string {
 	if canonical == "" || canonical == "minimal" {
 		canonical = "low"
 	}
+	if canonical == "ultra" {
+		canonical = "max"
+	}
 	levels := claude.EffortLevelsForModel(model)
 	if len(levels) == 0 {
 		return canonical
@@ -964,6 +967,12 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 		// reasoning.effort="disabled" on GPT-6.3). Never emit "persistent" here.
 		if effective == "persistent" {
 			continue
+		}
+		// Anthropic output_config.effort does not support OpenAI's "ultra" tier;
+		// when a composite group maps or passes "ultra" to a Claude request, clamp
+		// it to the highest level supported by the target Claude model catalog.
+		if path == "output_config.effort" && effective == "ultra" {
+			effective = clampAnthropicEffortForModel(requestModel, effective)
 		}
 		if effective == original {
 			continue
