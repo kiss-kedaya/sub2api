@@ -50,7 +50,9 @@ func TestCodexClientMetadataOriginatorSync(t *testing.T) {
 			},
 		}
 		require.True(t, applyCodexAccountIdentityClientMetadataMap(reqMap, oauthAccount, 77, "codex-tui"))
-		require.Equal(t, "codex-tui", reqMap["client_metadata"].(map[string]any)["originator"])
+		cmMap, ok := reqMap["client_metadata"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "codex-tui", cmMap["originator"])
 
 		// Without client_metadata.originator -> MUST NOT add originator field.
 		bodyNoOrig := []byte(`{"model":"gpt-6.3-astra","client_metadata":{"session_id":"sess-1"}}`)

@@ -34,9 +34,8 @@ func (r *codexUsageTestUserRepo) GetByID(context.Context, int64) (*service.User,
 
 type codexUsageTestAPIKeyRepo struct {
 	service.APIKeyRepository
-	keys         map[string]*service.APIKey
-	touchCount   int
-	teamWalletFn func(context.Context, int64) (*service.AccountWallet, error)
+	keys       map[string]*service.APIKey
+	touchCount int
 }
 
 func (r *codexUsageTestAPIKeyRepo) GetByKeyForAuth(_ context.Context, rawKey string) (*service.APIKey, error) {

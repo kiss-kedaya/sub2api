@@ -2230,16 +2230,16 @@ func codexGroupModelsETagCacheKey(group *Group) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "g:%d|p:%s|pin:%t|al:%t:", group.ID, group.Platform, group.CodexModelsManifestConfig.Enabled, group.ModelAllowlistEnabled())
+	_, _ = fmt.Fprintf(&b, "g:%d|p:%s|pin:%t|al:%t:", group.ID, group.Platform, group.CodexModelsManifestConfig.Enabled, group.ModelAllowlistEnabled())
 	if group.ModelAllowlistEnabled() && len(group.ModelAllowlist.Models) > 0 {
 		for i, m := range group.ModelAllowlist.Models {
 			if i > 0 {
-				b.WriteByte(',')
+				_ = b.WriteByte(',')
 			}
-			b.WriteString(strings.ToLower(strings.TrimSpace(m)))
+			_, _ = b.WriteString(strings.ToLower(strings.TrimSpace(m)))
 		}
 	}
-	fmt.Fprintf(&b, "|sfc:%t|sd:", group.SubsiteModelsFailClosed)
+	_, _ = fmt.Fprintf(&b, "|sfc:%t|sd:", group.SubsiteModelsFailClosed)
 	if len(group.SubsiteDisabledModels) > 0 {
 		disabled := make([]string, 0, len(group.SubsiteDisabledModels))
 		for _, m := range group.SubsiteDisabledModels {
@@ -2250,9 +2250,9 @@ func codexGroupModelsETagCacheKey(group *Group) string {
 		sort.Strings(disabled)
 		for i, m := range disabled {
 			if i > 0 {
-				b.WriteByte(',')
+				_ = b.WriteByte(',')
 			}
-			b.WriteString(m)
+			_, _ = b.WriteString(m)
 		}
 	}
 	return b.String()
