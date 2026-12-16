@@ -180,9 +180,10 @@ func toSubsiteUsageLogDTO(
 	if base != nil {
 		base.UpstreamEndpoint = l.UpstreamEndpoint
 	}
-	// Defense-in-depth: never expose an account belonging to a different subsite.
-	accountOwnedOrUnscoped := l.Account == nil || l.Account.SubsiteID == nil || *l.Account.SubsiteID == subsiteID
-	if accountOwnedOrUnscoped {
+	// Defense-in-depth: never expose an account that does not belong to this subsite
+	// (including accounts reclaimed/moved back to main site with SubsiteID == nil).
+	accountOwnedBySubsite := l.Account == nil || (l.Account.SubsiteID != nil && *l.Account.SubsiteID == subsiteID)
+	if accountOwnedBySubsite {
 		if l.AccountID > 0 {
 			aid := l.AccountID
 			out.AccountID = &aid

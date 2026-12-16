@@ -3150,26 +3150,61 @@ const parseBooleanQueryFlag = (raw: unknown): boolean => {
   return false
 }
 
+let routeAppliedGroup = ''
+let routeAppliedStatus = ''
+let routeAppliedHasUpstreamBalance = false
+
 const syncRouteFilters = (shouldReload: boolean) => {
   if (!route) return
   const query = route.query as Record<string, unknown>
   const queryGroup = parseGroupFilterQuery(query)
   const queryStatus = parseStatusFilterQuery(query)
   const queryHasUpstreamBalance = parseBooleanQueryFlag(query?.has_upstream_balance)
+  const mutableParams = params as Record<string, unknown>
   let changed = false
-  if (queryGroup && params.group !== queryGroup) {
-    params.group = queryGroup
-    changed = true
+
+  if (queryGroup) {
+    if (params.group !== queryGroup) {
+      params.group = queryGroup
+      changed = true
+    }
+    routeAppliedGroup = queryGroup
+  } else if (shouldReload && routeAppliedGroup) {
+    if (params.group === routeAppliedGroup) {
+      params.group = ''
+      changed = true
+    }
+    routeAppliedGroup = ''
   }
-  if (queryStatus && params.status !== queryStatus) {
-    params.status = queryStatus
-    changed = true
+
+  if (queryStatus) {
+    if (params.status !== queryStatus) {
+      params.status = queryStatus
+      changed = true
+    }
+    routeAppliedStatus = queryStatus
+  } else if (shouldReload && routeAppliedStatus) {
+    if (params.status === routeAppliedStatus) {
+      params.status = ''
+      changed = true
+    }
+    routeAppliedStatus = ''
   }
-  if (queryHasUpstreamBalance && !(params as Record<string, unknown>).has_upstream_balance) {
-    const mutableParams = params as Record<string, unknown>
-    mutableParams.has_upstream_balance = true
-    changed = true
+
+  if (queryHasUpstreamBalance) {
+    if (!mutableParams.has_upstream_balance) {
+      mutableParams.has_upstream_balance = true
+      changed = true
+    }
+    routeAppliedHasUpstreamBalance = true
+  } else if (shouldReload && routeAppliedHasUpstreamBalance) {
+    if (mutableParams.has_upstream_balance) {
+      mutableParams.has_upstream_balance = false
+      changed = true
+    }
+    routeAppliedHasUpstreamBalance = false
   }
+
   if (!changed) return
   resetCacheStatsEtags()
   if (shouldReload && hasLoadedOnce.value) {
@@ -3179,11 +3214,11 @@ const syncRouteFilters = (shouldReload: boolean) => {
 
 syncRouteFilters(false)
 watch(
-  () => [
-    route?.query?.group,
-    route?.query?.group_id,
-    route?.query?.status,
-    route?.query?.has_upstream_balance,
+  [
+    () => route?.query?.group,
+    () => route?.query?.group_id,
+    () => route?.query?.status,
+    () => route?.query?.has_upstream_balance,
   ],
   () => {
     syncRouteFilters(true)

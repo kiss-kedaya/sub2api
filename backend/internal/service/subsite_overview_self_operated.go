@@ -22,61 +22,63 @@ const (
 // SubsiteSelfOperatedAccountAnomaly summarizes one anomalous self-operated account
 // for the subsite overview panel with a ready-to-use filter status for 1-click drilldown.
 type SubsiteSelfOperatedAccountAnomaly struct {
-	AccountID           int64    `json:"account_id"`
-	AccountName         string   `json:"account_name"`
-	Platform            string   `json:"platform"`
-	Status              string   `json:"status"`
-	AnomalyTypes        []string `json:"anomaly_types"`
-	PrimaryFilterStatus string   `json:"primary_filter_status"`
-	SummaryReason       string   `json:"summary_reason,omitempty"`
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Platform     string   `json:"platform"`
+	UpstreamHost string   `json:"upstream_host,omitempty"`
+	Status       string   `json:"status"`
+	AnomalyType  string   `json:"anomaly_type"`
+	AnomalyTypes []string `json:"anomaly_types,omitempty"`
+	StatusFilter string   `json:"status_filter"`
+	Reason       string   `json:"reason,omitempty"`
 }
 
 // SubsiteSelfOperatedGroupOverview summarizes one self-operated group and its top anomalies.
 type SubsiteSelfOperatedGroupOverview struct {
-	ID                    int64                               `json:"id"`
-	Name                  string                              `json:"name"`
-	Platform              string                              `json:"platform"`
-	Status                string                              `json:"status"`
-	FundingMode           string                              `json:"funding_mode"`
-	AccountCount          int                                 `json:"account_count"`
-	ActiveAccountCount    int                                 `json:"active_account_count"`
-	AnomalousAccountCount int                                 `json:"anomalous_account_count"`
-	Anomalies             []SubsiteSelfOperatedAccountAnomaly `json:"anomalies,omitempty"`
+	ID                int64                               `json:"id"`
+	Name              string                              `json:"name"`
+	Platform          string                              `json:"platform"`
+	Status            string                              `json:"status"`
+	FundingMode       string                              `json:"funding_mode"`
+	TotalAccounts     int                                 `json:"total_accounts"`
+	ActiveAccounts    int                                 `json:"active_accounts"`
+	AnomalousAccounts int                                 `json:"anomalous_accounts"`
+	Anomalies         []SubsiteSelfOperatedAccountAnomaly `json:"anomalies,omitempty"`
 }
 
 // SubsiteUpstreamCurrencyBalance aggregates cached upstream balances for a single unit/currency.
-// Amounts in different currencies are never summed together.
+// Amounts in different currencies are never summed together, and shared wallets are deduplicated.
 type SubsiteUpstreamCurrencyBalance struct {
-	Unit     string  `json:"unit"`
+	Currency string  `json:"currency"`
 	Total    float64 `json:"total"`
 	Accounts int     `json:"accounts"`
 }
 
-// SubsiteLowBalanceAccountItem highlights a cached low-balance/alerting/paused upstream account.
+// SubsiteLowBalanceAccountItem highlights a cached low-balance/alerting/paused/probe-failed upstream account.
+// Healthy high-balance accounts are never included.
 type SubsiteLowBalanceAccountItem struct {
-	AccountID   int64    `json:"account_id"`
-	AccountName string   `json:"account_name"`
-	Platform    string   `json:"platform"`
-	Balance     *float64 `json:"balance,omitempty"`
-	Unit        string   `json:"unit,omitempty"`
-	Alerting    bool     `json:"alerting"`
-	Paused      bool     `json:"paused"`
-	Stale       bool     `json:"stale"`
-	Failed      bool     `json:"failed"`
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Platform     string   `json:"platform"`
+	UpstreamHost string   `json:"upstream_host,omitempty"`
+	Balance      *float64 `json:"balance,omitempty"`
+	Currency     string   `json:"currency,omitempty"`
+	Status       string   `json:"status"`        // "paused" | "alerting" | "failed"
+	StatusFilter string   `json:"status_filter"` // "balance_paused" | "balance_alerting" | "rate_probe_failed"
 }
 
 // SubsiteUpstreamBalanceOverview summarizes cached upstream balances across self-operated API-key accounts.
 // Strictly read-only from persisted accounts.extra snapshots; never triggers live upstream HTTP calls.
 type SubsiteUpstreamBalanceOverview struct {
-	TotalAPIKeyAccounts int                              `json:"total_api_key_accounts"`
-	WithBalanceCount    int                              `json:"with_balance_count"`
-	HealthyCount        int                              `json:"healthy_count"`
-	AlertingCount       int                              `json:"alerting_count"`
-	PausedCount         int                              `json:"paused_count"`
-	FailedCount         int                              `json:"failed_count"`
-	StaleCount          int                              `json:"stale_count"`
-	Currencies          []SubsiteUpstreamCurrencyBalance `json:"currencies"`
-	LowBalanceAccounts  []SubsiteLowBalanceAccountItem   `json:"low_balance_accounts,omitempty"`
+	TotalAccounts      int                              `json:"total_accounts"`
+	WithBalance        int                              `json:"with_balance"`
+	Healthy            int                              `json:"healthy"`
+	Alerting           int                              `json:"alerting"`
+	Paused             int                              `json:"paused"`
+	ProbeFailed        int                              `json:"probe_failed"`
+	Stale              int                              `json:"stale"`
+	Currencies         []SubsiteUpstreamCurrencyBalance `json:"currencies"`
+	LowBalanceAccounts []SubsiteLowBalanceAccountItem   `json:"low_balance_accounts,omitempty"`
 }
 
 // SubsiteSelfOperatedOverviewSummary aggregates self-operated groups, per-group anomalous accounts,
@@ -102,8 +104,9 @@ func (s *SubsiteConsoleService) buildOwnerSelfOperatedOverviewSummary(
 		return nil
 	}
 	scopedGroups := s.scopedGroupRepo()
+	overviewAccounts, hasOverviewReader := s.accountRepo.(SubsiteOverviewAccountReader)
 	scopedAccounts := s.scopedAccountRepo()
-	if scopedGroups == nil && scopedAccounts == nil {
+	if scopedGroups == nil && !hasOverviewReader && scopedAccounts == nil {
 		return nil
 	}
 
@@ -118,7 +121,12 @@ func (s *SubsiteConsoleService) buildOwnerSelfOperatedOverviewSummary(
 	}
 
 	var accounts []Account
-	if scopedAccounts != nil {
+	if hasOverviewReader && overviewAccounts != nil {
+		// Preferred path: zero credentials/credentials_cipher reads, zero AES decryption, zero proxy joins.
+		if fetched, err := overviewAccounts.ListOverviewProjectionBySubsiteID(ctx, subsite.ID, subsiteOverviewMaxSelfOperatedAccounts); err == nil {
+			accounts = fetched
+		}
+	} else if scopedAccounts != nil {
 		if fetched, _, err := scopedAccounts.ListBySubsiteID(ctx, subsite.ID, pagination.PaginationParams{
 			Page:     1,
 			PageSize: subsiteOverviewMaxSelfOperatedAccounts,
@@ -182,6 +190,7 @@ func aggregateSubsiteSelfOperatedOverview(
 	ungroupedAnomalies := make([]anomalyEntry, 0)
 
 	currencyTotals := make(map[string]*SubsiteUpstreamCurrencyBalance, 2)
+	seenSharedWallets := make(map[string]struct{})
 	type lowBalanceCandidate struct {
 		item     SubsiteLowBalanceAccountItem
 		priority int
@@ -190,11 +199,20 @@ func aggregateSubsiteSelfOperatedOverview(
 	}
 	lowCandidates := make([]lowBalanceCandidate, 0)
 
+	// Sort accounts deterministically by ID so shared-wallet deduplication is order-independent.
+	sortedAccounts := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
 		if acc.SubsiteID == nil || *acc.SubsiteID != subsiteID {
 			continue
 		}
+		sortedAccounts = append(sortedAccounts, acc)
+	}
+	sort.Slice(sortedAccounts, func(i, j int) bool {
+		return sortedAccounts[i].ID < sortedAccounts[j].ID
+	})
+
+	for _, acc := range sortedAccounts {
 		summary.TotalAccounts++
 		isHealthyActive := acc.Status == StatusActive &&
 			acc.Schedulable &&
@@ -231,9 +249,9 @@ func aggregateSubsiteSelfOperatedOverview(
 		}
 		for _, gid := range boundGIDs {
 			idx := groupIdx[gid]
-			summary.Groups[idx].AccountCount++
+			summary.Groups[idx].TotalAccounts++
 			if isHealthyActive {
-				summary.Groups[idx].ActiveAccountCount++
+				summary.Groups[idx].ActiveAccounts++
 			}
 		}
 
@@ -245,7 +263,7 @@ func aggregateSubsiteSelfOperatedOverview(
 			} else {
 				for _, gid := range boundGIDs {
 					idx := groupIdx[gid]
-					summary.Groups[idx].AnomalousAccountCount++
+					summary.Groups[idx].AnomalousAccounts++
 					groupAnomalies[gid] = append(groupAnomalies[gid], entry)
 				}
 			}
@@ -253,64 +271,80 @@ func aggregateSubsiteSelfOperatedOverview(
 
 		// Upstream balance aggregation (API-key accounts only, cached extra only).
 		if acc.Type == AccountTypeAPIKey {
-			summary.UpstreamBalance.TotalAPIKeyAccounts++
+			summary.UpstreamBalance.TotalAccounts++
 			bal := extractCachedUpstreamBalanceForOverview(acc, now)
 			if bal.paused {
-				summary.UpstreamBalance.PausedCount++
+				summary.UpstreamBalance.Paused++
 			}
 			if bal.alerting {
-				summary.UpstreamBalance.AlertingCount++
+				summary.UpstreamBalance.Alerting++
 			}
 			if bal.failed {
-				summary.UpstreamBalance.FailedCount++
+				summary.UpstreamBalance.ProbeFailed++
 			}
 			if bal.stale {
-				summary.UpstreamBalance.StaleCount++
+				summary.UpstreamBalance.Stale++
 			}
 			if bal.hasAmount && !bal.failed {
-				summary.UpstreamBalance.WithBalanceCount++
+				summary.UpstreamBalance.WithBalance++
 				if bal.healthy {
-					summary.UpstreamBalance.HealthyCount++
+					summary.UpstreamBalance.Healthy++
 				}
 				unitKey := bal.unit
 				bucket := currencyTotals[unitKey]
 				if bucket == nil {
-					bucket = &SubsiteUpstreamCurrencyBalance{Unit: unitKey}
+					bucket = &SubsiteUpstreamCurrencyBalance{Currency: unitKey}
 					currencyTotals[unitKey] = bucket
 				}
-				bucket.Total += bal.amount
 				bucket.Accounts++
+				shouldAddAmount := true
+				if bal.sharedWalletKey != "" {
+					dedupKey := unitKey + "|" + bal.sharedWalletKey
+					if _, dup := seenSharedWallets[dedupKey]; dup {
+						shouldAddAmount = false
+					} else {
+						seenSharedWallets[dedupKey] = struct{}{}
+					}
+				}
+				if shouldAddAmount {
+					bucket.Total += bal.amount
+				}
 			}
-			if bal.paused || bal.alerting || bal.failed || bal.hasAmount {
+			// Only include genuinely problematic accounts (paused / alerting / probe-failed);
+			// never surface healthy high-balance accounts in the low-balance alerts list.
+			if bal.paused || bal.alerting || bal.failed {
 				var balPtr *float64
-				if bal.hasAmount {
+				if bal.hasAmount && !bal.failed {
 					v := roundSubsiteOverviewMoney(bal.amount)
 					balPtr = &v
 				}
-				prio := 3
+				prio := 2
+				statusLabel := "failed"
+				statusFilter := "rate_probe_failed"
 				switch {
 				case bal.paused:
 					prio = 0
+					statusLabel = "paused"
+					statusFilter = "balance_paused"
 				case bal.alerting:
 					prio = 1
-				case bal.failed:
-					prio = 2
+					statusLabel = "alerting"
+					statusFilter = "balance_alerting"
 				}
 				lowCandidates = append(lowCandidates, lowBalanceCandidate{
 					item: SubsiteLowBalanceAccountItem{
-						AccountID:   acc.ID,
-						AccountName: acc.Name,
-						Platform:    acc.Platform,
-						Balance:     balPtr,
-						Unit:        bal.unit,
-						Alerting:    bal.alerting,
-						Paused:      bal.paused,
-						Stale:       bal.stale,
-						Failed:      bal.failed,
+						ID:           acc.ID,
+						Name:         acc.Name,
+						Platform:     acc.Platform,
+						UpstreamHost: ExtractAccountUpstreamHostDisplay(acc),
+						Balance:      balPtr,
+						Currency:     bal.unit,
+						Status:       statusLabel,
+						StatusFilter: statusFilter,
 					},
 					priority: prio,
 					amount:   bal.amount,
-					hasAmt:   bal.hasAmount,
+					hasAmt:   balPtr != nil,
 				})
 			}
 		}
@@ -324,10 +358,10 @@ func aggregateSubsiteSelfOperatedOverview(
 			if entries[i].severity != entries[j].severity {
 				return entries[i].severity < entries[j].severity
 			}
-			if entries[i].item.AccountName != entries[j].item.AccountName {
-				return entries[i].item.AccountName < entries[j].item.AccountName
+			if entries[i].item.Name != entries[j].item.Name {
+				return entries[i].item.Name < entries[j].item.Name
 			}
-			return entries[i].item.AccountID < entries[j].item.AccountID
+			return entries[i].item.ID < entries[j].item.ID
 		})
 		limit := len(entries)
 		if limit > subsiteOverviewMaxAnomaliesPerGroup {
@@ -348,11 +382,11 @@ func aggregateSubsiteSelfOperatedOverview(
 	}
 	// Sort groups: anomalous groups first, then active, then by name/id.
 	sort.Slice(summary.Groups, func(i, j int) bool {
-		if (summary.Groups[i].AnomalousAccountCount > 0) != (summary.Groups[j].AnomalousAccountCount > 0) {
-			return summary.Groups[i].AnomalousAccountCount > 0
+		if (summary.Groups[i].AnomalousAccounts > 0) != (summary.Groups[j].AnomalousAccounts > 0) {
+			return summary.Groups[i].AnomalousAccounts > 0
 		}
-		if summary.Groups[i].AnomalousAccountCount != summary.Groups[j].AnomalousAccountCount {
-			return summary.Groups[i].AnomalousAccountCount > summary.Groups[j].AnomalousAccountCount
+		if summary.Groups[i].AnomalousAccounts != summary.Groups[j].AnomalousAccounts {
+			return summary.Groups[i].AnomalousAccounts > summary.Groups[j].AnomalousAccounts
 		}
 		if (summary.Groups[i].Status == StatusActive) != (summary.Groups[j].Status == StatusActive) {
 			return summary.Groups[i].Status == StatusActive
@@ -376,7 +410,7 @@ func aggregateSubsiteSelfOperatedOverview(
 		if summary.UpstreamBalance.Currencies[i].Total != summary.UpstreamBalance.Currencies[j].Total {
 			return summary.UpstreamBalance.Currencies[i].Total > summary.UpstreamBalance.Currencies[j].Total
 		}
-		return summary.UpstreamBalance.Currencies[i].Unit < summary.UpstreamBalance.Currencies[j].Unit
+		return summary.UpstreamBalance.Currencies[i].Currency < summary.UpstreamBalance.Currencies[j].Currency
 	})
 
 	if len(lowCandidates) > 0 {
@@ -390,7 +424,7 @@ func aggregateSubsiteSelfOperatedOverview(
 			if lowCandidates[i].hasAmt != lowCandidates[j].hasAmt {
 				return lowCandidates[i].hasAmt
 			}
-			return lowCandidates[i].item.AccountID < lowCandidates[j].item.AccountID
+			return lowCandidates[i].item.ID < lowCandidates[j].item.ID
 		})
 		limit := len(lowCandidates)
 		if limit > subsiteOverviewMaxLowBalanceAccounts {
@@ -507,25 +541,28 @@ func classifySubsiteAccountAnomaly(acc *Account, now time.Time) (SubsiteSelfOper
 		return SubsiteSelfOperatedAccountAnomaly{}, 0, false
 	}
 	return SubsiteSelfOperatedAccountAnomaly{
-		AccountID:           acc.ID,
-		AccountName:         acc.Name,
-		Platform:            acc.Platform,
-		Status:              acc.Status,
-		AnomalyTypes:        types,
-		PrimaryFilterStatus: primary,
-		SummaryReason:       truncateSubsiteOverviewReason(SanitizeSubsiteErrorMessage(reason)),
+		ID:           acc.ID,
+		Name:         acc.Name,
+		Platform:     acc.Platform,
+		UpstreamHost: ExtractAccountUpstreamHostDisplay(acc),
+		Status:       acc.Status,
+		AnomalyType:  primary,
+		AnomalyTypes: types,
+		StatusFilter: primary,
+		Reason:       truncateSubsiteOverviewReason(SanitizeSubsiteErrorMessage(reason)),
 	}, severity, true
 }
 
 type parsedOverviewUpstreamBalance struct {
-	hasAmount bool
-	amount    float64
-	unit      string
-	healthy   bool
-	stale     bool
-	failed    bool
-	alerting  bool
-	paused    bool
+	hasAmount       bool
+	amount          float64
+	unit            string
+	healthy         bool
+	stale           bool
+	failed          bool
+	alerting        bool
+	paused          bool
+	sharedWalletKey string
 }
 
 func extractCachedUpstreamBalanceForOverview(acc *Account, now time.Time) parsedOverviewUpstreamBalance {
@@ -565,16 +602,72 @@ func extractCachedUpstreamBalanceForOverview(acc *Account, now time.Time) parsed
 		return out
 	}
 	// Prefer remaining quota, fallback to wallet_balance (matching upstream_monitor.go & UpstreamBalanceCell.vue).
-	if rem, ok := parseOverviewFiniteFloat(bal.Data["remaining"]); ok {
+	remVal, hasRem := parseOverviewFiniteFloat(bal.Data["remaining"])
+	walletVal, hasWallet := parseOverviewFiniteFloat(bal.Data["wallet_balance"])
+	isWalletBacked := false
+	if hasRem {
 		out.hasAmount = true
-		out.amount = rem
+		out.amount = remVal
 		out.unit = normalizeOverviewCurrencyUnit(bal.Data["unit"], bal.Data["currency"], bal.Data["wallet_unit"])
-	} else if wallet, ok := parseOverviewFiniteFloat(bal.Data["wallet_balance"]); ok {
+		mode, _ := bal.Data["mode"].(string)
+		if strings.EqualFold(strings.TrimSpace(mode), "unrestricted") || (hasWallet && math.Abs(remVal-walletVal) <= 1e-6) {
+			isWalletBacked = true
+		}
+	} else if hasWallet {
 		out.hasAmount = true
-		out.amount = wallet
+		out.amount = walletVal
 		out.unit = normalizeOverviewCurrencyUnit(bal.Data["wallet_unit"], bal.Data["unit"], bal.Data["currency"])
+		isWalletBacked = true
+	}
+	if out.hasAmount && isWalletBacked {
+		out.sharedWalletKey = extractOverviewSharedWalletKey(acc, bal.Data)
 	}
 	return out
+}
+
+func extractOverviewSharedWalletKey(acc *Account, data map[string]any) string {
+	if data != nil {
+		if proof, ok := data["wallet_route_identity"].(string); ok && strings.TrimSpace(proof) != "" {
+			return "proof:" + strings.TrimSpace(proof)
+		}
+	}
+	if acc == nil {
+		return ""
+	}
+	userID := ""
+	if acc.Extra != nil {
+		if rawUID, ok := acc.Extra["upstream_billing_user_id"]; ok && rawUID != nil {
+			switch v := rawUID.(type) {
+			case string:
+				userID = strings.TrimSpace(v)
+			case float64:
+				if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+					userID = strconv.FormatInt(int64(v), 10)
+				}
+			case int64:
+				if v > 0 {
+					userID = strconv.FormatInt(v, 10)
+				}
+			case int:
+				if v > 0 {
+					userID = strconv.Itoa(v)
+				}
+			}
+		}
+	}
+	if userID == "" {
+		return ""
+	}
+	site := ExtractAccountUpstreamHostDisplay(acc)
+	if site == "" && acc.Extra != nil {
+		if rawSite, ok := acc.Extra["upstream_billing_site"].(string); ok {
+			site = NormalizeAccountUpstreamHostDisplay(rawSite)
+		}
+	}
+	if site == "" {
+		return ""
+	}
+	return "site:" + site + "|uid:" + userID
 }
 
 func parseOverviewFiniteFloat(v any) (float64, bool) {

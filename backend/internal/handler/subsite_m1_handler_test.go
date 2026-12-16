@@ -477,6 +477,22 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 			Account:   &service.Account{ID: 7002, Name: "Foreign-Sub-Acct", SubsiteID: &otherSubID, UpstreamHost: "foreign.upstream.test"},
 			CreatedAt: now,
 		},
+		{
+			ID:                  4,
+			UserID:              101,
+			APIKeyID:            201,
+			AccountID:           7003,
+			RequestID:           "req_reclaimed_main_acct",
+			Model:               "gpt-4o",
+			SubsiteID:           &sub.ID,
+			AccountNameOnly:     true,
+			AssociationsCompact: true,
+			// Defense-in-depth: historical self-operated row whose account was moved back to main site (SubsiteID==nil)
+			// must NOT expose main-site AccountSummary or upstream_host.
+			User:      &service.User{ID: 101, Email: "alice@sub.test", Balance: 33.5, SubsiteID: &sub.ID},
+			Account:   &service.Account{ID: 7003, Name: "Reclaimed-Main-Acct", SubsiteID: nil, UpstreamHost: "reclaimed-main.internal"},
+			CreatedAt: now,
+		},
 	}
 
 	w := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?team_id=88", nil)
@@ -494,7 +510,7 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.Len(t, resp.Data.Items, 3)
+	require.Len(t, resp.Data.Items, 4)
 
 	distRow := resp.Data.Items[0]
 	require.Equal(t, false, distRow["is_self_operated"])
@@ -539,6 +555,15 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 	_, hasForeignAcct := foreignRow["account"]
 	require.False(t, hasForeignAcct, "foreign account must never be exposed")
 	require.NotContains(t, w.Body.String(), "foreign.upstream.test")
+
+	// Historical self-operated row whose account moved back to main site (SubsiteID == nil) must be redacted.
+	reclaimedRow := resp.Data.Items[3]
+	_, hasReclaimedAcct := reclaimedRow["account"]
+	require.False(t, hasReclaimedAcct, "main-site account (SubsiteID==nil) must never be exposed")
+	_, hasReclaimedAcctID := reclaimedRow["account_id"]
+	require.False(t, hasReclaimedAcctID, "main-site account_id must not be exposed when account is nil-subsite")
+	require.NotContains(t, w.Body.String(), "reclaimed-main.internal")
+	require.NotContains(t, w.Body.String(), "Reclaimed-Main-Acct")
 }
 
 func TestSubsiteUsage_AccountIDFilterFailClosedAntiEnumeration(t *testing.T) {
@@ -650,7 +675,7 @@ func TestSubsiteUsageExport_BOMFormulaNeutralizationAndTruncation(t *testing.T) 
 			AccountNameOnly:     true,
 			User:                &service.User{ID: 101, Email: "alice@sub.test"},
 			APIKey:              &service.APIKey{ID: 201, Name: "ok-key"},
-			Account:             &service.Account{ID: 7001, Name: "=SelfOpPool"},
+			Account:             &service.Account{ID: 7001, Name: "=SelfOpPool", SubsiteID: &sub.ID},
 			CreatedAt:           now,
 		},
 	}

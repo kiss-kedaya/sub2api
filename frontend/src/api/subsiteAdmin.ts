@@ -127,6 +127,7 @@ export interface SubsiteOverviewAnomalyAccount {
   name: string
   platform: string
   upstream_host?: string
+  status?: string
   anomaly_type:
     | 'rate_guard_paused'
     | 'rate_sync_anomaly'
@@ -140,9 +141,9 @@ export interface SubsiteOverviewAnomalyAccount {
     | 'temp_unschedulable'
     | 'expired'
     | string
+  anomaly_types?: string[]
   reason?: string
   status_filter: string
-  detected_at?: string
 }
 
 export interface SubsiteOverviewSelfOperatedGroup {
@@ -168,9 +169,10 @@ export interface SubsiteOverviewLowBalanceAccount {
   name: string
   platform: string
   upstream_host?: string
-  balance: number
-  currency: string
-  status: 'alerting' | 'paused' | string
+  balance?: number | null
+  currency?: string
+  status: 'alerting' | 'paused' | 'failed' | string
+  status_filter: string
 }
 
 export interface SubsiteOverviewUpstreamBalanceSummary {
@@ -180,6 +182,7 @@ export interface SubsiteOverviewUpstreamBalanceSummary {
   alerting: number
   paused: number
   probe_failed: number
+  stale?: number
   currencies: SubsiteOverviewUpstreamCurrencyTotal[]
   low_balance_accounts?: SubsiteOverviewLowBalanceAccount[]
 }
@@ -188,9 +191,11 @@ export interface SubsiteSelfOperatedOverviewSummary {
   total_groups: number
   active_groups: number
   total_accounts: number
+  active_accounts?: number
   anomalous_accounts: number
   groups: SubsiteOverviewSelfOperatedGroup[]
   ungrouped_anomalies?: SubsiteOverviewAnomalyAccount[]
+  ungrouped_anomaly_count?: number
   upstream_balance: SubsiteOverviewUpstreamBalanceSummary
 }
 

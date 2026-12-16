@@ -155,7 +155,7 @@
               type="button"
               class="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated/50 px-2.5 py-2 text-left text-xs ring-1 ring-inset ring-default transition-colors hover:bg-elevated"
               :data-testid="`subsite-overview-low-balance-account-${acc.id}`"
-              @click="emit('inspect-accounts', { search: String(acc.id), status: acc.status === 'paused' ? 'balance_paused' : 'balance_alerting' })"
+              @click="emit('inspect-accounts', { search: String(acc.id), status: acc.status_filter || (acc.status === 'paused' ? 'balance_paused' : acc.status === 'failed' ? 'rate_probe_failed' : 'balance_alerting') })"
             >
               <div class="min-w-0 flex-1">
                 <div class="truncate font-medium text-highlighted">{{ acc.name }}</div>
@@ -164,9 +164,16 @@
                 </div>
               </div>
               <div class="flex shrink-0 items-center gap-1.5 tabular-nums">
-                <span class="font-semibold" :class="acc.status === 'paused' ? 'text-error' : 'text-amber-600 dark:text-amber-400'">
-                  {{ formatCurrencyAmount(acc.currency, acc.balance) }}
+                <span
+                  v-if="typeof acc.balance === 'number' && Number.isFinite(acc.balance)"
+                  class="font-semibold"
+                  :class="acc.status === 'paused' || acc.status === 'failed' ? 'text-error' : 'text-amber-600 dark:text-amber-400'"
+                >
+                  {{ formatCurrencyAmount(acc.currency || 'USD', acc.balance) }}
                 </span>
+                <UBadge v-else color="error" variant="subtle" size="xs">
+                  {{ anomalyLabel('rate_probe_failed') }}
+                </UBadge>
                 <UIcon name="i-lucide-chevron-right" class="size-3.5 text-muted" aria-hidden="true" />
               </div>
             </button>

@@ -1319,13 +1319,13 @@ const columnMenuItems = computed<DropdownMenuItem[]>(() => (
 let routeQueryMounted = false
 
 watch(
-  () => [
-    route.query.user_id,
-    route.query.account_id,
-    route.query.group_id,
-    route.query.api_key_id,
-    route.query.start_date,
-    route.query.end_date,
+  [
+    () => route.query.user_id,
+    () => route.query.account_id,
+    () => route.query.group_id,
+    () => route.query.api_key_id,
+    () => route.query.start_date,
+    () => route.query.end_date,
   ],
   () => {
     if (!routeQueryMounted) return

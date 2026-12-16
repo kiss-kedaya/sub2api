@@ -1062,7 +1062,8 @@ func TestSubsiteRepository_ListSubsiteBonusBalances_EmptyZeroQueryAndBatch(t *te
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	repo := NewSubsiteRepository(db).(*subsiteRepository)
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
 	ctx := context.Background()
 
 	// Empty userIDs must perform ZERO DB queries.
@@ -1080,4 +1081,88 @@ func TestSubsiteRepository_ListSubsiteBonusBalances_EmptyZeroQueryAndBatch(t *te
 	require.NoError(t, err)
 	require.Equal(t, map[int64]float64{10: 12.5}, got)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAccountRepository_ListOverviewProjectionBySubsiteID_ZeroCredentialDecryption(t *testing.T) {
+	ctx := context.Background()
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_overview_proj?mode=memory&cache=shared")
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+
+	sub1 := int64(77)
+	sub2 := int64(88)
+	modeBal := service.SubsiteFundingModeBalanceOnly
+
+	gOwned := &service.Group{
+		Name:                    "Self Group",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	gForeign := &service.Group{
+		Name:                    "Foreign Group",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub2,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	require.NoError(t, groupRepo.Create(ctx, gOwned))
+	require.NoError(t, groupRepo.Create(ctx, gForeign))
+
+	accOwned := &service.Account{
+		Name:        "Self-APIKey",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{
+			"base_url": "https://user:secret@Relay.Partner.Test:8443/v1",
+			"api_key":  "never-selected-value",
+		},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status":     "failed",
+				"last_error": "timeout",
+			},
+		},
+	}
+	accForeign := &service.Account{
+		Name:        "Other-Subsite",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub2,
+		Credentials: map[string]any{"base_url": "https://other.test"},
+	}
+	require.NoError(t, accountRepo.Create(ctx, accOwned))
+	require.NoError(t, accountRepo.Create(ctx, accForeign))
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: accOwned.ID, GroupID: gOwned.ID, Priority: 1},
+		{AccountID: accOwned.ID, GroupID: gForeign.ID, Priority: 2},
+	}))
+
+	reader, ok := service.AccountRepository(accountRepo).(service.SubsiteOverviewAccountReader)
+	require.True(t, ok, "accountRepository must implement SubsiteOverviewAccountReader")
+
+	got, err := reader.ListOverviewProjectionBySubsiteID(ctx, sub1, 100)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, accOwned.ID, got[0].ID)
+	require.Equal(t, "Self-APIKey", got[0].Name)
+	require.Equal(t, "relay.partner.test:8443", got[0].UpstreamHost)
+	require.Nil(t, got[0].Credentials, "overview projection must never populate credentials")
+	require.Nil(t, got[0].Proxy, "overview projection must never load proxies")
+	require.Equal(t, []int64{gOwned.ID}, got[0].GroupIDs, "must only include groups owned by subsite 77")
+	require.NotNil(t, got[0].Extra)
 }

@@ -3,9 +3,12 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
 
@@ -212,50 +215,211 @@ func TestAggregateSubsiteSelfOperatedOverview_AnomaliesAndBalances(t *testing.T)
 	// Groups sorted with most anomalies first: Group 10 (2 anomalies) before Group 11 (1 anomaly)
 	require.Len(t, got.Groups, 2)
 	require.Equal(t, int64(10), got.Groups[0].ID)
-	require.Equal(t, 2, got.Groups[0].AccountCount)
-	require.Equal(t, 2, got.Groups[0].AnomalousAccountCount)
+	require.Equal(t, 2, got.Groups[0].TotalAccounts)
+	require.Equal(t, 2, got.Groups[0].AnomalousAccounts)
 	require.Len(t, got.Groups[0].Anomalies, 2)
-	require.Equal(t, "rate_guard_paused", got.Groups[0].Anomalies[0].PrimaryFilterStatus)
-	require.Equal(t, "rate_probe_failed", got.Groups[0].Anomalies[1].PrimaryFilterStatus)
+	require.Equal(t, "rate_guard_paused", got.Groups[0].Anomalies[0].AnomalyType)
+	require.Equal(t, "rate_guard_paused", got.Groups[0].Anomalies[0].StatusFilter)
+	require.Equal(t, "rate_probe_failed", got.Groups[0].Anomalies[1].AnomalyType)
+	require.Equal(t, "rate_probe_failed", got.Groups[0].Anomalies[1].StatusFilter)
 	// White-label sanitization: must not leak "sub2api" or raw URL
-	require.NotContains(t, got.Groups[0].Anomalies[1].SummaryReason, "sub2api")
-	require.NotContains(t, got.Groups[0].Anomalies[1].SummaryReason, "https://")
+	require.NotContains(t, got.Groups[0].Anomalies[1].Reason, "sub2api")
+	require.NotContains(t, got.Groups[0].Anomalies[1].Reason, "https://")
 
 	require.Equal(t, int64(11), got.Groups[1].ID)
-	require.Equal(t, 1, got.Groups[1].AnomalousAccountCount)
-	require.Equal(t, "balance_alerting", got.Groups[1].Anomalies[0].PrimaryFilterStatus)
+	require.Equal(t, 1, got.Groups[1].AnomalousAccounts)
+	require.Equal(t, "balance_alerting", got.Groups[1].Anomalies[0].StatusFilter)
 
 	// Ungrouped anomaly captured cleanly
 	require.Equal(t, 1, got.UngroupedAnomalyCount)
 	require.Len(t, got.UngroupedAnomalies, 1)
-	require.Equal(t, int64(105), got.UngroupedAnomalies[0].AccountID)
-	require.Equal(t, "rate_sync_anomaly", got.UngroupedAnomalies[0].PrimaryFilterStatus)
+	require.Equal(t, int64(105), got.UngroupedAnomalies[0].ID)
+	require.Equal(t, "rate_sync_anomaly", got.UngroupedAnomalies[0].StatusFilter)
 	require.Contains(t, got.UngroupedAnomalies[0].AnomalyTypes, "balance_paused")
 	require.Contains(t, got.UngroupedAnomalies[0].AnomalyTypes, "expired")
 
 	// Upstream balances strictly split by currency (USD: 12.5 + 87.5 + 1.5 = 101.5; CNY: 200.0; foreign 99999 excluded)
-	require.Equal(t, 5, got.UpstreamBalance.TotalAPIKeyAccounts)
-	require.Equal(t, 4, got.UpstreamBalance.WithBalanceCount)
-	require.Equal(t, 3, got.UpstreamBalance.HealthyCount)
-	require.Equal(t, 1, got.UpstreamBalance.AlertingCount)
-	require.Equal(t, 1, got.UpstreamBalance.PausedCount)
-	require.Equal(t, 1, got.UpstreamBalance.FailedCount)
-	require.Equal(t, 1, got.UpstreamBalance.StaleCount)
+	require.Equal(t, 5, got.UpstreamBalance.TotalAccounts)
+	require.Equal(t, 4, got.UpstreamBalance.WithBalance)
+	require.Equal(t, 3, got.UpstreamBalance.Healthy)
+	require.Equal(t, 1, got.UpstreamBalance.Alerting)
+	require.Equal(t, 1, got.UpstreamBalance.Paused)
+	require.Equal(t, 1, got.UpstreamBalance.ProbeFailed)
+	require.Equal(t, 1, got.UpstreamBalance.Stale)
 
 	require.Len(t, got.UpstreamBalance.Currencies, 2)
-	require.Equal(t, "CNY", got.UpstreamBalance.Currencies[0].Unit)
+	require.Equal(t, "CNY", got.UpstreamBalance.Currencies[0].Currency)
 	require.InDelta(t, 200.0, got.UpstreamBalance.Currencies[0].Total, 1e-6)
 	require.Equal(t, 1, got.UpstreamBalance.Currencies[0].Accounts)
-	require.Equal(t, "USD", got.UpstreamBalance.Currencies[1].Unit)
+	require.Equal(t, "USD", got.UpstreamBalance.Currencies[1].Currency)
 	require.InDelta(t, 101.5, got.UpstreamBalance.Currencies[1].Total, 1e-6)
 	require.Equal(t, 3, got.UpstreamBalance.Currencies[1].Accounts)
 
-	// Low balance accounts sorted: paused (#105) -> alerting (#103) -> failed (#102) -> lowest amount (#101 -> #104)
-	require.Len(t, got.UpstreamBalance.LowBalanceAccounts, 5)
-	require.Equal(t, int64(105), got.UpstreamBalance.LowBalanceAccounts[0].AccountID)
-	require.True(t, got.UpstreamBalance.LowBalanceAccounts[0].Paused)
-	require.Equal(t, int64(103), got.UpstreamBalance.LowBalanceAccounts[1].AccountID)
-	require.True(t, got.UpstreamBalance.LowBalanceAccounts[1].Alerting)
-	require.Equal(t, int64(102), got.UpstreamBalance.LowBalanceAccounts[2].AccountID)
-	require.True(t, got.UpstreamBalance.LowBalanceAccounts[2].Failed)
+	// Low-balance list ONLY includes paused (105), alerting (103), and probe-failed (102) — NEVER healthy (101, 104)!
+	require.Len(t, got.UpstreamBalance.LowBalanceAccounts, 3)
+	require.Equal(t, int64(105), got.UpstreamBalance.LowBalanceAccounts[0].ID)
+	require.Equal(t, "paused", got.UpstreamBalance.LowBalanceAccounts[0].Status)
+	require.Equal(t, "balance_paused", got.UpstreamBalance.LowBalanceAccounts[0].StatusFilter)
+	require.Equal(t, int64(103), got.UpstreamBalance.LowBalanceAccounts[1].ID)
+	require.Equal(t, "alerting", got.UpstreamBalance.LowBalanceAccounts[1].Status)
+	require.Equal(t, "balance_alerting", got.UpstreamBalance.LowBalanceAccounts[1].StatusFilter)
+	require.Equal(t, int64(102), got.UpstreamBalance.LowBalanceAccounts[2].ID)
+	require.Equal(t, "failed", got.UpstreamBalance.LowBalanceAccounts[2].Status)
+	require.Equal(t, "rate_probe_failed", got.UpstreamBalance.LowBalanceAccounts[2].StatusFilter)
+	require.Nil(t, got.UpstreamBalance.LowBalanceAccounts[2].Balance)
+
+	// Lock canonical JSON wire shape consumed by frontend SubsiteOverviewSelfOperatedCard.vue.
+	rawJSON, err := json.Marshal(got)
+	require.NoError(t, err)
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal(rawJSON, &wire))
+	require.Contains(t, wire, "total_groups")
+	require.Contains(t, wire, "anomalous_accounts")
+	ub, ok := wire["upstream_balance"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, ub, "total_accounts")
+	require.Contains(t, ub, "with_balance")
+	require.Contains(t, ub, "healthy")
+	require.Contains(t, ub, "alerting")
+	require.Contains(t, ub, "paused")
+	require.Contains(t, ub, "probe_failed")
+	require.Contains(t, ub, "currencies")
+}
+
+func TestAggregateSubsiteSelfOperatedOverview_SharedWalletDeduplication(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	subID := int64(42)
+	freshTime := now.Add(30 * time.Minute).Format(time.RFC3339)
+
+	accounts := []Account{
+		{
+			ID:           201,
+			Name:         "shared-wallet-key-1",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "u-777",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":           "unrestricted",
+							"remaining":      500.0,
+							"wallet_balance": 500.0,
+							"unit":           "USD",
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:           202,
+			Name:         "shared-wallet-key-2",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "u-777",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":           "unrestricted",
+							"remaining":      500.0,
+							"wallet_balance": 500.0,
+							"unit":           "USD",
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:           203,
+			Name:         "distinct-quota-key-3",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "u-777",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":           "quota_limited",
+							"remaining":      25.0,
+							"wallet_balance": 500.0,
+							"unit":           "USD",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := aggregateSubsiteSelfOperatedOverview(subID, nil, accounts, now)
+	require.NotNil(t, got)
+	require.Equal(t, 3, got.UpstreamBalance.WithBalance)
+	require.Len(t, got.UpstreamBalance.Currencies, 1)
+	require.Equal(t, "USD", got.UpstreamBalance.Currencies[0].Currency)
+	require.Equal(t, 3, got.UpstreamBalance.Currencies[0].Accounts)
+	require.InDelta(t, 525.0, got.UpstreamBalance.Currencies[0].Total, 1e-6)
+	require.Empty(t, got.UpstreamBalance.LowBalanceAccounts)
+}
+
+type overviewProjectionPreferStubAccountRepo struct {
+	AccountRepository
+	projectionCalls int
+	fullListCalls   int
+	accounts        []Account
+}
+
+func (r *overviewProjectionPreferStubAccountRepo) ListOverviewProjectionBySubsiteID(_ context.Context, _ int64, _ int) ([]Account, error) {
+	r.projectionCalls++
+	return r.accounts, nil
+}
+
+func (r *overviewProjectionPreferStubAccountRepo) ListBySubsiteID(_ context.Context, _ int64, _ pagination.PaginationParams, _, _, _, _ string) ([]Account, *pagination.PaginationResult, error) {
+	r.fullListCalls++
+	return r.accounts, &pagination.PaginationResult{Total: int64(len(r.accounts))}, nil
+}
+
+func (r *overviewProjectionPreferStubAccountRepo) ListAllSelfOperated(_ context.Context, _ *int64, _ pagination.PaginationParams, _, _, _, _ string) ([]Account, *pagination.PaginationResult, error) {
+	return nil, nil, nil
+}
+
+func (r *overviewProjectionPreferStubAccountRepo) GetByIDForSubsite(_ context.Context, _, _ int64) (*Account, error) {
+	return nil, ErrAccountNotFound
+}
+
+func TestBuildOwnerSelfOperatedOverviewSummary_PrefersLightweightProjection(t *testing.T) {
+	subID := int64(42)
+	stubAcc := &overviewProjectionPreferStubAccountRepo{
+		accounts: []Account{
+			{ID: 1, Name: "proj-acct", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, SubsiteID: &subID},
+		},
+	}
+	svc := &SubsiteConsoleService{}
+	svc.SetSelfOperatedDeps(stubAcc, nil, nil)
+
+	got := svc.buildOwnerSelfOperatedOverviewSummary(context.Background(), &Subsite{ID: subID}, time.Now().UTC())
+	require.NotNil(t, got)
+	require.Equal(t, 1, stubAcc.projectionCalls, "overview must use lightweight zero-decryption projection")
+	require.Equal(t, 0, stubAcc.fullListCalls, "overview must NOT fall back to full credential-decrypting ListBySubsiteID")
+	require.Equal(t, 1, got.TotalAccounts)
 }

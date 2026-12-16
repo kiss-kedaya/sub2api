@@ -102,6 +102,7 @@ const sampleSummary: SubsiteSelfOperatedOverviewSummary = {
         balance: 0.4,
         currency: 'USD',
         status: 'paused',
+        status_filter: 'balance_paused',
       },
     ],
   },
@@ -161,6 +162,147 @@ describe('SubsiteOverviewSelfOperatedCard (#1236 & #1237)', () => {
     // Click manage groups
     await wrapper.get('[data-testid="subsite-overview-manage-groups"]').trigger('click')
     expect(wrapper.emitted('manage-groups')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  it('consumes exact backend Go JSON wire payload without undefined labels or broken jumps (contract test)', async () => {
+    // Verbatim wire payload matching json.Marshal(service.SubsiteSelfOperatedOverviewSummary)
+    const rawBackendJson = JSON.stringify({
+      total_groups: 2,
+      active_groups: 2,
+      total_accounts: 5,
+      active_accounts: 3,
+      anomalous_accounts: 4,
+      groups: [
+        {
+          id: 10,
+          name: 'Claude Pro Self',
+          platform: 'anthropic',
+          status: 'active',
+          funding_mode: 'balance_only',
+          total_accounts: 2,
+          active_accounts: 0,
+          anomalous_accounts: 2,
+          anomalies: [
+            {
+              id: 101,
+              name: 'upstream-rate-spike',
+              platform: 'anthropic',
+              upstream_host: 'api.partner-a.test',
+              status: 'active',
+              anomaly_type: 'rate_guard_paused',
+              anomaly_types: ['rate_guard_paused'],
+              status_filter: 'rate_guard_paused',
+              reason: '1.8x > 1.2x',
+            },
+            {
+              id: 102,
+              name: 'upstream-probe-err',
+              platform: 'anthropic',
+              status: 'active',
+              anomaly_type: 'rate_probe_failed',
+              anomaly_types: ['rate_probe_failed'],
+              status_filter: 'rate_probe_failed',
+              reason: 'upstream error',
+            },
+          ],
+        },
+        {
+          id: 11,
+          name: 'OpenAI Bonus',
+          platform: 'openai',
+          status: 'active',
+          funding_mode: 'bonus_only',
+          total_accounts: 2,
+          active_accounts: 2,
+          anomalous_accounts: 1,
+          anomalies: [
+            {
+              id: 103,
+              name: 'openai-cny-alert',
+              platform: 'openai',
+              status: 'active',
+              anomaly_type: 'balance_alerting',
+              anomaly_types: ['balance_alerting'],
+              status_filter: 'balance_alerting',
+              reason: '200.00',
+            },
+          ],
+        },
+      ],
+      ungrouped_anomalies: [
+        {
+          id: 105,
+          name: 'ungrouped-paused',
+          platform: 'openai',
+          status: 'active',
+          anomaly_type: 'rate_sync_anomaly',
+          anomaly_types: ['rate_sync_anomaly', 'balance_paused', 'expired'],
+          status_filter: 'rate_sync_anomaly',
+          reason: 'spike_too_high (4.5x)',
+        },
+      ],
+      ungrouped_anomaly_count: 1,
+      upstream_balance: {
+        total_accounts: 5,
+        with_balance: 4,
+        healthy: 3,
+        alerting: 1,
+        paused: 1,
+        probe_failed: 1,
+        stale: 1,
+        currencies: [
+          { currency: 'CNY', total: 200, accounts: 1 },
+          { currency: 'USD', total: 101.5, accounts: 3 },
+        ],
+        low_balance_accounts: [
+          {
+            id: 105,
+            name: 'ungrouped-paused',
+            platform: 'openai',
+            balance: 1.5,
+            currency: 'USD',
+            status: 'paused',
+            status_filter: 'balance_paused',
+          },
+          {
+            id: 102,
+            name: 'upstream-probe-err',
+            platform: 'anthropic',
+            status: 'failed',
+            status_filter: 'rate_probe_failed',
+          },
+        ],
+      },
+    })
+
+    const parsed = JSON.parse(rawBackendJson) as SubsiteSelfOperatedOverviewSummary
+    const wrapper = mount(SubsiteOverviewSelfOperatedCard, {
+      props: { summary: parsed },
+      global: { stubs },
+    })
+
+    // Zero "undefined" anywhere in rendered text
+    expect(wrapper.text()).not.toContain('undefined')
+    expect(wrapper.get('[data-testid="subsite-overview-balance-currencies"]').text()).toContain('¥200.00')
+    expect(wrapper.get('[data-testid="subsite-overview-balance-currencies"]').text()).toContain('$101.50')
+    expect(wrapper.get('[data-testid="subsite-overview-group-10"]').text()).toContain('{"active":0,"total":2}')
+    expect(wrapper.get('[data-testid="subsite-overview-group-10"]').text()).toContain('upstream-rate-spike')
+    expect(wrapper.get('[data-testid="subsite-overview-group-10"]').text()).toContain('api.partner-a.test')
+    expect(wrapper.get('[data-testid="subsite-overview-probe-failed-btn"]').exists()).toBe(true)
+
+    // Clicking probe-failed entry in low-balance list emits exact rate_probe_failed filter
+    await wrapper.get('[data-testid="subsite-overview-low-balance-account-102"]').trigger('click')
+    expect(wrapper.emitted('inspect-accounts')?.[0]).toEqual([
+      { search: '102', status: 'rate_probe_failed' },
+    ])
+
+    // Clicking group anomaly item emits exact group + status_filter + search=id
+    await wrapper.get('[data-testid="subsite-overview-inspect-account-101"]').trigger('click')
+    expect(wrapper.emitted('inspect-accounts')?.[1]).toEqual([
+      { group: '10', status: 'rate_guard_paused', search: '101' },
+    ])
 
     wrapper.unmount()
   })
