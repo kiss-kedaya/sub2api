@@ -94,7 +94,13 @@ func (p *sharedClientPool) Load(key string) (*http.Client, bool) {
 	if !ok {
 		return nil, false
 	}
-	return elem.Value.(*sharedClientEntry).client, true
+	entry, ok := elem.Value.(*sharedClientEntry)
+	if !ok || entry == nil {
+		p.order.Remove(elem)
+		delete(p.entries, key)
+		return nil, false
+	}
+	return entry.client, true
 }
 
 // Get 查找缓存客户端并刷新其 LRU 活跃位置。
@@ -105,8 +111,14 @@ func (p *sharedClientPool) Get(key string) (*http.Client, bool) {
 	if !ok {
 		return nil, false
 	}
+	entry, ok := elem.Value.(*sharedClientEntry)
+	if !ok || entry == nil {
+		p.order.Remove(elem)
+		delete(p.entries, key)
+		return nil, false
+	}
 	p.order.MoveToFront(elem)
-	return elem.Value.(*sharedClientEntry).client, true
+	return entry.client, true
 }
 
 // GetOrStore 原子获取或写入客户端，超限时淘汰最久未使用的客户端并返回以便锁外回收空闲连接。
@@ -114,8 +126,12 @@ func (p *sharedClientPool) GetOrStore(key string, client *http.Client) (actual *
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if elem, ok := p.entries[key]; ok {
-		p.order.MoveToFront(elem)
-		return elem.Value.(*sharedClientEntry).client, false, nil
+		if entry, valid := elem.Value.(*sharedClientEntry); valid && entry != nil {
+			p.order.MoveToFront(elem)
+			return entry.client, false, nil
+		}
+		p.order.Remove(elem)
+		delete(p.entries, key)
 	}
 	elem := p.order.PushFront(&sharedClientEntry{key: key, client: client})
 	p.entries[key] = elem
@@ -124,10 +140,11 @@ func (p *sharedClientPool) GetOrStore(key string, client *http.Client) (actual *
 		if back == nil {
 			break
 		}
-		ev := back.Value.(*sharedClientEntry)
 		p.order.Remove(back)
-		delete(p.entries, ev.key)
-		evicted = append(evicted, ev.client)
+		if ev, ok := back.Value.(*sharedClientEntry); ok && ev != nil {
+			delete(p.entries, ev.key)
+			evicted = append(evicted, ev.client)
+		}
 	}
 	return client, true, evicted
 }
@@ -363,7 +380,12 @@ func (c *validatedHostCache) isValid(host string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	entry := elem.Value.(*validatedHostEntry)
+	entry, ok := elem.Value.(*validatedHostEntry)
+	if !ok || entry == nil {
+		c.order.Remove(elem)
+		delete(c.entries, host)
+		return false
+	}
 	if now.Before(entry.expireAt) {
 		c.order.MoveToFront(elem)
 		return true
@@ -380,9 +402,13 @@ func (c *validatedHostCache) store(host string, expireAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if elem, ok := c.entries[host]; ok {
-		elem.Value.(*validatedHostEntry).expireAt = expireAt
-		c.order.MoveToFront(elem)
-		return
+		if entry, valid := elem.Value.(*validatedHostEntry); valid && entry != nil {
+			entry.expireAt = expireAt
+			c.order.MoveToFront(elem)
+			return
+		}
+		c.order.Remove(elem)
+		delete(c.entries, host)
 	}
 	elem := c.order.PushFront(&validatedHostEntry{host: host, expireAt: expireAt})
 	c.entries[host] = elem
@@ -391,9 +417,10 @@ func (c *validatedHostCache) store(host string, expireAt time.Time) {
 		if back == nil {
 			break
 		}
-		ev := back.Value.(*validatedHostEntry)
 		c.order.Remove(back)
-		delete(c.entries, ev.host)
+		if ev, ok := back.Value.(*validatedHostEntry); ok && ev != nil {
+			delete(c.entries, ev.host)
+		}
 	}
 }
 

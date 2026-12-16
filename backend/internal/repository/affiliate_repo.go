@@ -1784,26 +1784,34 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		frozenTake := roundAffiliateQuota(orderFrozenTake + otherFrozenTake)
 		remaining = roundAffiliateQuota(remaining - otherFrozenTake)
 
-		ratioDec := decimal.NewFromFloat(ratio)
 		commRefundDec := decimal.Zero
 		balRefundDec := decimal.Zero
 		var ownerUserID int64
 		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (accruedOwnerCommDec.IsPositive() || accruedOwnerBalDec.IsPositive()) {
+			// Compute both cumulative target and prior expected baseline with the exact
+			// same rational expression (ownerShare * part / accrued, truncated to 8 dp)
+			// so multi-stage cash-funded reversals (e.g. accrued=3, comm=1.5, ratios
+			// 20/30 -> 1) recover the full owner share without 1e-8 truncation drift
+			// while still excluding unrecovered prior debt.
 			accruedDec := decimal.NewFromFloat(accrued)
-			priorRatioDec := decimal.Zero
-			if accruedDec.IsPositive() && alreadyReversed > 0 {
-				priorRatioDec = decimal.NewFromFloat(alreadyReversed).Div(accruedDec)
-				if priorRatioDec.GreaterThan(decimal.NewFromInt(1)) {
-					priorRatioDec = decimal.NewFromInt(1)
+			targetTotalDec := decimal.NewFromFloat(targetTotal)
+			alreadyRevDec := decimal.NewFromFloat(alreadyReversed)
+			scaleOwnerShare := func(ownerTotal, part decimal.Decimal) decimal.Decimal {
+				if !ownerTotal.IsPositive() || !part.IsPositive() || !accruedDec.IsPositive() {
+					return decimal.Zero
 				}
+				if part.GreaterThanOrEqual(accruedDec) {
+					return ownerTotal
+				}
+				return decimal.Min(ownerTotal, ownerTotal.Mul(part).Div(accruedDec).Truncate(8))
 			}
-			commTarget := decimal.Min(accruedOwnerCommDec, accruedOwnerCommDec.Mul(ratioDec).Truncate(8))
-			commBase := decimal.Max(alreadyCommDec, accruedOwnerCommDec.Mul(priorRatioDec).Truncate(8))
+			commTarget := scaleOwnerShare(accruedOwnerCommDec, targetTotalDec)
+			commBase := decimal.Max(alreadyCommDec, scaleOwnerShare(accruedOwnerCommDec, alreadyRevDec))
 			if d := commTarget.Sub(commBase).Truncate(8); d.IsPositive() {
 				commRefundDec = d
 			}
-			balTarget := decimal.Min(accruedOwnerBalDec, accruedOwnerBalDec.Mul(ratioDec).Truncate(8))
-			balBase := decimal.Max(alreadyBalDec, accruedOwnerBalDec.Mul(priorRatioDec).Truncate(8))
+			balTarget := scaleOwnerShare(accruedOwnerBalDec, targetTotalDec)
+			balBase := decimal.Max(alreadyBalDec, scaleOwnerShare(accruedOwnerBalDec, alreadyRevDec))
 			if d := balTarget.Sub(balBase).Truncate(8); d.IsPositive() {
 				balRefundDec = d
 			}

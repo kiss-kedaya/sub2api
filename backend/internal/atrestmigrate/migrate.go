@@ -207,6 +207,23 @@ func migrateAccounts(ctx context.Context, db *sql.DB, opts Options) (TableResult
 	return stats, nil
 }
 
+func decodeCredentialsMap(raw []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, err
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	return obj, nil
+}
+
 func migrateOneAccount(
 	ctx context.Context,
 	db *sql.DB,
@@ -216,18 +233,14 @@ func migrateOneAccount(
 	ciphertext string,
 	opts Options,
 ) error {
-	var credentials map[string]any
-	if len(credentialsJSON) > 0 && string(credentialsJSON) != "null" {
-		if err := json.Unmarshal(credentialsJSON, &credentials); err != nil {
-			return fmt.Errorf("decode credentials: %w", err)
-		}
-	}
-	if credentials == nil {
-		credentials = map[string]any{}
+	credentials, err := decodeCredentialsMap(credentialsJSON)
+	if err != nil {
+		return fmt.Errorf("decode credentials: %w", err)
 	}
 	if strings.TrimSpace(ciphertext) != "" {
-		// 已有密文：校验可解密，统计是否已经封存；若明文仍在且与密文不一致（双写漂移），
-		// 必须以权威明文重新加密而非直接封存覆盖。
+		// 已有密文：校验可解密，统计是否已经封存；
+		// - 明文为空 `{}` / NULL 时，按 atrest_credentials.go 约定密文列为权威，仅基于密文生成封存投影；
+		// - 明文非空且未封存时，若与密文不一致（双写漂移），以权威明文重新加密而非直接封存覆盖。
 		plaintext, err := atrest.DecryptString(ciphertext)
 		if err != nil {
 			stats.Already++
@@ -235,18 +248,38 @@ func migrateOneAccount(
 			slog.Error("at-rest verify: credentials_cipher cannot be decrypted", "table", TableAccounts, "id", id, "err", err)
 			return nil
 		}
-		var decoded map[string]any
-		if err := json.Unmarshal([]byte(plaintext), &decoded); err != nil {
+		decoded, err := decodeCredentialsMap([]byte(plaintext))
+		if err != nil {
 			stats.Already++
 			stats.Broken++
 			slog.Error("at-rest verify: decrypted credentials is not JSON", "table", TableAccounts, "id", id, "err", err)
 			return nil
 		}
-		if decoded == nil {
-			decoded = map[string]any{}
-		}
 		if sealedCredentials(credentials) {
 			stats.Already++
+			return nil
+		}
+		if len(credentials) == 0 {
+			// 明文列为空 `{}` 或 NULL 但密文有效：credentials_cipher 为权威，绝不能用 `{}` 覆写密文。
+			stats.Already++
+			stats.RemainingPlaintext++
+			if opts.Verify || opts.DryRun {
+				return nil
+			}
+			sealedJSON, err := marshalSealed(decoded)
+			if err != nil {
+				return err
+			}
+			affected, err := updateAccountSealed(ctx, db, id, sealedJSON, "{}", ciphertext)
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				slog.Warn("at-rest migrate: account changed concurrently during empty-plaintext seal, skipped", "table", TableAccounts, "id", id)
+				return nil
+			}
+			stats.Sealed++
+			stats.RemainingPlaintext--
 			return nil
 		}
 		plainJSON, err := json.Marshal(credentials)
@@ -338,7 +371,7 @@ func migrateOneAccount(
 		SET credentials = $1::jsonb,
 			credentials_cipher = $2
 		WHERE id = $3
-			AND credentials = $4::jsonb
+			AND COALESCE(credentials, '{}'::jsonb) = $4::jsonb
 			AND COALESCE(credentials_cipher, '') = ''
 	`, sealedJSON, newCipher, id, string(plainJSON))
 	if err != nil {
@@ -364,9 +397,9 @@ func updateAccountSealed(ctx context.Context, db *sql.DB, id int64, sealedJSON, 
 		UPDATE accounts
 		SET credentials = $1::jsonb
 		WHERE id = $2
-			AND credentials = $3::jsonb
+			AND COALESCE(credentials, '{}'::jsonb) = $3::jsonb
 			AND COALESCE(credentials_cipher, '') = $4
-			AND NOT (credentials ? '_sealed')
+			AND NOT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')
 	`, sealedJSON, id, expectedPlainJSON, expectedCipher)
 	if err != nil {
 		return 0, err
@@ -380,9 +413,9 @@ func updateAccountResealFromPlaintext(ctx context.Context, db *sql.DB, id int64,
 		SET credentials = $1::jsonb,
 			credentials_cipher = $2
 		WHERE id = $3
-			AND credentials = $4::jsonb
+			AND COALESCE(credentials, '{}'::jsonb) = $4::jsonb
 			AND COALESCE(credentials_cipher, '') = $5
-			AND NOT (credentials ? '_sealed')
+			AND NOT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')
 	`, sealedJSON, newCipher, id, expectedPlainJSON, expectedCipher)
 	if err != nil {
 		return 0, err
@@ -451,8 +484,24 @@ func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int
 			slog.Error("at-rest verify: password_cipher cannot be decrypted", "table", TableProxies, "id", id, "err", err)
 			return nil
 		}
-		if password == "" {
+		if strings.TrimSpace(password) == "" {
+			// 明文列为空或纯空白时，以有效 password_cipher 为权威，视为已封存并保留密文。
 			stats.Already++
+			return nil
+		}
+		if strings.HasPrefix(password, "enc:") {
+			// 托管代理（enc:managed:v1:）等既有密文绝不覆盖，仅清理残留的旧 password_cipher。
+			stats.Already++
+			if opts.Verify || opts.DryRun {
+				return nil
+			}
+			affected, err := clearStaleProxyCipherForManaged(ctx, db, id, password, ciphertext)
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				slog.Warn("at-rest migrate: managed proxy changed concurrently during stale cipher cleanup, skipped", "table", TableProxies, "id", id)
+			}
 			return nil
 		}
 		inSync := decrypted == password
@@ -499,7 +548,7 @@ func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int
 		stats.RemainingPlaintext--
 		return nil
 	}
-	if password == "" {
+	if strings.TrimSpace(password) == "" {
 		return nil
 	}
 	if strings.HasPrefix(password, "enc:") {
@@ -542,6 +591,20 @@ func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int
 	stats.Sealed++
 	stats.RemainingPlaintext--
 	return nil
+}
+
+func clearStaleProxyCipherForManaged(ctx context.Context, db *sql.DB, id int64, expectedPassword, expectedCipher string) (int64, error) {
+	result, err := db.ExecContext(ctx, `
+		UPDATE proxies
+		SET password_cipher = NULL, updated_at = NOW()
+		WHERE id = $1
+			AND password = $2
+			AND COALESCE(password_cipher, '') = $3
+	`, id, expectedPassword, expectedCipher)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func clearProxyPlaintext(ctx context.Context, db *sql.DB, id int64, expectedPassword, expectedCipher string) (int64, error) {

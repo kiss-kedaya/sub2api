@@ -416,8 +416,8 @@ func TestMigrateAccountsExistingCipherInSyncSealsWithFullCASAndIncrementsSealed(
 		WithArgs(int64(0), 200).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}).
 			AddRow(int64(11), []byte(plainDB), cipherText))
-	// CAS must match BOTH plaintext credentials AND existing credentials_cipher.
-	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND credentials = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4\s+AND NOT \(credentials \? '_sealed'\)`).
+	// CAS must match BOTH plaintext credentials (NULL-safe via COALESCE) AND existing credentials_cipher.
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4\s+AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
 		WithArgs(expectedSealed, int64(11), string(expectedPlain), cipherText).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
@@ -430,6 +430,78 @@ func TestMigrateAccountsExistingCipherInSyncSealsWithFullCASAndIncrementsSealed(
 	require.Zero(t, res.Tables[0].Migrated)
 	require.Equal(t, int64(1), res.Tables[0].Sealed)
 	require.Zero(t, res.Tables[0].RemainingPlaintext)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigrateAccountsEmptyOrNullPlaintextPreservesAuthoritativeCipher(t *testing.T) {
+	configureAtRestForTest(t)
+	db, mock := newMigrateTestDB(t)
+
+	// Per atrest_credentials.go, empty `{}` or SQL NULL plaintext with valid credentials_cipher
+	// means credentials_cipher is authoritative; migration must seal from decrypted cipher and
+	// NEVER re-encrypt `{}` over real credentials!
+	realPlain := `{"api_key":"tok-authoritative-1","base_url":"https://api.example.com","big_id":9007199254740993}`
+	realCipher, err := atrest.EncryptString(realPlain)
+	require.NoError(t, err)
+	decodedAuth, err := decodeCredentialsMap([]byte(realPlain))
+	require.NoError(t, err)
+	expectedSealed, err := marshalSealed(decodedAuth)
+	require.NoError(t, err)
+	require.Contains(t, expectedSealed, `"big_id":9007199254740993`, "UseNumber must preserve >2^53 int64 precision")
+	require.Contains(t, expectedSealed, `"_id_api_key"`)
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(0), 200).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}).
+			AddRow(int64(15), []byte(`{}`), realCipher).
+			AddRow(int64(16), nil, realCipher))
+	// Must execute updateAccountSealed (NOT SET credentials_cipher = ...) using COALESCE(credentials, '{}'::jsonb) = '{}'.
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4\s+AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
+		WithArgs(expectedSealed, int64(15), "{}", realCipher).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4\s+AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
+		WithArgs(expectedSealed, int64(16), "{}", realCipher).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(16), 200).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}))
+
+	res, err := Run(context.Background(), db, Options{Tables: []string{TableAccounts}, BatchSize: 200, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), res.Tables[0].Already)
+	require.Zero(t, res.Tables[0].Migrated, "must NOT re-encrypt {} over valid credentials_cipher")
+	require.Equal(t, int64(2), res.Tables[0].Sealed)
+	require.Zero(t, res.Tables[0].RemainingPlaintext)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigrateAccountsPreservesLargeInt64WithUseNumber(t *testing.T) {
+	configureAtRestForTest(t)
+	db, mock := newMigrateTestDB(t)
+
+	plain := `{"api_key":"tok-big-int","external_id":9007199254740993}`
+	cipherText, err := atrest.EncryptString(plain)
+	require.NoError(t, err)
+
+	var savedSealed string
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(0), 200).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}).
+			AddRow(int64(17), []byte(plain), cipherText))
+	// Must match exact int64 string "9007199254740993" in CAS arg (not float64 rounded 9007199254740992).
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4`).
+		WithArgs(captureStringArg(&savedSealed), int64(17), plain, cipherText).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(17), 200).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}))
+
+	res, err := Run(context.Background(), db, Options{Tables: []string{TableAccounts}, BatchSize: 200, BatchGap: time.Millisecond})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), res.Tables[0].Already)
+	require.Zero(t, res.Tables[0].Migrated)
+	require.Equal(t, int64(1), res.Tables[0].Sealed)
+	require.Contains(t, savedSealed, `"external_id":9007199254740993`)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -449,7 +521,7 @@ func TestMigrateAccountsDualWriteDriftReencryptsFromAuthoritativePlaintext(t *te
 		WithArgs(int64(0), 200).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "credentials", "credentials_cipher"}).
 			AddRow(int64(12), []byte(authoritativePlain), staleCipher))
-	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,\s+credentials_cipher = \$2\s+WHERE id = \$3\s+AND credentials = \$4::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$5\s+AND NOT \(credentials \? '_sealed'\)`).
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,\s+credentials_cipher = \$2\s+WHERE id = \$3\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$4::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$5\s+AND NOT \(COALESCE\(credentials, '\{\}'::jsonb\) \? '_sealed'\)`).
 		WithArgs(captureStringArg(&savedSealed), captureStringArg(&savedCipher), int64(12), authoritativePlain, staleCipher).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
@@ -485,11 +557,11 @@ func TestMigrateAccountsCASMismatchLeavesSealedZeroAndRemainingPlaintext(t *test
 			AddRow(int64(13), []byte(plain), cipherText).
 			AddRow(int64(14), []byte(plain), staleCipher))
 	// Row 13 in-sync CAS conflict (0 rows affected).
-	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND credentials = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4`).
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb\s+WHERE id = \$2\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$3::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$4`).
 		WithArgs(sqlmock.AnyArg(), int64(13), plain, cipherText).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	// Row 14 drifted CAS conflict (0 rows affected).
-	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,\s+credentials_cipher = \$2\s+WHERE id = \$3\s+AND credentials = \$4::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$5`).
+	mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,\s+credentials_cipher = \$2\s+WHERE id = \$3\s+AND COALESCE\(credentials, '\{\}'::jsonb\) = \$4::jsonb\s+AND COALESCE\(credentials_cipher, ''\) = \$5`).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), int64(14), plain, staleCipher).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, credentials, COALESCE(credentials_cipher, '')")).
@@ -519,7 +591,9 @@ func TestMigrateProxiesDualWriteDriftAndCASMismatch(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "password", "password_cipher"}).
 			AddRow(int64(21), "proxy-sync-pass", inSyncCipher).
 			AddRow(int64(22), "proxy-new-pass", staleCipher).
-			AddRow(int64(23), "proxy-sync-pass", inSyncCipher))
+			AddRow(int64(23), "proxy-sync-pass", inSyncCipher).
+			AddRow(int64(24), "   ", inSyncCipher).
+			AddRow(int64(25), "enc:managed:v1:abc", staleCipher))
 	// Row 21: in-sync -> clear plaintext matching BOTH password and password_cipher -> Sealed++
 	mock.ExpectExec(`(?s)UPDATE proxies\s+SET password = '', updated_at = NOW\(\)\s+WHERE id = \$1\s+AND password = \$2\s+AND COALESCE\(password_cipher, ''\) = \$3`).
 		WithArgs(int64(21), "proxy-sync-pass", inSyncCipher).
@@ -532,13 +606,18 @@ func TestMigrateProxiesDualWriteDriftAndCASMismatch(t *testing.T) {
 	mock.ExpectExec(`(?s)UPDATE proxies\s+SET password = '', updated_at = NOW\(\)\s+WHERE id = \$1\s+AND password = \$2\s+AND COALESCE\(password_cipher, ''\) = \$3`).
 		WithArgs(int64(23), "proxy-sync-pass", inSyncCipher).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	// Row 24: whitespace-only password + valid ciphertext -> treated as already sealed, zero writes!
+	// Row 25: managed enc: password + stale password_cipher -> clears stale password_cipher=NULL without touching password!
+	mock.ExpectExec(`(?s)UPDATE proxies\s+SET password_cipher = NULL, updated_at = NOW\(\)\s+WHERE id = \$1\s+AND password = \$2\s+AND COALESCE\(password_cipher, ''\) = \$3`).
+		WithArgs(int64(25), "enc:managed:v1:abc", staleCipher).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, COALESCE(password, ''), COALESCE(password_cipher, '')")).
-		WithArgs(int64(23), 200).
+		WithArgs(int64(25), 200).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "password", "password_cipher"}))
 
 	res, err := Run(context.Background(), db, Options{Tables: []string{TableProxies}, BatchSize: 200, BatchGap: time.Millisecond})
 	require.NoError(t, err)
-	require.Equal(t, int64(2), res.Tables[0].Already)
+	require.Equal(t, int64(4), res.Tables[0].Already)
 	require.Equal(t, int64(1), res.Tables[0].Migrated)
 	require.Equal(t, int64(2), res.Tables[0].Sealed)
 	require.Equal(t, int64(1), res.Tables[0].RemainingPlaintext)
