@@ -304,10 +304,10 @@ func stripSubsiteSemver(s string) string {
 		if end < len(s) && (isChangelogASCIIDigit(s[end]) || (s[end] == '.' && end+1 < len(s) && isChangelogASCIIDigit(s[end+1]))) {
 			continue
 		}
-		b.WriteString(s[last:start])
+		_, _ = b.WriteString(s[last:start])
 		last = end
 	}
-	b.WriteString(s[last:])
+	_, _ = b.WriteString(s[last:])
 	return b.String()
 }
 
