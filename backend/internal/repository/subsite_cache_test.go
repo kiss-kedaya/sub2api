@@ -187,7 +187,8 @@ func TestSubsiteWildcardRateLimiter_Miniredis(t *testing.T) {
 	require.True(t, allowed)
 
 	// 4. Nil Redis client fails closed on all wildcard guards.
-	nilLimiter := NewSubsiteTLSRateLimiter(nil).(service.SubsiteWildcardRateLimiter)
+	nilLimiter, ok := NewSubsiteTLSRateLimiter(nil).(service.SubsiteWildcardRateLimiter)
+	require.True(t, ok, "nil-redis subsiteTLSRateLimiter must still implement SubsiteWildcardRateLimiter")
 	allowed, err = nilLimiter.AllowWildcardBaseTLSAsk(ctx, "sites.neutral-pool.net", "a.sites.neutral-pool.net", 30)
 	require.Error(t, err)
 	require.False(t, allowed)
