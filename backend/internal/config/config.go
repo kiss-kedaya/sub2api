@@ -1385,6 +1385,14 @@ type GatewayConfig struct {
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// FilesMaxUploadBytes caps POST /v1/files multipart upload size (0 falls back to min(MaxBodySize, 256 MiB)).
+	FilesMaxUploadBytes int64 `mapstructure:"files_max_upload_bytes"`
+	// FilesBindingTTLSeconds is the default Redis TTL for OpenAI file_id -> account_id bindings (0 uses 30d).
+	FilesBindingTTLSeconds int `mapstructure:"files_binding_ttl_seconds"`
+	// FilesMaxPerUser caps active tracked OpenAI files per tenant owner (0 uses 500).
+	FilesMaxPerUser int `mapstructure:"files_max_per_user"`
+	// FilesSpoolBudgetBytes caps total concurrent on-disk temp-spool bytes for /v1/files uploads (0 uses 1 GiB).
+	FilesSpoolBudgetBytes int64 `mapstructure:"files_spool_budget_bytes"`
 	// DeepSeekChatMaxBodySize limits chat-style DeepSeek requests
 	// (/v1/responses, /v1/chat/completions, /v1/messages); 0 disables the
 	// DeepSeek-specific cap so gateway.max_body_size applies instead.
@@ -3322,6 +3330,10 @@ func setDefaults() {
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.files_max_upload_bytes", int64(256*1024*1024))
+	viper.SetDefault("gateway.files_binding_ttl_seconds", 30*24*3600)
+	viper.SetDefault("gateway.files_max_per_user", 500)
+	viper.SetDefault("gateway.files_spool_budget_bytes", int64(1024*1024*1024))
 	viper.SetDefault("gateway.deepseek_chat_max_body_size", int64(128*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
@@ -4304,6 +4316,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	if c.Gateway.FilesMaxUploadBytes < 0 || c.Gateway.FilesMaxUploadBytes > 512*1024*1024 {
+		return fmt.Errorf("gateway.files_max_upload_bytes must be between 0 and 536870912")
+	}
+	if c.Gateway.FilesBindingTTLSeconds < 0 || c.Gateway.FilesBindingTTLSeconds > 90*24*3600 {
+		return fmt.Errorf("gateway.files_binding_ttl_seconds must be between 0 and 7776000")
+	}
+	if c.Gateway.FilesMaxPerUser < 0 || c.Gateway.FilesMaxPerUser > 10000 {
+		return fmt.Errorf("gateway.files_max_per_user must be between 0 and 10000")
+	}
+	if c.Gateway.FilesSpoolBudgetBytes < 0 {
+		return fmt.Errorf("gateway.files_spool_budget_bytes must be non-negative")
 	}
 	if c.Gateway.DeepSeekChatMaxBodySize < 0 {
 		return fmt.Errorf("gateway.deepseek_chat_max_body_size must be non-negative")

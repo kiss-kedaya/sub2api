@@ -79,13 +79,23 @@ func newOpenAIWSUnsupportedModelSwitchError(model string) error {
 }
 
 func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
-	return err != nil &&
-		!errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
+	if err == nil {
+		return false
+	}
+	var fileRouteErr *service.OpenAIFileRoutingError
+	if errors.As(err, &fileRouteErr) && fileRouteErr.Status < 500 {
+		return false
+	}
+	return !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
 		!service.IsOpenAIWSSessionPreemptedError(err) &&
 		!service.IsBalanceHoldTopUpError(err) &&
 		!errors.Is(err, service.ErrBalanceWithholdingFailed) &&
 		!errors.Is(err, service.ErrInsufficientBalance) &&
-		!errors.Is(err, service.ErrBalanceDisabled)
+		!errors.Is(err, service.ErrBalanceDisabled) &&
+		!errors.Is(err, service.ErrOpenAIFileNotFound) &&
+		!errors.Is(err, service.ErrOpenAIFileInvalidID) &&
+		!errors.Is(err, service.ErrOpenAIFileCrossAccountConflict) &&
+		!errors.Is(err, service.ErrOpenAIFileMissingServerFileID)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -611,6 +621,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 
+	pinnedFile, pinnedFileErr := h.gatewayService.ResolveOpenAIRequestPinnedFile(
+		c.Request.Context(), apiKey, subject.UserID, body, false, previousResponseID,
+	)
+	if pinnedFileErr != nil {
+		h.writeOpenAIFileRoutingError(c, pinnedFileErr, streamStarted)
+		return
+	}
+
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
@@ -745,8 +763,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 仅对 OpenAI 平台生效：Grok 生图走独立的 forwardGrokResponses 路径，不应被过滤。
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
-	needsResponses := nativeV2 || legacyCompact
+	hasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(body)
+	hasServerVideoRead := service.HasOpenAIServerVideoReadRequest(body)
+	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
+	if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
+		requiredCapability = service.OpenAIEndpointCapabilityFilesResponses
+	}
 	// 生图尺寸档位分流：把 Responses 生图工具声明的 size 带进选号上下文。
 	// 非 OpenAI 平台（Grok 生图走独立 forward 路径）不参与。
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
@@ -845,20 +868,46 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		// Select account supporting the requested model
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		selection, scheduleDecision, routedKey, err := h.gatewayService.SelectAccountWithSchedulerForCapabilityAlongKeyRoutes(
-			c.Request.Context(),
-			apiKey,
-			openAIFailoverSchedulePreviousResponseID(previousResponseID, failedAccountIDs),
-			sessionHash,
-			reqModel,
-			failedAccountIDs,
-			service.OpenAIUpstreamTransportAny,
-			requiredCapability,
-			requireCompact,
-			false,
-			!imageIntent,
-			requestPlatform,
+		var (
+			selection        *service.AccountSelectionResult
+			scheduleDecision service.OpenAIAccountScheduleDecision
+			routedKey        *service.APIKey
+			err              error
 		)
+		if pinnedFile != nil {
+			if _, failed := failedAccountIDs[pinnedFile.AccountID]; failed {
+				if lastFailoverErr != nil {
+					h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				} else {
+					h.writeOpenAIFileRoutingError(c, service.ErrOpenAIFileAccountUnavailable, streamStarted)
+				}
+				return
+			}
+			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectPinnedOpenAIFileAccount(
+				c.Request.Context(),
+				apiKey,
+				pinnedFile,
+				reqModel,
+				service.OpenAIUpstreamTransportAny,
+				requiredCapability,
+				requireCompact,
+			)
+		} else {
+			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectAccountWithSchedulerForCapabilityAlongKeyRoutes(
+				c.Request.Context(),
+				apiKey,
+				openAIFailoverSchedulePreviousResponseID(previousResponseID, failedAccountIDs),
+				sessionHash,
+				reqModel,
+				failedAccountIDs,
+				service.OpenAIUpstreamTransportAny,
+				requiredCapability,
+				requireCompact,
+				false,
+				!imageIntent,
+				requestPlatform,
+			)
+		}
 		routeGroupChanged := false
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
@@ -889,10 +938,24 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if pinnedFile != nil {
+				h.writeOpenAIFileRoutingError(c, err, streamStarted)
+				return
+			}
 			if len(failedAccountIDs) == 0 && lastFailoverErr == nil {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
+					return
+				}
+				if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
+					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
+					if cls.ModelNotFound {
+						h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
+						return
+					}
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "video_read_not_supported", "No available OpenAI API-key accounts support server-side video_read", streamStarted)
 					return
 				}
 				if imageSizeRouted {
@@ -993,6 +1056,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
+			if pinnedFile != nil {
+				h.writeOpenAIFileRoutingError(c, &service.OpenAIFileRoutingError{
+					Status:  http.StatusServiceUnavailable,
+					Code:    "service_unavailable",
+					Message: fmt.Sprintf("The upstream account holding file %q is currently busy; please retry later", pinnedFile.Record.FileID),
+					Cause:   service.ErrOpenAIFileAccountUnavailable,
+				}, streamStarted)
+				return
+			}
 			continue
 		}
 
@@ -1013,7 +1085,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptBody = service.RemovePreviousResponseIDFromBody(attemptBody)
 		}
 		forwardCtx := c.Request.Context()
-		if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+		if pinnedFile != nil && !account.IsPoolMode() {
+			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
+		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
 		service.ClearOpsUpstreamStatusCode(c)
@@ -1217,6 +1291,22 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
+					}
+					if pinnedFile != nil {
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
+						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+							h.handleStreamingAwareError(
+								c,
+								http.StatusBadRequest,
+								"invalid_request_error",
+								fmt.Sprintf("The upstream account holding file %q does not support server-side video_read; please re-upload the file", pinnedFile.Record.FileID),
+								streamStarted,
+							)
+							return
+						}
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+						return
 					}
 					if !shouldRetryNext {
 						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
@@ -3439,6 +3529,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "previous_response_id must be a response.id (resp_*), not a message id")
 		return
 	}
+	wsPinnedFile, wsPinnedFileErr := h.gatewayService.ResolveOpenAIRequestPinnedFile(
+		ctx, apiKey, subject.UserID, firstMessage, false, previousResponseID,
+	)
+	if wsPinnedFileErr != nil {
+		closeStatus := coderws.StatusPolicyViolation
+		var fileRouteErr *service.OpenAIFileRoutingError
+		if errors.As(wsPinnedFileErr, &fileRouteErr) && fileRouteErr.Status >= 500 {
+			closeStatus = coderws.StatusTryAgainLater
+		}
+		closeOpenAIClientWS(wsConn, closeStatus, wsPinnedFileErr.Error())
+		return
+	}
 	firstMessageToolCoverage := service.AnalyzeToolCallOutputContextCoverageBytes(firstMessage)
 	previousResponseCanMove := !firstMessageToolCoverage.HasFunctionCallOutput || firstMessageToolCoverage.ContextCoversAllCallIDs
 	reqLog = reqLog.With(
@@ -3721,6 +3823,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, failoverErr)
 		}
 		releaseAccountSlot()
+		if wsPinnedFile != nil {
+			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			return false
+		}
 		if !failoverErr.ShouldRetryNextAccount() {
 			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
@@ -3765,9 +3872,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 与 HTTP Responses 路径保持一致：生图意图请求要求账号支持 Responses API（#4417）。
 	// WSv2 传输本身已隐含 Responses 支持，此处为防御性对齐。
 	// 使用 IsExplicitImageGenerationIntent 排除被动 namespace 声明（#4476）。
+	wsHasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(firstMessage)
+	wsHasServerVideoRead := service.HasOpenAIServerVideoReadRequest(firstMessage)
 	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-	if service.IsExplicitImageGenerationIntent(nil, "/v1/responses", reqModel, firstMessage) && requestPlatform == service.PlatformOpenAI {
+	if (service.IsExplicitImageGenerationIntent(nil, "/v1/responses", reqModel, firstMessage) || wsHasVideoReadOrRef) && requestPlatform == service.PlatformOpenAI {
 		requiredCapability = service.OpenAIEndpointCapabilityResponses
+	}
+	if wsHasServerVideoRead && requestPlatform == service.PlatformOpenAI {
+		requiredCapability = service.OpenAIEndpointCapabilityFilesResponses
 	}
 
 	// 分组利润控制：WS 桥按连接装配定价上下文并装门（选号与抢槽共用该
@@ -3782,20 +3894,38 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		selection, scheduleDecision, routedKey, err := h.gatewayService.SelectAccountWithSchedulerForCapabilityAlongKeyRoutes(
-			ctx,
-			apiKey,
-			previousResponseID,
-			sessionHash,
-			reqModel,
-			failedAccountIDs,
-			requiredTransport,
-			requiredCapability,
-			false,
-			previousResponseCanMove,
-			!imageIntent,
-			requestPlatform,
+		var (
+			selection        *service.AccountSelectionResult
+			scheduleDecision service.OpenAIAccountScheduleDecision
+			routedKey        *service.APIKey
+			err              error
 		)
+		if wsPinnedFile != nil {
+			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectPinnedOpenAIFileAccount(
+				ctx,
+				apiKey,
+				wsPinnedFile,
+				reqModel,
+				requiredTransport,
+				requiredCapability,
+				false,
+			)
+		} else {
+			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectAccountWithSchedulerForCapabilityAlongKeyRoutes(
+				ctx,
+				apiKey,
+				previousResponseID,
+				sessionHash,
+				reqModel,
+				failedAccountIDs,
+				requiredTransport,
+				requiredCapability,
+				false,
+				previousResponseCanMove,
+				!imageIntent,
+				requestPlatform,
+			)
+		}
 		wsRouteGroupChanged := false
 		if err == nil && routedKey != nil {
 			wsRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
@@ -3836,6 +3966,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if wsPinnedFile != nil {
+				closeStatus := coderws.StatusTryAgainLater
+				var fileRouteErr *service.OpenAIFileRoutingError
+				if errors.As(err, &fileRouteErr) && fileRouteErr.Status < 500 {
+					closeStatus = coderws.StatusPolicyViolation
+				}
+				closeOpenAIClientWS(wsConn, closeStatus, err.Error())
+				return
+			}
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else if errors.Is(err, service.ErrGroupModelNotAllowed) {
@@ -3904,6 +4043,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if !selection.Acquired {
 			rotateBusy := func() bool {
 				accountSlotBusySeen = true
+				if wsPinnedFile != nil {
+					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "pinned file account is busy, please retry later")
+					return false
+				}
 				if _, exists := failedAccountIDs[account.ID]; exists {
 					if lastFailoverErr != nil {
 						closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
@@ -4115,6 +4258,25 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						wrapped = service.ErrDuplicateModelField
 					}
 					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, duplicateWSFrameFieldMessage(field), wrapped)
+				}
+				turnPrevRespID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String())
+				turnPinnedFile, turnPinnedErr := h.gatewayService.ResolveOpenAIRequestPinnedFile(
+					ctx, apiKey, subject.UserID, payload, false, turnPrevRespID,
+				)
+				if turnPinnedErr != nil {
+					closeStatus := coderws.StatusPolicyViolation
+					var fileRouteErr *service.OpenAIFileRoutingError
+					if errors.As(turnPinnedErr, &fileRouteErr) && fileRouteErr.Status >= 500 {
+						closeStatus = coderws.StatusTryAgainLater
+					}
+					return nil, service.NewOpenAIWSClientCloseError(closeStatus, turnPinnedErr.Error(), turnPinnedErr)
+				}
+				if turnPinnedFile != nil && turnPinnedFile.AccountID != account.ID {
+					return nil, service.NewOpenAIWSClientCloseError(
+						coderws.StatusPolicyViolation,
+						"referenced file_id belongs to a different upstream account than this WebSocket session",
+						service.ErrOpenAIFileCrossAccountConflict,
+					)
 				}
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过

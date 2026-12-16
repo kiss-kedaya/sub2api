@@ -34,6 +34,7 @@ var gatewayBusinessRootPaths = []string{
 	"/messages",     // Anthropic Messages root alias (also /messages/count_tokens)
 	"/chat/completions",
 	"/embeddings",
+	"/files", // OpenAI Files API root alias (also /files/:id and /files/:id/content)
 	"/images/generations",
 	"/images/edits",
 	"/images/tasks",

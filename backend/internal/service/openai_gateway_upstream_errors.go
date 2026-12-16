@@ -618,6 +618,12 @@ func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body 
 	return false
 }
 
+// IsOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400 JSON error explicitly rejects the native Responses video_read tool.
+func IsOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedVideoReadToolError(statusCode, body)
+}
+
 // isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
 // 400 JSON error explicitly rejects the native Responses video_read tool
 // ("Unsupported tool type: video_read"), allowing managed gateways to record the

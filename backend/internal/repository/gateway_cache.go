@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -1447,3 +1448,193 @@ func (c *gatewayCache) DeleteOpenAISIWCUnsupportedCapabilities(ctx context.Conte
 }
 
 var _ service.OpenAISIWCCapabilityRedisCache = (*gatewayCache)(nil)
+
+const (
+	openAIFileMetaKeyPrefix  = "openai:file:meta:"
+	openAIFileOwnerKeyPrefix = "openai:file:owner:"
+	openAIFileMGetBatchSize  = 100
+)
+
+func buildOpenAIFileMetaKey(tenant service.OpenAIFileTenant, fileID string) string {
+	return fmt.Sprintf("%s%d:%d:%d:%s", openAIFileMetaKeyPrefix, tenant.SubsiteID, tenant.TeamID, tenant.UserID, fileID)
+}
+
+func buildOpenAIFileOwnerKey(tenant service.OpenAIFileTenant) string {
+	return fmt.Sprintf("%s%d:%d:%d", openAIFileOwnerKeyPrefix, tenant.SubsiteID, tenant.TeamID, tenant.UserID)
+}
+
+// saveOpenAIFileScript atomically stores file metadata with its TTL, indexes the
+// file under the owner's ZSET, and extends (never shortens) the owner ZSET TTL.
+var saveOpenAIFileScript = redis.NewScript(`
+	local metaKey = KEYS[1]
+	local ownerKey = KEYS[2]
+	local payload = ARGV[1]
+	local ttlMs = tonumber(ARGV[2])
+	local score = tonumber(ARGV[3])
+	local fileID = ARGV[4]
+	local ownerTtlMs = tonumber(ARGV[5])
+
+	redis.call('SET', metaKey, payload, 'PX', ttlMs)
+	redis.call('ZADD', ownerKey, score, fileID)
+	local curTtl = redis.call('PTTL', ownerKey)
+	if curTtl < ownerTtlMs then
+		redis.call('PEXPIRE', ownerKey, ownerTtlMs)
+	end
+	return 1
+`)
+
+func (c *gatewayCache) PingOpenAIFilesStore(ctx context.Context) error {
+	if c == nil || c.rdb == nil {
+		return service.ErrOpenAIFilesStoreUnavailable
+	}
+	return c.rdb.Ping(ctx).Err()
+}
+
+func (c *gatewayCache) SaveOpenAIFile(ctx context.Context, tenant service.OpenAIFileTenant, record *service.OpenAIFileRecord, ttl time.Duration) error {
+	if c == nil || c.rdb == nil {
+		return service.ErrOpenAIFilesStoreUnavailable
+	}
+	if record == nil || !service.ValidateOpenAIFileID(record.FileID) || ttl <= 0 {
+		return fmt.Errorf("invalid openai file record")
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1000
+	}
+	ownerTTLMs := ttlMs
+	if minOwner := (30 * 24 * time.Hour).Milliseconds(); ownerTTLMs < minOwner {
+		ownerTTLMs = minOwner
+	}
+	metaKey := buildOpenAIFileMetaKey(tenant, record.FileID)
+	ownerKey := buildOpenAIFileOwnerKey(tenant)
+	return saveOpenAIFileScript.Run(ctx, c.rdb, []string{metaKey, ownerKey}, string(raw), ttlMs, record.CreatedAt, record.FileID, ownerTTLMs).Err()
+}
+
+func (c *gatewayCache) GetOpenAIFile(ctx context.Context, tenant service.OpenAIFileTenant, fileID string) (*service.OpenAIFileRecord, error) {
+	if c == nil || c.rdb == nil {
+		return nil, service.ErrOpenAIFilesStoreUnavailable
+	}
+	if !service.ValidateOpenAIFileID(fileID) {
+		return nil, service.ErrOpenAIFileInvalidID
+	}
+	metaKey := buildOpenAIFileMetaKey(tenant, fileID)
+	raw, err := c.rdb.Get(ctx, metaKey).Bytes()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, service.ErrOpenAIFileNotFound
+		}
+		return nil, err
+	}
+	var rec service.OpenAIFileRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return nil, err
+	}
+	if rec.ExpiresAt > 0 && time.Now().Unix() >= rec.ExpiresAt {
+		_ = c.DeleteOpenAIFile(ctx, tenant, fileID)
+		return nil, service.ErrOpenAIFileNotFound
+	}
+	return &rec, nil
+}
+
+func (c *gatewayCache) DeleteOpenAIFile(ctx context.Context, tenant service.OpenAIFileTenant, fileID string) error {
+	if c == nil || c.rdb == nil {
+		return service.ErrOpenAIFilesStoreUnavailable
+	}
+	if !service.ValidateOpenAIFileID(fileID) {
+		return nil
+	}
+	metaKey := buildOpenAIFileMetaKey(tenant, fileID)
+	ownerKey := buildOpenAIFileOwnerKey(tenant)
+	pipe := c.rdb.TxPipeline()
+	pipe.Del(ctx, metaKey)
+	pipe.ZRem(ctx, ownerKey, fileID)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+func (c *gatewayCache) ListOpenAIFiles(ctx context.Context, tenant service.OpenAIFileTenant) ([]*service.OpenAIFileRecord, error) {
+	if c == nil || c.rdb == nil {
+		return nil, service.ErrOpenAIFilesStoreUnavailable
+	}
+	ownerKey := buildOpenAIFileOwnerKey(tenant)
+	fileIDs, err := c.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		Key:   ownerKey,
+		Start: 0,
+		Stop:  -1,
+		Rev:   true,
+	}).Result()
+	if err != nil {
+		return nil, err
+	}
+	if len(fileIDs) == 0 {
+		return nil, nil
+	}
+
+	nowUnix := time.Now().Unix()
+	records := make([]*service.OpenAIFileRecord, 0, len(fileIDs))
+	var staleMembers []any
+
+	// Fetch metadata in bounded MGET batches so large owner lists never issue
+	// oversized Redis commands.
+	for start := 0; start < len(fileIDs); start += openAIFileMGetBatchSize {
+		end := start + openAIFileMGetBatchSize
+		if end > len(fileIDs) {
+			end = len(fileIDs)
+		}
+		chunkIDs := fileIDs[start:end]
+		keys := make([]string, len(chunkIDs))
+		for i, id := range chunkIDs {
+			keys[i] = buildOpenAIFileMetaKey(tenant, id)
+		}
+		vals, mgetErr := c.rdb.MGet(ctx, keys...).Result()
+		if mgetErr != nil {
+			return nil, mgetErr
+		}
+		for i, raw := range vals {
+			id := chunkIDs[i]
+			if raw == nil {
+				staleMembers = append(staleMembers, id)
+				continue
+			}
+			var rawBytes []byte
+			switch v := raw.(type) {
+			case string:
+				rawBytes = []byte(v)
+			case []byte:
+				rawBytes = v
+			default:
+				staleMembers = append(staleMembers, id)
+				continue
+			}
+			var rec service.OpenAIFileRecord
+			if unmarshalErr := json.Unmarshal(rawBytes, &rec); unmarshalErr != nil {
+				staleMembers = append(staleMembers, id)
+				continue
+			}
+			if rec.ExpiresAt > 0 && nowUnix >= rec.ExpiresAt {
+				staleMembers = append(staleMembers, id)
+				continue
+			}
+			records = append(records, &rec)
+		}
+	}
+
+	if len(staleMembers) > 0 {
+		_ = c.rdb.ZRem(ctx, ownerKey, staleMembers...).Err()
+	}
+	return records, nil
+}
+
+func (c *gatewayCache) CountActiveOpenAIFiles(ctx context.Context, tenant service.OpenAIFileTenant) (int, error) {
+	records, err := c.ListOpenAIFiles(ctx, tenant)
+	if err != nil {
+		return 0, err
+	}
+	return len(records), nil
+}
+
+var _ service.OpenAIFilesCache = (*gatewayCache)(nil)
