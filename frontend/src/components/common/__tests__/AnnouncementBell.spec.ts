@@ -274,4 +274,37 @@ describe('AnnouncementBell', () => {
     expect(headers.length).toBeGreaterThanOrEqual(2)
     expect(headers.every((el) => el.className.includes('pe-14'))).toBe(true)
   })
+
+  it('renders Nuxt UI UTabs triggers, USkeleton loading placeholders, and UAlert retry states', async () => {
+    let resolveList!: (rows: any[]) => void
+    api.list.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve }))
+    const store = useAnnouncementStore()
+    store.unreadCount = 1
+    const wrapper = mount(AnnouncementBell, { attachTo: document.body })
+
+    await wrapper.get('button[aria-label="announcements.title"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-test="bell-tabs"]')).not.toBeNull()
+    expect(document.body.querySelectorAll('[role="tab"]')).toHaveLength(2)
+    expect(document.body.querySelector('[data-test="announcements-skeleton"]')).not.toBeNull()
+
+    resolveList([])
+    await flushPromises()
+    expect(document.body.querySelector('[data-test="announcements-skeleton"]')).toBeNull()
+
+    // Error state renders UAlert with working retry button
+    api.list.mockRejectedValueOnce(new Error('network'))
+    await store.ensureList(true)
+    await flushPromises()
+    const alertEl = document.body.querySelector('[data-test="announcements-error"]')
+    expect(alertEl).not.toBeNull()
+    expect(alertEl?.textContent).toContain('announcements.loadFailed')
+
+    api.list.mockResolvedValueOnce(items())
+    const retryBtn = Array.from(alertEl!.querySelectorAll('button')).find((b) => b.textContent?.includes('common.tryAgain'))
+    expect(retryBtn).toBeTruthy()
+    retryBtn!.click()
+    await flushPromises()
+    expect(bodyFindAll('[data-test="announcement-row"]')).toHaveLength(2)
+  })
 })

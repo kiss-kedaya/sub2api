@@ -41,12 +41,17 @@ const publicSettings = {
   login_agreement_documents: []
 }
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: pushMock,
-    currentRoute: { value: { query: currentRouteQuery.value } }
-  })
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => ({ query: currentRouteQuery.value }),
+    useRouter: () => ({
+      push: pushMock,
+      currentRoute: { value: { query: currentRouteQuery.value } }
+    })
+  }
+})
 
 vi.mock('vue-i18n', () => ({
   createI18n: () => ({

@@ -28,7 +28,6 @@
 </template>
 
 <script setup lang="ts">
-import '@/styles/onboarding.css'
 import '@/styles/console-signal.css'
 import '@/styles/console-account.css'
 import '@/styles/console-studio.css'

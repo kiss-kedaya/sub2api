@@ -247,18 +247,6 @@ html[data-theme-switching]::view-transition-new(root) {
   --color-primary-900: rgb(var(--c-primary-900));
   --color-primary-950: rgb(var(--c-primary-950));
 
-  --color-accent-50: #f8fafc;
-  --color-accent-100: #f1f5f9;
-  --color-accent-200: #e2e8f0;
-  --color-accent-300: #cbd5e1;
-  --color-accent-400: #94a3b8;
-  --color-accent-500: #64748b;
-  --color-accent-600: #475569;
-  --color-accent-700: #334155;
-  --color-accent-800: #1e293b;
-  --color-accent-900: #0f172a;
-  --color-accent-950: #020617;
-
   --color-dark-50: #e6e6e9;
   --color-dark-100: #d1d1d6;
   --color-dark-200: #b5b5bb;
@@ -277,41 +265,8 @@ html[data-theme-switching]::view-transition-new(root) {
     sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --shadow-glass: 0 8px 32px rgba(0, 0, 0, 0.08);
-  --shadow-glass-sm: 0 4px 16px rgba(0, 0, 0, 0.06);
-  --shadow-glow: 0 0 20px rgb(var(--c-primary-600) / 0.22);
-  --shadow-glow-lg: 0 0 40px rgb(var(--c-primary-700) / 0.28);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.06);
-  --shadow-card-hover:
-    0 8px 16px rgba(23, 23, 22, 0.09), 0 0 0 1px rgba(23, 23, 22, 0.12);
-  --shadow-inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-
-  --background-image-gradient-radial: radial-gradient(var(--tw-gradient-stops));
-  --background-image-gradient-primary: linear-gradient(
-    135deg,
-    rgb(var(--c-primary-500)) 0%,
-    rgb(var(--c-primary-600)) 55%,
-    rgb(var(--c-primary-700)) 100%
-  );
-  --background-image-gradient-dark: linear-gradient(
-    135deg,
-    #141416 0%,
-    #090909 100%
-  );
-  --background-image-gradient-glass: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.1) 0%,
-    rgba(255, 255, 255, 0.05) 100%
-  );
-  --background-image-mesh-gradient:
-    radial-gradient(at 40% 20%, rgba(59, 130, 246, 0.1) 0px, transparent 50%),
-    radial-gradient(at 80% 0%, rgba(99, 102, 241, 0.07) 0px, transparent 50%),
-    radial-gradient(at 0% 50%, rgba(14, 165, 233, 0.05) 0px, transparent 50%);
-
   /* Reuses `@keyframes scale-in` from @nuxt/ui/dist/runtime/keyframes.css (incl. reduced-motion). */
   --animate-scale-in: scale-in 0.2s ease-out;
-
-  --radius-4xl: 2rem;
 }
 
 /*
@@ -387,22 +342,6 @@ html[data-theme-switching]::view-transition-new(root) {
   @apply transition-colors duration-150;
   @apply focus:border-primary focus:outline-hidden focus:ring-1 focus:ring-primary;
   @apply disabled:cursor-not-allowed disabled:opacity-75;
-
-  /* 原生下拉统一外观：去掉系统箭头，换成与 Select 组件一致的下拉指示 */
-  &:is(select) {
-    @apply cursor-pointer appearance-none bg-no-repeat pr-10;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    background-position: right 0.85rem center;
-    background-size: 1rem 1rem;
-  }
-
-  .dark &:is(select) {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  }
-
-  &:is(select)::-ms-expand {
-    display: none;
-  }
 
   .dark &[type='date'] {
     color-scheme: dark;
@@ -715,7 +654,6 @@ html[data-theme-switching]::view-transition-new(root) {
     --cb-ease-press: cubic-bezier(0.3, 0, 0.2, 1);
     --cb-t-fast: 140ms;
     --cb-t-base: 220ms;
-    --cb-lift: -1px;
     --cb-press: 0.97;
     /* Default Studio Blue scale (light/dark fallback before useSiteTheme runs). */
     --c-primary-50: 239 246 255;
@@ -746,17 +684,6 @@ html[data-theme-switching]::view-transition-new(root) {
 
   .dark {
     color-scheme: dark;
-    --c-primary-50: 239 246 255;
-    --c-primary-100: 219 234 254;
-    --c-primary-200: 190 219 255;
-    --c-primary-300: 142 197 255;
-    --c-primary-400: 81 162 255;
-    --c-primary-500: 43 127 255;
-    --c-primary-600: 21 93 252;
-    --c-primary-700: 20 71 230;
-    --c-primary-800: 25 60 184;
-    --c-primary-900: 28 57 142;
-    --c-primary-950: 22 36 86;
   }
 
   body {
