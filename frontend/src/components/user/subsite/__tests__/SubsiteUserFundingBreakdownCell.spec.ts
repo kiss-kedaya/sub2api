@@ -252,5 +252,40 @@ describe('SubsiteUserFundingBreakdownCell', () => {
     await flushPromises()
     expect(bodyFind('[data-testid="user-funding-popover-104"]')).not.toBeNull()
     expect(bodyGet('[data-testid="user-funding-total-104"]').text()).toBe('$0.00')
+    expect(bodyFind('[data-testid="user-funding-refunded-row-104"]')).toBeNull()
+  })
+
+  it('displays net recharged and refunded deduction row + hint when refunded_amount > 0', async () => {
+    const wrapper = mountCell(
+      makeUser({
+        id: 109,
+        balance: 60,
+        owner_net_funded: 0,
+        max_refundable_clawback: 0,
+        total_spent: 0,
+        total_recharged: 60,
+        refunded_amount: 40,
+        funding_breakdown: {
+          owner_transfer_in: 0,
+          owner_redeem_in: 0,
+          owner_clawback_out: 0,
+          owner_net_funded: 0,
+          user_recharged: 60,
+          refunded_amount: 40,
+          total_funded: 60,
+        },
+      }),
+    )
+
+    expect(wrapper.get('[data-testid="user-total-funded-109"]').text()).toBe('$60.00')
+    const hints = wrapper.get('[data-testid="user-funding-hints-109"]').text()
+    expect(hints).toContain('subsiteAdmin.users.funding.shortRecharged $60.00')
+    expect(hints).toContain('subsiteAdmin.users.funding.shortRefunded -$40.00')
+
+    await wrapper.get('[data-testid="user-funding-trigger-109"]').trigger('click')
+    await flushPromises()
+    expect(bodyGet('[data-testid="user-funding-recharged-109"]').text()).toBe('$60.00')
+    expect(bodyGet('[data-testid="user-funding-refunded-109"]').text()).toBe('-$40.00')
+    expect(bodyGet('[data-testid="user-funding-total-109"]').text()).toBe('$60.00')
   })
 })

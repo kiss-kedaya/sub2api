@@ -25,6 +25,13 @@
           </p>
           <p class="shrink-0">
             {{ t('admin.users.totalRecharged') }}: <span class="font-semibold tabular-nums text-success">${{ totalRecharged.toFixed(2) }}</span>
+            <span
+              v-if="refundedAmount > 0"
+              class="ml-1.5 inline-flex items-center rounded bg-error/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-error"
+              data-testid="balance-history-refunded-badge"
+            >
+              {{ t('admin.users.refundedDeducted', { amount: `$${refundedAmount.toFixed(2)}` }) }}
+            </span>
           </p>
         </div>
       </div>
@@ -74,6 +81,7 @@ const loading = ref(false)
 const currentPage = ref(1)
 const total = ref(0)
 const totalRecharged = ref(0)
+const refundedAmount = ref(0)
 const pageSize = 15
 const typeFilter = ref('')
 let requestVersion = 0
@@ -109,6 +117,7 @@ const loadHistory = async (page: number) => {
     history.value = res.items || []
     total.value = res.total || 0
     totalRecharged.value = res.total_recharged || 0
+    refundedAmount.value = res.refunded_amount || 0
   } catch (error) {
     if (version !== requestVersion) return
     console.error('Failed to load balance history:', error)
@@ -125,6 +134,7 @@ watch(
     history.value = []
     total.value = 0
     totalRecharged.value = 0
+    refundedAmount.value = 0
     if (show && props.user) {
       typeFilter.value = ''
       loadHistory(1)

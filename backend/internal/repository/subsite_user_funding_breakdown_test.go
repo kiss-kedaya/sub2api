@@ -283,6 +283,10 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "unsettled"}).
 			AddRow(int64(104), "10.00000000"))
 
+	mock.ExpectQuery(`(?s)FROM payment_orders\s+WHERE user_id IN`).
+		WithArgs(int64(101), int64(102), int64(103), int64(104), int64(105), int64(106)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status", "amount", "refund_amount"}))
+
 	items, page, err := repo.ListSubsiteUsers(ctx, subsiteID, service.SubsiteUserFilter{
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
 	})
@@ -445,6 +449,10 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 		WithArgs(pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "unsettled"}))
 
+	mock.ExpectQuery(`(?s)FROM payment_orders\s+WHERE user_id IN`).
+		WithArgs(userID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status", "amount", "refund_amount"}))
+
 	got, err := repo.GetSubsiteUserByID(ctx, subsiteID, userID)
 	require.NoError(t, err)
 	require.NotNil(t, got)
@@ -491,6 +499,324 @@ func TestListSubsiteUsers_EmptyPageSkipsEnrichment(t *testing.T) {
 	require.Empty(t, items)
 	require.Equal(t, int64(0), page.Total)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestComputeSubsiteUserFundingBreakdown_WithRefunds(t *testing.T) {
+	tests := []struct {
+		name             string
+		totalRecharged   float64
+		transferIn       string
+		redeemIn         string
+		redeemDebtRepaid string
+		clawbackOut      string
+		refunded         string
+		want             service.SubsiteUserFundingBreakdown
+	}{
+		{
+			name:           "full refund clears user_recharged and total_funded while exposing refunded_amount",
+			totalRecharged: 100,
+			refunded:       "100.00000000",
+			want: service.SubsiteUserFundingBreakdown{
+				UserRecharged:  0,
+				RefundedAmount: 100,
+				TotalFunded:    0,
+			},
+		},
+		{
+			name:           "partial refund deducts exact refunded amount",
+			totalRecharged: 100,
+			refunded:       "35.50000000",
+			want: service.SubsiteUserFundingBreakdown{
+				UserRecharged:  64.5,
+				RefundedAmount: 35.5,
+				TotalFunded:    64.5,
+			},
+		},
+		{
+			name:             "mixed user with owner transfer + redeem + debt + partial refund keeps owner funding intact",
+			totalRecharged:   125, // 100 self + (30 owner redeem - 5 debt repaid)
+			transferIn:       "50.00000000",
+			redeemIn:         "30.00000000",
+			redeemDebtRepaid: "5.00000000",
+			clawbackOut:      "10.00000000",
+			refunded:         "40.00000000",
+			want: service.SubsiteUserFundingBreakdown{
+				OwnerTransferIn:  50,
+				OwnerRedeemIn:    30,
+				OwnerClawbackOut: 10,
+				OwnerNetFunded:   70,
+				UserRecharged:    60,
+				RefundedAmount:   40,
+				TotalFunded:      140,
+			},
+		},
+		{
+			name:           "refund exceeding gross total_recharged clamps user_recharged to zero",
+			totalRecharged: 20,
+			refunded:       "50.00000000",
+			want: service.SubsiteUserFundingBreakdown{
+				UserRecharged:  0,
+				RefundedAmount: 50,
+				TotalFunded:    0,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, netDec := computeSubsiteUserFundingBreakdown(
+				tt.totalRecharged,
+				subsiteParseDecimal(tt.transferIn),
+				subsiteParseDecimal(tt.redeemIn),
+				subsiteParseDecimal(tt.redeemDebtRepaid),
+				subsiteParseDecimal(tt.clawbackOut),
+				subsiteParseDecimal(tt.refunded),
+			)
+			require.InDelta(t, tt.want.OwnerTransferIn, got.OwnerTransferIn, 1e-9)
+			require.InDelta(t, tt.want.OwnerRedeemIn, got.OwnerRedeemIn, 1e-9)
+			require.InDelta(t, tt.want.OwnerClawbackOut, got.OwnerClawbackOut, 1e-9)
+			require.InDelta(t, tt.want.OwnerNetFunded, got.OwnerNetFunded, 1e-9)
+			require.InDelta(t, tt.want.UserRecharged, got.UserRecharged, 1e-9)
+			require.InDelta(t, tt.want.RefundedAmount, got.RefundedAmount, 1e-9)
+			require.InDelta(t, tt.want.TotalFunded, got.TotalFunded, 1e-9)
+			netF, _ := netDec.Float64()
+			require.InDelta(t, tt.want.OwnerNetFunded, netF, 1e-9)
+		})
+	}
+}
+
+func TestListSubsiteUsers_RefundDeductionAndTransientAudit(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	const subsiteID = int64(9)
+	ids := []int64{201, 202, 203, 204}
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM users u WHERE u\.subsite_id = \$1 AND u\.deleted_at IS NULL`).
+		WithArgs(subsiteID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(4)))
+
+	userCols := []string{
+		"id", "email", "username", "status", "balance_disabled",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at",
+	}
+	mock.ExpectQuery(`(?s)FROM users u`).
+		WithArgs(subsiteID, 20, 0).
+		WillReturnRows(sqlmock.NewRows(userCols).
+			AddRow(int64(201), "full@sub.test", "Full", "active", false, 0.0, 100.0, false, subsiteID, now, now).
+			AddRow(int64(202), "partial@sub.test", "Partial", "active", false, 60.0, 100.0, false, subsiteID, now, now).
+			AddRow(int64(203), "transient@sub.test", "Transient", "active", false, 70.0, 100.0, false, subsiteID, now, now).
+			AddRow(int64(204), "clean@sub.test", "Clean", "active", false, 80.0, 80.0, false, subsiteID, now, now))
+
+	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}))
+	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_users`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "spent", "reqs", "max_bucket"}))
+	mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) FROM api_keys`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "cnt"}))
+	mock.ExpectQuery(`(?s)FROM subsite_user_group_rates`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}))
+	mock.ExpectQuery(`(?s)FROM subsite_bonus_wallets`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "balance"}))
+	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "transfer"}))
+	mock.ExpectQuery(`(?s)FROM redeem_codes`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"used_by", "redeem"}))
+	mock.ExpectQuery(`(?s)FROM user_debt_clawbacks`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "debt_repaid"}))
+	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
+		WithArgs(subsiteID, pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "clawback"}))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "unsettled"}))
+
+	// 201: full refund 100
+	// 202: partial refund 40
+	// 203: REFUND_REQUESTED for 2nd installment (20), prior REFUND_SUCCESS audit had 30
+	// 204: first-time REFUND_REQUESTED (80), no REFUND_SUCCESS audit -> 0 deducted
+	mock.ExpectQuery(`(?s)FROM payment_orders\s+WHERE user_id IN`).
+		WithArgs(int64(201), int64(202), int64(203), int64(204)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status", "amount", "refund_amount"}).
+			AddRow(int64(9001), int64(201), service.OrderStatusRefunded, 100.0, 100.0).
+			AddRow(int64(9002), int64(202), service.OrderStatusPartiallyRefunded, 100.0, 40.0).
+			AddRow(int64(9003), int64(203), service.OrderStatusRefundRequested, 100.0, 20.0).
+			AddRow(int64(9004), int64(204), service.OrderStatusRefundRequested, 80.0, 80.0))
+
+	mock.ExpectQuery(`(?s)FROM payment_audit_logs\s+WHERE order_id IN`).
+		WithArgs(
+			"9003", "9004",
+			"REFUND_SUCCESS", `REFUND\_SUCCESS\_%`,
+			"REFUND_REQUESTED", `REFUND\_REQUESTED\_%`,
+			"REFUND_PENDING", `REFUND\_PENDING\_%`,
+			"REFUND_FAILED", `REFUND\_FAILED\_%`,
+			"REFUND_ROLLBACK_FAILED", `REFUND\_ROLLBACK\_FAILED\_%`,
+		).
+		WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail"}).
+			AddRow("9003", "REFUND_SUCCESS", `{"refundAmount":30}`).
+			AddRow("9004", "REFUND_REQUESTED", `{"refundAmount":80,"priorRefundedAmount":0}`))
+
+	items, _, err := repo.ListSubsiteUsers(ctx, subsiteID, service.SubsiteUserFilter{
+		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	byID := make(map[int64]service.SubsiteUserSummary, len(items))
+	for _, u := range items {
+		byID[u.ID] = u
+	}
+
+	require.InDelta(t, 0.0, byID[201].TotalRecharged, 1e-9)
+	require.InDelta(t, 100.0, byID[201].RefundedAmount, 1e-9)
+	require.InDelta(t, 0.0, byID[201].FundingBreakdown.UserRecharged, 1e-9)
+	require.InDelta(t, 100.0, byID[201].FundingBreakdown.RefundedAmount, 1e-9)
+	require.InDelta(t, 0.0, byID[201].FundingBreakdown.TotalFunded, 1e-9)
+
+	require.InDelta(t, 60.0, byID[202].TotalRecharged, 1e-9)
+	require.InDelta(t, 40.0, byID[202].RefundedAmount, 1e-9)
+	require.InDelta(t, 60.0, byID[202].FundingBreakdown.UserRecharged, 1e-9)
+	require.InDelta(t, 40.0, byID[202].FundingBreakdown.RefundedAmount, 1e-9)
+	require.InDelta(t, 60.0, byID[202].FundingBreakdown.TotalFunded, 1e-9)
+
+	require.InDelta(t, 70.0, byID[203].TotalRecharged, 1e-9)
+	require.InDelta(t, 30.0, byID[203].RefundedAmount, 1e-9)
+	require.InDelta(t, 70.0, byID[203].FundingBreakdown.UserRecharged, 1e-9)
+
+	require.InDelta(t, 80.0, byID[204].TotalRecharged, 1e-9)
+	require.InDelta(t, 0.0, byID[204].RefundedAmount, 1e-9)
+	require.InDelta(t, 80.0, byID[204].FundingBreakdown.UserRecharged, 1e-9)
+}
+
+func TestListSubsiteUsers_SortWhitelistAndSQL(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name        string
+		sortBy      string
+		sortOrder   string
+		search      string
+		wantJoin    string
+		wantOrderBy string
+		wantAbsent  string
+	}{
+		{
+			name:        "default empty falls back to u.id DESC without extra joins",
+			wantOrderBy: "ORDER BY u.id DESC",
+			wantAbsent:  "LEFT JOIN",
+		},
+		{
+			name:        "balance ASC with deterministic tie-breaker",
+			sortBy:      "balance",
+			sortOrder:   "asc",
+			wantOrderBy: "ORDER BY u.balance ASC, u.id ASC",
+			wantAbsent:  "LEFT JOIN",
+		},
+		{
+			name:        "created_at DESC",
+			sortBy:      "created_at",
+			sortOrder:   "desc",
+			wantOrderBy: "ORDER BY u.created_at DESC, u.id DESC",
+		},
+		{
+			name:        "status ASC",
+			sortBy:      "status",
+			sortOrder:   "asc",
+			wantOrderBy: "ORDER BY u.status ASC, u.id ASC",
+		},
+		{
+			name:        "total_recharged DESC uses net-after-refund join",
+			sortBy:      "total_recharged",
+			sortOrder:   "desc",
+			wantJoin:    "refund_agg",
+			wantOrderBy: "ORDER BY GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) DESC, u.id DESC",
+		},
+		{
+			name:        "total_funded ASC uses refund + transfer + redeem joins",
+			sortBy:      "total_funded",
+			sortOrder:   "asc",
+			wantJoin:    "transfer_agg",
+			wantOrderBy: "ORDER BY (GREATEST(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) - COALESCE(redeem_agg.owner_redeem_in, 0), 0) + COALESCE(transfer_agg.owner_transfer_in, 0) + COALESCE(redeem_agg.owner_redeem_in, 0)) ASC, u.id ASC",
+		},
+		{
+			name:        "total_spent DESC uses usage_dashboard_hourly_users rollup",
+			sortBy:      "total_spent",
+			sortOrder:   "desc",
+			wantJoin:    "usage_dashboard_hourly_users",
+			wantOrderBy: "ORDER BY COALESCE(spend_agg.total_spent, 0) DESC, u.id DESC",
+			wantAbsent:  "usage_logs",
+		},
+		{
+			name:        "SQL injection attempt in sort_by/sort_order is strictly ignored",
+			sortBy:      "balance; DROP TABLE users;--",
+			sortOrder:   "ASC; DELETE FROM users;--",
+			wantOrderBy: "ORDER BY u.id DESC",
+			wantAbsent:  "DROP TABLE",
+		},
+		{
+			name:        "exact ID search stays pinned before custom balance sort",
+			sortBy:      "balance",
+			sortOrder:   "desc",
+			search:      "#77",
+			wantOrderBy: "ORDER BY (u.id = $3) DESC, u.balance DESC, u.id DESC",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, captured := newCapturingSQLMock(t)
+			repo := &subsiteRepository{db: db}
+
+			if tc.search != "" {
+				mock.ExpectQuery("x").
+					WithArgs(int64(9), "%"+tc.search+"%", int64(77)).
+					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+				mock.ExpectQuery("x").
+					WithArgs(int64(9), "%"+tc.search+"%", int64(77), 20, 0).
+					WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			} else {
+				mock.ExpectQuery("x").
+					WithArgs(int64(9)).
+					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+				mock.ExpectQuery("x").
+					WithArgs(int64(9), 20, 0).
+					WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			}
+
+			_, _, err := repo.ListSubsiteUsers(ctx, 9, service.SubsiteUserFilter{
+				Search: tc.search,
+				PaginationParams: pagination.PaginationParams{
+					Page:      1,
+					PageSize:  20,
+					SortBy:    tc.sortBy,
+					SortOrder: tc.sortOrder,
+				},
+			})
+			require.NoError(t, err)
+			require.NoError(t, mock.ExpectationsWereMet())
+			require.Len(t, captured.queries, 2)
+			listSQL := captured.queries[1]
+			require.Contains(t, listSQL, tc.wantOrderBy)
+			if tc.wantJoin != "" {
+				require.Contains(t, listSQL, tc.wantJoin)
+			}
+			if tc.wantAbsent != "" {
+				require.NotContains(t, listSQL, tc.wantAbsent)
+			}
+		})
+	}
 }
 
 // Keep decimal import explicitly exercised if helper calls shift.

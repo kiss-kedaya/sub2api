@@ -732,6 +732,7 @@ export default {
       summaryTriggerAria: '查看 {email} 的资金明细',
       ownerTransferIn: '站长划转',
       userRecharged: '用户充值',
+      refundedAmount: '已退款',
       ownerRedeemIn: '兑换码入账',
       ownerClawbackOut: '站长划扣',
       totalFunded: '累计入账',
@@ -742,9 +743,20 @@ export default {
       bonusBalance: '赠金余额',
       shortTransfer: '划转',
       shortRecharged: '充值',
+      shortRefunded: '退',
       shortRedeem: '码',
       shortClawback: '扣',
       spentAuthorityNote: '累计消费仅统计实际用量，不含站长划转与划扣。'
+    },
+    sort: {
+      createdAt: '注册时间',
+      id: '用户 ID',
+      email: '用户邮箱',
+      status: '账号状态',
+      balance: '当前余额',
+      totalFunded: '累计入账',
+      totalRecharged: '净充值',
+      totalSpent: '累计消费'
     },
     allGroupsLabel: '全部开放分组',
     noGroupsAllowedLabel: '已禁用全部分组（0 个）',

@@ -325,21 +325,23 @@ type SubsiteDashboardSummary struct {
 	DebtBalance         float64 `json:"debt_balance"`
 }
 
-// SubsiteUserFundingBreakdown splits a subsite downstream user's funding inflows
-// and owner-reclaimed clawbacks for display without altering users.total_recharged
-// or total_spent ledger semantics:
+// SubsiteUserFundingBreakdown splits a subsite downstream user's funding inflows,
+// settled balance-order refunds, and owner-reclaimed clawbacks for display without
+// altering users.total_recharged or total_spent ledger semantics:
 //   - OwnerTransferIn: settled direct owner-to-sub-user balance transfers (subsite_commission_ledger source_type='sub_user_transfer').
 //   - OwnerRedeemIn: used subsite-issued balance redeem codes (redeem_codes subsite_id=$1, type='balance', status='used').
 //   - OwnerClawbackOut: owner-funded balance clawbacks returned to owner / owner debt (subsite_offline_clawbacks channel='balance', SUM(debt_offset + owner_refunded)).
 //   - OwnerNetFunded: max(0, OwnerTransferIn + OwnerRedeemIn - OwnerClawbackOut), matching top-level OwnerNetFunded.
-//   - UserRecharged: max(0, TotalRecharged - OwnerRedeemIn), avoiding double-counting owner balance redeem codes that also increment users.total_recharged.
-//   - TotalFunded: UserRecharged + OwnerTransferIn + OwnerRedeemIn (reconciled gross funding received).
+//   - RefundedAmount: settled cumulative balance payment-order refunds (omitted from JSON when zero).
+//   - UserRecharged: max(0, max(0, GrossTotalRecharged - RefundedAmount) - OwnerRedeemCredited), net user self-recharge after settled refunds without double-counting owner balance redeem codes.
+//   - TotalFunded: UserRecharged + OwnerTransferIn + OwnerRedeemIn (reconciled net funding received).
 type SubsiteUserFundingBreakdown struct {
 	OwnerTransferIn  float64 `json:"owner_transfer_in"`
 	OwnerRedeemIn    float64 `json:"owner_redeem_in"`
 	OwnerClawbackOut float64 `json:"owner_clawback_out"`
 	OwnerNetFunded   float64 `json:"owner_net_funded"`
 	UserRecharged    float64 `json:"user_recharged"`
+	RefundedAmount   float64 `json:"refunded_amount,omitempty"`
 	TotalFunded      float64 `json:"total_funded"`
 }
 
@@ -356,6 +358,7 @@ type SubsiteUserSummary struct {
 	MaxBalanceClawback    float64                     `json:"max_balance_clawback"`
 	TotalSpent            float64                     `json:"total_spent"`
 	TotalRecharged        float64                     `json:"total_recharged"`
+	RefundedAmount        float64                     `json:"refunded_amount,omitempty"`
 	FundingBreakdown      SubsiteUserFundingBreakdown `json:"funding_breakdown"`
 	TotalRequests         int64                       `json:"total_requests"`
 	RestrictPublicGroups  bool                        `json:"restrict_public_groups"`

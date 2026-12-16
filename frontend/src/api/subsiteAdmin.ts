@@ -328,6 +328,7 @@ export interface SubsiteUserFundingBreakdown {
   owner_clawback_out: number
   owner_net_funded: number
   user_recharged: number
+  refunded_amount?: number
   total_funded: number
 }
 
@@ -344,6 +345,7 @@ export interface SubsiteDownstreamUser {
   max_balance_clawback?: number
   total_spent: number
   total_recharged: number
+  refunded_amount?: number
   funding_breakdown?: SubsiteUserFundingBreakdown
   total_requests?: number
   allowed_groups: number[] | null
@@ -903,8 +905,24 @@ export async function deleteAnnouncement(id: number): Promise<{ message: string 
   return data
 }
 
+export type SubsiteUserSortBy =
+  | 'id'
+  | 'email'
+  | 'username'
+  | 'status'
+  | 'balance'
+  | 'total_recharged'
+  | 'total_funded'
+  | 'total_spent'
+  | 'created_at'
+
+export interface SubsiteUserListQuery extends SubsiteListQuery {
+  sort_by?: SubsiteUserSortBy | string
+  sort_order?: 'asc' | 'desc'
+}
+
 export async function listUsers(
-  params?: SubsiteListQuery,
+  params?: SubsiteUserListQuery,
 ): Promise<PaginatedResponse<SubsiteDownstreamUser>> {
   const { data } = await apiClient.get<PaginatedResponse<SubsiteDownstreamUser>>('/subsite-admin/users', {
     params,

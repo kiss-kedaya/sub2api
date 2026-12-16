@@ -626,13 +626,14 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 		orderParts = append(orderParts, exactIDFirstOrderSQL("users.id", listWB.arg(parsedSearchID)))
 	}
 	orderParts = append(orderParts, userListOrderSQL(params))
+	joinSQL := userListSortJoinSQL(params)
 	limitPh := listWB.arg(params.Limit())
 	offsetPh := listWB.arg(params.Offset())
 
 	users, err := service.QueryUsersSQL(
 		userCtx,
 		client,
-		`SELECT `+service.UserSQLColumns+` FROM users`+listWB.whereSQL()+` ORDER BY `+strings.Join(orderParts, ", ")+` LIMIT `+limitPh+` OFFSET `+offsetPh,
+		`SELECT `+service.UserSQLColumns+` FROM users`+joinSQL+listWB.whereSQL()+` ORDER BY `+strings.Join(orderParts, ", ")+` LIMIT `+limitPh+` OFFSET `+offsetPh,
 		listWB.args...,
 	)
 	if err != nil {
@@ -683,6 +684,36 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	return outUsers, paginationResultFromTotal(total, params), nil
 }
 
+func userListSortJoinSQL(params pagination.PaginationParams) string {
+	if strings.ToLower(strings.TrimSpace(params.SortBy)) != "total_recharged" {
+		return ""
+	}
+	return ` LEFT JOIN (
+		SELECT po.user_id,
+		       COALESCE(SUM(
+		           CASE
+		               WHEN po.status = 'REFUNDED' THEN
+		                   CASE
+		                       WHEN COALESCE(po.refund_amount, 0) > 0 AND po.refund_amount < po.amount THEN po.refund_amount
+		                       WHEN po.amount > 0 THEN po.amount
+		                       ELSE 0
+		                   END
+		               WHEN po.status = 'PARTIALLY_REFUNDED' THEN
+		                   CASE
+		                       WHEN COALESCE(po.refund_amount, 0) <= 0 OR po.amount <= 0 THEN 0
+		                       WHEN po.refund_amount > po.amount THEN po.amount
+		                       ELSE po.refund_amount
+		                   END
+		               ELSE 0
+		           END
+		       ), 0) AS refunded_amount
+		  FROM payment_orders po
+		 WHERE po.order_type = 'balance'
+		   AND po.status IN ('REFUNDED', 'PARTIALLY_REFUNDED')
+		 GROUP BY po.user_id
+	) user_refund_agg ON user_refund_agg.user_id = users.id`
+}
+
 func userListOrderSQL(params pagination.PaginationParams) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
@@ -706,6 +737,9 @@ func userListOrderSQL(params pagination.PaginationParams) string {
 		defaultField = false
 	case "balance":
 		field = "users.balance"
+		defaultField = false
+	case "total_recharged":
+		field = "(CASE WHEN COALESCE(users.total_recharged, 0) > COALESCE(user_refund_agg.refunded_amount, 0) THEN COALESCE(users.total_recharged, 0) - COALESCE(user_refund_agg.refunded_amount, 0) ELSE 0 END)"
 		defaultField = false
 	case "concurrency":
 		field = "users.concurrency"
