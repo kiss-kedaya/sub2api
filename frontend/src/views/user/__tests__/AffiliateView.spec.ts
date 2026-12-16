@@ -467,4 +467,35 @@ describe('AffiliateView', () => {
     expect(errWrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(false)
     errWrapper.unmount()
   })
+
+  it('keeps cold <180ms records load quiet without flashing empty table before showing delayed skeleton', async () => {
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mount> | null = null
+    try {
+      getAffiliateRecords.mockImplementationOnce(() => new Promise(() => {}))
+      wrapper = mount(AffiliateView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<main><slot /></main>' },
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      // Before 180ms: quiet spacer renders, neither skeleton nor empty table/empty state flashes
+      expect(wrapper.find('[data-testid="affiliate-records-pending"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="affiliate-records-skeleton"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="affiliate-records-empty"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      await nextTick()
+      expect(wrapper.find('[data-testid="affiliate-records-skeleton"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="affiliate-records-pending"]').exists()).toBe(false)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

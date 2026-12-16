@@ -449,6 +449,14 @@
               ></div>
             </div>
 
+            <!-- Quiet cold-load spacer (<180ms) to avoid flashing empty state before delayed skeleton -->
+            <div
+              v-else-if="recordsLoading && rebateRecords.length === 0"
+              class="min-h-48"
+              aria-hidden="true"
+              data-testid="affiliate-records-pending"
+            ></div>
+
             <!-- Error state -->
             <UAlert
               v-else-if="recordsError && rebateRecords.length === 0"
@@ -1080,9 +1088,15 @@ function clearRecordsDateRange(): void {
 }
 
 function drillDownInvitee(invitee: AffiliateInvitee): void {
+  if (recordsSearchTimer) {
+    clearTimeout(recordsSearchTimer)
+    recordsSearchTimer = null
+  }
   selectedInvitee.value = invitee
   recordsFilters.source_user_id = invitee.user_id
   recordsFilters.action = ''
+  recordsFilters.status = ''
+  recordsFilters.search = ''
   recordsPagination.page = 1
   activeTab.value = 'records'
   void loadRebateRecords()

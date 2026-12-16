@@ -444,27 +444,27 @@
         >
           <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
             <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.totalAccrued') }}</p>
-            <p class="mt-1 truncate text-base font-semibold tabular-nums text-success">
+            <p class="mt-1 break-words text-base font-semibold tabular-nums text-success">
               {{ formatSubsiteUsd(recordsSummary.total_accrued) }}
             </p>
           </div>
           <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
             <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.platformShare') }}</p>
-            <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted">
+            <p class="mt-1 break-words text-base font-semibold tabular-nums text-highlighted">
               {{ formatSignedNeutralUsd(recordsSummary.platform_amount) }}
             </p>
           </div>
           <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
             <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.ownerExcessShare') }}</p>
             <p
-              class="mt-1 truncate text-base font-semibold tabular-nums"
+              class="mt-1 break-words text-base font-semibold tabular-nums"
               :class="Number(recordsSummary.subsite_owner_excess_amount) > 0 ? 'text-warning' : 'text-highlighted'"
             >
               {{ formatSignedNeutralUsd(recordsSummary.subsite_owner_excess_amount) }}
             </p>
             <p
               v-if="recordsSummary.owner_commission_deducted !== 0 || recordsSummary.owner_balance_deducted !== 0"
-              class="mt-0.5 truncate text-[11px] tabular-nums text-muted"
+              class="mt-0.5 break-words text-[11px] tabular-nums text-muted"
             >
               {{
                 t('subsiteAdmin.affiliate.records.summary.ownerDeductBreakdown', {
@@ -477,7 +477,7 @@
           <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
             <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.totalReversed') }}</p>
             <p
-              class="mt-1 truncate text-base font-semibold tabular-nums"
+              class="mt-1 break-words text-base font-semibold tabular-nums"
               :class="Number(recordsSummary.total_reversed) > 0 ? 'text-error' : 'text-muted'"
             >
               {{ formatSubsiteUsd(recordsSummary.total_reversed) }}
@@ -573,6 +573,14 @@
           </template>
         </UAlert>
 
+        <!-- Quiet cold-load spacer (<180ms) to avoid flashing EmptyState before delayed skeleton -->
+        <div
+          v-else-if="recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0"
+          class="min-h-48"
+          aria-hidden="true"
+          data-testid="subsite-affiliate-records-pending"
+        ></div>
+
         <div
           v-else
           class="-mx-4 max-md:bg-elevated/35 max-md:p-3 sm:-mx-5"
@@ -588,7 +596,7 @@
             row-key="id"
           >
             <template #cell-inviter="{ row }">
-              <div class="min-w-0 whitespace-normal break-words">
+              <div class="min-w-0 max-w-44 whitespace-normal break-words">
                 <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
                   <span>{{ row.inviter_email || '—' }}</span>
                   <button
@@ -611,7 +619,7 @@
             </template>
 
             <template #cell-invitee="{ row }">
-              <div class="min-w-0 whitespace-normal break-words">
+              <div class="min-w-0 max-w-44 whitespace-normal break-words">
                 <div class="flex flex-wrap items-center gap-1 font-medium text-default wrap-anywhere">
                   <span>{{ row.invitee_email || '—' }}</span>
                   <button

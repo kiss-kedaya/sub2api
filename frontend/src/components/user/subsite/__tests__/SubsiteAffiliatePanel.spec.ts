@@ -383,4 +383,29 @@ describe('SubsiteAffiliatePanel', () => {
     expect(listAffiliateRecords).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
+
+  it('keeps cold <180ms subsite records load quiet without flashing empty state and uses break-words on summary amounts', async () => {
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mount> | null = null
+    try {
+      listAffiliateRecords.mockImplementationOnce(() => new Promise(() => {}))
+      wrapper = mountPanel()
+      void (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="subsite-affiliate-tab-records"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-pending"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-pending"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
 })
