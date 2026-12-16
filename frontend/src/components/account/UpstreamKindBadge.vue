@@ -49,13 +49,13 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 
 const labelText = computed(() =>
-  props.whiteLabel && props.kind === 'sub2api'
+  props.kind === 'standard_relay' || (props.whiteLabel && props.kind === 'sub2api')
     ? t('admin.accounts.upstreamBalance.kindStandardRelay')
     : t(`admin.accounts.upstreamKind.label.${props.kind}`)
 )
 
 const hintText = computed(() =>
-  props.whiteLabel && props.kind === 'sub2api'
+  props.kind === 'standard_relay' || (props.whiteLabel && props.kind === 'sub2api')
     ? t('admin.accounts.upstreamKind.hint.standardRelay')
     : t(`admin.accounts.upstreamKind.hint.${props.kind}`)
 )

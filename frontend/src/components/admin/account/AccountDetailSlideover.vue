@@ -26,7 +26,19 @@
             </div>
             <div class="detail-row">
               <dt>{{ t('admin.accounts.columns.platformType') }}</dt>
-              <dd><PlatformTypeBadge :platform="account.platform" :type="account.type" /></dd>
+              <dd class="flex flex-wrap items-center gap-1.5">
+                <PlatformTypeBadge :platform="account.platform" :type="account.type" />
+                <UBadge
+                  v-if="isPoolMode"
+                  color="info"
+                  variant="subtle"
+                  size="sm"
+                  icon="i-lucide-layers"
+                  data-testid="account-detail-pool-mode"
+                >
+                  {{ t('admin.accounts.poolMode') }}
+                </UBadge>
+              </dd>
             </div>
             <div class="detail-row">
               <dt>{{ t('admin.accounts.columns.capacity') }}</dt>
@@ -49,7 +61,23 @@
             </div>
             <div class="detail-row">
               <dt>{{ t('admin.accounts.columns.billingRateMultiplier') }}</dt>
-              <dd class="font-mono tabular-nums">{{ formatMultiplier(account.rate_multiplier ?? 1) }}x</dd>
+              <dd class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+                <span>{{ formatMultiplier(account.rate_multiplier ?? 1) }}x</span>
+                <UBadge
+                  v-if="rateSyncEnabled"
+                  color="success"
+                  variant="subtle"
+                  size="xs"
+                  icon="i-lucide-link"
+                  data-testid="account-detail-rate-sync-badge"
+                >
+                  {{
+                    mode === 'subsite'
+                      ? t('subsiteAdmin.selfOperated.accounts.statusBadges.rateSync')
+                      : t('admin.accounts.upstreamBilling.syncRate')
+                  }}
+                </UBadge>
+              </dd>
             </div>
             <div class="detail-row">
               <dt>{{ t('admin.accounts.columns.lastUsed') }}</dt>
@@ -109,8 +137,10 @@
                     :probing="probingUpstreamBilling"
                     :global-probe-enabled="globalProbeEnabled"
                     :read-only="readOnly"
+                    :can-override-anomaly="caps.allowRateSyncAnomalyOverride && !readOnly"
                     :can-edit-account="!readOnly"
                     @probe="emit('probe-upstream-billing', account)"
+                    @override-anomaly="emit('override-rate-anomaly', account)"
                     @edit-account="emit('edit', account)"
                   />
                 </section>
@@ -130,6 +160,47 @@
                   />
                 </section>
               </div>
+              <section
+                v-if="mode === 'subsite' && !readOnly"
+                class="space-y-2.5 rounded-xl border border-default bg-elevated/35 p-3"
+                data-testid="account-detail-subsite-probe-controls"
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-highlighted">
+                      {{ t('subsiteAdmin.selfOperated.accounts.probeEnabledLabel') }}
+                    </p>
+                    <p class="text-[11px] text-muted">
+                      {{ t('subsiteAdmin.selfOperated.accounts.probeEnabledHint') }}
+                    </p>
+                  </div>
+                  <USwitch
+                    :model-value="probeEnabled"
+                    size="sm"
+                    :disabled="updatingProbeConfig"
+                    data-testid="detail-toggle-auto-probe"
+                    @update:model-value="(val: boolean) => handleProbeConfigUpdate({ enabled: val, rate_sync_enabled: val ? rateSyncEnabled : false })"
+                  />
+                </div>
+                <USeparator />
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-highlighted">
+                      {{ t('subsiteAdmin.selfOperated.accounts.rateSyncEnabledLabel') }}
+                    </p>
+                    <p class="text-[11px] text-muted">
+                      {{ t('subsiteAdmin.selfOperated.accounts.rateSyncToggleHint') }}
+                    </p>
+                  </div>
+                  <USwitch
+                    :model-value="rateSyncEnabled"
+                    size="sm"
+                    :disabled="updatingProbeConfig"
+                    data-testid="detail-toggle-rate-sync"
+                    @update:model-value="(val: boolean) => handleProbeConfigUpdate({ enabled: val ? true : probeEnabled, rate_sync_enabled: val })"
+                  />
+                </div>
+              </section>
               <section class="space-y-1.5" data-testid="account-detail-upstream-balance-alert">
                 <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.upstreamBalanceAlert.detailTitle') }}</h4>
                 <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -216,6 +287,16 @@
                   {{ account.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled') }}
                 </UBadge>
                 <UBadge
+                  v-if="manualSchedulingOff"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-hand"
+                  data-testid="account-detail-manual-off"
+                  :title="t('admin.accounts.schedulableManualOffHint')"
+                >
+                  {{ t('admin.accounts.schedulableManualOff') }}
+                </UBadge>
+                <UBadge
                   v-if="rateGuardPause"
                   color="error"
                   variant="subtle"
@@ -224,6 +305,28 @@
                   :title="rateGuardPauseHint"
                 >
                   {{ t('admin.accounts.schedulableRateGuardPause') }}
+                </UBadge>
+                <UBadge
+                  v-if="balancePause"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-wallet"
+                  data-testid="account-detail-balance-pause"
+                >
+                  {{
+                    mode === 'subsite'
+                      ? t('subsiteAdmin.selfOperated.accounts.balanceAlert.autoPauseSummaryBadge')
+                      : t('admin.accounts.upstreamBalanceAlert.autoPauseSummaryBadge')
+                  }}
+                </UBadge>
+                <UBadge
+                  v-if="mode === 'subsite' && qualityPauseCount > 0"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-shield-alert"
+                  data-testid="account-detail-quality-pause"
+                >
+                  {{ t('subsiteAdmin.selfOperated.accounts.statusBadges.qualityPaused') }}
                 </UBadge>
                 <SchedulableTimerControl
                   v-if="showTimer && caps.allowSchedulableTimer"
@@ -295,6 +398,7 @@ const props = withDefaults(defineProps<{
   usageRefreshKey?: number
   globalProbeEnabled?: boolean
   probingUpstreamBilling?: boolean
+  updatingProbeConfig?: boolean
   now?: number
   mode?: AccountMode
   capabilities?: Partial<AccountTableCapabilities>
@@ -310,12 +414,42 @@ const props = withDefaults(defineProps<{
   usageRefreshKey: 0,
   globalProbeEnabled: true,
   probingUpstreamBilling: false,
+  updatingProbeConfig: false,
   now: () => Date.now(),
   mode: 'admin',
   readOnly: false,
 })
 
 const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, props.mode))
+
+const isPoolMode = computed(() => {
+  const acc = props.account as (Account & { pool_mode?: unknown }) | null
+  if (!acc) return false
+  return acc.pool_mode === true || (acc.credentials as Record<string, unknown> | undefined)?.pool_mode === true
+})
+
+const probeEnabled = computed(() => props.account?.extra?.upstream_billing_probe_enabled === true)
+const rateSyncEnabled = computed(() => props.account?.extra?.upstream_billing_rate_sync_enabled === true)
+
+const manualSchedulingOff = computed(() => {
+  if (!props.account || props.account.schedulable) return false
+  const raw = (props.account.extra as Record<string, unknown> | undefined)?.schedulable_manual_off
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+})
+
+const balancePause = computed(() => {
+  if (!props.account || props.account.schedulable) return null
+  const raw = (props.account.extra as Record<string, unknown> | undefined)?.upstream_balance_pause
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : null
+})
+
+const qualityPauseCount = computed(() => {
+  if (!props.account || props.account.schedulable) return 0
+  const extra = props.account.extra as Record<string, unknown> | undefined
+  const raw = extra?.quality_pauses
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 0
+  return Object.keys(raw as Record<string, unknown>).length
+})
 
 const rateGuardPause = computed(() => {
   if (!props.account || props.account.schedulable) return null
@@ -393,10 +527,16 @@ const emit = defineEmits<{
   'show-temp-unsched': [account: Account]
   'account-updated': [account: Account]
   'probe-upstream-billing': [account: Account]
+  'override-rate-anomaly': [account: Account]
+  'update-probe-config': [account: Account, payload: { enabled: boolean; rate_sync_enabled?: boolean }]
 }>()
 
 const { t } = useI18n()
 const onOpenChange = (value: boolean) => { if (!value) emit('close') }
+function handleProbeConfigUpdate(payload: { enabled: boolean; rate_sync_enabled?: boolean }) {
+  if (!props.account) return
+  emit('update-probe-config', props.account, payload)
+}
 
 const tabItems = computed(() => {
   const showUsageTab =

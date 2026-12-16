@@ -617,16 +617,16 @@ const formatDateWithElapsed = (value?: string) => {
 
 const sourceText = (source?: string) => {
   if (!source) return ''
-  if (props.whiteLabel && source === 'sub2api_usage') {
+  if (source === 'standard_usage' || (props.whiteLabel && source === 'sub2api_usage')) {
     return t('admin.accounts.upstreamBalance.source.standard_usage')
   }
-  return ['sub2api_usage', 'newapi_token_usage', 'openai_billing_subscription', 'custom_usage'].includes(source)
+  return ['sub2api_usage', 'standard_usage', 'newapi_token_usage', 'openai_billing_subscription', 'custom_usage'].includes(source)
     ? t(`admin.accounts.upstreamBalance.source.${source}`)
     : source
 }
 
 const kindText = (k: NonNullable<ReturnType<typeof upstreamKindOf>>) => {
-  if (props.whiteLabel && k === 'sub2api') {
+  if (k === 'standard_relay' || (props.whiteLabel && k === 'sub2api')) {
     return t('admin.accounts.upstreamBalance.kindStandardRelay')
   }
   return t(`admin.accounts.upstreamKind.label.${k}`)

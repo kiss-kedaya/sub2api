@@ -588,7 +588,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   ]
 
   const makeProbeData = (rate: number, observedAt: string) => ({
-    object: 'sub2api.key_billing' as const, schema_version: 1 as const, billing_scope: 'token' as const,
+    schema_version: 1 as const, billing_scope: 'token' as const,
     group_rate_multiplier: rate, resolved_rate_multiplier: rate, peak_rate_enabled: false,
     effective_rate_multiplier: rate, observed_at: observedAt,
   })
@@ -601,8 +601,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         upstream_balance_alert: { enabled: true, threshold: 50, cooldown_minutes: 60, notify_email: true, notify_bark: true },
         upstream_billing_probe: {
           status: 'ok', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS),
-          next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1, upstream_kind: 'sub2api',
-          balance: { status: 'ok', source: 'sub2api_usage', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS), data: { is_valid: true, remaining: 128.42, unit: 'USD' } },
+          next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1, upstream_kind: 'standard_relay',
+          balance: { status: 'ok', source: 'standard_usage', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS), data: { is_valid: true, remaining: 128.42, unit: 'USD' } },
           data: makeProbeData(1, at(-5 * MIN_MS)),
         },
       },
@@ -610,8 +610,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       created_at: at(-9 * DAY), updated_at: at(-2 * HOUR_MS),
     },
     {
-      id: 9102, name: 'OpenAI 自营中转节点 #2', notes: '高并发平衡通道', platform: 'openai', type: 'upstream',
-      credentials: { base_url: 'https://api.openai.com' }, credentials_status: { api_key: true },
+      id: 9102, name: 'OpenAI 自营中转节点 #2', notes: '高并发平衡通道（池模式）', platform: 'openai', type: 'apikey',
+      credentials: { base_url: 'https://api.openai.com', pool_mode: true, pool_mode_retry_count: 2 }, credentials_status: { api_key: true },
+      pool_mode: true,
+      extra: {
+        upstream_billing_probe_enabled: true, upstream_billing_rate_sync_enabled: false,
+        upstream_rate_guard: { enabled: true, mode: 'selling_price', auto_resume: true },
+      },
       concurrency: 40, priority: 60, rate_multiplier: 1, status: 'active', schedulable: true, group_ids: [8102],
       created_at: at(-6 * DAY), updated_at: at(-HOUR_MS),
     },
@@ -626,7 +631,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           status: 'ok', received_at: at(-30 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-30 * MIN_MS),
           next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1,
           rate_sync_rejected_reason: 'multiplier spike 8.5x exceeds safety threshold', rate_sync_rejected_value: 8.5,
-          rate_sync_rejected_at: at(-30 * MIN_MS), upstream_kind: 'sub2api',
+          rate_sync_rejected_at: at(-30 * MIN_MS), upstream_kind: 'standard_relay',
           data: makeProbeData(8.5, at(-30 * MIN_MS)),
         },
       },
@@ -1941,7 +1946,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       last_attempt_at: nowIso,
       next_probe_at: nextIso,
       synced_rate_multiplier: rate,
-      upstream_kind: 'sub2api' as const,
+      upstream_kind: 'standard_relay' as const,
       data: makeProbeData(rate, nowIso),
     }
   }
@@ -1949,13 +1954,58 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   function filterSelfAccounts(query: URLSearchParams, capSearch = false) {
     const rawSearch = queryLower(query, 'search')
     const search = capSearch ? rawSearch.slice(0, 100) : rawSearch
+    const statusFilter = queryLower(query, 'status')
+    const hasUpstreamBalance = ['1', 'true', 'yes', 'on'].includes(queryLower(query, 'has_upstream_balance'))
+    const nowMs = Date.now()
+    const isFuture = (iso?: string | null) => {
+      if (!iso) return false
+      const parsed = Date.parse(iso)
+      return Number.isFinite(parsed) && parsed > nowMs
+    }
+    const matchesStatus = (a: SubsiteSelfOperatedAccount) => {
+      if (!statusFilter) return true
+      switch (statusFilter) {
+        case 'active':
+          return a.status === 'active' && a.schedulable && !isFuture(a.rate_limit_reset_at) && !isFuture(a.temp_unschedulable_until)
+        case 'rate_limited':
+          return a.status === 'active' && isFuture(a.rate_limit_reset_at) && !isFuture(a.temp_unschedulable_until)
+        case 'overloaded':
+          return a.status === 'active' && isFuture(a.overload_until)
+        case 'temp_unschedulable':
+          return a.status === 'active' && isFuture(a.temp_unschedulable_until)
+        case 'unschedulable':
+          return a.status === 'active' && !a.schedulable && !isFuture(a.rate_limit_reset_at) && !isFuture(a.temp_unschedulable_until)
+        case 'expired':
+          return typeof a.expires_at === 'number' && a.expires_at * 1000 <= nowMs
+        case 'rate_sync_enabled':
+          return a.type === 'apikey' && a.extra?.upstream_billing_rate_sync_enabled === true
+        case 'probe_enabled':
+          return a.type === 'apikey' && a.extra?.upstream_billing_probe_enabled === true
+        case 'rate_sync_anomaly':
+          return a.type === 'apikey' && Boolean(a.extra?.upstream_billing_probe?.rate_sync_rejected_reason)
+        case 'rate_guard_paused':
+          return !a.schedulable && Boolean(a.extra?.upstream_rate_guard_pause)
+        case 'balance_paused':
+          return !a.schedulable && Boolean(a.extra?.upstream_balance_pause)
+        case 'balance_alerting':
+          return a.type === 'apikey' && a.extra?.upstream_balance_alert_state?.alerting === true
+        case 'quality_paused':
+          return !a.schedulable && Boolean(a.extra?.quality_pauses && Object.keys(a.extra.quality_pauses).length > 0)
+        case 'pool_mode':
+          return a.pool_mode === true || (a.credentials as Record<string, unknown> | undefined)?.pool_mode === true
+        default:
+          return a.status.toLowerCase() === statusFilter
+      }
+    }
     return filterList(selfOperatedAccounts, query, {
       exact: {
         platform: (a) => a.platform.toLowerCase(),
         type: (a) => a.type.toLowerCase(),
-        status: (a) => a.status.toLowerCase(),
       },
-      extra: (a) => !search || a.name.toLowerCase().includes(search),
+      extra: (a) =>
+        matchesStatus(a) &&
+        (!hasUpstreamBalance || (a.type === 'apikey' && typeof a.extra?.upstream_billing_probe?.balance?.data?.remaining === 'number')) &&
+        (!search || a.name.toLowerCase().includes(search) || String(a.id) === search),
     })
   }
 
@@ -3926,6 +3976,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/accounts/batch') {
         const action = bodyTrim(body, 'action')
+        const updates =
+          body.updates && typeof body.updates === 'object' && !Array.isArray(body.updates)
+            ? (body.updates as Record<string, unknown>)
+            : {}
         const res = runIdBatch(body.ids, (id) => {
           const idx = selfOperatedAccounts.findIndex((a) => a.id === id)
           if (idx < 0) return false
@@ -3935,7 +3989,46 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             if (action === 'enable') acc.status = 'active'
             else if (action === 'disable') acc.status = 'disabled'
             else if (action === 'set_schedulable') acc.schedulable = Boolean(body.schedulable)
-            else if (action === 'clear_error') acc.error_message = undefined
+            else if (action === 'clear_error') {
+              acc.status = 'active'
+              acc.error_message = undefined
+              acc.rate_limited_at = null
+              acc.rate_limit_reset_at = null
+              acc.overload_until = null
+              acc.temp_unschedulable_until = null
+              acc.temp_unschedulable_reason = null
+              acc.schedulable = true
+            } else if (action === 'batch_update') {
+              const reqProbe =
+                typeof updates.probe_enabled === 'boolean'
+                  ? updates.probe_enabled
+                  : typeof body.probe_enabled === 'boolean'
+                    ? body.probe_enabled
+                    : undefined
+              const reqRateSync =
+                typeof updates.rate_sync_enabled === 'boolean'
+                  ? updates.rate_sync_enabled
+                  : typeof body.rate_sync_enabled === 'boolean'
+                    ? body.rate_sync_enabled
+                    : undefined
+              if ((reqProbe === true || reqRateSync === true) && acc.type !== 'apikey') return false
+              if (reqProbe !== undefined || reqRateSync !== undefined) {
+                const nextExtra = { ...(acc.extra ?? {}) }
+                const effProbe = reqRateSync === true ? true : reqProbe
+                const effSync = effProbe === false ? false : reqRateSync
+                if (effProbe !== undefined) nextExtra.upstream_billing_probe_enabled = effProbe
+                if (effSync !== undefined) nextExtra.upstream_billing_rate_sync_enabled = effSync
+                acc.extra = nextExtra
+              }
+              if (typeof updates.rate_multiplier === 'number') {
+                if (acc.extra?.upstream_billing_rate_sync_enabled === true) return false
+                acc.rate_multiplier = updates.rate_multiplier
+              }
+              if (typeof updates.concurrency === 'number') acc.concurrency = updates.concurrency
+              if (typeof updates.priority === 'number') acc.priority = updates.priority
+              if (typeof updates.schedulable === 'boolean') acc.schedulable = updates.schedulable
+              if (Array.isArray(updates.group_ids)) acc.group_ids = updates.group_ids.map(Number)
+            }
             acc.updated_at = new Date().toISOString()
           }
         })

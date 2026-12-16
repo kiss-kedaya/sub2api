@@ -14,8 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/gin-gonic/gin"
 )
 
@@ -64,13 +66,15 @@ type SubsiteSelfOperatedAccountUpdateInput struct {
 }
 
 type SubsiteSelfOperatedAccountBatchUpdateFields struct {
-	RateMultiplier *float64
-	Concurrency    *int
-	Priority       *int
-	GroupIDs       *[]int64
-	Schedulable    *bool
-	ProxyID        *int64
-	ClearProxy     bool
+	RateMultiplier  *float64
+	Concurrency     *int
+	Priority        *int
+	GroupIDs        *[]int64
+	Schedulable     *bool
+	ProxyID         *int64
+	ClearProxy      bool
+	ProbeEnabled    *bool
+	RateSyncEnabled *bool
 }
 
 type SubsiteSelfOperatedGroupCreateInput struct {
@@ -774,6 +778,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 				return nil, err
 			}
 		}
+		if err := ValidateUpstreamRateGuardExtra(extra); err != nil {
+			return nil, err
+		}
 		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
 			return nil, err
 		}
@@ -896,6 +903,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		account.GroupIDs = uniqueGroups
+	}
+	if cfg, ok := UpstreamRateGuardConfigFromExtra(account.Extra); ok && cfg.Enabled {
+		evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	}
 	s.notifySelfOperatedAccountChanged(ctx, account, uniqueGroups...)
 	return s.getOwnedSelfOperatedAccount(ctx, subsite.ID, account.ID)
@@ -1042,6 +1052,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		stripSelfOperatedManagedExtraKeys(clonedExtra)
 		clonedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, account.Type, clonedExtra)
 		if err != nil {
+			return nil, err
+		}
+		if err := ValidateUpstreamRateGuardExtra(clonedExtra); err != nil {
 			return nil, err
 		}
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
@@ -1216,7 +1229,11 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 	}
+	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
+	if s.upstreamBillingProbeSvc != nil {
+		s.upstreamBillingProbeSvc.InvalidateAccountCache(account.ID)
+	}
 	extraGroups := append(prevGroupIDs, nextGroupIDs...)
 	s.notifySelfOperatedAccountChanged(ctx, account, extraGroups...)
 	return s.getOwnedSelfOperatedAccount(ctx, subsite.ID, account.ID)
@@ -1663,8 +1680,28 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 	}
 	if fields.RateMultiplier == nil && fields.Concurrency == nil && fields.Priority == nil &&
 		fields.GroupIDs == nil && fields.Schedulable == nil &&
-		fields.ProxyID == nil && !fields.ClearProxy {
+		fields.ProxyID == nil && !fields.ClearProxy &&
+		fields.ProbeEnabled == nil && fields.RateSyncEnabled == nil {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "at least one batch_update field is required")
+	}
+	effectiveProbeEnabled := fields.ProbeEnabled
+	effectiveRateSyncEnabled := fields.RateSyncEnabled
+	if effectiveRateSyncEnabled != nil && *effectiveRateSyncEnabled {
+		if effectiveProbeEnabled != nil && !*effectiveProbeEnabled {
+			return nil, infraerrors.BadRequest(
+				"UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE",
+				"upstream billing rate sync requires upstream billing probe",
+			)
+		}
+		if fields.RateMultiplier != nil {
+			return nil, ErrUpstreamBillingRateSyncConflict
+		}
+		enabled := true
+		effectiveProbeEnabled = &enabled
+	}
+	if effectiveProbeEnabled != nil && !*effectiveProbeEnabled {
+		disabled := false
+		effectiveRateSyncEnabled = &disabled
 	}
 	var validatedProxyID *int64
 	if !fields.ClearProxy && fields.ProxyID != nil {
@@ -1718,7 +1755,9 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		fields.Priority != nil ||
 		fields.Schedulable != nil ||
 		fields.ProxyID != nil ||
-		fields.ClearProxy
+		fields.ClearProxy ||
+		effectiveProbeEnabled != nil ||
+		effectiveRateSyncEnabled != nil
 
 	res := &SubsiteBatchUpdateResult{
 		Total:      len(ids),
@@ -1735,7 +1774,20 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: "account not found"})
 			continue
 		}
-		if fields.RateMultiplier != nil && upstreamBillingRateSyncEnabled(acc) {
+		if (effectiveProbeEnabled != nil && *effectiveProbeEnabled) ||
+			(effectiveRateSyncEnabled != nil && *effectiveRateSyncEnabled) {
+			if !isUpstreamBillingProbeAccount(acc) {
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, aid)
+				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: ErrUpstreamBillingProbeAccountInvalid.Message})
+				continue
+			}
+		}
+		willHaveRateSync := upstreamBillingRateSyncEnabled(acc)
+		if effectiveRateSyncEnabled != nil {
+			willHaveRateSync = *effectiveRateSyncEnabled
+		}
+		if fields.RateMultiplier != nil && willHaveRateSync {
 			res.FailedCount++
 			res.FailedIDs = append(res.FailedIDs, aid)
 			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: "rate_multiplier is locked by upstream billing rate sync"})
@@ -1789,6 +1841,20 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 				acc.ProxyID = &pid
 				acc.Proxy = nil
 			}
+			if effectiveProbeEnabled != nil || effectiveRateSyncEnabled != nil {
+				if acc.Extra == nil {
+					acc.Extra = make(map[string]any)
+				}
+				if effectiveProbeEnabled != nil {
+					acc.Extra[UpstreamBillingProbeEnabledExtraKey] = *effectiveProbeEnabled
+					if !*effectiveProbeEnabled {
+						delete(acc.Extra, UpstreamBalanceAlertStateExtraKey)
+					}
+				}
+				if effectiveRateSyncEnabled != nil {
+					acc.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *effectiveRateSyncEnabled
+				}
+			}
 			acc.SubsiteID = &subID
 
 			var updateErr error
@@ -1803,7 +1869,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 					acc.Proxy = nil
 				}
 				if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok && updater != nil {
-					return updater.UpdateWithAccountBillingSettings(runCtx, acc, nil, nil, fields.RateMultiplier)
+					return updater.UpdateWithAccountBillingSettings(runCtx, acc, effectiveProbeEnabled, effectiveRateSyncEnabled, fields.RateMultiplier)
 				}
 				return s.accountRepo.Update(runCtx, acc)
 			}
@@ -1830,6 +1896,15 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: updateErr.Error()})
 				continue
 			}
+		}
+		if effectiveProbeEnabled != nil && !*effectiveProbeEnabled {
+			reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, acc.ID)
+		}
+		if fields.RateMultiplier != nil || fields.GroupIDs != nil {
+			evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, acc.ID, timezone.Now())
+		}
+		if s.upstreamBillingProbeSvc != nil && (effectiveProbeEnabled != nil || effectiveRateSyncEnabled != nil || fields.RateMultiplier != nil) {
+			s.upstreamBillingProbeSvc.InvalidateAccountCache(acc.ID)
 		}
 		affectedGroups := make([]int64, 0, len(prevGroupIDs)+len(acc.GroupIDs))
 		affectedGroups = append(affectedGroups, prevGroupIDs...)
@@ -3042,6 +3117,10 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	delete(extra, ModelWhitelistAutoSyncStateExtraKey)
 	delete(extra, UpstreamBalanceAlertStateExtraKey)
 	delete(extra, UpstreamBalancePauseExtraKey)
+	delete(extra, UpstreamRateGuardPauseExtraKey)
+	delete(extra, ChanshuiQualityPausesExtraKey)
+	delete(extra, "quality_pauses")
+	delete(extra, accounttimer.ManualOffExtraKey)
 	stripSelfOperatedAdminOnlyExtraKeys(extra)
 }
 
@@ -3488,7 +3567,233 @@ func (s *SubsiteConsoleService) SetOwnerSelfOperatedAccountBillingProbeSettings(
 	if err != nil {
 		return err
 	}
-	return s.upstreamBillingProbeSvc.SetAccountProbeSettings(ctx, acc.ID, enabled, rateSyncEnabled)
+	if err := s.upstreamBillingProbeSvc.SetAccountProbeSettings(ctx, acc.ID, enabled, rateSyncEnabled); err != nil {
+		return err
+	}
+	return nil
+}
+
+const (
+	subsiteNeutralUpstreamKindStandardRelay  = "standard_relay"
+	subsiteNeutralBalanceSourceStandardUsage = "standard_usage"
+)
+
+func sanitizeSubsiteProbeUpstreamKind(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), UpstreamKindSub2API) {
+		return subsiteNeutralUpstreamKindStandardRelay
+	}
+	return raw
+}
+
+func sanitizeSubsiteBalanceSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), UpstreamBalanceSourceSub2APIUsage) {
+		return subsiteNeutralBalanceSourceStandardUsage
+	}
+	return raw
+}
+
+func sanitizeSubsiteProbeJSONValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[k] = sanitizeSubsiteProbeJSONValue(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = sanitizeSubsiteProbeJSONValue(x)
+		}
+		return out
+	case string:
+		if v == "" {
+			return v
+		}
+		return SanitizeSubsiteErrorMessage(v)
+	default:
+		return value
+	}
+}
+
+func sanitizeSubsiteProbeDataMap(raw map[string]any, dropSub2APIObject bool) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		if dropSub2APIObject && k == "object" {
+			if s, ok := v.(string); ok && strings.Contains(strings.ToLower(s), "sub2api") {
+				continue
+			}
+		}
+		out[k] = sanitizeSubsiteProbeJSONValue(v)
+	}
+	return out
+}
+
+// SanitizeSubsiteBillingProbeSnapshot returns a white-label-safe copy of snap with
+// brand-revealing kinds/sources normalized and free-text strings scrubbed.
+func SanitizeSubsiteBillingProbeSnapshot(snap *UpstreamBillingProbeSnapshot) *UpstreamBillingProbeSnapshot {
+	if snap == nil {
+		return nil
+	}
+	copied := *snap
+	copied.UpstreamKind = sanitizeSubsiteProbeUpstreamKind(copied.UpstreamKind)
+	if copied.LastError != "" {
+		copied.LastError = SanitizeSubsiteErrorMessage(copied.LastError)
+	}
+	if copied.RateSyncRejectedReason != "" {
+		copied.RateSyncRejectedReason = SanitizeSubsiteErrorMessage(copied.RateSyncRejectedReason)
+	}
+	if len(copied.Data) > 0 {
+		copied.Data = sanitizeSubsiteProbeDataMap(copied.Data, true)
+	}
+	if copied.Balance != nil {
+		balCopy := *copied.Balance
+		balCopy.Source = sanitizeSubsiteBalanceSource(balCopy.Source)
+		if balCopy.LastError != "" {
+			balCopy.LastError = SanitizeSubsiteErrorMessage(balCopy.LastError)
+		}
+		if len(balCopy.Data) > 0 {
+			balCopy.Data = sanitizeSubsiteProbeDataMap(balCopy.Data, false)
+		}
+		copied.Balance = &balCopy
+	}
+	return &copied
+}
+
+// SanitizeSubsiteBillingRateSnapshotItems returns a white-label-safe projection of
+// upstream billing rate polling items for subsite owners.
+func SanitizeSubsiteBillingRateSnapshotItems(items []UpstreamBillingRateSnapshotItem) []UpstreamBillingRateSnapshotItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]UpstreamBillingRateSnapshotItem, len(items))
+	for i, item := range items {
+		cp := item
+		cp.Snapshot = SanitizeSubsiteBillingProbeSnapshot(item.Snapshot)
+		if item.BalanceAlertState != nil {
+			st := *item.BalanceAlertState
+			if st.LastError != "" {
+				st.LastError = SanitizeSubsiteErrorMessage(st.LastError)
+			}
+			cp.BalanceAlertState = &st
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// SanitizeSubsiteSelfOperatedExtra clones an account's Extra map for subsite owner
+// responses, scrubbing main-site/sister-site brand tokens and projecting internal
+// quality pauses under the neutral "quality_pauses" key.
+func SanitizeSubsiteSelfOperatedExtra(extra map[string]any) map[string]any {
+	if extra == nil {
+		return nil
+	}
+	out := make(map[string]any, len(extra))
+	for k, v := range extra {
+		switch k {
+		case "quality_pauses":
+			// Strictly server-projected from ChanshuiQualityPausesExtraKey; never pass through raw client keys.
+			continue
+		case ChanshuiQualityPausesExtraKey:
+			if pauses, ok := v.(map[string]any); ok && len(pauses) > 0 {
+				sanitizedPauses := make(map[string]any, len(pauses))
+				for pk, pv := range pauses {
+					sanitizedPauses[pk] = sanitizeSubsiteQualityJSONValue(pv)
+				}
+				out["quality_pauses"] = sanitizedPauses
+			}
+		case UpstreamBillingProbeExtraKey:
+			if rawProbe, ok := v.(map[string]any); ok {
+				out[k] = sanitizeSubsiteProbeMap(rawProbe)
+			} else if snap, ok := v.(*UpstreamBillingProbeSnapshot); ok {
+				out[k] = SanitizeSubsiteBillingProbeSnapshot(snap)
+			} else if snap, ok := v.(UpstreamBillingProbeSnapshot); ok {
+				out[k] = SanitizeSubsiteBillingProbeSnapshot(&snap)
+			} else {
+				out[k] = v
+			}
+		case UpstreamBalanceAlertStateExtraKey, ModelWhitelistAutoSyncStateExtraKey:
+			if rawState, ok := v.(map[string]any); ok {
+				stCopy := make(map[string]any, len(rawState))
+				for sk, sv := range rawState {
+					if sk == "last_error" {
+						if s, isStr := sv.(string); isStr && s != "" {
+							stCopy[sk] = SanitizeSubsiteErrorMessage(s)
+							continue
+						}
+					}
+					stCopy[sk] = sv
+				}
+				out[k] = stCopy
+			} else {
+				out[k] = v
+			}
+		case OpenAIMultimodalLastErrorExtraKey:
+			if s, ok := v.(string); ok && s != "" {
+				out[k] = SanitizeSubsiteErrorMessage(s)
+			} else {
+				out[k] = v
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func sanitizeSubsiteProbeMap(raw map[string]any) map[string]any {
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		switch k {
+		case "upstream_kind":
+			if s, ok := v.(string); ok {
+				out[k] = sanitizeSubsiteProbeUpstreamKind(s)
+				continue
+			}
+		case "last_error", "error_message", "rate_sync_rejected_reason":
+			if s, ok := v.(string); ok && s != "" {
+				out[k] = SanitizeSubsiteErrorMessage(s)
+				continue
+			}
+		case "data":
+			if dataMap, ok := v.(map[string]any); ok {
+				out[k] = sanitizeSubsiteProbeDataMap(dataMap, true)
+				continue
+			}
+		case "balance":
+			if balMap, ok := v.(map[string]any); ok {
+				bc := make(map[string]any, len(balMap))
+				for bk, bv := range balMap {
+					switch bk {
+					case "source":
+						if s, isStr := bv.(string); isStr {
+							bc[bk] = sanitizeSubsiteBalanceSource(s)
+							continue
+						}
+					case "last_error", "error_message":
+						if s, isStr := bv.(string); isStr && s != "" {
+							bc[bk] = SanitizeSubsiteErrorMessage(s)
+							continue
+						}
+					case "data":
+						if balData, isMap := bv.(map[string]any); isMap {
+							bc[bk] = sanitizeSubsiteProbeDataMap(balData, false)
+							continue
+						}
+					}
+					bc[bk] = bv
+				}
+				out[k] = bc
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccountBillingRates(

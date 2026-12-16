@@ -28,6 +28,7 @@ const {
     syncSelfOperatedAccountModelsPreview: vi.fn(),
     probeSelfOperatedUpstreamBilling: vi.fn(),
     probeSelfOperatedUpstreamBillingBatch: vi.fn(),
+    setSelfOperatedUpstreamBillingProbeConfig: vi.fn(),
     getSelfOperatedUpstreamBillingRatesWithEtag: vi.fn(),
   },
   adminApiCalls: [] as string[],
@@ -152,6 +153,7 @@ function mountTab(extraProps: Record<string, unknown> = {}, extraStubs: Record<s
                 <slot name="cell-status" :row="row" />
                 <slot name="cell-schedulable" :row="row" />
                 <slot name="cell-groups" :row="row" />
+                <slot name="cell-proxy" :row="row" />
                 <slot name="cell-priority" :row="row" :value="row.priority" />
                 <slot name="cell-rate_multiplier" :row="row" />
                 <slot name="cell-upstream_billing_rate" :row="row" />
@@ -164,24 +166,28 @@ function mountTab(extraProps: Record<string, unknown> = {}, extraStubs: Record<s
         AccountActionMenu: {
           name: 'AccountActionMenu',
           props: ['show', 'account', 'anchorRect', 'mode', 'capabilities'],
-          emits: ['close', 'test', 'view-models', 'duplicate', 'recover-state', 'delete'],
+          emits: ['close', 'test', 'view-models', 'duplicate', 'recover-state', 'probe-upstream-billing', 'toggle-rate-sync', 'toggle-auto-probe', 'delete'],
           template: `
             <div v-if="show && account" data-testid="account-action-menu-stub" :data-mode="mode">
               <button type="button" data-testid="menu-test" @click="$emit('test', account)">test</button>
               <button type="button" data-testid="menu-models" @click="$emit('view-models', account)">models</button>
               <button type="button" data-testid="menu-duplicate" @click="$emit('duplicate', account)">dup</button>
               <button type="button" data-testid="menu-recover" @click="$emit('recover-state', account)">recover</button>
+              <button type="button" data-testid="menu-probe-billing" @click="$emit('probe-upstream-billing', account)">probe</button>
+              <button type="button" data-testid="menu-toggle-rate-sync" @click="$emit('toggle-rate-sync', account)">toggle-rate-sync</button>
+              <button type="button" data-testid="menu-toggle-auto-probe" @click="$emit('toggle-auto-probe', account)">toggle-auto-probe</button>
               <button type="button" data-testid="menu-delete" @click="$emit('delete', account)">delete</button>
             </div>
           `,
         },
         AccountDetailSlideover: {
           name: 'AccountDetailSlideover',
-          props: ['open', 'account', 'mode', 'capabilities', 'readOnly', 'groups'],
-          emits: ['close', 'edit', 'test', 'view-models', 'probe-upstream-billing', 'show-temp-unsched'],
+          props: ['open', 'account', 'mode', 'capabilities', 'readOnly', 'groups', 'updatingProbeConfig'],
+          emits: ['close', 'edit', 'test', 'view-models', 'probe-upstream-billing', 'override-rate-anomaly', 'update-probe-config', 'show-temp-unsched'],
           template: `
             <div v-if="open && account" data-testid="account-detail-slideover-stub" :data-mode="mode" :data-allow-usage="String(Boolean(capabilities?.allowDetailUsageWindows))">
               {{ account.name }}
+              <button type="button" data-testid="detail-enable-rate-sync" @click="$emit('update-probe-config', account, { enabled: true, rate_sync_enabled: true })">enable-sync</button>
             </div>
           `,
         },
@@ -1248,5 +1254,285 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     })
     wrapper.unmount()
     document.body.innerHTML = ''
+  })
+
+  it('supports quick status chips (rate_sync_enabled / pool_mode / balance_paused), toolbar batch probe, and quick rate-sync toggles', async () => {
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9501,
+          name: 'Synced Pool Key',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          pool_mode: true,
+          concurrency: 10,
+          priority: 50,
+          rate_multiplier: 1.2,
+          credentials: { base_url: 'https://relay.example.test/v1', pool_mode: true },
+          proxy: {
+            id: 77,
+            name: 'US Static 01',
+            protocol: 'http',
+            host: '203.0.113.10',
+            port: 8080,
+            status: 'active',
+          },
+          extra: {
+            upstream_billing_probe_enabled: true,
+            upstream_billing_rate_sync_enabled: true,
+            upstream_rate_guard: { enabled: true, mode: 'selling_price', auto_resume: true },
+          },
+          group_ids: [8102],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 9502,
+          name: 'Paused Balance Key',
+          platform: 'anthropic',
+          type: 'apikey',
+          status: 'active',
+          schedulable: false,
+          concurrency: 5,
+          priority: 40,
+          rate_multiplier: 1,
+          extra: {
+            upstream_billing_probe_enabled: true,
+            upstream_billing_rate_sync_enabled: false,
+            upstream_balance_pause: { threshold: 5, balance: 2, unit: 'USD', at: '2026-12-01T01:00:00Z' },
+            quality_pauses: { p1: { reason: 'degraded' } },
+          },
+          group_ids: [8101],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountTab()
+    await flushPromises()
+
+    // Status badges: pool mode, rate sync, auto-probe, rate-guard armed, balance pause, quality pause
+    expect(wrapper.find('[data-testid="account-pool-mode-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="account-rate-sync-indicator"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="account-auto-probe-indicator"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="account-rate-guard-armed"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="schedulable-balance-pause"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="schedulable-quality-pause"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="account-proxy-cell-9501"]').text()).toContain('US Static 01')
+
+    // Clicking quick status chip "rate_sync_enabled" reloads list with status='rate_sync_enabled'
+    await wrapper.get('[data-testid="status-quick-chip-rate_sync_enabled"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'rate_sync_enabled', page: 1 }),
+      undefined,
+    )
+
+    // Clicking the active quick status chip again resets status filter to all
+    await wrapper.get('[data-testid="status-quick-chip-rate_sync_enabled"]').trigger('click')
+    await flushPromises()
+    const lastCallQuery = apiMock.listSelfOperatedAccounts.mock.calls.at(-1)?.[0]
+    expect(lastCallQuery?.status).toBeUndefined()
+
+    // Toolbar one-click batch probe probes visible API Key accounts
+    apiMock.probeSelfOperatedUpstreamBillingBatch.mockResolvedValueOnce([
+      { account_id: 9501, snapshot: { status: 'ok' } },
+      { account_id: 9502, snapshot: { status: 'ok' } },
+    ])
+    await wrapper.get('[data-testid="batch-probe-upstream-billing-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch).toHaveBeenCalledWith([9501, 9502])
+
+    // Quick toggle rate sync from action menu calls PUT /upstream-billing-probe and patches account in place
+    apiMock.setSelfOperatedUpstreamBillingProbeConfig.mockResolvedValueOnce({
+      account_id: 9502,
+      enabled: true,
+      rate_sync_enabled: true,
+    })
+    await wrapper.get('[data-testid="more-account-9502"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="menu-toggle-rate-sync"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.setSelfOperatedUpstreamBillingProbeConfig).toHaveBeenCalledWith(9502, {
+      enabled: true,
+      rate_sync_enabled: true,
+    })
+    expect(adminApiCalls).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('chunks batch probe requests at <=20 eligible apikey accounts, reloads on probe disable, and aligns rateLimited chip count', async () => {
+    const futureIso = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    const items: any[] = Array.from({ length: 22 }, (_, i) => ({
+      id: 9601 + i,
+      name: `Batch API Key #${i + 1}`,
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      concurrency: 5,
+      priority: 50,
+      rate_multiplier: 1,
+      rate_limit_reset_at: i === 0 || i === 1 ? futureIso : null,
+      temp_unschedulable_until: i === 1 ? futureIso : null,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      },
+      group_ids: [],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }))
+    items.push({
+      id: 9699,
+      name: 'Non-APIKey Upstream',
+      platform: 'openai',
+      type: 'upstream',
+      status: 'active',
+      schedulable: true,
+      concurrency: 5,
+      priority: 50,
+      rate_multiplier: 1,
+      group_ids: [],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items,
+      total: items.length,
+      page: 1,
+      page_size: 50,
+      pages: 1,
+    })
+
+    const wrapper = mountTab(
+      {},
+      {
+        AccountBulkActionsBar: {
+          name: 'AccountBulkActionsBar',
+          props: ['selectedIds', 'totalResults'],
+          emits: ['select-page'],
+          template: `<button type="button" data-testid="bulk-select-all-page" @click="$emit('select-page')">select-page</button>`,
+        },
+      },
+    )
+    await flushPromises()
+
+    // rate_limited chip excludes account with future temp_unschedulable_until (count=1, not 2)
+    expect(wrapper.get('[data-testid="status-quick-chip-rate_limited"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="status-quick-chip-rate_limited"]').text()).not.toContain('2')
+
+    // Select all 23 rows (22 apikey + 1 upstream) -> button shows 22 eligible and chunks 20 + 2
+    await wrapper.get('[data-testid="bulk-select-all-page"]').trigger('click')
+    await flushPromises()
+    const batchBtn = wrapper.get('[data-testid="batch-probe-upstream-billing-btn"]')
+    expect(batchBtn.text()).toContain('"count":22')
+
+    apiMock.probeSelfOperatedUpstreamBillingBatch
+      .mockResolvedValueOnce(Array.from({ length: 20 }, (_, i) => ({ account_id: 9601 + i, snapshot: { status: 'ok' } })))
+      .mockResolvedValueOnce([
+        { account_id: 9621, snapshot: { status: 'ok' } },
+        { account_id: 9622, snapshot: { status: 'ok' } },
+      ])
+    await batchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch).toHaveBeenCalledTimes(2)
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch.mock.calls[0][0]).toHaveLength(20)
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch.mock.calls[1][0]).toEqual([9621, 9622])
+
+    // Disabling auto-probe triggers silent reload so cleared balance pause / schedulable refreshes
+    const listCallsBefore = apiMock.listSelfOperatedAccounts.mock.calls.length
+    apiMock.setSelfOperatedUpstreamBillingProbeConfig.mockResolvedValueOnce({
+      account_id: 9601,
+      enabled: false,
+      rate_sync_enabled: false,
+    })
+    await wrapper.get('[data-testid="more-account-9601"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="menu-toggle-auto-probe"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.setSelfOperatedUpstreamBillingProbeConfig).toHaveBeenCalledWith(9601, {
+      enabled: false,
+      rate_sync_enabled: false,
+    })
+    expect(apiMock.listSelfOperatedAccounts.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    wrapper.unmount()
+  })
+
+  it('supports batch toggling upstream probe and rate sync in SubsiteAccountBatchEditModal with conflict guards', async () => {
+    apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
+      total: 2,
+      success_count: 2,
+      failed_count: 0,
+      success_ids: [9501, 9502],
+      failed_ids: [],
+    })
+    const wrapper = mount(SubsiteAccountBatchEditModal, {
+      props: {
+        show: true,
+        accountIds: [9501, 9502],
+        selectedPlatforms: ['openai', 'anthropic'],
+        groups: [],
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div><slot /><slot name="footer" /></div>',
+          },
+          GroupSelector: { template: '<div />' },
+          ProxySelector: { template: '<div />' },
+          Select: {
+            props: ['modelValue', 'disabled'],
+            emits: ['update:modelValue'],
+            template:
+              '<button type="button" :disabled="disabled" @click="$emit(\'update:modelValue\', !modelValue)">{{ String(modelValue) }}</button>',
+          },
+          UCheckbox: {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template:
+              '<input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+          },
+          UInput: {
+            props: ['modelValue', 'disabled'],
+            emits: ['update:modelValue'],
+            template: '<input :value="modelValue" :disabled="disabled" />',
+          },
+          UButton: {
+            props: ['disabled', 'type', 'label'],
+            emits: ['click'],
+            template: '<button :type="type || \'button\'" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
+          },
+        },
+      },
+    })
+
+    // Enable both rate_multiplier and rate_sync_enabled=true -> conflict disables submit
+    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').trigger('click')
+    await wrapper.get('[data-testid="batch-edit-toggle-rate-sync"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="batch-edit-rate-sync-conflict"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="batch-edit-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    // Uncheck rate_multiplier -> submit succeeds with rate_sync_enabled: true
+    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="batch-edit-rate-sync-conflict"]').exists()).toBe(false)
+    await wrapper.get('#self-operated-accounts-batch-edit-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9501, 9502],
+      action: 'batch_update',
+      updates: { rate_sync_enabled: true },
+    })
+    wrapper.unmount()
   })
 })

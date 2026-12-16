@@ -37,7 +37,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   mode: 'admin',
 })
-const emit = defineEmits(['custom-usage', 'close', 'test', 'view-models', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow', 'delete'])
+const emit = defineEmits(['custom-usage', 'close', 'test', 'view-models', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow', 'probe-upstream-billing', 'toggle-rate-sync', 'toggle-auto-probe', 'delete'])
 const { t } = useI18n()
 const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, props.mode))
 
@@ -101,7 +101,7 @@ const hasQuotaLimit = computed(() => {
   )
 })
 
-type MenuEvent = 'custom-usage' | 'test' | 'view-models' | 'stats' | 'schedule' | 'duplicate' | 'reauth' | 'refresh-token' | 'recover-state' | 'reset-quota' | 'set-privacy' | 'create-spark-shadow' | 'delete'
+type MenuEvent = 'custom-usage' | 'test' | 'view-models' | 'stats' | 'schedule' | 'duplicate' | 'reauth' | 'refresh-token' | 'recover-state' | 'reset-quota' | 'set-privacy' | 'create-spark-shadow' | 'probe-upstream-billing' | 'toggle-rate-sync' | 'toggle-auto-probe' | 'delete'
 const fire = (event: MenuEvent) => () => {
   if (props.account) emit(event, props.account)
 }
@@ -133,6 +133,33 @@ const items = computed<DropdownMenuItem[][]>(() => {
     general.push({ label: t('admin.accounts.duplicateAccount'), icon: 'i-lucide-copy', onSelect: fire('duplicate') })
   }
 
+  const billing: DropdownMenuItem[] = []
+  if (props.mode === 'subsite' && account.type === 'apikey' && !isShadow.value) {
+    const rateSyncOn = account.extra?.upstream_billing_rate_sync_enabled === true
+    const probeOn = account.extra?.upstream_billing_probe_enabled === true
+    billing.push(
+      {
+        label: t('subsiteAdmin.selfOperated.accounts.probeBilling'),
+        icon: 'i-lucide-radar',
+        onSelect: fire('probe-upstream-billing'),
+      },
+      {
+        label: rateSyncOn
+          ? t('subsiteAdmin.selfOperated.accounts.actionsMenu.disableRateSync')
+          : t('subsiteAdmin.selfOperated.accounts.actionsMenu.enableRateSync'),
+        icon: 'i-lucide-refresh-cw',
+        onSelect: fire('toggle-rate-sync'),
+      },
+      {
+        label: probeOn
+          ? t('subsiteAdmin.selfOperated.accounts.actionsMenu.disableAutoProbe')
+          : t('subsiteAdmin.selfOperated.accounts.actionsMenu.enableAutoProbe'),
+        icon: 'i-lucide-activity',
+        onSelect: fire('toggle-auto-probe'),
+      },
+    )
+  }
+
   const credentials: DropdownMenuItem[] = []
   // 影子账号不持凭据:重授权/刷新 token 对其无效(后端拒绝),故隐藏(外审 G4)。
   if (c.allowOAuthCredActions && (account.type === 'oauth' || account.type === 'setup-token') && !isShadow.value) {
@@ -160,6 +187,6 @@ const items = computed<DropdownMenuItem[][]>(() => {
     { label: t('common.delete'), icon: 'i-lucide-trash-2', color: 'error', onSelect: fire('delete') }
   ]
 
-  return [general, credentials, recovery, danger].filter(group => group.length > 0)
+  return [general, billing, credentials, recovery, danger].filter(group => group.length > 0)
 })
 </script>

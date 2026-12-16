@@ -841,3 +841,164 @@ func TestGroupAndAccountRepositories_SoftDeletedGroupDoesNotLeakIntoSubsiteAccou
 	require.NotNil(t, accOwnerSub)
 	require.Equal(t, sub1, *accOwnerSub)
 }
+
+func TestAccountRepository_SubsiteOperationalStatusFiltersAndProxyLoad_SQLite(t *testing.T) {
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_status_filters?mode=memory&cache=shared")
+	ctx := context.Background()
+
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+	proxyRepo := newProxyRepositoryWithSQL(client, nil)
+
+	sub1 := int64(401)
+	sub2 := int64(402)
+	now := time.Now().UTC()
+	future := now.Add(15 * time.Minute)
+	past := now.Add(-15 * time.Minute)
+
+	ownedProxy := &service.Proxy{
+		Name:      "Sub401 Egress",
+		Protocol:  "http",
+		Host:      "203.0.113.10",
+		Port:      8080,
+		Status:    service.StatusActive,
+		SubsiteID: &sub1,
+	}
+	require.NoError(t, proxyRepo.Create(ctx, ownedProxy))
+
+	foreignProxy := &service.Proxy{
+		Name:      "Sub402 Foreign",
+		Protocol:  "http",
+		Host:      "203.0.113.20",
+		Port:      8080,
+		Status:    service.StatusActive,
+		SubsiteID: &sub2,
+	}
+	require.NoError(t, proxyRepo.Create(ctx, foreignProxy))
+
+	accRateSync := &service.Account{
+		Name:        "acc-rate-sync-pool",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		ProxyID:     &ownedProxy.ID,
+		Credentials: map[string]any{"api_key": "local-test-val-1", "pool_mode": true},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey:    true,
+			service.UpstreamBillingRateSyncEnabledExtraKey: true,
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status":                    "ok",
+				"rate_sync_rejected_reason": "spike_blocked",
+			},
+			service.UpstreamBalanceAlertStateExtraKey: map[string]any{
+				"alerting": true,
+			},
+		},
+	}
+	accOverloaded := &service.Account{
+		Name:          "acc-overloaded-expired",
+		Platform:      service.PlatformAnthropic,
+		Type:          service.AccountTypeAPIKey,
+		Status:        service.StatusActive,
+		Schedulable:   true,
+		OverloadUntil: &future,
+		ExpiresAt:     &past,
+		Concurrency:   10,
+		Priority:      50,
+		SubsiteID:     &sub1,
+		ProxyID:       &foreignProxy.ID, // cross-tenant proxy must never hydrate on GetByIDForSubsite
+		Credentials:   map[string]any{"api_key": "local-test-val-2"},
+	}
+	accPaused := &service.Account{
+		Name:        "acc-paused-guards",
+		Platform:    service.PlatformAnthropic,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: false,
+		Concurrency: 10,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-3"},
+		Extra: map[string]any{
+			service.UpstreamRateGuardPauseExtraKey: map[string]any{"reason": "exceeded_custom_threshold"},
+			service.UpstreamBalancePauseExtraKey:   map[string]any{"threshold": 5.0},
+			service.ChanshuiQualityPausesExtraKey:  map[string]any{"plan_1": map[string]any{"reason": "degraded"}},
+		},
+	}
+	for _, acc := range []*service.Account{accRateSync, accOverloaded, accPaused} {
+		require.NoError(t, accountRepo.Create(ctx, acc))
+	}
+
+	assertFilterMatches := func(status string, expectedID int64) {
+		t.Helper()
+		items, pageRes, err := accountRepo.ListBySubsiteIDWithFilters(
+			ctx,
+			sub1,
+			pagination.PaginationParams{Page: 1, PageSize: 20},
+			service.SubsiteAccountListFilter{Status: status},
+		)
+		require.NoError(t, err, "status=%s", status)
+		require.Equal(t, int64(1), pageRes.Total, "status=%s", status)
+		require.Len(t, items, 1, "status=%s", status)
+		require.Equal(t, expectedID, items[0].ID, "status=%s", status)
+	}
+
+	assertFilterMatches("rate_sync_enabled", accRateSync.ID)
+	assertFilterMatches("probe_enabled", accRateSync.ID)
+	assertFilterMatches("rate_sync_anomaly", accRateSync.ID)
+	assertFilterMatches("balance_alerting", accRateSync.ID)
+	assertFilterMatches("pool_mode", accRateSync.ID)
+	assertFilterMatches("overloaded", accOverloaded.ID)
+	assertFilterMatches("expired", accOverloaded.ID)
+	assertFilterMatches("rate_guard_paused", accPaused.ID)
+	assertFilterMatches("balance_paused", accPaused.ID)
+	assertFilterMatches("quality_paused", accPaused.ID)
+
+	// GetByIDForSubsite loads owned Proxy and rejects hydrating cross-tenant Proxy.
+	gotOwned, err := accountRepo.GetByIDForSubsite(ctx, accRateSync.ID, sub1)
+	require.NoError(t, err)
+	require.NotNil(t, gotOwned.Proxy)
+	require.Equal(t, ownedProxy.Name, gotOwned.Proxy.Name)
+
+	gotForeignProxy, err := accountRepo.GetByIDForSubsite(ctx, accOverloaded.ID, sub1)
+	require.NoError(t, err)
+	require.Nil(t, gotForeignProxy.Proxy, "cross-tenant proxy must never hydrate on GetByIDForSubsite")
+}
+
+func TestLockAndMergeAccountProbeExtra_PreservesChanshuiQualityPauses(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectQuery(`(?s)SELECT.*FOR NO KEY UPDATE`).
+		WithArgs(int64(77), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "local-test-val"}), nil).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
+			"enabled", "rate_sync_enabled", "snapshot",
+			"ollama_session", "ollama_auto", "ollama_snapshot",
+			"current_extra", "custom_usage_secrets", "sealed", "credentials_cipher",
+		}).AddRow(
+			true, false, true,
+			nil, nil, nil,
+			nil, nil, nil,
+			[]byte(`{"chanshui_quality_pauses":{"plan_7":{"reason":"degraded"}}}`),
+			nil, false, "",
+		))
+
+	account := &service.Account{
+		ID:          77,
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "local-test-val"},
+		Extra:       map[string]any{},
+	}
+	merged, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"plan_7": map[string]any{"reason": "degraded"}}, merged[service.ChanshuiQualityPausesExtraKey])
+	require.NoError(t, mock.ExpectationsWereMet())
+}

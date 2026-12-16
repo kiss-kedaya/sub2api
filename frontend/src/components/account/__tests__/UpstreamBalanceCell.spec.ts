@@ -64,7 +64,7 @@ const headline = (account: Account) => mountCell(account).get('[data-testid="ups
 const details = (account: Account) => mountCell(account).get('[data-testid="upstream-balance-details"]')
 
 describe('upstreamKindOf', () => {
-  it.each(['sub2api', 'newapi', 'openai_compatible', 'official', 'custom'])('reads %s', kind => {
+  it.each(['sub2api', 'standard_relay', 'newapi', 'openai_compatible', 'official', 'custom'])('reads %s', kind => {
     expect(upstreamKindOf(makeAccount({ upstream_kind: kind }))).toBe(kind)
   })
 
@@ -105,6 +105,12 @@ describe('UpstreamKindBadge', () => {
     const newApiBadge = newApiWrapper.get('[data-testid="upstream-kind-badge"]')
     expect(newApiBadge.text()).toBe('admin.accounts.upstreamKind.label.newapi')
     expect(newApiBadge.attributes('title')).toBe('admin.accounts.upstreamKind.hint.newapi')
+
+    const neutralWrapper = mount(UpstreamKindBadge, { props: { kind: 'standard_relay', whiteLabel: true } })
+    const neutralBadge = neutralWrapper.get('[data-testid="upstream-kind-badge"]')
+    expect(neutralBadge.text()).toBe('admin.accounts.upstreamBalance.kindStandardRelay')
+    expect(neutralBadge.attributes('title')).toBe('admin.accounts.upstreamKind.hint.standardRelay')
+    expect(neutralWrapper.get('[data-testid="upstream-kind-icon"]').findAll('path, circle').length).toBeGreaterThan(0)
   })
 })
 
