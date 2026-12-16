@@ -287,8 +287,21 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 	return next, changed, nil
 }
 
-func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, apiKeyID int64) {
-	if headers == nil || codexAccountIdentityNamespace(account) == "" {
+func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, apiKeyID int64, outboundOriginator ...string) {
+	if headers == nil {
+		return
+	}
+	originator := ""
+	if len(outboundOriginator) > 0 {
+		originator = strings.TrimSpace(outboundOriginator[0])
+	}
+	if originator == "" && account != nil && account.UsesOpenAICodexProtocol() {
+		originator = strings.TrimSpace(headers.Get("originator"))
+	}
+	if codexAccountIdentityNamespace(account) == "" {
+		if originator != "" {
+			syncCodexTurnMetadataHeaderOriginator(headers, originator)
+		}
 		return
 	}
 	for _, field := range codexAccountIdentityFields {
@@ -304,7 +317,7 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 	}
 	if raw := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader)); raw != "" {
 		metadata := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID, originator) {
 			if rebuilt, err := json.Marshal(metadata); err == nil {
 				headers.Set(openAIWSTurnMetadataHeader, string(rebuilt))
 			}

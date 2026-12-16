@@ -115,6 +115,7 @@ func isCodexOfficialClientRequest(c *gin.Context) bool {
 func abortWithCodexSpendLimitError(c *gin.Context, message string) {
 	if c != nil {
 		c.Set("response_error_reason", "spend_limit_reached")
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
 	}
 	c.JSON(http.StatusTooManyRequests, gin.H{
 		"error": gin.H{

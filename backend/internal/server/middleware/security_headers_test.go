@@ -180,6 +180,7 @@ func TestSecurityHeaders(t *testing.T) {
 			{http.MethodPost, "/anthropic/v1/messages"},
 			{http.MethodPost, "/embeddings"},
 			{http.MethodPost, "/web_search"},
+			{http.MethodGet, "/usage/me"},
 		} {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
@@ -194,6 +195,12 @@ func TestSecurityHeaders(t *testing.T) {
 			assert.Equal(t, "default-src 'none'; frame-ancestors 'none'", w.Header().Get("Content-Security-Policy"), tc.path)
 			assert.Empty(t, GetNonceFromContext(c), tc.path)
 		}
+
+		// Frontend SPA /usage route must still be treated as a page route, not an API route.
+		wPage := httptest.NewRecorder()
+		cPage, _ := gin.CreateTestContext(wPage)
+		cPage.Request = httptest.NewRequest(http.MethodGet, "/usage", nil)
+		assert.False(t, isAPIRoutePath(cPage))
 	})
 
 	t.Run("api_route_omits_csp_when_disabled", func(t *testing.T) {

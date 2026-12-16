@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
@@ -231,6 +232,7 @@ func enforceCodexIdentityHeadersWithUA(h http.Header, overrideUA string) {
 	h.Set("user-agent", identity.userAgent)
 	h.Set("originator", identity.originator)
 	h.Set("version", identity.version)
+	syncCodexTurnMetadataHeaderOriginator(h, identity.originator)
 }
 
 // pairCodexIdentityHeaders 是关闭强制统一后的兜底收口：保留客户端真实身份，
@@ -247,6 +249,7 @@ func pairCodexIdentityHeaders(h http.Header) {
 	if v := strings.TrimSpace(h.Get("version")); v != "" && CompareVersions(v, codexUpstreamMinVersion) < 0 {
 		h.Set("version", resolveCodexOutboundIdentity("").version)
 	}
+	syncCodexTurnMetadataHeaderOriginator(h, originator)
 }
 
 // resolveCodexOutboundOriginator computes the exact outbound originator value
@@ -308,5 +311,33 @@ func syncCodexClientMetadataOriginator(values map[string]any, outboundOriginator
 		return false
 	}
 	values["originator"] = outboundOriginator
+	return true
+}
+
+// syncCodexTurnMetadataHeaderOriginator keeps an existing non-empty originator
+// field embedded inside the x-codex-turn-metadata HTTP/WS header consistent
+// with the final outbound originator header. Requests without the header or
+// without an embedded originator field are left untouched.
+func syncCodexTurnMetadataHeaderOriginator(h http.Header, outboundOriginator string) bool {
+	outboundOriginator = strings.TrimSpace(outboundOriginator)
+	if h == nil || outboundOriginator == "" {
+		return false
+	}
+	raw := strings.TrimSpace(h.Get("x-codex-turn-metadata"))
+	if raw == "" {
+		return false
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal([]byte(raw), &metadata); err != nil || metadata == nil {
+		return false
+	}
+	if !syncCodexClientMetadataOriginator(metadata, outboundOriginator) {
+		return false
+	}
+	rebuilt, err := json.Marshal(metadata)
+	if err != nil {
+		return false
+	}
+	h.Set("x-codex-turn-metadata", string(rebuilt))
 	return true
 }

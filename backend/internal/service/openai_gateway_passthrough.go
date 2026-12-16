@@ -2846,6 +2846,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 
 	// SSE headers
 	streamengine.WriteSSEHeaders(c.Writer.Header())
@@ -3848,6 +3849,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 
 	body = InjectResponsesCacheCreation(body, resp.Header)
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi {
 		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)

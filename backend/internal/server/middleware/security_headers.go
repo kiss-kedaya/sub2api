@@ -359,6 +359,7 @@ func isAPIRoutePath(c *gin.Context) bool {
 	}
 	for _, prefix := range []string{
 		"/responses",
+		"/usage/me",
 		"/images",
 		"/videos",
 		"/messages",

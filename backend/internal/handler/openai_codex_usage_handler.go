@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
@@ -227,8 +228,11 @@ func (h *GatewayHandler) codexUsageMeFundingState(
 			walletCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyInfoQueryBudget)
 			wallet, loadErr := h.apiKeyService.GetTeamWallet(walletCtx, *apiKey.TeamID)
 			cancel()
-			if loadErr != nil || wallet == nil {
-				return 0, true, false, loadErr
+			if loadErr != nil {
+				return 0, true, true, loadErr
+			}
+			if wallet == nil {
+				return 0, true, true, errors.New("team wallet unavailable")
 			}
 			balance = wallet.Balance
 		} else if apiKey.Team != nil {
@@ -308,16 +312,22 @@ func (h *GatewayHandler) codexUsageMeFundingState(
 		walletCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyInfoQueryBudget)
 		wallet, loadErr := h.apiKeyService.GetAccountWallet(walletCtx, apiKey.UserID)
 		cancel()
-		if loadErr != nil || wallet == nil {
-			return 0, true, false, loadErr
+		if loadErr != nil {
+			return 0, true, true, loadErr
+		}
+		if wallet == nil {
+			return 0, true, true, errors.New("account wallet unavailable")
 		}
 		balance = wallet.Balance
 	case h.userService != nil:
 		userCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyInfoQueryBudget)
 		user, loadErr := h.userService.GetByID(userCtx, apiKey.UserID)
 		cancel()
-		if loadErr != nil || user == nil {
-			return 0, true, false, loadErr
+		if loadErr != nil {
+			return 0, true, true, loadErr
+		}
+		if user == nil {
+			return 0, true, true, errors.New("user account unavailable")
 		}
 		if user.BalanceDisabled {
 			return 0, true, true, nil

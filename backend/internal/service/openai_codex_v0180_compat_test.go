@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -403,4 +406,166 @@ func TestCodexGroupModelsETagCacheZeroOverheadAndInvalidation(t *testing.T) {
 	// Global invalidation clears all entries.
 	svc.InvalidateAvailableModelsCache(nil)
 	require.Empty(t, svc.CachedGroupCodexModelsETag(groupB))
+}
+
+func TestOpenAIFirstOutputTimeoutSupportsUltra(t *testing.T) {
+	svc := &OpenAIGatewayService{
+		cfg: &config.Config{
+			Gateway: config.GatewayConfig{
+				OpenAIFirstOutputTimeoutSeconds:           45,
+				OpenAIHighEffortFirstOutputTimeoutSeconds: 180,
+			},
+		},
+	}
+	require.Equal(t, 45*time.Second, svc.openAIFirstOutputTimeout("medium"))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout("high"))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout("xhigh"))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout("max"))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout("ultra"))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout(" ULTRA "))
+	require.Equal(t, 180*time.Second, svc.openAIFirstOutputTimeout("persistent"))
+}
+
+func TestCodexTurnMetadataHeaderOriginatorSync(t *testing.T) {
+	t.Cleanup(func() {
+		SetCodexIdentityEnforcementEnabled(true)
+	})
+	SetCodexIdentityEnforcementEnabled(true)
+
+	t.Run("applyCodexAccountIdentityHeaders syncs x-codex-turn-metadata.originator with and without namespace", func(t *testing.T) {
+		oauthAcc := &Account{
+			ID:          21,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Credentials: map[string]any{"chatgpt_account_id": "chatgpt-acc-21"},
+		}
+		h := http.Header{}
+		h.Set("x-codex-turn-metadata", `{"originator":"codex_chatgpt_desktop","session_id":"sess-1","sandbox":"danger-full-access"}`)
+		applyCodexAccountIdentityHeaders(h, oauthAcc, 10, openai.CodexDefaultOriginator)
+
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(h.Get("x-codex-turn-metadata")), &parsed))
+		require.Equal(t, openai.CodexDefaultOriginator, parsed["originator"])
+		require.Equal(t, "danger-full-access", parsed["sandbox"])
+
+		// Without embedded originator, must not invent one.
+		hNoOrig := http.Header{}
+		hNoOrig.Set("x-codex-turn-metadata", `{"session_id":"sess-1"}`)
+		applyCodexAccountIdentityHeaders(hNoOrig, oauthAcc, 10, openai.CodexDefaultOriginator)
+		parsed = nil
+		require.NoError(t, json.Unmarshal([]byte(hNoOrig.Get("x-codex-turn-metadata")), &parsed))
+		_, exists := parsed["originator"]
+		require.False(t, exists)
+
+		// OAuth account without namespace still syncs when originator is given.
+		noNS := &Account{ID: 22, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		hNoNS := http.Header{}
+		hNoNS.Set("x-codex-turn-metadata", `{"originator":"codex_vscode","turn_id":"t-1"}`)
+		applyCodexAccountIdentityHeaders(hNoNS, noNS, 10, openai.CodexDefaultOriginator)
+		parsed = nil
+		require.NoError(t, json.Unmarshal([]byte(hNoNS.Get("x-codex-turn-metadata")), &parsed))
+		require.Equal(t, openai.CodexDefaultOriginator, parsed["originator"])
+	})
+
+	t.Run("applyCodexFingerprintHeaders and enforceCodexIdentityHeadersWithUA keep header turn-metadata originator consistent", func(t *testing.T) {
+		seed := "33333333-3333-4333-8333-333333333333"
+		gwSvc := &OpenAIGatewayService{}
+		for _, mode := range []codexFingerprintMode{codexFingerprintDevice, codexFingerprintSession} {
+			acc := &Account{
+				ID:       33,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Extra: map[string]any{
+					codexFingerprintModeExtraKey: string(mode),
+					codexFingerprintSeedExtraKey: seed,
+				},
+			}
+			ids := gwSvc.resolveCodexFingerprintIDsForRequest(acc, http.Header{})
+			require.NotNil(t, ids)
+			require.Equal(t, openai.CodexDefaultOriginator, ids.originator)
+
+			h := http.Header{}
+			h.Set("x-codex-turn-metadata", `{"originator":"codex_chatgpt_desktop","sandbox":"read-only"}`)
+			applyCodexFingerprintHeaders(h, ids)
+
+			var parsed map[string]any
+			require.NoError(t, json.Unmarshal([]byte(h.Get("x-codex-turn-metadata")), &parsed))
+			require.Equal(t, openai.CodexDefaultOriginator, parsed["originator"])
+			require.Equal(t, "read-only", parsed["sandbox"])
+		}
+
+		// Final enforcement step also converges handshake header turn-metadata originator.
+		hWS := http.Header{}
+		hWS.Set("originator", "codex_chatgpt_desktop")
+		hWS.Set("user-agent", "codex_chatgpt_desktop/0.178.0")
+		hWS.Set("x-codex-turn-metadata", `{"originator":"codex_chatgpt_desktop","turn_id":"t-ws"}`)
+		enforceCodexIdentityHeadersWithUA(hWS, "")
+		require.Equal(t, openai.CodexDefaultOriginator, hWS.Get("originator"))
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal([]byte(hWS.Get("x-codex-turn-metadata")), &parsed))
+		require.Equal(t, openai.CodexDefaultOriginator, parsed["originator"])
+	})
+}
+
+func TestOpenAIOutboundResponseHeadersReconcileETagAndModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	makeCtx := func(group *Group) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		if group != nil {
+			gid := group.ID
+			c.Set("api_key", &APIKey{ID: 1, GroupID: &gid, Group: group})
+		}
+		return c
+	}
+
+	filteredGroup := &Group{
+		ID:       77,
+		Platform: PlatformOpenAI,
+		ModelAllowlist: GroupModelAllowlist{
+			Enabled: true,
+			Models:  []string{"gpt-6.3-astra"},
+		},
+	}
+	subsiteGroup := &Group{
+		ID:                    78,
+		Platform:              PlatformOpenAI,
+		SubsiteDisabledModels: []string{"gpt-5.4"},
+	}
+	unfilteredGroup := &Group{
+		ID:       79,
+		Platform: PlatformOpenAI,
+	}
+
+	svc := &OpenAIGatewayService{
+		responseHeaderFilter: responseheaders.CompileHeaderFilter(config.ResponseHeaderConfig{Enabled: true}),
+	}
+
+	// 1. Cache hit overrides raw upstream X-Models-Etag and restores originalModel on Openai-Model.
+	svc.RememberGroupCodexModelsETag(filteredGroup, `"local-filtered-etag"`)
+	dst := http.Header{
+		"X-Models-Etag": []string{`"raw-upstream-etag"`},
+		"Openai-Model":  []string{"gpt-6.3-astra-upstream-mapped"},
+	}
+	svc.reconcileOpenAIOutboundResponseHeaders(dst, makeCtx(filteredGroup), "gpt-6.3-astra", "gpt-6.3-astra-upstream-mapped")
+	require.Equal(t, `"local-filtered-etag"`, dst.Get("X-Models-Etag"))
+	require.Equal(t, "gpt-6.3-astra", dst.Get("Openai-Model"))
+
+	// 2. Cache miss with local allowlist / subsite filtering strips raw upstream X-Models-Etag.
+	svc.InvalidateAvailableModelsCache(nil)
+	for _, grp := range []*Group{filteredGroup, subsiteGroup} {
+		dstMiss := http.Header{"X-Models-Etag": []string{`"raw-upstream-etag"`}}
+		svc.reconcileOpenAIOutboundResponseHeaders(dstMiss, makeCtx(grp), "gpt-6.3-astra", "gpt-6.3-astra")
+		require.Empty(t, dstMiss.Get("X-Models-Etag"))
+	}
+
+	// 3. Cache miss without local filtering keeps upstream X-Models-Etag and preserves unmapped Openai-Model.
+	dstPass := http.Header{
+		"X-Models-Etag": []string{`"raw-upstream-etag"`},
+		"Openai-Model":  []string{"gpt-6.3-astra"},
+	}
+	svc.reconcileOpenAIOutboundResponseHeaders(dstPass, makeCtx(unfilteredGroup), "gpt-6.3-astra", "gpt-6.3-astra")
+	require.Equal(t, `"raw-upstream-etag"`, dstPass.Get("X-Models-Etag"))
+	require.Equal(t, "gpt-6.3-astra", dstPass.Get("Openai-Model"))
 }

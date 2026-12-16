@@ -930,6 +930,7 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/openai/") ||
 		trimmed == "/responses" ||
 		strings.HasPrefix(trimmed, "/responses/") ||
+		trimmed == "/usage/me" ||
 		trimmed == "/alpha/search" ||
 		strings.HasPrefix(trimmed, "/chat/completions") ||
 		strings.HasPrefix(trimmed, "/messages") ||

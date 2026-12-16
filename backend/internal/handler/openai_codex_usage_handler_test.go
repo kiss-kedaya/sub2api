@@ -415,6 +415,12 @@ func TestCodexUsageMeAndSpendLimitThroughAPIKeyAuthMiddleware(t *testing.T) {
 	}
 
 	router := gin.New()
+	var lastBizLimited bool
+	router.Use(func(c *gin.Context) {
+		lastBizLimited = false
+		c.Next()
+		lastBizLimited = service.HasOpsClientBusinessLimited(c)
+	})
 	authMW := middleware2.NewAPIKeyAuthMiddleware(apiKeySvc, nil, cfg)
 	router.GET("/v1/usage/me", gin.HandlerFunc(authMW), h.CodexUsageMe)
 	router.GET("/usage/me", gin.HandlerFunc(authMW), h.CodexUsageMe)
@@ -502,6 +508,7 @@ func TestCodexUsageMeAndSpendLimitThroughAPIKeyAuthMiddleware(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 			require.Equal(t, tc.expect, payload.Error.Code)
 			if tc.expect == "spend_limit_reached" {
+				require.True(t, lastBizLimited, "middleware spend_limit_reached must mark client business limited for ops SLA hygiene")
 				require.Equal(t, "usage_limit_reached", payload.Error.Type)
 				require.NotEmpty(t, payload.Error.Message)
 				require.NotContains(t, strings.ToLower(payload.Error.Message), "kedaya")
@@ -654,4 +661,120 @@ func TestResponsesWebSocketHandshakeIncludesCachedModelsETag(t *testing.T) {
 	blockedSvc := newTestOpenAIGatewaySvc(blockedCfg)
 	blockedSvc.RememberGroupCodexModelsETag(group, wantETag)
 	require.Empty(t, runDial(t, blockedSvc).Get("X-Models-Etag"))
+}
+
+func TestCodexSpendLimitOpsClassificationAndNonFlusherStreamSafety(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("spend_limit_reached normalizes to billing_error P3 and local business limit", func(t *testing.T) {
+		require.Equal(t, "billing_error", normalizeOpsErrorType("usage_limit_reached", "spend_limit_reached"))
+		require.Equal(t, "billing_error", normalizeOpsErrorType("usage_limit_reached", ""))
+		require.Equal(t, "P3", classifyOpsSeverity("billing_error", http.StatusTooManyRequests))
+		require.True(t, isOpsLocalBusinessLimitError("spend_limit_reached", ""))
+		require.True(t, isOpsLocalBusinessLimitError("usage_limit_reached", ""))
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("User-Agent", "codex_cli_rs/0.178.0")
+
+		require.True(t, writeCodexSpendLimitError(c, service.ErrInsufficientBalance, false))
+		require.True(t, service.HasOpsClientBusinessLimited(c))
+
+		parsed := parseOpsErrorResponse(rec.Body.Bytes())
+		normType := normalizeOpsErrorType(parsed.ErrorType, parsed.Code)
+		require.Equal(t, "billing_error", normType)
+		_, isBizLimited, _, _ := classifyOpsErrorLog(c, normType, parsed.Message, parsed.Code, http.StatusTooManyRequests)
+		require.True(t, isBizLimited)
+		require.Equal(t, "P3", classifyOpsSeverity(normType, http.StatusTooManyRequests))
+
+		settingRepo := &codexOpsTestSettingRepo{}
+		ops := service.NewOpsService(nil, settingRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		// Default IgnoreInsufficientBalanceErrors=false keeps the row visible.
+		require.False(t, shouldSkipOpsErrorLog(context.Background(), ops, parsed.Message, rec.Body.String(), "/v1/responses", false))
+		// When IgnoreInsufficientBalanceErrors=true, local spend_limit_reached is skipped while upstream usage_limit_reached is preserved.
+		_, err := ops.UpdateOpsAdvancedSettings(context.Background(), &service.OpsAdvancedSettings{
+			IgnoreInsufficientBalanceErrors: true,
+			AutoRefreshIntervalSec:          30,
+			DataRetention: service.OpsDataRetentionSettings{
+				ErrorLogRetentionDays:      7,
+				MinuteMetricsRetentionDays: 30,
+				HourlyMetricsRetentionDays: 30,
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, shouldSkipOpsErrorLog(context.Background(), ops, parsed.Message, rec.Body.String(), "/v1/responses", false))
+		require.False(t, shouldSkipOpsErrorLog(context.Background(), ops, "The usage limit has been reached", `{"error":{"type":"usage_limit_reached","code":"rate_limit_exceeded"}}`, "/v1/responses", true))
+	})
+
+	t.Run("streamStarted on non-responses endpoint emits single SSE error frame without JSON fallthrough", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Request.Header.Set("originator", "codex_cli_rs")
+
+		require.True(t, writeCodexSpendLimitError(c, service.ErrAPIKeyQuotaExhausted, true))
+		require.True(t, service.HasOpsClientBusinessLimited(c))
+		body := rec.Body.String()
+		require.True(t, strings.HasPrefix(body, "event: error\ndata: "), body)
+		require.True(t, strings.HasSuffix(body, "\n\n"), body)
+		require.Contains(t, body, `"code":"spend_limit_reached"`)
+		require.Equal(t, 1, strings.Count(body, `"spend_limit_reached"`))
+	})
+}
+
+func TestCodexUsageMeFailClosedOnNilWallet(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	origNow := codexUsageMeNowFunc
+	codexUsageMeNowFunc = func() time.Time { return time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { codexUsageMeNowFunc = origNow })
+
+	// UserService returns (nil, nil) -> must fail closed (500, never 200 reached=false).
+	userRepo := &codexUsageTestUserRepo{user: nil}
+	h := &GatewayHandler{
+		userService:  service.NewUserService(userRepo, nil, nil, nil),
+		usageService: service.NewUsageService(&codexUsageTestUsageRepo{actualCost: 5.0}, nil, nil, nil),
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/usage/me", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+		ID:     501,
+		UserID: 99,
+		Status: service.StatusAPIKeyActive,
+	})
+	h.CodexUsageMe(c)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.NotContains(t, rec.Body.String(), `"reached":false`)
+}
+
+type codexOpsTestSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *codexOpsTestSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *codexOpsTestSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *codexOpsTestSettingRepo) Set(_ context.Context, key, value string) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	r.values[key] = value
+	return nil
 }

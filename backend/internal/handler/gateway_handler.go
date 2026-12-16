@@ -3570,6 +3570,7 @@ func writeCodexSpendLimitError(c *gin.Context, err error, streamStarted bool) bo
 	if c == nil || c.Writer == nil {
 		return true
 	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
 	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
 		streamStarted = true
 	}
@@ -3599,6 +3600,7 @@ func writeCodexSpendLimitError(c *gin.Context, err error, streamStarted bool) bo
 				return true
 			}
 		}
+		return true
 	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
