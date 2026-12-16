@@ -162,17 +162,18 @@ type subsiteDailyTrendPointDTO struct {
 }
 
 type subsiteOverviewDTO struct {
-	Subsite             subsiteProfileDTO           `json:"subsite"`
-	Wallet              subsiteWalletDTO            `json:"wallet"`
-	Stats               subsiteOverviewStatsDTO     `json:"stats"`
-	DailyTrend          []subsiteDailyTrendPointDTO `json:"daily_trend"`
-	PrimaryDomain       string                      `json:"primary_domain,omitempty"`
-	CnameTarget         string                      `json:"cname_target,omitempty"`
-	DomainsCount        int                         `json:"domains_count"`
-	ErroredDomainsCount int                         `json:"errored_domains_count"`
-	ActiveGroupsCount   int                         `json:"active_groups_count"`
-	OpenTicketsCount    int64                       `json:"open_tickets_count"`
-	TwoFactorEnabled    bool                        `json:"two_factor_enabled"`
+	Subsite             subsiteProfileDTO                           `json:"subsite"`
+	Wallet              subsiteWalletDTO                            `json:"wallet"`
+	Stats               subsiteOverviewStatsDTO                     `json:"stats"`
+	DailyTrend          []subsiteDailyTrendPointDTO                 `json:"daily_trend"`
+	PrimaryDomain       string                                      `json:"primary_domain,omitempty"`
+	CnameTarget         string                                      `json:"cname_target,omitempty"`
+	DomainsCount        int                                         `json:"domains_count"`
+	ErroredDomainsCount int                                         `json:"errored_domains_count"`
+	ActiveGroupsCount   int                                         `json:"active_groups_count"`
+	OpenTicketsCount    int64                                       `json:"open_tickets_count"`
+	TwoFactorEnabled    bool                                        `json:"two_factor_enabled"`
+	SelfOperatedSummary *service.SubsiteSelfOperatedOverviewSummary `json:"self_operated_summary,omitempty"`
 }
 
 type subsiteBrandDTO struct {
@@ -790,6 +791,7 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 		ActiveGroupsCount:   res.ActiveGroupsCount,
 		OpenTicketsCount:    res.OpenTicketsCount,
 		TwoFactorEnabled:    res.TwoFactorEnabled,
+		SelfOperatedSummary: res.SelfOperatedSummary,
 	})
 }
 

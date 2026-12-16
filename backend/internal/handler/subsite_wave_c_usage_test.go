@@ -44,7 +44,8 @@ func (r *waveCUsageChartStubRepo) GetModelStatsWithUsageFiltersBySource(_ contex
 }
 
 func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
-	h, _, _, _, _, _, sub := newM1TestHarness(t)
+	h, _, _, _, accRepo, _, sub := newM1TestHarness(t)
+	accRepo.accounts[7001] = &service.Account{ID: 7001, Name: "Owned-SelfOp-Chart", SubsiteID: &sub.ID}
 	chartRepo := &waveCUsageChartStubRepo{
 		trendResult: []usagestats.TrendDataPoint{
 			{
@@ -76,7 +77,7 @@ func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
 	}
 	h.SetUsageService(service.NewUsageService(chartRepo, nil, nil, nil))
 
-	t.Run("GET /usage/dashboard/trend enforces subsite scope, ignores account_id, and validates granularity", func(t *testing.T) {
+	t.Run("GET /usage/dashboard/trend enforces subsite scope, fail-closes unowned account_id, and validates granularity", func(t *testing.T) {
 		// Invalid granularity -> 400
 		wBad := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?granularity=minute", nil)
 		require.Equal(t, http.StatusBadRequest, wBad.Code)
@@ -85,8 +86,13 @@ func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
 		wCross := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?user_id=999&granularity=day", nil)
 		require.NotEqual(t, http.StatusOK, wCross.Code)
 
-		// Valid request with injected account_id=8888 (must be ignored / kept 0)
-		w := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-11-18&end_date=2026-11-20&granularity=hour&account_id=8888", nil)
+		// Injected non-owned account_id=8888 must fail closed with 404 (anti-enumeration)
+		wUnowned := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-11-18&end_date=2026-11-20&granularity=hour&account_id=8888", nil)
+		require.Equal(t, http.StatusNotFound, wUnowned.Code, wUnowned.Body.String())
+		require.Contains(t, wUnowned.Body.String(), "ACCOUNT_NOT_FOUND")
+
+		// Valid request without account_id returns 200 with subsite scope
+		w := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-11-18&end_date=2026-11-20&granularity=hour", nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, sub.ID, chartRepo.lastTrendFilters.UserSubsiteID)
 		require.Zero(t, chartRepo.lastTrendFilters.AccountID)
@@ -107,11 +113,21 @@ func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
 		require.Len(t, resp.Data.Trend, 1)
 		require.Equal(t, "2026-11-20", resp.Data.Trend[0]["date"])
 		require.Equal(t, float64(0.63), resp.Data.Trend[0]["actual_cost"])
+
+		// Owned self-operated account_id=7001 passes and enforces SelfOperatedSubsiteID
+		wOwned := runSubsiteHandlerReq(h.GetUsageTrend, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend?start_date=2026-11-18&end_date=2026-11-20&granularity=hour&account_id=7001", nil)
+		require.Equal(t, http.StatusOK, wOwned.Code, wOwned.Body.String())
+		require.Equal(t, int64(7001), chartRepo.lastTrendFilters.AccountID)
+		require.Equal(t, sub.ID, chartRepo.lastTrendFilters.SelfOperatedSubsiteID)
 	})
 
-	t.Run("GET /usage/dashboard/models forces requested source and strips AccountCost completely", func(t *testing.T) {
-		// Even if caller passes model_source=upstream and account_id=777, handler forces requested and strips AccountCost.
-		w := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-11-18&end_date=2026-11-20&model_source=upstream&account_id=777", nil)
+	t.Run("GET /usage/dashboard/models forces requested source, fail-closes unowned account_id, and strips AccountCost completely", func(t *testing.T) {
+		// Injected non-owned account_id=777 must fail closed with 404 (anti-enumeration)
+		wUnowned := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-11-18&end_date=2026-11-20&model_source=upstream&account_id=777", nil)
+		require.Equal(t, http.StatusNotFound, wUnowned.Code, wUnowned.Body.String())
+
+		// Even if caller passes model_source=upstream, handler forces requested and strips AccountCost.
+		w := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-11-18&end_date=2026-11-20&model_source=upstream", nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, sub.ID, chartRepo.lastModelFilters.UserSubsiteID)
 		require.Zero(t, chartRepo.lastModelFilters.AccountID)
@@ -133,6 +149,12 @@ func TestSubsiteUsageCharts_TenantIsolationAndZeroCostLeakage(t *testing.T) {
 		require.Equal(t, "claude-sonnet-4-6", resp.Data.Models[0]["model"])
 		_, hasAccountCost := resp.Data.Models[0]["account_cost"]
 		require.False(t, hasAccountCost)
+
+		// Owned self-operated account_id=7001 passes and enforces SelfOperatedSubsiteID
+		wOwned := runSubsiteHandlerReq(h.GetUsageModels, sub, http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models?start_date=2026-11-18&end_date=2026-11-20&account_id=7001", nil)
+		require.Equal(t, http.StatusOK, wOwned.Code, wOwned.Body.String())
+		require.Equal(t, int64(7001), chartRepo.lastModelFilters.AccountID)
+		require.Equal(t, sub.ID, chartRepo.lastModelFilters.SelfOperatedSubsiteID)
 	})
 
 	t.Run("chart endpoints enforce exact 90-day range limit without extra 24h allowance", func(t *testing.T) {

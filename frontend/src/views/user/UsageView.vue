@@ -5,6 +5,22 @@
         <template #description>
           <span class="inline-flex items-center gap-1.5 tabular-nums"><UIcon name="i-lucide-calendar" class="size-4" />{{ startDate }} / {{ endDate }}</span>
         </template>
+        <template v-if="selectedTeamId === null && personalBalanceText" #actions>
+          <div
+            data-testid="user-usage-remaining-balance"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-elevated/80 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-default"
+            :title="t('usage.currentBalanceTooltip')"
+          >
+            <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span class="text-muted">{{ t('usage.currentBalance') }}</span>
+            <span
+              class="font-semibold tabular-nums"
+              :class="(personalBalance ?? 0) < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-highlighted'"
+            >
+              {{ personalBalanceText }}
+            </span>
+          </div>
+        </template>
       </UserPageHeader>
 
       <!--
@@ -430,6 +446,16 @@ try {
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const selectedTeamId = ref<number | null>(null)
+const personalBalance = computed<number | null>(() => {
+  const raw = authStore?.user?.balance
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
+})
+const personalBalanceText = computed<string>(() => {
+  if (personalBalance.value === null) return ''
+  const abs = Math.abs(personalBalance.value)
+  const sign = personalBalance.value < 0 ? '-' : ''
+  return abs === 0 || abs >= 0.01 ? `${sign}$${abs.toFixed(2)}` : `${sign}$${abs.toFixed(4)}`
+})
 const teamScopeOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-lucide-user' },
   ...(teamsStore?.myTeams ?? []).map((team) => ({

@@ -98,13 +98,28 @@ func (r *m1StubUsageRepo) GetStatsWithFilters(_ context.Context, filters usagest
 
 type m1StubSubsiteRepo struct {
 	*r1r2HandlerSubsiteRepo
-	mu          sync.Mutex
-	distGroups  []service.SubsiteDistributableGroup
-	groupCfgs   map[int64]service.SubsiteGroupConfig
-	usageUsers  []service.SubsiteUsageUserOption
-	usageKeys   []service.SubsiteUsageAPIKeyOption
-	tickets     map[int64]*ticket.Ticket
-	apiKeyOwner map[int64]int64
+	mu                 sync.Mutex
+	distGroups         []service.SubsiteDistributableGroup
+	groupCfgs          map[int64]service.SubsiteGroupConfig
+	usageUsers         []service.SubsiteUsageUserOption
+	usageKeys          []service.SubsiteUsageAPIKeyOption
+	tickets            map[int64]*ticket.Ticket
+	apiKeyOwner        map[int64]int64
+	bonusBalances      map[int64]float64
+	bonusBalanceLookup int
+}
+
+func (r *m1StubSubsiteRepo) ListSubsiteBonusBalances(_ context.Context, _ int64, userIDs []int64) (map[int64]float64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bonusBalanceLookup++
+	out := make(map[int64]float64)
+	for _, uid := range userIDs {
+		if v, ok := r.bonusBalances[uid]; ok && v > 0 {
+			out[uid] = v
+		}
+	}
+	return out, nil
 }
 
 func (r *m1StubSubsiteRepo) ListDistributableGroups(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
@@ -378,7 +393,7 @@ func runSubsiteHandlerReq(handlerFn gin.HandlerFunc, sub *service.Subsite, metho
 }
 
 func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
-	h, _, usageRepo, _, _, _, sub := newM1TestHarness(t)
+	h, subRepo, usageRepo, _, _, _, sub := newM1TestHarness(t)
 	now := time.Now().UTC()
 	distAcctName := "Main-Secret-Pool-1"
 	selfAcctName := "Sub-SelfOp-Pool-A"
@@ -393,6 +408,8 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 	accMult := 1.25
 	distGroupID := int64(500)
 	selfGroupID := int64(600)
+	otherSubID := int64(888)
+	subRepo.bonusBalances = map[int64]float64{101: 9.25}
 
 	usageRepo.logs = []service.UsageLog{
 		{
@@ -415,7 +432,8 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 			SubsiteID:             nil, // distributed main-site traffic
 			AccountNameOnly:       true,
 			AssociationsCompact:   true,
-			Account:               &service.Account{ID: 9001, Name: distAcctName},
+			User:                  &service.User{ID: 101, Email: "alice@sub.test", Balance: 33.5, SubsiteID: &sub.ID},
+			Account:               &service.Account{ID: 9001, Name: distAcctName, UpstreamHost: "secret-main.internal"},
 			Group:                 &service.Group{ID: distGroupID, Name: "Main-Pro-Original"},
 			CreatedAt:             now,
 		},
@@ -439,13 +457,45 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 			SubsiteID:             &sub.ID, // self-operated traffic
 			AccountNameOnly:       true,
 			AssociationsCompact:   true,
-			Account:               &service.Account{ID: 7001, Name: selfAcctName},
+			User:                  &service.User{ID: 101, Email: "alice@sub.test", Balance: 33.5, SubsiteID: &sub.ID},
+			Account:               &service.Account{ID: 7001, Name: selfAcctName, SubsiteID: &sub.ID, UpstreamHost: "self.upstream.test"},
 			Group:                 &service.Group{ID: selfGroupID, Name: "Sub-SelfOp-Group"},
 			CreatedAt:             now,
 		},
+		{
+			ID:                  3,
+			UserID:              999,
+			APIKeyID:            201,
+			AccountID:           7002,
+			RequestID:           "req_cross_guard",
+			Model:               "gpt-4o",
+			SubsiteID:           &sub.ID,
+			AccountNameOnly:     true,
+			AssociationsCompact: true,
+			// Defense-in-depth: foreign user / foreign account must NOT expose balance or account info.
+			User:      &service.User{ID: 999, Email: "foreign@other.test", Balance: 888.0, SubsiteID: &otherSubID},
+			Account:   &service.Account{ID: 7002, Name: "Foreign-Sub-Acct", SubsiteID: &otherSubID, UpstreamHost: "foreign.upstream.test"},
+			CreatedAt: now,
+		},
+		{
+			ID:                  4,
+			UserID:              101,
+			APIKeyID:            201,
+			AccountID:           7003,
+			RequestID:           "req_reclaimed_main_acct",
+			Model:               "gpt-4o",
+			SubsiteID:           &sub.ID,
+			AccountNameOnly:     true,
+			AssociationsCompact: true,
+			// Defense-in-depth: historical self-operated row whose account was moved back to main site (SubsiteID==nil)
+			// must NOT expose main-site AccountSummary or upstream_host.
+			User:      &service.User{ID: 101, Email: "alice@sub.test", Balance: 33.5, SubsiteID: &sub.ID},
+			Account:   &service.Account{ID: 7003, Name: "Reclaimed-Main-Acct", SubsiteID: nil, UpstreamHost: "reclaimed-main.internal"},
+			CreatedAt: now,
+		},
 	}
 
-	w := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?account_id=9999&team_id=88", nil)
+	w := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?team_id=88", nil)
 	require.Equal(t, http.StatusOK, w.Code)
 
 	// Verify query whitelist & hard overrides
@@ -460,7 +510,7 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.Len(t, resp.Data.Items, 2)
+	require.Len(t, resp.Data.Items, 4)
 
 	distRow := resp.Data.Items[0]
 	require.Equal(t, false, distRow["is_self_operated"])
@@ -474,12 +524,19 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 		require.False(t, exists, "distributed row must redact %s", redactedKey)
 	}
 	require.NotContains(t, w.Body.String(), distAcctName)
+	require.NotContains(t, w.Body.String(), "secret-main.internal")
 	groupSummary := handlerMustType[map[string]any](t, distRow["group_summary"])
 	require.Equal(t, "Subsite Custom Pro", groupSummary["name"])
+	distUserSummary := handlerMustType[map[string]any](t, distRow["user_summary"])
+	require.Equal(t, 33.5, distUserSummary["balance"])
+	require.Equal(t, 9.25, distUserSummary["bonus_balance"])
 
 	selfRow := resp.Data.Items[1]
 	require.Equal(t, true, selfRow["is_self_operated"])
 	require.Equal(t, float64(7001), selfRow["account_id"])
+	selfAcct := handlerMustType[map[string]any](t, selfRow["account"])
+	require.Equal(t, selfAcctName, selfAcct["name"])
+	require.Equal(t, "self.upstream.test", selfAcct["upstream_host"])
 	require.Equal(t, upEndpoint, selfRow["upstream_endpoint"])
 	require.Equal(t, upModel, selfRow["upstream_model"])
 	require.Equal(t, upRespModel, selfRow["upstream_response_model"])
@@ -489,6 +546,51 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 	require.False(t, hasChannel)
 	_, hasAccountStatsCost := selfRow["account_stats_cost"]
 	require.False(t, hasAccountStatsCost)
+
+	// Foreign user & foreign account defense-in-depth redaction
+	foreignRow := resp.Data.Items[2]
+	foreignUserSummary := handlerMustType[map[string]any](t, foreignRow["user_summary"])
+	_, hasForeignBal := foreignUserSummary["balance"]
+	require.False(t, hasForeignBal, "foreign user balance must never be exposed")
+	_, hasForeignAcct := foreignRow["account"]
+	require.False(t, hasForeignAcct, "foreign account must never be exposed")
+	require.NotContains(t, w.Body.String(), "foreign.upstream.test")
+
+	// Historical self-operated row whose account moved back to main site (SubsiteID == nil) must be redacted.
+	reclaimedRow := resp.Data.Items[3]
+	_, hasReclaimedAcct := reclaimedRow["account"]
+	require.False(t, hasReclaimedAcct, "main-site account (SubsiteID==nil) must never be exposed")
+	_, hasReclaimedAcctID := reclaimedRow["account_id"]
+	require.False(t, hasReclaimedAcctID, "main-site account_id must not be exposed when account is nil-subsite")
+	require.NotContains(t, w.Body.String(), "reclaimed-main.internal")
+	require.NotContains(t, w.Body.String(), "Reclaimed-Main-Acct")
+}
+
+func TestSubsiteUsage_AccountIDFilterFailClosedAntiEnumeration(t *testing.T) {
+	h, subRepo, usageRepo, _, accRepo, _, sub := newM1TestHarness(t)
+	otherSubID := int64(888)
+	accRepo.accounts[7001] = &service.Account{ID: 7001, Name: "Owned-SelfOp", SubsiteID: &sub.ID}
+	accRepo.accounts[7002] = &service.Account{ID: 7002, Name: "Main-Pool", SubsiteID: nil}
+	accRepo.accounts[7003] = &service.Account{ID: 7003, Name: "Other-Sub", SubsiteID: &otherSubID}
+
+	// Non-existent, main-site, and cross-subsite account_id MUST uniformly return 404 (fail-closed, anti-enumeration).
+	for _, badID := range []string{"9999", "7002", "7003"} {
+		w := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?account_id="+badID, nil)
+		require.Equal(t, http.StatusNotFound, w.Code, "account_id=%s must fail closed with 404", badID)
+		require.Contains(t, w.Body.String(), "ACCOUNT_NOT_FOUND")
+	}
+	// Invalid account_id -> 400
+	wBad := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?account_id=abc", nil)
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
+
+	// Owned self-operated account_id -> 200 with AccountID & SelfOperatedSubsiteID enforced,
+	// and empty result makes ZERO bonus balance lookups.
+	usageRepo.logs = nil
+	wOK := runSubsiteHandlerReq(h.ListUsage, sub, http.MethodGet, "/api/v1/subsite-admin/usage?account_id=7001", nil)
+	require.Equal(t, http.StatusOK, wOK.Code)
+	require.Equal(t, int64(7001), usageRepo.lastListQuery.AccountID)
+	require.Equal(t, sub.ID, usageRepo.lastListQuery.SelfOperatedSubsiteID)
+	require.Equal(t, 0, subRepo.bonusBalanceLookup, "empty usage page must trigger zero bonus balance queries")
 }
 
 func TestSubsiteUsage_RejectsCrossTenantFiltersAndUpstreamReqIDSearch(t *testing.T) {
@@ -573,7 +675,7 @@ func TestSubsiteUsageExport_BOMFormulaNeutralizationAndTruncation(t *testing.T) 
 			AccountNameOnly:     true,
 			User:                &service.User{ID: 101, Email: "alice@sub.test"},
 			APIKey:              &service.APIKey{ID: 201, Name: "ok-key"},
-			Account:             &service.Account{ID: 7001, Name: "=SelfOpPool"},
+			Account:             &service.Account{ID: 7001, Name: "=SelfOpPool", SubsiteID: &sub.ID},
 			CreatedAt:           now,
 		},
 	}

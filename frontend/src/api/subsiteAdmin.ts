@@ -122,6 +122,83 @@ export interface SubsiteDailyTrendPoint {
   recharge_amount: number
 }
 
+export interface SubsiteOverviewAnomalyAccount {
+  id: number
+  name: string
+  platform: string
+  upstream_host?: string
+  status?: string
+  anomaly_type:
+    | 'rate_guard_paused'
+    | 'rate_sync_anomaly'
+    | 'rate_probe_failed'
+    | 'balance_paused'
+    | 'balance_alerting'
+    | 'quality_paused'
+    | 'error'
+    | 'rate_limited'
+    | 'overloaded'
+    | 'temp_unschedulable'
+    | 'expired'
+    | string
+  anomaly_types?: string[]
+  reason?: string
+  status_filter: string
+}
+
+export interface SubsiteOverviewSelfOperatedGroup {
+  id: number
+  name: string
+  platform: string
+  status: string
+  funding_mode?: string
+  total_accounts: number
+  active_accounts: number
+  anomalous_accounts: number
+  anomalies?: SubsiteOverviewAnomalyAccount[]
+}
+
+export interface SubsiteOverviewUpstreamCurrencyTotal {
+  currency: string
+  total: number
+  accounts: number
+}
+
+export interface SubsiteOverviewLowBalanceAccount {
+  id: number
+  name: string
+  platform: string
+  upstream_host?: string
+  balance?: number | null
+  currency?: string
+  status: 'alerting' | 'paused' | 'failed' | string
+  status_filter: string
+}
+
+export interface SubsiteOverviewUpstreamBalanceSummary {
+  total_accounts: number
+  with_balance: number
+  healthy: number
+  alerting: number
+  paused: number
+  probe_failed: number
+  stale?: number
+  currencies: SubsiteOverviewUpstreamCurrencyTotal[]
+  low_balance_accounts?: SubsiteOverviewLowBalanceAccount[]
+}
+
+export interface SubsiteSelfOperatedOverviewSummary {
+  total_groups: number
+  active_groups: number
+  total_accounts: number
+  active_accounts?: number
+  anomalous_accounts: number
+  groups: SubsiteOverviewSelfOperatedGroup[]
+  ungrouped_anomalies?: SubsiteOverviewAnomalyAccount[]
+  ungrouped_anomaly_count?: number
+  upstream_balance: SubsiteOverviewUpstreamBalanceSummary
+}
+
 export interface SubsiteOverview {
   subsite: SubsiteProfile
   wallet: SubsiteWallet
@@ -134,6 +211,7 @@ export interface SubsiteOverview {
   active_groups_count?: number
   open_tickets_count?: number
   two_factor_enabled?: boolean
+  self_operated_summary?: SubsiteSelfOperatedOverviewSummary
 }
 
 export interface SubsiteBrandConfig {
@@ -2358,6 +2436,7 @@ export async function revokeBonusRedeemCode(
 
 export interface SubsiteUsageQueryParams extends UsageQueryParams {
   user_id?: number
+  account_id?: number
   exact_total?: boolean
   sort_by?: string
   sort_order?: 'asc' | 'desc'

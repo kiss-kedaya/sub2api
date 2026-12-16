@@ -307,12 +307,15 @@ type PlatformDashboardStats struct {
 type UsageLogFilters struct {
 	UserID        int64
 	UserSubsiteID int64
-	TeamID        *int64
-	PersonalOnly  bool
-	APIKeyID      int64
-	AccountID     int64
-	GroupID       int64
-	RequestID     string
+	// SelfOperatedSubsiteID > 0 restricts usage queries to rows served by this
+	// subsite's own self-operated accounts (usage_logs.subsite_id = SelfOperatedSubsiteID).
+	SelfOperatedSubsiteID int64
+	TeamID                *int64
+	PersonalOnly          bool
+	APIKeyID              int64
+	AccountID             int64
+	GroupID               int64
+	RequestID             string
 	// ExcludeUpstreamRequestIDSearch restricts RequestID filtering to user-visible
 	// identifiers (request_id, response_request_id, client_request_id, response_msg_id)
 	// and skips admin-only upstream_request_id.

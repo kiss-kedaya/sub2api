@@ -319,6 +319,7 @@ type usageTeamQueryFilterParams struct {
 	tableAlias            string // "" or "ul"
 	resolveSubsiteStrict  bool   // true = resolveSubsiteUsageUserIDsForRollupEdge, false = resolveSubsiteUsageUserIDs
 	userSubsiteID         int64
+	selfOperatedSubsiteID int64
 	teamID                *int64
 	personalOnly          bool
 	userID                int64
@@ -380,6 +381,10 @@ func (r *usageLogRepository) appendUsageLogTeamFilterConditions(
 		for _, cond := range subConds {
 			query += " AND " + cond
 		}
+	}
+	if p.selfOperatedSubsiteID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("subsite_id"), len(args)+1)
+		args = append(args, p.selfOperatedSubsiteID)
 	}
 	if p.teamID != nil && *p.teamID > 0 {
 		query += fmt.Sprintf(" AND %s = $%d", col("team_id"), len(args)+1)
@@ -578,6 +583,27 @@ func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, 
 				return trend, nil
 			}
 		}
+		if filters.SelfOperatedSubsiteID > 0 {
+			return r.getUsageTrendRawWithParams(ctx, startTime, endTime, granularity, usageTeamQueryFilterParams{
+				resolveSubsiteStrict:  true,
+				userSubsiteID:         filters.UserSubsiteID,
+				selfOperatedSubsiteID: filters.SelfOperatedSubsiteID,
+				teamID:                filters.TeamID,
+				personalOnly:          filters.PersonalOnly,
+				userID:                filters.UserID,
+				apiKeyID:              filters.APIKeyID,
+				accountID:             filters.AccountID,
+				groupID:               filters.GroupID,
+				model:                 filters.Model,
+				modelSource:           filters.ModelFilterSource,
+				requestType:           filters.RequestType,
+				stream:                filters.Stream,
+				billingType:           filters.BillingType,
+				billingMode:           filters.BillingMode,
+				upstreamModelMismatch: filters.UpstreamModelMismatch,
+				nativeCompactionV2:    filters.NativeCompactionV2,
+			})
+		}
 		return r.getUsageTrendWithTeamFilters(ctx, startTime, endTime, granularity, filters.UserSubsiteID, filters.TeamID, filters.PersonalOnly, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
 	})
 }
@@ -642,24 +668,7 @@ func (r *usageLogRepository) getUsageTrendWithTeamFilters(ctx context.Context, s
 }
 
 func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) ([]TrendDataPoint, error) {
-	dateFormat := safeDateFormat(granularity)
-
-	query := fmt.Sprintf(`
-		SELECT
-			TO_CHAR(created_at, '%s') as date,
-			COUNT(*) as requests,
-			COALESCE(SUM(input_tokens), 0) as input_tokens,
-			COALESCE(SUM(output_tokens), 0) as output_tokens,
-			COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
-			COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as total_tokens,
-			COALESCE(SUM(total_cost), 0) as cost,
-			COALESCE(SUM(actual_cost), 0) as actual_cost
-		FROM usage_logs
-		WHERE created_at >= $1 AND created_at < $2
-	`, dateFormat)
-
-	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, usageTeamQueryFilterParams{
+	return r.getUsageTrendRawWithParams(ctx, startTime, endTime, granularity, usageTeamQueryFilterParams{
 		resolveSubsiteStrict:  true,
 		userSubsiteID:         userSubsiteID,
 		teamID:                teamID,
@@ -677,6 +686,27 @@ func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context
 		upstreamModelMismatch: upstreamModelMismatch,
 		nativeCompactionV2:    nativeCompactionV2,
 	})
+}
+
+func (r *usageLogRepository) getUsageTrendRawWithParams(ctx context.Context, startTime, endTime time.Time, granularity string, params usageTeamQueryFilterParams) ([]TrendDataPoint, error) {
+	dateFormat := safeDateFormat(granularity)
+
+	query := fmt.Sprintf(`
+		SELECT
+			TO_CHAR(created_at, '%s') as date,
+			COUNT(*) as requests,
+			COALESCE(SUM(input_tokens), 0) as input_tokens,
+			COALESCE(SUM(output_tokens), 0) as output_tokens,
+			COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
+			COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
+			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as total_tokens,
+			COALESCE(SUM(total_cost), 0) as cost,
+			COALESCE(SUM(actual_cost), 0) as actual_cost
+		FROM usage_logs
+		WHERE created_at >= $1 AND created_at < $2
+	`, dateFormat)
+
+	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, params)
 	if err != nil {
 		return nil, err
 	}
@@ -839,6 +869,26 @@ func (r *usageLogRepository) getModelStatsWithUsageFiltersBySourceResolved(ctx c
 			return stats, nil
 		}
 	}
+	if filters.SelfOperatedSubsiteID > 0 {
+		return r.getModelStatsWithParams(ctx, startTime, endTime, source, filters.OmitAccountCost, usageTeamQueryFilterParams{
+			resolveSubsiteStrict:  true,
+			userSubsiteID:         filters.UserSubsiteID,
+			selfOperatedSubsiteID: filters.SelfOperatedSubsiteID,
+			teamID:                filters.TeamID,
+			personalOnly:          filters.PersonalOnly,
+			userID:                filters.UserID,
+			apiKeyID:              filters.APIKeyID,
+			accountID:             filters.AccountID,
+			groupID:               filters.GroupID,
+			model:                 filters.Model,
+			requestType:           filters.RequestType,
+			stream:                filters.Stream,
+			billingType:           filters.BillingType,
+			billingMode:           filters.BillingMode,
+			upstreamModelMismatch: filters.UpstreamModelMismatch,
+			nativeCompactionV2:    filters.NativeCompactionV2,
+		})
+	}
 	return r.getModelStatsWithTeamFilters(ctx, startTime, endTime, filters.UserSubsiteID, filters.TeamID, filters.PersonalOnly, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 }
 
@@ -851,11 +901,32 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceWithOptions(ctx con
 }
 
 func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, startTime, endTime time.Time, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, source string, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, omitAccountCost bool) (results []ModelStat, err error) {
+	return r.getModelStatsWithParams(ctx, startTime, endTime, source, omitAccountCost, usageTeamQueryFilterParams{
+		resolveSubsiteStrict:  true,
+		userSubsiteID:         userSubsiteID,
+		teamID:                teamID,
+		personalOnly:          personalOnly,
+		userID:                userID,
+		apiKeyID:              apiKeyID,
+		accountID:             accountID,
+		groupID:               groupID,
+		model:                 model,
+		requestType:           requestType,
+		stream:                stream,
+		billingType:           billingType,
+		billingMode:           billingMode,
+		upstreamModelMismatch: upstreamModelMismatch,
+		nativeCompactionV2:    nativeCompactionV2,
+	})
+}
+
+func (r *usageLogRepository) getModelStatsWithParams(ctx context.Context, startTime, endTime time.Time, source string, omitAccountCost bool, params usageTeamQueryFilterParams) (results []ModelStat, err error) {
 	accountCostExpr := "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as account_cost"
-	if omitAccountCost || userSubsiteID > 0 {
+	if omitAccountCost || params.userSubsiteID > 0 {
 		accountCostExpr = "0::double precision as account_cost"
 	}
 	modelExpr := resolveModelDimensionExpression(source)
+	params.explicitModelExpr = modelExpr
 
 	query := fmt.Sprintf(`
 		SELECT
@@ -873,24 +944,7 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 		WHERE created_at >= $1 AND created_at < $2
 	`, modelExpr, accountCostExpr)
 
-	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, usageTeamQueryFilterParams{
-		resolveSubsiteStrict:  true,
-		userSubsiteID:         userSubsiteID,
-		teamID:                teamID,
-		personalOnly:          personalOnly,
-		userID:                userID,
-		apiKeyID:              apiKeyID,
-		accountID:             accountID,
-		groupID:               groupID,
-		model:                 model,
-		explicitModelExpr:     modelExpr,
-		requestType:           requestType,
-		stream:                stream,
-		billingType:           billingType,
-		billingMode:           billingMode,
-		upstreamModelMismatch: upstreamModelMismatch,
-		nativeCompactionV2:    nativeCompactionV2,
-	})
+	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, params)
 	if err != nil {
 		return nil, err
 	}

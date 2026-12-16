@@ -957,6 +957,60 @@ func TestAccountRepository_SubsiteOperationalStatusFiltersAndProxyLoad_SQLite(t 
 	assertFilterMatches("balance_paused", accPaused.ID)
 	assertFilterMatches("quality_paused", accPaused.ID)
 
+	// #1236: rate_probe_failed & anomalous status filters
+	accProbeFailed := &service.Account{
+		Name:        "sub1-probe-failed",
+		Platform:    service.PlatformAnthropic,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-4"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status":     service.UpstreamBillingProbeStatusFailed,
+				"last_error": "timeout",
+			},
+		},
+	}
+	accHealthy := &service.Account{
+		Name:        "sub1-healthy",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-5"},
+		Extra:       map[string]any{},
+	}
+	require.NoError(t, accountRepo.Create(ctx, accProbeFailed))
+	require.NoError(t, accountRepo.Create(ctx, accHealthy))
+
+	assertFilterMatches("rate_probe_failed", accProbeFailed.ID)
+
+	anomalousItems, anomalousPage, err := accountRepo.ListBySubsiteIDWithFilters(
+		ctx,
+		sub1,
+		pagination.PaginationParams{Page: 1, PageSize: 20},
+		service.SubsiteAccountListFilter{Status: "anomalous"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), anomalousPage.Total)
+	require.Len(t, anomalousItems, 4)
+	anomalousIDs := make(map[int64]bool, len(anomalousItems))
+	for _, it := range anomalousItems {
+		anomalousIDs[it.ID] = true
+	}
+	require.True(t, anomalousIDs[accRateSync.ID])
+	require.True(t, anomalousIDs[accOverloaded.ID])
+	require.True(t, anomalousIDs[accPaused.ID])
+	require.True(t, anomalousIDs[accProbeFailed.ID])
+	require.False(t, anomalousIDs[accHealthy.ID])
+
 	// GetByIDForSubsite loads owned Proxy and rejects hydrating cross-tenant Proxy.
 	gotOwned, err := accountRepo.GetByIDForSubsite(ctx, accRateSync.ID, sub1)
 	require.NoError(t, err)
@@ -1001,4 +1055,114 @@ func TestLockAndMergeAccountProbeExtra_PreservesChanshuiQualityPauses(t *testing
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"plan_7": map[string]any{"reason": "degraded"}}, merged[service.ChanshuiQualityPausesExtraKey])
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepository_ListSubsiteBonusBalances_EmptyZeroQueryAndBatch(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	// Empty userIDs must perform ZERO DB queries.
+	emptyRes, err := repo.ListSubsiteBonusBalances(ctx, 77, nil)
+	require.NoError(t, err)
+	require.Empty(t, emptyRes)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Non-empty userIDs executes a single batched query and omits <=0 balances.
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, COALESCE(balance, 0)::text FROM subsite_bonus_wallets WHERE subsite_id = $1 AND user_id = ANY($2)`)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "balance"}).
+			AddRow(int64(10), "12.50000000").
+			AddRow(int64(11), "0"))
+	got, err := repo.ListSubsiteBonusBalances(ctx, 77, []int64{10, 11, 10})
+	require.NoError(t, err)
+	require.Equal(t, map[int64]float64{10: 12.5}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAccountRepository_ListOverviewProjectionBySubsiteID_ZeroCredentialDecryption(t *testing.T) {
+	ctx := context.Background()
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_overview_proj?mode=memory&cache=shared")
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+
+	sub1 := int64(77)
+	sub2 := int64(88)
+	modeBal := service.SubsiteFundingModeBalanceOnly
+
+	gOwned := &service.Group{
+		Name:                    "Self Group",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	gForeign := &service.Group{
+		Name:                    "Foreign Group",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub2,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	require.NoError(t, groupRepo.Create(ctx, gOwned))
+	require.NoError(t, groupRepo.Create(ctx, gForeign))
+
+	accOwned := &service.Account{
+		Name:        "Self-APIKey",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{
+			"base_url": "https://user:secret@Relay.Partner.Test:8443/v1",
+			"api_key":  "never-selected-value",
+		},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status":     "failed",
+				"last_error": "timeout",
+			},
+		},
+	}
+	accForeign := &service.Account{
+		Name:        "Other-Subsite",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub2,
+		Credentials: map[string]any{"base_url": "https://other.test"},
+	}
+	require.NoError(t, accountRepo.Create(ctx, accOwned))
+	require.NoError(t, accountRepo.Create(ctx, accForeign))
+	require.NoError(t, insertAccountGroups(ctx, client, []service.AccountGroup{
+		{AccountID: accOwned.ID, GroupID: gOwned.ID, Priority: 1},
+		{AccountID: accOwned.ID, GroupID: gForeign.ID, Priority: 2},
+	}))
+
+	reader, ok := service.AccountRepository(accountRepo).(service.SubsiteOverviewAccountReader)
+	require.True(t, ok, "accountRepository must implement SubsiteOverviewAccountReader")
+
+	got, err := reader.ListOverviewProjectionBySubsiteID(ctx, sub1, 100)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, accOwned.ID, got[0].ID)
+	require.Equal(t, "Self-APIKey", got[0].Name)
+	require.Equal(t, "relay.partner.test:8443", got[0].UpstreamHost)
+	require.Nil(t, got[0].Credentials, "overview projection must never populate credentials")
+	require.Nil(t, got[0].Proxy, "overview projection must never load proxies")
+	require.Equal(t, []int64{gOwned.ID}, got[0].GroupIDs, "must only include groups owned by subsite 77")
+	require.NotNil(t, got[0].Extra)
 }

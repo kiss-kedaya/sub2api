@@ -8186,3 +8186,41 @@ func (r *subsiteRepository) BatchUpdateSubsiteTicketStatus(ctx context.Context, 
 	}
 	return res, nil
 }
+
+// ListSubsiteBonusBalances batch-reads subsite bonus wallet balances for the given user IDs.
+// Empty userIDs returns an empty map immediately with zero database queries.
+func (r *subsiteRepository) ListSubsiteBonusBalances(ctx context.Context, subsiteID int64, userIDs []int64) (map[int64]float64, error) {
+	out := make(map[int64]float64)
+	if r == nil || r.db == nil || subsiteID <= 0 || len(userIDs) == 0 {
+		return out, nil
+	}
+	uniqueIDs := uniquePositiveInt64s(userIDs)
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT user_id, COALESCE(balance, 0)::text
+		   FROM subsite_bonus_wallets
+		  WHERE subsite_id = $1 AND user_id = ANY($2)`,
+		subsiteID, pq.Array(uniqueIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid int64
+		var balStr string
+		if scanErr := rows.Scan(&uid, &balStr); scanErr != nil {
+			return nil, scanErr
+		}
+		dec, parseErr := decimal.NewFromString(strings.TrimSpace(balStr))
+		if parseErr != nil || dec.IsNegative() {
+			continue
+		}
+		if f, _ := subsiteTrunc8(dec).Float64(); f > 0 {
+			out[uid] = f
+		}
+	}
+	return out, rows.Err()
+}

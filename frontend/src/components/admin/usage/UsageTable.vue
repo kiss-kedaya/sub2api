@@ -28,12 +28,58 @@
           </div>
         </template>
 
+        <template #cell-user_balance="{ row }">
+          <div
+            v-if="!observer && hasDisplayUserBalance(row)"
+            data-testid="usage-user-balance"
+            class="space-y-0.5 tabular-nums"
+            :title="t('admin.usage.userBalanceTooltip')"
+          >
+            <div
+              class="text-sm font-medium"
+              :class="(displayUserBalance(row) ?? 0) < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-highlighted'"
+            >
+              {{ formatUserBalance(displayUserBalance(row)!) }}
+            </div>
+            <div
+              v-if="displayUserBonusBalance(row) > 0"
+              data-testid="usage-user-bonus-balance"
+              class="text-[11px] text-emerald-600 dark:text-emerald-400"
+            >
+              {{ t('admin.usage.bonusBalanceShort', { amount: formatUserBalance(displayUserBonusBalance(row)) }) }}
+            </div>
+          </div>
+          <span v-else class="text-sm text-dimmed">-</span>
+        </template>
+
         <template #cell-api_key="{ row }">
           <span class="text-sm text-highlighted">{{ displayApiKey(row)?.name || '-' }}</span>
         </template>
 
         <template #cell-account="{ row }">
-          <span v-if="displayAccount(row)?.name || row.account_id" class="text-sm text-highlighted">{{ displayAccount(row)?.name || `#${row.account_id}` }}</span>
+          <div v-if="displayAccount(row)?.name || row.account_id" class="min-w-0 space-y-0.5">
+            <div
+              class="truncate text-sm font-medium text-highlighted"
+              :title="displayAccount(row)?.name || `#${row.account_id}`"
+            >
+              {{ displayAccount(row)?.name || `#${row.account_id}` }}
+            </div>
+            <div
+              v-if="!observer && displayAccount(row)?.upstream_host"
+              data-testid="usage-upstream-host"
+              class="truncate font-mono text-[11px] text-muted"
+              :title="`${t('admin.usage.upstreamHostLabel')}: ${displayAccount(row)!.upstream_host}`"
+            >
+              {{ displayAccount(row)!.upstream_host }}
+            </div>
+          </div>
+          <span
+            v-else-if="row.is_self_operated === false && distributedUpstreamLabel"
+            data-testid="usage-distributed-upstream"
+            class="inline-flex items-center rounded-sm bg-elevated px-1.5 py-0.5 text-xs font-medium text-muted ring-1 ring-inset ring-default"
+          >
+            {{ distributedUpstreamLabel }}
+          </span>
           <span v-else class="text-sm text-dimmed">{{ row.inflight ? t('usage.inflightScheduling') : '-' }}</span>
         </template>
 
@@ -929,6 +975,8 @@ interface Props {
   observer?: boolean
   /** 分站后台：行内 owner_cost 的标签（空=不显示），由调用方传入，共享表格不带分站文案 */
   ownerCostLabel?: string
+  /** 分站后台：分销通道（非自营）上游列中性占位标签，不泄漏主站上游信息 */
+  distributedUpstreamLabel?: string
   /** 仅主站超管用量页开启：允许点击查看 0 输出计费请求的上游原始响应诊断 */
   allowZeroOutputDiagnostic?: boolean
 }
@@ -943,6 +991,7 @@ const props = withDefaults(defineProps<Props>(), {
   flat: false,
   observer: false,
   ownerCostLabel: '',
+  distributedUpstreamLabel: '',
   allowZeroOutputDiagnostic: false
 })
 const emit = defineEmits<{
@@ -956,6 +1005,21 @@ const displayUser = (row: AdminUsageLog) => row.user ?? row.user_summary
 const displayApiKey = (row: AdminUsageLog) => row.api_key ?? row.api_key_summary
 const displayGroup = (row: AdminUsageLog) => row.group ?? row.group_summary
 const displayAccount = (row: AdminUsageLog) => row.account ?? row.account_summary
+const displayUserBalance = (row: AdminUsageLog): number | null => {
+  const val = displayUser(row)?.balance
+  return typeof val === 'number' && Number.isFinite(val) ? val : null
+}
+const hasDisplayUserBalance = (row: AdminUsageLog): boolean => displayUserBalance(row) !== null
+const displayUserBonusBalance = (row: AdminUsageLog): number => {
+  const val = row.user_summary?.bonus_balance
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0
+}
+const formatUserBalance = (value: number): string => {
+  const abs = Math.abs(value)
+  const sign = value < 0 ? '-' : ''
+  if (abs === 0 || abs >= 0.01) return `${sign}$${abs.toFixed(2)}`
+  return `${sign}$${abs.toFixed(4)}`
+}
 const displayDuration = (row: { duration_ms?: number | null }) => row.duration_ms
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling

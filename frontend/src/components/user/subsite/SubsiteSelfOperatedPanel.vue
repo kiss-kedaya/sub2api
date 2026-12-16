@@ -880,7 +880,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
@@ -941,6 +941,12 @@ const bindingAccountsLoading = ref(false)
 const savingBindings = ref(false)
 
 const accountsTabRef = ref<InstanceType<typeof SubsiteSelfOperatedAccountsTab> | null>(null)
+const pendingAccountsFilter = ref<{
+  group?: string
+  status?: string
+  search?: string
+  has_upstream_balance?: boolean
+} | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
 const proxiesTabRef = ref<InstanceType<typeof SubsiteSelfOperatedProxiesTab> | null>(null)
@@ -1375,6 +1381,28 @@ async function switchSubtab(next: SelfOperatedSubtab) {
   else if (next === 'monitor') void loadMonitorCustomerVisibility()
   else if (next === 'proxies') await proxiesTabRef.value?.ensureLoaded?.()
 }
+
+async function openAccountsWithFilter(preset: {
+  group?: string
+  status?: string
+  search?: string
+  has_upstream_balance?: boolean
+}) {
+  activeSubtab.value = 'accounts'
+  pendingAccountsFilter.value = preset
+  await nextTick()
+  if (accountsTabRef.value?.applyExternalFilter && pendingAccountsFilter.value === preset) {
+    pendingAccountsFilter.value = null
+    await accountsTabRef.value.applyExternalFilter(preset)
+  }
+}
+
+watch(accountsTabRef, (tab) => {
+  if (!tab || !pendingAccountsFilter.value || typeof tab.applyExternalFilter !== 'function') return
+  const preset = pendingAccountsFilter.value
+  pendingAccountsFilter.value = null
+  void tab.applyExternalFilter(preset)
+})
 
 async function ensureLoaded() {
   if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
@@ -1868,5 +1896,7 @@ onUnmounted(() => {
 defineExpose({
   ensureLoaded,
   refresh,
+  switchSubtab,
+  openAccountsWithFilter,
 })
 </script>

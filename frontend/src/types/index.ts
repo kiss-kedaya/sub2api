@@ -2459,12 +2459,15 @@ export interface UsageLog {
 export interface UsageLogAccountSummary {
   id: number
   name: string
+  upstream_host?: string
 }
 
 export interface UsageUserSummary {
   id: number
   email: string
   username?: string
+  balance?: number | null
+  bonus_balance?: number | null
   deleted_at?: string | null
 }
 
@@ -2500,6 +2503,9 @@ export interface AdminUsageLog extends UsageLog {
   // 最小账号信息（仅管理员接口返回）
   account?: UsageLogAccountSummary
   account_summary?: UsageLogAccountSummary
+
+  // 分站后台：是否为分站自营流量（true=自营，false=分销）；仅分站用量接口返回
+  is_self_operated?: boolean
 
   // 分站后台：分站自身成本（自营=自有上游成本，分销=批发价）；仅分站用量接口返回
   owner_cost?: number | null
