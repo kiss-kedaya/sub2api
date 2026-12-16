@@ -1179,7 +1179,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
 	// Runtime quality & scheduling-pause ownership is not editable through ordinary account forms.
-	for _, key := range []string{"local_reasoning_quality_pauses", "local_reasoning_model_pauses", service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey, accounttimer.RateGuardPauseExtraKey, accounttimer.BalancePauseExtraKey} {
+	for _, key := range []string{"local_reasoning_quality_pauses", "local_reasoning_model_pauses", service.ChanshuiQualityPausesExtraKey, service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey, accounttimer.RateGuardPauseExtraKey, accounttimer.BalancePauseExtraKey} {
 		delete(extra, key)
 		if owned, exists := currentExtra[key]; exists {
 			extra[key] = owned

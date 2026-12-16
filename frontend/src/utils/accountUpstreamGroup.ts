@@ -1,7 +1,7 @@
 import type { Account, AccountListItem, UpstreamKind } from '@/types'
 import { sanitizeUrl } from '@/utils/url'
 
-const DISPLAYABLE_UPSTREAM_KINDS = new Set<UpstreamKind>(['sub2api', 'newapi', 'openai_compatible'])
+const DISPLAYABLE_UPSTREAM_KINDS = new Set<UpstreamKind>(['sub2api', 'standard_relay', 'newapi', 'openai_compatible'])
 
 export const UPSTREAM_DEFAULT_GROUP_KEY = '__default__'
 

@@ -446,7 +446,7 @@ const balancePause = computed(() => {
 const qualityPauseCount = computed(() => {
   if (!props.account || props.account.schedulable) return 0
   const extra = props.account.extra as Record<string, unknown> | undefined
-  const raw = extra?.quality_pauses ?? extra?.chanshui_quality_pauses
+  const raw = extra?.quality_pauses
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 0
   return Object.keys(raw as Record<string, unknown>).length
 })

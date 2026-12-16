@@ -1404,7 +1404,7 @@ export interface TempUnschedulableStatus {
 }
 
 export interface UpstreamBillingData {
-  object: 'sub2api.key_billing'
+  object?: 'sub2api.key_billing' | string
   schema_version: 1
   billing_scope: 'token'
   group_rate_multiplier: number
@@ -1446,10 +1446,10 @@ export interface UpstreamBillingProbeSnapshot {
   balance?: UpstreamBalanceSnapshot
 }
 
-export type UpstreamKind = 'sub2api' | 'newapi' | 'openai_compatible' | 'official' | 'custom'
+export type UpstreamKind = 'sub2api' | 'standard_relay' | 'newapi' | 'openai_compatible' | 'official' | 'custom'
 
 // Which upstream endpoint produced the balance (UpstreamBalanceSource* in upstream_kind_probe.go).
-export type UpstreamBalanceSource = 'sub2api_usage' | 'newapi_token_usage' | 'openai_billing_subscription' | 'custom_usage'
+export type UpstreamBalanceSource = 'sub2api_usage' | 'standard_usage' | 'newapi_token_usage' | 'openai_billing_subscription' | 'custom_usage'
 
 export interface UpstreamBalanceWindow {
   window: string

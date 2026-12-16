@@ -588,7 +588,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   ]
 
   const makeProbeData = (rate: number, observedAt: string) => ({
-    object: 'sub2api.key_billing' as const, schema_version: 1 as const, billing_scope: 'token' as const,
+    schema_version: 1 as const, billing_scope: 'token' as const,
     group_rate_multiplier: rate, resolved_rate_multiplier: rate, peak_rate_enabled: false,
     effective_rate_multiplier: rate, observed_at: observedAt,
   })
@@ -601,8 +601,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         upstream_balance_alert: { enabled: true, threshold: 50, cooldown_minutes: 60, notify_email: true, notify_bark: true },
         upstream_billing_probe: {
           status: 'ok', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS),
-          next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1, upstream_kind: 'sub2api',
-          balance: { status: 'ok', source: 'sub2api_usage', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS), data: { is_valid: true, remaining: 128.42, unit: 'USD' } },
+          next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1, upstream_kind: 'standard_relay',
+          balance: { status: 'ok', source: 'standard_usage', received_at: at(-5 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-5 * MIN_MS), data: { is_valid: true, remaining: 128.42, unit: 'USD' } },
           data: makeProbeData(1, at(-5 * MIN_MS)),
         },
       },
@@ -631,7 +631,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           status: 'ok', received_at: at(-30 * MIN_MS), fresh_until: at(10 * MIN_MS), last_attempt_at: at(-30 * MIN_MS),
           next_probe_at: at(5 * MIN_MS), synced_rate_multiplier: 1,
           rate_sync_rejected_reason: 'multiplier spike 8.5x exceeds safety threshold', rate_sync_rejected_value: 8.5,
-          rate_sync_rejected_at: at(-30 * MIN_MS), upstream_kind: 'sub2api',
+          rate_sync_rejected_at: at(-30 * MIN_MS), upstream_kind: 'standard_relay',
           data: makeProbeData(8.5, at(-30 * MIN_MS)),
         },
       },
@@ -1946,7 +1946,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       last_attempt_at: nowIso,
       next_probe_at: nextIso,
       synced_rate_multiplier: rate,
-      upstream_kind: 'sub2api' as const,
+      upstream_kind: 'standard_relay' as const,
       data: makeProbeData(rate, nowIso),
     }
   }

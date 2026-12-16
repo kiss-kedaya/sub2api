@@ -967,3 +967,38 @@ func TestAccountRepository_SubsiteOperationalStatusFiltersAndProxyLoad_SQLite(t 
 	require.NoError(t, err)
 	require.Nil(t, gotForeignProxy.Proxy, "cross-tenant proxy must never hydrate on GetByIDForSubsite")
 }
+
+func TestLockAndMergeAccountProbeExtra_PreservesChanshuiQualityPauses(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectQuery(`(?s)SELECT.*FOR NO KEY UPDATE`).
+		WithArgs(int64(77), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "local-test-val"}), nil).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
+			"enabled", "rate_sync_enabled", "snapshot",
+			"ollama_session", "ollama_auto", "ollama_snapshot",
+			"current_extra", "custom_usage_secrets", "sealed", "credentials_cipher",
+		}).AddRow(
+			true, false, true,
+			nil, nil, nil,
+			nil, nil, nil,
+			[]byte(`{"chanshui_quality_pauses":{"plan_7":{"reason":"degraded"}}}`),
+			nil, false, "",
+		))
+
+	account := &service.Account{
+		ID:          77,
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "local-test-val"},
+		Extra:       map[string]any{},
+	}
+	merged, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"plan_7": map[string]any{"reason": "degraded"}}, merged[service.ChanshuiQualityPausesExtraKey])
+	require.NoError(t, mock.ExpectationsWereMet())
+}

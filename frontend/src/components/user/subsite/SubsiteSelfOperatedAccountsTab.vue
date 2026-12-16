@@ -21,7 +21,7 @@
             :disabled="batchProbingBilling || eligibleProbeTargets.length === 0"
             :label="
               selectedIds.length > 0
-                ? t('subsiteAdmin.selfOperated.accounts.batchProbeBillingSelected', { count: selectedIds.length })
+                ? t('subsiteAdmin.selfOperated.accounts.batchProbeBillingSelected', { count: eligibleProbeTargets.length })
                 : t('subsiteAdmin.selfOperated.accounts.batchProbeBilling')
             "
             :title="t('subsiteAdmin.selfOperated.accounts.batchProbeBillingHint')"
@@ -837,7 +837,13 @@ const pageStatusCounts = computed(() => {
     if (acc.type === 'apikey' && typeof extra?.upstream_billing_probe?.rate_sync_rejected_reason === 'string' && extra.upstream_billing_probe.rate_sync_rejected_reason.trim() !== '') {
       rateAnomaly += 1
     }
-    if (acc.status === 'active' && hasFutureTimestamp(acc.rate_limit_reset_at)) rateLimited += 1
+    if (
+      acc.status === 'active' &&
+      hasFutureTimestamp(acc.rate_limit_reset_at) &&
+      !hasFutureTimestamp(acc.temp_unschedulable_until)
+    ) {
+      rateLimited += 1
+    }
     if (acc.status === 'active' && hasFutureTimestamp(acc.overload_until)) overloaded += 1
     if (!acc.schedulable && extra?.upstream_balance_pause) balancePaused += 1
     if (!acc.schedulable && extra?.upstream_rate_guard_pause) rateGuardPaused += 1
@@ -941,15 +947,29 @@ function selectQuickStatusFilter(nextStatus: string) {
   handleFiltersChange()
 }
 
+const SUBSITE_UPSTREAM_BILLING_PROBE_CHUNK_SIZE = 20
+
 const eligibleProbeTargets = computed<number[]>(() => {
   if (selectedIds.value.length > 0) {
-    return selectedIds.value.slice(0, 20)
+    const knownNonApiKeyIds = new Set(
+      accounts.value.filter((acc) => acc.type !== 'apikey').map((acc) => acc.id),
+    )
+    return selectedIds.value.filter((id) => !knownNonApiKeyIds.has(id))
   }
   return accounts.value
     .filter((acc) => acc.type === 'apikey')
-    .slice(0, 20)
     .map((acc) => acc.id)
 })
+
+async function probeUpstreamBillingIdsInChunks(ids: number[]) {
+  const results: Awaited<ReturnType<typeof subsiteAdminAPI.probeSelfOperatedUpstreamBillingBatch>> = []
+  for (let i = 0; i < ids.length; i += SUBSITE_UPSTREAM_BILLING_PROBE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + SUBSITE_UPSTREAM_BILLING_PROBE_CHUNK_SIZE)
+    const chunkResults = await subsiteAdminAPI.probeSelfOperatedUpstreamBillingBatch(chunk)
+    results.push(...chunkResults)
+  }
+  return results
+}
 
 // Selection state
 const SUBSITE_ACCOUNT_BATCH_CHUNK_SIZE = 100
@@ -1135,10 +1155,10 @@ const {
     Boolean(testingAccount.value) ||
     batchTestModalOpen.value ||
     Boolean(modelsAccount.value),
-  getSelectedIds: () => selectedIds.value,
+  getSelectedIds: () => eligibleProbeTargets.value,
   probeSingle: (accountId, override) =>
     subsiteAdminAPI.probeSelfOperatedUpstreamBilling(accountId, override),
-  probeBatch: (ids) => subsiteAdminAPI.probeSelfOperatedUpstreamBillingBatch(ids),
+  probeBatch: (ids) => probeUpstreamBillingIdsInChunks(ids),
   fetchRatesWithEtag:
     typeof subsiteAdminAPI.getSelfOperatedUpstreamBillingRatesWithEtag === 'function'
       ? (etag, signal) => {
@@ -1188,33 +1208,8 @@ function handleProbeUpstreamBilling(
 }
 
 async function handleToolbarBatchProbe() {
-  if (props.readOnly || batchProbingBilling.value) return
-  if (selectedIds.value.length > 0) {
-    await handleBatchProbeUpstreamBilling()
-    return
-  }
-  const ids = eligibleProbeTargets.value
-  if (ids.length === 0) return
-  invalidateUpstreamBillingPolls(true)
-  batchProbingBilling.value = true
-  try {
-    const results = await subsiteAdminAPI.probeSelfOperatedUpstreamBillingBatch(ids)
-    let success = 0
-    let failed = 0
-    for (const r of results) {
-      if (r.snapshot?.status === 'ok') success += 1
-      else failed += 1
-    }
-    await loadAccounts({ silent: true })
-    appStore.showSuccess(
-      t('subsiteAdmin.selfOperated.accounts.probeBatchSummary', { success, failed }),
-    )
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    batchProbingBilling.value = false
-  }
+  if (props.readOnly || batchProbingBilling.value || eligibleProbeTargets.value.length === 0) return
+  await handleBatchProbeUpstreamBilling()
 }
 
 async function handleUpdateProbeConfig(
@@ -1245,6 +1240,9 @@ async function handleUpdateProbeConfig(
       ...account,
       extra: nextExtra,
     })
+    if (!effectiveEnabled || Boolean(filters.status)) {
+      void loadAccounts({ silent: true })
+    }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.rateSyncConfigSaved'))
     emit('accounts-mutated')
   } catch (error) {

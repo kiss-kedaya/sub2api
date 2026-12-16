@@ -5,7 +5,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +54,7 @@ func TestSubsiteSelfOperatedAccount_StatusDTOWhiteLabelAndPoolMode(t *testing.T)
 		service.UpstreamBillingRateSyncEnabledExtraKey: true,
 		service.UpstreamBillingProbeExtraKey: map[string]any{
 			"status":                    "failed",
+			"upstream_kind":             service.UpstreamKindSub2API,
 			"last_error":                "Sub2API billing endpoint error on kedaya.ai",
 			"rate_sync_rejected_reason": "Sub2API spike blocked by kedaya.ai",
 			"rate_sync_rejected_value":  9.5,
@@ -63,8 +66,22 @@ func TestSubsiteSelfOperatedAccount_StatusDTOWhiteLabelAndPoolMode(t *testing.T)
 			},
 			"balance": map[string]any{
 				"status":     "failed",
+				"source":     service.UpstreamBalanceSourceSub2APIUsage,
 				"last_error": "kedaya.ai balance timeout",
+				"data": map[string]any{
+					"plan_name": "Sub2API Enterprise on kedaya.ai",
+					"remaining": 42.5,
+					"unit":      "USD",
+				},
 			},
+		},
+		service.ModelWhitelistAutoSyncStateExtraKey: map[string]any{
+			"consecutive_failures": 2,
+			"last_error":           "Sub2API catalog fetch error on kedaya.ai",
+		},
+		service.OpenAIMultimodalLastErrorExtraKey: "Sub2API multimodal error via kedaya.ai",
+		"quality_pauses": map[string]any{
+			"forged": map[string]any{"reason": "client spoofed"},
 		},
 		service.UpstreamBalanceAlertStateExtraKey: map[string]any{
 			"alerting":   true,
@@ -95,17 +112,20 @@ func TestSubsiteSelfOperatedAccount_StatusDTOWhiteLabelAndPoolMode(t *testing.T)
 
 	assertWhiteLabelClean := func(body string) {
 		t.Helper()
+		lowerBody := strings.ToLower(body)
 		for _, forbidden := range []string{
-			"Sub2API",
+			"sub2api",
 			"sub2api.key_billing",
+			"sub2api_usage",
 			"kedaya.ai",
 			"chanshui",
 			"掺水",
 			"ops:secret",
 			"10.254.0.9",
 			"chanshui_quality_pauses",
+			"client spoofed",
 		} {
-			require.NotContains(t, body, forbidden, "subsite response must not leak %q: %s", forbidden, body)
+			require.NotContains(t, lowerBody, strings.ToLower(forbidden), "subsite response must not leak %q: %s", forbidden, body)
 		}
 	}
 
@@ -155,12 +175,16 @@ func TestSubsiteSelfOperatedAccount_StatusDTOWhiteLabelAndPoolMode(t *testing.T)
 	assertWhiteLabelClean(w.Body.String())
 	require.Contains(t, w.Body.String(), `"pool_mode":true`)
 	require.Contains(t, w.Body.String(), `"quality_pauses"`)
+	require.Contains(t, w.Body.String(), `"upstream_kind":"standard_relay"`)
+	require.Contains(t, w.Body.String(), `"source":"standard_usage"`)
 
-	// 3. GET upstream-billing-rates also scrubs free-text errors and sub2api.key_billing object tag.
+	// 3. GET upstream-billing-rates also scrubs free-text errors, balance.data, and brand kinds/sources.
 	c, w = makeSubsiteGinCtx(http.MethodGet, "/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates?page=1&page_size=20", nil, subsite, subsite.OwnerUserID)
 	h.GetSelfOperatedAccountUpstreamBillingRates(c)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assertWhiteLabelClean(w.Body.String())
+	require.Contains(t, w.Body.String(), `"upstream_kind":"standard_relay"`)
+	require.Contains(t, w.Body.String(), `"source":"standard_usage"`)
 
 	// 4. Cross-tenant isolation: another subsite owner cannot inspect account 10.
 	foreignSubsite := &service.Subsite{ID: 999, OwnerUserID: 999, Status: service.SubsiteStatusActive}
@@ -308,6 +332,7 @@ func TestSubsiteSelfOperatedAccount_ValidatesRateGuardAndStripsServerPauseMarker
 			},
 			service.UpstreamRateGuardPauseExtraKey: map[string]any{"reason": "forged"},
 			service.ChanshuiQualityPausesExtraKey:  map[string]any{"1": map[string]any{"reason": "forged"}},
+			"quality_pauses":                       map[string]any{"forged": map[string]any{"reason": "forged"}},
 			accounttimer.ManualOffExtraKey:         map[string]any{"source": "forged"},
 		},
 	}, subsite, subsite.OwnerUserID)
@@ -328,5 +353,40 @@ func TestSubsiteSelfOperatedAccount_ValidatesRateGuardAndStripsServerPauseMarker
 	require.Equal(t, service.UpstreamRateGuardModeCustom, cfg.Mode)
 	require.NotContains(t, stored.Extra, service.UpstreamRateGuardPauseExtraKey)
 	require.NotContains(t, stored.Extra, service.ChanshuiQualityPausesExtraKey)
+	require.NotContains(t, stored.Extra, "quality_pauses")
 	require.NotContains(t, stored.Extra, accounttimer.ManualOffExtraKey)
+
+	// 3. PUT with extra: {} preserves existing server-owned chanshui_quality_pauses.
+	existingQualityPauses := map[string]any{
+		"plan_7": map[string]any{"reason": "quality degraded"},
+	}
+	stored.Extra[service.ChanshuiQualityPausesExtraKey] = existingQualityPauses
+	idStr := fmt.Sprintf("%d", resp.Data.ID)
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/api/v1/subsite-admin/self-operated/accounts/"+idStr, map[string]any{
+		"name":  "Guarded Key Renamed",
+		"extra": map[string]any{},
+	}, subsite, subsite.OwnerUserID)
+	c.Params = append(c.Params, gin.Param{Key: "id", Value: idStr})
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	stored = accRepo.accounts[resp.Data.ID]
+	require.Equal(t, existingQualityPauses, stored.Extra[service.ChanshuiQualityPausesExtraKey],
+		"PUT with empty extra must preserve server-owned chanshui_quality_pauses")
+	require.NotContains(t, stored.Extra, "quality_pauses")
+
+	// 4. PUT with forged client "quality_pauses" strips the forged key while preserving server pauses.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/api/v1/subsite-admin/self-operated/accounts/"+idStr, map[string]any{
+		"name": "Guarded Key Forged Attempt",
+		"extra": map[string]any{
+			"quality_pauses": map[string]any{"forged": map[string]any{"reason": "spoofed"}},
+		},
+	}, subsite, subsite.OwnerUserID)
+	c.Params = append(c.Params, gin.Param{Key: "id", Value: idStr})
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	stored = accRepo.accounts[resp.Data.ID]
+	require.NotContains(t, stored.Extra, "quality_pauses", "client-supplied quality_pauses must never persist")
+	require.Equal(t, existingQualityPauses, stored.Extra[service.ChanshuiQualityPausesExtraKey])
+	require.NotContains(t, w.Body.String(), "spoofed")
+	require.Contains(t, w.Body.String(), `"plan_7"`)
 }

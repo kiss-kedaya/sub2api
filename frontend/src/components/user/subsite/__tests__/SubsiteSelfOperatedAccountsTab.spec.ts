@@ -1368,6 +1368,104 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     wrapper.unmount()
   })
 
+  it('chunks batch probe requests at <=20 eligible apikey accounts, reloads on probe disable, and aligns rateLimited chip count', async () => {
+    const futureIso = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    const items: any[] = Array.from({ length: 22 }, (_, i) => ({
+      id: 9601 + i,
+      name: `Batch API Key #${i + 1}`,
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      concurrency: 5,
+      priority: 50,
+      rate_multiplier: 1,
+      rate_limit_reset_at: i === 0 || i === 1 ? futureIso : null,
+      temp_unschedulable_until: i === 1 ? futureIso : null,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      },
+      group_ids: [],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }))
+    items.push({
+      id: 9699,
+      name: 'Non-APIKey Upstream',
+      platform: 'openai',
+      type: 'upstream',
+      status: 'active',
+      schedulable: true,
+      concurrency: 5,
+      priority: 50,
+      rate_multiplier: 1,
+      group_ids: [],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items,
+      total: items.length,
+      page: 1,
+      page_size: 50,
+      pages: 1,
+    })
+
+    const wrapper = mountTab(
+      {},
+      {
+        AccountBulkActionsBar: {
+          name: 'AccountBulkActionsBar',
+          props: ['selectedIds', 'totalResults'],
+          emits: ['select-page'],
+          template: `<button type="button" data-testid="bulk-select-all-page" @click="$emit('select-page')">select-page</button>`,
+        },
+      },
+    )
+    await flushPromises()
+
+    // rate_limited chip excludes account with future temp_unschedulable_until (count=1, not 2)
+    expect(wrapper.get('[data-testid="status-quick-chip-rate_limited"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="status-quick-chip-rate_limited"]').text()).not.toContain('2')
+
+    // Select all 23 rows (22 apikey + 1 upstream) -> button shows 22 eligible and chunks 20 + 2
+    await wrapper.get('[data-testid="bulk-select-all-page"]').trigger('click')
+    await flushPromises()
+    const batchBtn = wrapper.get('[data-testid="batch-probe-upstream-billing-btn"]')
+    expect(batchBtn.text()).toContain('"count":22')
+
+    apiMock.probeSelfOperatedUpstreamBillingBatch
+      .mockResolvedValueOnce(Array.from({ length: 20 }, (_, i) => ({ account_id: 9601 + i, snapshot: { status: 'ok' } })))
+      .mockResolvedValueOnce([
+        { account_id: 9621, snapshot: { status: 'ok' } },
+        { account_id: 9622, snapshot: { status: 'ok' } },
+      ])
+    await batchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch).toHaveBeenCalledTimes(2)
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch.mock.calls[0][0]).toHaveLength(20)
+    expect(apiMock.probeSelfOperatedUpstreamBillingBatch.mock.calls[1][0]).toEqual([9621, 9622])
+
+    // Disabling auto-probe triggers silent reload so cleared balance pause / schedulable refreshes
+    const listCallsBefore = apiMock.listSelfOperatedAccounts.mock.calls.length
+    apiMock.setSelfOperatedUpstreamBillingProbeConfig.mockResolvedValueOnce({
+      account_id: 9601,
+      enabled: false,
+      rate_sync_enabled: false,
+    })
+    await wrapper.get('[data-testid="more-account-9601"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="menu-toggle-auto-probe"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.setSelfOperatedUpstreamBillingProbeConfig).toHaveBeenCalledWith(9601, {
+      enabled: false,
+      rate_sync_enabled: false,
+    })
+    expect(apiMock.listSelfOperatedAccounts.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    wrapper.unmount()
+  })
+
   it('supports batch toggling upstream probe and rate sync in SubsiteAccountBatchEditModal with conflict guards', async () => {
     apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
       total: 2,

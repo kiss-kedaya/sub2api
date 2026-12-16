@@ -13,7 +13,7 @@ import type {
 
 export type UpstreamKindKey = UpstreamKind | 'unknown'
 
-const KNOWN_KINDS: readonly UpstreamKind[] = ['sub2api', 'newapi', 'openai_compatible', 'official', 'custom']
+const KNOWN_KINDS: readonly UpstreamKind[] = ['sub2api', 'standard_relay', 'newapi', 'openai_compatible', 'official', 'custom']
 
 export function upstreamKindOf(account: Pick<Account, 'type' | 'extra'>): UpstreamKindKey | null {
   // Only API-key accounts are probed; the other types have no upstream site to identify.
@@ -24,6 +24,7 @@ export function upstreamKindOf(account: Pick<Account, 'type' | 'extra'>): Upstre
 
 export const UPSTREAM_KIND_COLOR: Record<UpstreamKindKey, 'primary' | 'info' | 'success' | 'warning' | 'neutral'> = {
   sub2api: 'primary',
+  standard_relay: 'primary',
   newapi: 'info',
   openai_compatible: 'warning',
   official: 'success',
