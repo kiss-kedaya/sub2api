@@ -138,6 +138,9 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	if through == 0 || len(recipients) == 0 {
 		return nil, nil
 	}
+	if through >= math.MaxInt64 {
+		return nil, errors.New("recent replay block is out of range")
+	}
 	replayInterval := w.recentReplayIntervalDuration()
 	w.replayMu.Lock()
 	throttled := !w.replayedAt[chain].IsZero() && w.now().Sub(w.replayedAt[chain]) < replayInterval
@@ -155,6 +158,23 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	if through > window {
 		windowFloor = through - window
 	}
+	// Hysteresis buffer (M1): when lag exceeds recentReplayWindow, fast-forward
+	// to through - window/2 + 1 (not right on the windowFloor+1 cliff) so a
+	// single tick's chain progress never triggers back-to-back fast-forward jumps.
+	fastForwardStart := func() uint64 {
+		keep := window / 2
+		if keep == 0 {
+			keep = 1
+		}
+		if through <= keep {
+			return 1
+		}
+		s := through - keep + 1
+		if windowFloor > 0 && s < windowFloor+1 {
+			s = windowFloor + 1
+		}
+		return s
+	}
 	if err == nil {
 		if json.Unmarshal([]byte(encoded), state) != nil || state.Next == 0 || state.Through == 0 ||
 			state.Through >= math.MaxInt64 || state.Next > state.Through+1 || state.After < -1 ||
@@ -164,12 +184,11 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 		if state.Next <= state.Through {
 			// If an unfinished replay checkpoint lags the main cursor beyond
 			// recentReplayWindow (e.g. Plasma 84k blocks behind where replay can
-			// never mathematically catch up), safely fast-forward the replay
-			// start to max(replayCursor, mainCursor-recentReplayWindow)+1 while
-			// durably recording the uncovered outflow interval in security-gaps.
+			// never mathematically catch up), safely fast-forward with hysteresis
+			// while durably recording the uncovered outflow interval in security-gaps.
 			if windowFloor > 0 && state.Next <= windowFloor {
-				newStart := windowFloor + 1
-				gap := securityGap{From: state.Next, To: windowFloor}
+				newStart := fastForwardStart()
+				gap := securityGap{From: state.Next, To: newStart - 1}
 				prevNext := state.Next
 				state = &recentReplayState{Through: through, Next: newStart, After: -1}
 				if err := w.saveFastForwardedReplay(ctx, chain, state, gap); err != nil {
@@ -195,39 +214,45 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	// If forward scanning got far ahead while replay recovered, walk the
 	// intervening ranges within recentReplayWindow instead of jumping a late
 	// deposit out of coverage. When lag exceeds recentReplayWindow, safely
-	// fast-forward to max(previous, through-window)+1 and record the exact
-	// uncovered interval into security-gaps:<chain> so replay can never enter
-	// a permanent catch-up death loop.
+	// fast-forward with hysteresis and record the exact uncovered interval into
+	// security-gaps:<chain> so replay never enters a catch-up death loop AND
+	// never swallows unrecorded blocks when an older smaller gap overlaps.
 	previous := state.Through
 	if previous > 0 && previous < through {
-		overlapsGap, gapErr := w.hasRecordedSecurityGapOverlap(ctx, chain, previous+1, through)
+		overlapsGap, loadedGaps, gapErr := w.recordedSecurityGapsForOverlap(ctx, chain, previous+1, through)
 		if gapErr != nil {
 			return nil, gapErr
 		}
 		if overlapsGap {
+			if windowFloor > 0 && previous < windowFloor && !rangeCoveredByGaps(loadedGaps, previous+1, windowFloor) {
+				newStart := fastForwardStart()
+				gap := securityGap{From: previous + 1, To: newStart - 1}
+				state = &recentReplayState{Through: through, Next: newStart, After: -1}
+				if err := w.saveFastForwardedReplay(ctx, chain, state, gap); err != nil {
+					return nil, err
+				}
+				slog.Warn("[cryptopay] fast-forwarded severely lagging recent-replay cursor (preserving unrecorded gap)",
+					"chain", chain, "previous_through", previous, "new_next", newStart,
+					"main_cursor", through, "skipped_blocks", newStart-1-previous)
+				return state, nil
+			}
 			previous = 0
 		}
 	}
 	if previous > 0 && windowFloor > 0 && previous < windowFloor {
-		if through >= math.MaxInt64 {
-			return nil, errors.New("recent replay block is out of range")
-		}
-		newStart := windowFloor + 1
-		gap := securityGap{From: previous + 1, To: windowFloor}
+		newStart := fastForwardStart()
+		gap := securityGap{From: previous + 1, To: newStart - 1}
 		state = &recentReplayState{Through: through, Next: newStart, After: -1}
 		if err := w.saveFastForwardedReplay(ctx, chain, state, gap); err != nil {
 			return nil, err
 		}
 		slog.Warn("[cryptopay] fast-forwarded severely lagging recent-replay cursor",
 			"chain", chain, "previous_through", previous, "new_next", newStart,
-			"main_cursor", through, "skipped_blocks", windowFloor-previous)
+			"main_cursor", through, "skipped_blocks", newStart-1-previous)
 		return state, nil
 	}
 	if previous > 0 && previous < through {
 		through = min(through, previous+span)
-	}
-	if through >= math.MaxInt64 {
-		return nil, errors.New("recent replay block is out of range")
 	}
 	start := through - min(through, span) + 1
 	if previous > 0 && previous < through {
@@ -291,7 +316,10 @@ func (w *Worker) runChainRecentReplay(ctx context.Context, chain ChainConfig) (e
 		return ctx.Err()
 	}
 
+	chainMu := w.chainReplaySync(chain.Chain)
+	chainMu.Lock()
 	last, err := w.cursor.Load(ctx, chain.Chain)
+	chainMu.Unlock()
 	if err != nil || last == 0 {
 		return err
 	}
@@ -312,7 +340,9 @@ func (w *Worker) runChainRecentReplay(ctx context.Context, chain ChainConfig) (e
 		return err
 	}
 	maxRange := w.effectiveMaxRange(chain)
+	chainMu.Lock()
 	state, err := w.prepareRecentReplay(ctx, chain.Chain, min(last, confirmed), maxRange, recipients)
+	chainMu.Unlock()
 	if err != nil {
 		return stageErr(chain.Chain, "replay", 0, 0, err)
 	}

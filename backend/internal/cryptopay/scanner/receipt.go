@@ -81,9 +81,11 @@ func decodeReceiptResult(result json.RawMessage, txHash string) (*ReceiptCheck, 
 // eth_blockNumber and safe/finalized header RPCs. Only successful answers are
 // stored; errors and timeouts are never cached. Safe for concurrent workers.
 type batchFlight struct {
-	done chan struct{}
-	val  any
-	err  error
+	done    chan struct{}
+	val     any
+	err     error
+	waiters int
+	cancel  context.CancelFunc
 }
 
 type reconcileBatchCache struct {
@@ -123,6 +125,9 @@ func newReconcileBatchCache() *reconcileBatchCache {
 }
 
 func (c *reconcileBatchCache) doFlight(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if c == nil {
 		val, err := fn(ctx)
 		return val, false, err
@@ -131,29 +136,54 @@ func (c *reconcileBatchCache) doFlight(ctx context.Context, key string, fn func(
 	if c.flights == nil {
 		c.flights = make(map[string]*batchFlight)
 	}
-	if f, ok := c.flights[key]; ok {
+	f, shared := c.flights[key]
+	if shared {
+		f.waiters++
 		c.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.val, true, f.err
-		case <-ctx.Done():
-			return nil, true, ctx.Err()
+	} else {
+		// Derive an independent bounded flight context so a single nearly-expired
+		// leader does not abort the shared RPC for healthy concurrent followers,
+		// while still canceling immediately if ALL waiting callers give up.
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reconcileRPCBudget)
+		f = &batchFlight{
+			done:    make(chan struct{}),
+			waiters: 1,
+			cancel:  cancel,
 		}
-	}
-	f := &batchFlight{done: make(chan struct{})}
-	c.flights[key] = f
-	c.mu.Unlock()
+		c.flights[key] = f
+		c.mu.Unlock()
 
-	val, err := fn(ctx)
-	f.val, f.err = val, err
-	close(f.done)
-
-	c.mu.Lock()
-	if c.flights[key] == f {
-		delete(c.flights, key)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					f.err = fmt.Errorf("reconcile batch flight panic: %v", r)
+				}
+				close(f.done)
+				cancel()
+				c.mu.Lock()
+				if c.flights[key] == f {
+					delete(c.flights, key)
+				}
+				c.mu.Unlock()
+			}()
+			f.val, f.err = fn(flightCtx)
+		}()
 	}
-	c.mu.Unlock()
-	return val, false, err
+
+	select {
+	case <-f.done:
+		return f.val, shared, f.err
+	case <-ctx.Done():
+		c.mu.Lock()
+		f.waiters--
+		shouldCancel := f.waiters <= 0
+		cancel := f.cancel
+		c.mu.Unlock()
+		if shouldCancel && cancel != nil {
+			cancel()
+		}
+		return nil, shared, ctx.Err()
+	}
 }
 
 func (c *reconcileBatchCache) reorgEpoch(name string) uint64 {
@@ -508,7 +538,12 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 		})
 		safeErr = err
 		if safeErr == nil {
-			safe = val.(uint64)
+			v, ok := val.(uint64)
+			if !ok {
+				safeErr = fmt.Errorf("unexpected safe block flight result %T", val)
+			} else {
+				safe = v
+			}
 		}
 	}
 	if safeErr != nil && pool.RequiresIndependentVerification() {
@@ -517,18 +552,14 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 	if safeErr == nil && blockNumber > safe {
 		return false, nil
 	}
-	var (
-		head uint64
-		err  error
-	)
+	var head uint64
 	if cached, ok := cache.getHeadWithMargin(chain, blockNumber, confirmations, finalityHeadCacheMargin); ok {
 		head = cached
 	} else {
 		var regressed bool
+		// Always fetch a live head inside the "head:" flight (never short-circuit
+		// on another caller's margin) so every follower receives a fresh tip.
 		val, _, headErr := cache.doFlight(ctx, "head:"+chain, func(callCtx context.Context) (any, error) {
-			if cached, ok := cache.getHeadWithMargin(chain, blockNumber, confirmations, finalityHeadCacheMargin); ok {
-				return [2]uint64{cached, 0}, nil
-			}
 			h, err := fetchFinalityHead(callCtx, pool)
 			if err != nil {
 				return nil, err
@@ -542,7 +573,10 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 		if headErr != nil {
 			return false, headErr
 		}
-		pair := val.([2]uint64)
+		pair, ok := val.([2]uint64)
+		if !ok {
+			return false, fmt.Errorf("unexpected finality head flight result %T", val)
+		}
 		head, regressed = pair[0], pair[1] != 0
 		if (safeFromCache && (regressed || head < safe)) || (!safeFromCache && regressed && safeErr == nil) {
 			// Live head regressed or fell below the cached safe height;
@@ -559,7 +593,6 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 			}
 		}
 	}
-	_ = err
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
 }
 
@@ -583,7 +616,6 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 	var (
 		finalized          uint64
 		finalizedFromCache bool
-		err                error
 	)
 	if cached, ok := cache.getFinalized(chain); ok {
 		finalized = cached
@@ -602,7 +634,11 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 		if finErr != nil {
 			return false, finErr
 		}
-		finalized = val.(uint64)
+		v, ok := val.(uint64)
+		if !ok {
+			return false, fmt.Errorf("unexpected finalized block flight result %T", val)
+		}
+		finalized = v
 	}
 	if finalized < blockNumber {
 		return false, nil
@@ -613,9 +649,6 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 	} else {
 		var regressed bool
 		val, _, headErr := cache.doFlight(ctx, "head:"+chain, func(callCtx context.Context) (any, error) {
-			if cached, ok := cache.getHeadWithMargin(chain, blockNumber, confirmations, finalityHeadCacheMargin); ok {
-				return [2]uint64{cached, 0}, nil
-			}
 			h, err := pool.BlockNumber(callCtx)
 			if err != nil {
 				return nil, fmt.Errorf("BSC finality head: %w", err)
@@ -629,12 +662,16 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 		if headErr != nil {
 			return false, headErr
 		}
-		pair := val.([2]uint64)
+		pair, ok := val.([2]uint64)
+		if !ok {
+			return false, fmt.Errorf("unexpected BSC head flight result %T", val)
+		}
 		head, regressed = pair[0], pair[1] != 0
 		if regressed || (finalizedFromCache && head < finalized) {
-			finalized, err = fetchBSCFinalizedBlockNumber(ctx, pool)
-			if err != nil {
-				return false, err
+			var finErr error
+			finalized, finErr = fetchBSCFinalizedBlockNumber(ctx, pool)
+			if finErr != nil {
+				return false, finErr
 			}
 			cache.setFinalized(chain, finalized)
 			if finalized < blockNumber {
@@ -642,7 +679,6 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 			}
 		}
 	}
-	_ = err
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
 }
 
@@ -849,32 +885,50 @@ func decodeCanonicalBlockHeader(raw json.RawMessage, blockNumber uint64) (canoni
 }
 
 func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (canonicalBlockHeader, error) {
-	raw, err := pool.Call(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", blockNumber), false})
-	if err != nil {
-		return canonicalBlockHeader{}, fmt.Errorf("canonical block: %w", err)
-	}
-	return decodeCanonicalBlockHeader(raw, blockNumber)
+	hdr, _, err := fetchCanonicalBlockHeaderEndpoint(ctx, pool, blockNumber)
+	return hdr, err
 }
 
-// fetchBlockHeadersBatch retrieves canonical block headers for [fromBlock, toBlock]
-// in a single JSON-RPC batch round-trip (transparently falling back to single
-// calls on nodes that disable batching). Used to cryptographically verify
-// continuous parentHash linkage before skipping redundant head security scans.
-func fetchBlockHeadersBatch(ctx context.Context, pool *rpc.Pool, fromBlock, toBlock uint64) ([]canonicalBlockHeader, error) {
+func fetchCanonicalBlockHeaderEndpoint(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (canonicalBlockHeader, string, error) {
+	raw, endpoint, err := pool.CallEndpoint(ctx, "eth_getBlockByNumber", []any{fmt.Sprintf("0x%x", blockNumber), false})
+	if err != nil {
+		return canonicalBlockHeader{}, "", fmt.Errorf("canonical block: %w", err)
+	}
+	hdr, err := decodeCanonicalBlockHeader(raw, blockNumber)
+	if err != nil {
+		return canonicalBlockHeader{}, "", err
+	}
+	return hdr, endpoint, nil
+}
+
+// fetchBlockHeadersBatchEndpoint retrieves canonical block headers for
+// [fromBlock, toBlock] from a single RPC endpoint (using a JSON-RPC batch when
+// enabled, or pinning single calls to the first answering endpoint) so parentHash
+// linkage checks and subsequent delta security logs stay bound to one fork view.
+func fetchBlockHeadersBatchEndpoint(ctx context.Context, pool *rpc.Pool, fromBlock, toBlock uint64) ([]canonicalBlockHeader, string, error) {
 	if toBlock < fromBlock {
-		return nil, nil
+		return nil, "", nil
 	}
 	count := int(toBlock - fromBlock + 1)
 	if !pool.AutoBatchEnabled() || count == 1 {
 		headers := make([]canonicalBlockHeader, count)
-		for i := 0; i < count; i++ {
-			hdr, err := fetchCanonicalBlockHeader(ctx, pool, fromBlock+uint64(i))
-			if err != nil {
-				return nil, err
-			}
-			headers[i] = hdr
+		hdr, ep, err := fetchCanonicalBlockHeaderEndpoint(ctx, pool, fromBlock)
+		if err != nil {
+			return nil, "", err
 		}
-		return headers, nil
+		headers[0] = hdr
+		queryPool := pool
+		if ep != "" && len(pool.Endpoints()) > 1 {
+			queryPool = pool.WithEndpoints(ep)
+		}
+		for i := 1; i < count; i++ {
+			nextHdr, _, err := fetchCanonicalBlockHeaderEndpoint(ctx, queryPool, fromBlock+uint64(i))
+			if err != nil {
+				return nil, "", err
+			}
+			headers[i] = nextHdr
+		}
+		return headers, ep, nil
 	}
 	reqs := make([]rpc.BatchRequest, count)
 	for i := 0; i < count; i++ {
@@ -883,25 +937,25 @@ func fetchBlockHeadersBatch(ctx context.Context, pool *rpc.Pool, fromBlock, toBl
 			Params: []any{fmt.Sprintf("0x%x", fromBlock+uint64(i)), false},
 		}
 	}
-	resps, err := pool.CallBatch(ctx, reqs)
+	resps, ep, err := pool.CallBatchEndpoint(ctx, reqs)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(resps) != count {
-		return nil, fmt.Errorf("block header batch length mismatch: got %d, want %d", len(resps), count)
+		return nil, "", fmt.Errorf("block header batch length mismatch: got %d, want %d", len(resps), count)
 	}
 	headers := make([]canonicalBlockHeader, count)
 	for i, resp := range resps {
 		if resp.Error != nil {
-			return nil, resp.Error
+			return nil, "", resp.Error
 		}
 		header, decErr := decodeCanonicalBlockHeader(resp.Result, fromBlock+uint64(i))
 		if decErr != nil {
-			return nil, decErr
+			return nil, "", decErr
 		}
 		headers[i] = header
 	}
-	return headers, nil
+	return headers, ep, nil
 }
 
 // VerifyCanonicalBlockTimestamp proves receipt's block is on the canonical chain
@@ -930,7 +984,7 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 		err    error
 	)
 	if cache != nil && !contested {
-		flightKey := "blk:" + chain + ":" + strconv.FormatUint(receipt.BlockNumber, 10)
+		flightKey := "blk:" + chain + ":" + strconv.FormatUint(receipt.BlockNumber, 10) + ":" + strconv.FormatBool(requireTS)
 		var (
 			val    any
 			shared bool
@@ -953,7 +1007,11 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 			return hdr, nil
 		})
 		if err == nil {
-			header = val.(canonicalBlockHeader)
+			var ok bool
+			header, ok = val.(canonicalBlockHeader)
+			if !ok {
+				return time.Time{}, fmt.Errorf("unexpected canonical header flight result %T", val)
+			}
 			if shared && !strings.EqualFold(header.hash, receipt.BlockHash) {
 				// Coalesced header disagreed with this receipt; re-verify live so a
 				// mid-flight reorg never falsely marks a reincluded tx non-canonical.
@@ -1149,6 +1207,11 @@ func batchVerifyTransferWithFinality(
 		return receipt, receiptErr, blockTime, final, verifyErr
 	}
 
+	// Sample reorgEpoch BEFORE reading any shared batchCache state (C3) so any
+	// concurrent mid-batch reorg invalidates pre-reorg CallBatch results and
+	// forces live canonical + finality re-verification without poisoning cache.
+	canonicalEpochBefore := cache.reorgEpoch(chain)
+
 	tag := "safe"
 	if chain == "bsc" {
 		tag = "finalized"
@@ -1190,7 +1253,25 @@ func batchVerifyTransferWithFinality(
 		return receipt, receiptErr, time.Time{}, false, nil
 	}
 
-	canonicalEpochBefore := cache.reorgEpoch(chain)
+	// If a concurrent worker detected a reorg while CallBatch was in flight, do
+	// NOT write pre-reorg header/tag/head values into batchCache; re-verify live.
+	if cache.reorgEpoch(chain) != canonicalEpochBefore {
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache, requireTS)
+		if verifyErr != nil || errors.Is(receiptErr, ErrTransactionReverted) {
+			return receipt, receiptErr, blockTime, false, verifyErr
+		}
+		liveEpoch := cache.reorgEpoch(chain)
+		final, verifyErr = transactionIsFinalForChainCached(ctx, pool, chain, receipt.BlockNumber, confirmations, cache)
+		if verifyErr == nil && final && cache.reorgEpoch(chain) != liveEpoch {
+			recheckTS, recheckErr := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache, requireTS)
+			if recheckErr != nil {
+				return receipt, receiptErr, time.Time{}, false, recheckErr
+			}
+			blockTime = recheckTS
+		}
+		return receipt, receiptErr, blockTime, final, verifyErr
+	}
+
 	if receipt.BlockNumber == expectedBlock && resps[1].Error == nil {
 		header, decErr := decodeCanonicalBlockHeader(resps[1].Result, expectedBlock)
 		if decErr == nil {
@@ -1234,10 +1315,12 @@ func batchVerifyTransferWithFinality(
 				tagErr = fmt.Errorf("%s block unavailable: %w", tag, err)
 			} else {
 				tagVal = n
-				if chain == "bsc" {
-					cache.setFinalized(chain, tagVal)
-				} else {
-					cache.setSafe(chain, tagVal)
+				if cache.reorgEpoch(chain) == canonicalEpochBefore {
+					if chain == "bsc" {
+						cache.setFinalized(chain, tagVal)
+					} else {
+						cache.setSafe(chain, tagVal)
+					}
 				}
 			}
 		}
@@ -1271,28 +1354,35 @@ func batchVerifyTransferWithFinality(
 		}
 		head = n
 		regressed := cache.updateHead(chain, head)
-		if regressed || (!hasCachedTag && false) || (hasCachedTag && head < tagVal) {
-			// Mid-batch tip regression or head fell below cached finality tag:
+		if regressed || (tagErr == nil && head < tagVal) {
+			// Mid-batch tip regression or head fell below finality tag:
 			// fall back to live finality + canonical re-verification.
 			final, verifyErr = transactionIsFinalForChainCached(ctx, pool, chain, receipt.BlockNumber, confirmations, cache)
-			if verifyErr == nil && cache.reorgEpoch(chain) != canonicalEpochBefore {
+			if verifyErr != nil {
+				return receipt, receiptErr, blockTime, false, verifyErr
+			}
+			if final && cache.reorgEpoch(chain) != canonicalEpochBefore {
 				recheckTS, recheckErr := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache, requireTS)
 				if recheckErr != nil {
 					return receipt, receiptErr, time.Time{}, false, recheckErr
 				}
 				blockTime = recheckTS
 			}
-			return receipt, receiptErr, blockTime, final, verifyErr
+			return receipt, receiptErr, blockTime, final, nil
 		}
+		final = head >= receipt.BlockNumber && head-receipt.BlockNumber >= confirmations
 	} else if receipt.BlockNumber == expectedBlock {
 		head = cachedHead
+		final = head >= receipt.BlockNumber && head-receipt.BlockNumber >= confirmations
 	} else {
-		// Reinclusion moved block number: check finality live for the new height.
+		// Reinclusion moved block number: check finality live for the new height
+		// and fall through to the post-finality canonical epoch recheck below.
 		final, verifyErr = transactionIsFinalForChainCached(ctx, pool, chain, receipt.BlockNumber, confirmations, cache)
-		return receipt, receiptErr, blockTime, final, verifyErr
+		if verifyErr != nil {
+			return receipt, receiptErr, blockTime, false, verifyErr
+		}
 	}
 
-	final = head >= receipt.BlockNumber && head-receipt.BlockNumber >= confirmations
 	if final && cache.reorgEpoch(chain) != canonicalEpochBefore {
 		recheckTS, recheckErr := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache, requireTS)
 		if recheckErr != nil {

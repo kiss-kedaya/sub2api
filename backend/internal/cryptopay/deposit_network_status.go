@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
@@ -201,18 +202,21 @@ func (m *depositNetworkMonitor) observer(fingerprint string) func(scanner.Deposi
 	if m == nil || m.store == nil || fingerprint == "" {
 		return nil
 	}
+	var mu sync.Mutex
 	history := make(map[string]*networkScanEvidence, len(evmChains))
 	return func(o scanner.DepositScanObservation) {
 		slot := m.writers[o.Chain]
 		if slot == nil {
 			return
 		}
+		mu.Lock()
 		state := history[o.Chain]
 		if state == nil {
 			state = &networkScanEvidence{}
 			history[o.Chain] = state
 		}
 		status, since := state.observe(o)
+		mu.Unlock()
 		backlog, backlogKnown := depositBacklogSeconds(o)
 		snapshot := networkStatusSnapshot{Status: status, ObservedMS: o.At.UnixMilli(), EvidenceMS: since.UnixMilli(), Fingerprint: fingerprint, BacklogSec: backlog, BacklogKnown: backlogKnown}
 		select {

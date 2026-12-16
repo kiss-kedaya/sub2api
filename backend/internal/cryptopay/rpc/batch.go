@@ -13,9 +13,14 @@ import (
 )
 
 // hedgedRaceDelay is how long CallEndpoint waits on the primary healthy node
-// before launching a hedged race against the next healthy endpoint for
-// read-only hedge-safe methods. A var so tests can shrink it.
+// before launching a hedged race against the next healthy endpoint for fast
+// single-item read-only hedge-safe methods. A var so tests can shrink it.
 var hedgedRaceDelay = 250 * time.Millisecond
+
+// hedgedGetLogsRaceDelay is the higher hedge threshold for heavier eth_getLogs
+// queries so routine 300-600ms log responses never double-spend provider quota,
+// while truly stalled 15s blackhole nodes still escape in under 1 second.
+var hedgedGetLogsRaceDelay = 900 * time.Millisecond
 
 // BatchRequest describes one JSON-RPC call inside Pool.CallBatch.
 type BatchRequest struct {
@@ -44,21 +49,33 @@ type rpcBatchWireResponse struct {
 // back transparently to single-request calls.
 var errBatchUnsupported = errors.New("rpc endpoint does not support json-rpc batch")
 
+// errUnfilteredUnsupported indicates every eligible endpoint is currently
+// remembered as rejecting or truncating unfiltered topic0-only eth_getLogs.
+var errUnfilteredUnsupported = errors.New("rpc endpoints do not support unfiltered getLogs")
+
 // CallBatch sends multiple read-only JSON-RPC requests in a single HTTP
 // round-trip when a healthy endpoint supports JSON-RPC 2.0 batch arrays, and
 // transparently falls back to individual Call requests otherwise (including
 // when independent reference verification is enabled, any method is non-read-only,
 // or the endpoint rejects/misformats batch payloads).
 func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchResponse, error) {
+	resps, _, err := p.CallBatchEndpoint(ctx, reqs)
+	return resps, err
+}
+
+// CallBatchEndpoint behaves like CallBatch and also returns the single endpoint
+// that answered the batch (or empty string if individual fallback calls ran
+// across potentially distinct endpoints).
+func (p *Pool) CallBatchEndpoint(ctx context.Context, reqs []BatchRequest) ([]BatchResponse, string, error) {
 	if len(reqs) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	if len(reqs) == 1 {
-		res, err := p.Call(ctx, reqs[0].Method, reqs[0].Params)
+		res, ep, err := p.CallEndpoint(ctx, reqs[0].Method, reqs[0].Params)
 		if err != nil {
-			return []BatchResponse{{Error: err}}, err
+			return []BatchResponse{{Error: err}}, "", err
 		}
-		return []BatchResponse{{Result: res}}, nil
+		return []BatchResponse{{Result: res}}, ep, nil
 	}
 
 	p.mu.RLock()
@@ -66,7 +83,7 @@ func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchRespo
 	policy := p.verification
 	p.mu.RUnlock()
 	if len(endpoints) == 0 {
-		return nil, fmt.Errorf("no rpc endpoints configured")
+		return nil, "", fmt.Errorf("no rpc endpoints configured")
 	}
 
 	// Preserve strict per-method security semantics:
@@ -80,13 +97,14 @@ func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchRespo
 		}
 	}
 	if !canBatch {
-		return p.callBatchFallback(ctx, reqs)
+		resps, err := p.callBatchFallback(ctx, reqs)
+		return resps, "", err
 	}
 
 	health := p.healthTracker()
 	candidates := health.eligible(endpoints)
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
 	ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
 
@@ -97,12 +115,13 @@ func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchRespo
 		}
 	}
 	if len(batchCandidates) == 0 {
-		return p.callBatchFallback(ctx, reqs)
+		resps, err := p.callBatchFallback(ctx, reqs)
+		return resps, "", err
 	}
 
 	for i, endpoint := range batchCandidates {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, "", ctx.Err()
 		}
 		var maxWait time.Duration
 		if i < len(batchCandidates)-1 {
@@ -111,18 +130,37 @@ func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchRespo
 		started := time.Now()
 		responses, err := p.callBatchOne(ctx, endpoint, reqs, maxWait)
 		if err == nil {
+			// Guard against fast-error route poisoning (C5): if HTTP 200 returned
+			// all-error or any node-level unhealthy JSON-RPC error (auth/quota/
+			// rate-limit/internal/server error), NEVER reward the endpoint with
+			// succeed/recordLatency — cool it down and fail over to the next peer.
+			if nodeErr := batchNodeHealthFailure(responses); nodeErr != nil {
+				failErr := nodeErr
+				if endpointCooldown(failErr) <= 0 {
+					// Ensure HTTP-200 JSON-RPC internal/server/all-error batch failures
+					// always trigger transient endpoint cooldown instead of returning 0.
+					tf := NewTransportFailure(nodeErr)
+					tf.Host = endpointHost(endpoint)
+					failErr = tf
+				}
+				health.fail(endpoint, failErr)
+				continue
+			}
 			health.succeed(endpoint)
 			health.recordLatency(endpoint, time.Since(started))
-			// Recover any individual transient/rate-limited sub-errors via normal
-			// single-call failover so one soft item error never stalls a batch.
+			// Recover any remaining isolated soft item error via normal single-call failover.
+			singleEndpoint := endpoint
 			for idx, item := range responses {
 				if item.Error != nil && isTransientBatchItemError(item.Error) {
-					if res, retryErr := p.Call(ctx, reqs[idx].Method, reqs[idx].Params); retryErr == nil {
+					if res, ep, retryErr := p.CallEndpoint(ctx, reqs[idx].Method, reqs[idx].Params); retryErr == nil {
 						responses[idx] = BatchResponse{Result: res}
+						if ep != singleEndpoint {
+							singleEndpoint = ""
+						}
 					}
 				}
 			}
-			return responses, nil
+			return responses, singleEndpoint, nil
 		}
 		if errors.Is(err, errBatchUnsupported) {
 			health.noteBatchUnsupported(endpoint)
@@ -131,7 +169,60 @@ func (p *Pool) CallBatch(ctx context.Context, reqs []BatchRequest) ([]BatchRespo
 		health.fail(endpoint, err)
 	}
 
-	return p.callBatchFallback(ctx, reqs)
+	resps, err := p.callBatchFallback(ctx, reqs)
+	return resps, "", err
+}
+
+// batchNodeHealthFailure detects HTTP-200 JSON-RPC batch responses that signal
+// an unhealthy/auth/quota/rate-limited/broken endpoint rather than an isolated
+// deterministic sub-call error (such as an unsupported optional "safe" tag on
+// an otherwise healthy receipt/block batch).
+func batchNodeHealthFailure(responses []BatchResponse) error {
+	if len(responses) == 0 {
+		return nil
+	}
+	errCount := 0
+	var firstErr error
+	var nodeErr error
+	for _, item := range responses {
+		if item.Error == nil {
+			continue
+		}
+		errCount++
+		if firstErr == nil {
+			firstErr = item.Error
+		}
+		if isNodeHealthBatchItemError(item.Error) && nodeErr == nil {
+			nodeErr = item.Error
+		}
+	}
+	if nodeErr != nil {
+		return nodeErr
+	}
+	if errCount == len(responses) {
+		return firstErr
+	}
+	return nil
+}
+
+func isNodeHealthBatchItemError(err error) bool {
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		return false
+	}
+	if failure.Quota || failure.Category() == CategoryAuthConfig || failure.Kind == "response" || failure.Kind == "transport" {
+		return true
+	}
+	if failure.Kind == "remote" {
+		switch failure.RPCCode {
+		case 429, -32005, -32603, -32000:
+			return true
+		}
+		if failure.Reason == "rate limited" || failure.Reason == "unauthorized" || failure.Reason == "forbidden" {
+			return true
+		}
+	}
+	return false
 }
 
 func isTransientBatchItemError(err error) bool {
@@ -292,12 +383,12 @@ func (p *Pool) callBatchOne(ctx context.Context, endpoint string, reqs []BatchRe
 			}
 			message := truncateNodeMessage(entry.Error.Message)
 			reason, limit := classifyRemoteDetail(message)
-			out[idx] = BatchResponse{
-				Error: &Failure{
-					Kind: "remote", RPCCode: entry.Error.Code,
-					Reason: reason, Message: message, Host: host, SpanLimit: limit,
-				},
+			f := &Failure{
+				Kind: "remote", RPCCode: entry.Error.Code,
+				Reason: reason, Message: message, Host: host, SpanLimit: limit,
 			}
+			annotateFromErrorBody(f, []byte(entry.Error.Message))
+			out[idx] = BatchResponse{Error: f}
 			continue
 		}
 		if reqs[idx].Method == "eth_getLogs" && !validLogsResult(entry.Result) {
@@ -321,10 +412,21 @@ func parseBatchResponseID(raw json.RawMessage, maxID int) (int, bool) {
 	return 0, false
 }
 
+// NoteUnfilteredUnsupported records that endpoint rejected or potentially
+// truncated an unfiltered eth_getLogs query so subsequent scans skip directly
+// to sharded address batches until unfilteredUnsupportedTTL expires.
+func (p *Pool) NoteUnfilteredUnsupported(endpoint string) {
+	if p == nil || endpoint == "" {
+		return
+	}
+	p.healthTracker().noteUnfilteredUnsupported(endpoint)
+}
+
 // CallUnfilteredLogs executes a single fast-path unfiltered eth_getLogs call
 // (topic0=Transfer only, no address topic filter). Rejections are intentionally
 // NOT recorded into method-refusal or span-limit state so a node that supports
-// address-filtered logs stays fully eligible for immediate sharded fallback.
+// address-filtered logs stays fully eligible for immediate sharded fallback,
+// while remembering unfiltered-refusing endpoints for unfilteredUnsupportedTTL.
 func (p *Pool) CallUnfilteredLogs(ctx context.Context, params any) (json.RawMessage, string, error) {
 	p.mu.RLock()
 	endpoints := append([]string(nil), p.endpoints...)
@@ -343,10 +445,19 @@ func (p *Pool) CallUnfilteredLogs(ctx context.Context, params any) (json.RawMess
 		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
 	ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
+	unfilteredCandidates := make([]string, 0, len(ordered))
+	for _, ep := range ordered {
+		if health.supportsUnfiltered(ep) {
+			unfilteredCandidates = append(unfilteredCandidates, ep)
+		}
+	}
+	if len(unfilteredCandidates) == 0 {
+		return nil, "", errUnfilteredUnsupported
+	}
 	var lastErr error
-	for i, endpoint := range ordered {
+	for i, endpoint := range unfilteredCandidates {
 		var maxWait time.Duration
-		if i < len(ordered)-1 {
+		if i < len(unfilteredCandidates)-1 {
 			maxWait = rotationMaxWait
 		}
 		started := time.Now()
@@ -361,10 +472,14 @@ func (p *Pool) CallUnfilteredLogs(ctx context.Context, params any) (json.RawMess
 			return result, endpoint, nil
 		}
 		// Only record transport/auth/quota failures into health; query-size and
-		// unfiltered refusals fall back to sharded mode without penalising the node.
+		// unfiltered refusals mark unfilteredUnsupportedTTL without penalising sharded mode.
 		var failure *Failure
-		if errors.As(err, &failure) && (failure.Kind == "transport" || failure.Quota || failure.Category() == CategoryAuthConfig) {
-			health.fail(endpoint, err)
+		if errors.As(err, &failure) {
+			if failure.Kind == "transport" || failure.Quota || failure.Category() == CategoryAuthConfig {
+				health.fail(endpoint, err)
+			} else if isUnfilteredRefusal(failure) {
+				health.noteUnfilteredUnsupported(endpoint)
+			}
 		}
 		lastErr = err
 		if ctx.Err() != nil {
@@ -372,6 +487,23 @@ func (p *Pool) CallUnfilteredLogs(ctx context.Context, params any) (json.RawMess
 		}
 	}
 	return nil, "", fmt.Errorf("unfiltered getLogs rejected: %w", lastErr)
+}
+
+func isUnfilteredRefusal(f *Failure) bool {
+	if f == nil || f.Throttled || f.Quota || f.HTTPStatus == http.StatusTooManyRequests || f.RPCCode == 429 || f.Reason == "rate limited" {
+		return false
+	}
+	switch f.Kind {
+	case "response":
+		return true
+	case "http":
+		return f.HTTPStatus == http.StatusBadRequest ||
+			f.HTTPStatus == http.StatusRequestEntityTooLarge ||
+			f.HTTPStatus == http.StatusUnprocessableEntity
+	case "remote":
+		return true
+	}
+	return false
 }
 
 type hedgeAttemptResult struct {
@@ -392,6 +524,7 @@ func (p *Pool) raceHedgedPair(
 	health *endpointHealthTracker,
 	primary, secondary string,
 	primaryMaxWait, secondaryMaxWait time.Duration,
+	delay time.Duration,
 	method string,
 	params any,
 ) (winRes json.RawMessage, winEndpoint string, ok bool, failures []hedgeAttemptResult) {
@@ -420,7 +553,6 @@ func (p *Pool) raceHedgedPair(
 
 	launch(0, ctx0, primary, primaryMaxWait)
 
-	delay := hedgedRaceDelay
 	if delay <= 0 {
 		delay = 250 * time.Millisecond
 	}

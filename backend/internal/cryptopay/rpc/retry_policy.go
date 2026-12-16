@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // readOnlyMethods are the JSON-RPC methods that only read chain state. Repeating
@@ -42,9 +43,10 @@ func isReadOnlyMethod(method string) bool {
 }
 
 // hedgeSafeMethods is the explicit subset of read-only JSON-RPC methods allowed
-// to issue a hedged secondary request after hedgedRaceDelay when at least two
-// healthy endpoints exist. State-changing methods and uncategorised calls are
-// never hedged.
+// to issue a hedged secondary request when at least two healthy endpoints exist.
+// Lightweight single-item lookups hedge quickly (hedgedRaceDelay=250ms), while
+// heavier eth_getLogs scans use a higher threshold (hedgedGetLogsRaceDelay=900ms)
+// so normal log responses do not double-spend RPC quota.
 var hedgeSafeMethods = map[string]struct{}{
 	"eth_blockNumber":           {},
 	"eth_getLogs":               {},
@@ -56,6 +58,24 @@ var hedgeSafeMethods = map[string]struct{}{
 func isHedgeSafeMethod(method string) bool {
 	_, ok := hedgeSafeMethods[method]
 	return ok
+}
+
+func hedgeDelayForMethod(method string) (time.Duration, bool) {
+	if !isHedgeSafeMethod(method) {
+		return 0, false
+	}
+	if method == "eth_getLogs" {
+		delay := hedgedGetLogsRaceDelay
+		if delay <= 0 {
+			delay = 900 * time.Millisecond
+		}
+		return delay, true
+	}
+	delay := hedgedRaceDelay
+	if delay <= 0 {
+		delay = 250 * time.Millisecond
+	}
+	return delay, true
 }
 
 // staleConnMarkers are error texts of a connection that died while idle and could

@@ -194,3 +194,66 @@ func TestSharedOrderMatcherReusesScannerVerifiedFinalityProof(t *testing.T) {
 	require.Greater(t, rpcCalls.Load(), int64(0), "under-confirmed proof must fail closed and verify live")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// Regression test for [C1]: concurrent depositScanObserver callbacks across all
+// 7 EVM chains must never trigger concurrent map writes on history.
+type noopNetworkStatusStore struct{}
+
+func (noopNetworkStatusStore) load(context.Context, []string) (map[string]networkStatusSnapshot, error) {
+	return nil, nil
+}
+func (noopNetworkStatusStore) save(context.Context, string, networkStatusSnapshot, time.Duration) error {
+	return nil
+}
+
+func TestDepositNetworkMonitorObserverConcurrentMapSafety(t *testing.T) {
+	now := time.Now()
+	mon := newDepositNetworkMonitor(noopNetworkStatusStore{}, func() time.Time { return now })
+	obs := mon.observer("fp-concurrent-test")
+	require.NotNil(t, obs)
+
+	var wg sync.WaitGroup
+	for _, chain := range evmChains {
+		ch := chain
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := uint64(1); r <= 50; r++ {
+				obs(scanner.DepositScanObservation{
+					Chain:         ch,
+					Round:         r,
+					At:            now.Add(time.Duration(r) * time.Second),
+					ConfirmedHead: 1000 + r,
+					CursorBefore:  999 + r,
+					Cursor:        1000 + r,
+					CanMeasure:    true,
+				})
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// Regression test for [m1]: DepositCreditor.Close bounds drain time and cancels
+// hung external HTTP pushes so Service.Close never stalls indefinitely.
+func TestDepositCreditorCloseTimeoutCancelsHungPush(t *testing.T) {
+	blockCh := make(chan struct{})
+	defer close(blockCh)
+	notifier := &slowPushNotifier{blockCh: blockCh}
+	creditor := &DepositCreditor{
+		pushCap:          4,
+		pushWorkers:      1,
+		pushTimeout:      10 * time.Second,
+		pushCloseTimeout: 80 * time.Millisecond,
+	}
+	creditor.SetUserPushNotifier(notifier)
+	creditor.enqueueUserPush(42, "hung", "body", "cryptopay-deposit", "deposit")
+
+	start := time.Now()
+	creditor.Close()
+	require.Less(t, time.Since(start), time.Second, "Close must enforce bounded drain timeout")
+	notifier.mu.Lock()
+	canceled := notifier.hadCancel
+	notifier.mu.Unlock()
+	require.True(t, canceled, "Close timeout must cancel in-flight push context")
+}

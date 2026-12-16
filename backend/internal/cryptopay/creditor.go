@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	defaultUserPushQueueSize = 256
-	defaultUserPushWorkers   = 4
-	defaultUserPushTimeout   = 10 * time.Second
+	defaultUserPushQueueSize    = 256
+	defaultUserPushWorkers      = 4
+	defaultUserPushTimeout      = 10 * time.Second
+	defaultUserPushCloseTimeout = 10 * time.Second
 )
 
 type userPushJob struct {
@@ -45,15 +46,18 @@ type DepositCreditor struct {
 	// userPush delivers per-user credit and revocation alerts via a bounded
 	// asynchronous worker pool so slow Bark/Feishu HTTP calls never block
 	// crediting or scanner loops. Optional.
-	pushMu      sync.Mutex
-	userPush    UserPushNotifier
-	pushQueue   chan userPushJob
-	pushWG      sync.WaitGroup
-	pushStarted bool
-	pushClosed  bool
-	pushTimeout time.Duration
-	pushCap     int
-	pushWorkers int
+	pushMu           sync.Mutex
+	userPush         UserPushNotifier
+	pushQueue        chan userPushJob
+	pushCtx          context.Context
+	pushCancel       context.CancelFunc
+	pushWG           sync.WaitGroup
+	pushStarted      bool
+	pushClosed       bool
+	pushTimeout      time.Duration
+	pushCloseTimeout time.Duration
+	pushCap          int
+	pushWorkers      int
 }
 
 func NewDepositCreditor(host BalanceOrderHost, db *sql.DB) *DepositCreditor {
@@ -105,10 +109,11 @@ func (c *DepositCreditor) enqueueUserPush(userID int64, title, body, group, kind
 			timeout = defaultUserPushTimeout
 		}
 		c.pushQueue = make(chan userPushJob, queueCap)
+		c.pushCtx, c.pushCancel = context.WithCancel(context.Background())
 		c.pushStarted = true
 		for range workers {
 			c.pushWG.Add(1)
-			go c.runUserPushWorker(c.pushQueue, timeout)
+			go c.runUserPushWorker(c.pushCtx, c.pushQueue, timeout)
 		}
 	}
 	job := userPushJob{
@@ -127,16 +132,19 @@ func (c *DepositCreditor) enqueueUserPush(userID int64, title, body, group, kind
 	c.pushMu.Unlock()
 }
 
-func (c *DepositCreditor) runUserPushWorker(queue <-chan userPushJob, timeout time.Duration) {
+func (c *DepositCreditor) runUserPushWorker(parentCtx context.Context, queue <-chan userPushJob, timeout time.Duration) {
 	defer c.pushWG.Done()
 	for job := range queue {
+		if parentCtx.Err() != nil {
+			return
+		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Warn("[cryptopay] user push panicked", "kind", job.kind, "user", job.userID, "panic", r)
 				}
 			}()
-			pushCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			pushCtx, cancel := context.WithTimeout(parentCtx, timeout)
 			defer cancel()
 			if err := job.notifier.PushToUser(pushCtx, job.userID, job.title, job.body, job.group); err != nil {
 				slog.Warn("[cryptopay] "+job.kind+" push failed", "user", job.userID, "error", err)
@@ -146,7 +154,9 @@ func (c *DepositCreditor) runUserPushWorker(queue <-chan userPushJob, timeout ti
 }
 
 // Close stops accepting new user push jobs and gracefully drains any queued
-// notifications before returning. Safe to call multiple times or on nil.
+// notifications up to a bounded deadline before canceling remaining in-flight
+// HTTP calls so Service.Close never hangs indefinitely. Safe to call multiple
+// times or on nil.
 func (c *DepositCreditor) Close() {
 	if c == nil {
 		return
@@ -158,12 +168,43 @@ func (c *DepositCreditor) Close() {
 	}
 	c.pushClosed = true
 	started := c.pushStarted
+	cancel := c.pushCancel
+	closeTimeout := c.pushCloseTimeout
+	if closeTimeout <= 0 {
+		closeTimeout = defaultUserPushCloseTimeout
+	}
 	if started {
 		close(c.pushQueue)
 	}
 	c.pushMu.Unlock()
-	if started {
+	if !started {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
 		c.pushWG.Wait()
+	}()
+	timer := time.NewTimer(closeTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		slog.Warn("[cryptopay] user push drain timed out; canceling remaining pushes", "timeout", closeTimeout.String())
+		if cancel != nil {
+			cancel()
+		}
+		// Give workers a brief moment to observe context cancellation cleanly.
+		grace := time.NewTimer(500 * time.Millisecond)
+		defer grace.Stop()
+		select {
+		case <-done:
+		case <-grace.C:
+		}
+		return
+	}
+	if cancel != nil {
+		cancel()
 	}
 }
 

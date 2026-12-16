@@ -448,13 +448,13 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 			lastErr = err
 		}
 		startIdx := 0
-		if isHedgeSafeMethod(method) && len(ordered) >= 2 && health.hasAtLeastTwoHealthy(ordered) {
+		if hedgeDelay, ok := hedgeDelayForMethod(method); ok && (policy == nil || !needsIndependentEvidence(method)) && len(ordered) >= 2 && health.hasAtLeastTwoHealthy(ordered) {
 			secondaryMaxWait := time.Duration(0)
 			if len(ordered) > 2 {
 				secondaryMaxWait = rotationMaxWait
 			}
-			res, ep, ok, failed := p.raceHedgedPair(ctx, policy, health, ordered[0], ordered[1], rotationMaxWait, secondaryMaxWait, method, params)
-			if ok {
+			res, ep, won, failed := p.raceHedgedPair(ctx, policy, health, ordered[0], ordered[1], rotationMaxWait, secondaryMaxWait, hedgeDelay, method, params)
+			if won {
 				return res, ep, nil
 			}
 			for _, f := range failed {

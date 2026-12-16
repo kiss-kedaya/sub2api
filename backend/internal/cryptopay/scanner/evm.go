@@ -48,6 +48,13 @@ const batchSize = 200
 // and outflow security (from). Steady-state 1~5s scans fall well inside 32 blocks.
 var unfilteredGetLogsMaxBlocks uint64 = 32
 
+// unfilteredGetLogsMaxResults is the conservative silent-truncation guard for
+// unfiltered eth_getLogs: some public RPCs silently cap responses at 5,000 or
+// 10,000 logs without returning an error. Reaching this threshold immediately
+// rejects the unfiltered answer, remembers the endpoint as unfiltered-unsafe,
+// and falls back to sharded 200-address filters so zero deposits/outflows drop.
+var unfilteredGetLogsMaxResults = 4000
+
 // scanBatchConcurrency bounds how many address batches of one scanRange have an
 // eth_getLogs request in flight at once. A pool of thousands of addresses is
 // dozens of batches, and issuing them one after another made a single 2000
@@ -243,12 +250,6 @@ func (s *EVMScanner) withHistoricalWitness() *EVMScanner {
 func (s *EVMScanner) withNativeCache(c *nativeBlockCache) *EVMScanner {
 	cp := *s
 	cp.nativeCache = c
-	return &cp
-}
-
-func (s *EVMScanner) withFreshLogsCache() *EVMScanner {
-	cp := *s
-	cp.logsCache = &unfilteredLogsCache{}
 	return &cp
 }
 
@@ -906,6 +907,12 @@ func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to
 
 // getLogsUnfiltered issues a single ERC-20 Transfer eth_getLogs query filtered
 // only by contract address and Transfer topic0 (no topic1/topic2 address filter).
+// Unlike address-filtered queries, active stablecoin contracts almost always
+// return non-empty logs even from a lagging node missing the top blocks of
+// [from, to]. Therefore we ALWAYS verify syncWitness against the answering
+// endpoint (head >= to) regardless of len(logs), AND guard against silent RPC
+// result truncation by falling back to sharded batches when len(logs) reaches
+// unfilteredGetLogsMaxResults.
 func (s *EVMScanner) getLogsUnfiltered(ctx context.Context, from, to uint64, tokens []string, witness *syncWitness) ([]evmLog, error) {
 	params := getLogsParams{
 		FromBlock: fmt.Sprintf("0x%x", from),
@@ -924,10 +931,12 @@ func (s *EVMScanner) getLogsUnfiltered(ctx context.Context, from, to uint64, tok
 	if logs == nil {
 		return nil, &rpc.Failure{Kind: "response"}
 	}
-	if len(logs) == 0 {
-		if err := witness.require(ctx, endpoint, to, s.historicalWitness); err != nil {
-			return nil, err
-		}
+	if len(logs) >= unfilteredGetLogsMaxResults {
+		s.pool.NoteUnfilteredUnsupported(endpoint)
+		return nil, &rpc.Failure{Kind: "response", Reason: "unfiltered getLogs truncation guard"}
+	}
+	if err := witness.require(ctx, endpoint, to, s.historicalWitness); err != nil {
+		return nil, err
 	}
 	return logs, nil
 }

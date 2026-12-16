@@ -171,7 +171,8 @@ func TestIndependentRecentReplayLoopAndSevereLagFastForward(t *testing.T) {
 				WithArgs(recentReplayPrefix + "plasma").
 				WillReturnRows(sqlmock.NewRows([]string{"last_signature", "updated_at"}).AddRow(string(encoded), time.Now().Add(-time.Hour)))
 
-			wantNext := uint64(84500 - 2000 + 1) // 82501
+			// M1 hysteresis: lag > 2000 jumps to through - window/2 + 1 = 83501 (not the 82501 cliff).
+			wantNext := uint64(84500 - 2000/2 + 1) // 83501
 			wantState := recentReplayState{Through: 84500, Next: wantNext, After: -1}
 			wantGapsJSON, _ := json.Marshal([]securityGap{{From: 101, To: wantNext - 1}})
 
@@ -548,8 +549,10 @@ func TestUnfilteredGetLogsSingleCallDualMatchAndFailSafeFallback(t *testing.T) {
 		if len(outflows) != 1 || !strings.EqualFold(outflows[0].From, securityAddrs[444]) {
 			t.Fatalf("fallback missed outflow: %+v", outflows)
 		}
-		if unfilteredRejects.Load() != 2 || shardedCalls.Load() != 6 { // 3 batches for deposits + 3 batches for outflows
-			t.Fatalf("expected 2 unfiltered rejects + 6 sharded calls, got rejects=%d sharded=%d",
+		// M5: unfilteredUnsupportedTTL remembers the rejecting endpoint after ScanRange,
+		// so ScanOutgoingRange jumps straight to sharded batches (1 unfiltered reject total, not 2!).
+		if unfilteredRejects.Load() != 1 || shardedCalls.Load() != 6 { // 3 batches for deposits + 3 batches for outflows
+			t.Fatalf("expected 1 unfiltered reject + 6 sharded calls, got rejects=%d sharded=%d",
 				unfilteredRejects.Load(), shardedCalls.Load())
 		}
 	})
@@ -868,4 +871,385 @@ func TestReconcileBug2FastChainCooldownRPCErrorBackoffAndConcurrency(t *testing.
 			t.Fatal(err)
 		}
 	})
+}
+
+// Regression test for [C2]: unfiltered eth_getLogs MUST verify syncWitness even
+// when len(logs) > 0, and MUST refuse silently truncated responses (>= threshold)
+// by falling back to sharded 200-address filters.
+func TestUnfilteredGetLogsLagWitnessAndSilentTruncationFallback(t *testing.T) {
+	depositAddrs := splitRecipients(500)
+	depLog := splitLog(0, 105, depositAddrs[333])
+
+	t.Run("lagging_node_with_non_empty_logs_is_rejected_by_syncWitness", func(t *testing.T) {
+		var headProbes atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Method string          `json:"method"`
+				Params []getLogsParams `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "eth_blockNumber" {
+				headProbes.Add(1)
+				// Node only synced to block 105, missing blocks 106..110!
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x69"}`)) // 105 < 110
+				return
+			}
+			if len(req.Params) == 1 && len(req.Params[0].Topics) == 1 {
+				// Non-empty answer from earlier block 105 — old code skipped syncWitness!
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": []evmLog{depLog}})
+				return
+			}
+			// Also fail sharded fallback with empty/stale so ScanRange must return an error.
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": []evmLog{}})
+		}))
+		t.Cleanup(srv.Close)
+
+		s := NewEVMScanner(rpc.NewPoolWithHTTPClient(srv.URL, srv.Client()))
+		if _, err := s.ScanRange(t.Context(), "bsc", 101, 110, []string{splitToken}, depositAddrs); err == nil {
+			t.Fatal("lagging node returning non-empty unfiltered logs must fail syncWitness")
+		}
+		if headProbes.Load() == 0 {
+			t.Fatal("unfiltered eth_getLogs did not probe syncWitness when len(logs) > 0")
+		}
+	})
+
+	t.Run("silent_truncation_threshold_falls_back_to_sharded_batches", func(t *testing.T) {
+		prevCap := unfilteredGetLogsMaxResults
+		unfilteredGetLogsMaxResults = 5
+		t.Cleanup(func() { unfilteredGetLogsMaxResults = prevCap })
+
+		var unfilteredCalls, shardedCalls atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Method string          `json:"method"`
+				Params []getLogsParams `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "eth_blockNumber" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0xffffffff"}`))
+				return
+			}
+			filter := req.Params[0]
+			if len(filter.Topics) == 1 {
+				unfilteredCalls.Add(1)
+				// Return 5 noise logs (reaching truncation threshold) missing depLog!
+				noise := make([]evmLog, 5)
+				for i := range noise {
+					noise[i] = splitLog(i, 102, fmt.Sprintf("0x%040x", 0xaaaa+i))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": noise})
+				return
+			}
+			shardedCalls.Add(1)
+			matched := []evmLog{}
+			for _, topic := range filter.Topics[2] {
+				if s, ok := topic.(string); ok && strings.EqualFold(s, padTopic(depositAddrs[333])) {
+					matched = append(matched, depLog)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": matched})
+		}))
+		t.Cleanup(srv.Close)
+
+		s := NewEVMScanner(rpc.NewPoolWithHTTPClient(srv.URL, srv.Client()))
+		got, err := s.ScanRange(t.Context(), "bsc", 101, 110, []string{splitToken}, depositAddrs)
+		if err != nil {
+			t.Fatalf("truncation fallback failed: %v", err)
+		}
+		if len(got) != 1 || !strings.EqualFold(got[0].To, depositAddrs[333]) {
+			t.Fatalf("truncation fallback lost real deposit: %+v", got)
+		}
+		if unfilteredCalls.Load() != 1 || shardedCalls.Load() != 3 {
+			t.Fatalf("expected 1 truncated unfiltered + 3 sharded calls, got unfiltered=%d sharded=%d",
+				unfilteredCalls.Load(), shardedCalls.Load())
+		}
+	})
+}
+
+// Regression test for [C3]: mid-batch reorg while CallBatch is in flight must
+// NOT write pre-reorg batch header/finality into cache and MUST re-verify live.
+func TestBatchVerifyTransferWithFinalityMidBatchReorgEpochSafety(t *testing.T) {
+	tr := testTransfer()
+	forkBHash := "0x" + strings.Repeat("ee", 32)
+	cache := newReconcileBatchCache()
+	var batchFired atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		trimmed := bytes.TrimSpace(body)
+		w.Header().Set("Content-Type", "application/json")
+		if len(trimmed) > 0 && trimmed[0] == '[' {
+			// Simulate a concurrent worker detecting a reorg mid-flight!
+			cache.mu.Lock()
+			cache.chainLocked("bsc").resetForReorg()
+			cache.mu.Unlock()
+			batchFired.Store(true)
+			var batch []struct {
+				ID     any               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			_ = json.Unmarshal(trimmed, &batch)
+			out := make([]map[string]any, len(batch))
+			for i, req := range batch {
+				var res any
+				switch req.Method {
+				case "eth_getTransactionReceipt":
+					res = map[string]any{
+						"status": "0x1", "blockNumber": fmt.Sprintf("0x%x", tr.BlockNumber),
+						"blockHash": tr.BlockHash, "transactionHash": tr.TxHash,
+						"logs": []evmLog{logFor(tr)},
+					}
+				case "eth_getBlockByNumber":
+					var tag string
+					_ = json.Unmarshal(req.Params[0], &tag)
+					if tag == "finalized" {
+						res = map[string]any{"number": "0x6e"}
+					} else {
+						// Stale pre-reorg fork A hash returned in the batch!
+						res = map[string]any{"number": fmt.Sprintf("0x%x", tr.BlockNumber), "hash": tr.BlockHash}
+					}
+				case "eth_blockNumber":
+					res = "0x6e"
+				}
+				out[i] = map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res}
+			}
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
+		// Live post-reorg single-call verification sees Fork B hash (stale tr.BlockHash is non-canonical!).
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(trimmed, &req)
+		res := any(map[string]any{"number": fmt.Sprintf("0x%x", tr.BlockNumber), "hash": forkBHash})
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	t.Cleanup(srv.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	pool.SetAutoBatch(true)
+	_, _, _, final, verifyErr := batchVerifyTransferWithFinality(t.Context(), pool, "bsc", tr.TxHash, tr.BlockNumber, 5, false, cache)
+	if !batchFired.Load() {
+		t.Fatal("test did not exercise CallBatch path")
+	}
+	if !errors.Is(verifyErr, ErrNonCanonicalBlock) || final {
+		t.Fatalf("mid-batch reorg must reject pre-reorg batch hash as ErrNonCanonicalBlock: final=%v err=%v", final, verifyErr)
+	}
+}
+
+// Regression test for [C4]: confirmed heights in processScanRange MUST always
+// run securityRange even if runHeadSecurityWindow already verified [1, head].
+func TestProcessScanRangeAlwaysRunsSecurityRangeAtConfirmedHeights(t *testing.T) {
+	hashOf := func(n uint64) string {
+		return fmt.Sprintf("0x%064x", new(big.Int).SetBytes([]byte(fmt.Sprintf("c4-%d", n))))
+	}
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.logs = nil
+	fixture.head = "0x6e" // 110
+	fixture.blocks = map[uint64]any{
+		110: map[string]any{"number": "0x6e", "hash": hashOf(110), "parentHash": hashOf(109)},
+	}
+	w, mock, _ := workerFixture(t, fixture)
+	w.liveProgress = false
+	w.recentReplay = false
+
+	var secRanges [][2]uint64
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		secRanges = append(secRanges, [2]uint64{from, to})
+		return nil
+	})
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(100))
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).WithArgs("bsc", int64(105)).WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+		t.Fatalf("scanChain failed: %v", err)
+	}
+	// Must invoke securityRange BOTH for head window [1,110] AND for confirmed [101,105]!
+	if len(secRanges) != 2 || secRanges[0] != [2]uint64{1, 110} || secRanges[1] != [2]uint64{101, 105} {
+		t.Fatalf("confirmed range [101,105] skipped securityRange: got %v", secRanges)
+	}
+}
+
+// Regression test for [M1]: an older small gap overlapping [previous+1, through]
+// must NOT swallow unrecorded blocks when fast-forwarding a lagging replay.
+func TestPrepareRecentReplayOldSmallGapDoesNotSwallowUnrecordedBlocks(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	w := &Worker{
+		db:      db,
+		cursor:  NewCursorStore(db),
+		handler: &recordingHandler{},
+	}
+	w.SetRecentReplayConfig(time.Second, 2000, 100)
+	// Seed an old tiny gap [101, 110] — leaves [111, 83500] unrecorded!
+	w.noteSecurityGaps("plasma", []securityGap{{From: 101, To: 110}})
+
+	prev := recentReplayState{Through: 100, Next: 101, After: -1}
+	encoded, _ := json.Marshal(prev)
+	mock.ExpectQuery(`SELECT last_signature, updated_at`).
+		WithArgs(recentReplayPrefix + "plasma").
+		WillReturnRows(sqlmock.NewRows([]string{"last_signature", "updated_at"}).AddRow(string(encoded), time.Now().Add(-time.Hour)))
+
+	wantNext := uint64(84500 - 2000/2 + 1) // 83501
+	wantState := recentReplayState{Through: 84500, Next: wantNext, After: -1}
+	oldGapsJSON, _ := json.Marshal([]securityGap{{From: 101, To: 110}})
+	mergedGapsJSON, _ := json.Marshal([]securityGap{{From: 101, To: wantNext - 1}})
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1 FOR UPDATE`).
+		WithArgs(SecurityGapPrefix + "plasma").
+		WillReturnRows(sqlmock.NewRows([]string{"last_signature"}).AddRow(string(oldGapsJSON)))
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
+		WithArgs(SecurityGapPrefix+"plasma", int64(wantNext-1), string(mergedGapsJSON)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
+		WithArgs(recentReplayPrefix+"plasma", int64(wantNext-1), replayStateArgument{wantState}).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	got, err := w.prepareRecentReplay(t.Context(), "plasma", 84500, 100, []string{testTransfer().To})
+	if err != nil {
+		t.Fatalf("prepareRecentReplay failed: %v", err)
+	}
+	if got == nil || *got != wantState {
+		t.Fatalf("got=%+v want=%+v", got, wantState)
+	}
+	if !w.blockInRecordedSecurityGap("plasma", 50000) {
+		t.Fatal("unrecorded gap block 50000 was swallowed")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression test for [M2]: acquireLockSlot keeps concurrent session advisory
+// locks below db.MaxOpenConnections so business queries never deadlock.
+func TestAdvisoryLockSlotBoundsBelowMaxOpenConns(t *testing.T) {
+	pg := &scannerMockPG{}
+	db := sql.OpenDB(pg)
+	db.SetMaxOpenConns(3) // limit = 3 - max(1, 0) = 2 (reserves 1 conn for SQL)
+	t.Cleanup(func() { _ = db.Close() })
+	w := &Worker{db: db}
+
+	rel1, err := w.acquireLockSlot(t.Context())
+	if err != nil {
+		t.Fatalf("slot 1 failed: %v", err)
+	}
+	rel2, err := w.acquireLockSlot(t.Context())
+	if err != nil {
+		rel1()
+		t.Fatalf("slot 2 failed: %v", err)
+	}
+	shortCtx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := w.acquireLockSlot(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		rel1()
+		rel2()
+		t.Fatalf("3rd concurrent lock slot should wait below MaxOpenConns=3, got %v", err)
+	}
+	rel1()
+	rel3, err := w.acquireLockSlot(t.Context())
+	if err != nil {
+		rel2()
+		t.Fatalf("slot after release failed: %v", err)
+	}
+	rel2()
+	rel3()
+}
+
+// Regression test for [M3]: retryPending excludes RPC-backed-off chains and
+// individual backed-off observations from LIMIT 50 so healthy chains never starve.
+func TestRetryPendingExcludesBackedOffChainsAndRows(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	w := &Worker{db: db, clock: func() time.Time { return now }}
+	w.noteReconcileChainRPCError("plasma", now)
+	w.noteReconcileRPCError(depositObservation{
+		chain: "bsc", txHash: "0x" + strings.Repeat("aa", 32), logIndex: 2, status: "pending",
+	}, now)
+
+	mock.ExpectQuery(`(?s)WHERE status = 'pending'.*AND NOT \(chain = ANY\(\$1\)\).*AND NOT \(\(chain \|\| '\|' \|\| lower\(tx_hash\) \|\| '\|' \|\| log_index::text\) = ANY\(\$2\)\).*LIMIT 50`).
+		WithArgs(`{"plasma"}`, fmt.Sprintf(`{"bsc|0x%s|2"}`, strings.Repeat("aa", 32))).
+		WillReturnRows(observationRows())
+
+	if err := w.retryPending(t.Context()); err != nil {
+		t.Fatalf("retryPending failed: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression test for [M4] & [m3]: doFlight isolates leader cancellation from
+// healthy followers, separates requireTS keys, and cleans up on panic.
+func TestReconcileBatchCacheDoFlightIndependentCtxAndPanicCleanup(t *testing.T) {
+	cache := newReconcileBatchCache()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var leaderCalls atomic.Int64
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := cache.doFlight(leaderCtx, "head:bsc", func(callCtx context.Context) (any, error) {
+			leaderCalls.Add(1)
+			close(started)
+			select {
+			case <-release:
+				return uint64(999), nil
+			case <-callCtx.Done():
+				return nil, callCtx.Err()
+			}
+		})
+		leaderErrCh <- err
+	}()
+	<-started
+
+	followerValCh := make(chan any, 1)
+	followerErrCh := make(chan error, 1)
+	go func() {
+		v, _, err := cache.doFlight(t.Context(), "head:bsc", func(context.Context) (any, error) {
+			leaderCalls.Add(1)
+			return uint64(0), nil
+		})
+		followerValCh <- v
+		followerErrCh <- err
+	}()
+	time.Sleep(15 * time.Millisecond)
+
+	// Cancel leader ONLY; healthy follower MUST still receive the shared result!
+	cancelLeader()
+	if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected leader context.Canceled, got %v", err)
+	}
+	close(release)
+	if err := <-followerErrCh; err != nil {
+		t.Fatalf("healthy follower was aborted by leader cancel: %v", err)
+	}
+	if got := <-followerValCh; got != uint64(999) {
+		t.Fatalf("follower val = %v, want 999", got)
+	}
+	if leaderCalls.Load() != 1 {
+		t.Fatalf("expected single shared flight, got %d", leaderCalls.Load())
+	}
+
+	// Panic inside flight must recover and unblock cleanly via defer without deadlock.
+	_, _, panicErr := cache.doFlight(t.Context(), "panic:key", func(context.Context) (any, error) {
+		panic("boom")
+	})
+	if panicErr == nil || !strings.Contains(panicErr.Error(), "boom") {
+		t.Fatalf("expected recovered panic error, got %v", panicErr)
+	}
 }

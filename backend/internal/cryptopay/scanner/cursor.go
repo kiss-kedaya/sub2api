@@ -122,6 +122,45 @@ func gapsOverlapRange(gaps []securityGap, from, to uint64) bool {
 	return false
 }
 
+// rangeCoveredByGaps reports whether every block in [from, to] is already
+// covered by the union of gaps (which may be unsorted or overlapping).
+func rangeCoveredByGaps(gaps []securityGap, from, to uint64) bool {
+	if from == 0 || to < from {
+		return true
+	}
+	if len(gaps) == 0 {
+		return false
+	}
+	sorted := make([]securityGap, 0, len(gaps))
+	for _, g := range gaps {
+		if g.From > 0 && g.To >= g.From && g.From <= to && g.To >= from {
+			sorted = append(sorted, g)
+		}
+	}
+	if len(sorted) == 0 {
+		return false
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].From != sorted[j].From {
+			return sorted[i].From < sorted[j].From
+		}
+		return sorted[i].To < sorted[j].To
+	})
+	covered := from
+	for _, g := range sorted {
+		if g.From > covered {
+			return false
+		}
+		if g.To >= to {
+			return true
+		}
+		if g.To+1 > covered {
+			covered = g.To + 1
+		}
+	}
+	return false
+}
+
 func blockInSecurityGaps(gaps []securityGap, block uint64) bool {
 	for _, g := range gaps {
 		if block >= g.From && block <= g.To {

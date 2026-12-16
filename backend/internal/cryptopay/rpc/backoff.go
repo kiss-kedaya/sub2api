@@ -64,6 +64,10 @@ type endpointHealth struct {
 	// array so CallBatch transparently falls back to single calls without
 	// repeating rejected batch probes or cooling down a healthy node.
 	batchUnsupportedUntil time.Time
+	// unfilteredUnsupportedUntil remembers an endpoint that rejected or truncated
+	// an unfiltered (topic0-only) eth_getLogs query so subsequent scans skip
+	// straight to sharded address batches until TTL expiry.
+	unfilteredUnsupportedUntil time.Time
 }
 
 // endpointHeadRetainTTL caps how long an observed endpoint head stays cached
@@ -72,6 +76,7 @@ const (
 	endpointHeadRetainTTL    = time.Minute
 	endpointLatencyRetainTTL = 10 * time.Minute
 	batchUnsupportedTTL      = 10 * time.Minute
+	unfilteredUnsupportedTTL = 10 * time.Minute
 	ewmaLatencyAlpha         = 0.3
 	ewmaTieTolerance         = 30 * time.Millisecond
 )
@@ -471,7 +476,8 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 	hasHead := !state.headAt.IsZero() && now.Sub(state.headAt) < endpointHeadRetainTTL
 	hasLatency := !state.latencyAt.IsZero() && now.Sub(state.latencyAt) < endpointLatencyRetainTTL
 	hasBatchFlag := now.Before(state.batchUnsupportedUntil)
-	if !hasSpan && !hasHead && !hasLatency && !hasBatchFlag {
+	hasUnfilteredFlag := now.Before(state.unfilteredUnsupportedUntil)
+	if !hasSpan && !hasHead && !hasLatency && !hasBatchFlag && !hasUnfilteredFlag {
 		delete(t.states, endpoint)
 	}
 }
@@ -527,6 +533,35 @@ func (t *endpointHealthTracker) supportsBatch(endpoint string) bool {
 	defer t.mu.Unlock()
 	state := t.states[endpoint]
 	return state == nil || !now.Before(state.batchUnsupportedUntil)
+}
+
+// noteUnfilteredUnsupported remembers that endpoint rejected or truncated an
+// unfiltered topic0-only eth_getLogs query without cooling it down for sharded calls.
+func (t *endpointHealthTracker) noteUnfilteredUnsupported(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	state.unfilteredUnsupportedUntil = now.Add(unfilteredUnsupportedTTL)
+}
+
+// supportsUnfiltered reports whether endpoint may be tried for unfiltered eth_getLogs.
+func (t *endpointHealthTracker) supportsUnfiltered(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	return state == nil || !now.Before(state.unfilteredUnsupportedUntil)
 }
 
 // hasAtLeastTwoHealthy reports whether at least two endpoints in candidates are

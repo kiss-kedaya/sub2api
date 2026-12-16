@@ -3,6 +3,7 @@ package rpc
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -368,5 +369,118 @@ func TestCallBatchRejectsPrivateIPsViaSafeDial(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("CallBatch must reject loopback/private IP via publicRPCNetwork safe dial")
+	}
+}
+
+// Regression test for [C5]: HTTP 200 fast-error JSON-RPC batch responses must
+// cool down the bad node instead of rewarding it with succeed/recordLatency.
+func TestCallBatchDoesNotPromoteFastErrorNodeAndFailsOver(t *testing.T) {
+	var badCalls, goodCalls atomic.Int64
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badCalls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		var batch []rpcRequest
+		_ = json.Unmarshal(body, &batch)
+		resp := make([]map[string]any, len(batch))
+		for i, req := range batch {
+			resp[i] = map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"error": map[string]any{"code": -32603, "message": "internal server error"},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	t.Cleanup(bad.Close)
+
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodCalls.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		body, _ := io.ReadAll(r.Body)
+		var batch []rpcRequest
+		_ = json.Unmarshal(body, &batch)
+		resp := make([]map[string]any, len(batch))
+		for i, req := range batch {
+			resp[i] = map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x64"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	t.Cleanup(good.Close)
+
+	pool := NewPoolWithHTTPClient(bad.URL+","+good.URL, bad.Client())
+	reqs := []BatchRequest{
+		{Method: "eth_blockNumber"},
+		{Method: "eth_chainId"},
+	}
+	resps, err := pool.CallBatch(t.Context(), reqs)
+	if err != nil {
+		t.Fatalf("CallBatch failed to failover from bad fast-error node: %v", err)
+	}
+	if len(resps) != 2 || resps[0].Error != nil || resps[1].Error != nil {
+		t.Fatalf("unexpected failover batch responses: %+v", resps)
+	}
+	if badCalls.Load() != 1 || goodCalls.Load() != 1 {
+		t.Fatalf("expected 1 bad + 1 good call, got bad=%d good=%d", badCalls.Load(), goodCalls.Load())
+	}
+	// Bad node must have NO recorded fast EWMA latency and MUST be cooling down.
+	health := pool.healthTracker()
+	health.mu.Lock()
+	badState := health.states[bad.URL]
+	hasLatency := badState != nil && !badState.latencyAt.IsZero()
+	cooling := badState != nil && nowFunc().Before(badState.until)
+	health.mu.Unlock()
+	if hasLatency {
+		t.Fatal("fast-error batch node must never have EWMA latency recorded")
+	}
+	if !cooling {
+		t.Fatal("fast-error batch node was not cooled down")
+	}
+	// Next CallBatch must go straight to good without hitting bad again.
+	if _, err := pool.CallBatch(t.Context(), reqs); err != nil {
+		t.Fatalf("second CallBatch failed: %v", err)
+	}
+	if badCalls.Load() != 1 || goodCalls.Load() != 2 {
+		t.Fatalf("second CallBatch hit cooled bad node: bad=%d good=%d", badCalls.Load(), goodCalls.Load())
+	}
+}
+
+// Regression test for [M5]: eth_getLogs uses a higher hedge delay than fast
+// point lookups so normal log latency does not double-spend RPC quota.
+func TestHedgedRacingUsesHigherThresholdForGetLogs(t *testing.T) {
+	prevFast := hedgedRaceDelay
+	prevLogs := hedgedGetLogsRaceDelay
+	hedgedRaceDelay = 25 * time.Millisecond
+	hedgedGetLogsRaceDelay = 200 * time.Millisecond
+	t.Cleanup(func() {
+		hedgedRaceDelay = prevFast
+		hedgedGetLogsRaceDelay = prevLogs
+	})
+
+	var primaryCalls, secondaryCalls atomic.Int64
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		_, _ = io.ReadAll(r.Body)
+		time.Sleep(60 * time.Millisecond) // slower than 25ms fast hedge, faster than 200ms getLogs hedge
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+	}))
+	t.Cleanup(primary.Close)
+
+	secondary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondaryCalls.Add(1)
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+	}))
+	t.Cleanup(secondary.Close)
+
+	pool := NewPoolWithHTTPClient(primary.URL+","+secondary.URL, primary.Client())
+	if _, err := pool.Call(t.Context(), "eth_getLogs", []any{map[string]any{"fromBlock": "0x1", "toBlock": "0x2"}}); err != nil {
+		t.Fatalf("eth_getLogs call failed: %v", err)
+	}
+	if primaryCalls.Load() != 1 || secondaryCalls.Load() != 0 {
+		t.Fatalf("eth_getLogs should not double-fire within higher hedge threshold: primary=%d secondary=%d",
+			primaryCalls.Load(), secondaryCalls.Load())
 	}
 }

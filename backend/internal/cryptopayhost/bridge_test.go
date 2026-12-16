@@ -15,6 +15,7 @@ import (
 	"math/big"
 	_ "modernc.org/sqlite"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +70,7 @@ func TestExtractMasterKeyRequiresPersistentFlag(t *testing.T) {
 }
 
 type recordingPush struct {
+	mu    sync.Mutex
 	calls int
 	title string
 	body  string
@@ -76,10 +78,18 @@ type recordingPush struct {
 }
 
 func (p *recordingPush) PushToUser(_ context.Context, _ int64, title, body, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.calls++
 	p.title = title
 	p.body = body
 	return p.err
+}
+
+func (p *recordingPush) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
 }
 
 func TestUserPushAdapterRoutingAndNilSafety(t *testing.T) {
@@ -187,6 +197,7 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 	push := &recordingPush{}
 	creditor := cryptopay.NewDepositCreditor(host, db)
 	creditor.SetUserPushNotifier(push)
+	t.Cleanup(creditor.Close)
 
 	req := cryptopay.CreditRequest{
 		UserID:           u.ID,
@@ -211,11 +222,12 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 
 	require.NoError(t, creditor.CreditDeposit(ctx, req))
 	require.Equal(t, int32(2), genCalls.Load(), "must retry past colliding random order ID")
-	require.Equal(t, 1, push.calls)
+	require.Eventually(t, func() bool { return push.count() == 1 }, 2*time.Second, 5*time.Millisecond)
 
 	// Second call resumes idempotently without minting another order or balance.
 	require.NoError(t, creditor.CreditDeposit(ctx, req))
-	require.Equal(t, 1, push.calls)
+	creditor.Close()
+	require.Equal(t, 1, push.count())
 
 	_, outTradeNo := cryptopay.OrderIdentity(req.Chain, req.TxHash, req.LogIndex)
 	order, err := service.GetPaymentOrderByOutTradeNo(ctx, client, outTradeNo)

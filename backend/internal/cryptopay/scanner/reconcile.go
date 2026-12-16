@@ -180,12 +180,25 @@ func (w *Worker) retryPending(ctx context.Context, scope ...string) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
-	filter := ""
+	var clauses []string
 	var args []any
 	if len(scope) > 0 {
-		filter = " AND chain = ANY($1)"
 		args = append(args, pq.Array(scope))
+		clauses = append(clauses, fmt.Sprintf(" AND chain = ANY($%d)", len(args)))
 	}
+	now := w.now()
+	// Fairness guard (M3): exclude RPC-backed-off chains and individual backed-off
+	// observations from the LIMIT 50 page so a failing chain's pending rows can
+	// never monopolize the first 50 slots and starve healthy chains.
+	if downChains := w.activeBackedOffChains(now); len(downChains) > 0 {
+		args = append(args, pq.Array(downChains))
+		clauses = append(clauses, fmt.Sprintf(" AND NOT (chain = ANY($%d))", len(args)))
+	}
+	if backedOffKeys := w.activeBackedOffKeys(now); len(backedOffKeys) > 0 {
+		args = append(args, pq.Array(backedOffKeys))
+		clauses = append(clauses, fmt.Sprintf(" AND NOT ((chain || '|' || lower(tx_hash) || '|' || log_index::text) = ANY($%d))", len(args)))
+	}
+	filter := strings.Join(clauses, "")
 	rows, err := w.db.QueryContext(ctx, `
 		SELECT chain, tx_hash, log_index, from_address, to_address, token,
 		       amount::text, block_number, block_hash, reason, provisional,
@@ -419,7 +432,86 @@ func (w *Worker) clearReconcileRPCError(p depositObservation) {
 	if w.reconcileErrBackoff != nil {
 		delete(w.reconcileErrBackoff, reconcileBackoffKey(p))
 	}
+	if w.reconcileChainBackoff != nil {
+		delete(w.reconcileChainBackoff, p.chain)
+	}
 	w.replayMu.Unlock()
+}
+
+func (w *Worker) noteReconcileChainRPCError(chain string, now time.Time) {
+	if w == nil || chain == "" || reconcileRPCErrorBackoffBase <= 0 {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.reconcileChainBackoff == nil {
+		w.reconcileChainBackoff = make(map[string]*reconcileBackoffEntry)
+	}
+	entry := w.reconcileChainBackoff[chain]
+	if entry == nil {
+		entry = &reconcileBackoffEntry{}
+		w.reconcileChainBackoff[chain] = entry
+	}
+	entry.failures++
+	delay := reconcileRPCErrorBackoffBase
+	for i := 1; i < entry.failures && delay < reconcileRPCErrorBackoffMax; i++ {
+		delay *= 2
+	}
+	if delay > reconcileRPCErrorBackoffMax {
+		delay = reconcileRPCErrorBackoffMax
+	}
+	entry.next = now.Add(delay)
+}
+
+func (w *Worker) clearReconcileChainRPCError(chain string) {
+	if w == nil || chain == "" {
+		return
+	}
+	w.replayMu.Lock()
+	if w.reconcileChainBackoff != nil {
+		delete(w.reconcileChainBackoff, chain)
+	}
+	w.replayMu.Unlock()
+}
+
+func (w *Worker) activeBackedOffChains(now time.Time) []string {
+	if w == nil {
+		return nil
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if len(w.reconcileChainBackoff) == 0 {
+		return nil
+	}
+	var out []string
+	for ch, entry := range w.reconcileChainBackoff {
+		if entry != nil && now.Before(entry.next) {
+			out = append(out, ch)
+		} else {
+			delete(w.reconcileChainBackoff, ch)
+		}
+	}
+	return out
+}
+
+func (w *Worker) activeBackedOffKeys(now time.Time) []string {
+	if w == nil {
+		return nil
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if len(w.reconcileErrBackoff) == 0 {
+		return nil
+	}
+	var out []string
+	for key, entry := range w.reconcileErrBackoff {
+		if entry != nil && now.Before(entry.next) {
+			out = append(out, key)
+		} else {
+			delete(w.reconcileErrBackoff, key)
+		}
+	}
+	return out
 }
 
 type reconcilePoolCheck struct {
@@ -461,6 +553,11 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			poolCtx, cancelPool := context.WithDeadline(ctx, deadline.Add(-reconcilePersistenceReserve))
 			pool, err := verifiedChainPool(poolCtx, w.pools[ch], ch)
 			cancelPool()
+			if err != nil {
+				w.noteReconcileChainRPCError(ch, w.now())
+			} else {
+				w.clearReconcileChainRPCError(ch)
+			}
 			verified[ch] = reconcilePoolCheck{pool: pool, err: err}
 		}
 	} else if len(uniqueChains) > 1 {
@@ -476,6 +573,11 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 				poolCtx, cancelPool := context.WithDeadline(ctx, deadline.Add(-reconcilePersistenceReserve))
 				pool, err := verifiedChainPool(poolCtx, w.pools[chainName], chainName)
 				cancelPool()
+				if err != nil {
+					w.noteReconcileChainRPCError(chainName, w.now())
+				} else {
+					w.clearReconcileChainRPCError(chainName)
+				}
 				mu.Lock()
 				verified[chainName] = reconcilePoolCheck{pool: pool, err: err}
 				mu.Unlock()
