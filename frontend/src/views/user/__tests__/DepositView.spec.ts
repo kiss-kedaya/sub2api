@@ -1949,4 +1949,59 @@ describe('user deposit instant balance refresh, adaptive polling and self-servic
     wrapper.unmount()
     expect(historySignal?.aborted).toBe(true)
   })
+
+  it('clears previous verifyResult and verifyError when editing txHash or switching chain', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT'] },
+        { chain: 'polygon', address: '0x' + '34'.repeat(20), tokens: ['USDT'] },
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0,
+    })
+    mocks.getDepositHistory.mockResolvedValue([])
+    mocks.verifyUserDepositTx.mockResolvedValue({
+      status: 'credited',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      credited: 67,
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="deposit-verify-tx-toggle"]')
+    expect(toggle.classes()).toContain('rounded-xl')
+    await toggle.trigger('click')
+    expect(toggle.classes()).toContain('rounded-t-xl')
+    expect(toggle.classes()).toContain('rounded-b-none')
+
+    const input = wrapper.get('[data-testid="deposit-verify-tx-input"]')
+    await input.setValue(newTxHash)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(true)
+
+    // Editing verifyTxHash to an invalid hash must clear old green verifyResult so error & success never coexist.
+    await input.setValue('0x1234')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
+
+    // Re-submit cleanly, then switch verifyChain -> old verifyResult must be cleared.
+    await input.setValue(newTxHash)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(true)
+
+    const chainSelect = wrapper.getComponent({ name: 'Select' })
+    chainSelect.vm.$emit('update:modelValue', 'polygon')
+    chainSelect.vm.$emit('change', 'polygon')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
+  })
 })

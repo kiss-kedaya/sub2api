@@ -211,7 +211,8 @@
                 variant="ghost"
                 block
                 :aria-expanded="verifyPanelOpen"
-                class="h-auto w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-elevated/60"
+                class="h-auto w-full items-center justify-between gap-3 px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-elevated/60"
+                :class="verifyPanelOpen ? 'rounded-t-xl rounded-b-none' : 'rounded-xl'"
                 data-testid="deposit-verify-tx-toggle"
                 @click="toggleVerifyPanel"
               >
@@ -281,7 +282,7 @@
 
                 <p
                   v-if="verifyHashInvalid"
-                  class="text-xs text-error"
+                  class="text-xs text-error sm:pl-[calc(11.5rem+0.625rem)]"
                   role="alert"
                   data-testid="deposit-verify-tx-validation"
                 >
@@ -299,7 +300,7 @@
                 />
 
                 <div
-                  v-if="verifyResult"
+                  v-if="verifyResult && !verifyHashInvalid"
                   role="status"
                   aria-live="polite"
                   class="flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-xs leading-relaxed transition-colors"
@@ -751,7 +752,18 @@ function toggleVerifyPanel() {
 function onVerifyChainChange() {
   verifyChainCustomized.value = true
   verifyError.value = ''
+  verifyResult.value = null
 }
+
+watch(verifyTxHash, () => {
+  if (verifyError.value) verifyError.value = ''
+  if (verifyResult.value) verifyResult.value = null
+})
+
+watch(verifyChain, () => {
+  if (verifyError.value) verifyError.value = ''
+  if (verifyResult.value) verifyResult.value = null
+})
 
 watch(
   [selectedChain, verifyChainSelectOptions],
