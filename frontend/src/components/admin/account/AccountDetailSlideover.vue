@@ -179,7 +179,7 @@
                     size="sm"
                     :disabled="updatingProbeConfig"
                     data-testid="detail-toggle-auto-probe"
-                    @update:model-value="(val: boolean) => emit('update-probe-config', account, { enabled: val, rate_sync_enabled: val ? rateSyncEnabled : false })"
+                    @update:model-value="(val: boolean) => handleProbeConfigUpdate({ enabled: val, rate_sync_enabled: val ? rateSyncEnabled : false })"
                   />
                 </div>
                 <USeparator />
@@ -197,7 +197,7 @@
                     size="sm"
                     :disabled="updatingProbeConfig"
                     data-testid="detail-toggle-rate-sync"
-                    @update:model-value="(val: boolean) => emit('update-probe-config', account, { enabled: val ? true : probeEnabled, rate_sync_enabled: val })"
+                    @update:model-value="(val: boolean) => handleProbeConfigUpdate({ enabled: val ? true : probeEnabled, rate_sync_enabled: val })"
                   />
                 </div>
               </section>
@@ -533,6 +533,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const onOpenChange = (value: boolean) => { if (!value) emit('close') }
+function handleProbeConfigUpdate(payload: { enabled: boolean; rate_sync_enabled?: boolean }) {
+  if (!props.account) return
+  emit('update-probe-config', props.account, payload)
+}
 
 const tabItems = computed(() => {
   const showUsageTab =

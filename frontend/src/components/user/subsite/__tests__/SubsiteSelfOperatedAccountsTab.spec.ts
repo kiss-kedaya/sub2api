@@ -1516,17 +1516,17 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     })
 
     // Enable both rate_multiplier and rate_sync_enabled=true -> conflict disables submit
-    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').setValue(true)
-    await wrapper.get('[data-testid="batch-edit-toggle-rate-sync"]').setValue(true)
+    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').trigger('click')
+    await wrapper.get('[data-testid="batch-edit-toggle-rate-sync"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="batch-edit-rate-sync-conflict"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="batch-edit-submit-btn"]').attributes('disabled')).toBeDefined()
 
     // Uncheck rate_multiplier -> submit succeeds with rate_sync_enabled: true
-    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').setValue(false)
+    await wrapper.get('[data-testid="batch-edit-toggle-rate"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="batch-edit-rate-sync-conflict"]').exists()).toBe(false)
-    await wrapper.get('form').trigger('submit')
+    await wrapper.get('#self-operated-accounts-batch-edit-form').trigger('submit')
     await flushPromises()
     expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
       ids: [9501, 9502],
