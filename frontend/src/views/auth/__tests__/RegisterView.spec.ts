@@ -106,7 +106,7 @@ function mountRegister(options: { realAgreementPrompt?: boolean } = {}) {
 }
 
 async function clickStepAction(wrapper: ReturnType<typeof mountRegister>): Promise<void> {
-  await wrapper.get('.auth-step-footer .btn-primary').trigger('click')
+  await wrapper.get('[data-testid="register-step-primary"]').trigger('click')
   await flushPromises()
 }
 
@@ -511,7 +511,7 @@ describe('RegisterView login agreement gate', () => {
 
     await wrapper.get('#email').setValue('user@example.com')
     await wrapper.get('#password').setValue('secret-123')
-    await wrapper.get('.auth-step-footer .btn-primary').trigger('click')
+    await wrapper.get('[data-testid="register-step-primary"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
@@ -531,7 +531,7 @@ describe('RegisterView login agreement gate', () => {
 
     await wrapper.get('#email').setValue('user@example.com')
     await wrapper.get('#password').setValue('secret-123')
-    await wrapper.get('.auth-step-footer .btn-primary').trigger('click')
+    await wrapper.get('[data-testid="register-step-primary"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
@@ -828,7 +828,7 @@ describe('RegisterView in-card email verification', () => {
     // 账号 -> 协议 -> 邮箱验证
     expect(wrapper.findAll('.auth-step-dot')).toHaveLength(3)
     expect(wrapper.get('[data-testid="register-verify-pane"]').attributes('data-pane-state')).toBe('active')
-    const continueButton = wrapper.get('.auth-step-footer .btn-primary')
+    const continueButton = wrapper.get('[data-testid="register-step-primary"]')
     expect(continueButton.attributes('disabled')).toBeDefined()
 
     await wrapper.get('[data-testid="registration-agreement"] input[type="checkbox"]').setValue(true)

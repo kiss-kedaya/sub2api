@@ -21,7 +21,7 @@
 }
 
 /* Legacy .btn / .input radius scales gracefully with squircle curvature. */
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.btn, .btn-icon, .input) {
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.btn, .input) {
   border-radius: calc(var(--ui-radius) * 2.5);
   letter-spacing: 0;
 }
@@ -49,10 +49,6 @@
   }
 }
 
-.dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .btn-ghost {
-  color: var(--signal-muted);
-}
-
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .btn-primary:disabled {
   background: var(--signal-raised);
   color: var(--signal-muted);
@@ -70,7 +66,7 @@
 }
 
 /* Page-level panels let the ink painting show through at night; popovers stay opaque. */
-.console-signal :is(.card, .glass-card, .card-glass, .table-container) {
+.console-signal :is(.card, .table-container) {
   border-radius: calc(var(--ui-radius) * 3.5);
   border-color: var(--signal-line);
   background: var(--signal-page-surface, var(--signal-surface));
@@ -95,45 +91,19 @@
   color: var(--signal-text);
 }
 
-.console-signal :is(.table th, .table-header, .table-header th, .table-scroll-container thead) {
+.console-signal :is(.table th, .table-scroll-container thead) {
   background: var(--signal-table-head);
   color: var(--signal-muted);
   border-color: var(--signal-line);
   backdrop-filter: none;
 }
 
-.console-signal :is(.table td, .table-body td) {
+.console-signal .table td {
   color: var(--signal-text);
   border-color: var(--signal-line);
 }
 
-/* .table-body (DataTable) always carries divide-* utilities, whose colour won here under v3's
-   specificity; with utilities now in a cascade layer this unlayered rule must not set it. */
-.console-signal .table-body {
-  color: var(--signal-text);
-  background: var(--signal-page-surface, var(--signal-surface));
-}
-
-/* These cells have component-scoped backgrounds of their own. */
-.console-signal .signal-main .table-wrapper thead.table-header,
-.console-signal .signal-main .table-wrapper .table-header .sticky-header-cell {
-  background: var(--signal-table-head);
-  color: var(--signal-muted);
-  letter-spacing: 0;
-}
-
-.console-signal .signal-main .table-wrapper tbody .sticky-col {
-  background: var(--signal-surface);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .console-signal .signal-main .table-wrapper tbody tr:hover .sticky-col {
-    background: var(--signal-hover);
-  }
-}
-
-.console-signal .signal-main .table-wrapper tbody tr:has(input[data-test='select-row']:checked),
-.console-signal .signal-main .table-wrapper tbody tr:has(input[data-test='select-row']:checked) .sticky-col {
+.console-signal .signal-main .table-wrapper tbody tr:has(input[data-test='select-row']:checked) {
   background: var(--signal-accent-soft);
 }
 
@@ -158,12 +128,12 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .console-signal :is(.table tbody tr, .table-body tr):hover {
+  .console-signal .table tbody tr:hover {
     background: var(--signal-hover);
   }
 }
 
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content, .dialog-container) {
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content) {
   background: var(--signal-surface);
   border: 1px solid var(--signal-line);
   border-radius: calc(var(--ui-radius) * 3.5);
@@ -176,7 +146,7 @@
   }
 }
 
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.modal-header, .modal-footer, .dialog-header, .dialog-footer) {
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dialog-header, .dialog-footer) {
   border-color: var(--signal-line);
   background: var(--signal-surface);
 }
@@ -243,72 +213,13 @@ body:has(.console-signal) > .select-dropdown-portal .select-option-selected {
   color: var(--signal-accent);
 }
 
-html .console-signal .signal-main :is(.date-picker-trigger, .date-picker-input) {
+html .console-signal .signal-main .date-picker-trigger {
   border-color: var(--signal-control-line);
   border-radius: calc(var(--ui-radius) * 2.5);
   background: var(--signal-surface);
   color: var(--signal-text);
 }
 
-html .console-signal .signal-main .date-picker-dropdown {
-  border-color: var(--signal-control-line);
-  border-radius: calc(var(--ui-radius) * 3);
-  background: var(--signal-surface);
-  color: var(--signal-text);
-}
-
-.console-signal .signal-main :is(.date-picker-icon, .date-picker-chevron, .date-picker-label) {
+.console-signal .signal-main :is(.date-picker-icon, .date-picker-chevron) {
   color: var(--signal-muted);
-}
-
-.console-signal .signal-main .date-picker-preset {
-  color: var(--signal-text);
-}
-
-.console-signal .signal-main .date-picker-preset-active {
-  color: var(--signal-accent);
-  background: var(--signal-accent-soft);
-}
-
-.console-signal .signal-main .date-picker-apply {
-  background: var(--signal-command);
-  color: var(--signal-command-text);
-}
-
-@media (max-width: 639px) {
-  .console-signal .signal-main .date-picker-dropdown {
-    min-width: 0;
-    width: min(320px, calc(100vw - 32px));
-    max-height: min(440px, calc(100dvh - 100px));
-    overflow: auto;
-  }
-
-  .console-signal :is(.signal-date-control, .signal-range-bar > div > div:first-child) {
-    position: relative;
-    width: 100%;
-  }
-
-  .console-signal :is(.signal-date-control, .signal-range-bar > div > div:first-child) > .relative {
-    position: static;
-  }
-
-  .console-signal .date-picker-custom {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .console-signal .date-picker-separator {
-    display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal) *,
-  :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal) {
-    scroll-behavior: auto !important;
-  }
-
-  .console-signal :where(button:not(:disabled), a, [role='button']):not([data-no-lift]):active {
-    transform: none;
-  }
 }
