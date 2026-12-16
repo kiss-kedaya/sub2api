@@ -234,6 +234,63 @@ database recovery period is not treated as a permanent process failure.
 - Migrations are forward-only; rollback requires a DB backup restore or a manual compensating SQL script.
 - Before any upgrade, take a full database backup. Never let a migration containing `DROP` run through the default auto-apply path (`DATABASE_MIGRATION_MODE=apply`); apply destructive migrations deliberately, out of band.
 
+#### Online Updates in `DATABASE_MIGRATION_MODE=validate`
+
+When `DATABASE_MIGRATION_MODE=validate` is active and you trigger an in-place
+binary update (`UPDATE_STRATEGY=binary` / `runtime`) from the admin UI:
+
+1. **Checksum & config consistency checks**: The updater requires `checksums.txt`
+   and verifies the downloaded release archive before running the target binary.
+   It also reloads the current on-disk/environment database configuration via an
+   isolated config reader and aborts if database settings changed since startup
+   (asking you to restart first so backup and migration always target the same
+   database).
+2. **Pre-migration check & full local backup**: The updater invokes the target
+   binary with `-check-migrations`. If no migrations are pending, backup and
+   migration steps are skipped. If migrations are pending, it writes a **full**
+   PostgreSQL snapshot (`pg_dump --clean --if-exists --lock-wait-timeout=30s`,
+   ignoring `backup.exclude_table_data`) under `DATA_DIR/update-backups/`
+   (`/app/data/update-backups/` in Docker) before running `-migrate-only` and a
+   final `-check-migrations` verification. This requires `pg_dump` (included in
+   the release image).
+3. **Backup retention & `backup.max_archive_bytes` semantics**:
+   - **Retention**: After each successful pre-migration backup, the updater
+     retains the latest **5** managed backups (`sub2api-before-update-*.sql.gz`
+     or `.sql.gz.age`) in `DATA_DIR/update-backups/` and best-effort prunes older
+     managed files (cleanup warnings never abort an upgrade; operator-placed
+     files and symlinks are left untouched). On tight disks, archive or remove
+     old backups proactively.
+   - **Size cap (`backup.max_archive_bytes`) & encryption (`backup.age_recipients`)**:
+     Pre-migration backups reuse `backup.age_recipients` and
+     `backup.max_archive_bytes` (`0` = unlimited). Because an upgrade backup
+     always dumps **all** tables (even if scheduled backups use
+     `backup.exclude_table_data` for smaller critical-only snapshots), a small
+     positive `backup.max_archive_bytes` sized for critical snapshots can reject
+     the full pre-migration dump and halt the update before any migration runs.
+     Raise `backup.max_archive_bytes` or set it to `0` if your full database
+     archive exceeds the scheduled snapshot cap.
+4. **Failure recovery & timeout protection**: Download, backup, and migration
+   stages use bounded sub-budgets and verify sufficient remaining timeout budget
+   before starting `-migrate-only` so migrations are not `SIGKILL`ed mid-flight.
+   Any failed check, backup, or migration prevents binary replacement. Because
+   an earlier SQL migration can commit before a later one fails, the saved
+   backup is always preserved on migration failure for manual PostgreSQL
+   restore.
+5. **Single-instance boundary vs. zero-downtime blue-green rollouts**:
+   - **Not zero-downtime**: In-place `UPDATE_STRATEGY=binary` updates a single
+     running process. While migrations run before swapping the binary (avoiding
+     crash-loop 503s and corruption), activating the new binary still requires
+     restarting that process, which interrupts active connections briefly.
+     Moreover, because the old version keeps serving during `-migrate-only`,
+     this path is only safe for **forward-compatible** (expand-only) migrations;
+     releases requiring schema downtime still need an offline maintenance window.
+   - **For true zero-downtime (blue-green / multi-node)**: Keep
+     `UPDATE_STRATEGY=disabled` and run an external reverse-proxy + systemd
+     blue-green rollout (backup → new binary `-migrate-only` → start new version
+     on standby port → verify `/health` and `/` → shift upstream traffic → drain
+     old connections → stop old instance), or use `UPDATE_STRATEGY=orchestrated`
+     backed by a host-side rolling/blue-green orchestrator script.
+
 **Verify `users.allowed_groups` → `user_allowed_groups` backfill**
 
 During the incremental GORM→Ent migration, `users.allowed_groups` (legacy `BIGINT[]`) is being replaced by a normalized join table `user_allowed_groups(user_id, group_id)`.

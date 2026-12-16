@@ -63,12 +63,14 @@ export async function getRollbackVersions(): Promise<{ versions: RollbackVersion
 }
 
 /**
- * In-place update/rollback downloads a full release binary from GitHub, which
- * can take several minutes on slow links. The global 30s axios timeout would
- * abort the request mid-download (#4504), so these calls wait as long as the
- * backend allows (15 minutes server-side).
+ * In-place update/rollback downloads a full release binary from GitHub and, in
+ * DATABASE_MIGRATION_MODE=validate, may also run a pre-migration database
+ * backup and `-migrate-only`. The global 30s axios timeout would abort the
+ * request prematurely (#4504), so these calls allow the full 30-minute
+ * server-side `systemUpdateTimeout` plus 1 minute of response headroom so the
+ * browser still receives the completion response and triggers restart.
  */
-const UPDATE_REQUEST_TIMEOUT_MS = 15 * 60 * 1000
+export const UPDATE_REQUEST_TIMEOUT_MS = 31 * 60 * 1000
 
 /**
  * Perform system update

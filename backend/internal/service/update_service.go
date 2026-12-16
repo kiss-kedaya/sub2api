@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -69,12 +70,31 @@ type GitHubReleaseClient interface {
 
 // UpdateService handles software updates
 type UpdateService struct {
-	cache          UpdateCache
-	githubClient   GitHubReleaseClient
-	currentVersion string
-	buildType      string // "source" for manual builds, "release" for CI builds
-	updateRuntime  updateRuntimeConfig
+	cache                    UpdateCache
+	githubClient             GitHubReleaseClient
+	currentVersion           string
+	buildType                string // "source" for manual builds, "release" for CI builds
+	updateRuntime            updateRuntimeConfig
+	migrationMode            string
+	databaseConfig           config.DatabaseConfig
+	databaseConfigConfigured bool
+	loadDatabaseConfig       func() (config.DatabaseConfig, error)
+	backupDatabase           UpdateBackupDumper
+	backupConfig             config.BackupConfig
+
+	// Optional overrides used by unit tests; zero values fall back to package defaults.
+	downloadTimeout       time.Duration
+	migrationCheckTimeout time.Duration
+	backupTimeout         time.Duration
+	migrateTimeout        time.Duration
+	minMigrationBudget    time.Duration
+	backupRetention       int
+	now                   func() time.Time
 }
+
+// UpdateBackupDumper streams a full database snapshot, including tables that
+// may be excluded from scheduled backups.
+type UpdateBackupDumper func(context.Context) (io.ReadCloser, error)
 
 // updateRuntimeConfig controls how an update is applied. The default binary
 // strategy preserves the existing systemd/in-place behavior. Docker or other
@@ -220,7 +240,7 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 		return normalizeUpdateError(s.performOrchestratedUpdate(ctx, info))
 	}
 
-	return normalizeUpdateError(s.applyReleaseAssets(ctx, info.ReleaseInfo.Assets))
+	return normalizeUpdateError(s.applyReleaseAssets(ctx, info.ReleaseInfo.Assets, true))
 }
 
 // normalizeUpdateError keeps update failures actionable for administrators.
@@ -286,9 +306,10 @@ func (s *UpdateService) performOrchestratedUpdate(ctx context.Context, info *Upd
 }
 
 // applyReleaseAssets downloads the platform archive from the given release assets,
-// verifies its checksum, and atomically swaps the running binary.
+// verifies its checksum, prepares database migrations when upgrading in validate
+// mode, and atomically swaps the running binary.
 // Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).
-func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {
+func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset, upgrading bool) error {
 	// Find matching archive and checksum for current platform
 	archiveName := s.getArchiveName()
 	var downloadURL string
@@ -305,6 +326,10 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 	if downloadURL == "" {
 		return fmt.Errorf("no compatible release found for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	migrate := upgrading && s.migrationMode == config.DatabaseMigrationModeValidate
+	if migrate && checksumURL == "" {
+		return fmt.Errorf("release checksums are required before running database migrations")
 	}
 
 	// SECURITY: Validate download URL is from trusted domain
@@ -334,18 +359,23 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	}
 	defer func() { _ = os.RemoveAll(tempDir) }()
 
-	// Download archive
+	// Download archive and verify checksum under a bounded sub-budget so a
+	// slow download or stalled checksum fetch cannot starve backup/migration.
+	downloadCtx, cancelDownload := context.WithTimeout(ctx, s.effectiveDownloadTimeout())
 	archivePath := filepath.Join(tempDir, filepath.Base(downloadURL))
-	if err := s.downloadFile(ctx, downloadURL, archivePath); err != nil {
+	if err := s.downloadFile(downloadCtx, downloadURL, archivePath); err != nil {
+		cancelDownload()
 		return fmt.Errorf("download failed: %w", err)
 	}
 
-	// Verify checksum if available
+	// Verify checksum if available (required above for validate-mode upgrades)
 	if checksumURL != "" {
-		if err := s.verifyChecksum(ctx, archivePath, checksumURL); err != nil {
+		if err := s.verifyChecksum(downloadCtx, archivePath, checksumURL); err != nil {
+			cancelDownload()
 			return fmt.Errorf("checksum verification failed: %w", err)
 		}
 	}
+	cancelDownload()
 
 	// Extract binary from archive
 	newBinaryPath := filepath.Join(tempDir, "sub2api")
@@ -356,6 +386,12 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	// Set executable permission before replacement
 	if err := os.Chmod(newBinaryPath, 0755); err != nil {
 		return fmt.Errorf("chmod failed: %w", err)
+	}
+
+	if migrate {
+		if err := s.prepareMigration(ctx, newBinaryPath, exeDir); err != nil {
+			return err
+		}
 	}
 
 	// Atomic replacement using rename pattern:
@@ -503,7 +539,7 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		}
 	}
 
-	return s.applyReleaseAssets(ctx, assets)
+	return s.applyReleaseAssets(ctx, assets, false)
 }
 
 // fetchRollbackCandidates fetches recent releases and keeps the newest

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -2223,9 +2224,34 @@ func recordedDigestForMode(_ resolvedBackupMode, digest string) string {
 // often, so it trades compression ratio for CPU; the whole-database dump keeps
 // the default.
 func (s *BackupService) writeBackupArchiveForScope(dst io.Writer, src io.Reader, recipients []age.Recipient, scope string) (err error) {
+	return writeBackupArchive(dst, src, recipients, scope, s.ageEncrypt)
+}
+
+// ValidateUpgradeArchiveConfig validates backup archive settings (such as age
+// recipients) before acquiring database locks or starting pg_dump.
+func ValidateUpgradeArchiveConfig(cfg config.BackupConfig) error {
+	_, err := parseAgeRecipients(cfg.AgeRecipients)
+	return err
+}
+
+// WriteUpgradeArchive writes a full local snapshot using the configured
+// encryption and size limit prior to a database migration.
+func WriteUpgradeArchive(dst io.Writer, src io.Reader, cfg config.BackupConfig) error {
+	recipients, err := parseAgeRecipients(cfg.AgeRecipients)
+	if err != nil {
+		return err
+	}
+	reader := bufio.NewReader(src)
+	if _, err := reader.Peek(1); err != nil {
+		return fmt.Errorf("read database dump: %w", err)
+	}
+	return writeBackupArchive(&limitedArchiveWriter{w: dst, limit: cfg.MaxArchiveBytes}, reader, recipients, "", age.Encrypt)
+}
+
+func writeBackupArchive(dst io.Writer, src io.Reader, recipients []age.Recipient, scope string, encrypt func(io.Writer, ...age.Recipient) (io.WriteCloser, error)) (err error) {
 	out := dst
 	if len(recipients) > 0 {
-		enc, encErr := s.ageEncrypt(dst, recipients...)
+		enc, encErr := encrypt(dst, recipients...)
 		if encErr != nil {
 			return fmt.Errorf("create age encryptor: %w", encErr)
 		}
