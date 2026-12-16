@@ -19,11 +19,31 @@ const (
 	subsiteOAuthTicketKeyPrefix     = "subsite:oauth:ticket:"
 	subsiteTLSAskDomainKeyPrefix    = "subsite:tls_ask:domain:"
 	subsiteTLSAskGlobalKeyPrefix    = "subsite:tls_ask:global:"
+	subsiteTLSAskWCBaseKeyPrefix    = "subsite:tls_ask:wc_base:"
+	subsiteWildcardClaimKeyPrefix   = "subsite:wildcard:claim:"
+	subsiteDomainDeleteCDKeyPrefix  = "subsite:domain:del_cd:"
 	subsiteTLSAskDomainWindowSecs   = 24 * 60 * 60
 	subsiteTLSAskGlobalWindowSecs   = 60
 	subsiteSecurityVersionKeyPrefix = "subsite:security:ver:"
 	subsiteSecurityVersionTTL       = 7 * 24 * time.Hour
 )
+
+// Hoisted package-level Lua script for single-key atomic daily counter enforcement.
+var subsiteDailyCounterScript = redis.NewScript(`
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+
+local cur = tonumber(redis.call('GET', key) or '0')
+if cur >= limit then
+    return 0
+end
+local nextVal = redis.call('INCR', key)
+if nextVal == 1 then
+    redis.call('EXPIRE', key, ttl)
+end
+return 1
+`)
 
 // Hoisted package-level Lua script so we never send raw EVAL per call (AGENTS.md invariant).
 // Atomically checks and increments both per-domain 24h counter and global 1m counter;
@@ -133,6 +153,70 @@ func (l *subsiteTLSRateLimiter) AllowTLSAsk(ctx context.Context, domain string, 
 	if err != nil {
 		// Fail-closed on Redis error so an outage cannot open an ACME certificate flood.
 		return false, fmt.Errorf("subsite tls-ask rate limit: %w", err)
+	}
+	return res == 1, nil
+}
+
+// AllowWildcardClaim enforces a per-subsite daily wildcard subdomain claim cap in Redis.
+func (l *subsiteTLSRateLimiter) AllowWildcardClaim(ctx context.Context, subsiteID int64, dailyLimit int) (bool, error) {
+	if l == nil || l.rdb == nil {
+		return false, errors.New("subsite wildcard rate limiter redis unavailable")
+	}
+	if subsiteID <= 0 || dailyLimit <= 0 {
+		return false, nil
+	}
+	key := subsiteWildcardClaimKeyPrefix + strconv.FormatInt(subsiteID, 10) + ":" + time.Now().UTC().Format("20060102")
+	res, err := subsiteDailyCounterScript.Run(ctx, l.rdb, []string{key}, dailyLimit, subsiteTLSAskDomainWindowSecs).Int()
+	if err != nil {
+		return false, fmt.Errorf("subsite wildcard claim rate limit: %w", err)
+	}
+	return res == 1, nil
+}
+
+// IsDomainDeleteCooldownActive checks whether a subsite recently deleted a domain.
+func (l *subsiteTLSRateLimiter) IsDomainDeleteCooldownActive(ctx context.Context, subsiteID int64) (bool, error) {
+	if l == nil || l.rdb == nil {
+		return false, errors.New("subsite domain delete cooldown redis unavailable")
+	}
+	if subsiteID <= 0 {
+		return false, nil
+	}
+	key := subsiteDomainDeleteCDKeyPrefix + strconv.FormatInt(subsiteID, 10)
+	exists, err := l.rdb.Exists(ctx, key).Result()
+	if err != nil {
+		return false, fmt.Errorf("subsite domain delete cooldown check: %w", err)
+	}
+	return exists > 0, nil
+}
+
+// SetDomainDeleteCooldown records a short cooldown window after a subsite deletes a domain.
+func (l *subsiteTLSRateLimiter) SetDomainDeleteCooldown(ctx context.Context, subsiteID int64, cooldown time.Duration) error {
+	if l == nil || l.rdb == nil {
+		return errors.New("subsite domain delete cooldown redis unavailable")
+	}
+	if subsiteID <= 0 || cooldown <= 0 {
+		return nil
+	}
+	key := subsiteDomainDeleteCDKeyPrefix + strconv.FormatInt(subsiteID, 10)
+	if err := l.rdb.Set(ctx, key, "1", cooldown).Err(); err != nil {
+		return fmt.Errorf("subsite domain delete cooldown set: %w", err)
+	}
+	return nil
+}
+
+// AllowWildcardBaseTLSAsk enforces a per-wildcard-base-domain daily cap on new (non-active) cert asks.
+func (l *subsiteTLSRateLimiter) AllowWildcardBaseTLSAsk(ctx context.Context, baseDomain string, dailyLimit int) (bool, error) {
+	if l == nil || l.rdb == nil {
+		return false, errors.New("subsite wildcard tls-ask rate limiter redis unavailable")
+	}
+	norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(baseDomain), "."))
+	if norm == "" || dailyLimit <= 0 {
+		return false, nil
+	}
+	key := subsiteTLSAskWCBaseKeyPrefix + norm + ":" + time.Now().UTC().Format("20060102")
+	res, err := subsiteDailyCounterScript.Run(ctx, l.rdb, []string{key}, dailyLimit, subsiteTLSAskDomainWindowSecs).Int()
+	if err != nil {
+		return false, fmt.Errorf("subsite wildcard base tls-ask rate limit: %w", err)
 	}
 	return res == 1, nil
 }

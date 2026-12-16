@@ -487,9 +487,11 @@ func TestSubsiteAdminRoutes_HeavyRateLimiterCoversAggregationAndDomainProbes(t *
 		{http.MethodGet, "/api/v1/subsite-admin/orders"},
 		{http.MethodGet, "/api/v1/subsite-admin/commission-ledger"},
 		{http.MethodGet, "/api/v1/subsite-admin/audit-logs"},
+		{http.MethodPost, "/api/v1/subsite-admin/domains/wildcard"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-cname"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-https"},
+		{http.MethodDelete, "/api/v1/subsite-admin/domains/1"},
 	}
 
 	for _, tc := range cases {

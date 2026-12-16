@@ -85,12 +85,12 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	// Custom & Wildcard Domains
 	group.GET("/domains", h.SubsiteAdmin.ListDomains)
 	group.POST("/domains", h.SubsiteAdmin.AddDomain)
-	group.POST("/domains/wildcard", h.SubsiteAdmin.ClaimWildcardDomain)
+	group.POST("/domains/wildcard", heavy, h.SubsiteAdmin.ClaimWildcardDomain)
 	group.POST("/domains/:id/primary", h.SubsiteAdmin.SetPrimaryDomain)
 	group.POST("/domains/:id/verify-dns", heavy, h.SubsiteAdmin.VerifyDomainDNS)
 	group.POST("/domains/:id/check-cname", heavy, h.SubsiteAdmin.CheckDomainCNAME)
 	group.POST("/domains/:id/check-https", heavy, h.SubsiteAdmin.CheckDomainHTTPS)
-	group.DELETE("/domains/:id", h.SubsiteAdmin.DeleteDomain)
+	group.DELETE("/domains/:id", heavy, h.SubsiteAdmin.DeleteDomain)
 
 	// Distributable Groups & L1 Pricing
 	group.GET("/groups", h.SubsiteAdmin.ListGroups)

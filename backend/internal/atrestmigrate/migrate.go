@@ -13,6 +13,7 @@
 package atrestmigrate
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -225,32 +226,84 @@ func migrateOneAccount(
 		credentials = map[string]any{}
 	}
 	if strings.TrimSpace(ciphertext) != "" {
-		// 已有密文：校验可解密，统计是否已经封存。
-		stats.Already++
+		// 已有密文：校验可解密，统计是否已经封存；若明文仍在且与密文不一致（双写漂移），
+		// 必须以权威明文重新加密而非直接封存覆盖。
 		plaintext, err := atrest.DecryptString(ciphertext)
 		if err != nil {
+			stats.Already++
 			stats.Broken++
 			slog.Error("at-rest verify: credentials_cipher cannot be decrypted", "table", TableAccounts, "id", id, "err", err)
 			return nil
 		}
 		var decoded map[string]any
 		if err := json.Unmarshal([]byte(plaintext), &decoded); err != nil {
+			stats.Already++
 			stats.Broken++
 			slog.Error("at-rest verify: decrypted credentials is not JSON", "table", TableAccounts, "id", id, "err", err)
 			return nil
 		}
+		if decoded == nil {
+			decoded = map[string]any{}
+		}
 		if sealedCredentials(credentials) {
+			stats.Already++
 			return nil
+		}
+		plainJSON, err := json.Marshal(credentials)
+		if err != nil {
+			return err
+		}
+		decodedJSON, err := json.Marshal(decoded)
+		if err != nil {
+			return err
+		}
+		inSync := bytes.Equal(plainJSON, decodedJSON)
+		if inSync {
+			stats.Already++
+		} else {
+			slog.Warn("at-rest migrate: account credentials_cipher drifted from authoritative plaintext", "table", TableAccounts, "id", id)
 		}
 		stats.RemainingPlaintext++
 		if opts.Verify || opts.DryRun {
 			return nil
 		}
-		sealedJSON, err := marshalSealed(decoded)
+		sealedJSON, err := marshalSealed(credentials)
 		if err != nil {
 			return err
 		}
-		return updateAccountSealed(ctx, db, id, sealedJSON, ciphertext)
+		if inSync {
+			affected, err := updateAccountSealed(ctx, db, id, sealedJSON, string(plainJSON), ciphertext)
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				slog.Warn("at-rest migrate: account changed concurrently during seal, skipped", "table", TableAccounts, "id", id)
+				return nil
+			}
+			stats.Sealed++
+			stats.RemainingPlaintext--
+			return nil
+		}
+		newCipher, err := atrest.EncryptString(string(plainJSON))
+		if err != nil {
+			return err
+		}
+		readBack, err := atrest.DecryptString(newCipher)
+		if err != nil || readBack != string(plainJSON) {
+			return fmt.Errorf("encrypt read-back verification failed: %v", err)
+		}
+		affected, err := updateAccountResealFromPlaintext(ctx, db, id, sealedJSON, newCipher, string(plainJSON), ciphertext)
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			slog.Warn("at-rest migrate: account changed concurrently during drift reseal, skipped", "table", TableAccounts, "id", id)
+			return nil
+		}
+		stats.Migrated++
+		stats.Sealed++
+		stats.RemainingPlaintext--
+		return nil
 	}
 
 	stats.RemainingPlaintext++
@@ -296,9 +349,8 @@ func migrateOneAccount(
 		return err
 	}
 	if affected == 0 {
-		// 并发写入了新凭据：本次跳过，下一轮迁移会重新处理。
+		// 并发写入了新凭据：本次跳过，保留 RemainingPlaintext 计数，下一轮迁移会重新处理。
 		slog.Warn("at-rest migrate: account changed concurrently, skipped", "table", TableAccounts, "id", id)
-		stats.RemainingPlaintext--
 		return nil
 	}
 	stats.Migrated++
@@ -307,15 +359,35 @@ func migrateOneAccount(
 	return nil
 }
 
-func updateAccountSealed(ctx context.Context, db *sql.DB, id int64, sealedJSON, ciphertext string) error {
-	_, err := db.ExecContext(ctx, `
+func updateAccountSealed(ctx context.Context, db *sql.DB, id int64, sealedJSON, expectedPlainJSON, expectedCipher string) (int64, error) {
+	result, err := db.ExecContext(ctx, `
 		UPDATE accounts
 		SET credentials = $1::jsonb
 		WHERE id = $2
-			AND COALESCE(credentials_cipher, '') = $3
+			AND credentials = $3::jsonb
+			AND COALESCE(credentials_cipher, '') = $4
 			AND NOT (credentials ? '_sealed')
-	`, sealedJSON, id, ciphertext)
-	return err
+	`, sealedJSON, id, expectedPlainJSON, expectedCipher)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+func updateAccountResealFromPlaintext(ctx context.Context, db *sql.DB, id int64, sealedJSON, newCipher, expectedPlainJSON, expectedCipher string) (int64, error) {
+	result, err := db.ExecContext(ctx, `
+		UPDATE accounts
+		SET credentials = $1::jsonb,
+			credentials_cipher = $2
+		WHERE id = $3
+			AND credentials = $4::jsonb
+			AND COALESCE(credentials_cipher, '') = $5
+			AND NOT (credentials ? '_sealed')
+	`, sealedJSON, newCipher, id, expectedPlainJSON, expectedCipher)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // ── proxies ─────────────────────────────────────────────────────────────────
@@ -372,20 +444,60 @@ func migrateProxies(ctx context.Context, db *sql.DB, opts Options) (TableResult,
 
 func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int64, password, ciphertext string, opts Options) error {
 	if strings.TrimSpace(ciphertext) != "" {
-		stats.Already++
-		if _, err := atrest.DecryptString(ciphertext); err != nil {
+		decrypted, err := atrest.DecryptString(ciphertext)
+		if err != nil {
+			stats.Already++
 			stats.Broken++
 			slog.Error("at-rest verify: password_cipher cannot be decrypted", "table", TableProxies, "id", id, "err", err)
 			return nil
 		}
 		if password == "" {
+			stats.Already++
 			return nil
+		}
+		inSync := decrypted == password
+		if inSync {
+			stats.Already++
+		} else {
+			slog.Warn("at-rest migrate: proxy password_cipher drifted from authoritative plaintext", "table", TableProxies, "id", id)
 		}
 		stats.RemainingPlaintext++
 		if opts.Verify || opts.DryRun {
 			return nil
 		}
-		return clearProxyPlaintext(ctx, db, id, password)
+		if inSync {
+			affected, err := clearProxyPlaintext(ctx, db, id, password, ciphertext)
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				slog.Warn("at-rest migrate: proxy changed concurrently during plaintext clear, skipped", "table", TableProxies, "id", id)
+				return nil
+			}
+			stats.Sealed++
+			stats.RemainingPlaintext--
+			return nil
+		}
+		newCipher, err := atrest.EncryptString(password)
+		if err != nil {
+			return err
+		}
+		readBack, err := atrest.DecryptString(newCipher)
+		if err != nil || readBack != password {
+			return fmt.Errorf("encrypt read-back verification failed: %v", err)
+		}
+		affected, err := resealProxyFromPlaintext(ctx, db, id, newCipher, password, ciphertext)
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			slog.Warn("at-rest migrate: proxy changed concurrently during drift reseal, skipped", "table", TableProxies, "id", id)
+			return nil
+		}
+		stats.Migrated++
+		stats.Sealed++
+		stats.RemainingPlaintext--
+		return nil
 	}
 	if password == "" {
 		return nil
@@ -424,7 +536,6 @@ func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int
 	}
 	if affected == 0 {
 		slog.Warn("at-rest migrate: proxy changed concurrently, skipped", "table", TableProxies, "id", id)
-		stats.RemainingPlaintext--
 		return nil
 	}
 	stats.Migrated++
@@ -433,13 +544,34 @@ func migrateOneProxy(ctx context.Context, db *sql.DB, stats *TableResult, id int
 	return nil
 }
 
-func clearProxyPlaintext(ctx context.Context, db *sql.DB, id int64, password string) error {
-	_, err := db.ExecContext(ctx, `
+func clearProxyPlaintext(ctx context.Context, db *sql.DB, id int64, expectedPassword, expectedCipher string) (int64, error) {
+	result, err := db.ExecContext(ctx, `
 		UPDATE proxies
 		SET password = '', updated_at = NOW()
-		WHERE id = $1 AND password = $2 AND password_cipher IS NOT NULL
-	`, id, password)
-	return err
+		WHERE id = $1
+			AND password = $2
+			AND COALESCE(password_cipher, '') = $3
+	`, id, expectedPassword, expectedCipher)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+func resealProxyFromPlaintext(ctx context.Context, db *sql.DB, id int64, newCipher, expectedPassword, expectedCipher string) (int64, error) {
+	result, err := db.ExecContext(ctx, `
+		UPDATE proxies
+		SET password = '',
+			password_cipher = $1,
+			updated_at = NOW()
+		WHERE id = $2
+			AND password = $3
+			AND COALESCE(password_cipher, '') = $4
+	`, newCipher, id, expectedPassword, expectedCipher)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // ── settings ────────────────────────────────────────────────────────────────

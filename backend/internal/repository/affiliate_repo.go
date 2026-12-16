@@ -1789,12 +1789,22 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		balRefundDec := decimal.Zero
 		var ownerUserID int64
 		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (accruedOwnerCommDec.IsPositive() || accruedOwnerBalDec.IsPositive()) {
+			accruedDec := decimal.NewFromFloat(accrued)
+			priorRatioDec := decimal.Zero
+			if accruedDec.IsPositive() && alreadyReversed > 0 {
+				priorRatioDec = decimal.NewFromFloat(alreadyReversed).Div(accruedDec)
+				if priorRatioDec.GreaterThan(decimal.NewFromInt(1)) {
+					priorRatioDec = decimal.NewFromInt(1)
+				}
+			}
 			commTarget := decimal.Min(accruedOwnerCommDec, accruedOwnerCommDec.Mul(ratioDec).Truncate(8))
-			if d := commTarget.Sub(alreadyCommDec).Truncate(8); d.IsPositive() {
+			commBase := decimal.Max(alreadyCommDec, accruedOwnerCommDec.Mul(priorRatioDec).Truncate(8))
+			if d := commTarget.Sub(commBase).Truncate(8); d.IsPositive() {
 				commRefundDec = d
 			}
 			balTarget := decimal.Min(accruedOwnerBalDec, accruedOwnerBalDec.Mul(ratioDec).Truncate(8))
-			if d := balTarget.Sub(alreadyBalDec).Truncate(8); d.IsPositive() {
+			balBase := decimal.Max(alreadyBalDec, accruedOwnerBalDec.Mul(priorRatioDec).Truncate(8))
+			if d := balTarget.Sub(balBase).Truncate(8); d.IsPositive() {
 				balRefundDec = d
 			}
 			if commRefundDec.IsPositive() || balRefundDec.IsPositive() {
@@ -1898,77 +1908,44 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'`,
 		}
 
 		// If the inviter already transferred the rebate to users.balance (so
-		// aff_quota and aff_frozen_quota cannot cover delta), claw back the
-		// remainder from users.balance inside this same transaction.
-		// For subsite split-funded orders, bound the deduction to non-negative
-		// available balance so totalReversed reflects actual cash recovery and
-		// owner refunds scale proportionally instead of refunding phantom debt.
-		// For platform-only orders (no subsite split), keep full clawback so
-		// spend-then-refund abuse still records negative debt on the inviter.
+		// aff_quota and aff_frozen_quota cannot cover delta), claw back the full
+		// remainder from users.balance inside this same transaction so negative
+		// debt is tracked accurately for both main-site and subsite split orders.
+		// Track cashBalanceRecovered separately (bounded by positive pre-deduction
+		// balance) so subsite owner refunds scale strictly with actual cash
+		// recovery rather than refunding unrecovered inviter debt.
 		balanceTake := 0.0
+		cashBalanceRecovered := 0.0
 		var balanceAfter sql.NullFloat64
-		isSubsiteSplitReversal := accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 && (accruedOwnerCommDec.IsPositive() || accruedOwnerBalDec.IsPositive())
 		if remaining > 0 {
 			if curBal, hasUser := lockedUsers[inviterID]; hasUser {
-				if isSubsiteSplitReversal {
-					maxDeduct := roundAffiliateQuota(math.Min(remaining, curBal))
-					if curBal > 0 && maxDeduct > 0 {
-						updRows, err := txClient.QueryContext(txCtx, `
-UPDATE users
-SET balance = GREATEST(balance - $1, 0), updated_at = NOW()
-WHERE id = $2 AND balance > 0
-RETURNING balance::double precision`,
-							maxDeduct, inviterID)
-						if err != nil {
-							return fmt.Errorf("deduct affiliate inviter balance: %w", err)
-						}
-						if updRows.Next() {
-							var nextBal float64
-							if err := updRows.Scan(&nextBal); err != nil {
-								_ = updRows.Close()
-								return fmt.Errorf("scan deducted affiliate inviter balance: %w", err)
-							}
-							balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
-							actualTaken := roundAffiliateQuota(math.Max(0, curBal-nextBal))
-							if actualTaken > maxDeduct {
-								actualTaken = maxDeduct
-							}
-							balanceTake = actualTaken
-						}
-						if err := updRows.Err(); err != nil {
-							_ = updRows.Close()
-							return fmt.Errorf("deduct affiliate inviter balance: %w", err)
-						}
-						if err := updRows.Close(); err != nil {
-							return fmt.Errorf("close deducted affiliate inviter balance rows: %w", err)
-						}
-					}
-				} else {
-					updRows, err := txClient.QueryContext(txCtx, `
+				updRows, err := txClient.QueryContext(txCtx, `
 UPDATE users
 SET balance = balance - $1, updated_at = NOW()
 WHERE id = $2
 RETURNING balance::double precision`,
-						remaining, inviterID)
-					if err != nil {
-						return fmt.Errorf("deduct affiliate inviter balance: %w", err)
-					}
-					if updRows.Next() {
-						var nextBal float64
-						if err := updRows.Scan(&nextBal); err != nil {
-							_ = updRows.Close()
-							return fmt.Errorf("scan deducted affiliate inviter balance: %w", err)
-						}
-						balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
-						balanceTake = remaining
-					}
-					if err := updRows.Err(); err != nil {
+					remaining, inviterID)
+				if err != nil {
+					return fmt.Errorf("deduct affiliate inviter balance: %w", err)
+				}
+				if updRows.Next() {
+					var nextBal float64
+					if err := updRows.Scan(&nextBal); err != nil {
 						_ = updRows.Close()
-						return fmt.Errorf("deduct affiliate inviter balance: %w", err)
+						return fmt.Errorf("scan deducted affiliate inviter balance: %w", err)
 					}
-					if err := updRows.Close(); err != nil {
-						return fmt.Errorf("close deducted affiliate inviter balance rows: %w", err)
+					balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
+					balanceTake = remaining
+					if curBal > 0 {
+						cashBalanceRecovered = roundAffiliateQuota(math.Min(remaining, curBal))
 					}
+				}
+				if err := updRows.Err(); err != nil {
+					_ = updRows.Close()
+					return fmt.Errorf("deduct affiliate inviter balance: %w", err)
+				}
+				if err := updRows.Close(); err != nil {
+					return fmt.Errorf("close deducted affiliate inviter balance rows: %w", err)
 				}
 			}
 		}
@@ -1977,12 +1954,20 @@ RETURNING balance::double precision`,
 		if totalReversed <= 0 {
 			return nil
 		}
+		actualCashRecovered := roundAffiliateQuota(availableTake + frozenTake + cashBalanceRecovered)
 
-		// If inviter clawback was partial (e.g. inviter deleted), scale owner refunds accordingly.
-		if totalReversed < delta && delta > 0 {
-			scale := decimal.NewFromFloat(totalReversed).Div(decimal.NewFromFloat(delta))
-			commRefundDec = commRefundDec.Mul(scale).Truncate(8)
-			balRefundDec = balRefundDec.Mul(scale).Truncate(8)
+		// Scale subsite owner refunds strictly in proportion to actual cash
+		// recovered (available/frozen quota + positive pre-deduction balance),
+		// never refunding unrecovered negative debt created on the inviter.
+		if actualCashRecovered < delta && delta > 0 {
+			if actualCashRecovered <= 0 {
+				commRefundDec = decimal.Zero
+				balRefundDec = decimal.Zero
+			} else {
+				scale := decimal.NewFromFloat(actualCashRecovered).Div(decimal.NewFromFloat(delta))
+				commRefundDec = commRefundDec.Mul(scale).Truncate(8)
+				balRefundDec = balRefundDec.Mul(scale).Truncate(8)
+			}
 		}
 
 		actualCommRefundDec := decimal.Zero

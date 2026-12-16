@@ -92,7 +92,8 @@
               v-else-if="artworkState === 'ready' && artworkHtml"
               class="quality-history-popover__frame"
               :srcdoc="artworkHtml"
-              sandbox="allow-scripts"
+              sandbox=""
+              referrerpolicy="no-referrer"
               title="quality-check artwork"
               data-testid="quality-history-artwork"
             />

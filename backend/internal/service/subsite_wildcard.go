@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -20,7 +21,254 @@ import (
 const (
 	subsiteWildcardPrefixMinLen = 3
 	subsiteWildcardPrefixMaxLen = 32
+
+	// V-13: anti-churn and ACME certificate budget limits for managed wildcard domains.
+	subsiteWildcardDailyClaimLimit      = 5
+	subsiteDomainDeleteCooldown         = 10 * time.Minute
+	subsiteWildcardBaseCertDailyLimit   = 30
+	subsiteWildcardLocalGuardMaxEntries = 4096
 )
+
+var (
+	ErrSubsiteWildcardDailyQuotaExceeded = infraerrors.TooManyRequests("SUBSITE_WILDCARD_DAILY_QUOTA_EXCEEDED", "daily wildcard subdomain claim limit exceeded")
+	ErrSubsiteDomainDeleteCooldown       = infraerrors.TooManyRequests("SUBSITE_DOMAIN_DELETE_COOLDOWN", "domain was recently deleted; please wait before deleting or claiming again")
+)
+
+// SubsiteWildcardRateLimiter is an optional extension of SubsiteTLSRateLimiter
+// backed by Redis in production to coordinate per-subsite daily wildcard claim
+// quotas, domain delete cooldowns, and per-wildcard-base-domain daily new-cert
+// issuance caps across instances.
+type SubsiteWildcardRateLimiter interface {
+	AllowWildcardClaim(ctx context.Context, subsiteID int64, dailyLimit int) (bool, error)
+	IsDomainDeleteCooldownActive(ctx context.Context, subsiteID int64) (bool, error)
+	SetDomainDeleteCooldown(ctx context.Context, subsiteID int64, cooldown time.Duration) error
+	AllowWildcardBaseTLSAsk(ctx context.Context, baseDomain string, dailyLimit int) (bool, error)
+}
+
+type subsiteWildcardCounterEntry struct {
+	day   string
+	count int
+}
+
+// subsiteWildcardLocalGuard is a bounded in-memory fallback used when no Redis
+// SubsiteWildcardRateLimiter is attached (or when Redis errors on owner churn checks).
+type subsiteWildcardLocalGuard struct {
+	mu             sync.Mutex
+	maxEntries     int
+	now            func() time.Time
+	dailyClaims    map[int64]subsiteWildcardCounterEntry
+	deleteCooldown map[int64]time.Time
+	baseCerts      map[string]subsiteWildcardCounterEntry
+}
+
+func newSubsiteWildcardLocalGuard(maxEntries int) *subsiteWildcardLocalGuard {
+	if maxEntries <= 0 {
+		maxEntries = subsiteWildcardLocalGuardMaxEntries
+	}
+	return &subsiteWildcardLocalGuard{
+		maxEntries:     maxEntries,
+		now:            func() time.Time { return time.Now().UTC() },
+		dailyClaims:    make(map[int64]subsiteWildcardCounterEntry),
+		deleteCooldown: make(map[int64]time.Time),
+		baseCerts:      make(map[string]subsiteWildcardCounterEntry),
+	}
+}
+
+func (g *subsiteWildcardLocalGuard) currentTime() time.Time {
+	if g != nil && g.now != nil {
+		return g.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (g *subsiteWildcardLocalGuard) allowDailyClaim(subsiteID int64, limit int) bool {
+	if g == nil || subsiteID <= 0 || limit <= 0 {
+		return false
+	}
+	day := g.currentTime().Format("20060102")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cur, ok := g.dailyClaims[subsiteID]; ok && cur.day == day {
+		if cur.count >= limit {
+			return false
+		}
+		cur.count++
+		g.dailyClaims[subsiteID] = cur
+		return true
+	}
+	if len(g.dailyClaims) >= g.maxEntries {
+		for k, v := range g.dailyClaims {
+			if v.day != day {
+				delete(g.dailyClaims, k)
+			}
+		}
+		for len(g.dailyClaims) >= g.maxEntries {
+			for k := range g.dailyClaims {
+				delete(g.dailyClaims, k)
+				break
+			}
+		}
+	}
+	g.dailyClaims[subsiteID] = subsiteWildcardCounterEntry{day: day, count: 1}
+	return true
+}
+
+func (g *subsiteWildcardLocalGuard) isDeleteCooldownActive(subsiteID int64) bool {
+	if g == nil || subsiteID <= 0 {
+		return false
+	}
+	now := g.currentTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	exp, ok := g.deleteCooldown[subsiteID]
+	if !ok {
+		return false
+	}
+	if now.Before(exp) {
+		return true
+	}
+	delete(g.deleteCooldown, subsiteID)
+	return false
+}
+
+func (g *subsiteWildcardLocalGuard) setDeleteCooldown(subsiteID int64, cooldown time.Duration) {
+	if g == nil || subsiteID <= 0 || cooldown <= 0 {
+		return
+	}
+	now := g.currentTime()
+	exp := now.Add(cooldown)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, exists := g.deleteCooldown[subsiteID]; !exists && len(g.deleteCooldown) >= g.maxEntries {
+		for k, v := range g.deleteCooldown {
+			if !now.Before(v) {
+				delete(g.deleteCooldown, k)
+			}
+		}
+		for len(g.deleteCooldown) >= g.maxEntries {
+			var oldestKey int64
+			var oldestExp time.Time
+			first := true
+			for k, v := range g.deleteCooldown {
+				if first || v.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v
+					first = false
+				}
+			}
+			delete(g.deleteCooldown, oldestKey)
+		}
+	}
+	g.deleteCooldown[subsiteID] = exp
+}
+
+func (g *subsiteWildcardLocalGuard) allowBaseTLSAsk(baseDomain string, limit int) bool {
+	if g == nil || limit <= 0 {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(baseDomain), "."))
+	if norm == "" {
+		return false
+	}
+	day := g.currentTime().Format("20060102")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cur, ok := g.baseCerts[norm]; ok && cur.day == day {
+		if cur.count >= limit {
+			return false
+		}
+		cur.count++
+		g.baseCerts[norm] = cur
+		return true
+	}
+	if len(g.baseCerts) >= g.maxEntries {
+		for k, v := range g.baseCerts {
+			if v.day != day {
+				delete(g.baseCerts, k)
+			}
+		}
+		for len(g.baseCerts) >= g.maxEntries {
+			for k := range g.baseCerts {
+				delete(g.baseCerts, k)
+				break
+			}
+		}
+	}
+	g.baseCerts[norm] = subsiteWildcardCounterEntry{day: day, count: 1}
+	return true
+}
+
+func (s *SubsiteService) ensureWildcardGuard() *subsiteWildcardLocalGuard {
+	s.wildcardGuardOnce.Do(func() {
+		if s.wildcardGuard == nil {
+			s.wildcardGuard = newSubsiteWildcardLocalGuard(subsiteWildcardLocalGuardMaxEntries)
+		}
+	})
+	return s.wildcardGuard
+}
+
+func (s *SubsiteService) isDomainDeleteCooldownActive(ctx context.Context, subsiteID int64) bool {
+	if s == nil || subsiteID <= 0 {
+		return false
+	}
+	if wcLimiter, ok := s.tlsRateLimiter.(SubsiteWildcardRateLimiter); ok {
+		active, err := wcLimiter.IsDomainDeleteCooldownActive(ctx, subsiteID)
+		if err == nil {
+			return active
+		}
+		slog.Warn("subsite domain delete cooldown redis check failed; falling back to local guard", "subsite_id", subsiteID, "error", err)
+	}
+	return s.ensureWildcardGuard().isDeleteCooldownActive(subsiteID)
+}
+
+func (s *SubsiteService) recordDomainDeleteCooldown(ctx context.Context, subsiteID int64) {
+	if s == nil || subsiteID <= 0 {
+		return
+	}
+	s.ensureWildcardGuard().setDeleteCooldown(subsiteID, subsiteDomainDeleteCooldown)
+	if wcLimiter, ok := s.tlsRateLimiter.(SubsiteWildcardRateLimiter); ok {
+		if err := wcLimiter.SetDomainDeleteCooldown(ctx, subsiteID, subsiteDomainDeleteCooldown); err != nil {
+			slog.Warn("subsite domain delete cooldown redis set failed; local guard active", "subsite_id", subsiteID, "error", err)
+		}
+	}
+}
+
+func (s *SubsiteService) allowWildcardDailyClaim(ctx context.Context, subsiteID int64) bool {
+	if s == nil || subsiteID <= 0 {
+		return false
+	}
+	if wcLimiter, ok := s.tlsRateLimiter.(SubsiteWildcardRateLimiter); ok {
+		allowed, err := wcLimiter.AllowWildcardClaim(ctx, subsiteID, subsiteWildcardDailyClaimLimit)
+		if err == nil {
+			return allowed
+		}
+		slog.Warn("subsite wildcard daily claim redis check failed; falling back to local guard", "subsite_id", subsiteID, "error", err)
+	}
+	return s.ensureWildcardGuard().allowDailyClaim(subsiteID, subsiteWildcardDailyClaimLimit)
+}
+
+func (s *SubsiteService) allowWildcardBaseNewCertTLSAsk(ctx context.Context, dom *SubsiteDomain) bool {
+	if s == nil || dom == nil || !dom.IsWildcard() {
+		return true
+	}
+	// Existing active certificates must never be blocked from renewal or re-check.
+	if strings.EqualFold(strings.TrimSpace(dom.CertStatus), SubsiteCertStatusActive) {
+		return true
+	}
+	baseDomain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom.WildcardBaseDomain), "."))
+	if baseDomain == "" {
+		return false
+	}
+	if wcLimiter, ok := s.tlsRateLimiter.(SubsiteWildcardRateLimiter); ok {
+		allowed, err := wcLimiter.AllowWildcardBaseTLSAsk(ctx, baseDomain, subsiteWildcardBaseCertDailyLimit)
+		if err != nil {
+			// Fail closed on Redis errors during TLS ask, consistent with Gate 4.
+			return false
+		}
+		return allowed
+	}
+	return s.ensureWildcardGuard().allowBaseTLSAsk(baseDomain, subsiteWildcardBaseCertDailyLimit)
+}
 
 var subsiteWildcardPrefixRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$`)
 
@@ -534,6 +782,15 @@ func (s *SubsiteService) ClaimWildcardDomain(
 	}
 	if sub == nil || (sub.Status != SubsiteStatusActive && sub.Status != SubsiteStatusPending) {
 		return nil, ErrSubsiteInactive
+	}
+
+	// V-13: anti-churn guards prevent delete/re-claim loops from exhausting ACME
+	// per-registered-domain certificate budgets on shared wildcard base domains.
+	if s.isDomainDeleteCooldownActive(ctx, subsiteID) {
+		return nil, ErrSubsiteDomainDeleteCooldown
+	}
+	if !s.allowWildcardDailyClaim(ctx, subsiteID) {
+		return nil, ErrSubsiteWildcardDailyQuotaExceeded
 	}
 
 	tokenBytes := make([]byte, 12)

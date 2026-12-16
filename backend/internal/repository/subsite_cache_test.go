@@ -87,6 +87,72 @@ func TestSubsiteTLSRateLimiter_DomainAndGlobalCaps(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestSubsiteWildcardRateLimiter_Miniredis(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	limiter, ok := NewSubsiteTLSRateLimiter(rdb).(service.SubsiteWildcardRateLimiter)
+	require.True(t, ok, "subsiteTLSRateLimiter must implement SubsiteWildcardRateLimiter")
+	ctx := context.Background()
+
+	// 1. Per-subsite daily wildcard claim quota (cap = 2).
+	allowed, err := limiter.AllowWildcardClaim(ctx, 42, 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	allowed, err = limiter.AllowWildcardClaim(ctx, 42, 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	allowed, err = limiter.AllowWildcardClaim(ctx, 42, 2)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Other subsite has an independent daily quota.
+	allowed, err = limiter.AllowWildcardClaim(ctx, 43, 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	// 2. Delete cooldown key activates and expires cleanly.
+	active, err := limiter.IsDomainDeleteCooldownActive(ctx, 42)
+	require.NoError(t, err)
+	require.False(t, active)
+
+	require.NoError(t, limiter.SetDomainDeleteCooldown(ctx, 42, 5*time.Minute))
+	active, err = limiter.IsDomainDeleteCooldownActive(ctx, 42)
+	require.NoError(t, err)
+	require.True(t, active)
+
+	mr.FastForward(6 * time.Minute)
+	active, err = limiter.IsDomainDeleteCooldownActive(ctx, 42)
+	require.NoError(t, err)
+	require.False(t, active)
+
+	// 3. Per-wildcard-base-domain daily new-cert cap (cap = 2).
+	allowed, err = limiter.AllowWildcardBaseTLSAsk(ctx, "Sites.Neutral-Pool.NET.", 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	allowed, err = limiter.AllowWildcardBaseTLSAsk(ctx, "sites.neutral-pool.net", 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	allowed, err = limiter.AllowWildcardBaseTLSAsk(ctx, "sites.neutral-pool.net", 2)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Different base domain has its own independent budget.
+	allowed, err = limiter.AllowWildcardBaseTLSAsk(ctx, "hub.neutral-pool2.org", 2)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	// 4. Nil Redis client fails closed on all wildcard guards.
+	nilLimiter := NewSubsiteTLSRateLimiter(nil).(service.SubsiteWildcardRateLimiter)
+	allowed, err = nilLimiter.AllowWildcardBaseTLSAsk(ctx, "sites.neutral-pool.net", 30)
+	require.Error(t, err)
+	require.False(t, allowed)
+	allowed, err = nilLimiter.AllowWildcardClaim(ctx, 42, 5)
+	require.Error(t, err)
+	require.False(t, allowed)
+}
+
 func TestSubsiteCacheBus_PublishSubscribe(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

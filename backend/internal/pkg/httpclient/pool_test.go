@@ -3,12 +3,14 @@ package httpclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -302,4 +304,211 @@ func TestGetClient_AllowPrivateProxyAllowsPrivateHopButBlocksPrivateTarget(t *te
 		require.ErrorIs(t, doErr, urlvalidator.ErrOutboundTargetNotAllowed, "target %s must be blocked", badURL)
 	}
 	require.Equal(t, int32(1), hits.Load(), "blocked private target must never reach the private proxy")
+}
+
+func TestBuildClientKey_HashesProxyURLWithoutLeakingCredentials(t *testing.T) {
+	opts1 := Options{
+		ProxyURL: "http://proxyuser:super-secret-pass@proxy.internal.example:8080",
+		Timeout:  5 * time.Second,
+	}
+	opts1Spaced := Options{
+		ProxyURL: "  http://proxyuser:super-secret-pass@proxy.internal.example:8080  ",
+		Timeout:  5 * time.Second,
+	}
+	opts2 := Options{
+		ProxyURL: "http://proxyuser:other-pass@proxy.internal.example:8080",
+		Timeout:  5 * time.Second,
+	}
+	optsEmpty := Options{
+		Timeout: 5 * time.Second,
+	}
+
+	k1 := buildClientKey(opts1)
+	k1Spaced := buildClientKey(opts1Spaced)
+	k2 := buildClientKey(opts2)
+	kEmpty := buildClientKey(optsEmpty)
+
+	require.Equal(t, k1, k1Spaced, "surrounding whitespace must normalize to the same key")
+	require.NotEqual(t, k1, k2, "different proxy credentials must yield distinct keys")
+	require.NotEqual(t, k1, kEmpty)
+	require.True(t, strings.HasPrefix(kEmpty, "|"), "empty proxy URL must leave empty prefix")
+
+	for _, secretFragment := range []string{"proxyuser", "super-secret-pass", "proxy.internal.example", "http://"} {
+		require.NotContains(t, k1, secretFragment, "client cache key must never store plaintext proxy URL or credentials")
+	}
+	// SHA-256 hex digest is 64 lowercase hex characters before the first '|'.
+	prefix := strings.SplitN(k1, "|", 2)[0]
+	require.Len(t, prefix, 64)
+}
+
+func TestSharedClientPool_LRUEvictionClosesIdleConnectionsAndBoundsSize(t *testing.T) {
+	closed := make(chan struct{}, 8)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	pool := newSharedClientPool(2)
+	c1, err := buildClient(Options{Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	c2, err := buildClient(Options{Timeout: 6 * time.Second})
+	require.NoError(t, err)
+	c3, err := buildClient(Options{Timeout: 7 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		c1.CloseIdleConnections()
+		c2.CloseIdleConnections()
+		c3.CloseIdleConnections()
+	})
+
+	// Populate pool with k1 then k2; open a real idle keep-alive connection on c1.
+	_, stored1, ev1 := pool.GetOrStore("k1", c1)
+	require.True(t, stored1)
+	require.Empty(t, ev1)
+	resp, err := c1.Get(srv.URL)
+	require.NoError(t, err)
+	_, _ = io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+
+	_, stored2, ev2 := pool.GetOrStore("k2", c2)
+	require.True(t, stored2)
+	require.Empty(t, ev2)
+
+	// Touch k2 via Get so k1 remains least recently used.
+	got2, ok := pool.Get("k2")
+	require.True(t, ok)
+	require.Same(t, c2, got2)
+
+	// Inserting k3 into capacity-2 pool must evict k1 (oldest/LRU) and keep k2 + k3.
+	_, stored3, ev3 := pool.GetOrStore("k3", c3)
+	require.True(t, stored3)
+	require.Equal(t, 2, pool.Len())
+	require.Len(t, ev3, 1)
+	require.Same(t, c1, ev3[0])
+
+	_, has1 := pool.Load("k1")
+	_, has2 := pool.Load("k2")
+	_, has3 := pool.Load("k3")
+	require.False(t, has1)
+	require.True(t, has2)
+	require.True(t, has3)
+
+	// Mimic GetClient post-eviction cleanup and verify the real idle TCP conn closes.
+	ev3[0].CloseIdleConnections()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evicted client CloseIdleConnections did not close idle TCP connection")
+	}
+
+	// Concurrent GetClient burst exceeding maxSharedClients must remain strictly bounded under -race.
+	totalKeys := maxSharedClients + 24
+	var wg sync.WaitGroup
+	for i := range totalKeys {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			opts := Options{
+				ProxyURL: fmt.Sprintf("http://u%d:p%d@93.184.216.34:%d", idx, idx, 10000+idx),
+				Timeout:  5 * time.Second,
+			}
+			c, cErr := GetClient(opts)
+			require.NoError(t, cErr)
+			require.NotNil(t, c)
+		}(i)
+	}
+	wg.Wait()
+	require.LessOrEqual(t, sharedClients.Len(), maxSharedClients)
+	for i := range totalKeys {
+		opts := Options{
+			ProxyURL: fmt.Sprintf("http://u%d:p%d@93.184.216.34:%d", i, i, 10000+i),
+			Timeout:  5 * time.Second,
+		}
+		if c, ok := sharedClients.Load(buildClientKey(opts)); ok {
+			c.CloseIdleConnections()
+			sharedClients.Delete(buildClientKey(opts))
+		}
+	}
+}
+
+func TestValidatedTransport_BoundedValidatedHostsEvictionConcurrent(t *testing.T) {
+	originalValidate := validateResolvedIP
+	t.Cleanup(func() { validateResolvedIP = originalValidate })
+
+	var mu sync.Mutex
+	calls := make(map[string]int)
+	validateResolvedIP = func(host string) error {
+		mu.Lock()
+		calls[host]++
+		mu.Unlock()
+		return nil
+	}
+
+	base := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	now := time.Unix(1730005000, 0)
+	transport := newValidatedTransport(base)
+	transport.validatedHosts = newValidatedHostCache(4)
+	transport.now = func() time.Time { return now }
+
+	doReq := func(host string) {
+		req, err := http.NewRequest(http.MethodGet, "https://"+host+"/v1", nil)
+		require.NoError(t, err)
+		resp, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+	}
+
+	// Fill capacity (h0..h3), touch h0 so h1 becomes LRU, then insert h4 -> h1 evicted.
+	for i := range 4 {
+		doReq(fmt.Sprintf("h%d.example.com", i))
+	}
+	require.Equal(t, 4, transport.validatedHosts.len())
+	doReq("h0.example.com") // refresh h0 -> MRU
+	doReq("h4.example.com") // evicts h1
+	require.Equal(t, 4, transport.validatedHosts.len())
+
+	// h0 is still cached (1 validation total); h1 was evicted so re-request triggers 2nd validation.
+	doReq("h0.example.com")
+	doReq("h1.example.com")
+	mu.Lock()
+	require.Equal(t, 1, calls["h0.example.com"])
+	require.Equal(t, 2, calls["h1.example.com"])
+	mu.Unlock()
+
+	// Concurrent burst across 64 hosts into a 16-entry bounded cache must stay race-free & bounded.
+	concTransport := newValidatedTransport(base)
+	concTransport.validatedHosts = newValidatedHostCache(16)
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req, reqErr := http.NewRequest(http.MethodGet, fmt.Sprintf("https://host-%d.example.com/v1", idx), nil)
+			if reqErr != nil {
+				return
+			}
+			resp, rtErr := concTransport.RoundTrip(req)
+			if rtErr == nil && resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}(i)
+	}
+	wg.Wait()
+	require.LessOrEqual(t, concTransport.validatedHosts.len(), 16)
 }

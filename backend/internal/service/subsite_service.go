@@ -1002,6 +1002,9 @@ type SubsiteService struct {
 	autoSyncRetryCancel   context.CancelFunc
 	autoSyncRetryStopped  bool
 	autoSyncRetryBackoffs []time.Duration
+
+	wildcardGuardOnce sync.Once
+	wildcardGuard     *subsiteWildcardLocalGuard
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -2069,6 +2072,11 @@ func (s *SubsiteService) CheckTLSAsk(ctx context.Context, rawDomain string) erro
 	if rlErr != nil || !allowed {
 		return ErrSubsiteTLSAskDenied
 	}
+	// V-13: Per-wildcard-base-domain daily cap on new (non-active) cert issuances.
+	// Active cert renewals/rechecks bypass this cap so live subsites are never impacted.
+	if !s.allowWildcardBaseNewCertTLSAsk(ctx, dom) {
+		return ErrSubsiteTLSAskDenied
+	}
 
 	return nil
 }
@@ -2600,12 +2608,17 @@ func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID i
 	if s == nil || s.repo == nil {
 		return ErrServiceUnavailable
 	}
+	// V-13: enforce short per-subsite delete cooldown to block rapid delete/re-claim churn.
+	if s.isDomainDeleteCooldownActive(ctx, subsiteID) {
+		return ErrSubsiteDomainDeleteCooldown
+	}
 	// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
 	// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
 	if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
 		if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
 			return err
 		}
+		s.recordDomainDeleteCooldown(ctx, subsiteID)
 		s.InvalidateCaches(ctx)
 		return nil
 	}
@@ -2622,6 +2635,7 @@ func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID i
 	if err := s.repo.DeleteDomain(ctx, subsiteID, domainID); err != nil {
 		return err
 	}
+	s.recordDomainDeleteCooldown(ctx, subsiteID)
 	s.InvalidateCaches(ctx)
 	return nil
 }

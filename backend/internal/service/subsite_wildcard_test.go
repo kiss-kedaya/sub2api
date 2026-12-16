@@ -5,6 +5,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -389,4 +391,168 @@ func TestP1V05_ApproveSubsite_PropagatesWildcardSettingsReadError(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, SubsiteDomainStatusActive, domAfterRetry.Status)
 	require.True(t, domAfterRetry.IsPrimary)
+}
+
+type v13WildcardTestRepo struct {
+	*stubSubsiteRepo
+}
+
+func (r *v13WildcardTestRepo) DeleteDomain(_ context.Context, subsiteID, domainID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, d := range r.domainsByName {
+		if d.ID == domainID && d.SubsiteID == subsiteID {
+			delete(r.domainsByName, name)
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func TestV13_WildcardDailyClaimQuota_DeleteCooldown_AndBaseCertCap(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{}
+	cfg.Server.FrontendURL = "https://main.example.com"
+	settingRepo := &wildcardTestSettingRepo{
+		values: map[string]string{
+			SettingKeyFrontendURL:                  "https://main.example.com",
+			SettingKeySubsiteWildcardBaseDomains:   `["sites.neutral-hub.net","alt.neutral-hub2.org"]`,
+			SettingKeySubsiteWildcardMaxPerSubsite: "10",
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	repo := &v13WildcardTestRepo{stubSubsiteRepo: newStubSubsiteRepo()}
+	repo.subsitesByID[30] = &Subsite{ID: 30, OwnerUserID: 300, Status: SubsiteStatusActive, SiteName: "Studio Thirty"}
+	repo.subsitesByID[31] = &Subsite{ID: 31, OwnerUserID: 301, Status: SubsiteStatusActive, SiteName: "Studio ThirtyOne"}
+
+	limiter := &stubSubsiteTLSRateLimiter{allowed: true}
+	svc := NewSubsiteService(repo, cfg, settingSvc, nil, limiter, nil)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	svc.ensureWildcardGuard().now = func() time.Time { return now }
+
+	// 1. Per-subsite daily wildcard claim quota (5/day).
+	var claimed []*SubsiteDomain
+	for i := 1; i <= subsiteWildcardDailyClaimLimit; i++ {
+		dom, err := svc.ClaimWildcardDomain(ctx, 30, fmt.Sprintf("shop%d", i), "sites.neutral-hub.net", false)
+		require.NoError(t, err, "claim #%d within daily quota must succeed", i)
+		claimed = append(claimed, dom)
+	}
+	_, err := svc.ClaimWildcardDomain(ctx, 30, "shop6", "sites.neutral-hub.net", false)
+	require.ErrorIs(t, err, ErrSubsiteWildcardDailyQuotaExceeded, "6th claim in same UTC day must be blocked")
+
+	// Next UTC day resets the daily quota.
+	now = now.Add(24 * time.Hour)
+	domNextDay, err := svc.ClaimWildcardDomain(ctx, 30, "shop6", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+	require.Equal(t, "shop6.sites.neutral-hub.net", domNextDay.Domain)
+
+	// 2. Delete cooldown blocks rapid delete-delete and delete-then-reclaim churn.
+	require.NoError(t, svc.DeleteDomain(ctx, 30, claimed[0].ID))
+	require.ErrorIs(t, svc.DeleteDomain(ctx, 30, claimed[1].ID), ErrSubsiteDomainDeleteCooldown)
+	_, err = svc.ClaimWildcardDomain(ctx, 30, "churn1", "sites.neutral-hub.net", false)
+	require.ErrorIs(t, err, ErrSubsiteDomainDeleteCooldown)
+
+	// AdminDeleteDomain bypasses owner delete cooldown.
+	require.NoError(t, svc.AdminDeleteDomain(ctx, 30, claimed[1].ID))
+
+	// After cooldown expires, owner can delete and claim again.
+	now = now.Add(subsiteDomainDeleteCooldown + time.Second)
+	_, err = svc.ClaimWildcardDomain(ctx, 30, "churn2", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+
+	// 3. Per-wildcard-base-domain daily new-cert issuance cap (30/day) in CheckTLSAsk.
+	// Only non-active cert asks count; active certs must never be blocked.
+	verifiedAt := now
+	activeWildcard := &SubsiteDomain{
+		ID:                 5000,
+		SubsiteID:          31,
+		Domain:             "live-active.sites.neutral-hub.net",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral-hub.net",
+		WildcardPrefix:     "live-active",
+		VerifyToken:        "wc-active",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusActive,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, activeWildcard))
+
+	// Active cert asks do NOT consume the new-cert daily budget.
+	for range 5 {
+		require.NoError(t, svc.CheckTLSAsk(ctx, activeWildcard.Domain))
+	}
+
+	// Exhaust all 30 new-cert slots on sites.neutral-hub.net with pending_cert wildcard domains.
+	for i := 1; i <= subsiteWildcardBaseCertDailyLimit; i++ {
+		prefix := fmt.Sprintf("cert%02d", i)
+		d := &SubsiteDomain{
+			ID:                 int64(6000 + i),
+			SubsiteID:          31,
+			Domain:             prefix + ".sites.neutral-hub.net",
+			DomainType:         SubsiteDomainTypeWildcard,
+			WildcardBaseDomain: "sites.neutral-hub.net",
+			WildcardPrefix:     prefix,
+			VerifyToken:        fmt.Sprintf("wc-%d", i),
+			DNSVerifiedAt:      &verifiedAt,
+			CertStatus:         SubsiteCertStatusPendingCert,
+			Status:             SubsiteDomainStatusActive,
+		}
+		require.NoError(t, repo.CreateDomain(ctx, d))
+		require.NoError(t, svc.CheckTLSAsk(ctx, d.Domain), "new cert ask #%d must pass", i)
+	}
+
+	// 31st new (pending_cert) ask on the same wildcard_base_domain is denied.
+	overflowDom := &SubsiteDomain{
+		ID:                 7001,
+		SubsiteID:          31,
+		Domain:             "cert31.sites.neutral-hub.net",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral-hub.net",
+		WildcardPrefix:     "cert31",
+		VerifyToken:        "wc-31",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusPendingCert,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, overflowDom))
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, overflowDom.Domain), ErrSubsiteTLSAskDenied)
+
+	// Existing active cert on the SAME exhausted base domain STILL passes renewal/recheck!
+	require.NoError(t, svc.CheckTLSAsk(ctx, activeWildcard.Domain))
+
+	// A different wildcard_base_domain has an independent daily budget.
+	altDom := &SubsiteDomain{
+		ID:                 7002,
+		SubsiteID:          31,
+		Domain:             "alt01.alt.neutral-hub2.org",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "alt.neutral-hub2.org",
+		WildcardPrefix:     "alt01",
+		VerifyToken:        "wc-alt01",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusPendingCert,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, altDom))
+	require.NoError(t, svc.CheckTLSAsk(ctx, altDom.Domain))
+
+	// 4. Bounded in-memory fallback guard never grows past maxEntries under concurrency.
+	guard := newSubsiteWildcardLocalGuard(8)
+	var wg sync.WaitGroup
+	for i := 1; i <= 40; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_ = guard.allowDailyClaim(int64(idx), 5)
+			guard.setDeleteCooldown(int64(idx), time.Minute)
+			_ = guard.isDeleteCooldownActive(int64(idx))
+			_ = guard.allowBaseTLSAsk(fmt.Sprintf("base-%d.example.net", idx), 30)
+		}(i)
+	}
+	wg.Wait()
+	guard.mu.Lock()
+	require.LessOrEqual(t, len(guard.dailyClaims), 8)
+	require.LessOrEqual(t, len(guard.deleteCooldown), 8)
+	require.LessOrEqual(t, len(guard.baseCerts), 8)
+	guard.mu.Unlock()
 }
