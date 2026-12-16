@@ -34,3 +34,8 @@ exceptions:
     severity: high
     mitigation: Dev/build dependency. Production serves the prebuilt static bundle embedded in the Go binary and never runs the Vite dev server or the launch-editor integration.
     expires_on: 2026-12-31
+  - package: vite
+    advisory: GHSA-p4f5-76q4-ffq7
+    severity: critical
+    mitigation: Dev/build dependency only. Production serves prebuilt static assets embedded in the Go binary and never runs the Vite development server; local console preview binds strictly to 127.0.0.1:4317.
+    expires_on: 2026-12-31

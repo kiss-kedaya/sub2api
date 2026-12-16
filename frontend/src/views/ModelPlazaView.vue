@@ -18,7 +18,6 @@ import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import '@/styles/console-signal.css'
 import '@/styles/console-studio.css'
-import '@/styles/console-elevation.css'
 const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayout.vue'))
 import PlazaNavBar from '@/components/modelPlaza/PlazaNavBar.vue'
 import ModelPlazaContent from '@/components/modelPlaza/ModelPlazaContent.vue'

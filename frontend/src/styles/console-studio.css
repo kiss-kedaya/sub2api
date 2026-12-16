@@ -8,7 +8,6 @@
   --signal-surface: var(--ui-bg);
   --signal-page-surface: var(--ui-bg);
   --signal-raised: var(--ui-bg-muted);
-  --signal-sidebar: var(--app-sidebar-bg);
   --signal-line: var(--ui-border);
   --signal-text: var(--ui-text);
   --signal-muted: var(--ui-text-muted);
@@ -20,7 +19,6 @@
   --signal-accent-soft: color-mix(in oklab, var(--ui-primary) 10%, transparent);
   --signal-on-accent: var(--ui-text-inverted);
   --signal-control-line: var(--ui-border-accented);
-  --signal-highlight: transparent;
   --signal-inset: var(--ui-bg);
   --signal-divider: var(--ui-border);
   --signal-table-head: var(--ui-bg-muted);
@@ -29,46 +27,31 @@
   --signal-command: var(--ui-primary);
   --signal-command-text: var(--ui-text-inverted);
   --signal-command-hover: color-mix(in oklab, var(--ui-primary) 85%, #000000);
-  --signal-nav-text: var(--ui-text-muted);
-  --signal-nav-muted: var(--ui-text-dimmed);
   --signal-nav-hover: color-mix(in oklab, var(--ui-color-neutral-200) 70%, transparent);
   --signal-nav-active: #ffffff;
   --signal-nav-active-text: var(--ui-text-highlighted);
-  --signal-nav-line: var(--ui-border);
-  --signal-nav-strong: var(--ui-text-highlighted);
   --signal-nav-brand: var(--ui-text-highlighted);
-  --signal-hero: var(--ui-bg-muted);
-  --signal-hero-text: var(--ui-text-highlighted);
-  --signal-hero-muted: var(--ui-text-muted);
   --signal-hero-mark: var(--ui-primary);
-  --signal-hero-line: var(--ui-border);
-  /* motion tokens (durations and easing for crisp responsive feedback) */
   --motion-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --motion-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
-  --motion-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --motion-dur-fast: 140ms;
-  --motion-dur-base: 220ms;
-  --motion-dur-slow: 420ms;
-  /* Headings use the site font (the Appearance setting), no serif display face. */
-  --signal-display-font: var(--font-sans);
 }
 
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal, body:has(.console-signal) > .account-popover) {
   --signal-bg: var(--app-page-bg);
   --signal-surface: var(--ui-bg);
+  --signal-page-surface: var(--ui-bg);
   --signal-raised: var(--ui-bg-muted);
-  --signal-sidebar: var(--app-sidebar-bg);
   --signal-line: var(--ui-border);
   --signal-text: var(--ui-text);
   --signal-muted: var(--ui-text-muted);
   --signal-accent: var(--ui-primary);
+  --signal-sakura: var(--ui-text-highlighted);
   --signal-amber: #e0b35c;
   --signal-hover: color-mix(in oklab, var(--ui-bg-elevated) 72%, var(--ui-bg));
   --signal-selected: color-mix(in oklab, var(--ui-primary) 13%, var(--signal-surface));
   --signal-accent-soft: rgb(255 255 255 / 0.08);
   --signal-on-accent: var(--ui-text-inverted);
   --signal-control-line: var(--ui-border-accented);
-  --signal-highlight: rgb(255 255 255 / 0.04);
   --signal-inset: color-mix(in oklab, var(--app-page-bg) 56%, var(--ui-bg));
   --signal-divider: var(--ui-border-muted);
   --signal-table-head: color-mix(in oklab, var(--ui-bg-muted) 42%, var(--ui-bg));
@@ -77,21 +60,11 @@
   --signal-command: var(--ui-bg-inverted);
   --signal-command-text: var(--ui-text-inverted);
   --signal-command-hover: #ffffff;
-  --signal-nav-text: color-mix(in oklab, var(--ui-text-toned) 45%, var(--ui-text-muted));
-  --signal-nav-muted: var(--ui-text-dimmed);
   --signal-nav-hover: var(--ui-bg-muted);
   --signal-nav-active: var(--ui-bg-elevated);
   --signal-nav-active-text: var(--ui-text-highlighted);
-  --signal-nav-line: color-mix(in oklab, var(--ui-border-muted) 92%, var(--ui-border));
-  --signal-nav-strong: var(--ui-text-highlighted);
   --signal-nav-brand: var(--ui-text-highlighted);
-  --signal-hero: color-mix(in oklab, var(--ui-bg-muted) 42%, var(--ui-bg));
-  --signal-hero-text: var(--ui-text-highlighted);
-  --signal-hero-muted: var(--ui-text-muted);
   --signal-hero-mark: var(--ui-text-highlighted);
-  --signal-hero-line: var(--ui-bg-accented);
-  --signal-page-surface: var(--ui-bg);
-  --signal-sakura: var(--ui-text-highlighted);
 }
 
 .console-signal {
@@ -117,16 +90,16 @@
 }
 
 /* Floating controls get one soft shadow; page sections stay flat. */
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content, .dialog-container),
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content),
 body:has(.console-signal) > .select-dropdown-portal {
   box-shadow: var(--signal-popover-shadow);
 }
 
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.modal-footer, .dialog-footer) {
+:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .dialog-footer {
   background: var(--signal-inset);
 }
 
-.console-signal :is(.signal-value, .signal-reading-value, .admin-metric-grid, .table-pagination) {
+.console-signal :is(.signal-value, .table-pagination) {
   font-variant-numeric: lining-nums tabular-nums;
 }
 
@@ -282,54 +255,8 @@ body:has(.console-signal) > .select-dropdown-portal {
   padding-inline: 0;
 }
 
-.console-signal .admin-metric-grid > .card {
-  padding: 20px;
-  background: var(--signal-surface);
-}
-
-.console-signal .admin-metric-grid > .card > div {
-  align-items: flex-start;
-}
-
-.console-signal .admin-metric-grid > .card > div > div + div { min-width: 0; }
-.console-signal .admin-metric-grid .text-xl { margin-block: 8px 4px; font-size: 26px; font-weight: 600; overflow-wrap: anywhere; }
-.console-signal .admin-metric-grid-secondary .text-xl { font-size: 21px; }
-
-.console-signal .admin-dashboard-shortcuts {
-  padding-block: 12px;
-  border-block: 1px solid var(--signal-line);
-}
-
-.console-signal .admin-dashboard-shortcuts > div + div {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.console-signal .admin-dashboard-shortcuts button {
-  flex: 1 1 240px;
-  border: 1px solid var(--signal-line);
-  background: var(--signal-surface);
-}
-
-.console-signal .admin-chart-toolbar {
-  padding-block: 4px 16px;
-  border-bottom: 1px solid var(--signal-line);
-}
-
-.console-signal .admin-dashboard-charts > .grid > .card,
-.console-signal .admin-dashboard-charts > .card {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
 @media (max-width: 639px) {
   .console-signal .table-pagination button:not(.btn) { min-height: 44px; }
-  .console-signal .admin-metric-grid { gap: 10px; }
-  .console-signal .admin-metric-grid > .card { padding: 14px 12px; }
-  .console-signal .admin-metric-grid > .card > div { flex-direction: column; gap: 8px; }
-  .console-signal .admin-chart-toolbar .ml-auto { margin-left: 0; }
   .console-signal.signal-admin .signal-main .table-page-layout .layout-section-fixed { min-width: 0; max-width: 100%; }
   .console-signal.signal-admin [data-test='pagination'] { padding-inline: 0; }
   .console-signal.signal-admin .signal-main .table-page-layout.mobile-mode .table-scroll-container { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
@@ -372,7 +299,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 }
 
 /* One elevation per surface. Keep charts, table rows and nested field groups flat. */
-.console-signal :is(.card, .settings-section-card),
+.console-signal .card,
 .console-signal [data-slot='root']:is(.rounded-lg, .rounded-xl).ring.bg-default,
 .console-signal .signal-reading[data-slot='root'],
 .console-signal .custom-page-layout > .card,

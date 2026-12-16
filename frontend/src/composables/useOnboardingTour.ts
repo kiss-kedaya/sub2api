@@ -98,9 +98,10 @@ export function useOnboardingTour(options: OnboardingOptions) {
     let getAdminStepsFn: (typeof import('@/components/Guide/steps'))['getAdminSteps']
     let getUserStepsFn: (typeof import('@/components/Guide/steps'))['getUserSteps']
     try {
-      const [{ driver }, , { getAdminSteps, getUserSteps }] = await Promise.all([
+      const [{ driver }, , , { getAdminSteps, getUserSteps }] = await Promise.all([
         import('driver.js'),
         import('driver.js/dist/driver.css'),
+        import('@/styles/onboarding.css'),
         import('@/components/Guide/steps')
       ])
       driverFactory = driver
