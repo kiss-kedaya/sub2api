@@ -1663,7 +1663,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Scheduling intent is scoped to the explicit bulk update above.
 	ctx = accounttimer.WithoutManualIntent(ctx)
 
-	if hasPositiveProbeInterval && !(input.ProbeEnabled != nil && !*input.ProbeEnabled) &&
+	if hasPositiveProbeInterval && (input.ProbeEnabled == nil || *input.ProbeEnabled) &&
 		!updatesUpstreamBillingProbeIdentity(input.Credentials) && input.ProxyID == nil {
 		nowUTC := time.Now().UTC()
 		for _, account := range cachedTargets {
