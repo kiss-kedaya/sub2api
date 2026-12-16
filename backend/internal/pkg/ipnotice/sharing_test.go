@@ -23,6 +23,9 @@ func TestIsGatewayBusinessPathCoversRootAliases(t *testing.T) {
 		"/messages/count_tokens",
 		"/chat/completions",
 		"/embeddings",
+		"/files",
+		"/files/file-123",
+		"/files/file-123/content",
 		"/images/generations",
 		"/images/generations/async",
 		"/images/edits/async",
@@ -46,6 +49,8 @@ func TestIsGatewayBusinessPathCoversRootAliases(t *testing.T) {
 		"/v1/messages",
 		"/v1/chat/completions",
 		"/v1/responses",
+		"/v1/files",
+		"/v1/files/file-123/content",
 		"/v1beta/models",
 		"/api/v3/contents/generations/tasks",
 		"/anthropic/v1/messages",
@@ -73,6 +78,7 @@ func TestIsGatewayBusinessPathCoversRootAliases(t *testing.T) {
 		"/responsesx",
 		"/ttsx",
 		"/videosx",
+		"/filesx",
 	} {
 		require.False(t, IsGatewayBusinessPath(path), path)
 	}

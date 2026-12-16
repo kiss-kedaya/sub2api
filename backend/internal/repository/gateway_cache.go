@@ -1561,7 +1561,12 @@ func (c *gatewayCache) ListOpenAIFiles(ctx context.Context, tenant service.OpenA
 		return nil, service.ErrOpenAIFilesStoreUnavailable
 	}
 	ownerKey := buildOpenAIFileOwnerKey(tenant)
-	fileIDs, err := c.rdb.ZRevRange(ctx, ownerKey, 0, -1).Result()
+	fileIDs, err := c.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		Key:   ownerKey,
+		Start: 0,
+		Stop:  -1,
+		Rev:   true,
+	}).Result()
 	if err != nil {
 		return nil, err
 	}

@@ -226,10 +226,10 @@ func SanitizeOpenAIFileDownloadName(raw string) string {
 	for i := 0; i < len(base) && b.Len() < maxOpenAIFileDownloadNameBytes; i++ {
 		c := base[i]
 		if c < 0x20 || c == 0x7f || c == '"' || c == '\\' || c == ';' || c == '/' {
-			b.WriteByte('_')
+			_ = b.WriteByte('_')
 			continue
 		}
-		b.WriteByte(c)
+		_ = b.WriteByte(c)
 	}
 	out := strings.TrimSpace(b.String())
 	if out == "" || out == "." || out == ".." {
@@ -255,7 +255,7 @@ func sanitizeOpenAIFileUploadFilename(raw string) string {
 		if c < 0x20 || c == 0x7f {
 			continue
 		}
-		b.WriteByte(c)
+		_ = b.WriteByte(c)
 	}
 	out := strings.TrimSpace(b.String())
 	if out == "" || out == "." || out == ".." {

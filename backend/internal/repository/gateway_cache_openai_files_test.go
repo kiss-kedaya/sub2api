@@ -129,7 +129,8 @@ func TestGatewayCacheOpenAIFilesBoundedMGetAndExpiryPruning(t *testing.T) {
 }
 
 func TestGatewayCacheOpenAIFilesFailsClosedWithoutRedis(t *testing.T) {
-	store := NewGatewayCache(nil).(service.OpenAIFilesCache)
+	store, ok := NewGatewayCache(nil).(service.OpenAIFilesCache)
+	require.True(t, ok)
 	ctx := context.Background()
 	tenant := service.OpenAIFileTenant{UserID: 1}
 	require.ErrorIs(t, store.PingOpenAIFilesStore(ctx), service.ErrOpenAIFilesStoreUnavailable)
