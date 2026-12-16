@@ -7,11 +7,43 @@
         <PageToolbar>
           <template #left>
             <UInput v-model="filters.search" icon="i-lucide-search" class="w-56 sm:w-64" :placeholder="t('admin.affiliates.records.searchPlaceholder')" @update:model-value="debounceLoad" />
+            <template v-if="props.type === 'rebates'">
+              <div class="w-32">
+                <Select
+                  v-model="filters.action"
+                  :options="rebateActionOptions"
+                  :searchable="false"
+                  :aria-label="t('admin.affiliates.records.actionFilterLabel')"
+                  data-testid="admin-rebates-action-filter"
+                  @change="reloadFromFirstPage"
+                />
+              </div>
+              <div class="w-36">
+                <Select
+                  v-model="filters.source_type"
+                  :options="rebateSourceOptions"
+                  :searchable="false"
+                  :aria-label="t('admin.affiliates.records.sourceFilterLabel')"
+                  data-testid="admin-rebates-source-filter"
+                  @change="reloadFromFirstPage"
+                />
+              </div>
+              <div class="w-32">
+                <Select
+                  v-model="filters.status"
+                  :options="rebateStatusOptions"
+                  :searchable="false"
+                  :aria-label="t('admin.affiliates.records.statusFilterLabel')"
+                  data-testid="admin-rebates-status-filter"
+                  @change="reloadFromFirstPage"
+                />
+              </div>
+            </template>
             <UInput v-model="filters.start_at" type="date" class="w-40" :title="t('admin.affiliates.records.startAt')" :aria-label="t('admin.affiliates.records.startAt')" @change="reloadFromFirstPage" />
             <UInput v-model="filters.end_at" type="date" class="w-40" :title="t('admin.affiliates.records.endAt')" :aria-label="t('admin.affiliates.records.endAt')" @change="reloadFromFirstPage" />
           </template>
           <template #right>
-            <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" square :disabled="loading" :ui="{ leadingIcon: loading ? 'animate-spin' : '' }" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="loadRecords" />
+            <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" square :disabled="loading" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="() => loadRecords()" />
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
               <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.affiliates.displayColumns')">
                 <span class="hidden sm:inline">{{ t('admin.affiliates.displayColumns') }}</span>
@@ -63,28 +95,79 @@
             <span class="font-mono text-default">{{ row.aff_code || '-' }}</span>
           </template>
           <template #cell-order="{ row }">
-            <div class="space-y-0.5">
+            <div v-if="row.order_id > 0" class="space-y-0.5">
               <div class="font-mono tabular-nums text-highlighted">#{{ row.order_id }}</div>
-              <div class="max-w-56 truncate text-muted">{{ row.out_trade_no }}</div>
+              <div v-if="row.out_trade_no" class="max-w-56 truncate text-muted">{{ row.out_trade_no }}</div>
+            </div>
+            <span v-else class="text-xs text-muted">{{ t('admin.affiliates.records.noOrder') }}</span>
+          </template>
+          <template #cell-typeSource="{ row }">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge
+                :color="resolveRebateAction(row) === 'refund_reversal' ? 'error' : 'success'"
+                variant="subtle"
+                size="sm"
+              >
+                {{ t(`admin.affiliates.records.actions.${resolveRebateAction(row)}`) }}
+              </UBadge>
+              <UBadge
+                v-if="resolveRebateSource(row)"
+                color="neutral"
+                variant="outline"
+                size="xs"
+              >
+                {{ t(`admin.affiliates.records.sources.${resolveRebateSource(row)}`) }}
+              </UBadge>
             </div>
           </template>
+          <template #cell-status="{ row }">
+            <div v-if="row.status" class="space-y-1">
+              <div class="inline-flex items-center gap-1">
+                <UBadge :color="rebateStatusBadgeColor(row.status)" variant="subtle" size="sm">
+                  {{ t(`admin.affiliates.records.statuses.${row.status}`) }}
+                </UBadge>
+                <HelpTooltip
+                  v-if="row.status === 'frozen' && row.frozen_until"
+                  trigger="auto"
+                  :content="t('admin.affiliates.records.frozenTooltip', { time: formatDateTime(row.frozen_until) })"
+                />
+              </div>
+              <p
+                v-if="row.status === 'frozen' && row.frozen_until"
+                class="text-[11px] tabular-nums text-warning"
+              >
+                {{ t('admin.affiliates.records.frozenUntilShort', { time: formatDateTime(row.frozen_until) }) }}
+              </p>
+            </div>
+            <span v-else class="text-dimmed">—</span>
+          </template>
           <template #cell-payment_type="{ row }">
-            {{ t('payment.methods.' + row.payment_type, row.payment_type || '-') }}
+            <span v-if="row.payment_type">{{ t('payment.methods.' + row.payment_type, row.payment_type) }}</span>
+            <span v-else class="text-dimmed">—</span>
           </template>
           <template #cell-order_status="{ row }">
-            <OrderStatusBadge :status="row.order_status" />
+            <OrderStatusBadge v-if="row.order_status" :status="row.order_status" />
+            <span v-else class="text-dimmed">—</span>
           </template>
           <template #cell-total_rebate="{ row }">
             <AmountText :value="row.total_rebate" />
           </template>
           <template #cell-order_amount="{ row }">
-            <AmountText :value="row.order_amount" />
+            <AmountText v-if="row.order_amount != null && Number(row.order_amount) > 0" :value="row.order_amount" />
+            <span v-else class="text-dimmed">—</span>
           </template>
           <template #cell-pay_amount="{ row }">
-            <span class="tabular-nums text-highlighted">¥{{ formatAmount(row.pay_amount) }}</span>
+            <span v-if="row.order_id > 0 || Number(row.pay_amount) > 0" class="tabular-nums text-highlighted">¥{{ formatAmount(row.pay_amount) }}</span>
+            <span v-else class="text-dimmed">—</span>
           </template>
           <template #cell-rebate_amount="{ row }">
-            <AmountText :value="row.rebate_amount" strong />
+            <span
+              v-if="resolveRebateAction(row) === 'refund_reversal' || Number(row.rebate_amount) < 0"
+              class="font-semibold tabular-nums text-error"
+            >
+              -${{ formatAmount(Math.abs(Number(row.rebate_amount || 0))) }}
+            </span>
+            <AmountText v-else :value="row.rebate_amount" strong />
           </template>
           <template #cell-amount="{ row }">
             <AmountText :value="row.amount" strong />
@@ -151,15 +234,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, reactive, ref, resolveComponent, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, onUnmounted, reactive, ref, resolveComponent, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Select from '@/components/common/Select.vue'
 import { useListColumnMenu } from '../useListColumnMenu'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import type { Column } from '@/components/common/types'
@@ -171,6 +256,7 @@ import { formatDateTime as formatDisplayDateTime } from '@/utils/format'
 
 type RecordType = 'invites' | 'rebates' | 'transfers'
 type AffiliateRecord = AffiliateInviteRecord | AffiliateRebateRecord | AffiliateTransferRecord
+type BadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
 
 const props = defineProps<{
   type: RecordType
@@ -180,12 +266,41 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const loading = ref(false)
 const records = ref<AffiliateRecord[]>([])
-const filters = reactive({ search: '', start_at: '', end_at: '' })
+const filters = reactive({
+  search: '',
+  action: '',
+  source_type: '',
+  status: '',
+  start_at: '',
+  end_at: '',
+})
 const pagination = reactive({ page: 1, page_size: 20, total: 0 })
 const overviewDialog = ref(false)
 const overviewLoading = ref(false)
 const selectedOverview = ref<AffiliateUserOverview | null>(null)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
+
+const rebateActionOptions = computed(() => [
+  { value: '', label: t('admin.affiliates.records.actions.all') },
+  { value: 'accrue', label: t('admin.affiliates.records.actions.accrue') },
+  { value: 'refund_reversal', label: t('admin.affiliates.records.actions.refund_reversal') },
+])
+
+const rebateSourceOptions = computed(() => [
+  { value: '', label: t('admin.affiliates.records.sources.all') },
+  { value: 'payment_order', label: t('admin.affiliates.records.sources.payment_order') },
+  { value: 'redeem_code', label: t('admin.affiliates.records.sources.redeem_code') },
+  { value: 'sub_user_transfer', label: t('admin.affiliates.records.sources.sub_user_transfer') },
+  { value: 'adjustment', label: t('admin.affiliates.records.sources.adjustment') },
+])
+
+const rebateStatusOptions = computed(() => [
+  { value: '', label: t('admin.affiliates.records.statuses.all') },
+  { value: 'available', label: t('admin.affiliates.records.statuses.available') },
+  { value: 'frozen', label: t('admin.affiliates.records.statuses.frozen') },
+  { value: 'reversed', label: t('admin.affiliates.records.statuses.reversed') },
+])
 
 const columns = computed<Column[]>(() => {
   if (props.type === 'invites') {
@@ -200,11 +315,13 @@ const columns = computed<Column[]>(() => {
   if (props.type === 'rebates') {
     return [
       { key: 'order', label: t('admin.affiliates.records.order'), sortable: true },
+      { key: 'typeSource', label: t('admin.affiliates.records.typeSource') },
       { key: 'inviter', label: t('admin.affiliates.records.inviter'), sortable: true },
       { key: 'invitee', label: t('admin.affiliates.records.invitee'), sortable: true },
       { key: 'order_amount', label: t('admin.affiliates.records.orderAmount'), sortable: true },
       { key: 'pay_amount', label: t('admin.affiliates.records.payAmount'), sortable: true },
       { key: 'rebate_amount', label: t('admin.affiliates.records.rebateAmount') },
+      { key: 'status', label: t('admin.affiliates.records.rebateStatus') },
       { key: 'payment_type', label: t('admin.affiliates.records.paymentType'), sortable: true },
       { key: 'order_status', label: t('admin.affiliates.records.orderStatus'), sortable: true },
       { key: 'created_at', label: t('admin.affiliates.records.rebatedAt'), sortable: true },
@@ -269,12 +386,35 @@ function buildParams(): ListAffiliateRecordsParams {
     page: pagination.page,
     page_size: pagination.page_size,
     search: filters.search.trim() || undefined,
+    action: props.type === 'rebates' ? filters.action || undefined : undefined,
+    source_type: props.type === 'rebates' ? filters.source_type || undefined : undefined,
+    status: props.type === 'rebates' ? filters.status || undefined : undefined,
     start_at: filters.start_at || undefined,
     end_at: filters.end_at || undefined,
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order,
     timezone: userTimezone(),
   }
+}
+
+function resolveRebateAction(row: Partial<AffiliateRebateRecord>): 'accrue' | 'refund_reversal' {
+  if (row.action === 'refund_reversal') return 'refund_reversal'
+  if (row.action === 'accrue') return 'accrue'
+  return Number(row.rebate_amount || 0) < 0 ? 'refund_reversal' : 'accrue'
+}
+
+function resolveRebateSource(
+  row: Partial<AffiliateRebateRecord>,
+): 'payment_order' | 'redeem_code' | 'sub_user_transfer' | 'adjustment' | null {
+  if (row.source_type) return row.source_type
+  return Number(row.order_id || 0) > 0 ? 'payment_order' : null
+}
+
+function rebateStatusBadgeColor(status: string): BadgeColor {
+  if (status === 'available') return 'success'
+  if (status === 'frozen') return 'warning'
+  if (status === 'reversed') return 'error'
+  return 'neutral'
 }
 
 async function fetchRecords(params: ListAffiliateRecordsParams): Promise<PaginatedResponse<AffiliateRecord>> {
@@ -288,16 +428,21 @@ async function fetchRecords(params: ListAffiliateRecordsParams): Promise<Paginat
 }
 
 async function loadRecords() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const res = await fetchRecords(buildParams())
+    if (seq !== loadSeq) return
     records.value = res.items || []
     pagination.total = res.total || 0
     if (res.page_size > 0) pagination.page_size = res.page_size
   } catch (error) {
+    if (seq !== loadSeq) return
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.affiliates.errors', t('common.error')))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -434,5 +579,12 @@ const OverviewStat = defineComponent({
 
 onMounted(() => {
   void loadRecords()
+})
+
+onUnmounted(() => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
 })
 </script>

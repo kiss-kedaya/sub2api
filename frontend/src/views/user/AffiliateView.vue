@@ -224,6 +224,7 @@
               maxlength="32"
               class="flex-1"
               :placeholder="t('affiliate.customCodes.addPlaceholder')"
+              data-testid="affiliate-custom-code-input"
               @keyup.enter="addCode"
             />
             <UButton
@@ -259,32 +260,474 @@
           </p>
         </section>
 
-        <section class="affiliate-section rounded-lg">
-          <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.invitees.title') }}</h2>
-          <div v-if="detail.invitees.length === 0" class="mt-4 rounded-xl border border-dashed border-accented p-6 text-center text-sm text-muted">
-            {{ t('affiliate.invitees.empty') }}
-          </div>
-          <div v-else class="mt-4">
-            <DataTable
-              :columns="inviteeColumns"
-              :data="detail.invitees"
-              :sticky-first-column="false"
-              :sticky-actions-column="false"
-              row-key="user_id"
+        <section class="affiliate-section rounded-2xl" data-testid="affiliate-records-section">
+          <div class="flex flex-col gap-3 border-b border-default pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div
+              class="inline-flex w-full items-center gap-1 rounded-xl border border-default bg-elevated/70 p-1 sm:w-auto dark:bg-white/[0.04]"
+              role="tablist"
+              :aria-label="t('affiliate.records.title')"
             >
-              <template #cell-email="{ value }">
-                <span class="text-highlighted">{{ value || '-' }}</span>
+              <UButton
+                type="button"
+                role="tab"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-receipt-text"
+                :aria-selected="activeTab === 'records' ? 'true' : 'false'"
+                class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
+                :class="activeTab === 'records'
+                  ? 'bg-default text-highlighted shadow-xs ring-1 ring-black/5 hover:bg-default dark:bg-white/12 dark:text-white dark:ring-white/15 dark:hover:bg-white/12'
+                  : 'text-muted hover:bg-transparent hover:text-highlighted'"
+                data-testid="affiliate-tab-records"
+                @click="switchTab('records')"
+              >
+                <span>{{ t('affiliate.tabs.records') }}</span>
+                <span
+                  v-if="recordsLoaded"
+                  class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted dark:bg-white/10"
+                >
+                  {{ formatCount(recordsTotal) }}
+                </span>
+              </UButton>
+              <UButton
+                type="button"
+                role="tab"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-users"
+                :aria-selected="activeTab === 'invitees' ? 'true' : 'false'"
+                class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
+                :class="activeTab === 'invitees'
+                  ? 'bg-default text-highlighted shadow-xs ring-1 ring-black/5 hover:bg-default dark:bg-white/12 dark:text-white dark:ring-white/15 dark:hover:bg-white/12'
+                  : 'text-muted hover:bg-transparent hover:text-highlighted'"
+                data-testid="affiliate-tab-invitees"
+                @click="switchTab('invitees')"
+              >
+                <span>{{ t('affiliate.tabs.invitees') }}</span>
+                <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted dark:bg-white/10">
+                  {{ formatCount(detail.invitees.length) }}
+                </span>
+              </UButton>
+            </div>
+
+            <div v-if="activeTab === 'records'" class="flex items-center justify-between gap-2 sm:justify-end">
+              <p class="text-xs text-muted sm:hidden">
+                {{ t('affiliate.records.description') }}
+              </p>
+              <UButton
+                color="neutral"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-refresh-cw"
+                square
+                class="min-h-10 min-w-10 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
+                :disabled="recordsLoading"
+                :ui="{ leadingIcon: recordsLoading ? 'animate-spin motion-reduce:animate-none' : '' }"
+                :title="t('common.refresh')"
+                :aria-label="t('common.refresh')"
+                data-testid="affiliate-records-refresh"
+                @click="() => loadRebateRecords()"
+              />
+            </div>
+          </div>
+
+          <!-- Tab 1: 返利明细 -->
+          <div v-if="activeTab === 'records'" class="mt-4 space-y-4" data-testid="affiliate-records-panel">
+            <!-- Action segmented chips -->
+            <div class="flex flex-wrap items-center justify-between gap-2.5">
+              <div
+                class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-default bg-elevated/60 p-1 dark:bg-white/[0.03]"
+                role="group"
+                :aria-label="t('affiliate.records.columns.typeSource')"
+              >
+                <UButton
+                  v-for="opt in actionFilterOptions"
+                  :key="opt.value || 'all'"
+                  type="button"
+                  size="xs"
+                  :color="recordsFilters.action === opt.value ? 'primary' : 'neutral'"
+                  :variant="recordsFilters.action === opt.value ? 'solid' : 'ghost'"
+                  class="rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-150"
+                  :class="recordsFilters.action === opt.value ? 'shadow-xs' : 'text-muted hover:text-highlighted'"
+                  :aria-pressed="recordsFilters.action === opt.value ? 'true' : 'false'"
+                  :data-testid="`affiliate-action-chip-${opt.value || 'all'}`"
+                  @click="selectRecordAction(opt.value)"
+                >
+                  {{ opt.label }}
+                </UButton>
+              </div>
+              <UButton
+                v-if="hasActiveRecordsFilter"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-rotate-ccw"
+                :label="t('affiliate.records.filters.resetFilters')"
+                data-testid="affiliate-records-reset"
+                @click="resetRecordsFilters"
+              />
+            </div>
+
+            <!-- Secondary filters: search, status, date range -->
+            <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+              <SearchInput
+                v-model="recordsFilters.search"
+                class="min-w-0 flex-1 sm:max-w-xs"
+                :placeholder="t('affiliate.records.filters.searchPlaceholder')"
+                data-testid="affiliate-records-search"
+                @update:model-value="handleRecordsSearchInput"
+              />
+              <div class="w-full sm:w-36">
+                <Select
+                  v-model="recordsFilters.status"
+                  :options="statusFilterOptions"
+                  :searchable="false"
+                  :aria-label="t('affiliate.records.filters.statusAriaLabel')"
+                  data-testid="affiliate-records-status-select"
+                  @change="handleRecordsFilterChange"
+                />
+              </div>
+              <div class="flex min-w-0 items-center gap-1.5 sm:w-auto">
+                <DateRangePicker
+                  v-model:start-date="recordsFilters.start_at"
+                  v-model:end-date="recordsFilters.end_at"
+                  class="min-w-0 flex-1 sm:w-56 sm:flex-initial"
+                  trigger-class="h-10 rounded-xl max-sm:justify-start max-sm:text-sm max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                  @change="handleRecordsDateChange"
+                />
+                <UButton
+                  v-if="recordsFilters.start_at || recordsFilters.end_at"
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
+                  square
+                  icon="i-lucide-x"
+                  :title="t('affiliate.records.filters.clearDateRange')"
+                  :aria-label="t('affiliate.records.filters.clearDateRange')"
+                  data-testid="affiliate-records-clear-date"
+                  @click="clearRecordsDateRange"
+                />
+              </div>
+            </div>
+
+            <!-- Active invitee drill-down filter chip -->
+            <div
+              v-if="selectedInvitee"
+              class="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/8 px-3 py-2 text-xs text-primary dark:border-primary/30 dark:bg-primary/15"
+              data-testid="affiliate-invitee-filter-chip"
+            >
+              <UIcon name="i-lucide-user-check" class="size-3.5 shrink-0" />
+              <span class="min-w-0 flex-1 font-medium wrap-anywhere">
+                {{ t('affiliate.records.filters.filteredByInvitee', { target: selectedInviteeLabel }) }}
+              </span>
+              <UButton
+                color="primary"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-x"
+                :label="t('affiliate.records.filters.clearInviteeFilter')"
+                data-testid="affiliate-clear-invitee-filter"
+                @click="clearInviteeFilter"
+              />
+            </div>
+
+            <!-- Cold skeleton -->
+            <div
+              v-if="showRecordsSkeleton"
+              class="space-y-2.5"
+              role="status"
+              aria-busy="true"
+              :aria-label="t('common.loading')"
+              data-testid="affiliate-records-skeleton"
+            >
+              <div
+                v-for="i in 4"
+                :key="i"
+                class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60 ring ring-default"
+              ></div>
+            </div>
+
+            <!-- Error state -->
+            <UAlert
+              v-else-if="recordsError && rebateRecords.length === 0"
+              role="alert"
+              color="error"
+              variant="subtle"
+              orientation="horizontal"
+              icon="i-lucide-circle-alert"
+              :title="t('affiliate.records.loadFailed')"
+              data-testid="affiliate-records-error"
+            >
+              <template #actions>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-refresh-cw"
+                  @click="() => loadRebateRecords()"
+                >
+                  {{ t('common.refresh') }}
+                </UButton>
               </template>
-              <template #cell-username="{ value }">
-                <span class="text-default">{{ value || '-' }}</span>
-              </template>
-              <template #cell-total_rebate="{ value }">
-                <span class="font-medium tabular-nums text-success">{{ formatCurrency(value) }}</span>
-              </template>
-              <template #cell-created_at="{ value }">
-                <span class="tabular-nums text-default">{{ formatDateTime(value) || '-' }}</span>
-              </template>
-            </DataTable>
+            </UAlert>
+
+            <!-- Empty state -->
+            <div
+              v-else-if="!recordsLoading && rebateRecords.length === 0"
+              class="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-accented px-4 py-10 text-center"
+              data-testid="affiliate-records-empty"
+            >
+              <UIcon name="i-lucide-receipt-text" class="size-8 text-dimmed" />
+              <p class="text-sm text-muted">
+                {{ hasActiveRecordsFilter ? t('affiliate.records.emptyFiltered') : t('affiliate.records.empty') }}
+              </p>
+              <UButton
+                v-if="hasActiveRecordsFilter"
+                color="neutral"
+                variant="outline"
+                size="sm"
+                icon="i-lucide-rotate-ccw"
+                :label="t('affiliate.records.filters.resetFilters')"
+                @click="resetRecordsFilters"
+              />
+            </div>
+
+            <!-- Records table + custom mobile cards -->
+            <div
+              v-else
+              class="space-y-3"
+              :class="recordsLoading ? 'opacity-70 transition-opacity duration-150' : ''"
+              data-testid="affiliate-records-table"
+            >
+              <DataTable
+                :columns="rebateColumns"
+                :data="rebateRecords"
+                :sticky-first-column="false"
+                :sticky-actions-column="false"
+                row-key="id"
+              >
+                <template #cell-typeSource="{ row }">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <UBadge :color="recordActionBadgeColor(row.action)" variant="subtle" size="sm">
+                      {{ recordActionLabel(row.action) }}
+                    </UBadge>
+                    <UBadge
+                      v-if="row.action !== 'transfer' && row.source_type"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                    >
+                      {{ recordSourceLabel(row.source_type) }}
+                    </UBadge>
+                  </div>
+                </template>
+
+                <template #cell-invitee="{ row }">
+                  <div v-if="row.action === 'transfer'" class="inline-flex items-center gap-1.5 text-sm text-muted">
+                    <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-primary" />
+                    <span>{{ t('affiliate.records.selfTransferLabel') }}</span>
+                  </div>
+                  <div v-else class="min-w-0 space-y-0.5">
+                    <div class="max-w-56 truncate font-medium text-highlighted wrap-anywhere">
+                      {{ row.invitee_email || '-' }}
+                    </div>
+                    <div v-if="row.invitee_username" class="max-w-56 truncate text-xs text-muted wrap-anywhere">
+                      {{ row.invitee_username }}
+                    </div>
+                  </div>
+                </template>
+
+                <template #cell-principal="{ row }">
+                  <div v-if="row.action === 'transfer'" class="space-y-0.5 text-xs tabular-nums">
+                    <template v-if="row.snapshot_available && (row.balance_after != null || row.available_quota_after != null)">
+                      <div v-if="row.balance_after != null" class="text-highlighted">
+                        <span class="text-muted">{{ t('affiliate.records.balanceAfter') }}:</span>
+                        {{ formatCurrency(row.balance_after) }}
+                      </div>
+                      <div v-if="row.available_quota_after != null" class="text-muted">
+                        <span>{{ t('affiliate.records.availableAfter') }}:</span>
+                        {{ formatCurrency(row.available_quota_after) }}
+                      </div>
+                    </template>
+                    <span v-else class="text-dimmed">—</span>
+                  </div>
+                  <div v-else-if="row.order_amount != null && Number(row.order_amount) > 0" class="space-y-0.5 tabular-nums">
+                    <div class="font-medium text-highlighted">{{ formatCurrency(row.order_amount) }}</div>
+                    <div class="text-[11px] text-muted">{{ t('affiliate.records.principalLabel') }}</div>
+                  </div>
+                  <span v-else class="text-dimmed">—</span>
+                </template>
+
+                <template #cell-amount="{ row }">
+                  <span
+                    class="font-semibold tabular-nums"
+                    :class="recordAmountClass(row)"
+                    :data-testid="`affiliate-record-amount-${row.id}`"
+                  >
+                    {{ formatSignedRecordAmount(row) }}
+                  </span>
+                </template>
+
+                <template #cell-status="{ row }">
+                  <div class="space-y-1">
+                    <div class="inline-flex items-center gap-1">
+                      <UBadge :color="recordStatusBadgeColor(row.status)" variant="subtle" size="sm">
+                        {{ recordStatusLabel(row.status) }}
+                      </UBadge>
+                      <HelpTooltip
+                        v-if="row.status === 'frozen' && row.frozen_until"
+                        trigger="auto"
+                        :content="t('affiliate.records.frozenTooltip', { time: formatDateTime(row.frozen_until) })"
+                        :aria-label="t('affiliate.records.frozenUntilShort', { time: formatDateTime(row.frozen_until) })"
+                      />
+                    </div>
+                    <p
+                      v-if="row.status === 'frozen' && row.frozen_until"
+                      class="text-[11px] tabular-nums text-warning"
+                    >
+                      {{ t('affiliate.records.frozenUntilShort', { time: formatDateTime(row.frozen_until) }) }}
+                    </p>
+                  </div>
+                </template>
+
+                <template #cell-created_at="{ row }">
+                  <span class="tabular-nums text-xs text-muted sm:text-sm">
+                    {{ formatDateTime(row.created_at) || '-' }}
+                  </span>
+                </template>
+
+                <template #mobile-card="{ row }">
+                  <div class="space-y-2.5" :data-testid="`affiliate-record-card-${row.id}`">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <UBadge :color="recordActionBadgeColor(row.action)" variant="subtle" size="sm">
+                          {{ recordActionLabel(row.action) }}
+                        </UBadge>
+                        <UBadge
+                          v-if="row.action !== 'transfer' && row.source_type"
+                          color="neutral"
+                          variant="outline"
+                          size="xs"
+                        >
+                          {{ recordSourceLabel(row.source_type) }}
+                        </UBadge>
+                      </div>
+                      <span
+                        class="shrink-0 text-base font-semibold tabular-nums"
+                        :class="recordAmountClass(row)"
+                      >
+                        {{ formatSignedRecordAmount(row) }}
+                      </span>
+                    </div>
+
+                    <div class="space-y-1.5 rounded-lg bg-elevated/45 px-3 py-2 text-xs">
+                      <div class="flex items-start justify-between gap-3">
+                        <span class="shrink-0 text-muted">{{ t('affiliate.records.columns.invitee') }}</span>
+                        <div v-if="row.action === 'transfer'" class="min-w-0 text-right text-default">
+                          {{ t('affiliate.records.selfTransferLabel') }}
+                        </div>
+                        <div v-else class="min-w-0 text-right wrap-anywhere">
+                          <div class="font-medium text-highlighted">{{ row.invitee_email || '-' }}</div>
+                          <div v-if="row.invitee_username" class="text-[11px] text-muted">{{ row.invitee_username }}</div>
+                        </div>
+                      </div>
+
+                      <div class="flex items-start justify-between gap-3">
+                        <span class="shrink-0 text-muted">{{ t('affiliate.records.columns.principal') }}</span>
+                        <div v-if="row.action === 'transfer'" class="min-w-0 text-right tabular-nums">
+                          <template v-if="row.snapshot_available && (row.balance_after != null || row.available_quota_after != null)">
+                            <div v-if="row.balance_after != null" class="text-highlighted">
+                              {{ t('affiliate.records.balanceAfter') }}: {{ formatCurrency(row.balance_after) }}
+                            </div>
+                            <div v-if="row.available_quota_after != null" class="text-[11px] text-muted">
+                              {{ t('affiliate.records.availableAfter') }}: {{ formatCurrency(row.available_quota_after) }}
+                            </div>
+                          </template>
+                          <span v-else class="text-dimmed">—</span>
+                        </div>
+                        <span
+                          v-else-if="row.order_amount != null && Number(row.order_amount) > 0"
+                          class="font-medium tabular-nums text-highlighted"
+                        >
+                          {{ formatCurrency(row.order_amount) }}
+                        </span>
+                        <span v-else class="text-dimmed">—</span>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <UBadge :color="recordStatusBadgeColor(row.status)" variant="subtle" size="xs">
+                          {{ recordStatusLabel(row.status) }}
+                        </UBadge>
+                        <span
+                          v-if="row.status === 'frozen' && row.frozen_until"
+                          class="text-[11px] tabular-nums text-warning"
+                        >
+                          {{ t('affiliate.records.frozenUntilShort', { time: formatDateTime(row.frozen_until) }) }}
+                        </span>
+                      </div>
+                      <span class="text-[11px] tabular-nums text-muted">
+                        {{ formatDateTime(row.created_at) || '-' }}
+                      </span>
+                    </div>
+                  </div>
+                </template>
+              </DataTable>
+
+              <Pagination
+                v-if="recordsTotal > 0"
+                :page="recordsPagination.page"
+                :total="recordsTotal"
+                :page-size="recordsPagination.page_size"
+                @update:page="handleRecordsPageChange"
+                @update:pageSize="handleRecordsPageSizeChange"
+              />
+            </div>
+          </div>
+
+          <!-- Tab 2: 邀请记录 -->
+          <div v-else class="mt-4" data-testid="affiliate-invitees-panel">
+            <div v-if="detail.invitees.length === 0" class="rounded-xl border border-dashed border-accented p-6 text-center text-sm text-muted">
+              {{ t('affiliate.invitees.empty') }}
+            </div>
+            <div v-else>
+              <DataTable
+                :columns="inviteeColumns"
+                :data="detail.invitees"
+                :sticky-first-column="false"
+                :sticky-actions-column="false"
+                row-key="user_id"
+              >
+                <template #cell-email="{ value }">
+                  <span class="text-highlighted wrap-anywhere">{{ value || '-' }}</span>
+                </template>
+                <template #cell-username="{ value }">
+                  <span class="text-default wrap-anywhere">{{ value || '-' }}</span>
+                </template>
+                <template #cell-total_rebate="{ value }">
+                  <span class="font-medium tabular-nums text-success">{{ formatCurrency(value) }}</span>
+                </template>
+                <template #cell-created_at="{ value }">
+                  <span class="tabular-nums text-default">{{ formatDateTime(value) || '-' }}</span>
+                </template>
+                <template #cell-actions="{ row }">
+                  <div class="flex justify-end">
+                    <UButton
+                      color="primary"
+                      variant="ghost"
+                      size="xs"
+                      trailing-icon="i-lucide-arrow-right"
+                      :label="t('affiliate.records.viewInviteeRecords')"
+                      :data-testid="`invitee-view-rebates-${row.user_id}`"
+                      @click="drillDownInvitee(row)"
+                    />
+                  </div>
+                </template>
+              </DataTable>
+            </div>
           </div>
         </section>
       </template>
@@ -318,15 +761,29 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import type { Column } from '@/components/common/types'
 import userAPI from '@/api/user'
-import type { UserAffiliateCode, UserAffiliateDetail } from '@/types'
+import type {
+  AffiliateInvitee,
+  AffiliateRecordAction,
+  AffiliateRecordSourceType,
+  AffiliateRecordStatus,
+  UserAffiliateCode,
+  UserAffiliateDetail,
+  UserAffiliateRecord,
+  UserAffiliateRecordsResponse,
+} from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
@@ -341,13 +798,18 @@ import {
 import { formatCurrency, formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
+type AffiliateTab = 'records' | 'invitees'
+type BadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
+
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const { copyToClipboard } = useClipboard()
 
 const AFFILIATE_CACHE_KEY = 'user:affiliate:detail'
+const AFFILIATE_RECORDS_CACHE_KEY = 'user:affiliate:records:default'
 const cachedDetail = getViewCache<UserAffiliateDetail>(AFFILIATE_CACHE_KEY)
+const cachedRecords = getViewCache<UserAffiliateRecordsResponse>(AFFILIATE_RECORDS_CACHE_KEY)
 
 const loading = ref(!cachedDetail)
 const loadError = ref(false)
@@ -363,12 +825,90 @@ const deletingId = ref<number | null>(null)
 const copyingId = ref<string | null>(null)
 const pendingDelete = ref<UserAffiliateCode | null>(null)
 
+const activeTab = ref<AffiliateTab>('records')
+const rebateRecords = ref<UserAffiliateRecord[]>(cachedRecords?.items ?? [])
+const recordsTotal = ref(cachedRecords?.total ?? 0)
+const recordsLoaded = ref(Boolean(cachedRecords))
+const recordsLoading = ref(!cachedRecords)
+const recordsError = ref(false)
+const showRecordsSkeleton = useDelayedLoading(recordsLoading, {
+  delayMs: 180,
+  hasData: () => rebateRecords.value.length > 0,
+})
+const recordsPagination = reactive({
+  page: cachedRecords?.page ?? 1,
+  page_size: cachedRecords?.page_size ?? 20,
+})
+const recordsFilters = reactive<{
+  action: AffiliateRecordAction | ''
+  status: AffiliateRecordStatus | ''
+  search: string
+  start_at: string
+  end_at: string
+  source_user_id: number | null
+}>({
+  action: '',
+  status: '',
+  search: '',
+  start_at: '',
+  end_at: '',
+  source_user_id: null,
+})
+const selectedInvitee = ref<AffiliateInvitee | null>(null)
+let recordsLoadSeq = 0
+let recordsSearchTimer: ReturnType<typeof setTimeout> | null = null
+
 const inviteeColumns = computed<Column[]>(() => [
   { key: 'email', label: t('affiliate.invitees.columns.email') },
   { key: 'username', label: t('affiliate.invitees.columns.username') },
   { key: 'total_rebate', label: t('affiliate.invitees.columns.rebate') },
   { key: 'created_at', label: t('affiliate.invitees.columns.joinedAt') },
+  { key: 'actions', label: t('affiliate.invitees.columns.actions'), class: 'text-right' },
 ])
+
+const rebateColumns = computed<Column[]>(() => [
+  { key: 'typeSource', label: t('affiliate.records.columns.typeSource') },
+  { key: 'invitee', label: t('affiliate.records.columns.invitee') },
+  { key: 'principal', label: t('affiliate.records.columns.principal') },
+  { key: 'amount', label: t('affiliate.records.columns.amount') },
+  { key: 'status', label: t('affiliate.records.columns.status') },
+  { key: 'created_at', label: t('affiliate.records.columns.createdAt') },
+])
+
+const actionFilterOptions = computed<Array<{ value: AffiliateRecordAction | ''; label: string }>>(() => [
+  { value: '', label: t('affiliate.records.actions.all') },
+  { value: 'accrue', label: t('affiliate.records.actions.accrue') },
+  { value: 'transfer', label: t('affiliate.records.actions.transfer') },
+  { value: 'refund_reversal', label: t('affiliate.records.actions.refund_reversal') },
+])
+
+const statusFilterOptions = computed<Array<{ value: AffiliateRecordStatus | ''; label: string }>>(() => [
+  { value: '', label: t('affiliate.records.statuses.all') },
+  { value: 'available', label: t('affiliate.records.statuses.available') },
+  { value: 'frozen', label: t('affiliate.records.statuses.frozen') },
+  { value: 'transferred', label: t('affiliate.records.statuses.transferred') },
+  { value: 'reversed', label: t('affiliate.records.statuses.reversed') },
+])
+
+const hasActiveRecordsFilter = computed(() =>
+  Boolean(
+    recordsFilters.action ||
+    recordsFilters.status ||
+    recordsFilters.search.trim() ||
+    recordsFilters.start_at ||
+    recordsFilters.end_at ||
+    recordsFilters.source_user_id,
+  ),
+)
+
+const selectedInviteeLabel = computed(() => {
+  if (!selectedInvitee.value) return ''
+  return (
+    selectedInvitee.value.email ||
+    selectedInvitee.value.username ||
+    `#${selectedInvitee.value.user_id}`
+  )
+})
 
 const customCodes = computed<UserAffiliateCode[]>(() => detail.value?.custom_codes ?? [])
 const customCodeQuota = computed(() => detail.value?.custom_code_quota ?? { max: 9, used: 0, limit: 9 })
@@ -399,6 +939,187 @@ const formattedRebateRate = computed(() => {
 
 function formatCount(value: number): string {
   return value.toLocaleString()
+}
+
+function userTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+function isDefaultRecordsQuery(): boolean {
+  return (
+    recordsPagination.page === 1 &&
+    recordsPagination.page_size === 20 &&
+    !hasActiveRecordsFilter.value
+  )
+}
+
+function recordActionLabel(action: AffiliateRecordAction): string {
+  return t(`affiliate.records.actions.${action}`)
+}
+
+function recordActionBadgeColor(action: AffiliateRecordAction): BadgeColor {
+  if (action === 'accrue') return 'success'
+  if (action === 'transfer') return 'primary'
+  return 'error'
+}
+
+function recordSourceLabel(sourceType: AffiliateRecordSourceType): string {
+  return t(`affiliate.records.sources.${sourceType}`)
+}
+
+function recordStatusLabel(status: AffiliateRecordStatus): string {
+  return t(`affiliate.records.statuses.${status}`)
+}
+
+function recordStatusBadgeColor(status: AffiliateRecordStatus): BadgeColor {
+  if (status === 'available') return 'success'
+  if (status === 'frozen') return 'warning'
+  if (status === 'reversed') return 'error'
+  return 'neutral'
+}
+
+function recordAmountClass(row: UserAffiliateRecord): string {
+  if (row.action === 'accrue' && Number(row.amount) >= 0) return 'text-success'
+  if (row.action === 'transfer') return 'text-primary'
+  return 'text-error'
+}
+
+function formatSignedRecordAmount(row: UserAffiliateRecord): string {
+  const numeric = Number(row.amount || 0)
+  const absFormatted = formatCurrency(Math.abs(numeric))
+  if (row.action === 'accrue' && numeric >= 0) return `+${absFormatted}`
+  return `-${absFormatted}`
+}
+
+function switchTab(tab: AffiliateTab): void {
+  activeTab.value = tab
+}
+
+async function loadRebateRecords(silent = false): Promise<void> {
+  if (typeof userAPI.getAffiliateRecords !== 'function') {
+    recordsLoading.value = false
+    recordsLoaded.value = true
+    return
+  }
+  const isSilent = silent === true
+  const seq = ++recordsLoadSeq
+  const cacheGen = getViewCacheGeneration()
+  const cacheable = isDefaultRecordsQuery()
+  if (!isSilent) {
+    recordsLoading.value = true
+  }
+  recordsError.value = false
+  try {
+    const next = await userAPI.getAffiliateRecords({
+      page: recordsPagination.page,
+      page_size: recordsPagination.page_size,
+      action: recordsFilters.action || undefined,
+      status: recordsFilters.status || undefined,
+      source_user_id: recordsFilters.source_user_id ?? undefined,
+      search: recordsFilters.search.trim() || undefined,
+      start_at: recordsFilters.start_at || undefined,
+      end_at: recordsFilters.end_at || undefined,
+      timezone: recordsFilters.start_at || recordsFilters.end_at ? userTimezone() : undefined,
+    })
+    if (seq !== recordsLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    rebateRecords.value = next.items ?? []
+    recordsTotal.value = next.total ?? 0
+    recordsLoaded.value = true
+    if (cacheable) {
+      setViewCache(AFFILIATE_RECORDS_CACHE_KEY, next, { generation: cacheGen })
+    }
+  } catch (error) {
+    if (seq !== recordsLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (rebateRecords.value.length === 0) {
+      recordsError.value = true
+    }
+    if (!isSilent || rebateRecords.value.length === 0) {
+      appStore.showError(extractApiErrorMessage(error, t('affiliate.records.loadFailed')))
+    }
+  } finally {
+    if (seq === recordsLoadSeq && !isSilent) {
+      recordsLoading.value = false
+    }
+  }
+}
+
+function selectRecordAction(action: AffiliateRecordAction | ''): void {
+  if (recordsFilters.action === action) return
+  recordsFilters.action = action
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function handleRecordsFilterChange(): void {
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function handleRecordsSearchInput(): void {
+  if (recordsSearchTimer) clearTimeout(recordsSearchTimer)
+  recordsSearchTimer = setTimeout(() => {
+    recordsPagination.page = 1
+    void loadRebateRecords()
+  }, 250)
+}
+
+function handleRecordsDateChange(): void {
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function clearRecordsDateRange(): void {
+  recordsFilters.start_at = ''
+  recordsFilters.end_at = ''
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function drillDownInvitee(invitee: AffiliateInvitee): void {
+  selectedInvitee.value = invitee
+  recordsFilters.source_user_id = invitee.user_id
+  recordsFilters.action = ''
+  recordsPagination.page = 1
+  activeTab.value = 'records'
+  void loadRebateRecords()
+}
+
+function clearInviteeFilter(): void {
+  selectedInvitee.value = null
+  recordsFilters.source_user_id = null
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function resetRecordsFilters(): void {
+  if (recordsSearchTimer) {
+    clearTimeout(recordsSearchTimer)
+    recordsSearchTimer = null
+  }
+  recordsFilters.action = ''
+  recordsFilters.status = ''
+  recordsFilters.search = ''
+  recordsFilters.start_at = ''
+  recordsFilters.end_at = ''
+  recordsFilters.source_user_id = null
+  selectedInvitee.value = null
+  recordsPagination.page = 1
+  void loadRebateRecords()
+}
+
+function handleRecordsPageChange(page: number): void {
+  recordsPagination.page = page
+  void loadRebateRecords()
+}
+
+function handleRecordsPageSizeChange(size: number): void {
+  recordsPagination.page_size = size
+  recordsPagination.page = 1
+  void loadRebateRecords()
 }
 
 async function loadAffiliateDetail(silent = false): Promise<void> {
@@ -500,6 +1221,7 @@ async function transferQuota(): Promise<void> {
     appStore.showSuccess(t('affiliate.transfer.success', { amount: formatCurrency(resp.transferred_quota) }))
     await Promise.all([
       loadAffiliateDetail(true),
+      loadRebateRecords(true),
       authStore.refreshUser({ force: true }).catch(() => undefined),
     ])
   } catch (error) {
@@ -511,6 +1233,14 @@ async function transferQuota(): Promise<void> {
 
 onMounted(() => {
   void loadAffiliateDetail(Boolean(cachedDetail))
+  void loadRebateRecords(Boolean(cachedRecords))
+})
+
+onUnmounted(() => {
+  if (recordsSearchTimer) {
+    clearTimeout(recordsSearchTimer)
+    recordsSearchTimer = null
+  }
 })
 </script>
 

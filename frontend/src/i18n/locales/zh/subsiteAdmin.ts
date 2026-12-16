@@ -1874,7 +1874,67 @@ export default {
     dialogSave: '保存覆盖比例',
     clearConfirm: '确认清除 {email} 的专属邀请返利覆盖？',
     savedSuccess: '用户专属邀请返利比例已保存',
-    clearedSuccess: '已清除用户专属邀请返利比例'
+    clearedSuccess: '已清除用户专属邀请返利比例',
+    tabs: {
+      overrides: '下级用户覆盖',
+      records: '站内返利明细'
+    },
+    records: {
+      title: '站内返利明细',
+      description: '查看本分站邀请返利的入账、退款回扣及平台与站长超额补贴分摊对账明细。',
+      summary: {
+        totalAccrued: '筛选内累计入账',
+        platformShare: '平台承担净额',
+        ownerExcessShare: '站长承担净额',
+        totalReversed: '筛选内退款回扣',
+        ownerDeductBreakdown: '分润 {commission} · 余额 {balance}'
+      },
+      actions: {
+        all: '全部类型',
+        accrue: '返利入账',
+        refund_reversal: '退款回扣'
+      },
+      sources: {
+        all: '全部来源',
+        payment_order: '在线充值',
+        redeem_code: '余额兑换码',
+        sub_user_transfer: '余额划转',
+        adjustment: '返利调整'
+      },
+      statuses: {
+        all: '全部状态',
+        available: '已入账',
+        frozen: '冻结中',
+        reversed: '已回扣'
+      },
+      filters: {
+        searchPlaceholder: '搜索邀请人或被邀请人邮箱、用户名...',
+        actionAriaLabel: '按返利类型筛选',
+        sourceAriaLabel: '按返利来源筛选',
+        statusAriaLabel: '按返利状态筛选',
+        clearDateRange: '清除日期',
+        resetFilters: '重置筛选'
+      },
+      columns: {
+        inviter: '邀请人',
+        invitee: '被邀请人',
+        typeSource: '类型与来源',
+        principal: '关联本金',
+        rebateAmount: '返利总额',
+        fundingSplit: '承担拆分',
+        status: '状态',
+        createdAt: '时间'
+      },
+      platformShareLabel: '平台承担',
+      ownerShareLabel: '站长承担',
+      commissionDeductedShort: '分润',
+      balanceDeductedShort: '余额',
+      frozenUntilShort: '冻结至 {time}',
+      frozenTooltip: '该笔返利预计将于 {time} 自动解冻为可转额度',
+      empty: '暂无站内返利明细记录',
+      emptyFiltered: '当前筛选条件下没有匹配的站内返利记录',
+      loadFailed: '加载站内返利明细失败'
+    }
   },
   selfOperated: {
     subtabs: {

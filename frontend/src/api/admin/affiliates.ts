@@ -27,6 +27,9 @@ export interface ListAffiliateRecordsParams {
   page?: number
   page_size?: number
   search?: string
+  action?: string
+  source_type?: string
+  status?: string
   start_at?: string
   end_at?: string
   sort_by?: string
@@ -47,6 +50,14 @@ export interface AffiliateInviteRecord {
 }
 
 export interface AffiliateRebateRecord {
+  id?: number
+  action?: 'accrue' | 'refund_reversal'
+  source_type?: 'payment_order' | 'redeem_code' | 'sub_user_transfer' | 'adjustment'
+  status?: 'frozen' | 'available' | 'reversed'
+  frozen_until?: string | null
+  subsite_id?: number | null
+  platform_amount?: number
+  subsite_owner_excess_amount?: number
   order_id: number
   out_trade_no: string
   inviter_id: number
@@ -191,6 +202,9 @@ function recordParams(params: ListAffiliateRecordsParams = {}) {
     page: params.page ?? 1,
     page_size: params.page_size ?? 20,
     search: params.search ?? '',
+    action: params.action || undefined,
+    source_type: params.source_type || undefined,
+    status: params.status || undefined,
     start_at: params.start_at || undefined,
     end_at: params.end_at || undefined,
     sort_by: params.sort_by || undefined,

@@ -462,7 +462,17 @@ describe('local demo API contracts', () => {
         items: [], has_more: false, page: 2, page_size: 20, retention_days: 7,
       })
       expect(api.handle('GET', '/api/v1/admin/affiliates/invites', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/affiliates/rebates', query())).toMatchObject({ items: [], total: 0 })
+      const adminRebates = api.handle('GET', '/api/v1/admin/affiliates/rebates', query()) as {
+        items: Array<{ action: string; source_type: string; order_id: number }>
+        total: number
+      }
+      expect(adminRebates.total).toBeGreaterThanOrEqual(4)
+      expect(adminRebates.items.some((item) => item.order_id === 0 && item.source_type === 'redeem_code')).toBe(true)
+      expect(
+        (api.handle('GET', '/api/v1/admin/affiliates/rebates', query('action=refund_reversal')) as { items: Array<{ action: string }> }).items.every(
+          (item) => item.action === 'refund_reversal',
+        ),
+      ).toBe(true)
       expect(api.handle('GET', '/api/v1/admin/affiliates/transfers', query())).toMatchObject({ items: [], total: 0 })
 
       expect(fetchSpy).not.toHaveBeenCalled()
@@ -1132,6 +1142,43 @@ describe('local custom usage fixtures', () => {
     expect(affCfg.enabled).toBe(true)
     expect(api.handle('PUT', '/api/v1/subsite-admin/affiliate-config', query(), { enabled: true, rate_percent: 6.5 })).toMatchObject({ rate_percent: 6.5 })
     expect(api.handle('PUT', '/api/v1/subsite-admin/users/910001/affiliate-rate', query(), { rate_percent: 9 })).toMatchObject({ rate_percent: 9 })
+    const subsiteRecords = api.handle('GET', '/api/v1/subsite-admin/affiliate-records', query()) as {
+      items: Array<{ id: number; action: string; platform_amount: number; subsite_owner_excess_amount: number; rebate_amount: number }>
+      total: number
+      summary: { total_accrued: number; total_reversed: number; platform_amount: number; subsite_owner_excess_amount: number }
+    }
+    expect(subsiteRecords.total).toBeGreaterThanOrEqual(5)
+    expect(JSON.stringify(subsiteRecords)).not.toMatch(/kedaya|sub2api/i)
+    for (const item of subsiteRecords.items) {
+      expect(Number((item.platform_amount + item.subsite_owner_excess_amount).toFixed(2))).toBe(
+        Number(item.rebate_amount.toFixed(2)),
+      )
+    }
+    expect(subsiteRecords.summary.total_accrued).toBeGreaterThan(0)
+    expect(subsiteRecords.summary.total_reversed).toBeGreaterThan(0)
+
+    const userRecords = api.handle('GET', '/api/v1/user/aff/records', query()) as {
+      items: Array<{ id: number; action: string; source_type: string; status: string; amount: number; source_user_id?: number | null }>
+      total: number
+      summary: { total_accrued: number; total_transferred: number; total_reversed: number }
+    }
+    expect(userRecords.total).toBeGreaterThanOrEqual(6)
+    expect(JSON.stringify(userRecords)).not.toMatch(/kedaya|sub2api|out_trade_no|pay_amount|platform_amount/i)
+    const filteredByInvitee = api.handle('GET', '/api/v1/user/aff/records', query('source_user_id=900101')) as {
+      items: Array<{ source_user_id?: number | null }>
+    }
+    expect(filteredByInvitee.items.length).toBeGreaterThan(0)
+    expect(filteredByInvitee.items.every((item) => item.source_user_id === 900101)).toBe(true)
+    expect(() => api.handle('GET', '/api/v1/user/aff/records', query('action=invalid_enum'))).toThrow()
+    const beforeTransferTotal = userRecords.total
+    api.handle('POST', '/api/v1/user/aff/transfer', query(), {})
+    const afterTransfer = api.handle('GET', '/api/v1/user/aff/records', query()) as {
+      items: Array<{ action: string; amount: number; snapshot_available: boolean }>
+      total: number
+    }
+    expect(afterTransfer.total).toBe(beforeTransferTotal + 1)
+    expect(afterTransfer.items[0]).toMatchObject({ action: 'transfer', snapshot_available: true })
+    expect(afterTransfer.items[0].amount).toBeLessThan(0)
 
     const createdAcc = api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts', query(), {
       name: 'Mock Anthropic',

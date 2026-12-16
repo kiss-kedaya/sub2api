@@ -338,7 +338,33 @@ export default {
         historyQuotaAfter: '提取后历史返利',
         invitedAt: '邀请时间',
         rebatedAt: '返利时间',
-        transferredAt: '提取时间'
+        transferredAt: '提取时间',
+        typeSource: '类型与来源',
+        rebateStatus: '返利状态',
+        noOrder: '无关联订单',
+        frozenUntilShort: '冻结至 {time}',
+        frozenTooltip: '预计将于 {time} 自动解冻',
+        actionFilterLabel: '类型筛选',
+        sourceFilterLabel: '来源筛选',
+        statusFilterLabel: '状态筛选',
+        actions: {
+          all: '全部类型',
+          accrue: '返利入账',
+          refund_reversal: '退款回扣'
+        },
+        sources: {
+          all: '全部来源',
+          payment_order: '在线充值',
+          redeem_code: '余额兑换码',
+          sub_user_transfer: '余额划转',
+          adjustment: '返利调整'
+        },
+        statuses: {
+          all: '全部状态',
+          available: '已入账',
+          frozen: '冻结中',
+          reversed: '已回扣'
+        }
       },
       overview: {
         title: '用户返利概览',

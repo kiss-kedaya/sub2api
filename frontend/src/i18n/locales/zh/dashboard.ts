@@ -1178,14 +1178,70 @@ export default {
       empty: '当前没有可转入额度',
       success: '已转入余额：{amount}'
     },
+    tabs: {
+      records: '返利明细',
+      invitees: '邀请记录'
+    },
+    records: {
+      title: '返利明细',
+      description: '查看每一笔返利入账、转入余额与退款回扣流水',
+      actions: {
+        all: '全部',
+        accrue: '返利入账',
+        transfer: '转入余额',
+        refund_reversal: '退款回扣'
+      },
+      sources: {
+        payment_order: '在线充值',
+        redeem_code: '余额兑换码',
+        sub_user_transfer: '余额划转',
+        adjustment: '返利调整',
+        transfer: '转入余额'
+      },
+      statuses: {
+        all: '全部状态',
+        available: '已入账',
+        frozen: '冻结中',
+        transferred: '已转出',
+        reversed: '已回扣'
+      },
+      filters: {
+        searchPlaceholder: '搜索被邀请人邮箱或用户名...',
+        statusAriaLabel: '按返利状态筛选',
+        clearDateRange: '清除日期',
+        filteredByInvitee: '仅看被邀请人：{target}',
+        clearInviteeFilter: '清除筛选',
+        resetFilters: '重置筛选'
+      },
+      columns: {
+        typeSource: '类型与来源',
+        invitee: '被邀请人',
+        principal: '关联本金 / 变动快照',
+        amount: '返利变动',
+        status: '状态',
+        createdAt: '时间'
+      },
+      selfTransferLabel: '转入本人账户余额',
+      principalLabel: '充值本金',
+      balanceAfter: '转后余额',
+      availableAfter: '转后可用',
+      snapshotUnavailable: '无变动快照',
+      frozenUntilShort: '预计 {time} 解冻',
+      frozenTooltip: '该笔返利处于冻结期，预计将于 {time} 自动解冻为可转额度',
+      empty: '暂无返利明细记录',
+      emptyFiltered: '当前筛选条件下没有匹配的返利记录',
+      loadFailed: '加载返利明细失败',
+      viewInviteeRecords: '查看返利'
+    },
     invitees: {
       title: '已邀请用户',
       empty: '暂无邀请记录',
       columns: {
         email: '邮箱',
         username: '用户名',
-        rebate: '返利明细',
-        joinedAt: '注册时间'
+        rebate: '累计返利',
+        joinedAt: '注册时间',
+        actions: '操作'
       }
     },
     customCodes: {

@@ -2,6 +2,7 @@ import type { AdminUsageLog, Group, UpstreamBillingProbeResult, User } from '../
 import type { Channel, ModelDefaultPricing } from '../src/api/admin/channels'
 import type {
   SubsiteAffiliateConfig,
+  SubsiteAffiliateRecord,
   SubsiteAffiliateUserRate,
   SubsiteAnnouncement,
   SubsiteAuditLogItem,
@@ -534,6 +535,129 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     { id: 910001, email: 'sub-user-1@example.test', username: '分站下级一', status: 'active', balance_disabled: false, balance: 106.0, total_spent: 120.4, total_recharged: 146.4, total_requests: 842, allowed_groups: null, group_rates: { [subsiteGroups[0]?.group_id ?? 1]: 1.2 }, api_keys_count: 1, last_active_at: at(-30 * MIN_MS), created_at: at(-14 * DAY) },
     { id: 910002, email: 'sub-user-2@example.test', username: '分站下级二', status: 'active', balance_disabled: false, balance: 18.2, total_spent: 45.8, total_recharged: 54.0, total_requests: 310, allowed_groups: [subsiteGroups[0]?.group_id ?? 1], group_rates: {}, api_keys_count: 1, last_active_at: at(-2 * HOUR_MS), created_at: at(-6 * DAY) },
     { id: 910003, email: 'sub-card-user@example.test', username: '卡密用户三', status: 'active', balance_disabled: true, balance: 1.0, total_spent: 0, total_recharged: 1.0, total_requests: 0, allowed_groups: null, group_rates: {}, api_keys_count: 1, last_active_at: at(-HOUR_MS), created_at: at(-2 * DAY) },
+  ]
+
+  const subsiteAffiliateRecords: SubsiteAffiliateRecord[] = [
+    {
+      id: 960106,
+      action: 'accrue',
+      source_type: 'payment_order',
+      status: 'frozen',
+      inviter_id: 910001,
+      inviter_email: 'sub-user-1@example.test',
+      inviter_username: '分站下级一',
+      invitee_id: 910002,
+      invitee_email: 'sub-user-2@example.test',
+      invitee_username: '分站下级二',
+      principal_amount: 100,
+      rebate_amount: 8,
+      platform_amount: 3,
+      subsite_owner_excess_amount: 5,
+      owner_commission_deducted: 5,
+      owner_balance_deducted: 0,
+      frozen_until: at(5 * DAY),
+      created_at: at(-1 * DAY),
+    },
+    {
+      id: 960105,
+      action: 'accrue',
+      source_type: 'payment_order',
+      status: 'available',
+      inviter_id: 910001,
+      inviter_email: 'sub-user-1@example.test',
+      inviter_username: '分站下级一',
+      invitee_id: 910002,
+      invitee_email: 'sub-user-2@example.test',
+      invitee_username: '分站下级二',
+      principal_amount: 60,
+      rebate_amount: 9,
+      platform_amount: 1.8,
+      subsite_owner_excess_amount: 7.2,
+      owner_commission_deducted: 4,
+      owner_balance_deducted: 3.2,
+      frozen_until: null,
+      created_at: at(-4 * DAY),
+    },
+    {
+      id: 960104,
+      action: 'accrue',
+      source_type: 'redeem_code',
+      status: 'available',
+      inviter_id: 910002,
+      inviter_email: 'sub-user-2@example.test',
+      inviter_username: '分站下级二',
+      invitee_id: 910003,
+      invitee_email: 'sub-card-user@example.test',
+      invitee_username: '卡密用户三',
+      principal_amount: 40,
+      rebate_amount: 3.2,
+      platform_amount: 1.2,
+      subsite_owner_excess_amount: 2,
+      owner_commission_deducted: 2,
+      owner_balance_deducted: 0,
+      frozen_until: null,
+      created_at: at(-7 * DAY),
+    },
+    {
+      id: 960103,
+      action: 'accrue',
+      source_type: 'sub_user_transfer',
+      status: 'available',
+      inviter_id: 910001,
+      inviter_email: 'sub-user-1@example.test',
+      inviter_username: '分站下级一',
+      invitee_id: 910003,
+      invitee_email: 'sub-card-user@example.test',
+      invitee_username: '卡密用户三',
+      principal_amount: 80,
+      rebate_amount: 6.4,
+      platform_amount: 2.4,
+      subsite_owner_excess_amount: 4,
+      owner_commission_deducted: 4,
+      owner_balance_deducted: 0,
+      frozen_until: null,
+      created_at: at(-10 * DAY),
+    },
+    {
+      id: 960102,
+      action: 'refund_reversal',
+      source_type: 'payment_order',
+      status: 'reversed',
+      inviter_id: 910001,
+      inviter_email: 'sub-user-1@example.test',
+      inviter_username: '分站下级一',
+      invitee_id: 910002,
+      invitee_email: 'sub-user-2@example.test',
+      invitee_username: '分站下级二',
+      principal_amount: 30,
+      rebate_amount: -2.4,
+      platform_amount: -0.9,
+      subsite_owner_excess_amount: -1.5,
+      owner_commission_deducted: -1.5,
+      owner_balance_deducted: 0,
+      frozen_until: null,
+      created_at: at(-12 * DAY),
+    },
+    {
+      id: 960101,
+      action: 'refund_reversal',
+      source_type: 'adjustment',
+      status: 'reversed',
+      inviter_id: 910002,
+      inviter_email: 'sub-user-2@example.test',
+      inviter_username: '分站下级二',
+      invitee_id: 910003,
+      invitee_email: 'sub-card-user@example.test',
+      invitee_username: '卡密用户三',
+      principal_amount: null,
+      rebate_amount: -1.2,
+      platform_amount: -0.45,
+      subsite_owner_excess_amount: -0.75,
+      owner_commission_deducted: -0.75,
+      owner_balance_deducted: 0,
+      frozen_until: null,
+      created_at: at(-15 * DAY),
+    },
   ]
 
   const userBonusBalances = new Map<number, number>([[910001, 0], [910002, 12.5], [910003, 0]])
@@ -3945,6 +4069,84 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             return true
           })
         return clone(paginate(rows, query))
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/affiliate-records') {
+        const rawAction = (query.get('action') || '').trim()
+        const rawSource = (query.get('source_type') || '').trim()
+        const rawStatus = (query.get('status') || '').trim()
+        const action = rawAction === 'all' ? '' : rawAction
+        const sourceType = rawSource === 'all' ? '' : rawSource
+        const status = rawStatus === 'all' ? '' : rawStatus
+        if (action && !['accrue', 'refund_reversal'].includes(action)) {
+          throw new PreviewError(400, 'Invalid action', 'INVALID_ACTION')
+        }
+        if (sourceType && !['payment_order', 'redeem_code', 'sub_user_transfer', 'adjustment'].includes(sourceType)) {
+          throw new PreviewError(400, 'Invalid source_type', 'INVALID_SOURCE_TYPE')
+        }
+        if (status && !['frozen', 'available', 'reversed'].includes(status)) {
+          throw new PreviewError(400, 'Invalid status', 'INVALID_STATUS')
+        }
+        const search = (query.get('search') || '').trim().toLowerCase()
+        const startAt = (query.get('start_at') || '').trim()
+        const endAt = (query.get('end_at') || '').trim()
+        const startMs = startAt ? Date.parse(startAt.includes('T') ? startAt : `${startAt}T00:00:00Z`) : Number.NaN
+        const endMs = endAt ? Date.parse(endAt.includes('T') ? endAt : `${endAt}T23:59:59.999Z`) : Number.NaN
+        const filtered = subsiteAffiliateRecords.filter((item) => {
+          if (action && item.action !== action) return false
+          if (sourceType && item.source_type !== sourceType) return false
+          if (status && item.status !== status) return false
+          if (search) {
+            const hay = `${item.inviter_email} ${item.inviter_username} ${item.inviter_id} ${item.invitee_email} ${item.invitee_username} ${item.invitee_id}`.toLowerCase()
+            if (!hay.includes(search)) return false
+          }
+          const ts = Date.parse(item.created_at)
+          if (Number.isFinite(startMs) && ts < startMs) return false
+          if (Number.isFinite(endMs) && ts > endMs) return false
+          return true
+        })
+        const sortBy = (query.get('sort_by') || 'created_at').trim()
+        const sortOrder = (query.get('sort_order') || 'desc').trim().toLowerCase() === 'asc' ? 1 : -1
+        const sorted = [...filtered].sort((a, b) => {
+          const val = (r: SubsiteAffiliateRecord): number => {
+            if (sortBy === 'rebate_amount') return r.rebate_amount
+            if (sortBy === 'principal_amount') return r.principal_amount ?? 0
+            if (sortBy === 'platform_amount') return r.platform_amount
+            if (sortBy === 'subsite_owner_excess_amount') return r.subsite_owner_excess_amount
+            if (sortBy === 'frozen_until') return r.frozen_until ? Date.parse(r.frozen_until) : 0
+            return Date.parse(r.created_at)
+          }
+          return (val(a) - val(b)) * sortOrder
+        })
+        const summary = filtered.reduce(
+          (acc, r) => {
+            if (r.action === 'accrue') acc.total_accrued += Math.abs(r.rebate_amount)
+            else acc.total_reversed += Math.abs(r.rebate_amount)
+            acc.platform_amount += r.platform_amount
+            acc.subsite_owner_excess_amount += r.subsite_owner_excess_amount
+            acc.owner_commission_deducted += r.owner_commission_deducted
+            acc.owner_balance_deducted += r.owner_balance_deducted
+            return acc
+          },
+          {
+            total_accrued: 0,
+            total_reversed: 0,
+            platform_amount: 0,
+            subsite_owner_excess_amount: 0,
+            owner_commission_deducted: 0,
+            owner_balance_deducted: 0,
+          },
+        )
+        return clone({
+          ...paginate(sorted, query),
+          summary: {
+            total_accrued: roundNum(summary.total_accrued, 2),
+            total_reversed: roundNum(summary.total_reversed, 2),
+            platform_amount: roundNum(summary.platform_amount, 2),
+            subsite_owner_excess_amount: roundNum(summary.subsite_owner_excess_amount, 2),
+            owner_commission_deducted: roundNum(summary.owner_commission_deducted, 2),
+            owner_balance_deducted: roundNum(summary.owner_balance_deducted, 2),
+          },
+        })
       }
       const affUserRateMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/affiliate-rate$/)
       if (affUserRateMatch) {
