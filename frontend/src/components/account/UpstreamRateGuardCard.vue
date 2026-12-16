@@ -39,7 +39,7 @@
                 type="number"
                 min="0"
                 max="1000"
-                step="0.01"
+                step="0.0001"
                 placeholder="1.0"
                 data-testid="upstream-rate-guard-max-rate"
                 class="w-full"

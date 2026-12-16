@@ -45,10 +45,11 @@ const BaseDialogStub = defineComponent({
     show: { type: Boolean, default: false },
     title: { type: String, default: '' },
     description: { type: String, default: '' },
+    width: { type: String, default: 'normal' },
   },
   emits: ['close'],
   template: `
-    <div v-if="show" data-testid="base-dialog-stub">
+    <div v-if="show" data-testid="base-dialog-stub" :data-width="width">
       <div class="title">{{ title }}</div>
       <slot />
       <slot name="footer" />
@@ -323,6 +324,225 @@ describe('AppUpdateBanner & ReleaseChangelogModal (#1072)', () => {
 
     expect(modal.find('[data-testid="release-changelog-error"]').exists()).toBe(false)
     expect(modal.find('[data-testid="release-changelog-summary"]').text()).toBe('重试后加载成功')
+    modal.unmount()
+  })
+
+  it('renders expandable historical releases timeline with latest badge and expand/collapse toggle (#1202)', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        code: 0,
+        data: {
+          version: '2.5.10',
+          published_at: '2026-12-16',
+          summary_zh: '最新版本摘要',
+          items: [
+            {
+              category: 'feature',
+              title_zh: '新增历史更新日志列表',
+              detail_zh: '可展开查看历次版本变更',
+            },
+          ],
+          releases: [
+            {
+              version: '2.5.10',
+              published_at: '2026-12-16',
+              summary_zh: '最新版本摘要',
+              items: [
+                {
+                  category: 'feature',
+                  title_zh: '新增历史更新日志列表',
+                  detail_zh: '可展开查看历次版本变更',
+                },
+              ],
+            },
+            {
+              version: '2.5.9',
+              published_at: '2026-12-15',
+              summary_zh: '历史版本摘要 2.5.9',
+              items: [
+                {
+                  category: 'fix',
+                  title_zh: '历史修复项 2.5.9',
+                },
+              ],
+            },
+            {
+              version: '2.5.8',
+              published_at: '2026-12-14',
+              body: '纯文本历史说明 2.5.8',
+              items: [],
+            },
+          ],
+        },
+      }),
+    })
+
+    const modal = mount(ReleaseChangelogModal, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Button: UButtonStub,
+          UButton: UButtonStub,
+          Badge: UBadgeStub,
+          UBadge: UBadgeStub,
+          Alert: UAlertStub,
+          UAlert: UAlertStub,
+          Skeleton: USkeletonStub,
+          USkeleton: USkeletonStub,
+        },
+      },
+    })
+
+    const { openChangelog } = useReleaseChangelog()
+    await openChangelog()
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-history-count"]').exists()).toBe(true)
+    expect(modal.findAll('[data-testid="release-changelog-entry"]')).toHaveLength(3)
+    expect(modal.find('[data-testid="release-changelog-latest-badge"]').exists()).toBe(true)
+    expect(modal.find('[data-testid="release-changelog-version"]').text()).toBe('v2.5.10')
+
+    // Latest release expanded by default; older releases collapsed until clicked.
+    expect(modal.text()).toContain('新增历史更新日志列表')
+    expect(modal.text()).not.toContain('历史修复项 2.5.9')
+
+    const toggles = modal.findAll('[data-testid="release-changelog-entry-toggle"]')
+    expect(toggles).toHaveLength(3)
+    await toggles[1].trigger('click')
+    await flushPromises()
+    expect(modal.text()).toContain('历史修复项 2.5.9')
+
+    // Expand all reveals the plain-body third release too; clicking again collapses older ones.
+    await modal.find('[data-testid="release-changelog-toggle-all"]').trigger('click')
+    await flushPromises()
+    expect(modal.find('[data-testid="release-changelog-entry-body"]').text()).toContain('纯文本历史说明 2.5.8')
+
+    await modal.find('[data-testid="release-changelog-toggle-all"]').trigger('click')
+    await flushPromises()
+    expect(modal.find('[data-testid="release-changelog-entry-body"]').exists()).toBe(false)
+    expect(modal.text()).toContain('新增历史更新日志列表')
+
+    modal.unmount()
+  })
+
+  it('omits version badges across all historical releases on isolated subsite hosts (#1202)', async () => {
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = {
+      tenant_isolated: true,
+    } as typeof appStore.cachedPublicSettings
+    const authStore = useAuthStore()
+    authStore.user = null
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        code: 0,
+        data: {
+          version: '2.5.10',
+          published_at: '2026-12-16',
+          items: [{ category: 'improvement', title_zh: '中性优化 A' }],
+          releases: [
+            {
+              version: '2.5.10',
+              published_at: '2026-12-16',
+              items: [{ category: 'improvement', title_zh: '中性优化 A' }],
+            },
+            {
+              version: '2.5.9',
+              published_at: '2026-12-15',
+              items: [{ category: 'fix', title_zh: '中性修复 B' }],
+            },
+          ],
+        },
+      }),
+    })
+
+    const modal = mount(ReleaseChangelogModal, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Button: UButtonStub,
+          UButton: UButtonStub,
+          Badge: UBadgeStub,
+          UBadge: UBadgeStub,
+          Alert: UAlertStub,
+          UAlert: UAlertStub,
+          Skeleton: USkeletonStub,
+          USkeleton: USkeletonStub,
+        },
+      },
+    })
+
+    const { openChangelog } = useReleaseChangelog()
+    await openChangelog()
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-version"]').exists()).toBe(false)
+    expect(modal.find('[data-testid="release-changelog-entry-version"]').exists()).toBe(false)
+    expect(modal.text()).not.toContain('2.5.10')
+    expect(modal.text()).not.toContain('2.5.9')
+    expect(modal.findAll('a')).toHaveLength(0)
+    modal.unmount()
+  })
+
+  it('keeps fixed wide modal width and surfaces refresh errors calmly while preserving loaded changelog', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          code: 0,
+          data: {
+            version: '2.5.10',
+            published_at: '2026-12-16',
+            summary_zh: '已加载版本摘要',
+            items: [{ category: 'feature', title_zh: '稳定功能项' }],
+            releases: [
+              {
+                version: '2.5.10',
+                published_at: '2026-12-16',
+                summary_zh: '已加载版本摘要',
+                items: [{ category: 'feature', title_zh: '稳定功能项' }],
+              },
+              {
+                version: '2.5.9',
+                published_at: '2026-12-15',
+                items: [{ category: 'fix', title_zh: '历史修复' }],
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+
+    const modal = mount(ReleaseChangelogModal, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Button: UButtonStub,
+          UButton: UButtonStub,
+          Badge: UBadgeStub,
+          UBadge: UBadgeStub,
+          Alert: UAlertStub,
+          UAlert: UAlertStub,
+          Skeleton: USkeletonStub,
+          USkeleton: USkeletonStub,
+        },
+      },
+    })
+
+    const { openChangelog } = useReleaseChangelog()
+    await openChangelog()
+    await flushPromises()
+
+    expect(modal.get('[data-testid="base-dialog-stub"]').attributes('data-width')).toBe('wide')
+    expect(modal.find('[data-testid="release-changelog-refresh-error"]').exists()).toBe(false)
+
+    await modal.get('[data-testid="release-changelog-reload"]').trigger('click')
+    await flushPromises()
+
+    expect(modal.find('[data-testid="release-changelog-refresh-error"]').exists()).toBe(true)
+    expect(modal.text()).toContain('稳定功能项')
     modal.unmount()
   })
 })

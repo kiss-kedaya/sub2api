@@ -28,7 +28,8 @@ const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayo
 const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
 const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
 const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
-const ReleaseChangelogModal = defineAsyncComponent(() => import('@/components/common/ReleaseChangelogModal.vue'))
+const loadReleaseChangelogModal = () => import('@/components/common/ReleaseChangelogModal.vue')
+const ReleaseChangelogModal = defineAsyncComponent(loadReleaseChangelogModal)
 const StepUpSkipNotice = defineAsyncComponent(() => import('@/components/auth/StepUpSkipNotice.vue'))
 
 type SubscriptionStore = ReturnType<typeof import('@/stores/subscriptions').useSubscriptionStore>
@@ -117,6 +118,18 @@ const hasAnnouncementPopup = computed(() => Boolean(sessionStores.value?.announc
 const showStepUpSkipNotice = computed(() => stepUpSkipVisible.value)
 const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
 const showReleaseChangelogModal = computed(() => releaseChangelog.modalOpen.value)
+
+// Warm the changelog modal chunk once the console shell is active so clicking
+// "更新日志" still opens reliably even after a newer frontend build rolls out.
+watch(
+  consoleShell,
+  (active) => {
+    if (active) {
+      void loadReleaseChangelogModal().catch(() => {})
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   [

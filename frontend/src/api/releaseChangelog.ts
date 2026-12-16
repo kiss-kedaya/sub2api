@@ -11,12 +11,23 @@ export interface ReleaseChangelogItem {
   detail_en?: string
 }
 
+export interface ReleaseChangelogEntry {
+  version?: string
+  title?: string
+  published_at?: string
+  summary_zh?: string
+  summary_en?: string
+  body?: string
+  items: ReleaseChangelogItem[]
+}
+
 export interface ReleaseChangelog {
   version?: string
   published_at?: string
   summary_zh?: string
   summary_en?: string
   items: ReleaseChangelogItem[]
+  releases: ReleaseChangelogEntry[]
 }
 
 const VALID_CATEGORIES = new Set<ReleaseChangelogCategory>(['feature', 'improvement', 'fix', 'security'])
@@ -37,10 +48,9 @@ function normalizeCategory(raw: unknown): ReleaseChangelogCategory {
   return VALID_CATEGORIES.has(value) ? value : 'improvement'
 }
 
-function normalizeChangelogPayload(raw: unknown): ReleaseChangelog {
-  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const rawItems = Array.isArray(source.items) ? source.items : []
-  const items: ReleaseChangelogItem[] = rawItems
+function normalizeChangelogItems(rawItems: unknown): ReleaseChangelogItem[] {
+  if (!Array.isArray(rawItems)) return []
+  return rawItems
     .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
     .map((entry) => ({
       category: normalizeCategory(entry.category),
@@ -50,13 +60,64 @@ function normalizeChangelogPayload(raw: unknown): ReleaseChangelog {
       detail_en: typeof entry.detail_en === 'string' ? entry.detail_en.trim() : '',
     }))
     .filter((entry) => Boolean(entry.title_zh || entry.title_en))
+}
 
-  return {
+function normalizeChangelogEntry(raw: unknown): ReleaseChangelogEntry | null {
+  if (!raw || typeof raw !== 'object') return null
+  const source = raw as Record<string, unknown>
+  const items = normalizeChangelogItems(source.items)
+  const entry: ReleaseChangelogEntry = {
     version: typeof source.version === 'string' ? source.version.trim() : '',
+    title: typeof source.title === 'string' ? source.title.trim() : '',
     published_at: typeof source.published_at === 'string' ? source.published_at.trim() : '',
     summary_zh: typeof source.summary_zh === 'string' ? source.summary_zh.trim() : '',
     summary_en: typeof source.summary_en === 'string' ? source.summary_en.trim() : '',
+    body: typeof source.body === 'string' ? source.body.trim() : '',
     items,
+  }
+  const hasContent = Boolean(
+    entry.version ||
+      entry.title ||
+      entry.published_at ||
+      entry.summary_zh ||
+      entry.summary_en ||
+      entry.body ||
+      entry.items.length > 0,
+  )
+  return hasContent ? entry : null
+}
+
+function normalizeChangelogPayload(raw: unknown): ReleaseChangelog {
+  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const topItems = normalizeChangelogItems(source.items)
+  const topVersion = typeof source.version === 'string' ? source.version.trim() : ''
+  const topPublishedAt = typeof source.published_at === 'string' ? source.published_at.trim() : ''
+  const topSummaryZH = typeof source.summary_zh === 'string' ? source.summary_zh.trim() : ''
+  const topSummaryEN = typeof source.summary_en === 'string' ? source.summary_en.trim() : ''
+
+  const rawReleases = Array.isArray(source.releases) ? source.releases : []
+  const releases = rawReleases
+    .map((entry) => normalizeChangelogEntry(entry))
+    .filter((entry): entry is ReleaseChangelogEntry => entry !== null)
+
+  if (releases.length === 0 && (topVersion || topPublishedAt || topSummaryZH || topSummaryEN || topItems.length > 0)) {
+    releases.push({
+      version: topVersion,
+      published_at: topPublishedAt,
+      summary_zh: topSummaryZH,
+      summary_en: topSummaryEN,
+      items: topItems,
+    })
+  }
+
+  const latest = releases[0]
+  return {
+    version: topVersion || latest?.version || '',
+    published_at: topPublishedAt || latest?.published_at || '',
+    summary_zh: topSummaryZH || latest?.summary_zh || '',
+    summary_en: topSummaryEN || latest?.summary_en || '',
+    items: topItems.length > 0 ? topItems : (latest?.items ?? []),
+    releases,
   }
 }
 
@@ -119,7 +180,11 @@ async function requestChangelogUrl(
       )
     }
     const payload = body && typeof body === 'object' && 'data' in body ? body.data : body
-    if (!payload || typeof payload !== 'object' || !('items' in (payload as Record<string, unknown>))) {
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      (!('items' in (payload as Record<string, unknown>)) && !('releases' in (payload as Record<string, unknown>)))
+    ) {
       throw new Error('Invalid changelog payload')
     }
     return normalizeChangelogPayload(payload)

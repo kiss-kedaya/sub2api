@@ -16,6 +16,7 @@ const {
   sidebarOwnerState,
   sidebarApplyState,
   refreshSubsiteApplicationAccessMock,
+  openChangelogMock,
 } = vi.hoisted(() => ({
   sidebarAppState: {
     sidebarCollapsed: false,
@@ -70,6 +71,7 @@ const {
     subsiteAppOwns: false,
   },
   refreshSubsiteApplicationAccessMock: vi.fn().mockResolvedValue(null),
+  openChangelogMock: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -147,6 +149,12 @@ vi.mock('@/composables/useTodaySpendSummary', () => ({
     todayCost: ref(0),
     todayCostUserId: ref<number | null>(900001),
     refreshTodaySpend: vi.fn().mockResolvedValue(0),
+  }),
+}))
+
+vi.mock('@/composables/useReleaseChangelog', () => ({
+  useReleaseChangelog: () => ({
+    openChangelog: openChangelogMock,
   }),
 }))
 
@@ -429,13 +437,25 @@ describe('AppSidebar secondary subsite application entry', () => {
       icon: el.attributes('data-icon'),
       badge: el.attributes('data-badge'),
     }))
-    expect(entries.map((e) => e.label)).toEqual(['nav.modelPlaza', 'nav.docs', 'nav.openSubsite'])
+    expect(entries.map((e) => e.label)).toEqual(['nav.modelPlaza', 'nav.docs', 'nav.openSubsite', 'nav.changelog'])
     expect(entries[2]).toEqual({
       label: 'nav.openSubsite',
       to: '/subsite-apply',
       icon: 'i-lucide-store',
       badge: '',
     })
+    expect(entries[3]).toEqual({
+      label: 'nav.changelog',
+      to: undefined,
+      icon: 'i-lucide-history',
+      badge: '',
+    })
+
+    openChangelogMock.mockClear()
+    sidebarAppState.setMobileOpen.mockClear()
+    await secondaryMenu.get('[data-label="nav.changelog"]').trigger('click')
+    expect(sidebarAppState.setMobileOpen).toHaveBeenCalledWith(false)
+    expect(openChangelogMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

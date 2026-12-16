@@ -289,7 +289,7 @@
         </template>
         <template #title><span id="bulk-edit-rate-multiplier-label" class="setting-row__label-text">{{ t('admin.accounts.billingRateMultiplier') }}</span></template>
         <template #control>
-          <UInput v-model.number="rateMultiplier" id="bulk-edit-rate-multiplier" type="number" min="0" step="0.01" :disabled="!enableRateMultiplier" aria-labelledby="bulk-edit-rate-multiplier-label" class="w-28" />
+          <UInput v-model.number="rateMultiplier" id="bulk-edit-rate-multiplier" type="number" min="0" step="0.0001" :disabled="!enableRateMultiplier" aria-labelledby="bulk-edit-rate-multiplier-label" class="w-28" />
         </template>
         <template #status>
           <p
@@ -582,7 +582,7 @@
               type="number"
               min="0"
               max="1000"
-              step="0.01"
+              step="0.0001"
               :placeholder="t('admin.accounts.upstreamRateGuard.maxRateLabel')"
               data-testid="bulk-edit-upstream-rate-guard-max-rate"
             />

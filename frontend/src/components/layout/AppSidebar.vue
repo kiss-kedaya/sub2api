@@ -282,6 +282,7 @@ import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { FLASH_CYCLE_MS, useBalanceSyncIndicator } from '@/composables/useBalanceSyncIndicator'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -335,6 +336,7 @@ const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
 const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
+const { openChangelog } = useReleaseChangelog()
 const balanceSync = useBalanceSyncIndicator(() => authStore.userSyncState ?? 'fresh')
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
@@ -1116,6 +1118,17 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
         : {}),
       onSelect: closeMobile,
       'aria-label': ownsSubsiteResolved.value ? t('nav.subsiteAdmin') : t('nav.openSubsite')
+    })
+  }
+  if (authStore.user) {
+    items.push({
+      label: t('nav.changelog'),
+      icon: 'i-lucide-history',
+      onSelect: () => {
+        closeMobile()
+        void openChangelog()
+      },
+      'aria-label': t('nav.changelog')
     })
   }
   return items

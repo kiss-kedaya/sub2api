@@ -88,7 +88,7 @@
             <UInput
               v-model.number="formState.rate_multiplier"
               type="number"
-              step="0.001"
+              step="0.0001"
               min="0.001"
               required
               data-tour="group-form-multiplier"
@@ -255,7 +255,7 @@
                 <UInput
                   v-model.number="formState.peak_rate_multiplier"
                   type="number"
-                  step="0.001"
+                  step="0.0001"
                   min="0"
                   placeholder="1"
                   :title="t('admin.groups.peakRate.multiplierHint')"

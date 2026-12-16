@@ -50,7 +50,7 @@
               <UFormField :label="t('admin.users.customRate')" orientation="horizontal" class="shrink-0 items-center gap-2">
                 <UInput
                   type="number"
-                  step="0.001"
+                  step="0.0001"
                   min="0.001"
                   :model-value="config.customRate == null ? '' : String(config.customRate)"
                   :placeholder="String(config.defaultRate)"
@@ -100,7 +100,7 @@
               <UFormField :label="t('admin.users.customRate')" orientation="horizontal" class="shrink-0 items-center gap-2">
                 <UInput
                   type="number"
-                  step="0.001"
+                  step="0.0001"
                   min="0.001"
                   :model-value="config.customRate == null ? '' : String(config.customRate)"
                   :placeholder="String(config.defaultRate)"

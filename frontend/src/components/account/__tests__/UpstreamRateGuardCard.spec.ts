@@ -135,4 +135,39 @@ describe('UpstreamRateGuardCard', () => {
     })
     expect(customPause.get('[data-testid="upstream-rate-guard-pause-alert"]').text()).toContain('pausedReasonCustom')
   })
+
+  it('supports 4-decimal custom threshold input (0.168 / 0.1685) with step=0.0001 and preserves min/max bounds', async () => {
+    const wrapper = mountCard({
+      config: { enabled: true, mode: 'custom', max_rate_multiplier: 0.168, auto_resume: true }
+    })
+
+    const input = wrapper.get('[data-testid="upstream-rate-guard-max-rate"]')
+    expect(input.attributes('step')).toBe('0.0001')
+    expect(input.attributes('min')).toBe('0')
+    expect(input.attributes('max')).toBe('1000')
+    expect((input.element as HTMLInputElement).value).toBe('0.168')
+    expect(wrapper.get('[data-test="setting-row"]').attributes('data-summary')).toBe('≤ 0.168x')
+
+    await input.setValue('0.1685')
+    const emitted = wrapper.emitted('update:config')
+    expect(emitted).toHaveLength(1)
+    expect(emitted?.[0]?.[0]).toMatchObject({
+      enabled: true,
+      mode: 'custom',
+      max_rate_multiplier: 0.1685
+    })
+
+    const fourDecimalSummary = mountCard({
+      config: { enabled: true, mode: 'custom', max_rate_multiplier: 0.1685, auto_resume: true },
+      pause: {
+        reason: 'exceeded_custom_threshold',
+        upstream_rate: 0.1875,
+        threshold: 0.1685
+      }
+    })
+    expect(fourDecimalSummary.get('[data-test="setting-row"]').attributes('data-summary')).toBe('≤ 0.1685x')
+    const alertText = fourDecimalSummary.get('[data-testid="upstream-rate-guard-pause-alert"]').text()
+    expect(alertText).toContain('"rate":"0.1875"')
+    expect(alertText).toContain('"threshold":"0.1685"')
+  })
 })

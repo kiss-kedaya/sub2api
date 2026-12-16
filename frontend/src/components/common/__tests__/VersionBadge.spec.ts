@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VersionBadge from '../VersionBadge.vue'
 
-const { auth, app, performUpdate, restartService } = vi.hoisted(() => ({
+const { auth, app, performUpdate, restartService, openChangelog } = vi.hoisted(() => ({
   auth: { isAdmin: false, isAdminObserver: false },
   app: {
     subsiteId: 0,
@@ -16,12 +16,17 @@ const { auth, app, performUpdate, restartService } = vi.hoisted(() => ({
     releaseInfo: null,
     fetchVersion: vi.fn(),
     clearVersionCache: vi.fn(),
+    setMobileOpen: vi.fn(),
   },
   performUpdate: vi.fn(),
   restartService: vi.fn(),
+  openChangelog: vi.fn(),
 }))
 
 vi.mock('@/stores', () => ({ useAuthStore: () => auth, useAppStore: () => app }))
+vi.mock('@/composables/useReleaseChangelog', () => ({
+  useReleaseChangelog: () => ({ openChangelog }),
+}))
 vi.mock('@/api/admin/system', () => ({
   performUpdate,
   restartService,
@@ -46,14 +51,17 @@ describe('version controls follow the owner permission', () => {
   it.each([
     { label: 'observer administrator', admin: true, observer: true },
     { label: 'regular user', admin: false, observer: false },
-  ])('shows only the public version to a $label', async ({ admin, observer }) => {
+  ])('shows clickable changelog trigger without admin version APIs to a $label', async ({ admin, observer }) => {
     auth.isAdmin = admin
     auth.isAdminObserver = observer
     const wrapper = mount(VersionBadge, { props: { version: '2.1.0' } })
     await flushPromises()
 
     expect(wrapper.text()).toBe('v2.1.0')
-    expect(wrapper.find('button').exists()).toBe(false)
+    const trigger = wrapper.get('[data-testid="version-badge-changelog-trigger"]')
+    await trigger.trigger('click')
+    expect(openChangelog).toHaveBeenCalledTimes(1)
+    expect(app.setMobileOpen).toHaveBeenCalledWith(false)
     expect(app.fetchVersion).not.toHaveBeenCalled()
 
     // Non-numeric preview/build labels must not receive a stray leading "v".
@@ -68,7 +76,7 @@ describe('version controls follow the owner permission', () => {
     expect(restartService).not.toHaveBeenCalled()
   })
 
-  it('keeps the version check and refresh controls for the owner', async () => {
+  it('keeps the version check, refresh, and in-app changelog controls for the owner', async () => {
     auth.isAdmin = true
     const wrapper = mount(VersionBadge, { props: { version: '2.1.0' } })
     await flushPromises()
@@ -79,8 +87,38 @@ describe('version controls follow the owner permission', () => {
     // The details open in a popover teleported to <body>.
     document.body.querySelector<HTMLButtonElement>('[title="version.refresh"]')!.click()
     expect(app.fetchVersion).toHaveBeenCalledWith(true)
+
+    const changelogBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="version-badge-open-changelog"]')
+    expect(changelogBtn).not.toBeNull()
+    changelogBtn!.click()
+    expect(openChangelog).toHaveBeenCalledTimes(1)
     wrapper.unmount()
     document.body.innerHTML = ''
+  })
+
+  it('shows in-app changelog button in Priority 3 source-build update popover', async () => {
+    auth.isAdmin = true
+    app.hasUpdate = true
+    app.buildType = 'source'
+    app.latestVersion = '2.5.11'
+    try {
+      const wrapper = mount(VersionBadge, { props: { version: '2.5.10' } })
+      await flushPromises()
+
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+
+      const changelogBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="version-badge-open-changelog"]')
+      expect(changelogBtn).not.toBeNull()
+      changelogBtn!.click()
+      expect(openChangelog).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      document.body.innerHTML = ''
+    } finally {
+      app.hasUpdate = false
+      app.buildType = 'release'
+      app.latestVersion = ''
+    }
   })
 
   it.each([
