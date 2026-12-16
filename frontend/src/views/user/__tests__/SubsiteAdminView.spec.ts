@@ -4243,4 +4243,76 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('ignores out-of-order loadUsers responses when sorting rapidly (#1203)', async () => {
+    let resolveSlow!: (val: unknown) => void
+    let resolveFast!: (val: unknown) => void
+    const slowPromise = new Promise((r) => { resolveSlow = r })
+    const fastPromise = new Promise((r) => { resolveFast = r })
+
+    apiMock.listUsers
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+      .mockReturnValueOnce(slowPromise)
+      .mockReturnValueOnce(fastPromise)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    const usersPanel = wrapper.get('[data-testid="subsite-panel-users"]')
+    const dt = usersPanel.findComponent(DataTable)
+
+    // Trigger slow sort first, then fast sort second
+    dt.vm.$emit('sort', 'balance', 'asc')
+    dt.vm.$emit('sort', 'balance', 'desc')
+
+    // Fast (newer) response resolves first
+    resolveFast({
+      items: [
+        {
+          id: 902,
+          email: 'newest@sub.test',
+          username: 'Newest',
+          status: 'active',
+          balance: 200,
+          total_spent: 0,
+          total_recharged: 200,
+          allowed_groups: null,
+          created_at: '2026-12-10T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('newest@sub.test')
+
+    // Slow (stale) response resolves later and must be discarded
+    resolveSlow({
+      items: [
+        {
+          id: 901,
+          email: 'stale@sub.test',
+          username: 'Stale',
+          status: 'active',
+          balance: 10,
+          total_spent: 0,
+          total_recharged: 10,
+          allowed_groups: null,
+          created_at: '2026-12-10T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('newest@sub.test')
+    expect(wrapper.text()).not.toContain('stale@sub.test')
+
+    wrapper.unmount()
+  })
 })

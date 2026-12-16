@@ -58,6 +58,17 @@ func (s *adminServiceImpl) settledBalanceRefundForUser(ctx context.Context, user
 	return refundedByUser[userID]
 }
 
+func (s *adminServiceImpl) applySettledBalanceRefundToUser(ctx context.Context, user *User) {
+	if user == nil || user.ID <= 0 {
+		return
+	}
+	if refundedDec := s.settledBalanceRefundForUser(ctx, user.ID); refundedDec.IsPositive() {
+		net, refundedOut := NetRechargedAmount(user.TotalRecharged, refundedDec)
+		user.TotalRecharged = net
+		user.RefundedAmount = refundedOut
+	}
+}
+
 // User management implementations
 func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, filters UserListFilters, sortBy, sortOrder string) ([]User, int64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
@@ -140,11 +151,7 @@ func (s *adminServiceImpl) GetUser(ctx context.Context, id int64) (*User, error)
 			user.GroupRates = rates
 		}
 	}
-	if refundedDec := s.settledBalanceRefundForUser(ctx, user.ID); refundedDec.IsPositive() {
-		net, refundedOut := NetRechargedAmount(user.TotalRecharged, refundedDec)
-		user.TotalRecharged = net
-		user.RefundedAmount = refundedOut
-	}
+	s.applySettledBalanceRefundToUser(ctx, user)
 	return user, nil
 }
 
@@ -153,13 +160,7 @@ func (s *adminServiceImpl) GetUserIncludeDeleted(ctx context.Context, id int64) 
 	if err != nil {
 		return nil, err
 	}
-	if user != nil {
-		if refundedDec := s.settledBalanceRefundForUser(ctx, user.ID); refundedDec.IsPositive() {
-			net, refundedOut := NetRechargedAmount(user.TotalRecharged, refundedDec)
-			user.TotalRecharged = net
-			user.RefundedAmount = refundedOut
-		}
-	}
+	s.applySettledBalanceRefundToUser(ctx, user)
 	return user, nil
 }
 
@@ -448,6 +449,8 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 			s.subsiteService.TriggerAutoSyncForOwnerExclusiveGrant(ctx, user.ID, addedGroupIDs, "UpdateUser")
 		}
 	}
+
+	s.applySettledBalanceRefundToUser(ctx, user)
 
 	concurrencyDiff := user.Concurrency - oldConcurrency
 	if concurrencyDiff != 0 {
@@ -818,6 +821,7 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}
 	}
 	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+	s.applySettledBalanceRefundToUser(ctx, user)
 
 	return user, nil
 }

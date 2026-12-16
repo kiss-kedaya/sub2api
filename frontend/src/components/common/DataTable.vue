@@ -1126,6 +1126,17 @@ onMounted(() => {
 })
 
 watch(
+  [() => props.defaultSortKey, () => props.defaultSortOrder],
+  ([nextKey, nextOrder]) => {
+    if (!props.serverSideSort || props.sortStorageKey) return
+    const normalized = normalizeSortKey(nextKey || '')
+    if (!normalized) return
+    sortKey.value = normalized
+    sortOrder.value = normalizeSortOrder(nextOrder)
+  }
+)
+
+watch(
   columnsSignature,
   () => {
     // If current sort key is no longer sortable/visible, fall back to default/persisted.

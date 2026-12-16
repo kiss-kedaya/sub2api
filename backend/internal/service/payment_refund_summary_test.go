@@ -95,9 +95,11 @@ func TestQuerySettledBalanceRefundTotalsByUserIDs(t *testing.T) {
 
 	// uTransient:
 	//  - order 1: already had 2 partial refunds settled (20 + 15 = 35), now has a 3rd REFUND_REQUESTED for 30
-	//  - order 2: first-time REFUND_REQUESTED for 50 (no REFUND_SUCCESS audit row -> must contribute 0!)
+	//  - order 2: first-time REFUND_REQUESTED for 50 (priorRefundedAmount=0, no REFUND_SUCCESS -> must contribute 0!)
+	//  - order 3: legacy PARTIALLY_REFUNDED order without REFUND_SUCCESS audit row, now in REFUND_PENDING with priorRefundedAmount=25
 	ordMulti := insertTestPaymentOrder(t, db, uTransient.ID, "balance", OrderStatusRefundRequested, 100, 30)
-	insertTestPaymentOrder(t, db, uTransient.ID, "balance", OrderStatusRefundRequested, 50, 50)
+	ordFirst := insertTestPaymentOrder(t, db, uTransient.ID, "balance", OrderStatusRefundRequested, 50, 50)
+	ordLegacyPending := insertTestPaymentOrder(t, db, uTransient.ID, "balance", OrderStatusRefundPending, 60, 15)
 	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
 		OrderID: fmt.Sprintf("%d", ordMulti),
 		Action:  "REFUND_SUCCESS",
@@ -110,6 +112,18 @@ func TestQuerySettledBalanceRefundTotalsByUserIDs(t *testing.T) {
 		Detail:  `{"refundAmount":15,"cumulativeRefundAmount":35}`,
 	})
 	require.NoError(t, err)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID: fmt.Sprintf("%d", ordFirst),
+		Action:  "REFUND_REQUESTED",
+		Detail:  `{"refundAmount":50,"priorRefundedAmount":0}`,
+	})
+	require.NoError(t, err)
+	_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID: fmt.Sprintf("%d", ordLegacyPending),
+		Action:  "REFUND_PENDING_1",
+		Detail:  `{"refundAmount":15,"priorRefundedAmount":25}`,
+	})
+	require.NoError(t, err)
 
 	// uNonRefunded: completed order (90) + failed/pending orders -> must contribute 0
 	insertTestPaymentOrder(t, db, uNonRefunded.ID, "balance", OrderStatusCompleted, 90, 0)
@@ -120,7 +134,7 @@ func TestQuerySettledBalanceRefundTotalsByUserIDs(t *testing.T) {
 
 	require.True(t, decimal.NewFromInt(125).Equal(totals[uFull.ID]), "got %s", totals[uFull.ID])
 	require.True(t, decimal.NewFromInt(115).Equal(totals[uPartial.ID]), "got %s", totals[uPartial.ID])
-	require.True(t, decimal.NewFromInt(35).Equal(totals[uTransient.ID]), "got %s", totals[uTransient.ID])
+	require.True(t, decimal.NewFromInt(60).Equal(totals[uTransient.ID]), "got %s", totals[uTransient.ID])
 	require.True(t, totals[uNonRefunded.ID].IsZero(), "got %s", totals[uNonRefunded.ID])
 
 	// Verify NetRechargedAmount clamps over-refunds to 0.
@@ -167,9 +181,29 @@ func (r *refundTestUserRepoStub) GetLatestUsedAtByUserIDs(_ context.Context, _ [
 	return map[int64]*time.Time{}, nil
 }
 
+func (r *refundTestUserRepoStub) Update(_ context.Context, user *User, _ UserUpdateFields) error {
+	cp := *user
+	r.users[user.ID] = &cp
+	return nil
+}
+
+func (r *refundTestUserRepoStub) SetBalance(_ context.Context, id int64, balance float64) (BalanceChange, error) {
+	u, ok := r.users[id]
+	if !ok {
+		return BalanceChange{}, ErrUserNotFound
+	}
+	old := u.Balance
+	u.Balance = balance
+	return BalanceChange{Old: old, New: balance}, nil
+}
+
 type refundTestRedeemRepoStub struct {
 	RedeemCodeRepository
 	grossByUser map[int64]float64
+}
+
+func (r *refundTestRedeemRepoStub) Create(_ context.Context, _ *RedeemCode) error {
+	return nil
 }
 
 func (r *refundTestRedeemRepoStub) ListByUserPaginated(_ context.Context, _ int64, params pagination.PaginationParams, _ string) ([]RedeemCode, *pagination.PaginationResult, error) {
@@ -253,4 +287,17 @@ func TestAdminServiceDeductsRefundsFromUserAndBalanceHistoryDisplays(t *testing.
 	require.NoError(t, err)
 	require.InDelta(t, 80.0, netHistClean, 1e-9)
 	require.InDelta(t, 0.0, refundedClean, 1e-9)
+
+	// 4. UpdateUser and UpdateUserBalance return net TotalRecharged & RefundedAmount consistently
+	newName := "UpdatedPartial"
+	updatedUser, err := svc.UpdateUser(ctx, uPartial.ID, &UpdateUserInput{Username: &newName})
+	require.NoError(t, err)
+	require.InDelta(t, 80.0, updatedUser.TotalRecharged, 1e-9)
+	require.InDelta(t, 40.0, updatedUser.RefundedAmount, 1e-9)
+
+	balUpdatedUser, err := svc.UpdateUserBalance(ctx, uPartial.ID, 55, "set", "audit set")
+	require.NoError(t, err)
+	require.InDelta(t, 55.0, balUpdatedUser.Balance, 1e-9)
+	require.InDelta(t, 80.0, balUpdatedUser.TotalRecharged, 1e-9)
+	require.InDelta(t, 40.0, balUpdatedUser.RefundedAmount, 1e-9)
 }

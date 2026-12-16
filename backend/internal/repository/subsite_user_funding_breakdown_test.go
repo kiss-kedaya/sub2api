@@ -657,9 +657,17 @@ func TestListSubsiteUsers_RefundDeductionAndTransientAudit(t *testing.T) {
 			AddRow(int64(9004), int64(204), service.OrderStatusRefundRequested, 80.0, 80.0))
 
 	mock.ExpectQuery(`(?s)FROM payment_audit_logs\s+WHERE order_id IN`).
-		WithArgs("9003", "9004").
-		WillReturnRows(sqlmock.NewRows([]string{"order_id", "detail"}).
-			AddRow("9003", `{"refundAmount":30}`))
+		WithArgs(
+			"9003", "9004",
+			"REFUND_SUCCESS", `REFUND\_SUCCESS\_%`,
+			"REFUND_REQUESTED", `REFUND\_REQUESTED\_%`,
+			"REFUND_PENDING", `REFUND\_PENDING\_%`,
+			"REFUND_FAILED", `REFUND\_FAILED\_%`,
+			"REFUND_ROLLBACK_FAILED", `REFUND\_ROLLBACK\_FAILED\_%`,
+		).
+		WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail"}).
+			AddRow("9003", "REFUND_SUCCESS", `{"refundAmount":30}`).
+			AddRow("9004", "REFUND_REQUESTED", `{"refundAmount":80,"priorRefundedAmount":0}`))
 
 	items, _, err := repo.ListSubsiteUsers(ctx, subsiteID, service.SubsiteUserFilter{
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},

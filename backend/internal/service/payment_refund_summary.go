@@ -153,13 +153,23 @@ func QuerySettledBalanceRefundTotalsByUserIDs(ctx context.Context, exec PaymentS
 		for _, to := range transientOrders {
 			auditArgs = append(auditArgs, strconv.FormatInt(to.orderID, 10))
 		}
+		actionWhere, actionArgs := paymentAuditActionFamiliesWhere(
+			len(auditArgs)+1,
+			"REFUND_SUCCESS",
+			"REFUND_REQUESTED",
+			"REFUND_PENDING",
+			"REFUND_FAILED",
+			"REFUND_ROLLBACK_FAILED",
+		)
+		auditArgs = append(auditArgs, actionArgs...)
 		auditQuery := fmt.Sprintf(`
-			SELECT order_id, detail
+			SELECT order_id, action, detail
 			FROM payment_audit_logs
 			WHERE order_id IN (%s)
-			  AND (action = 'REFUND_SUCCESS' OR action LIKE 'REFUND_SUCCESS\_%%' ESCAPE '\')
+			  AND %s
 			ORDER BY id ASC`,
 			paymentSQLPlaceholders(1, len(transientOrders)),
+			actionWhere,
 		)
 		auditRows, auditErr := exec.QueryContext(ctx, auditQuery, auditArgs...)
 		if auditErr != nil {
@@ -169,27 +179,44 @@ func QuerySettledBalanceRefundTotalsByUserIDs(ctx context.Context, exec PaymentS
 
 		sumByOrder := make(map[int64]decimal.Decimal, len(transientOrders))
 		maxCumByOrder := make(map[int64]decimal.Decimal, len(transientOrders))
+		maxPriorByOrder := make(map[int64]decimal.Decimal, len(transientOrders))
 		for auditRows.Next() {
-			var oidStr, detail string
-			if scanErr := auditRows.Scan(&oidStr, &detail); scanErr != nil {
+			var oidStr, action, detail string
+			if scanErr := auditRows.Scan(&oidStr, &action, &detail); scanErr != nil {
 				return nil, scanErr
 			}
 			oid, parseErr := strconv.ParseInt(strings.TrimSpace(oidStr), 10, 64)
 			if parseErr != nil || oid <= 0 {
 				continue
 			}
-			var parsed struct {
-				RefundAmount           float64 `json:"refundAmount"`
-				CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
-			}
-			if json.Unmarshal([]byte(detail), &parsed) != nil {
-				continue
-			}
-			if amt := truncNonNegativeDecimal8(parsed.RefundAmount); amt.IsPositive() {
-				sumByOrder[oid] = sumByOrder[oid].Add(amt).Truncate(8)
-			}
-			if cum := truncNonNegativeDecimal8(parsed.CumulativeRefundAmount); cum.GreaterThan(maxCumByOrder[oid]) {
-				maxCumByOrder[oid] = cum
+			switch {
+			case isRefundActionFamily(action, "REFUND_SUCCESS"):
+				var parsed struct {
+					RefundAmount           float64 `json:"refundAmount"`
+					CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+				}
+				if json.Unmarshal([]byte(detail), &parsed) != nil {
+					continue
+				}
+				if amt := truncNonNegativeDecimal8(parsed.RefundAmount); amt.IsPositive() {
+					sumByOrder[oid] = sumByOrder[oid].Add(amt).Truncate(8)
+				}
+				if cum := truncNonNegativeDecimal8(parsed.CumulativeRefundAmount); cum.GreaterThan(maxCumByOrder[oid]) {
+					maxCumByOrder[oid] = cum
+				}
+			case isRefundActionFamily(action, "REFUND_REQUESTED"),
+				isRefundActionFamily(action, "REFUND_PENDING"),
+				isRefundActionFamily(action, "REFUND_FAILED"),
+				isRefundActionFamily(action, "REFUND_ROLLBACK_FAILED"):
+				var parsed struct {
+					PriorRefundedAmount float64 `json:"priorRefundedAmount"`
+				}
+				if json.Unmarshal([]byte(detail), &parsed) != nil {
+					continue
+				}
+				if prior := truncNonNegativeDecimal8(parsed.PriorRefundedAmount); prior.GreaterThan(maxPriorByOrder[oid]) {
+					maxPriorByOrder[oid] = prior
+				}
 			}
 		}
 		if err := auditRows.Err(); err != nil {
@@ -200,6 +227,9 @@ func QuerySettledBalanceRefundTotalsByUserIDs(ctx context.Context, exec PaymentS
 			settled := sumByOrder[to.orderID]
 			if maxCum := maxCumByOrder[to.orderID]; maxCum.GreaterThan(settled) {
 				settled = maxCum
+			}
+			if maxPrior := maxPriorByOrder[to.orderID]; maxPrior.GreaterThan(settled) {
+				settled = maxPrior
 			}
 			if settled.GreaterThan(to.orderAmount) {
 				settled = to.orderAmount

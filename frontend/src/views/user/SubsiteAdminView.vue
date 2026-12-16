@@ -7315,7 +7315,10 @@ watch(newUserRateGroupId, (gid) => {
   newUserRateValue.value = String(defaultUserRateForGroup(gid, managingUser.value?.group_rates))
 })
 
+let usersLoadSeq = 0
+
 async function loadUsers() {
+  const seq = ++usersLoadSeq
   usersLoading.value = true
   try {
     const search = usersQuery.search.trim()
@@ -7329,13 +7332,17 @@ async function loadUsers() {
       ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),
       ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
+    if (seq !== usersLoadSeq) return
     users.value = res.items || []
     usersTotal.value = res.total ?? users.value.length
     usersLoaded.value = true
   } catch (error) {
+    if (seq !== usersLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    usersLoading.value = false
+    if (seq === usersLoadSeq) {
+      usersLoading.value = false
+    }
   }
 }
 
