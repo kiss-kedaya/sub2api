@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	_ "modernc.org/sqlite"
 	"testing"
@@ -456,4 +457,60 @@ func TestRevokeProvisionalDepositCreditSubsiteCommissionCaptureAndMainSiteIsolat
 		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSAL_FAILED' AND order_id = '999999'`).Scan(&failAudits))
 		require.Equal(t, 1, failAudits)
 	})
+}
+
+func TestRevokeProvisionalDepositCreditDetailedProportionalOwnerRefundAudit(t *testing.T) {
+	env := newProvisionalRevokeEnv(t, 10, 10)
+	subID := int64(10)
+	cacheStub := &liveBalanceAdjustmentCacheStub{}
+	billingCache := &BillingCacheService{
+		cache: cacheStub,
+		cfg: &config.Config{
+			Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true},
+		},
+	}
+	authInvalidator := &provisionalRevokeAuthCacheStub{}
+	affRepo := &detailedReversalRecordingAffiliateRepo{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		result: AffiliateRebateReversalDetail{
+			InviterID:               700,
+			SubsiteID:               &subID,
+			OwnerUserID:             900,
+			Accrued:                 10.0,
+			TotalReversed:           10.0,
+			BalanceDeducted:         10.0,
+			OwnerCommissionRefunded: 1.0,
+			OwnerBalanceRefunded:    1.0,
+		},
+	}
+	env.service.redeemService = &RedeemService{
+		billingCacheService:  billingCache,
+		authCacheInvalidator: authInvalidator,
+	}
+	env.service.affiliateService = NewAffiliateService(affRepo, nil, authInvalidator, billingCache)
+
+	res, err := env.revoke()
+	require.NoError(t, err)
+	require.True(t, res.Revoked)
+	require.Equal(t, 1, affRepo.calls)
+	require.Equal(t, env.orderID, affRepo.lastOrder)
+	require.InDelta(t, 1.0, affRepo.lastRatio, 1e-9)
+
+	// Audit log captures full debt deduction and strictly proportional owner refund breakdown.
+	var detailRaw string
+	require.NoError(t, env.db.QueryRow(`SELECT detail FROM payment_audit_logs WHERE action = 'AFFILIATE_REBATE_REVERSED'`).Scan(&detailRaw))
+	var auditDetail map[string]any
+	require.NoError(t, json.Unmarshal([]byte(detailRaw), &auditDetail))
+	require.Equal(t, "crypto_provisional_revoke", auditDetail["source"])
+	require.InDelta(t, 10.0, auditDetail["amount"], 1e-9)
+	require.InDelta(t, 10.0, auditDetail["balanceDeducted"], 1e-9)
+	require.InDelta(t, 1.0, auditDetail["ownerCommissionRefunded"], 1e-9)
+	require.InDelta(t, 1.0, auditDetail["ownerBalanceRefunded"], 1e-9)
+	require.Equal(t, float64(700), auditDetail["inviterID"])
+	require.Equal(t, float64(10), auditDetail["subsiteID"])
+
+	// Auth cache evicted for depositor, inviter (negative balance debt), and subsite owner (+1.0 refund).
+	require.Contains(t, authInvalidator.userIDs, env.userID)
+	require.Contains(t, authInvalidator.userIDs, int64(700))
+	require.Contains(t, authInvalidator.userIDs, int64(900))
 }

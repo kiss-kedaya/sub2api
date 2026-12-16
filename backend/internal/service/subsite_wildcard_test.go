@@ -4,7 +4,14 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -389,4 +396,330 @@ func TestP1V05_ApproveSubsite_PropagatesWildcardSettingsReadError(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, SubsiteDomainStatusActive, domAfterRetry.Status)
 	require.True(t, domAfterRetry.IsPrimary)
+}
+
+type v13WildcardTestRepo struct {
+	*stubSubsiteRepo
+	nextID    int64
+	deleteErr error
+}
+
+func (r *v13WildcardTestRepo) CreateDomain(_ context.Context, dom *SubsiteDomain) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.domainsByName[dom.Domain]; exists {
+		return ErrSubsiteDomainExists
+	}
+	if r.nextID < 100 {
+		r.nextID = 100
+	}
+	r.nextID++
+	dom.ID = r.nextID
+	dom.CreatedAt = time.Now().UTC()
+	dom.UpdatedAt = dom.CreatedAt
+	cp := *dom
+	r.domainsByName[dom.Domain] = &cp
+	return nil
+}
+
+func (r *v13WildcardTestRepo) DeleteDomain(_ context.Context, subsiteID, domainID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
+	for name, d := range r.domainsByName {
+		if d.ID == domainID && d.SubsiteID == subsiteID {
+			delete(r.domainsByName, name)
+			return nil
+		}
+	}
+	return ErrSubsiteDomainNotFound
+}
+
+func TestV13_WildcardDailyClaimQuota_DeleteCooldown_AndBaseCertCap(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{}
+	cfg.Server.FrontendURL = "https://main.example.com"
+	settingRepo := &wildcardTestSettingRepo{
+		values: map[string]string{
+			SettingKeyFrontendURL:                  "https://main.example.com",
+			SettingKeySubsiteWildcardBaseDomains:   `["sites.neutral-hub.net","alt.neutral-hub2.org"]`,
+			SettingKeySubsiteWildcardMaxPerSubsite: "10",
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	repo := &v13WildcardTestRepo{stubSubsiteRepo: newStubSubsiteRepo()}
+	repo.subsitesByID[30] = &Subsite{ID: 30, OwnerUserID: 300, Status: SubsiteStatusActive, SiteName: "Studio Thirty"}
+	repo.subsitesByID[31] = &Subsite{ID: 31, OwnerUserID: 301, Status: SubsiteStatusActive, SiteName: "Studio ThirtyOne"}
+
+	limiter := &stubSubsiteTLSRateLimiter{allowed: true}
+	svc := NewSubsiteService(repo, cfg, settingSvc, nil, limiter, nil)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	svc.ensureWildcardGuard().now = func() time.Time { return now }
+
+	// 1. Failed duplicate-prefix claims must roll back daily quota so a legitimate owner
+	// trying taken prefixes is never locked out for 24h.
+	seedTaken, err := svc.ClaimWildcardDomain(ctx, 31, "taken", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+	require.Equal(t, "taken.sites.neutral-hub.net", seedTaken.Domain)
+	for range 8 {
+		_, dupErr := svc.ClaimWildcardDomain(ctx, 30, "taken", "sites.neutral-hub.net", false)
+		require.ErrorIs(t, dupErr, ErrSubsiteDomainExists)
+	}
+
+	// Per-subsite daily wildcard claim quota (5/day) still has full 5 slots for subsite 30.
+	var claimed []*SubsiteDomain
+	for i := 1; i <= subsiteWildcardDailyClaimLimit; i++ {
+		dom, err := svc.ClaimWildcardDomain(ctx, 30, fmt.Sprintf("shop%d", i), "sites.neutral-hub.net", false)
+		require.NoError(t, err, "claim #%d within daily quota must succeed", i)
+		claimed = append(claimed, dom)
+	}
+	_, err = svc.ClaimWildcardDomain(ctx, 30, "shop6", "sites.neutral-hub.net", false)
+	require.ErrorIs(t, err, ErrSubsiteWildcardDailyQuotaExceeded, "6th claim in same UTC day must be blocked")
+
+	// Next UTC day resets the daily quota.
+	now = now.Add(24 * time.Hour)
+	domNextDay, err := svc.ClaimWildcardDomain(ctx, 30, "shop6", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+	require.Equal(t, "shop6.sites.neutral-hub.net", domNextDay.Domain)
+
+	// 2. Delete cooldown blocks rapid delete-delete and delete-then-reclaim churn on wildcard domains,
+	// while allowing unverified mistyped custom domains (pending_dns, no DNSVerifiedAt) to be deleted freely.
+	unverifiedCustom1 := &SubsiteDomain{
+		ID:         4001,
+		SubsiteID:  30,
+		Domain:     "typo1.custom-shop.example",
+		DomainType: SubsiteDomainTypeCustom,
+		Status:     SubsiteDomainStatusPendingDNS,
+		CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	unverifiedCustom2 := &SubsiteDomain{
+		ID:         4002,
+		SubsiteID:  30,
+		Domain:     "typo2.custom-shop.example",
+		DomainType: SubsiteDomainTypeCustom,
+		Status:     SubsiteDomainStatusPendingDNS,
+		CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, unverifiedCustom1))
+	require.NoError(t, repo.CreateDomain(ctx, unverifiedCustom2))
+	require.NoError(t, svc.DeleteDomain(ctx, 30, unverifiedCustom1.ID))
+	require.NoError(t, svc.DeleteDomain(ctx, 30, unverifiedCustom2.ID))
+
+	// Deleting a wildcard domain activates the 10m delete cooldown.
+	require.NoError(t, svc.DeleteDomain(ctx, 30, claimed[0].ID))
+	require.ErrorIs(t, svc.DeleteDomain(ctx, 30, claimed[1].ID), ErrSubsiteDomainDeleteCooldown)
+	_, err = svc.ClaimWildcardDomain(ctx, 30, "churn1", "sites.neutral-hub.net", false)
+	require.ErrorIs(t, err, ErrSubsiteDomainDeleteCooldown)
+
+	// Even during wildcard delete cooldown, removing an unverified mistyped custom domain is allowed.
+	unverifiedCustom3 := &SubsiteDomain{
+		ID:         4003,
+		SubsiteID:  30,
+		Domain:     "typo3.custom-shop.example",
+		DomainType: SubsiteDomainTypeCustom,
+		Status:     SubsiteDomainStatusPendingDNS,
+		CertStatus: SubsiteCertStatusPendingDNS,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, unverifiedCustom3))
+	require.NoError(t, svc.DeleteDomain(ctx, 30, unverifiedCustom3.ID))
+
+	// AdminDeleteDomain bypasses owner delete cooldown.
+	require.NoError(t, svc.AdminDeleteDomain(ctx, 30, claimed[1].ID))
+
+	// After cooldown expires, owner can delete and claim again.
+	now = now.Add(subsiteDomainDeleteCooldown + time.Second)
+	_, err = svc.ClaimWildcardDomain(ctx, 30, "churn2", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+
+	// 3. Per-wildcard-base-domain daily new-cert issuance cap (30/day) in CheckTLSAsk:
+	// deduplicated per domain, checked BEFORE Gate 4 AllowTLSAsk, and active certs never blocked.
+	verifiedAt := now
+	activeWildcard := &SubsiteDomain{
+		ID:                 5000,
+		SubsiteID:          31,
+		Domain:             "live-active.sites.neutral-hub.net",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral-hub.net",
+		WildcardPrefix:     "live-active",
+		VerifyToken:        "wc-active",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusActive,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, activeWildcard))
+
+	// Active cert asks do NOT consume the new-cert daily budget.
+	for range 5 {
+		require.NoError(t, svc.CheckTLSAsk(ctx, activeWildcard.Domain))
+	}
+
+	// Exhaust all 30 unique new-cert slots on sites.neutral-hub.net; repeated asks for cert01
+	// must deduplicate and consume only 1 slot!
+	for i := 1; i <= subsiteWildcardBaseCertDailyLimit; i++ {
+		prefix := fmt.Sprintf("cert%02d", i)
+		d := &SubsiteDomain{
+			ID:                 int64(6000 + i),
+			SubsiteID:          31,
+			Domain:             prefix + ".sites.neutral-hub.net",
+			DomainType:         SubsiteDomainTypeWildcard,
+			WildcardBaseDomain: "sites.neutral-hub.net",
+			WildcardPrefix:     prefix,
+			VerifyToken:        fmt.Sprintf("wc-%d", i),
+			DNSVerifiedAt:      &verifiedAt,
+			CertStatus:         SubsiteCertStatusPendingCert,
+			Status:             SubsiteDomainStatusActive,
+		}
+		require.NoError(t, repo.CreateDomain(ctx, d))
+		require.NoError(t, svc.CheckTLSAsk(ctx, d.Domain), "new cert ask #%d must pass", i)
+		if i == 1 {
+			// Retries for the same domain must NOT consume additional slots.
+			for range 4 {
+				require.NoError(t, svc.CheckTLSAsk(ctx, d.Domain))
+			}
+		}
+	}
+
+	// 31st distinct new (pending_cert) ask on the same wildcard_base_domain is denied BEFORE Gate 4 AllowTLSAsk!
+	overflowDom := &SubsiteDomain{
+		ID:                 7001,
+		SubsiteID:          31,
+		Domain:             "cert31.sites.neutral-hub.net",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral-hub.net",
+		WildcardPrefix:     "cert31",
+		VerifyToken:        "wc-31",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusPendingCert,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, overflowDom))
+	callsBeforeOverflow := limiter.calls
+	require.ErrorIs(t, svc.CheckTLSAsk(ctx, overflowDom.Domain), ErrSubsiteTLSAskDenied)
+	require.Equal(t, callsBeforeOverflow, limiter.calls, "Gate 5 base-domain cap denial must happen before Gate 4 AllowTLSAsk")
+
+	// Already-admitted domain today (cert01) and active cert still pass even when daily cap is full!
+	require.NoError(t, svc.CheckTLSAsk(ctx, "cert01.sites.neutral-hub.net"))
+	require.NoError(t, svc.CheckTLSAsk(ctx, activeWildcard.Domain))
+
+	// A different wildcard_base_domain has an independent daily budget.
+	altDom := &SubsiteDomain{
+		ID:                 7002,
+		SubsiteID:          31,
+		Domain:             "alt01.alt.neutral-hub2.org",
+		DomainType:         SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "alt.neutral-hub2.org",
+		WildcardPrefix:     "alt01",
+		VerifyToken:        "wc-alt01",
+		DNSVerifiedAt:      &verifiedAt,
+		CertStatus:         SubsiteCertStatusPendingCert,
+		Status:             SubsiteDomainStatusActive,
+	}
+	require.NoError(t, repo.CreateDomain(ctx, altDom))
+	require.NoError(t, svc.CheckTLSAsk(ctx, altDom.Domain))
+
+	// 4. Active domain flipped to cert_status="error" by an HTTP 503 HTTPS probe (with valid TLS
+	// handshake) MUST still pass CheckTLSAsk when the base domain's daily new-cert cap is exhausted!
+	svc.httpsClient = &http.Client{
+		Transport: wildcardProbeRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader("origin 503")),
+				Header:     make(http.Header),
+				TLS:        &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}},
+			}, nil
+		}),
+	}
+	httpsRes, httpsErr := svc.CheckDomainHTTPS(ctx, 31, activeWildcard.ID)
+	require.NoError(t, httpsErr)
+	require.Equal(t, SubsiteCertStatusError, httpsRes.CertStatus)
+	reloadedActive, err := repo.GetDomainByID(ctx, activeWildcard.ID)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteCertStatusError, reloadedActive.CertStatus)
+	// Base cap on sites.neutral-hub.net is still completely full (30/30), yet renewal ask passes!
+	require.NoError(t, svc.CheckTLSAsk(ctx, activeWildcard.Domain), "previously issued cert flipped to error by 503 probe must still pass CheckTLSAsk when base cap is full")
+
+	// 5. Atomic SetNX delete cooldown reservation:
+	// (a) DB failure releases reserved cooldown so owner is not locked out on failed delete;
+	// (b) Redis-recovery merge checks local marker BEFORE accepting a positive Redis SetNX.
+	redisStub := &stubWildcardRedisLimiter{tlsAllowed: true, deleteCooldownActive: false}
+	svcRedis := NewSubsiteService(repo, cfg, settingSvc, nil, redisStub, nil)
+	svcRedis.ensureWildcardGuard().now = func() time.Time { return now }
+
+	repo.deleteErr = errors.New("transient db delete failure")
+	require.Error(t, svcRedis.DeleteDomain(ctx, 30, claimed[2].ID))
+	require.False(t, svcRedis.isDomainDeleteCooldownActive(ctx, 30), "failed DB delete must release reserved cooldown")
+	require.Equal(t, 1, redisStub.releaseCalls)
+	repo.deleteErr = nil
+
+	// Simulate cooldown recorded locally during a transient Redis outage, then Redis recovers
+	// returning false on IsDomainDeleteCooldownActive and true on ReserveDomainDeleteCooldown.
+	require.True(t, svcRedis.ensureWildcardGuard().reserveDeleteCooldown(30, subsiteDomainDeleteCooldown))
+	require.True(t, svcRedis.isDomainDeleteCooldownActive(ctx, 30), "local cooldown must merge with Redis false after Redis recovery")
+	require.ErrorIs(t, svcRedis.DeleteDomain(ctx, 30, claimed[2].ID), ErrSubsiteDomainDeleteCooldown, "local marker must reject delete even when recovered Redis would return SetNX=true")
+
+	// 6. Bounded in-memory fallback guard never grows past maxEntries under concurrency.
+	guard := newSubsiteWildcardLocalGuard(8)
+	var wg sync.WaitGroup
+	for i := 1; i <= 40; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_ = guard.allowDailyClaim(int64(idx), 5)
+			_ = guard.reserveDeleteCooldown(int64(idx), time.Minute)
+			_ = guard.isDeleteCooldownActive(int64(idx))
+			guard.markCertIssued(fmt.Sprintf("sub-%d.example.net", idx), subsiteTLSIssuedMarkerTTL)
+			_ = guard.isCertIssued(fmt.Sprintf("sub-%d.example.net", idx))
+			_ = guard.allowBaseTLSAsk(fmt.Sprintf("base-%d.example.net", idx), fmt.Sprintf("sub-%d.base-%d.example.net", idx, idx), 30)
+		}(i)
+	}
+	wg.Wait()
+	guard.mu.Lock()
+	require.LessOrEqual(t, len(guard.dailyClaims), 8)
+	require.LessOrEqual(t, len(guard.deleteCooldown), 8)
+	require.LessOrEqual(t, len(guard.baseCerts), 8)
+	require.LessOrEqual(t, len(guard.issuedDomains), 8)
+	guard.mu.Unlock()
+}
+
+type wildcardProbeRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f wildcardProbeRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type stubWildcardRedisLimiter struct {
+	tlsAllowed           bool
+	deleteCooldownActive bool
+	releaseCalls         int
+}
+
+func (l *stubWildcardRedisLimiter) AllowTLSAsk(_ context.Context, _ string, _, _ int) (bool, error) {
+	return l.tlsAllowed, nil
+}
+func (l *stubWildcardRedisLimiter) AllowWildcardClaim(_ context.Context, _ int64, _ int) (bool, error) {
+	return true, nil
+}
+func (l *stubWildcardRedisLimiter) RollbackWildcardClaim(_ context.Context, _ int64) error {
+	return nil
+}
+func (l *stubWildcardRedisLimiter) IsDomainDeleteCooldownActive(_ context.Context, _ int64) (bool, error) {
+	return l.deleteCooldownActive, nil
+}
+func (l *stubWildcardRedisLimiter) ReserveDomainDeleteCooldown(_ context.Context, _ int64, _ time.Duration) (bool, error) {
+	return !l.deleteCooldownActive, nil
+}
+func (l *stubWildcardRedisLimiter) ReleaseDomainDeleteCooldown(_ context.Context, _ int64) error {
+	l.releaseCalls++
+	return nil
+}
+func (l *stubWildcardRedisLimiter) AllowWildcardBaseTLSAsk(_ context.Context, _, _ string, _ int) (bool, error) {
+	return true, nil
+}
+func (l *stubWildcardRedisLimiter) MarkDomainCertIssued(_ context.Context, _ string, _ time.Duration) error {
+	return nil
+}
+func (l *stubWildcardRedisLimiter) IsDomainCertIssued(_ context.Context, _ string) (bool, error) {
+	return false, nil
 }

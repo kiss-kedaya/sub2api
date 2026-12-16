@@ -413,7 +413,7 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("subsite_split_reversal_bounds_balance_deduction_to_zero_and_scales_owner_refund", func(t *testing.T) {
+	t.Run("subsite_split_reversal_tracks_inviter_negative_debt_and_scales_owner_refund_to_cash_recovery", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
@@ -448,10 +448,11 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
 			WithArgs(int64(900)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(20.0))
-		// Bounded deduction takes 2.00 leaving 0.00; totalReversed=2.0 -> scale=0.2 -> commRefund=1.0, balRefund=1.0.
-		mock.ExpectQuery(`(?s)UPDATE users.*SET balance = GREATEST\(balance - \$1, 0\).*WHERE id = \$2 AND balance > 0.*RETURNING balance::double precision`).
-			WithArgs(2.0, int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(0.0))
+		// M-07: Full 10.00 debit tracks -8.00 inviter debt (no GREATEST(..., 0) debt forgiveness),
+		// while actualCashRecovered = 2.00 -> scale = 0.2 -> commRefund = 1.00, balRefund = 1.00.
+		mock.ExpectQuery(`(?s)UPDATE users.*SET balance = balance - \$1.*WHERE id = \$2.*RETURNING balance::double precision`).
+			WithArgs(10.0, int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-8.0))
 		mock.ExpectExec(`(?s)UPDATE subsite_wallets.*SET available_commission = \$1, total_withdrawn = \$2, debt_balance = \$3`).
 			WithArgs("1.00000000", "4.00000000", "0.00000000", int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -459,10 +460,10 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 			WithArgs("1.00000000", int64(900)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(21.0))
 		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
-			WithArgs(int64(7), 0.0, 0.0, 2.0).
+			WithArgs(int64(7), 0.0, 0.0, 10.0).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
-			WithArgs(int64(7), -2.0, int64(8), int64(403), 0.0, 0.0, 0.0, 8.0, int64(10), "-1.00000000", "-1.00000000").
+			WithArgs(int64(7), -10.0, int64(8), int64(403), -8.0, 0.0, 0.0, 0.0, int64(10), "-1.00000000", "-1.00000000").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(89)))
 		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
 			WithArgs(int64(10), service.SubsiteLedgerSourceInviteRebateReversal, "aff:rev:order:403:ledger:89", int64(7), int64(403), "1.00000000", service.SubsiteLedgerStatusSettled, sqlmock.AnyArg()).
@@ -471,14 +472,14 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 
 		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 403, 1.0)
 		require.NoError(t, err)
-		require.InDelta(t, 2.0, detail.TotalReversed, 1e-9)
-		require.InDelta(t, 2.0, detail.BalanceDeducted, 1e-9)
+		require.InDelta(t, 10.0, detail.TotalReversed, 1e-9)
+		require.InDelta(t, 10.0, detail.BalanceDeducted, 1e-9)
 		require.InDelta(t, 1.0, detail.OwnerCommissionRefunded, 1e-9)
 		require.InDelta(t, 1.0, detail.OwnerBalanceRefunded, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("subsite_split_micro_owner_funding_truncating_to_zero_still_caps_balance_at_zero", func(t *testing.T) {
+	t.Run("subsite_split_zero_balance_tracks_full_inviter_debt_and_refunds_zero_to_owner", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
@@ -490,24 +491,218 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		// Original funding had 0.00000001 owner commission; at 50% refund commRefundDec truncates to 0,
-		// but classification must still treat it as subsite-split and avoid negative inviter balance.
+		// Inviter already spent/withdrew all balance (0.0); 50% refund must debit -5.0 debt
+		// on inviter while refunding 0 to subsite owner (zero cash recovered).
 		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(404), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(10.0, false, int64(10), "0.00000001", "0.00000000"))
+				AddRow(10.0, false, int64(10), "5.00000000", "5.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(404), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
+		mock.ExpectQuery(`SELECT owner_user_id FROM subsites WHERE id = \$1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id"}).AddRow(int64(900)))
+		mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("0.00000000", "5.00000000", "0.00000000"))
 		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(0.0))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(20.0))
+		mock.ExpectQuery(`(?s)UPDATE users.*SET balance = balance - \$1.*WHERE id = \$2.*RETURNING balance::double precision`).
+			WithArgs(5.0, int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-5.0))
+		// No UPDATE subsite_wallets, no owner UPDATE users, no subsite_commission_ledger insert!
+		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
+			WithArgs(int64(7), 0.0, 0.0, 5.0).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -5.0, int64(8), int64(404), -5.0, 0.0, 0.0, 5.0, int64(10), "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(90)))
 		mock.ExpectCommit()
 
 		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 404, 0.5)
 		require.NoError(t, err)
-		require.Zero(t, detail.TotalReversed)
+		require.InDelta(t, 5.0, detail.TotalReversed, 1e-9)
+		require.InDelta(t, 5.0, detail.BalanceDeducted, 1e-9)
+		require.Zero(t, detail.OwnerCommissionRefunded)
+		require.Zero(t, detail.OwnerBalanceRefunded)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("subsite_split_second_partial_refund_never_overrefunds_prior_unrecovered_debt", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
+			WithArgs(int64(405)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		// Stage 1 already reversed 5.0 via negative balance debt with 0 owner refund.
+		// In Stage 2 (cumulative 100%, delta=5.0), inviter has 5.0 in aff_quota (cash recovery = 5.0).
+		// Owner must receive ONLY Stage 2's proportional 2.5 comm + 2.5 bal (not 5.0 + 5.0).
+		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(5.0, 0.0, 5.0))
+		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
+		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+			WithArgs(int64(405), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(10.0, false, int64(10), "5.00000000", "5.00000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
+			WithArgs(int64(405), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(5.0, "0.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT owner_user_id FROM subsites WHERE id = \$1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id"}).AddRow(int64(900)))
+		mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("0.00000000", "5.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(20.0))
+		mock.ExpectExec(`(?s)UPDATE subsite_wallets.*SET available_commission = \$1, total_withdrawn = \$2, debt_balance = \$3`).
+			WithArgs("2.50000000", "2.50000000", "0.00000000", int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)UPDATE users.*SET balance = balance \+ \$1.*WHERE id = \$2 AND deleted_at IS NULL.*RETURNING balance::double precision`).
+			WithArgs("2.50000000", int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(22.5))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-5.0))
+		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
+			WithArgs(int64(7), 0.0, 0.0, 5.0).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -5.0, int64(8), int64(405), -5.0, 0.0, 0.0, 0.0, int64(10), "-2.50000000", "-2.50000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(91)))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
+			WithArgs(int64(10), service.SubsiteLedgerSourceInviteRebateReversal, "aff:rev:order:405:ledger:91", int64(7), int64(405), "2.50000000", service.SubsiteLedgerStatusSettled, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		detail, err := repo.ReverseQuotaForOrderDetailed(ctx, 405, 1.0)
+		require.NoError(t, err)
+		require.InDelta(t, 5.0, detail.TotalReversed, 1e-9)
+		require.InDelta(t, 5.0, detail.QuotaDeducted, 1e-9)
 		require.Zero(t, detail.BalanceDeducted)
+		require.InDelta(t, 2.5, detail.OwnerCommissionRefunded, 1e-9)
+		require.InDelta(t, 2.5, detail.OwnerBalanceRefunded, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("subsite_split_cumulative_20_30_then_1_recovers_full_1_5_without_truncation_drift", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+
+		// Stage 1: accrued=3.0, owner_commission=1.5, cumulative ratio=20/30 (targetTotal=2.0).
+		// Must refund exact 1.00000000 (not 0.99999999).
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
+			WithArgs(int64(406)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(3.0, 0.0, 3.0))
+		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
+		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+			WithArgs(int64(406), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(3.0, false, int64(10), "1.50000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
+			WithArgs(int64(406), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT owner_user_id FROM subsites WHERE id = \$1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id"}).AddRow(int64(900)))
+		mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("0.00000000", "1.50000000", "0.00000000"))
+		mock.ExpectExec(`(?s)UPDATE subsite_wallets.*SET available_commission = \$1, total_withdrawn = \$2, debt_balance = \$3`).
+			WithArgs("1.00000000", "0.50000000", "0.00000000", int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(10.0))
+		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
+			WithArgs(int64(7), 1.0, 0.0, 2.0).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -2.0, int64(8), int64(406), 10.0, 1.0, 0.0, 1.0, int64(10), "-1.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(92)))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
+			WithArgs(int64(10), service.SubsiteLedgerSourceInviteRebateReversal, "aff:rev:order:406:ledger:92", int64(7), int64(406), "1.00000000", service.SubsiteLedgerStatusSettled, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		d1, err := repo.ReverseQuotaForOrderDetailed(ctx, 406, 20.0/30.0)
+		require.NoError(t, err)
+		require.InDelta(t, 2.0, d1.TotalReversed, 1e-9)
+		require.InDelta(t, 1.0, d1.OwnerCommissionRefunded, 1e-12)
+
+		// Stage 2: cumulative ratio=1.0 (delta=1.0, prior alreadyReversed=2.0, alreadyComm=1.0).
+		// Must refund exact 0.50000000 so cumulative owner commission refund is exact 1.50000000!
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
+			WithArgs(int64(406)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(1.0, 0.0, 1.0))
+		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
+		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+			WithArgs(int64(406), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(3.0, false, int64(10), "1.50000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
+			WithArgs(int64(406), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(2.0, "1.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT owner_user_id FROM subsites WHERE id = \$1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id"}).AddRow(int64(900)))
+		mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("1.00000000", "0.50000000", "0.00000000"))
+		mock.ExpectExec(`(?s)UPDATE subsite_wallets.*SET available_commission = \$1, total_withdrawn = \$2, debt_balance = \$3`).
+			WithArgs("1.50000000", "0.00000000", "0.00000000", int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(10.0))
+		mock.ExpectExec(`(?s)UPDATE user_affiliates`).
+			WithArgs(int64(7), 0.0, 0.0, 1.0).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), -1.0, int64(8), int64(406), 10.0, 0.0, 0.0, 0.0, int64(10), "-0.50000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(93)))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
+			WithArgs(int64(10), service.SubsiteLedgerSourceInviteRebateReversal, "aff:rev:order:406:ledger:93", int64(7), int64(406), "0.50000000", service.SubsiteLedgerStatusSettled, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		d2, err := repo.ReverseQuotaForOrderDetailed(ctx, 406, 1.0)
+		require.NoError(t, err)
+		require.InDelta(t, 1.0, d2.TotalReversed, 1e-9)
+		require.InDelta(t, 0.5, d2.OwnerCommissionRefunded, 1e-12)
+		require.InDelta(t, 1.5, d1.OwnerCommissionRefunded+d2.OwnerCommissionRefunded, 1e-12)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

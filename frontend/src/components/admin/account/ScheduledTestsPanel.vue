@@ -500,7 +500,8 @@
                   <iframe
                     :srcdoc="selectedResult.response_text"
                     class="h-104 w-full border-0 bg-white"
-                    sandbox="allow-scripts"
+                    sandbox=""
+                    referrerpolicy="no-referrer"
                     :title="t('admin.scheduledTests.preview')"
                   />
                 </div>

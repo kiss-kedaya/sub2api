@@ -356,7 +356,7 @@ func (s *PaymentService) reverseAffiliateRebateForProvisionalRevoke(ctx context.
 	}
 	rebateCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
 	defer cancel()
-	reversed, err := s.affiliateService.ReverseInviteRebateForOrder(rebateCtx, orderID, 1.0)
+	detail, err := s.affiliateService.ReverseInviteRebateForOrderDetailed(rebateCtx, orderID, 1.0)
 	if err != nil {
 		slog.Warn("[cryptopay] provisional revocation: affiliate rebate reversal failed",
 			"order_id", orderID, "chain", chain, "tx", txHash, "log_index", logIndex, "error", err)
@@ -367,12 +367,46 @@ func (s *PaymentService) reverseAffiliateRebateForProvisionalRevoke(ctx context.
 		})
 		return
 	}
-	if reversed > 0 {
-		s.writeAuditLog(rebateCtx, orderID, "AFFILIATE_REBATE_REVERSED", "system", map[string]any{
-			"source": "crypto_provisional_revoke",
-			"amount": reversed,
-			"ratio":  1.0,
-		})
+	if detail.TotalReversed > 0 {
+		auditDetail := map[string]any{
+			"source":          "crypto_provisional_revoke",
+			"amount":          detail.TotalReversed,
+			"ratio":           1.0,
+			"quotaDeducted":   detail.QuotaDeducted,
+			"frozenDeducted":  detail.FrozenDeducted,
+			"balanceDeducted": detail.BalanceDeducted,
+		}
+		if detail.InviterID > 0 {
+			auditDetail["inviterID"] = detail.InviterID
+		}
+		if detail.SubsiteID != nil && *detail.SubsiteID > 0 {
+			auditDetail["subsiteID"] = *detail.SubsiteID
+		}
+		if detail.OwnerCommissionRefunded > 0 {
+			auditDetail["ownerCommissionRefunded"] = detail.OwnerCommissionRefunded
+		}
+		if detail.OwnerBalanceRefunded > 0 {
+			auditDetail["ownerBalanceRefunded"] = detail.OwnerBalanceRefunded
+		}
+		s.writeAuditLog(rebateCtx, orderID, "AFFILIATE_REBATE_REVERSED", "system", auditDetail)
+		return
+	}
+	if detail.Accrued > 0 || detail.InviterID > 0 {
+		reason := "no_deductible_balance"
+		if detail.Accrued > 0 && detail.AlreadyReversed >= detail.Accrued-1e-9 {
+			reason = "already_reversed"
+		}
+		auditDetail := map[string]any{
+			"source":          "crypto_provisional_revoke",
+			"ratio":           1.0,
+			"reason":          reason,
+			"accrued":         detail.Accrued,
+			"alreadyReversed": detail.AlreadyReversed,
+		}
+		if detail.InviterID > 0 {
+			auditDetail["inviterID"] = detail.InviterID
+		}
+		s.writeAuditLog(rebateCtx, orderID, "AFFILIATE_REBATE_REVERSAL_SKIPPED", "system", auditDetail)
 	}
 }
 

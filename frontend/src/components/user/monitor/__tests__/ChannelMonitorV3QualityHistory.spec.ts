@@ -151,7 +151,8 @@ describe('ChannelMonitorV3QualityHistory', () => {
 
     const frame = wrapper.find('[data-testid="quality-history-artwork"]')
     expect(frame.exists()).toBe(true)
-    expect(frame.attributes('sandbox')).toBe('allow-scripts')
+    expect(frame.attributes('sandbox')).toBe('')
+    expect(frame.attributes('referrerpolicy')).toBe('no-referrer')
     expect(frame.attributes('srcdoc')).toContain('<svg>')
     expect(wrapper.text()).toContain('feet do not plausibly contact crank pedals')
     expect(wrapper.get('[data-testid="quality-history-event-id"]').text()).toBe('#2')

@@ -1005,6 +1005,9 @@ type SubsiteService struct {
 	autoSyncRetryCancel   context.CancelFunc
 	autoSyncRetryStopped  bool
 	autoSyncRetryBackoffs []time.Duration
+
+	wildcardGuardOnce sync.Once
+	wildcardGuard     *subsiteWildcardLocalGuard
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -2063,10 +2066,17 @@ func (s *SubsiteService) CheckTLSAsk(ctx context.Context, rawDomain string) erro
 		}
 	}
 
-	// Gate 4: Redis rate limits (per-domain 24h + global 1m) — fail-closed if limiter is absent.
+	// Gate 4 prerequisite: fail-closed if limiter is absent.
 	if s.tlsRateLimiter == nil {
 		return ErrSubsiteTLSAskDenied
 	}
+	// Gate 5 (V-13): Per-wildcard-base-domain daily cap on new (non-active) cert issuances,
+	// deduplicated per domain and checked BEFORE Gate 4 so Gate-5 denials never burn Gate-4 quota.
+	// Active cert renewals/rechecks and already-admitted-today domains bypass this cap.
+	if !s.allowWildcardBaseNewCertTLSAsk(ctx, dom) {
+		return ErrSubsiteTLSAskDenied
+	}
+	// Gate 4: Redis rate limits (per-domain 24h + global 1m).
 	perDomainLimit, globalLimit := s.tlsRateLimits()
 	allowed, rlErr := s.tlsRateLimiter.AllowTLSAsk(ctx, domain, perDomainLimit, globalLimit)
 	if rlErr != nil || !allowed {
@@ -2603,15 +2613,6 @@ func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID i
 	if s == nil || s.repo == nil {
 		return ErrServiceUnavailable
 	}
-	// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
-	// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
-	if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
-		if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
-			return err
-		}
-		s.InvalidateCaches(ctx)
-		return nil
-	}
 	dom, err := s.repo.GetDomainByID(ctx, domainID)
 	if err != nil {
 		return err
@@ -2622,8 +2623,46 @@ func (s *SubsiteService) DeleteDomain(ctx context.Context, subsiteID, domainID i
 	if dom.Status == SubsiteDomainStatusDisabled || dom.Status == SubsiteDomainStatusRevoked {
 		return ErrSubsiteDomainDisabledCannotDelete
 	}
-	if err := s.repo.DeleteDomain(ctx, subsiteID, domainID); err != nil {
-		return err
+	// V-13: atomically reserve per-subsite delete cooldown via SetNX BEFORE deleting
+	// wildcard or verified domains to prevent concurrent delete races and rapid
+	// delete/re-claim ACME churn, releasing on DB error. Unverified mistyped custom
+	// domains (domain_type='custom' && status='pending_dns') remain freely deletable.
+	if domainRequiresDeleteCooldown(dom) {
+		acquired, reservedViaRedis := s.reserveDomainDeleteCooldown(ctx, subsiteID)
+		if !acquired {
+			return ErrSubsiteDomainDeleteCooldown
+		}
+		deleted := false
+		defer func() {
+			if !deleted {
+				s.releaseDomainDeleteCooldown(ctx, subsiteID, reservedViaRedis)
+			}
+		}()
+		// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
+		// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
+		if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
+			if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
+				return err
+			}
+		} else {
+			if err := s.repo.DeleteDomain(ctx, subsiteID, domainID); err != nil {
+				return err
+			}
+		}
+		deleted = true
+		s.InvalidateCaches(ctx)
+		return nil
+	}
+	// H-5: Atomically prevent subsite owners from bypassing an admin domain ban by
+	// deleting and re-adding the domain (eliminates TOCTOU with concurrent admin disable).
+	if atomicDeleter, ok := s.repo.(subsiteOwnerDomainDeleter); ok {
+		if err := atomicDeleter.DeleteOwnerDomainAtomic(ctx, subsiteID, domainID); err != nil {
+			return err
+		}
+	} else {
+		if err := s.repo.DeleteDomain(ctx, subsiteID, domainID); err != nil {
+			return err
+		}
 	}
 	s.InvalidateCaches(ctx)
 	return nil
@@ -2786,6 +2825,13 @@ func (s *SubsiteService) CheckDomainHTTPS(ctx context.Context, subsiteID, domain
 	}
 
 	now := time.Now().UTC()
+	// V-13: Record issued-cert marker whenever the domain was already active OR completed
+	// a valid TLS handshake (even on HTTP 4xx/5xx such as 503), so transient origin errors
+	// flipping cert_status to "error" can never block future Caddy renewal asks.
+	if strings.EqualFold(strings.TrimSpace(dom.CertStatus), SubsiteCertStatusActive) ||
+		(probeErr == nil && resp != nil && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0) {
+		s.markDomainCertIssued(ctx, normalizedDomain)
+	}
 	if probeErr == nil && resp != nil && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		applied, updErr := s.repo.UpdateDomainCertStatusIfActive(ctx, dom.ID, SubsiteCertStatusActive, "", now)
 		if updErr != nil {

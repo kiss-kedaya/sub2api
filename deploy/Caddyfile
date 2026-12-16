@@ -25,6 +25,11 @@ api.sub2api.com {
 	}
 
 	# =========================================================================
+	# 内部端点防护（拒绝公网访问 /internal/*）
+	# =========================================================================
+	respond /internal/* 404
+
+	# =========================================================================
 	# 反向代理配置
 	# =========================================================================
 	reverse_proxy localhost:8080 {
@@ -39,11 +44,13 @@ api.sub2api.com {
 		lb_try_duration 5s
 		lb_try_interval 250ms
 
-		# 仅从实际 TCP 对端生成转发头，避免透传客户端伪造值。
+		# 仅从实际 TCP 对端生成转发头，剥离客户端伪造的转发与分站边缘头。
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-For {remote_host}
 		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {hostport}
+		header_up -X-Forwarded-Host
+		header_up -X-Subsite-Edge-Secret
+		header_up -X-Subsite-Host
 		# 连接池优化
 		transport http {
 			keepalive 120s

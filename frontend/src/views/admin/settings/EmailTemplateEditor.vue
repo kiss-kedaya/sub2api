@@ -113,6 +113,7 @@
         <iframe
           class="h-120 w-full rounded-md bg-white ring ring-default"
           sandbox=""
+          referrerpolicy="no-referrer"
           :srcdoc="previewHtml"
           :title="t('admin.settings.emailTemplates.livePreview')"
         />
