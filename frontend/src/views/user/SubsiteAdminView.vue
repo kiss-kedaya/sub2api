@@ -3174,11 +3174,11 @@
                 </template>
 
                 <template #cell-balance="{ row }">
-                  <div class="space-y-0.5">
+                  <div class="flex flex-col items-end space-y-0.5 text-right">
                     <button
                       type="button"
                       :class="[
-                        'amount block cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline',
+                        'amount block cursor-pointer rounded text-right transition-colors hover:text-primary hover:underline',
                         row.balance > 0 ? 'amount-positive' : 'text-highlighted',
                       ]"
                       :title="t('subsiteAdmin.users.viewOrdersTip')"
@@ -3187,7 +3187,7 @@
                     >
                       {{ formatSubsiteUsd(row.balance) }}
                     </button>
-                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted">
+                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center justify-end gap-1.5 text-[11px] tabular-nums text-muted">
                       <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="text-primary">
                         {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
                       </span>

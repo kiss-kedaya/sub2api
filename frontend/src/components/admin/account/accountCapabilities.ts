@@ -294,7 +294,8 @@ export function buildAccountTableColumns(
     selectable?: boolean
   },
 ): Column[] {
-  const caps = resolveAccountTableCapabilities(options?.capabilities, options?.mode ?? 'admin')
+  const mode = options?.mode ?? 'admin'
+  const caps = resolveAccountTableCapabilities(options?.capabilities, mode)
   const showGroups = options?.showGroups ?? true
   const selectable = options?.selectable ?? true
 
@@ -306,15 +307,29 @@ export function buildAccountTableColumns(
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
     { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
     { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
-    { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
+  )
+  if (mode !== 'subsite') {
+    columns.push({ key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false })
+  }
+  columns.push(
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
   )
   if (caps.allowTodayStatsColumn) {
     columns.push({ key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false })
   }
+  if (mode === 'subsite') {
+    columns.push(
+      { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
+      { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
+      { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true },
+    )
+  }
   if (showGroups) {
     columns.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
+  }
+  if (mode === 'subsite') {
+    columns.push({ key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false })
   }
   if (caps.allowUsageColumn) {
     columns.push({ key: 'usage', label: t('admin.accounts.columns.usageWindows'), sortable: false })
@@ -326,10 +341,14 @@ export function buildAccountTableColumns(
   if (caps.allowSchedulerScoreColumn) {
     columns.push({ key: 'scheduler_score', label: t('admin.accounts.columns.schedulerScore'), sortable: false })
   }
+  if (mode !== 'subsite') {
+    columns.push(
+      { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
+      { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
+      { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true },
+    )
+  }
   columns.push(
-    { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
-    { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
-    { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true },
     { key: 'last_used_at', label: t('admin.accounts.columns.lastUsed'), sortable: true },
     { key: 'created_at', label: t('admin.accounts.columns.createdAt'), sortable: true },
     { key: 'expires_at', label: t('admin.accounts.columns.expiresAt'), sortable: true },
