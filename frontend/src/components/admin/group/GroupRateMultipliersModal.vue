@@ -48,7 +48,7 @@
           <UInput
             v-model.number="newRate"
             type="number"
-            step="0.001"
+            step="0.0001"
             min="0"
             autocomplete="off"
             class="w-24 shrink-0"
@@ -108,7 +108,7 @@
             <UInput
               v-model.number="batchSetValue"
               type="number"
-              step="0.001"
+              step="0.0001"
               min="0"
               autocomplete="off"
               size="sm"
@@ -169,7 +169,7 @@
             <template #rate_multiplier-cell="{ row }">
               <UInput
                 type="number"
-                step="0.001"
+                step="0.0001"
                 min="0.001"
                 autocomplete="off"
                 size="sm"

@@ -345,6 +345,10 @@ type SettingService struct {
 	maxOutputTokensCapCache atomic.Value // *cachedMaxOutputTokensCapSettings
 	maxOutputTokensCapSF    singleflight.Group
 
+	githubReleaseClient          GitHubReleaseClient
+	releaseChangelogHistoryCache atomic.Value // *cachedReleaseChangelogHistory
+	releaseChangelogHistorySF    singleflight.Group
+
 	// Cross-instance settings invalidation. settingsVersion is bumped on every
 	// settings change this process observes (local write or peer broadcast) and
 	// keys the embedded frontend server's rendered-HTML cache. The subscriber

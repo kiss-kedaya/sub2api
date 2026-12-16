@@ -160,3 +160,82 @@ func TestSettingHandler_GetReleaseChangelog_MainVsSubsiteZeroTrace(t *testing.T)
 	assertZeroTraceWhiteLabelBody(t, "/api/v1/settings/public?changelog=1", wFallbackSub.Body.String())
 	require.NotContains(t, wFallbackSub.Body.String(), `"version"`)
 }
+
+type handlerGitHubReleaseStub struct {
+	releases []*service.GitHubRelease
+}
+
+func (s *handlerGitHubReleaseStub) FetchLatestRelease(context.Context, string) (*service.GitHubRelease, error) {
+	return nil, nil
+}
+
+func (s *handlerGitHubReleaseStub) FetchRecentReleases(context.Context, string, int) ([]*service.GitHubRelease, error) {
+	return s.releases, nil
+}
+
+func (s *handlerGitHubReleaseStub) DownloadFile(context.Context, string, string, int64) error {
+	return nil
+}
+
+func (s *handlerGitHubReleaseStub) FetchChecksumFile(context.Context, string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestSettingHandler_GetReleaseChangelog_ReturnsHistoricalReleasesList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &releaseChangelogSettingRepoStub{values: map[string]string{}}
+	settingSvc := service.NewSettingService(repo, &config.Config{})
+	settingSvc.SetGitHubReleaseClient(&handlerGitHubReleaseStub{
+		releases: []*service.GitHubRelease{
+			{
+				TagName:     "v2.5.10",
+				Name:        "Sub2API 2.5.10",
+				PublishedAt: "2026-12-16T05:00:00Z",
+				Body:        "- 新增历史更新日志列表\n- 强化分站账务隔离\n",
+			},
+			{
+				TagName:     "v2.5.9",
+				Name:        "Sub2API 2.5.9",
+				PublishedAt: "2026-12-15T18:00:00Z",
+				Body:        "- 支持同 IP 注册限制开关\n",
+			},
+		},
+	})
+	h := NewSettingHandler(settingSvc, "2.5.10")
+
+	wMain := httptest.NewRecorder()
+	cMain, _ := gin.CreateTestContext(wMain)
+	cMain.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/release-changelog", nil)
+	h.GetReleaseChangelog(cMain)
+	require.Equal(t, http.StatusOK, wMain.Code)
+
+	var mainResp struct {
+		Code int                      `json:"code"`
+		Data service.ReleaseChangelog `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wMain.Body.Bytes(), &mainResp))
+	require.Equal(t, 0, mainResp.Code)
+	require.Equal(t, "2.5.10", mainResp.Data.Version)
+	require.Len(t, mainResp.Data.Releases, 2)
+	require.Equal(t, "2.5.10", mainResp.Data.Releases[0].Version)
+	require.Equal(t, "2.5.9", mainResp.Data.Releases[1].Version)
+
+	wSub := httptest.NewRecorder()
+	cSub, _ := gin.CreateTestContext(wSub)
+	subReq := httptest.NewRequest(http.MethodGet, "/api/v1/settings/release-changelog", nil)
+	subCtx := service.WithSubsiteTenant(subReq.Context(), &service.SubsiteTenant{
+		ID:           88,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.net",
+		DomainStatus: service.SubsiteDomainStatusActive,
+	})
+	cSub.Request = subReq.WithContext(subCtx)
+	h.GetReleaseChangelog(cSub)
+	require.Equal(t, http.StatusOK, wSub.Code)
+	assertZeroTraceWhiteLabelBody(t, "/api/v1/settings/release-changelog", wSub.Body.String())
+	require.NotContains(t, wSub.Body.String(), `"version"`)
+	require.NotContains(t, wSub.Body.String(), "2.5.10")
+	require.NotContains(t, wSub.Body.String(), "2.5.9")
+	require.Contains(t, wSub.Body.String(), "新增历史更新日志列表")
+	require.Contains(t, wSub.Body.String(), "支持同 IP 注册限制开关")
+}

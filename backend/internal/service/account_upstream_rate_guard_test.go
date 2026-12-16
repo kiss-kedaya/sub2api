@@ -700,3 +700,119 @@ func TestUpstreamRateGuardKeysetPaginationDrainsBeyondSinglePage(t *testing.T) {
 		require.Equal(t, int64(total), repo.pausedIDs[len(repo.pausedIDs)-1])
 	})
 }
+
+func TestUpstreamRateGuardFourDecimalPrecision(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+	t.Run("validates and round-trips 3- and 4-decimal custom thresholds without truncation", func(t *testing.T) {
+		for _, threshold := range []float64{0.168, 0.1685, 0.1875} {
+			extra := map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": threshold,
+					"auto_resume":         true,
+				},
+			}
+			require.NoError(t, ValidateUpstreamRateGuardExtra(extra))
+			cfg, ok := UpstreamRateGuardConfigFromExtra(extra)
+			require.True(t, ok)
+			require.NotNil(t, cfg.MaxRateMultiplier)
+			require.Equal(t, threshold, *cfg.MaxRateMultiplier)
+		}
+	})
+
+	t.Run("custom mode 0.168 allows equal and 0.21*0.8, triggers on 0.1681 and 0.1685", func(t *testing.T) {
+		acc := &Account{
+			ID:             101,
+			Status:         StatusActive,
+			RateMultiplier: float64Ptr(0.168),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 0.168,
+					"auto_resume":         true,
+				},
+			},
+		}
+
+		// Exact match 0.168 must be allowed.
+		evalEqual := EvaluateUpstreamRateGuard(acc, nil, now)
+		require.False(t, evalEqual.Violated)
+
+		// Float multiplication 0.21 * 0.8 == 0.16800000000000001 must not false-trigger.
+		acc.RateMultiplier = float64Ptr(0.21 * 0.8)
+		evalProduct := EvaluateUpstreamRateGuard(acc, nil, now)
+		require.False(t, evalProduct.Violated)
+
+		// Exceeding by 0.0001 (0.1681) must trigger with full 4-decimal precision.
+		acc.RateMultiplier = float64Ptr(0.1681)
+		evalTriggered := EvaluateUpstreamRateGuard(acc, nil, now)
+		require.True(t, evalTriggered.Violated)
+		require.Equal(t, UpstreamRateGuardReasonCustom, evalTriggered.Reason)
+		require.Equal(t, 0.1681, evalTriggered.UpstreamRate)
+		require.Equal(t, 0.168, evalTriggered.Threshold)
+		pauseMap := evalTriggered.toPauseMap(now)
+		require.Equal(t, 0.1681, pauseMap["upstream_rate"])
+		require.Equal(t, 0.168, pauseMap["threshold"])
+
+		// 0.1685 also triggers accurately.
+		acc.RateMultiplier = float64Ptr(0.1685)
+		evalTriggered2 := EvaluateUpstreamRateGuard(acc, nil, now)
+		require.True(t, evalTriggered2.Violated)
+		require.Equal(t, 0.1685, evalTriggered2.toPauseMap(now)["upstream_rate"])
+	})
+
+	t.Run("selling_price mode 0.1875 allows 0.1875 and triggers on 0.1876", func(t *testing.T) {
+		acc := &Account{
+			ID:             102,
+			Status:         StatusActive,
+			RateMultiplier: float64Ptr(0.1875),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled": true,
+					"mode":    UpstreamRateGuardModeSellingPrice,
+				},
+			},
+		}
+		groups := []*Group{{ID: 55, Name: "precision-group", Status: StatusActive, RateMultiplier: 0.1875}}
+
+		evalEqual := EvaluateUpstreamRateGuard(acc, groups, now)
+		require.False(t, evalEqual.Violated)
+
+		acc.RateMultiplier = float64Ptr(0.1876)
+		evalOver := EvaluateUpstreamRateGuard(acc, groups, now)
+		require.True(t, evalOver.Violated)
+		require.Equal(t, UpstreamRateGuardReasonSellingPrice, evalOver.Reason)
+		require.Equal(t, 0.1876, evalOver.UpstreamRate)
+		require.Equal(t, 0.1875, evalOver.Threshold)
+		pauseMap := evalOver.toPauseMap(now)
+		require.Equal(t, 0.1876, pauseMap["upstream_rate"])
+		require.Equal(t, 0.1875, pauseMap["threshold"])
+	})
+
+	t.Run("both mode with selling 0.21 and custom 0.168 enforces 0.168 ceiling", func(t *testing.T) {
+		acc := &Account{
+			ID:             103,
+			Status:         StatusActive,
+			RateMultiplier: float64Ptr(0.168),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeBoth,
+					"max_rate_multiplier": 0.168,
+					"auto_resume":         true,
+				},
+			},
+		}
+		groups := []*Group{{ID: 56, Name: "margin-20", Status: StatusActive, RateMultiplier: 0.21}}
+		require.False(t, EvaluateUpstreamRateGuard(acc, groups, now).Violated)
+
+		acc.RateMultiplier = float64Ptr(0.1685)
+		eval := EvaluateUpstreamRateGuard(acc, groups, now)
+		require.True(t, eval.Violated)
+		require.Equal(t, UpstreamRateGuardReasonCustom, eval.Reason)
+		require.Equal(t, 0.168, eval.Threshold)
+	})
+}
