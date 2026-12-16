@@ -2585,4 +2585,46 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('does not overwrite manual rate_multiplier with probe synced_rate_multiplier when rate sync is disabled', async () => {
+    const account = {
+      ...buildAccount(),
+      id: 43,
+      rate_multiplier: 0.75,
+      credentials: { api_key: 'test-old-key', base_url: 'https://relay.example/v1' },
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      },
+    }
+    updateAccountMock.mockReset().mockResolvedValue({ ...account, rate_multiplier: 0.75 })
+    probeUpstreamBillingMock.mockReset().mockResolvedValue({
+      account_id: 43,
+      snapshot: {
+        status: 'ok',
+        synced_rate_multiplier: 0.99,
+        last_attempt_at: '2026-12-16T00:00:00Z',
+        next_probe_at: '2026-12-16T00:30:00Z',
+      },
+    })
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    const apiKeyInput = wrapper.find('input[type="password"]')
+    await apiKeyInput.setValue('test-rotated-key-manual-rate')
+    await flushPromises()
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(probeUpstreamBillingMock).toHaveBeenCalledTimes(1)
+    const emitted = wrapper.emitted('updated')
+    expect(emitted).toBeTruthy()
+    const updatedAcc = emitted?.[0]?.[0] as any
+    expect(updatedAcc.rate_multiplier).toBe(0.75)
+    expect(updatedAcc.extra?.upstream_billing_probe?.status).toBe('ok')
+    wrapper.unmount()
+  })
+
 })

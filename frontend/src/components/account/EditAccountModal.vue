@@ -3394,11 +3394,14 @@ const submitUpdateAccount = async (
         const probeResult = await activeAdapter.value.probeUpstreamBilling(accountID)
         const snapshot = probeResult && typeof probeResult === 'object' ? probeResult.snapshot : undefined
         if (snapshot) {
+          const canApplySyncedRate =
+            upstreamBillingRateSyncEnabled.value &&
+            payloadToSend.upstream_billing_rate_sync_enabled !== false &&
+            typeof snapshot.synced_rate_multiplier === 'number' &&
+            Number.isFinite(snapshot.synced_rate_multiplier)
           updatedAccount = {
             ...updatedAccount,
-            ...(typeof snapshot.synced_rate_multiplier === 'number' && Number.isFinite(snapshot.synced_rate_multiplier)
-              ? { rate_multiplier: snapshot.synced_rate_multiplier }
-              : {}),
+            ...(canApplySyncedRate ? { rate_multiplier: snapshot.synced_rate_multiplier } : {}),
             extra: {
               ...(updatedAccount.extra ?? {}),
               upstream_billing_probe: snapshot,

@@ -1590,6 +1590,14 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 		require.Equal(t, 10, rateInt)
 		require.Equal(t, 45, balInt)
 
+		// Setting only rate interval while leaving balance interval blank must keep global baseBalanceMinutes.
+		rateOnlyAcc := &Account{ID: 713, Extra: map[string]any{
+			UpstreamBillingProbeIntervalMinutesExtraKey: 15,
+		}}
+		rateInt, balInt = resolveAccountProbeIntervalsFromBase(rateOnlyAcc, 30, 60)
+		require.Equal(t, 15, rateInt)
+		require.Equal(t, 60, balInt)
+
 		// 0 / nil removes override -> falls back to global defaults.
 		extraZero := map[string]any{
 			UpstreamBillingProbeIntervalMinutesExtraKey:        0,
@@ -1668,6 +1676,138 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 		require.InDelta(t, 0.4, *account.RateMultiplier, 1e-9)
 		require.Equal(t, int32(1), calls.Load(), "async and manual probe must coalesce into one upstream billing request")
 	})
+
+	t.Run("clamp_deadlines_preserves_backoff_and_respects_blank_balance_interval", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		farFuture := now.Add(3 * time.Hour)
+
+		// 1. Healthy snapshot with only rateMinutes=15 (balanceMinutes=0) clamps rate only, leaving balance untouched.
+		healthy := &UpstreamBillingProbeSnapshot{
+			Status:          UpstreamBillingProbeStatusOK,
+			LastAttemptAt:   now,
+			NextProbeAt:     farFuture,
+			RateNextProbeAt: probeTimePtr(farFuture),
+			Balance: &UpstreamBalanceSnapshot{
+				Status:        UpstreamBillingProbeStatusOK,
+				LastAttemptAt: now,
+				NextProbeAt:   probeTimePtr(farFuture),
+			},
+		}
+		clampedRaw, changed := ClampUpstreamBillingProbeSnapshotDeadlines(healthy, 15, 0, now)
+		require.True(t, changed)
+		clamped, ok := clampedRaw.(*UpstreamBillingProbeSnapshot)
+		require.True(t, ok)
+		require.Equal(t, now.Add(15*time.Minute), clamped.NextProbeAt)
+		require.Equal(t, now.Add(15*time.Minute), *clamped.RateNextProbeAt)
+		require.Equal(t, farFuture, *clamped.Balance.NextProbeAt)
+
+		// 2. 429 rate-limited snapshot must NOT be shortened by lowering intervals.
+		rateLimited := &UpstreamBillingProbeSnapshot{
+			Status:          UpstreamBillingProbeStatusFailed,
+			HTTPStatus:      http.StatusTooManyRequests,
+			ErrorCode:       "rate_limited",
+			FailureCount:    1,
+			LastAttemptAt:   now,
+			NextProbeAt:     farFuture,
+			RateNextProbeAt: probeTimePtr(farFuture),
+			Balance: &UpstreamBalanceSnapshot{
+				Status:        UpstreamBillingProbeStatusOK,
+				LastAttemptAt: now,
+				NextProbeAt:   probeTimePtr(farFuture),
+			},
+		}
+		_, changed = ClampUpstreamBillingProbeSnapshotDeadlines(rateLimited, 5, 5, now)
+		require.False(t, changed)
+
+		// 3. Healthy rate + 429 balance backoff clamps rate only and keeps balance Retry-After deadline.
+		balLimited := &UpstreamBillingProbeSnapshot{
+			Status:          UpstreamBillingProbeStatusOK,
+			LastAttemptAt:   now,
+			NextProbeAt:     farFuture,
+			RateNextProbeAt: probeTimePtr(farFuture),
+			Balance: &UpstreamBalanceSnapshot{
+				Status:        UpstreamBillingProbeStatusFailed,
+				HTTPStatus:    http.StatusTooManyRequests,
+				LastAttemptAt: now,
+				NextProbeAt:   probeTimePtr(farFuture),
+			},
+		}
+		clampedBalRaw, changed := ClampUpstreamBillingProbeSnapshotDeadlines(balLimited, 10, 5, now)
+		require.True(t, changed)
+		clampedBal, ok := clampedBalRaw.(*UpstreamBillingProbeSnapshot)
+		require.True(t, ok)
+		require.Equal(t, now.Add(10*time.Minute), *clampedBal.RateNextProbeAt)
+		require.Equal(t, farFuture, *clampedBal.Balance.NextProbeAt)
+	})
+
+	t.Run("schedule_account_probe_async_retries_once_on_identity_changed", func(t *testing.T) {
+		oldRate := 0.3
+		account := &Account{
+			ID:             716,
+			Platform:       PlatformOpenAI,
+			Type:           AccountTypeAPIKey,
+			Status:         StatusActive,
+			Concurrency:    1,
+			RateMultiplier: &oldRate,
+			Credentials:    map[string]any{"api_key": "test-new-key-retry", "base_url": "https://93.184.216.34"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey:       true,
+				UpstreamBillingRateSyncEnabledExtraKey:    true,
+				UpstreamBillingRateSyncRebaselineExtraKey: NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC()),
+			},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{716: account}}
+		var casCalls atomic.Int32
+		repo := &identityCollisionOnceProbeRepo{
+			upstreamBillingProbeAccountRepo: baseRepo,
+			onUpdate: func() error {
+				if casCalls.Add(1) == 1 {
+					return ErrUpstreamBillingProbeIdentityChanged
+				}
+				return nil
+			},
+		}
+		upstream := &funcBillingProbeUpstream{
+			fn: func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing") {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.4,"resolved_rate_multiplier":0.4,"peak_rate_enabled":false,"effective_rate_multiplier":0.4,"observed_at":"2026-12-16T01:00:00Z"}`)),
+					}, nil
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+			},
+		}
+		svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+		svc.ScheduleAccountProbeAsync(716)
+		require.Eventually(t, func() bool {
+			return casCalls.Load() == 2
+		}, 2*time.Second, 10*time.Millisecond, "async probe must retry once after ErrUpstreamBillingProbeIdentityChanged")
+		svc.Stop()
+		require.Equal(t, int32(2), casCalls.Load(), "async probe must retry once after ErrUpstreamBillingProbeIdentityChanged")
+		require.NotNil(t, account.RateMultiplier)
+		require.InDelta(t, 0.4, *account.RateMultiplier, 1e-9)
+	})
+}
+
+type identityCollisionOnceProbeRepo struct {
+	*upstreamBillingProbeAccountRepo
+	onUpdate func() error
+}
+
+func (r *identityCollisionOnceProbeRepo) UpdateUpstreamBillingProbeSnapshot(
+	ctx context.Context,
+	account *Account,
+	snapshot *UpstreamBillingProbeSnapshot,
+	rateMultiplier *float64,
+) error {
+	if r.onUpdate != nil {
+		if err := r.onUpdate(); err != nil {
+			return err
+		}
+	}
+	return r.upstreamBillingProbeAccountRepo.UpdateUpstreamBillingProbeSnapshot(ctx, account, snapshot, rateMultiplier)
 }
 
 type funcBillingProbeUpstream struct {

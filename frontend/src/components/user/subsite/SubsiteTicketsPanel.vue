@@ -31,6 +31,23 @@
           data-testid="subsite-ticket-settings-form"
           @submit.prevent="saveTicketSettings"
         >
+          <div
+            v-if="ticketSettingsLoadError && !ticketSettingsLoaded"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+            data-testid="subsite-ticket-settings-error"
+          >
+            <span>{{ t('subsiteAdmin.tickets.settings.loadFailed') }}</span>
+            <UButton
+              type="button"
+              size="xs"
+              color="warning"
+              variant="soft"
+              :loading="ticketSettingsLoading"
+              :label="t('subsiteAdmin.tickets.settings.retry')"
+              data-testid="subsite-ticket-settings-retry"
+              @click="() => loadTicketSettings()"
+            />
+          </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <UFormField
               :label="t('subsiteAdmin.tickets.settings.minBalanceLabel')"
@@ -43,9 +60,10 @@
                 min="0"
                 max="100000"
                 class="w-full"
-                :disabled="savingTicketSettings"
+                :disabled="savingTicketSettings || ticketSettingsLoading || !ticketSettingsLoaded"
                 :placeholder="t('subsiteAdmin.tickets.settings.inheritPlaceholder', { value: ticketSettingsGlobalMinDisplay })"
                 data-testid="subsite-ticket-min-balance-input"
+                @update:model-value="() => { ticketSettingsDirty = true }"
               />
             </UFormField>
             <UFormField
@@ -59,9 +77,10 @@
                 min="0"
                 max="100"
                 class="w-full"
-                :disabled="savingTicketSettings"
+                :disabled="savingTicketSettings || ticketSettingsLoading || !ticketSettingsLoaded"
                 :placeholder="t('subsiteAdmin.tickets.settings.inheritPlaceholder', { value: ticketSettingsGlobalDailyDisplay })"
                 data-testid="subsite-ticket-daily-limit-input"
+                @update:model-value="() => { ticketSettingsDirty = true }"
               />
             </UFormField>
           </div>
@@ -71,7 +90,7 @@
               size="xs"
               color="neutral"
               variant="ghost"
-              :disabled="savingTicketSettings"
+              :disabled="savingTicketSettings || ticketSettingsLoading || !ticketSettingsLoaded"
               :label="t('subsiteAdmin.tickets.settings.resetDefault')"
               data-testid="subsite-ticket-settings-reset"
               @click="() => resetTicketSettingsForm()"
@@ -80,6 +99,7 @@
               type="submit"
               size="xs"
               color="primary"
+              :disabled="savingTicketSettings || ticketSettingsLoading || !ticketSettingsLoaded"
               :loading="savingTicketSettings"
               :label="t('common.save')"
               data-testid="subsite-ticket-settings-save"
@@ -547,6 +567,10 @@ const ticketsLoading = ref(false)
 const ticketsLoaded = ref(false)
 const ticketSettings = ref<SubsiteTicketSettings | null>(null)
 const ticketSettingsLoaded = ref(false)
+const ticketSettingsLoading = ref(false)
+const ticketSettingsLoadError = ref(false)
+const ticketSettingsDirty = ref(false)
+let ticketSettingsRequestSeq = 0
 const ticketSettingsOpen = ref(false)
 const savingTicketSettings = ref(false)
 const ticketSettingsForm = reactive<{ min_balance: string; daily_limit: string }>({
@@ -730,19 +754,33 @@ function syncTicketSettingsForm(cfg: SubsiteTicketSettings | null) {
 
 async function loadTicketSettings() {
   if (typeof subsiteAdminAPI.getTicketSettings !== 'function') return
+  const reqSeq = ++ticketSettingsRequestSeq
+  ticketSettingsLoading.value = true
+  ticketSettingsLoadError.value = false
   try {
     const cfg = await subsiteAdminAPI.getTicketSettings()
+    if (reqSeq !== ticketSettingsRequestSeq) return
     ticketSettings.value = cfg
     ticketSettingsLoaded.value = true
-    syncTicketSettingsForm(cfg)
+    ticketSettingsLoadError.value = false
+    if (!ticketSettingsDirty.value) {
+      syncTicketSettingsForm(cfg)
+    }
   } catch {
-    // Non-fatal: keep defaults visible without blocking ticket listing
+    if (reqSeq !== ticketSettingsRequestSeq) return
+    if (!ticketSettingsLoaded.value) {
+      ticketSettingsLoadError.value = true
+    }
+  } finally {
+    if (reqSeq === ticketSettingsRequestSeq) {
+      ticketSettingsLoading.value = false
+    }
   }
 }
 
 function toggleTicketSettings() {
   ticketSettingsOpen.value = !ticketSettingsOpen.value
-  if (ticketSettingsOpen.value && !ticketSettingsLoaded.value) {
+  if (ticketSettingsOpen.value && !ticketSettingsLoaded.value && !ticketSettingsLoading.value) {
     void loadTicketSettings()
   }
 }
@@ -750,10 +788,11 @@ function toggleTicketSettings() {
 function resetTicketSettingsForm() {
   ticketSettingsForm.min_balance = ''
   ticketSettingsForm.daily_limit = ''
+  ticketSettingsDirty.value = true
 }
 
 async function saveTicketSettings() {
-  if (props.readOnly || savingTicketSettings.value) return
+  if (props.readOnly || savingTicketSettings.value || !ticketSettingsLoaded.value) return
   const rawMin = String(ticketSettingsForm.min_balance ?? '').trim()
   const rawDaily = String(ticketSettingsForm.daily_limit ?? '').trim()
 
@@ -783,8 +822,11 @@ async function saveTicketSettings() {
       min_balance: minBalance,
       daily_limit: dailyLimit,
     })
+    ++ticketSettingsRequestSeq
     ticketSettings.value = saved
     ticketSettingsLoaded.value = true
+    ticketSettingsLoadError.value = false
+    ticketSettingsDirty.value = false
     syncTicketSettingsForm(saved)
     appStore.showSuccess(t('subsiteAdmin.tickets.settings.saveSuccess'))
   } catch (error) {
@@ -796,7 +838,7 @@ async function saveTicketSettings() {
 }
 
 async function ensureLoaded() {
-  if (!ticketSettingsLoaded.value) {
+  if (!ticketSettingsLoaded.value && !ticketSettingsLoading.value) {
     void loadTicketSettings()
   }
   if (ticketsLoaded.value || ticketsLoading.value) return

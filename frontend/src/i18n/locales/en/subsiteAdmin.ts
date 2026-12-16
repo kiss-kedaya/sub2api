@@ -964,7 +964,9 @@ export default {
       summaryNoBalance: 'No balance minimum',
       summaryMinBalance: 'Balance ≥ ¥{amount}',
       summaryNoDailyLimit: 'No daily cap',
-      summaryDailyLimit: 'Up to {limit}/day'
+      summaryDailyLimit: 'Up to {limit}/day',
+      loadFailed: 'Failed to load ticket limits. Retry before saving.',
+      retry: 'Retry'
     }
   },
   finance: {

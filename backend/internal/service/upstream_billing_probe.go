@@ -515,15 +515,10 @@ func resolveAccountProbeIntervalsFromBase(account *Account, baseRateMinutes, bas
 	if account == nil || account.Extra == nil {
 		return rateMinutes, balanceMinutes
 	}
-	accRate, hasRate := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeIntervalMinutesExtraKey)
-	accBalance, hasBalance := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
-	if hasRate {
+	if accRate, hasRate := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeIntervalMinutesExtraKey); hasRate {
 		rateMinutes = accRate
-		if !hasBalance {
-			balanceMinutes = accRate
-		}
 	}
-	if hasBalance {
+	if accBalance, hasBalance := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey); hasBalance {
 		balanceMinutes = accBalance
 	}
 	return rateMinutes, balanceMinutes
@@ -532,6 +527,8 @@ func resolveAccountProbeIntervalsFromBase(account *Account, baseRateMinutes, bas
 // ClampUpstreamBillingProbeSnapshotDeadlines tightens future next_probe_at deadlines
 // in an existing snapshot when an operator lowers a per-account probe interval so
 // the shorter cadence takes effect immediately without altering the due-scan SQL.
+// Deadlines belonging to active failure/rate-limit backoff (429 Retry-After,
+// exponential retry backoff, or pending retries) are preserved untouched.
 func ClampUpstreamBillingProbeSnapshotDeadlines(rawSnapshot any, rateMinutes, balanceMinutes int, now time.Time) (any, bool) {
 	if rawSnapshot == nil || (rateMinutes <= 0 && balanceMinutes <= 0) {
 		return rawSnapshot, false
@@ -559,7 +556,15 @@ func ClampUpstreamBillingProbeSnapshotDeadlines(rawSnapshot any, rateMinutes, ba
 		}
 		return current, false
 	}
-	if rateMinutes > 0 {
+	rateInBackoff := snap.Status == UpstreamBillingProbeStatusFailed ||
+		snap.FailureCount > 0 ||
+		snap.HTTPStatus == http.StatusTooManyRequests ||
+		snap.ErrorCode == "rate_limited"
+	rateRejectionBlocksBoth := rateInBackoff &&
+		(snap.HTTPStatus == http.StatusTooManyRequests ||
+			snap.HTTPStatus == http.StatusUnauthorized ||
+			snap.HTTPStatus == http.StatusForbidden)
+	if rateMinutes > 0 && !rateInBackoff {
 		if next, ok := clampDeadline(snap.NextProbeAt, snap.LastAttemptAt, rateMinutes); ok {
 			snap.NextProbeAt = next
 			changed = true
@@ -571,23 +576,25 @@ func ClampUpstreamBillingProbeSnapshotDeadlines(rawSnapshot any, rateMinutes, ba
 			}
 		}
 	}
-	effBalance := balanceMinutes
-	if effBalance <= 0 {
-		effBalance = rateMinutes
-	}
-	if effBalance > 0 && snap.Balance != nil && snap.Balance.NextProbeAt != nil {
-		base := snap.Balance.LastAttemptAt
-		if base.IsZero() {
-			base = snap.LastAttemptAt
-		}
-		if next, ok := clampDeadline(*snap.Balance.NextProbeAt, base, effBalance); ok {
-			balCopy := *snap.Balance
-			balCopy.NextProbeAt = probeTimePtr(next)
-			snap.Balance = &balCopy
-			if snap.NextProbeAt.IsZero() || next.Before(snap.NextProbeAt) {
-				snap.NextProbeAt = next
+	if balanceMinutes > 0 && !rateRejectionBlocksBoth && snap.Balance != nil && snap.Balance.NextProbeAt != nil {
+		balanceInBackoff := snap.Balance.Status == UpstreamBillingProbeStatusFailed ||
+			snap.Balance.Status == UpstreamBillingProbeStatusPending ||
+			snap.Balance.RetryCount > 0 ||
+			snap.Balance.HTTPStatus == http.StatusTooManyRequests
+		if !balanceInBackoff {
+			base := snap.Balance.LastAttemptAt
+			if base.IsZero() {
+				base = snap.LastAttemptAt
 			}
-			changed = true
+			if next, ok := clampDeadline(*snap.Balance.NextProbeAt, base, balanceMinutes); ok {
+				balCopy := *snap.Balance
+				balCopy.NextProbeAt = probeTimePtr(next)
+				snap.Balance = &balCopy
+				if !rateInBackoff && (snap.NextProbeAt.IsZero() || next.Before(snap.NextProbeAt)) {
+					snap.NextProbeAt = next
+				}
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -1548,7 +1555,15 @@ func (s *UpstreamBillingProbeService) ScheduleAccountProbeAsync(accountID int64)
 		}
 		ctx, cancel := context.WithTimeout(baseCtx, upstreamBillingProbeSingleflightTimeout)
 		defer cancel()
-		if _, err := s.ProbeAccount(ctx, accountID); err != nil && !errors.Is(err, context.Canceled) {
+		_, err := s.ProbeAccount(ctx, accountID)
+		if errors.Is(err, ErrUpstreamBillingProbeIdentityChanged) && ctx.Err() == nil {
+			// A prior in-flight singleflight probe for the old credentials finished
+			// and failed CAS; invalidate any stale cache entry and run one fresh
+			// probe for the newly persisted credentials.
+			s.InvalidateAccountCache(accountID)
+			_, err = s.ProbeAccount(ctx, accountID)
+		}
+		if err != nil && !errors.Is(err, context.Canceled) {
 			logger.LegacyPrintf("service.upstream_billing_probe", "async_probe_failed: account_id=%d err=%v", accountID, err)
 		}
 	}()

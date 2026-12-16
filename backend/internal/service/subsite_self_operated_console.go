@@ -1103,13 +1103,23 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
 			return nil, err
 		}
+		_, rawHadRateInterval := clonedExtra[UpstreamBillingProbeIntervalMinutesExtraKey]
+		_, rawHadBalInterval := clonedExtra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey]
 		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(clonedExtra); err != nil {
 			return nil, err
 		}
+		explicitClearRateInterval := rawHadRateInterval && clonedExtra[UpstreamBillingProbeIntervalMinutesExtraKey] == nil
+		explicitClearBalInterval := rawHadBalInterval && clonedExtra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey] == nil
 		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, account.Extra, clonedExtra); err != nil {
 			return nil, err
 		}
 		preserveManagedAccountExtra(account, clonedExtra)
+		if explicitClearRateInterval {
+			delete(clonedExtra, UpstreamBillingProbeIntervalMinutesExtraKey)
+		}
+		if explicitClearBalInterval {
+			delete(clonedExtra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+		}
 		account.Extra = clonedExtra
 	}
 	if requestedRateSyncEnabledUpdate != nil && *requestedRateSyncEnabledUpdate {

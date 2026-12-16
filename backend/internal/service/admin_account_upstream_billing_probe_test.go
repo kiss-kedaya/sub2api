@@ -190,6 +190,45 @@ func TestUpdateAccountPreservesManagedUpstreamBillingProbeStateForUnrelatedEdit(
 	require.Equal(t, "value", updated.Extra["custom"])
 }
 
+func TestUpdateAccountPreservesCustomProbeIntervalsOnOrdinaryEdit(t *testing.T) {
+	accountID := int64(111)
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+		accountID: {
+			ID:       accountID,
+			Name:     "old-name",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey:                true,
+				UpstreamBillingProbeIntervalMinutesExtraKey:        15,
+				UpstreamBillingProbeBalanceIntervalMinutesExtraKey: 45,
+			},
+		},
+	}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	// Ordinary rename submitting extra without interval keys (as EditAccountModal does) must preserve 15/45.
+	updated, err := svc.UpdateAccount(context.Background(), accountID, &UpdateAccountInput{
+		Name:  "new-name",
+		Extra: map[string]any{"custom": "keep"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "new-name", updated.Name)
+	require.Equal(t, 15, updated.Extra[UpstreamBillingProbeIntervalMinutesExtraKey])
+	require.Equal(t, 45, updated.Extra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+
+	// Explicit 0 clears the rate interval while keeping the balance interval intact.
+	zero := 0
+	cleared, err := svc.UpdateAccount(context.Background(), accountID, &UpdateAccountInput{
+		Extra:                map[string]any{"custom": "keep"},
+		ProbeIntervalMinutes: &zero,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, cleared.Extra, UpstreamBillingProbeIntervalMinutesExtraKey)
+	require.Equal(t, 45, cleared.Extra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+}
+
 func TestUpdateAccountPreservesGrokBillingSnapshotForUnrelatedEdit(t *testing.T) {
 	accountID := int64(112)
 	billing := &xai.BillingSummary{

@@ -964,7 +964,9 @@ export default {
       summaryNoBalance: '不限余额',
       summaryMinBalance: '余额 ≥ ¥{amount}',
       summaryNoDailyLimit: '每日不限次数',
-      summaryDailyLimit: '每日最多 {limit} 条'
+      summaryDailyLimit: '每日最多 {limit} 条',
+      loadFailed: '加载工单限制设置失败，请重试后再保存',
+      retry: '重试'
     }
   },
   finance: {

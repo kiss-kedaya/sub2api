@@ -940,11 +940,21 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, UpstreamRateGuardPauseExtraKey)
 		delete(normalizedExtra, UpstreamBalancePauseExtraKey)
 		delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
+		_, rawHadRateInterval := normalizedExtra[UpstreamBillingProbeIntervalMinutesExtraKey]
+		_, rawHadBalInterval := normalizedExtra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey]
 		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(normalizedExtra); err != nil {
 			return nil, err
 		}
+		explicitClearRateInterval := rawHadRateInterval && normalizedExtra[UpstreamBillingProbeIntervalMinutesExtraKey] == nil
+		explicitClearBalInterval := rawHadBalInterval && normalizedExtra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey] == nil
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		preserveManagedAccountExtra(account, normalizedExtra)
+		if explicitClearRateInterval {
+			delete(normalizedExtra, UpstreamBillingProbeIntervalMinutesExtraKey)
+		}
+		if explicitClearBalInterval {
+			delete(normalizedExtra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+		}
 		if explicitClearModelWhitelistAutoSync {
 			delete(normalizedExtra, ModelWhitelistAutoSyncExtraKey)
 		}
