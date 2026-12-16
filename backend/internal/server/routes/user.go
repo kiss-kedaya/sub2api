@@ -60,6 +60,7 @@ func RegisterUserRoutes(
 			user.PUT("/password", h.User.ChangePassword)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
+			user.GET("/aff/records", h.User.ListAffiliateRecords)
 			user.POST("/aff/transfer", h.User.TransferAffiliateQuota)
 			user.POST("/aff/codes", h.User.CreateAffiliateCode)
 			user.DELETE("/aff/codes/:id", h.User.DeleteAffiliateCode)

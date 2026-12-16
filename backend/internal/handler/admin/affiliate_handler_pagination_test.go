@@ -101,3 +101,27 @@ func TestAffiliateRecordListsRespectGlobalAndDedicatedLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestAffiliateRebateRecordsFilterForwardingAndValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &affiliatePaginationRepository{}
+	h := NewAffiliateHandler(service.NewAffiliateService(repo, nil, nil, nil), nil)
+
+	// Valid additive filters forward cleanly.
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/?action=refund_reversal&source_type=redeem_code&status=reversed", nil)
+	h.ListRebateRecords(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "refund_reversal", repo.recordFilter.Action)
+	require.Equal(t, "redeem_code", repo.recordFilter.SourceType)
+	require.Equal(t, "reversed", repo.recordFilter.Status)
+
+	// Invalid action returns 400 INVALID_ACTION.
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/?action=transfer", nil)
+	h.ListRebateRecords(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"INVALID_ACTION"`)
+}
