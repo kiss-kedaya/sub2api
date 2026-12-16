@@ -2057,4 +2057,48 @@ describe('local custom usage fixtures', () => {
       zero_output_cancel_guard_ratio_threshold: 0.75,
     })
   })
+
+  it('supports self-service crypto deposit tx verification and syncs history and balance', () => {
+    const api = createMockApi(date)
+    const beforeBalance = (api.handle('GET', '/api/v1/auth/me', query()) as { balance: number }).balance
+    const validHash = '0x' + 'a9'.repeat(32)
+
+    expect(() => api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: 'bad-hash' }))
+      .toThrow(expect.objectContaining({ status: 400 }))
+    expect(() => api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'solana', tx_hash: validHash }))
+      .toThrow(expect.objectContaining({ status: 400 }))
+
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: '0x' + 'ab'.repeat(30) + '0000' }))
+      .toMatchObject({ status: 'not_found_yet', chain: 'bsc' })
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: '0x' + 'ab'.repeat(30) + '1111' }))
+      .toMatchObject({ status: 'below_min', chain: 'bsc', reason: 'below_min' })
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: '0x' + 'ab'.repeat(30) + '2222' }))
+      .toMatchObject({ status: 'pending', chain: 'bsc', confirmations: 1, required_confirmations: 3 })
+
+    const provisional = api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: validHash }) as {
+      status: string
+      credited: number
+      provisional: boolean
+    }
+    expect(provisional).toMatchObject({ status: 'provisional', provisional: true })
+    expect(provisional.credited).toBeGreaterThan(0)
+
+    const afterBalance = (api.handle('GET', '/api/v1/auth/me', query()) as { balance: number }).balance
+    expect(afterBalance).toBeCloseTo(beforeBalance + provisional.credited, 3)
+
+    const history = (api.handle('GET', '/api/v1/crypto/deposit-history', query()) as { data: Array<{ tx_hash: string; status: string }> }).data
+    expect(history[0]).toMatchObject({ tx_hash: validHash, status: 'provisional' })
+
+    const duplicate = api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: validHash })
+    expect(duplicate).toMatchObject({ status: 'already_credited', tx_hash: validHash })
+
+    // Seeded history entries are also deduplicated (no duplicate credit on already-seeded hashes).
+    const seededCreditedHash = '0x' + 'c3'.repeat(32)
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'ethereum', tx_hash: seededCreditedHash }))
+      .toMatchObject({ status: 'already_credited', chain: 'ethereum', tx_hash: seededCreditedHash, credited: 670 })
+    const seededPendingHash = '0x' + 'b2'.repeat(32)
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: seededPendingHash }))
+      .toMatchObject({ status: 'pending', chain: 'bsc', tx_hash: seededPendingHash, confirmations: 1, required_confirmations: 3 })
+    expect((api.handle('GET', '/api/v1/auth/me', query()) as { balance: number }).balance).toBeCloseTo(afterBalance, 3)
+  })
 })

@@ -280,7 +280,8 @@ import {
   type DepositNetworkState,
   type DepositNetworkStatus,
   type SharedDepositInfo,
-  type SharedDepositOrder
+  type SharedDepositOrder,
+  type SharedDepositOrderStatus
 } from '@/api/crypto'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useAppStore } from '@/stores/app'
@@ -289,12 +290,16 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatBonusPercent, formatCreditRate, normalizeCreditBonusPercent } from '@/utils/cryptoRate'
 import { fmtCryptoTime, sharedChainLabel } from '@/utils/cryptoSharedConfig'
 import { cardEtaText, networkBadge, networkStateOf, parseEtaSeconds } from '@/utils/depositNetwork'
+import { invalidateViewCache } from '@/utils/viewCache'
 
 const PRESET_AMOUNTS = [10, 20, 50, 100, 200, 500] as const
 const GUIDE_STEP_KEYS = ['deposit.shared.howStep1', 'deposit.shared.howStep2', 'deposit.shared.howStep3'] as const
-const ORDER_POLL_MS = 4000
+const ORDER_POLL_PENDING_MS = 2000
+const ORDER_POLL_CONFIRMING_MS = 1500
+const ORDER_POLL_ERROR_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000] as const
 const GRACE_POLL_MS = 15_000
 const GRACE_MAX_ATTEMPTS = 3
+const INITIAL_PAID_REFRESH_WINDOW_MS = 15 * 60_000
 
 const props = defineProps<{ sharedInfo: SharedDepositInfo; networkStatuses: DepositNetworkStatus[] }>()
 const emit = defineEmits<{ 'refresh-networks': []; 'key-rotation-denied': []; paid: [order: SharedDepositOrder] }>()
@@ -312,6 +317,7 @@ const createError = ref('')
 const creatingAdditional = ref(false)
 const graceRechecking = ref(false)
 const graceRemaining = ref(0)
+const keyRotationBlocked = ref(false)
 
 const selectedChain = ref(props.sharedInfo.chains[0]?.chain ?? '')
 const selectedToken = ref(props.sharedInfo.chains[0]?.tokens[0] ?? 'USDT')
@@ -323,6 +329,12 @@ const serverOffsetMs = ref(0)
 let disposed = false
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollController: AbortController | null = null
+let pollInFlightOrderId: number | null = null
+let pollInFlightIsGrace = false
+let pollSeq = 0
+let pollConsecutiveErrors = 0
+const announcedPaidOrderIds = new Set<number>()
+const knownOrderStatuses = new Map<number, SharedDepositOrderStatus>()
 
 const balanceDisabled = computed(() => Boolean(authStore.user?.balance_disabled))
 const networkStatusByChain = computed(() => new Map(props.networkStatuses.map(row => [row.chain, row])))
@@ -420,10 +432,13 @@ function upsertRecentOrder(order: SharedDepositOrder) {
 }
 
 function stopPoll() {
+  pollSeq += 1
   if (pollTimer) clearTimeout(pollTimer)
   pollTimer = null
   pollController?.abort()
   pollController = null
+  pollInFlightOrderId = null
+  pollInFlightIsGrace = false
 }
 
 function resetGrace() {
@@ -431,35 +446,67 @@ function resetGrace() {
   graceRemaining.value = 0
 }
 
-function schedulePoll(delayMs = ORDER_POLL_MS) {
+function nextOrderPollDelayMs(): number {
+  if (graceRechecking.value) return GRACE_POLL_MS
+  if (pollConsecutiveErrors > 0) {
+    return ORDER_POLL_ERROR_BACKOFF_MS[Math.min(pollConsecutiveErrors - 1, ORDER_POLL_ERROR_BACKOFF_MS.length - 1)]
+  }
+  return activeOrder.value?.status === 'confirming' ? ORDER_POLL_CONFIRMING_MS : ORDER_POLL_PENDING_MS
+}
+
+function isRecentlyPaidOrder(order: SharedDepositOrder): boolean {
+  if (order.status !== 'paid') return false
+  if (!order.paid_at) return true
+  const paidAtMs = Date.parse(order.paid_at)
+  if (!Number.isFinite(paidAtMs)) return true
+  return Date.now() - paidAtMs <= INITIAL_PAID_REFRESH_WINDOW_MS
+}
+
+function handleOrderPaid(order: SharedDepositOrder, options: { silent?: boolean } = {}) {
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
+  void authStore.refreshUser({ force: true, bypassInflight: true }).catch(() => undefined)
+  if (options.silent || announcedPaidOrderIds.has(order.id)) return
+  announcedPaidOrderIds.add(order.id)
+  appStore.showSuccess(t('deposit.creditedToast', { amount: order.expected_credit }))
+  emit('paid', order)
+}
+
+function schedulePoll(delayMs = nextOrderPollDelayMs()) {
   stopPoll()
   const o = activeOrder.value
   const wantNormal = Boolean(o && (o.status === 'pending' || o.status === 'confirming') && !graceRechecking.value)
   const wantGrace = Boolean(o && graceRechecking.value && graceRemaining.value > 0 && (o.status === 'pending' || o.status === 'expired'))
-  if (disposed || document.visibilityState === 'hidden' || (!wantNormal && !wantGrace)) return
+  if (disposed || keyRotationBlocked.value || document.visibilityState === 'hidden' || (!wantNormal && !wantGrace)) return
   pollTimer = setTimeout(() => { void pollActiveOrder(wantGrace) }, delayMs)
 }
 
 async function pollActiveOrder(isGrace = false) {
   const current = activeOrder.value
-  if (disposed || !current) return
+  if (disposed || keyRotationBlocked.value || !current) return
+  if (pollController && pollInFlightOrderId === current.id && pollInFlightIsGrace === isGrace) {
+    return
+  }
   stopPoll()
+  const seq = ++pollSeq
   const controller = new AbortController()
   pollController = controller
+  pollInFlightOrderId = current.id
+  pollInFlightIsGrace = isGrace
   const prevStatus = current.status
   try {
     const fresh = await getSharedDepositOrder(current.id, controller.signal)
-    if (disposed || controller.signal.aborted) return
+    if (disposed || keyRotationBlocked.value || controller.signal.aborted || seq !== pollSeq) return
+    pollConsecutiveErrors = 0
     syncServerClock(fresh.server_time)
     if (activeOrder.value?.id === fresh.id) activeOrder.value = fresh
     upsertRecentOrder(fresh)
+    knownOrderStatuses.set(fresh.id, fresh.status)
 
-    if (fresh.status === 'paid' && prevStatus !== 'paid') {
+    if (fresh.status === 'paid') {
       resetGrace()
-      appStore.showSuccess(t('deposit.creditedToast', { amount: fresh.expected_credit }))
-      void authStore.refreshUser({ force: true }).catch(() => undefined)
-      emit('paid', fresh)
-      void refreshRecentOrders()
+      handleOrderPaid(fresh, { silent: prevStatus === 'paid' })
+      if (prevStatus !== 'paid') void refreshRecentOrders()
       return
     }
     if (fresh.status === 'confirming') {
@@ -469,31 +516,43 @@ async function pollActiveOrder(isGrace = false) {
       if (graceRemaining.value === 0) graceRechecking.value = false
     }
   } catch (error) {
-    if (disposed || controller.signal.aborted) return
+    if (disposed || controller.signal.aborted || seq !== pollSeq) return
     if (isKeyRotationRequiredError(error)) {
+      keyRotationBlocked.value = true
+      stopPoll()
       emit('key-rotation-denied')
       return
     }
     if (isGrace) {
       graceRemaining.value = Math.max(0, graceRemaining.value - 1)
       if (graceRemaining.value === 0) graceRechecking.value = false
+    } else {
+      pollConsecutiveErrors = Math.min(pollConsecutiveErrors + 1, ORDER_POLL_ERROR_BACKOFF_MS.length)
     }
   } finally {
-    if (pollController === controller) pollController = null
-    if (!disposed) schedulePoll(graceRechecking.value ? GRACE_POLL_MS : ORDER_POLL_MS)
+    if (pollController === controller) {
+      pollController = null
+      pollInFlightOrderId = null
+      pollInFlightIsGrace = false
+      if (!disposed && !keyRotationBlocked.value && seq === pollSeq) {
+        schedulePoll(nextOrderPollDelayMs())
+      }
+    }
   }
 }
 
 // M3: Never immediately mark expired on local 00:00 — verify with server first, then run 3 grace checks (45s).
 function handleCountdownExpired(order: SharedDepositOrder) {
-  if (activeOrder.value?.id !== order.id || activeOrder.value.status !== 'pending') return
+  if (keyRotationBlocked.value || activeOrder.value?.id !== order.id || activeOrder.value.status !== 'pending') return
+  pollConsecutiveErrors = 0
   graceRechecking.value = true
   graceRemaining.value = GRACE_MAX_ATTEMPTS
   void pollActiveOrder(true)
 }
 
 async function manualRefreshActiveOrder() {
-  if (!activeOrder.value || manualRefreshing.value) return
+  if (keyRotationBlocked.value || !activeOrder.value || manualRefreshing.value) return
+  pollConsecutiveErrors = 0
   manualRefreshing.value = true
   try {
     await pollActiveOrder(false)
@@ -510,40 +569,77 @@ async function loadInitial() {
     if (disposed) return
     syncServerClock(listRes.server_time)
     recentOrders.value = listRes.items
+    knownOrderStatuses.clear()
+    announcedPaidOrderIds.clear()
+    let hasRecentPaidOnInit = false
+    for (const item of listRes.items) {
+      knownOrderStatuses.set(item.id, item.status)
+      if (item.status === 'paid') {
+        announcedPaidOrderIds.add(item.id)
+        if (isRecentlyPaidOrder(item)) hasRecentPaidOnInit = true
+      }
+    }
     let first = listRes.items.find(o => o.status === 'pending' || o.status === 'confirming') ?? null
     if (!first && listRes.total > listRes.items.length) {
       const activeRes = await getActiveSharedDepositOrders()
       if (disposed) return
       syncServerClock(activeRes.server_time)
       first = activeRes.orders.find(o => o.status === 'pending' || o.status === 'confirming') ?? null
-      if (first) upsertRecentOrder(first)
+      if (first) {
+        upsertRecentOrder(first)
+        knownOrderStatuses.set(first.id, first.status)
+      }
     }
     if (first) {
       syncServerClock(first.server_time)
       activeOrder.value = first
     }
+    if (hasRecentPaidOnInit || activeOrder.value?.status === 'paid') {
+      invalidateViewCache('user:billing')
+      invalidateViewCache('user:dashboard')
+      void authStore.refreshUser({ force: true, bypassInflight: true }).catch(() => undefined)
+    }
   } catch (error) {
     if (isKeyRotationRequiredError(error)) {
+      keyRotationBlocked.value = true
+      stopPoll()
       emit('key-rotation-denied')
       return
     }
   } finally {
     if (!disposed) {
       initializing.value = false
-      schedulePoll()
+      if (!keyRotationBlocked.value) schedulePoll()
     }
   }
 }
 
 async function refreshRecentOrders() {
-  if (loadingOrders.value) return
+  if (loadingOrders.value || keyRotationBlocked.value) return
   loadingOrders.value = true
   try {
     const res = await listSharedDepositOrders({ limit: 20, offset: 0 })
-    if (disposed) return
+    if (disposed || keyRotationBlocked.value) return
     syncServerClock(res.server_time)
     recentOrders.value = res.items
-  } catch {
+    for (const item of res.items) {
+      const prevStatus = knownOrderStatuses.get(item.id)
+      knownOrderStatuses.set(item.id, item.status)
+      if (item.status === 'paid' && prevStatus && prevStatus !== 'paid') {
+        if (activeOrder.value?.id === item.id) {
+          stopPoll()
+          resetGrace()
+          activeOrder.value = item
+        }
+        handleOrderPaid(item)
+      }
+    }
+  } catch (error) {
+    if (!disposed && isKeyRotationRequiredError(error)) {
+      keyRotationBlocked.value = true
+      stopPoll()
+      emit('key-rotation-denied')
+    }
     // Keep last visible rows on transient failure.
   } finally {
     loadingOrders.value = false
@@ -551,20 +647,24 @@ async function refreshRecentOrders() {
 }
 
 async function handleCreateOrder() {
-  if (!canSubmitCreate.value || creating.value) return
+  if (!canSubmitCreate.value || creating.value || keyRotationBlocked.value) return
   creating.value = true
   createError.value = ''
   try {
     const created = await createSharedDepositOrder({ chain: selectedChain.value, token: selectedToken.value, amount: amountInput.value.trim() })
     if (disposed) return
     syncServerClock(created.server_time)
+    pollConsecutiveErrors = 0
     resetGrace()
     creatingAdditional.value = false
     activeOrder.value = created
     upsertRecentOrder(created)
+    knownOrderStatuses.set(created.id, created.status)
     schedulePoll()
   } catch (error) {
     if (isKeyRotationRequiredError(error)) {
+      keyRotationBlocked.value = true
+      stopPoll()
       emit('key-rotation-denied')
       return
     }
@@ -595,6 +695,7 @@ async function handleCancelOrder(order: SharedDepositOrder) {
 }
 
 function selectActiveOrder(order: SharedDepositOrder) {
+  pollConsecutiveErrors = 0
   resetGrace()
   creatingAdditional.value = false
   activeOrder.value = order
@@ -611,17 +712,30 @@ function toggleCreateAdditional() {
 
 function startNewOrder() {
   stopPoll()
+  pollConsecutiveErrors = 0
   resetGrace()
   creatingAdditional.value = false
   activeOrder.value = null
   createError.value = ''
 }
 
-function onVisibilityChange() {
-  if (document.visibilityState === 'hidden') { stopPoll(); return }
+function refreshOnForeground() {
+  if (disposed || keyRotationBlocked.value || document.visibilityState === 'hidden') return
   if (activeOrder.value && (activeOrder.value.status === 'pending' || activeOrder.value.status === 'confirming' || graceRechecking.value)) {
     void pollActiveOrder(graceRechecking.value)
   }
+  if (activeOrders.value.length > 1 || !activeOrder.value) {
+    void refreshRecentOrders()
+  }
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') { stopPoll(); return }
+  refreshOnForeground()
+}
+
+function onWindowFocus() {
+  refreshOnForeground()
 }
 
 watch(() => props.sharedInfo.chains, (chains) => {
@@ -633,6 +747,7 @@ watch(() => props.sharedInfo.chains, (chains) => {
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', onWindowFocus)
   if (quickPresets.value[0] && !amountInput.value) amountInput.value = String(quickPresets.value[0])
   void loadInitial()
 })
@@ -640,6 +755,7 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', onWindowFocus)
   stopPoll()
 })
 </script>

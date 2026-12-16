@@ -79,7 +79,7 @@ function makeOrder(overrides: Partial<SharedDepositOrder> = {}): SharedDepositOr
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   mocks.user = null
   mocks.copyToClipboard.mockResolvedValue(true)
   mocks.refreshUser.mockResolvedValue(undefined)
@@ -135,18 +135,18 @@ describe('SharedDepositCheckout', () => {
     await wrapper.get('[data-testid="shared-pay-copy-address"]').trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(pendingOrder.receive_address)
 
-    // 4s poll -> confirming -> 4s poll -> paid
+    // Adaptive active polling: 2s pending -> confirming -> 1.5s confirming -> paid
     mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'confirming', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 2, required_confirmations: 3 }))
-    await vi.advanceTimersByTimeAsync(4000)
+    await vi.advanceTimersByTimeAsync(2000)
     await flushPromises()
     expect(wrapper.get('[data-testid="shared-pay-confirm-progress"]').text()).toContain('67%')
     expect(wrapper.get('[data-testid="shared-pay-cancel-btn"]').attributes('disabled')).toBeDefined()
 
     mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'paid', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 3, required_confirmations: 3, paid_at: new Date().toISOString() }))
-    await vi.advanceTimersByTimeAsync(4000)
+    await vi.advanceTimersByTimeAsync(1500)
     await flushPromises()
     expect(wrapper.find('[data-testid="shared-pay-success"]').exists()).toBe(true)
-    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true })
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
     expect(mocks.showSuccess).toHaveBeenCalled()
   })
 
@@ -178,7 +178,7 @@ describe('SharedDepositCheckout', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
 
-    const almostExpired = makeOrder({ expires_at: new Date(Date.now() + 2000).toISOString() })
+    const almostExpired = makeOrder({ expires_at: new Date(Date.now() + 1500).toISOString() })
     mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [almostExpired], total: 1, server_time: almostExpired.server_time })
     mocks.getSharedDepositOrder.mockResolvedValueOnce(almostExpired)
 
@@ -188,7 +188,7 @@ describe('SharedDepositCheckout', () => {
     })
     await flushPromises()
 
-    await vi.advanceTimersByTimeAsync(2500)
+    await vi.advanceTimersByTimeAsync(1800)
     await flushPromises()
 
     // Must NOT mark expired locally; must show grace recheck + manual refresh and query backend
@@ -333,5 +333,172 @@ describe('SharedDepositCheckout', () => {
 
     expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(active.order_no)
     expect(wrapper.find('[data-testid="shared-create-another-active"]').exists()).toBe(false)
+  })
+
+  it('force-refreshes auth user balance immediately when initial load already contains a recently paid order', async () => {
+    const recentlyPaid = makeOrder({
+      id: 205,
+      status: 'paid',
+      tx_hash: '0x' + 'ef'.repeat(32),
+      confirmations: 3,
+      required_confirmations: 3,
+      paid_at: new Date().toISOString(),
+    })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({
+      items: [recentlyPaid],
+      total: 1,
+      server_time: recentlyPaid.server_time,
+    })
+
+    mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    // Silent initial balance sync must not emit a redundant paid toast for an already-completed order.
+    expect(mocks.showSuccess).not.toHaveBeenCalled()
+  })
+
+  it('applies exponential backoff [5s, 10s] on transient poll errors and resets on recovery', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+
+    const pending = makeOrder()
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [pending], total: 1, server_time: pending.server_time })
+    mocks.getSharedDepositOrder
+      .mockRejectedValueOnce(new Error('502 bad gateway'))
+      .mockRejectedValueOnce(new Error('503 unavailable'))
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce(pending)
+
+    mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    // Initial pending poll at 2s fails -> backs off to 5s.
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(4900)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(1)
+
+    // 2nd poll at +5s also fails -> backs off to 10s.
+    await vi.advanceTimersByTimeAsync(100)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(9900)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(2)
+
+    // 3rd poll at +10s succeeds -> resets cadence back to 2s.
+    await vi.advanceTimersByTimeAsync(100)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(4)
+  })
+
+  it('stops all polling permanently after key-rotation-denied and does not re-arm in finally', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+
+    const pending = makeOrder()
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [pending], total: 1, server_time: pending.server_time })
+    mocks.getSharedDepositOrder.mockRejectedValueOnce({
+      status: 403,
+      reason: 'KEY_ROTATION_REQUIRED',
+      metadata: { error_code: 'KEY_ROTATION_REQUIRED' },
+    })
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper.emitted('key-rotation-denied')).toHaveLength(1)
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(1)
+
+    // Advancing well past poll/backoff intervals and firing focus must never re-poll.
+    await vi.advanceTimersByTimeAsync(60_000)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not abort or duplicate an in-flight non-grace poll when visibilitychange and focus fire back-to-back', async () => {
+    const pending = makeOrder()
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [pending], total: 1, server_time: pending.server_time })
+
+    let capturedSignal: AbortSignal | undefined
+    let resolvePoll!: (order: SharedDepositOrder) => void
+    mocks.getSharedDepositOrder.mockImplementationOnce((_id: number, signal?: AbortSignal) => {
+      capturedSignal = signal
+      return new Promise(resolve => { resolvePoll = resolve })
+    })
+
+    mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    resolvePoll(pending)
+    await flushPromises()
+  })
+
+  it('invalidates superseded detail poll when refreshRecentOrders observes paid status first', async () => {
+    const order1 = makeOrder({ id: 101, payable_amount: '50.02', status: 'pending' })
+    const order2 = makeOrder({ id: 102, order_no: 'CSU20261205TEST0102', payable_amount: '100.03', status: 'pending' })
+    const order1Paid = makeOrder({ id: 101, payable_amount: '50.02', status: 'paid', paid_at: new Date().toISOString() })
+
+    mocks.listSharedDepositOrders
+      .mockResolvedValueOnce({ items: [order1, order2], total: 2, server_time: order1.server_time })
+      .mockResolvedValueOnce({ items: [order1Paid, order2], total: 2, server_time: order1Paid.server_time })
+
+    let detailSignal: AbortSignal | undefined
+    let resolveDetail!: (order: SharedDepositOrder) => void
+    mocks.getSharedDepositOrder.mockImplementationOnce((_id: number, signal?: AbortSignal) => {
+      detailSignal = signal
+      return new Promise(resolve => { resolveDetail = resolve })
+    })
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo: { ...sharedInfo, max_active_orders_per_user: 2 }, networkStatuses: [] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    // Foreground return starts BOTH pollActiveOrder(order1) and refreshRecentOrders (since activeOrders.length > 1).
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+
+    // List returned order1Paid -> must abort/invalidate in-flight detail request and display paid state.
+    expect(detailSignal?.aborted).toBe(true)
+    expect(wrapper.find('[data-testid="shared-pay-success"]').exists()).toBe(true)
+
+    // Late resolution of the superseded detail response must NOT revert paid back to pending.
+    resolveDetail(order1)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="shared-pay-success"]').exists()).toBe(true)
   })
 })

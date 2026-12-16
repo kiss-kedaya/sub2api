@@ -1342,6 +1342,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 
+	cacheVer := globalAuthCurrentUserVersions.version(subject.UserID)
 	user, err := h.userService.GetByID(reqCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1446,7 +1447,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 			payload.OwnedSubsiteID = &idCopy
 		}
 	}
-	h.currentUserCache.put(subject.UserID, payload)
+	h.currentUserCache.putWithVersion(subject.UserID, payload, cacheVer)
 	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
 }
 

@@ -38,6 +38,7 @@ func RegisterCryptoRoutes(
 			authenticated.GET("/deposit-info", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositInfo)...)
 			authenticated.GET("/deposit-network-status", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositNetworkStatus)...)
 			authenticated.GET("/deposit-history", depositHandler.GetDepositHistory)
+			authenticated.POST("/deposits/verify-tx", withKeyRotationGate(keyRotationGate, panelRateLimiter.Heavy(), depositHandler.VerifyDepositTx)...)
 			authenticated.POST("/shared-orders", withKeyRotationGate(keyRotationGate, depositHandler.CreateSharedOrder)...)
 			authenticated.GET("/shared-orders/active", depositHandler.GetActiveSharedOrders)
 			authenticated.GET("/shared-orders", depositHandler.ListUserSharedOrders)

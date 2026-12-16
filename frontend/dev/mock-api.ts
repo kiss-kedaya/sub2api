@@ -445,6 +445,32 @@ export function createMockApi(now = new Date()) {
     const { user_email: _e, manual_confirm_note: _n, ...rest } = copy(order)
     return { ...rest, server_time: new Date().toISOString() }
   }
+  interface DemoDepositHistoryRecord {
+    chain: string
+    tx_hash: string
+    token: string
+    amount: string
+    status: string
+    credited: number
+    credited_known: boolean
+    provisional?: boolean
+    confirmations?: number
+    required_confirmations?: number
+    block_number?: number
+    created_at: string
+  }
+  const demoVerifiedDepositHistory: DemoDepositHistoryRecord[] = []
+  const buildDemoSeededDepositHistory = (): DemoDepositHistoryRecord[] => [
+    // 0.5 ETH at the quoted $3210.12, credited at the settlement
+    // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
+    { chain: 'ethereum', tx_hash: '0x' + 'a1'.repeat(32), token: 'ETH', amount: '0.5', status: 'credited',
+      credited: 10753.902, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
+    { chain: 'bsc', tx_hash: '0x' + 'b2'.repeat(32), token: 'BNB', amount: '1.25', status: 'pending',
+      credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
+      created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
+    { chain: 'ethereum', tx_hash: '0x' + 'c3'.repeat(32), token: 'USDT', amount: '100', status: 'credited',
+      credited: 670, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 55 * 60_000).toISOString() }
+  ]
   const customUsageAccount = (id: number) => {
     const account = data.adminAccounts.find(item => item.id === id)
     if (!account) throw new PreviewError(404, '本地演示账号不存在')
@@ -3448,18 +3474,7 @@ export function createMockApi(now = new Date()) {
           return { data: toUserSharedOrder(found) }
         }
         if (path === '/api/v1/crypto/deposit-history') {
-          const hash = (seed: string) => '0x' + seed.repeat(64).slice(0, 64)
-          return { data: [
-            // 0.5 ETH at the quoted $3210.12, credited at the settlement
-            // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
-            { chain: 'ethereum', tx_hash: hash('a1'), token: 'ETH', amount: '0.5', status: 'credited',
-              credited: 10753.902, credited_known: true, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
-            { chain: 'bsc', tx_hash: hash('b2'), token: 'BNB', amount: '1.25', status: 'pending',
-              credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
-              created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
-            { chain: 'ethereum', tx_hash: hash('c3'), token: 'USDT', amount: '100', status: 'credited',
-              credited: 670, credited_known: true, created_at: new Date(Date.now() - 55 * 60_000).toISOString() }
-          ] }
+          return { data: [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()] }
         }
         if (path === '/api/v1/crypto/deposit-network-status') {
           const baseMs = Math.max(now.getTime(), Date.now())
@@ -4113,6 +4128,86 @@ export function createMockApi(now = new Date()) {
         })
         if (order.user_id === data.user.id) data.user.balance = Number((data.user.balance + (Number(order.expected_credit) || 0)).toFixed(4))
         return { data: copy(order) }
+      }
+      if (method === 'POST' && path === '/api/v1/crypto/deposits/verify-tx') {
+        if (!demoCryptoConfig.enabled) throw new PreviewError(403, '链上充值通道未开启')
+        const chain = String(body.chain || '').trim().toLowerCase()
+        const rawHash = String(body.tx_hash || '').trim()
+        if (!/^0x[0-9a-fA-F]{64}$/.test(rawHash) || /^0x0{64}$/i.test(rawHash)) {
+          throw new PreviewError(400, '交易哈希格式无效，请输入 0x 开头的 64 位十六进制哈希')
+        }
+        const txHash = rawHash.toLowerCase()
+        const enabledEvmChains = new Set(['ethereum', 'bsc', 'polygon'])
+        if (!enabledEvmChains.has(chain)) {
+          throw new PreviewError(400, '不支持或未启用的充值网络')
+        }
+        const existingDeposit = [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()].find(
+          row => row.chain === chain && row.tx_hash.toLowerCase() === txHash
+        )
+        if (existingDeposit) {
+          const reqConfs = existingDeposit.required_confirmations ?? (chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3)
+          if (existingDeposit.status === 'pending') {
+            return {
+              status: 'pending',
+              chain,
+              tx_hash: txHash,
+              token: existingDeposit.token,
+              amount: existingDeposit.amount,
+              confirmations: existingDeposit.confirmations ?? 1,
+              required_confirmations: reqConfs,
+            }
+          }
+          return {
+            status: 'already_credited',
+            chain,
+            tx_hash: txHash,
+            token: existingDeposit.token,
+            amount: existingDeposit.amount,
+            credited: existingDeposit.credited,
+            provisional: Boolean(existingDeposit.provisional),
+            confirmations: existingDeposit.confirmations ?? reqConfs,
+            required_confirmations: reqConfs,
+          }
+        }
+        if (txHash.endsWith('0000')) {
+          return { status: 'not_found_yet', chain, tx_hash: txHash }
+        }
+        if (txHash.endsWith('1111')) {
+          return { status: 'below_min', chain, tx_hash: txHash, token: 'USDT', amount: '0.1', min_amount: demoCryptoConfig.credit_min_amount, reason: 'below_min' }
+        }
+        const requiredConfs = chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3
+        if (txHash.endsWith('2222')) {
+          return { status: 'pending', chain, tx_hash: txHash, token: 'USDT', amount: '25', confirmations: 1, required_confirmations: requiredConfs }
+        }
+        const baseRate = demoCryptoConfig.credit_rate_mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+        const effectiveRate = Number((baseRate * (1 + (demoCryptoConfig.credit_bonus_percent ?? 0) / 100)).toFixed(5))
+        const credited = Number((20 * effectiveRate).toFixed(3))
+        const isProvisional = chain === 'bsc'
+        demoVerifiedDepositHistory.unshift({
+          chain,
+          tx_hash: txHash,
+          token: 'USDT',
+          amount: '20',
+          status: isProvisional ? 'provisional' : 'credited',
+          credited,
+          credited_known: true,
+          provisional: isProvisional,
+          confirmations: isProvisional ? 1 : requiredConfs,
+          required_confirmations: requiredConfs,
+          created_at: new Date().toISOString(),
+        })
+        data.user.balance = Number((data.user.balance + credited).toFixed(3))
+        return {
+          status: isProvisional ? 'provisional' : 'credited',
+          chain,
+          tx_hash: txHash,
+          token: 'USDT',
+          amount: '20',
+          credited,
+          provisional: isProvisional,
+          confirmations: isProvisional ? 1 : requiredConfs,
+          required_confirmations: requiredConfs,
+        }
       }
       if (method === 'POST' && path === '/api/v1/crypto/shared-orders') {
         expireDemoSharedOrders()
