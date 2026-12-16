@@ -970,6 +970,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			upstreamMessage = normalized
 		}
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+		s.observeOpenAICompactionSSEFrame(ctx, account, originalModel, mappedModel, eventType, upstreamMessage)
+		if sanitized, changed := sanitizeOpenAICompactionSSEDataForClient(upstreamMessage, eventType); changed {
+			upstreamMessage = sanitized
+		}
 		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 		turnOutput.ObserveEvent(eventType, upstreamMessage)
 		if observeBridgeFramesDirectly {

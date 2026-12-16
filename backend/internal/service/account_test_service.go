@@ -2671,6 +2671,21 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Upstream returned 2xx without a compaction output item (native remote compaction v2 unsupported on this chain)")
 	}
 
+	if match, synthetic := inspectOpenAISyntheticCompactionInCompactProbeBody(body); synthetic {
+		if s.openaiGatewayService != nil {
+			s.openaiGatewayService.RecordOpenAISyntheticCompaction(ctx, account, testModelID, testModelID, match)
+		}
+		s.sendEvent(c, TestEvent{
+			Type: "content",
+			Text: fmt.Sprintf("Compact probe succeeded, but upstream returned synthetic compaction (%s); native compaction accounts will be preferred", match.Prefix),
+		})
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
+	if s.openaiGatewayService != nil {
+		s.openaiGatewayService.ClearOpenAISyntheticCompaction(ctx, account.ID)
+	}
+
 	s.sendEvent(c, TestEvent{Type: "content", Text: "Compact probe succeeded (native remote compaction v2)"})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil

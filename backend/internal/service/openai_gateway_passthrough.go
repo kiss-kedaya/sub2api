@@ -3398,6 +3398,15 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				line = "data: " + string(normalizedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 			}
+			if !nonBillableUpstreamError {
+				s.observeOpenAICompactionSSEFrame(ctx, account, originalModel, mappedModel, eventType, dataBytes)
+			}
+			if sanitizedData, sanitized := sanitizeOpenAICompactionSSEDataForClient(dataBytes, eventType); sanitized {
+				dataBytes = sanitizedData
+				trimmedData = strings.TrimSpace(string(sanitizedData))
+				line = "data: " + string(sanitizedData)
+				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+			}
 			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClientWithContext(
 				c,
 				dataBytes,
@@ -3892,6 +3901,12 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// chat.completion. Restore it before the client sees it.
 	body = repairChatCompletionMessageRole(body)
 	body = sanitizeChatCompletionUsageJSONIfChatObject(body)
+	if !nonBillableUpstreamError {
+		s.observeOpenAICompactionResponseJSON(ctx, account, originalModel, mappedModel, body)
+	}
+	if sanitized, changed := sanitizeOpenAICompactionResponseJSONForClient(body); changed {
+		body = sanitized
+	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}

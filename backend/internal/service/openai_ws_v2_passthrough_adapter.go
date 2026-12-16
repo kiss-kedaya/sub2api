@@ -733,7 +733,10 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if c.restoreToolNames != nil {
 			payload = c.restoreToolNames(payload)
 		}
-		eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+		eventType := extractOpenAIWSPassthroughEventType(payload)
+		if sanitized, changed := sanitizeOpenAICompactionSSEDataForClient(payload, eventType); changed {
+			payload = sanitized
+		}
 		if eventType == "error" || eventType == "response.failed" || openAIWSMessageIsFailedTerminal(eventType, payload) {
 			if IsUpstreamFinancialError(0, payload) {
 				redactType := eventType
@@ -750,7 +753,10 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		}
 	}
 	if msgType == coderws.MessageBinary {
-		eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+		eventType := extractOpenAIWSPassthroughEventType(payload)
+		if sanitized, changed := sanitizeOpenAICompactionSSEDataForClient(payload, eventType); changed {
+			payload = sanitized
+		}
 		if eventType == "error" || eventType == "response.failed" || openAIWSMessageIsFailedTerminal(eventType, payload) {
 			if IsUpstreamFinancialError(0, payload) {
 				redactType := eventType
@@ -1117,9 +1123,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if msgType != coderws.MessageText {
 				return
 			}
+			eventType := extractOpenAIWSPassthroughEventType(payload)
 			if cap := activeTurnCapture.Load(); cap != nil {
-				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
 				cap.ObserveNonHTTPPayload(eventType, payload)
+			}
+			if isOpenAICompactionInspectableEventType(eventType) {
+				reqM, upM := usageMeta.turnModels("")
+				s.observeOpenAICompactionSSEFrame(ctx, account, reqM, upM, eventType, payload)
 			}
 		},
 		resolveDeadline: func(payload []byte) openAIWSPassthroughFirstOutputDeadline {

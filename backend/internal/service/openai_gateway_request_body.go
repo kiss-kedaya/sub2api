@@ -1355,7 +1355,12 @@ func sanitizeEncryptedReasoningInputItem(item any, dropCompaction bool) (next an
 		if !dropCompaction {
 			return item, false, true
 		}
-		if _, encrypted := inputItem["encrypted_content"]; encrypted {
+		if encrypted, hasEncrypted := inputItem["encrypted_content"]; hasEncrypted {
+			if encryptedStr, ok := encrypted.(string); ok {
+				if summary, recovered := decodeOpenAISyntheticCompactionSummary(encryptedStr); recovered {
+					return buildOpenAISyntheticCompactionRecoveryItem(summary), true, true
+				}
+			}
 			return nil, true, false
 		}
 		return item, false, true
@@ -2739,6 +2744,12 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 			delete(item, "internal_chat_message_metadata_passthrough")
 			changed = true
 		}
+		if isResponsesCompactionItemType(stringValue(item["type"])) {
+			if _, exists := item["metadata"]; exists {
+				delete(item, "metadata")
+				changed = true
+			}
+		}
 	}
 	return changed
 }
@@ -2789,8 +2800,9 @@ func normalizeOpenAIOAuthResponsesCompatibilityBodyTop(body []byte, top BodyTop)
 		top = resolveOrLocalBodyTop(nil, normalized)
 	}
 	// Only remove the input-item field, never same-named user content.
-	if !bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) &&
-		!bytes.Contains(normalized, []byte(`\u`)) {
+	hasPassthroughMeta := bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough"))
+	hasCompactionMeta := bytes.Contains(normalized, openAICompactionNeedle) && bytes.Contains(normalized, openAIMetadataNeedle)
+	if !hasPassthroughMeta && !hasCompactionMeta && !bytes.Contains(normalized, []byte(`\u`)) {
 		return normalized, changed, nil
 	}
 	input := top.Get("input")
@@ -2800,14 +2812,25 @@ func normalizeOpenAIOAuthResponsesCompatibilityBodyTop(body []byte, top BodyTop)
 	i := 0
 	var deleteErr error
 	input.ForEach(func(_, item gjson.Result) bool {
-		if item.IsObject() && item.Get("internal_chat_message_metadata_passthrough").Exists() {
-			next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.internal_chat_message_metadata_passthrough", i))
-			if err != nil {
-				deleteErr = fmt.Errorf("normalize oauth input metadata: %w", err)
-				return false
+		if item.IsObject() {
+			if item.Get("internal_chat_message_metadata_passthrough").Exists() {
+				next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.internal_chat_message_metadata_passthrough", i))
+				if err != nil {
+					deleteErr = fmt.Errorf("normalize oauth input metadata: %w", err)
+					return false
+				}
+				normalized = next
+				changed = true
 			}
-			normalized = next
-			changed = true
+			if isResponsesCompactionItemType(item.Get("type").String()) && item.Get("metadata").Exists() {
+				next, err := sjson.DeleteBytes(normalized, fmt.Sprintf("input.%d.metadata", i))
+				if err != nil {
+					deleteErr = fmt.Errorf("normalize oauth compaction metadata: %w", err)
+					return false
+				}
+				normalized = next
+				changed = true
+			}
 		}
 		i++
 		return true
@@ -3203,6 +3226,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithContext(
 		return body, false, fmt.Errorf("sanitize websocket Responses input item IDs: %w", err)
 	} else if idsChanged {
 		normalized = sanitized
+		changed = true
+	}
+	if compactionSanitized, compactionChanged, err := sanitizeOpenAICompactionInputMetadataBodyCtx(c, normalized); err != nil {
+		return body, false, fmt.Errorf("sanitize Responses compaction input metadata: %w", err)
+	} else if compactionChanged {
+		normalized = compactionSanitized
 		changed = true
 	}
 	if audioNormalized, audioChanged, err := normalizeOpenAIResponsesInputAudioParts(normalized); err != nil {
