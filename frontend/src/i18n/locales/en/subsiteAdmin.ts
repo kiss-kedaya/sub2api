@@ -1874,7 +1874,67 @@ export default {
     dialogSave: 'Save Override',
     clearConfirm: 'Clear custom invite rebate rate for {email}?',
     savedSuccess: 'User invite rebate rate saved',
-    clearedSuccess: 'User invite rebate override cleared'
+    clearedSuccess: 'User invite rebate override cleared',
+    tabs: {
+      overrides: 'User Overrides',
+      records: 'Subsite Rebate Details'
+    },
+    records: {
+      title: 'Subsite Rebate Details',
+      description: 'Inspect subsite referral accruals, refund reversals, and platform vs. owner excess subsidy splits.',
+      summary: {
+        totalAccrued: 'Gross Accrued',
+        platformShare: 'Net Platform Share',
+        ownerExcessShare: 'Net Owner Share',
+        totalReversed: 'Refund Reversals',
+        ownerDeductBreakdown: 'Commission {commission} · Balance {balance}'
+      },
+      actions: {
+        all: 'All Types',
+        accrue: 'Rebate Accrued',
+        refund_reversal: 'Refund Reversal'
+      },
+      sources: {
+        all: 'All Sources',
+        payment_order: 'Online Recharge',
+        redeem_code: 'Redeem Code',
+        sub_user_transfer: 'Balance Transfer',
+        adjustment: 'Rebate Adjustment'
+      },
+      statuses: {
+        all: 'All Statuses',
+        available: 'Credited',
+        frozen: 'Frozen',
+        reversed: 'Reversed'
+      },
+      filters: {
+        searchPlaceholder: 'Search inviter or invitee email, username...',
+        actionAriaLabel: 'Filter by rebate type',
+        sourceAriaLabel: 'Filter by rebate source',
+        statusAriaLabel: 'Filter by rebate status',
+        clearDateRange: 'Clear dates',
+        resetFilters: 'Reset filters'
+      },
+      columns: {
+        inviter: 'Inviter',
+        invitee: 'Invitee',
+        typeSource: 'Type & Source',
+        principal: 'Principal',
+        rebateAmount: 'Total Rebate',
+        fundingSplit: 'Funding Split',
+        status: 'Status',
+        createdAt: 'Time'
+      },
+      platformShareLabel: 'Platform',
+      ownerShareLabel: 'Owner',
+      commissionDeductedShort: 'Comm.',
+      balanceDeductedShort: 'Bal.',
+      frozenUntilShort: 'Frozen until {time}',
+      frozenTooltip: 'Scheduled to unlock into transferable quota at {time}',
+      empty: 'No subsite rebate records yet',
+      emptyFiltered: 'No subsite rebate records match the current filters',
+      loadFailed: 'Failed to load subsite rebate records'
+    }
   },
   selfOperated: {
     subtabs: {

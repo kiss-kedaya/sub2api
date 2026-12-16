@@ -164,32 +164,112 @@
       </div>
     </div>
 
-    <!-- Bottom Section: Per-User Invite Rebate Overrides -->
+    <!-- Bottom Section: Per-User Invite Rebate Overrides + Subsite Rebate Details -->
     <div class="surface-card overflow-hidden">
-      <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.userOverridesTitle') }}</h3>
-          <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.userOverridesDescription') }}</p>
+      <div class="flex flex-col gap-3 border-b border-default px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div
+          class="inline-flex w-full items-center gap-1 rounded-xl border border-default bg-elevated/70 p-1 sm:w-auto dark:bg-white/[0.04]"
+          role="tablist"
+          :aria-label="t('subsiteAdmin.affiliate.title')"
+        >
+          <UButton
+            type="button"
+            role="tab"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            icon="i-lucide-users"
+            :aria-selected="activeBottomTab === 'overrides' ? 'true' : 'false'"
+            class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
+            :class="activeBottomTab === 'overrides'
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-black/5 hover:bg-default dark:bg-white/12 dark:text-white dark:ring-white/15 dark:hover:bg-white/12'
+              : 'text-muted hover:bg-transparent hover:text-highlighted'"
+            data-testid="subsite-affiliate-tab-overrides"
+            @click="switchBottomTab('overrides')"
+          >
+            <span>{{ t('subsiteAdmin.affiliate.tabs.overrides') }}</span>
+            <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted dark:bg-white/10">
+              {{ usersTotal }}
+            </span>
+          </UButton>
+          <UButton
+            type="button"
+            role="tab"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            icon="i-lucide-receipt-text"
+            :aria-selected="activeBottomTab === 'records' ? 'true' : 'false'"
+            class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
+            :class="activeBottomTab === 'records'
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-black/5 hover:bg-default dark:bg-white/12 dark:text-white dark:ring-white/15 dark:hover:bg-white/12'
+              : 'text-muted hover:bg-transparent hover:text-highlighted'"
+            data-testid="subsite-affiliate-tab-records"
+            @click="switchBottomTab('records')"
+          >
+            <span>{{ t('subsiteAdmin.affiliate.tabs.records') }}</span>
+            <span
+              v-if="recordsLoaded"
+              class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted dark:bg-white/10"
+            >
+              {{ recordsTotal }}
+            </span>
+          </UButton>
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-default">
-            <USwitch
-              v-model="query.configured_only"
-              size="sm"
-              data-testid="affiliate-configured-only-switch"
-              @update:model-value="handleFilterChange"
-            />
-            <span>{{ t('subsiteAdmin.affiliate.configuredOnlyLabel') }}</span>
-          </label>
-          <SearchInput
-            v-model="query.search"
-            class="w-full sm:w-64"
-            :placeholder="t('subsiteAdmin.affiliate.searchPlaceholder')"
-            data-testid="affiliate-user-search"
-            @update:model-value="handleSearchInput"
+
+        <div v-if="activeBottomTab === 'records'" class="flex items-center justify-end gap-2">
+          <UButton
+            v-if="hasActiveRecordsFilter"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            icon="i-lucide-rotate-ccw"
+            :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
+            data-testid="subsite-affiliate-records-reset"
+            @click="resetRecordsFilters"
+          />
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="sm"
+            icon="i-lucide-refresh-cw"
+            square
+            :disabled="recordsLoading"
+            :ui="{ leadingIcon: recordsLoading ? 'animate-spin motion-reduce:animate-none' : '' }"
+            :title="t('common.refresh')"
+            :aria-label="t('common.refresh')"
+            data-testid="subsite-affiliate-records-refresh"
+            @click="() => loadAffiliateRecords()"
           />
         </div>
       </div>
+
+      <!-- Bottom Tab 1: Per-User Invite Rebate Overrides -->
+      <template v-if="activeBottomTab === 'overrides'">
+        <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.userOverridesTitle') }}</h3>
+            <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.userOverridesDescription') }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-default">
+              <USwitch
+                v-model="query.configured_only"
+                size="sm"
+                data-testid="affiliate-configured-only-switch"
+                @update:model-value="handleFilterChange"
+              />
+              <span>{{ t('subsiteAdmin.affiliate.configuredOnlyLabel') }}</span>
+            </label>
+            <SearchInput
+              v-model="query.search"
+              class="w-full sm:w-64"
+              :placeholder="t('subsiteAdmin.affiliate.searchPlaceholder')"
+              data-testid="affiliate-user-search"
+              @update:model-value="handleSearchInput"
+            />
+          </div>
+        </div>
 
       <div class="px-4 pt-3 sm:px-5">
         <SubsiteBatchBar
@@ -347,6 +427,425 @@
         @update:page="handlePageChange"
         @update:pageSize="handlePageSizeChange"
       />
+      </template>
+
+      <!-- Bottom Tab 2: Subsite Rebate Details -->
+      <div v-else class="space-y-4 p-4 sm:p-5" data-testid="subsite-affiliate-records-panel">
+        <div>
+          <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.records.title') }}</h3>
+          <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.description') }}</p>
+        </div>
+
+        <!-- Filter-scoped reconciliation summary strip -->
+        <div
+          v-if="recordsSummary"
+          class="grid grid-cols-2 gap-2.5 lg:grid-cols-4"
+          data-testid="subsite-affiliate-records-summary"
+        >
+          <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+            <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.totalAccrued') }}</p>
+            <p class="mt-1 break-words text-base font-semibold tabular-nums text-success">
+              {{ formatSubsiteUsd(recordsSummary.total_accrued) }}
+            </p>
+          </div>
+          <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+            <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.platformShare') }}</p>
+            <p class="mt-1 break-words text-base font-semibold tabular-nums text-highlighted">
+              {{ formatSignedNeutralUsd(recordsSummary.platform_amount) }}
+            </p>
+          </div>
+          <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+            <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.ownerExcessShare') }}</p>
+            <p
+              class="mt-1 break-words text-base font-semibold tabular-nums"
+              :class="Number(recordsSummary.subsite_owner_excess_amount) > 0 ? 'text-warning' : 'text-highlighted'"
+            >
+              {{ formatSignedNeutralUsd(recordsSummary.subsite_owner_excess_amount) }}
+            </p>
+            <p
+              v-if="recordsSummary.owner_commission_deducted !== 0 || recordsSummary.owner_balance_deducted !== 0"
+              class="mt-0.5 break-words text-[11px] tabular-nums text-muted"
+            >
+              {{
+                t('subsiteAdmin.affiliate.records.summary.ownerDeductBreakdown', {
+                  commission: formatSignedNeutralUsd(recordsSummary.owner_commission_deducted),
+                  balance: formatSignedNeutralUsd(recordsSummary.owner_balance_deducted),
+                })
+              }}
+            </p>
+          </div>
+          <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
+            <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.summary.totalReversed') }}</p>
+            <p
+              class="mt-1 break-words text-base font-semibold tabular-nums"
+              :class="Number(recordsSummary.total_reversed) > 0 ? 'text-error' : 'text-muted'"
+            >
+              {{ formatSubsiteUsd(recordsSummary.total_reversed) }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <SearchInput
+            v-model="recordsQuery.search"
+            class="min-w-0 flex-1 sm:max-w-xs"
+            :placeholder="t('subsiteAdmin.affiliate.records.filters.searchPlaceholder')"
+            data-testid="subsite-affiliate-records-search"
+            @update:model-value="handleRecordsSearchInput"
+          />
+          <div class="grid grid-cols-2 gap-2 sm:contents">
+            <div class="w-full sm:w-32">
+              <Select
+                v-model="recordsQuery.action"
+                :options="recordActionOptions"
+                :searchable="false"
+                :aria-label="t('subsiteAdmin.affiliate.records.filters.actionAriaLabel')"
+                data-testid="subsite-affiliate-records-action"
+                @change="handleRecordsFilterChange"
+              />
+            </div>
+            <div class="w-full sm:w-36">
+              <Select
+                v-model="recordsQuery.source_type"
+                :options="recordSourceOptions"
+                :searchable="false"
+                :aria-label="t('subsiteAdmin.affiliate.records.filters.sourceAriaLabel')"
+                data-testid="subsite-affiliate-records-source"
+                @change="handleRecordsFilterChange"
+              />
+            </div>
+          </div>
+          <div class="w-full sm:w-32">
+            <Select
+              v-model="recordsQuery.status"
+              :options="recordStatusOptions"
+              :searchable="false"
+              :aria-label="t('subsiteAdmin.affiliate.records.filters.statusAriaLabel')"
+              data-testid="subsite-affiliate-records-status"
+              @change="handleRecordsFilterChange"
+            />
+          </div>
+          <div class="flex min-w-0 items-center gap-1.5 sm:w-auto">
+            <DateRangePicker
+              v-model:start-date="recordsQuery.start_at"
+              v-model:end-date="recordsQuery.end_at"
+              class="min-w-0 flex-1 sm:w-52 sm:flex-initial"
+              trigger-class="h-10 rounded-xl max-sm:justify-start max-sm:text-sm max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+              @change="handleRecordsFilterChange"
+            />
+            <UButton
+              v-if="recordsQuery.start_at || recordsQuery.end_at"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              square
+              icon="i-lucide-x"
+              :title="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
+              :aria-label="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
+              data-testid="subsite-affiliate-records-clear-date"
+              @click="clearRecordsDateRange"
+            />
+          </div>
+        </div>
+
+        <!-- Persistent inline error alert (both empty-body failure & same-query refresh failure) -->
+        <UAlert
+          v-if="recordsError && !(recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0)"
+          role="alert"
+          color="error"
+          variant="subtle"
+          orientation="horizontal"
+          icon="i-lucide-circle-alert"
+          :title="t('subsiteAdmin.affiliate.records.loadFailed')"
+          data-testid="subsite-affiliate-records-error"
+        >
+          <template #actions>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-refresh-cw"
+              @click="() => loadAffiliateRecords()"
+            >
+              {{ t('common.refresh') }}
+            </UButton>
+          </template>
+        </UAlert>
+
+        <!-- Quiet cold-load spacer (<180ms) to avoid flashing EmptyState before delayed skeleton -->
+        <div
+          v-if="recordsLoading && !showRecordsSkeleton && affiliateRecords.length === 0"
+          class="min-h-48"
+          aria-hidden="true"
+          data-testid="subsite-affiliate-records-pending"
+        ></div>
+
+        <div
+          v-else-if="!(recordsError && affiliateRecords.length === 0)"
+          class="-mx-4 max-md:bg-elevated/35 max-md:p-3 sm:-mx-5"
+          :class="recordsLoading && affiliateRecords.length > 0 ? 'opacity-70 transition-opacity duration-150' : ''"
+          data-testid="subsite-affiliate-records-table"
+        >
+          <DataTable
+            :columns="recordColumns"
+            :data="affiliateRecords"
+            :loading="showRecordsSkeleton"
+            :sticky-first-column="false"
+            :sticky-actions-column="false"
+            row-key="id"
+          >
+            <template #cell-inviter="{ row }">
+              <div class="min-w-0 max-w-44 whitespace-normal break-words">
+                <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                  <span>{{ row.inviter_email || '—' }}</span>
+                  <button
+                    v-if="row.inviter_email"
+                    type="button"
+                    class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                    :title="t('subsiteAdmin.copy.email')"
+                    @click.stop="copyValue(row.inviter_email)"
+                  >
+                    <Icon name="copy" size="xs" />
+                  </button>
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted wrap-anywhere">
+                  <span>{{ row.inviter_username || '—' }}</span>
+                  <span v-if="row.inviter_id" class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums">
+                    #{{ row.inviter_id }}
+                  </span>
+                </div>
+              </div>
+            </template>
+
+            <template #cell-invitee="{ row }">
+              <div class="min-w-0 max-w-44 whitespace-normal break-words">
+                <div class="flex flex-wrap items-center gap-1 font-medium text-default wrap-anywhere">
+                  <span>{{ row.invitee_email || '—' }}</span>
+                  <button
+                    v-if="row.invitee_email"
+                    type="button"
+                    class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                    :title="t('subsiteAdmin.copy.email')"
+                    @click.stop="copyValue(row.invitee_email)"
+                  >
+                    <Icon name="copy" size="xs" />
+                  </button>
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted wrap-anywhere">
+                  <span>{{ row.invitee_username || '—' }}</span>
+                  <span v-if="row.invitee_id" class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums">
+                    #{{ row.invitee_id }}
+                  </span>
+                </div>
+              </div>
+            </template>
+
+            <template #cell-typeSource="{ row }">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <UBadge
+                  :color="row.action === 'accrue' ? 'success' : 'error'"
+                  variant="subtle"
+                  size="sm"
+                >
+                  {{ t(`subsiteAdmin.affiliate.records.actions.${row.action}`) }}
+                </UBadge>
+                <UBadge color="neutral" variant="outline" size="xs">
+                  {{ t(`subsiteAdmin.affiliate.records.sources.${row.source_type}`) }}
+                </UBadge>
+              </div>
+            </template>
+
+            <template #cell-principal_amount="{ row }">
+              <span
+                v-if="row.principal_amount != null && Number(row.principal_amount) > 0"
+                class="font-medium tabular-nums text-highlighted"
+              >
+                {{ formatSubsiteUsd(row.principal_amount) }}
+              </span>
+              <span v-else class="text-dimmed">—</span>
+            </template>
+
+            <template #cell-rebate_amount="{ row }">
+              <span
+                class="font-semibold tabular-nums"
+                :class="row.action === 'accrue' && Number(row.rebate_amount) >= 0 ? 'text-success' : 'text-error'"
+                :data-testid="`subsite-rebate-amount-${row.id}`"
+              >
+                {{ formatSignedRebateUsd(row.rebate_amount, row.action) }}
+              </span>
+            </template>
+
+            <template #cell-fundingSplit="{ row }">
+              <div class="space-y-0.5 text-xs tabular-nums" :data-testid="`subsite-funding-split-${row.id}`">
+                <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                  <span class="text-muted">{{ t('subsiteAdmin.affiliate.records.platformShareLabel') }}</span>
+                  <span class="font-medium text-highlighted">{{ formatSignedNeutralUsd(row.platform_amount) }}</span>
+                </div>
+                <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                  <span class="text-muted">{{ t('subsiteAdmin.affiliate.records.ownerShareLabel') }}</span>
+                  <span
+                    class="font-medium"
+                    :class="Number(row.subsite_owner_excess_amount) !== 0 ? 'text-warning' : 'text-muted'"
+                  >
+                    {{ formatSignedNeutralUsd(row.subsite_owner_excess_amount) }}
+                  </span>
+                </div>
+                <div
+                  v-if="Number(row.owner_commission_deducted) !== 0 || Number(row.owner_balance_deducted) !== 0"
+                  class="text-[11px] text-dimmed"
+                >
+                  {{ t('subsiteAdmin.affiliate.records.commissionDeductedShort') }} {{ formatSignedNeutralUsd(row.owner_commission_deducted) }}
+                  ·
+                  {{ t('subsiteAdmin.affiliate.records.balanceDeductedShort') }} {{ formatSignedNeutralUsd(row.owner_balance_deducted) }}
+                </div>
+              </div>
+            </template>
+
+            <template #cell-status="{ row }">
+              <div class="space-y-1">
+                <div class="inline-flex items-center gap-1">
+                  <UBadge :color="subsiteRecordStatusColor(row.status)" variant="subtle" size="sm">
+                    {{ t(`subsiteAdmin.affiliate.records.statuses.${row.status}`) }}
+                  </UBadge>
+                  <HelpTooltip
+                    v-if="row.status === 'frozen' && row.frozen_until"
+                    trigger="auto"
+                    :content="t('subsiteAdmin.affiliate.records.frozenTooltip', { time: formatSubsiteDateTime(row.frozen_until) })"
+                  />
+                </div>
+                <p
+                  v-if="row.status === 'frozen' && row.frozen_until"
+                  class="text-[11px] tabular-nums text-warning"
+                >
+                  {{ t('subsiteAdmin.affiliate.records.frozenUntilShort', { time: formatSubsiteDateTime(row.frozen_until) }) }}
+                </p>
+              </div>
+            </template>
+
+            <template #cell-created_at="{ row }">
+              <span class="text-xs tabular-nums text-muted">
+                {{ formatSubsiteDateTime(row.created_at) }}
+              </span>
+            </template>
+
+            <template #mobile-card="{ row }">
+              <div class="space-y-2.5" :data-testid="`subsite-rebate-card-${row.id}`">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <UBadge
+                      :color="row.action === 'accrue' ? 'success' : 'error'"
+                      variant="subtle"
+                      size="sm"
+                    >
+                      {{ t(`subsiteAdmin.affiliate.records.actions.${row.action}`) }}
+                    </UBadge>
+                    <UBadge color="neutral" variant="outline" size="xs">
+                      {{ t(`subsiteAdmin.affiliate.records.sources.${row.source_type}`) }}
+                    </UBadge>
+                  </div>
+                  <span
+                    class="shrink-0 text-base font-semibold tabular-nums"
+                    :class="row.action === 'accrue' && Number(row.rebate_amount) >= 0 ? 'text-success' : 'text-error'"
+                  >
+                    {{ formatSignedRebateUsd(row.rebate_amount, row.action) }}
+                  </span>
+                </div>
+
+                <div class="space-y-1.5 rounded-lg bg-elevated/45 px-3 py-2 text-xs">
+                  <div class="flex items-start justify-between gap-3">
+                    <span class="shrink-0 text-muted">{{ t('subsiteAdmin.affiliate.records.columns.inviter') }}</span>
+                    <div class="min-w-0 text-right wrap-anywhere">
+                      <span class="font-medium text-highlighted">{{ row.inviter_email || '—' }}</span>
+                      <span v-if="row.inviter_username" class="block text-[11px] text-muted">{{ row.inviter_username }}</span>
+                    </div>
+                  </div>
+                  <div class="flex items-start justify-between gap-3">
+                    <span class="shrink-0 text-muted">{{ t('subsiteAdmin.affiliate.records.columns.invitee') }}</span>
+                    <div class="min-w-0 text-right wrap-anywhere">
+                      <span class="text-default">{{ row.invitee_email || '—' }}</span>
+                      <span v-if="row.invitee_username" class="block text-[11px] text-muted">{{ row.invitee_username }}</span>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="shrink-0 text-muted">{{ t('subsiteAdmin.affiliate.records.columns.principal') }}</span>
+                    <span class="font-medium tabular-nums text-highlighted">
+                      {{ row.principal_amount != null && Number(row.principal_amount) > 0 ? formatSubsiteUsd(row.principal_amount) : '—' }}
+                    </span>
+                  </div>
+                  <div class="border-t border-default/60 pt-1.5">
+                    <div class="flex items-center justify-between gap-2 tabular-nums">
+                      <span class="text-muted">{{ t('subsiteAdmin.affiliate.records.platformShareLabel') }}</span>
+                      <span class="font-medium text-highlighted">{{ formatSignedNeutralUsd(row.platform_amount) }}</span>
+                    </div>
+                    <div class="mt-0.5 flex items-center justify-between gap-2 tabular-nums">
+                      <span class="text-muted">{{ t('subsiteAdmin.affiliate.records.ownerShareLabel') }}</span>
+                      <span
+                        class="font-medium"
+                        :class="Number(row.subsite_owner_excess_amount) !== 0 ? 'text-warning' : 'text-muted'"
+                      >
+                        {{ formatSignedNeutralUsd(row.subsite_owner_excess_amount) }}
+                      </span>
+                    </div>
+                    <p
+                      v-if="Number(row.owner_commission_deducted) !== 0 || Number(row.owner_balance_deducted) !== 0"
+                      class="mt-0.5 text-right text-[11px] tabular-nums text-dimmed"
+                    >
+                      {{ t('subsiteAdmin.affiliate.records.commissionDeductedShort') }} {{ formatSignedNeutralUsd(row.owner_commission_deducted) }}
+                      ·
+                      {{ t('subsiteAdmin.affiliate.records.balanceDeductedShort') }} {{ formatSignedNeutralUsd(row.owner_balance_deducted) }}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <UBadge :color="subsiteRecordStatusColor(row.status)" variant="subtle" size="xs">
+                      {{ t(`subsiteAdmin.affiliate.records.statuses.${row.status}`) }}
+                    </UBadge>
+                    <span
+                      v-if="row.status === 'frozen' && row.frozen_until"
+                      class="text-[11px] tabular-nums text-warning"
+                    >
+                      {{ t('subsiteAdmin.affiliate.records.frozenUntilShort', { time: formatSubsiteDateTime(row.frozen_until) }) }}
+                    </span>
+                  </div>
+                  <span class="text-[11px] tabular-nums text-muted">
+                    {{ formatSubsiteDateTime(row.created_at) }}
+                  </span>
+                </div>
+              </div>
+            </template>
+
+            <template #empty>
+              <EmptyState
+                icon="i-lucide-receipt-text"
+                :title="hasActiveRecordsFilter ? t('subsiteAdmin.affiliate.records.emptyFiltered') : t('subsiteAdmin.affiliate.records.empty')"
+              >
+                <template v-if="hasActiveRecordsFilter" #action>
+                  <UButton
+                    color="neutral"
+                    variant="outline"
+                    size="sm"
+                    icon="i-lucide-rotate-ccw"
+                    :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
+                    @click="resetRecordsFilters"
+                  />
+                </template>
+              </EmptyState>
+            </template>
+          </DataTable>
+        </div>
+
+        <Pagination
+          v-if="recordsTotal > 0"
+          :page="recordsQuery.page"
+          :total="recordsTotal"
+          :page-size="recordsQuery.page_size"
+          @update:page="handleRecordsPageChange"
+          @update:pageSize="handleRecordsPageSizeChange"
+        />
+      </div>
     </div>
 
     <!-- Set/Edit User Override Dialog -->
@@ -476,21 +975,30 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
+import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import SubsiteBatchBar from './SubsiteBatchBar.vue'
 import type { Column } from '@/components/common/types'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
-import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd } from '@/utils/subsiteFormat'
+import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd, type UiBadgeColor } from '@/utils/subsiteFormat'
 import {
   subsiteAdminAPI,
   type SubsiteAffiliateConfig,
+  type SubsiteAffiliateRecord,
+  type SubsiteAffiliateRecordAction,
+  type SubsiteAffiliateRecordSourceType,
+  type SubsiteAffiliateRecordStatus,
+  type SubsiteAffiliateRecordSummary,
   type SubsiteAffiliateUserRate,
 } from '@/api/subsiteAdmin'
 
@@ -524,6 +1032,54 @@ const query = reactive({
 const userRates = ref<SubsiteAffiliateUserRate[]>([])
 const usersTotal = ref(0)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+type BottomTab = 'overrides' | 'records'
+const activeBottomTab = ref<BottomTab>('overrides')
+const recordsLoaded = ref(false)
+const recordsLoading = ref(false)
+const recordsError = ref(false)
+const affiliateRecords = ref<SubsiteAffiliateRecord[]>([])
+const recordsTotal = ref(0)
+const recordsSummary = ref<SubsiteAffiliateRecordSummary | null>(null)
+const showRecordsSkeleton = useDelayedLoading(recordsLoading, {
+  delayMs: 180,
+  hasData: () => affiliateRecords.value.length > 0,
+})
+const recordsQuery = reactive<{
+  page: number
+  page_size: number
+  action: SubsiteAffiliateRecordAction | ''
+  source_type: SubsiteAffiliateRecordSourceType | ''
+  status: SubsiteAffiliateRecordStatus | ''
+  search: string
+  start_at: string
+  end_at: string
+}>({
+  page: 1,
+  page_size: 20,
+  action: '',
+  source_type: '',
+  status: '',
+  search: '',
+  start_at: '',
+  end_at: '',
+})
+let recordsLoadSeq = 0
+let recordsSearchTimer: ReturnType<typeof setTimeout> | null = null
+let lastLoadedRecordsQueryKey = ''
+
+function buildSubsiteRecordsQueryKey(): string {
+  return JSON.stringify({
+    page: recordsQuery.page,
+    page_size: recordsQuery.page_size,
+    action: recordsQuery.action,
+    source_type: recordsQuery.source_type,
+    status: recordsQuery.status,
+    search: recordsQuery.search.trim(),
+    start_at: recordsQuery.start_at,
+    end_at: recordsQuery.end_at,
+  })
+}
 
 const editingUser = ref<SubsiteAffiliateUserRate | null>(null)
 const editingRateInput = ref('')
@@ -595,6 +1151,83 @@ const columns = computed<Column[]>(() => [
   { key: 'actions', label: t('subsiteAdmin.affiliate.columns.actions'), class: 'text-right' },
 ])
 
+const recordColumns = computed<Column[]>(() => [
+  { key: 'inviter', label: t('subsiteAdmin.affiliate.records.columns.inviter') },
+  { key: 'invitee', label: t('subsiteAdmin.affiliate.records.columns.invitee') },
+  { key: 'typeSource', label: t('subsiteAdmin.affiliate.records.columns.typeSource') },
+  { key: 'principal_amount', label: t('subsiteAdmin.affiliate.records.columns.principal') },
+  { key: 'rebate_amount', label: t('subsiteAdmin.affiliate.records.columns.rebateAmount') },
+  { key: 'fundingSplit', label: t('subsiteAdmin.affiliate.records.columns.fundingSplit') },
+  { key: 'status', label: t('subsiteAdmin.affiliate.records.columns.status') },
+  { key: 'created_at', label: t('subsiteAdmin.affiliate.records.columns.createdAt') },
+])
+
+const recordActionOptions = computed<Array<{ value: SubsiteAffiliateRecordAction | ''; label: string }>>(() => [
+  { value: '', label: t('subsiteAdmin.affiliate.records.actions.all') },
+  { value: 'accrue', label: t('subsiteAdmin.affiliate.records.actions.accrue') },
+  { value: 'refund_reversal', label: t('subsiteAdmin.affiliate.records.actions.refund_reversal') },
+])
+
+const recordSourceOptions = computed<Array<{ value: SubsiteAffiliateRecordSourceType | ''; label: string }>>(() => [
+  { value: '', label: t('subsiteAdmin.affiliate.records.sources.all') },
+  { value: 'payment_order', label: t('subsiteAdmin.affiliate.records.sources.payment_order') },
+  { value: 'redeem_code', label: t('subsiteAdmin.affiliate.records.sources.redeem_code') },
+  { value: 'sub_user_transfer', label: t('subsiteAdmin.affiliate.records.sources.sub_user_transfer') },
+  { value: 'adjustment', label: t('subsiteAdmin.affiliate.records.sources.adjustment') },
+])
+
+const recordStatusOptions = computed<Array<{ value: SubsiteAffiliateRecordStatus | ''; label: string }>>(() => [
+  { value: '', label: t('subsiteAdmin.affiliate.records.statuses.all') },
+  { value: 'available', label: t('subsiteAdmin.affiliate.records.statuses.available') },
+  { value: 'frozen', label: t('subsiteAdmin.affiliate.records.statuses.frozen') },
+  { value: 'reversed', label: t('subsiteAdmin.affiliate.records.statuses.reversed') },
+])
+
+const hasActiveRecordsFilter = computed(() =>
+  Boolean(
+    recordsQuery.action ||
+    recordsQuery.source_type ||
+    recordsQuery.status ||
+    recordsQuery.search.trim() ||
+    recordsQuery.start_at ||
+    recordsQuery.end_at,
+  ),
+)
+
+function userTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+function subsiteRecordStatusColor(status: SubsiteAffiliateRecordStatus): UiBadgeColor {
+  if (status === 'available') return 'success'
+  if (status === 'frozen') return 'warning'
+  return 'error'
+}
+
+function formatSignedRebateUsd(value: number | null | undefined, action: SubsiteAffiliateRecordAction): string {
+  const num = Number(value || 0)
+  const abs = formatSubsiteUsd(Math.abs(num))
+  if (action === 'accrue' && num >= 0) return `+${abs}`
+  return `-${abs}`
+}
+
+function formatSignedNeutralUsd(value: number | null | undefined): string {
+  const num = Number(value || 0)
+  if (num < 0) return `-${formatSubsiteUsd(Math.abs(num))}`
+  return formatSubsiteUsd(num)
+}
+
+function switchBottomTab(tab: BottomTab) {
+  activeBottomTab.value = tab
+  if (tab === 'records' && !recordsLoaded.value && !recordsLoading.value) {
+    void loadAffiliateRecords()
+  }
+}
+
 function effectiveUserRate(row: SubsiteAffiliateUserRate): number {
   if (row.rate_percent !== null && row.rate_percent !== undefined) {
     return Number(row.rate_percent)
@@ -634,8 +1267,109 @@ async function loadUserRates() {
   }
 }
 
+async function loadAffiliateRecords() {
+  if (typeof subsiteAdminAPI.listAffiliateRecords !== 'function') {
+    recordsLoaded.value = true
+    return
+  }
+  const seq = ++recordsLoadSeq
+  const queryKey = buildSubsiteRecordsQueryKey()
+  recordsLoading.value = true
+  recordsError.value = false
+  try {
+    const res = await subsiteAdminAPI.listAffiliateRecords({
+      page: recordsQuery.page,
+      page_size: recordsQuery.page_size,
+      action: recordsQuery.action || undefined,
+      source_type: recordsQuery.source_type || undefined,
+      status: recordsQuery.status || undefined,
+      search: recordsQuery.search.trim() || undefined,
+      start_at: recordsQuery.start_at || undefined,
+      end_at: recordsQuery.end_at || undefined,
+      timezone: recordsQuery.start_at || recordsQuery.end_at ? userTimezone() : undefined,
+    })
+    if (seq !== recordsLoadSeq) return
+    const items = res.items ?? []
+    const total = res.total ?? 0
+    const effectivePageSize = res.page_size > 0 ? res.page_size : recordsQuery.page_size
+    const maxPage = total > 0 ? Math.max(1, res.pages > 0 ? res.pages : Math.ceil(total / effectivePageSize)) : 1
+    if (total > 0 && recordsQuery.page > maxPage && items.length === 0) {
+      recordsQuery.page = maxPage
+      void loadAffiliateRecords()
+      return
+    }
+    affiliateRecords.value = items
+    recordsTotal.value = total
+    recordsSummary.value = res.summary ?? null
+    recordsLoaded.value = true
+    recordsError.value = false
+    lastLoadedRecordsQueryKey = queryKey
+  } catch (error) {
+    if (seq !== recordsLoadSeq) return
+    const isQueryChange = lastLoadedRecordsQueryKey !== '' && queryKey !== lastLoadedRecordsQueryKey
+    if (isQueryChange) {
+      affiliateRecords.value = []
+      recordsTotal.value = 0
+      recordsSummary.value = null
+      lastLoadedRecordsQueryKey = ''
+    }
+    recordsError.value = true
+    appStore.showError(extractSubsiteErrorMessage(error, t('subsiteAdmin.affiliate.records.loadFailed'), t))
+  } finally {
+    if (seq === recordsLoadSeq) {
+      recordsLoading.value = false
+    }
+  }
+}
+
+function handleRecordsFilterChange() {
+  recordsQuery.page = 1
+  void loadAffiliateRecords()
+}
+
+function handleRecordsSearchInput() {
+  if (recordsSearchTimer) clearTimeout(recordsSearchTimer)
+  recordsSearchTimer = setTimeout(() => {
+    recordsQuery.page = 1
+    void loadAffiliateRecords()
+  }, 250)
+}
+
+function clearRecordsDateRange() {
+  recordsQuery.start_at = ''
+  recordsQuery.end_at = ''
+  recordsQuery.page = 1
+  void loadAffiliateRecords()
+}
+
+function resetRecordsFilters() {
+  if (recordsSearchTimer) {
+    clearTimeout(recordsSearchTimer)
+    recordsSearchTimer = null
+  }
+  recordsQuery.action = ''
+  recordsQuery.source_type = ''
+  recordsQuery.status = ''
+  recordsQuery.search = ''
+  recordsQuery.start_at = ''
+  recordsQuery.end_at = ''
+  recordsQuery.page = 1
+  void loadAffiliateRecords()
+}
+
+function handleRecordsPageChange(page: number) {
+  recordsQuery.page = page
+  void loadAffiliateRecords()
+}
+
+function handleRecordsPageSizeChange(pageSize: number) {
+  recordsQuery.page_size = pageSize
+  recordsQuery.page = 1
+  void loadAffiliateRecords()
+}
+
 async function refresh() {
-  await Promise.all([loadConfig(), loadUserRates()])
+  await Promise.all([loadConfig(), loadUserRates(), loadAffiliateRecords()])
   loaded.value = true
 }
 
@@ -840,6 +1574,10 @@ onUnmounted(() => {
   if (searchTimer) {
     clearTimeout(searchTimer)
     searchTimer = null
+  }
+  if (recordsSearchTimer) {
+    clearTimeout(recordsSearchTimer)
+    recordsSearchTimer = null
   }
 })
 

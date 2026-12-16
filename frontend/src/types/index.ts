@@ -227,6 +227,64 @@ export interface AffiliateTransferResponse {
   balance: number
 }
 
+export type AffiliateRecordAction = 'accrue' | 'transfer' | 'refund_reversal'
+export type AffiliateRecordSourceType =
+  | 'payment_order'
+  | 'redeem_code'
+  | 'sub_user_transfer'
+  | 'adjustment'
+  | 'transfer'
+export type AffiliateRecordStatus = 'frozen' | 'available' | 'reversed' | 'transferred'
+
+export interface UserAffiliateRecord {
+  id: number
+  action: AffiliateRecordAction
+  source_type: AffiliateRecordSourceType
+  status: AffiliateRecordStatus
+  /** Signed delta: accrue > 0, transfer < 0, refund_reversal < 0 */
+  amount: number
+  /** Principal / credit amount (NEVER gateway pay_amount) */
+  order_amount?: number | null
+  source_user_id?: number | null
+  invitee_email: string
+  invitee_username: string
+  /** Non-null RFC3339 only when status === 'frozen' */
+  frozen_until?: string | null
+  balance_after?: number | null
+  available_quota_after?: number | null
+  frozen_quota_after?: number | null
+  history_quota_after?: number | null
+  snapshot_available: boolean
+  created_at: string
+}
+
+export interface UserAffiliateRecordSummary {
+  total_accrued: number
+  total_transferred: number
+  total_reversed: number
+  frozen_amount: number
+  available_amount: number
+}
+
+export interface UserAffiliateRecordsResponse extends PaginatedResponse<UserAffiliateRecord> {
+  summary?: UserAffiliateRecordSummary
+}
+
+export interface ListUserAffiliateRecordsParams {
+  page?: number
+  page_size?: number
+  action?: AffiliateRecordAction | ''
+  source_type?: AffiliateRecordSourceType | ''
+  status?: AffiliateRecordStatus | ''
+  source_user_id?: number
+  search?: string
+  start_at?: string
+  end_at?: string
+  timezone?: string
+  sort_by?: 'created_at' | 'amount' | 'order_amount' | 'frozen_until'
+  sort_order?: 'asc' | 'desc'
+}
+
 export interface SendVerifyCodeRequest {
   email: string
   turnstile_token?: string

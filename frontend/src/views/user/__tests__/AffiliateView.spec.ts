@@ -1,12 +1,16 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import Pagination from '@/components/common/Pagination.vue'
+import { invalidateViewCache } from '@/utils/viewCache'
 
 import AffiliateView from '../AffiliateView.vue'
 
-const { copyToClipboard, getAffiliateDetail, appStoreState } = vi.hoisted(() => ({
+const { copyToClipboard, getAffiliateDetail, getAffiliateRecords, transferAffiliateQuota, appStoreState } = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   getAffiliateDetail: vi.fn(),
+  getAffiliateRecords: vi.fn(),
+  transferAffiliateQuota: vi.fn(),
   appStoreState: {
     cachedPublicSettings: { affiliate_enabled: true } as { affiliate_enabled?: boolean } | null,
     showError: vi.fn(),
@@ -17,7 +21,8 @@ const { copyToClipboard, getAffiliateDetail, appStoreState } = vi.hoisted(() => 
 vi.mock('@/api/user', () => ({
   default: {
     getAffiliateDetail,
-    transferAffiliateQuota: vi.fn(),
+    getAffiliateRecords,
+    transferAffiliateQuota,
   },
 }))
 
@@ -50,8 +55,10 @@ describe('AffiliateView', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    invalidateViewCache('user:affiliate')
     appStoreState.cachedPublicSettings = { affiliate_enabled: true }
     copyToClipboard.mockResolvedValue(true)
+    transferAffiliateQuota.mockResolvedValue({ transferred_quota: 10, balance: 50 })
     getAffiliateDetail.mockResolvedValue({
       user_id: 1,
       aff_code: affiliateCode,
@@ -62,6 +69,20 @@ describe('AffiliateView', () => {
       aff_history_quota: 0,
       effective_rebate_rate_percent: 10,
       invitees: [],
+    })
+    getAffiliateRecords.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0,
+      summary: {
+        total_accrued: 0,
+        total_transferred: 0,
+        total_reversed: 0,
+        frozen_amount: 0,
+        available_amount: 0,
+      },
     })
   })
 
@@ -234,7 +255,378 @@ describe('AffiliateView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="affiliate-disabled-banner"]').exists()).toBe(true)
-    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-custom-code-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-records-panel"]').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('renders rebate details with signed amounts, frozen unlock hint, transfer snapshot, action filter, and invitee drill-down', async () => {
+    getAffiliateDetail.mockResolvedValueOnce({
+      user_id: 1,
+      aff_code: 'CODE1234',
+      inviter_id: null,
+      aff_count: 2,
+      aff_quota: 18.5,
+      aff_frozen_quota: 4.2,
+      aff_history_quota: 50,
+      effective_rebate_rate_percent: 20,
+      invitees: [
+        {
+          user_id: 201,
+          email: 'alice@example.test',
+          username: 'alice',
+          created_at: '2026-12-01T10:00:00Z',
+          total_rebate: 24.2,
+        },
+      ],
+    })
+    getAffiliateRecords.mockResolvedValueOnce({
+      items: [
+        {
+          id: 101,
+          action: 'accrue',
+          source_type: 'payment_order',
+          status: 'frozen',
+          amount: 4.2,
+          order_amount: 21,
+          source_user_id: 201,
+          invitee_email: 'alice@example.test',
+          invitee_username: 'alice',
+          frozen_until: '2026-12-20T12:00:00Z',
+          snapshot_available: false,
+          created_at: '2026-12-16T10:00:00Z',
+        },
+        {
+          id: 102,
+          action: 'transfer',
+          source_type: 'transfer',
+          status: 'transferred',
+          amount: -15,
+          order_amount: null,
+          source_user_id: null,
+          invitee_email: '',
+          invitee_username: '',
+          frozen_until: null,
+          balance_after: 120.5,
+          available_quota_after: 0,
+          snapshot_available: true,
+          created_at: '2026-12-15T10:00:00Z',
+        },
+        {
+          id: 103,
+          action: 'refund_reversal',
+          source_type: 'adjustment',
+          status: 'reversed',
+          amount: -2.5,
+          order_amount: null,
+          source_user_id: 201,
+          invitee_email: 'alice@example.test',
+          invitee_username: 'alice',
+          frozen_until: null,
+          snapshot_available: false,
+          created_at: '2026-12-14T10:00:00Z',
+        },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-records-panel"]').exists()).toBe(true)
+    // Verify signed amounts render without double-negation
+    expect(wrapper.text()).toContain('+$4.20')
+    expect(wrapper.text()).toContain('-$15.00')
+    expect(wrapper.text()).toContain('-$2.50')
+    expect(wrapper.text()).not.toContain('--$')
+    expect(wrapper.text()).toContain('affiliate.records.selfTransferLabel')
+    expect(wrapper.text()).toContain('affiliate.records.balanceAfter')
+    expect(wrapper.text()).toContain('affiliate.records.frozenUntilShort')
+
+    // Click action filter chip
+    await wrapper.get('[data-testid="affiliate-action-chip-transfer"]').trigger('click')
+    await flushPromises()
+    expect(getAffiliateRecords).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: 'transfer', page: 1 }),
+    )
+
+    // Switch to invitees tab and drill down into invitee #201
+    await wrapper.get('[data-testid="affiliate-tab-invitees"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-invitees-panel"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="invitee-view-rebates-201"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-records-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-invitee-filter-chip"]').exists()).toBe(true)
+    expect(getAffiliateRecords).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source_user_id: 201, page: 1 }),
+    )
+
+    // Clear invitee filter with 1 click
+    await wrapper.get('[data-testid="affiliate-clear-invitee-filter"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-invitee-filter-chip"]').exists()).toBe(false)
+    expect(getAffiliateRecords).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source_user_id: undefined, page: 1 }),
+    )
+    wrapper.unmount()
+  })
+
+  it('guards against out-of-order rebate record responses with loadSeq and supports error retry', async () => {
+    let resolveFirst!: (val: unknown) => void
+    let resolveSecond!: (val: unknown) => void
+    getAffiliateRecords
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    // Trigger second request before first resolves
+    await wrapper.get('[data-testid="affiliate-action-chip-accrue"]').trigger('click')
+    resolveSecond({
+      items: [
+        {
+          id: 502,
+          action: 'accrue',
+          source_type: 'redeem_code',
+          status: 'available',
+          amount: 12,
+          order_amount: 60,
+          source_user_id: 202,
+          invitee_email: 'fresh@example.test',
+          invitee_username: 'fresh',
+          snapshot_available: false,
+          created_at: '2026-12-16T12:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await flushPromises()
+    // Late stale response must be ignored
+    resolveFirst({
+      items: [
+        {
+          id: 501,
+          action: 'accrue',
+          source_type: 'payment_order',
+          status: 'available',
+          amount: 99,
+          order_amount: 500,
+          source_user_id: 201,
+          invitee_email: 'stale@example.test',
+          invitee_username: 'stale',
+          snapshot_available: false,
+          created_at: '2026-12-10T12:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('fresh@example.test')
+    expect(wrapper.text()).not.toContain('stale@example.test')
+    wrapper.unmount()
+
+    // Error state + retry
+    invalidateViewCache('user:affiliate')
+    getAffiliateRecords.mockRejectedValueOnce(new Error('boom'))
+    const errWrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(errWrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(true)
+    await errWrapper.get('[data-testid="affiliate-records-error"] button').trigger('click')
+    await flushPromises()
+    expect(errWrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(false)
+    errWrapper.unmount()
+  })
+
+  it('keeps cold <180ms records load quiet without flashing empty table before showing delayed skeleton', async () => {
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mount> | null = null
+    try {
+      getAffiliateRecords.mockImplementationOnce(() => new Promise(() => {}))
+      wrapper = mount(AffiliateView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<main><slot /></main>' },
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      // Before 180ms: quiet spacer renders, neither skeleton nor empty table/empty state flashes
+      expect(wrapper.find('[data-testid="affiliate-records-pending"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="affiliate-records-skeleton"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="affiliate-records-empty"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      await nextTick()
+      expect(wrapper.find('[data-testid="affiliate-records-skeleton"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="affiliate-records-pending"]').exists()).toBe(false)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('distinguishes same-query refresh failure from filter-change failure, clamps out-of-range pages, and clears loading after silent supersede', async () => {
+    const sampleItem = {
+      id: 701,
+      action: 'accrue' as const,
+      source_type: 'payment_order' as const,
+      status: 'available' as const,
+      amount: 10,
+      order_amount: 50,
+      source_user_id: 201,
+      invitee_email: 'a***@example.test',
+      invitee_username: 'alice',
+      snapshot_available: false,
+      created_at: '2026-12-16T10:00:00Z',
+    }
+    getAffiliateRecords.mockResolvedValueOnce({
+      items: [sampleItem],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 1. Same-query refresh failure preserves existing rows AND shows persistent error banner
+    getAffiliateRecords.mockRejectedValueOnce(new Error('temporary refresh failure'))
+    await wrapper.get('[data-testid="affiliate-records-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 2. Filter-change failure clears stale mismatched rows AND shows error banner
+    getAffiliateRecords.mockRejectedValueOnce(new Error('filter failure'))
+    await wrapper.get('[data-testid="affiliate-action-chip-transfer"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-records-table"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('a***@example.test')
+
+    // 3. Out-of-range page clamps back to maxPage (1) and reloads
+    getAffiliateRecords.mockResolvedValueOnce({
+      items: [sampleItem],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await wrapper.get('[data-testid="affiliate-action-chip-all"]').trigger('click')
+    await flushPromises()
+    // Jump to page 2 while total=1 (pages=1) -> empty items triggers automatic clamp to page 1
+    getAffiliateRecords.mockClear()
+    getAffiliateRecords
+      .mockResolvedValueOnce({
+        items: [],
+        total: 1,
+        page: 2,
+        page_size: 20,
+        pages: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [sampleItem],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+    const paginationCmp = wrapper.findComponent(Pagination)
+    paginationCmp.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(getAffiliateRecords).toHaveBeenCalledTimes(2)
+    expect(getAffiliateRecords).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }))
+    expect(wrapper.text()).toContain('a***@example.test')
+
+    // 4. Silent refresh after transfer superseding an in-flight foreground load must clear recordsLoading
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 1,
+      aff_quota: 10,
+      aff_frozen_quota: 0,
+      aff_history_quota: 20,
+      effective_rebate_rate_percent: 10,
+      invitees: [],
+    })
+    invalidateViewCache('user:affiliate')
+    wrapper.unmount()
+
+    let resolveSilent!: (val: unknown) => void
+    getAffiliateRecords
+      .mockResolvedValueOnce({ items: [sampleItem], total: 1, page: 1, page_size: 20, pages: 1 })
+      .mockImplementationOnce(() => new Promise(() => {})) // foreground load stays hung
+      .mockImplementationOnce(() => new Promise((r) => { resolveSilent = r })) // silent refresh after transfer
+
+    const wrapper2 = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    // Start hung foreground refresh (sets recordsLoading = true, disables refresh button)
+    await wrapper2.get('[data-testid="affiliate-records-refresh"]').trigger('click')
+    await nextTick()
+    expect(wrapper2.get('[data-testid="affiliate-records-refresh"]').attributes('disabled')).toBeDefined()
+
+    // Trigger transfer -> calls loadRebateRecords(true) silently superseding hung foreground load
+    const transferBtn = wrapper2.findAll('button').find((b) => b.text().includes('affiliate.transfer.button'))
+    expect(transferBtn).toBeDefined()
+    await transferBtn!.trigger('click')
+    await flushPromises()
+    resolveSilent({ items: [sampleItem], total: 1, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+    // Refresh button must no longer be stuck disabled
+    expect(wrapper2.get('[data-testid="affiliate-records-refresh"]').attributes('disabled')).toBeUndefined()
+    wrapper2.unmount()
   })
 })

@@ -1,12 +1,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '@/components/common/DataTable.vue'
+import Select from '@/components/common/Select.vue'
 import SubsiteAffiliatePanel from '../SubsiteAffiliatePanel.vue'
 
 const {
   getAffiliateConfig,
   updateAffiliateConfig,
   listAffiliateUserRates,
+  listAffiliateRecords,
   setUserAffiliateRate,
   deleteUserAffiliateRate,
   batchUpdateAffiliateUserRates,
@@ -17,6 +19,7 @@ const {
   getAffiliateConfig: vi.fn(),
   updateAffiliateConfig: vi.fn(),
   listAffiliateUserRates: vi.fn(),
+  listAffiliateRecords: vi.fn(),
   setUserAffiliateRate: vi.fn(),
   deleteUserAffiliateRate: vi.fn(),
   batchUpdateAffiliateUserRates: vi.fn(),
@@ -30,6 +33,7 @@ vi.mock('@/api/subsiteAdmin', () => ({
     getAffiliateConfig,
     updateAffiliateConfig,
     listAffiliateUserRates,
+    listAffiliateRecords,
     setUserAffiliateRate,
     deleteUserAffiliateRate,
     batchUpdateAffiliateUserRates,
@@ -105,6 +109,62 @@ describe('SubsiteAffiliatePanel', () => {
       page: 1,
       page_size: 20,
       pages: 1,
+    })
+    listAffiliateRecords.mockResolvedValue({
+      items: [
+        {
+          id: 901,
+          action: 'accrue',
+          source_type: 'payment_order',
+          status: 'frozen',
+          inviter_id: 1001,
+          inviter_email: 'alice@partner.test',
+          inviter_username: 'alice',
+          invitee_id: 1002,
+          invitee_email: 'bob@partner.test',
+          invitee_username: 'bob',
+          principal_amount: 100,
+          rebate_amount: 8,
+          platform_amount: 3,
+          subsite_owner_excess_amount: 5,
+          owner_commission_deducted: 3.5,
+          owner_balance_deducted: 1.5,
+          frozen_until: '2026-12-22T10:00:00Z',
+          created_at: '2026-12-16T10:00:00Z',
+        },
+        {
+          id: 902,
+          action: 'refund_reversal',
+          source_type: 'adjustment',
+          status: 'reversed',
+          inviter_id: 1001,
+          inviter_email: 'alice@partner.test',
+          inviter_username: 'alice',
+          invitee_id: 1002,
+          invitee_email: 'bob@partner.test',
+          invitee_username: 'bob',
+          principal_amount: null,
+          rebate_amount: -2.4,
+          platform_amount: -0.9,
+          subsite_owner_excess_amount: -1.5,
+          owner_commission_deducted: -1.5,
+          owner_balance_deducted: 0,
+          frozen_until: null,
+          created_at: '2026-12-15T10:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      summary: {
+        total_accrued: 8,
+        total_reversed: 2.4,
+        platform_amount: 2.1,
+        subsite_owner_excess_amount: 3.5,
+        owner_commission_deducted: 2,
+        owner_balance_deducted: 1.5,
+      },
     })
   })
 
@@ -289,6 +349,93 @@ describe('SubsiteAffiliatePanel', () => {
       action: 'set',
       rate_percent: 0,
     })
+    wrapper.unmount()
+  })
+
+  it('switches to subsite rebate details tab and renders summary, funding split, signed reversals, and refresh', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    expect(listAffiliateRecords).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="subsite-affiliate-tab-records"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-panel"]').exists()).toBe(true)
+    const summary = wrapper.get('[data-testid="subsite-affiliate-records-summary"]').text()
+    expect(summary).toContain('$8.00')
+    expect(summary).toContain('$2.10')
+    expect(summary).toContain('$3.50')
+    expect(summary).toContain('$2.40')
+
+    // Verify signed amounts and platform/owner split render without double negation
+    const panelText = wrapper.get('[data-testid="subsite-affiliate-records-panel"]').text()
+    expect(panelText).toContain('+$8.00')
+    expect(panelText).toContain('-$2.40')
+    expect(panelText).toContain('-$0.90')
+    expect(panelText).toContain('-$1.50')
+    expect(panelText).not.toContain('$-')
+    expect(panelText).not.toContain('--$')
+    expect(panelText).toContain('subsiteAdmin.affiliate.records.frozenUntilShort')
+
+    // Trigger refresh button
+    await wrapper.get('[data-testid="subsite-affiliate-records-refresh"]').trigger('click')
+    await flushPromises()
+    expect(listAffiliateRecords).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('keeps cold <180ms subsite records load quiet without flashing empty state and uses break-words on summary amounts', async () => {
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mount> | null = null
+    try {
+      listAffiliateRecords.mockImplementationOnce(() => new Promise(() => {}))
+      wrapper = mountPanel()
+      void (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="subsite-affiliate-tab-records"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-pending"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-pending"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves rows with inline error on same-query refresh failure and clears stale rows on filter-change failure', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="subsite-affiliate-tab-records"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+
+    // Same-query refresh fails -> keeps existing table + shows persistent inline error alert
+    listAffiliateRecords.mockRejectedValueOnce(new Error('refresh boom'))
+    await wrapper.get('[data-testid="subsite-affiliate-records-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(true)
+
+    // Filter change fails -> clears stale rows & summary + shows error alert
+    listAffiliateRecords.mockRejectedValueOnce(new Error('filter boom'))
+    const selects = wrapper.findAllComponents(Select)
+    selects[0].vm.$emit('update:modelValue', 'refund_reversal')
+    selects[0].vm.$emit('change', 'refund_reversal')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-table"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-affiliate-records-summary"]').exists()).toBe(false)
+
     wrapper.unmount()
   })
 })

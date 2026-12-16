@@ -3251,3 +3251,52 @@ func (h *SubsiteAdminHandler) DeleteUserAffiliateRate(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.affiliate_rate.delete", "user", strconv.FormatInt(userID, 10), map[string]any{}, ip.GetClientIP(c))
 	response.Success(c, gin.H{"message": "User affiliate rate deleted"})
 }
+
+// ListAffiliateRecords GET /api/v1/subsite-admin/affiliate-records
+func (h *SubsiteAdminHandler) ListAffiliateRecords(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	userTZ := c.Query("timezone")
+	startAt, err := service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	endAt, endExclusive, err := service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	filter := service.SubsiteAffiliateRecordFilter{
+		Action:       c.Query("action"),
+		SourceType:   c.Query("source_type"),
+		Status:       c.Query("status"),
+		Search:       c.Query("search"),
+		StartAt:      startAt,
+		EndAt:        endAt,
+		EndExclusive: endExclusive,
+		SortBy:       c.Query("sort_by"),
+		SortDesc:     c.Query("sort_order") != "asc",
+		Page:         page,
+		PageSize:     pageSize,
+	}
+	items, total, summary, err := h.consoleSvc.ListOwnerAffiliateRecords(c.Request.Context(), subsite, filter)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, affiliatePaginatedWithSummary{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+		Pages:    computeAffiliatePaginatedPages(total, pageSize),
+		Summary:  summary,
+	})
+}

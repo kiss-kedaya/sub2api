@@ -17,6 +17,8 @@ import type {
   UserAffiliateCode,
   UserAffiliateCodeQuota,
   AffiliateTransferResponse,
+  ListUserAffiliateRecordsParams,
+  UserAffiliateRecordsResponse,
   PlatformQuotasResponse,
   CreateUserPersonalApiKeyRequest,
   UpdateUserPersonalApiKeyPermissionsRequest,
@@ -184,6 +186,28 @@ export async function startOAuthBinding(
 
 export async function getAffiliateDetail(): Promise<UserAffiliateDetail> {
   const { data } = await apiClient.get<UserAffiliateDetail>('/user/aff')
+  return data
+}
+
+export async function getAffiliateRecords(
+  params: ListUserAffiliateRecordsParams = {},
+): Promise<UserAffiliateRecordsResponse> {
+  const { data } = await apiClient.get<UserAffiliateRecordsResponse>('/user/aff/records', {
+    params: {
+      page: params.page ?? 1,
+      page_size: params.page_size ?? 20,
+      action: params.action || undefined,
+      source_type: params.source_type || undefined,
+      status: params.status || undefined,
+      source_user_id: params.source_user_id !== undefined ? params.source_user_id : undefined,
+      search: params.search?.trim() || undefined,
+      start_at: params.start_at || undefined,
+      end_at: params.end_at || undefined,
+      timezone: params.timezone || undefined,
+      sort_by: params.sort_by || undefined,
+      sort_order: params.sort_order || undefined,
+    },
+  })
   return data
 }
 
@@ -417,6 +441,7 @@ export const userAPI = {
   buildOAuthBindingStartURL,
   startOAuthBinding,
   getAffiliateDetail,
+  getAffiliateRecords,
   transferAffiliateQuota,
   createUserAffiliateCode,
   deleteUserAffiliateCode,

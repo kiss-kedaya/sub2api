@@ -4593,3 +4593,20 @@ func (s *SubsiteConsoleService) DeleteOwnerUserAffiliateRate(ctx context.Context
 	s.invalidateAuthCache(ctx, targetUserID)
 	return nil
 }
+
+// ListOwnerAffiliateRecords returns paginated rebate accrual/reversal ledger
+// rows strictly scoped to subsite.ID along with filter-scoped summary totals.
+func (s *SubsiteConsoleService) ListOwnerAffiliateRecords(
+	ctx context.Context,
+	subsite *Subsite,
+	filter SubsiteAffiliateRecordFilter,
+) ([]SubsiteAffiliateRecord, int64, *SubsiteAffiliateRecordSummary, error) {
+	if subsite == nil || subsite.ID <= 0 {
+		return nil, 0, nil, ErrSubsiteNotFound
+	}
+	affSvc := s.affiliate()
+	if affSvc == nil {
+		return nil, 0, nil, ErrServiceUnavailable
+	}
+	return affSvc.ListSubsiteAffiliateRecords(ctx, subsite.ID, filter)
+}

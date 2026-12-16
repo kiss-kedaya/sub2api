@@ -338,7 +338,33 @@ export default {
         historyQuotaAfter: 'Historical Rebate After',
         invitedAt: 'Invited At',
         rebatedAt: 'Rebated At',
-        transferredAt: 'Transferred At'
+        transferredAt: 'Transferred At',
+        typeSource: 'Type & Source',
+        rebateStatus: 'Rebate Status',
+        noOrder: 'No linked order',
+        frozenUntilShort: 'Frozen until {time}',
+        frozenTooltip: 'Scheduled to unlock at {time}',
+        actionFilterLabel: 'Filter by type',
+        sourceFilterLabel: 'Filter by source',
+        statusFilterLabel: 'Filter by status',
+        actions: {
+          all: 'All Types',
+          accrue: 'Rebate Accrued',
+          refund_reversal: 'Refund Reversal'
+        },
+        sources: {
+          all: 'All Sources',
+          payment_order: 'Online Recharge',
+          redeem_code: 'Redeem Code',
+          sub_user_transfer: 'Balance Transfer',
+          adjustment: 'Rebate Adjustment'
+        },
+        statuses: {
+          all: 'All Statuses',
+          available: 'Credited',
+          frozen: 'Frozen',
+          reversed: 'Reversed'
+        }
       },
       overview: {
         title: 'Affiliate User Overview',

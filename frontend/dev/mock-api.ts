@@ -256,7 +256,6 @@ const qualityDemoEvents = [
 const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/affiliates/users',
   '/api/v1/admin/affiliates/invites',
-  '/api/v1/admin/affiliates/rebates',
   '/api/v1/admin/affiliates/transfers',
   '/api/v1/admin/security-penalties/events',
   '/api/v1/admin/prompt-audit/events',
@@ -3544,10 +3543,135 @@ export function createMockApi(now = new Date()) {
             .map(enrichRedeemHistoryItem)
           return query.has('page') || query.has('page_size') ? page(filtered, query) : filtered
         }
+        if (path === '/api/v1/admin/affiliates/rebates') {
+          const actionRaw = (query.get('action') || '').trim()
+          const sourceRaw = (query.get('source_type') || '').trim()
+          const statusRaw = (query.get('status') || '').trim()
+          const action = actionRaw === 'all' ? '' : actionRaw
+          const sourceType = sourceRaw === 'all' ? '' : sourceRaw
+          const status = statusRaw === 'all' ? '' : statusRaw
+          if (action && !['accrue', 'refund_reversal'].includes(action)) {
+            throw new PreviewError(400, 'Invalid action', 'INVALID_ACTION')
+          }
+          if (sourceType && !['payment_order', 'redeem_code', 'sub_user_transfer', 'adjustment'].includes(sourceType)) {
+            throw new PreviewError(400, 'Invalid source_type', 'INVALID_SOURCE_TYPE')
+          }
+          if (status && !['frozen', 'available', 'reversed'].includes(status)) {
+            throw new PreviewError(400, 'Invalid status', 'INVALID_STATUS')
+          }
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const startAt = (query.get('start_at') || '').trim()
+          const endAt = (query.get('end_at') || '').trim()
+          const startMs = startAt ? Date.parse(startAt.includes('T') ? startAt : `${startAt}T00:00:00Z`) : Number.NaN
+          const endMs = endAt ? Date.parse(endAt.includes('T') ? endAt : `${endAt}T23:59:59.999Z`) : Number.NaN
+          const filtered = data.adminAffiliateRebates.filter((item) => {
+            if (action && item.action !== action) return false
+            if (sourceType && item.source_type !== sourceType) return false
+            if (status && item.status !== status) return false
+            if (search) {
+              const hay = `${item.inviter_email} ${item.inviter_username} ${item.inviter_id} ${item.invitee_email} ${item.invitee_username} ${item.invitee_id} ${item.out_trade_no} ${item.order_id}`.toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            const ts = Date.parse(item.created_at)
+            if (Number.isFinite(startMs) && ts < startMs) return false
+            if (Number.isFinite(endMs) && ts > endMs) return false
+            return true
+          })
+          const sortAliasMap: Record<string, string> = {
+            order: 'order_id',
+            inviter: 'inviter_id',
+            invitee: 'invitee_id',
+          }
+          const rawSortBy = (query.get('sort_by') || '').trim()
+          const sortQuery = rawSortBy && sortAliasMap[rawSortBy]
+            ? (() => {
+                const next = new URLSearchParams(query)
+                next.set('sort_by', sortAliasMap[rawSortBy])
+                return next
+              })()
+            : query
+          return page(
+            sort(
+              filtered,
+              sortQuery,
+              ['created_at', 'order_id', 'inviter_id', 'invitee_id', 'order_amount', 'pay_amount', 'rebate_amount', 'payment_type', 'order_status', 'frozen_until', 'platform_amount', 'subsite_owner_excess_amount'],
+              'created_at',
+            ),
+            query,
+          )
+        }
         if (path === '/api/v1/user/aff') {
           return {
             ...data.affiliateDetail,
             effective_rebate_rate_percent: subsiteMock.getEffectiveAffiliateRate(),
+          }
+        }
+        if (path === '/api/v1/user/aff/records') {
+          const actionRaw = (query.get('action') || '').trim()
+          const sourceRaw = (query.get('source_type') || '').trim()
+          const statusRaw = (query.get('status') || '').trim()
+          const action = actionRaw === 'all' ? '' : actionRaw
+          const sourceType = sourceRaw === 'all' ? '' : sourceRaw
+          const status = statusRaw === 'all' ? '' : statusRaw
+          if (action && !['accrue', 'transfer', 'refund_reversal'].includes(action)) {
+            throw new PreviewError(400, 'Invalid action', 'INVALID_ACTION')
+          }
+          if (sourceType && !['payment_order', 'redeem_code', 'sub_user_transfer', 'adjustment', 'transfer'].includes(sourceType)) {
+            throw new PreviewError(400, 'Invalid source_type', 'INVALID_SOURCE_TYPE')
+          }
+          if (status && !['frozen', 'available', 'reversed', 'transferred'].includes(status)) {
+            throw new PreviewError(400, 'Invalid status', 'INVALID_STATUS')
+          }
+          const rawSourceUserId = (query.get('source_user_id') || '').trim()
+          let sourceUserId: number | null = null
+          if (rawSourceUserId) {
+            const parsed = Number(rawSourceUserId)
+            if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+              throw new PreviewError(400, 'Invalid source_user_id', 'INVALID_SOURCE_USER_ID')
+            }
+            sourceUserId = parsed
+          }
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const startAt = (query.get('start_at') || '').trim()
+          const endAt = (query.get('end_at') || '').trim()
+          const startMs = startAt ? Date.parse(startAt.includes('T') ? startAt : `${startAt}T00:00:00Z`) : Number.NaN
+          const endMs = endAt ? Date.parse(endAt.includes('T') ? endAt : `${endAt}T23:59:59.999Z`) : Number.NaN
+          const filtered = data.affiliateRecords.filter((item) => {
+            if (action && item.action !== action) return false
+            if (sourceType && item.source_type !== sourceType) return false
+            if (status && item.status !== status) return false
+            if (sourceUserId !== null && item.source_user_id !== sourceUserId) return false
+            if (search) {
+              const hay = `${item.invitee_email} ${item.invitee_username}`.toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            const ts = Date.parse(item.created_at)
+            if (Number.isFinite(startMs) && ts < startMs) return false
+            if (Number.isFinite(endMs) && ts > endMs) return false
+            return true
+          })
+          const paged = page(
+            sort(filtered, query, ['created_at', 'amount', 'order_amount', 'frozen_until'], 'created_at'),
+            query,
+          )
+          const totalAccrued = data.affiliateRecords
+            .filter(r => r.action === 'accrue')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          const totalTransferred = data.affiliateRecords
+            .filter(r => r.action === 'transfer')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          const totalReversed = data.affiliateRecords
+            .filter(r => r.action === 'refund_reversal')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          return {
+            ...paged,
+            summary: {
+              total_accrued: Math.round(totalAccrued * 100) / 100,
+              total_transferred: Math.round(totalTransferred * 100) / 100,
+              total_reversed: Math.round(totalReversed * 100) / 100,
+              frozen_amount: data.affiliateDetail.aff_frozen_quota,
+              available_amount: data.affiliateDetail.aff_quota,
+            },
           }
         }
         if (path === '/api/v1/user/bark') return { data: { ...demoBarkSettings } }
@@ -4282,6 +4406,25 @@ export function createMockApi(now = new Date()) {
         data.affiliateDetail.aff_quota = 0
         data.affiliateDetail.aff_history_quota += amount
         data.user.balance = Math.round((data.user.balance + amount) * 100) / 100
+        const nextId = (data.affiliateRecords[0]?.id ?? 970100) + 1
+        data.affiliateRecords.unshift({
+          id: nextId,
+          action: 'transfer',
+          source_type: 'transfer',
+          status: 'transferred',
+          amount: -Math.abs(amount),
+          order_amount: null,
+          source_user_id: null,
+          invitee_email: '',
+          invitee_username: '',
+          frozen_until: null,
+          balance_after: data.user.balance,
+          available_quota_after: data.affiliateDetail.aff_quota,
+          frozen_quota_after: data.affiliateDetail.aff_frozen_quota,
+          history_quota_after: data.affiliateDetail.aff_history_quota,
+          snapshot_available: true,
+          created_at: now.toISOString(),
+        })
         return { transferred_quota: amount, balance: data.user.balance }
       }
       if (method === 'PUT' && path === '/api/v1/admin/backups/github-config') {

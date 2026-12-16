@@ -1478,6 +1478,68 @@ export interface SubsiteAffiliateUserRateQuery extends SubsiteListQuery {
   configured_only?: boolean
 }
 
+export type SubsiteAffiliateRecordAction = 'accrue' | 'refund_reversal'
+export type SubsiteAffiliateRecordSourceType =
+  | 'payment_order'
+  | 'redeem_code'
+  | 'sub_user_transfer'
+  | 'adjustment'
+export type SubsiteAffiliateRecordStatus = 'frozen' | 'available' | 'reversed'
+
+export interface SubsiteAffiliateRecord {
+  id: number
+  action: SubsiteAffiliateRecordAction
+  source_type: SubsiteAffiliateRecordSourceType
+  status: SubsiteAffiliateRecordStatus
+  inviter_id: number
+  inviter_email: string
+  inviter_username: string
+  invitee_id: number
+  invitee_email: string
+  invitee_username: string
+  principal_amount?: number | null
+  rebate_amount: number
+  platform_amount: number
+  subsite_owner_excess_amount: number
+  owner_commission_deducted: number
+  owner_balance_deducted: number
+  frozen_until?: string | null
+  created_at: string
+}
+
+export interface SubsiteAffiliateRecordSummary {
+  total_accrued: number
+  total_reversed: number
+  platform_amount: number
+  subsite_owner_excess_amount: number
+  owner_commission_deducted: number
+  owner_balance_deducted: number
+}
+
+export interface SubsiteAffiliateRecordsResponse extends PaginatedResponse<SubsiteAffiliateRecord> {
+  summary?: SubsiteAffiliateRecordSummary
+}
+
+export interface SubsiteAffiliateRecordQuery {
+  page?: number
+  page_size?: number
+  action?: SubsiteAffiliateRecordAction | ''
+  source_type?: SubsiteAffiliateRecordSourceType | ''
+  status?: SubsiteAffiliateRecordStatus | ''
+  search?: string
+  start_at?: string
+  end_at?: string
+  timezone?: string
+  sort_by?:
+    | 'created_at'
+    | 'rebate_amount'
+    | 'principal_amount'
+    | 'platform_amount'
+    | 'subsite_owner_excess_amount'
+    | 'frozen_until'
+  sort_order?: 'asc' | 'desc'
+}
+
 export async function getAffiliateConfig(): Promise<SubsiteAffiliateConfig> {
   const { data } = await apiClient.get<SubsiteAffiliateConfig>('/subsite-admin/affiliate-config')
   return data
@@ -1514,6 +1576,30 @@ export async function setUserAffiliateRate(
 export async function deleteUserAffiliateRate(userId: number): Promise<{ message: string }> {
   const { data } = await apiClient.delete<{ message: string }>(
     `/subsite-admin/users/${userId}/affiliate-rate`,
+  )
+  return data
+}
+
+export async function listAffiliateRecords(
+  params?: SubsiteAffiliateRecordQuery,
+): Promise<SubsiteAffiliateRecordsResponse> {
+  const { data } = await apiClient.get<SubsiteAffiliateRecordsResponse>(
+    '/subsite-admin/affiliate-records',
+    {
+      params: {
+        page: params?.page ?? 1,
+        page_size: params?.page_size ?? 20,
+        action: params?.action || undefined,
+        source_type: params?.source_type || undefined,
+        status: params?.status || undefined,
+        search: params?.search?.trim() || undefined,
+        start_at: params?.start_at || undefined,
+        end_at: params?.end_at || undefined,
+        timezone: params?.timezone || undefined,
+        sort_by: params?.sort_by || undefined,
+        sort_order: params?.sort_order || undefined,
+      },
+    },
   )
   return data
 }
@@ -3281,6 +3367,7 @@ export const subsiteAdminAPI = {
   getAffiliateConfig,
   updateAffiliateConfig,
   listAffiliateUserRates,
+  listAffiliateRecords,
   setUserAffiliateRate,
   deleteUserAffiliateRate,
   batchUpdateAffiliateUserRates,

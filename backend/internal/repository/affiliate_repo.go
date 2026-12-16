@@ -2660,52 +2660,79 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 	if client == nil {
 		return nil, 0, errors.New("affiliate repository is not initialized")
 	}
-	where, args := buildAffiliateRecordWhere(filter, "ual.created_at", []string{
-		"inviter.email", "inviter.username", "invitee.email", "invitee.username",
-		"po.id::text", "po.out_trade_no", "po.payment_type", "po.status",
+
+	cutoff := time.Now().UTC()
+	clauses := make([]string, 0, 8)
+	args := []any{cutoff}
+	if filter.Action == "" {
+		clauses = append(clauses, "ual.action IN ('accrue', 'refund_reversal')")
+	}
+	clauses, args = appendAffiliateLedgerConditions(clauses, args, affiliateLedgerWhereOpts{
+		Action:       filter.Action,
+		SourceType:   filter.SourceType,
+		Status:       filter.Status,
+		StartAt:      filter.StartAt,
+		EndAt:        filter.EndAt,
+		EndExclusive: filter.EndExclusive,
+		Search:       filter.Search,
+		SearchColumns: []string{
+			"inviter.email", "inviter.username", "invitee.email", "invitee.username",
+			"po.id::text", "po.out_trade_no", "po.payment_type", "po.status",
+		},
 	})
+
 	baseJoin := `
 FROM user_affiliate_ledger ual
-JOIN payment_orders po ON po.id = ual.source_order_id
-JOIN users invitee ON invitee.id = ual.source_user_id
-JOIN users inviter ON inviter.id = ual.user_id
-WHERE ual.action = 'accrue'
-  AND ual.source_order_id IS NOT NULL`
-	if where != "" {
-		where = strings.Replace(where, "WHERE ", " AND ", 1)
-	}
+CROSS JOIN (SELECT $1::timestamptz AS cutoff) ref
+LEFT JOIN payment_orders po ON po.id = ual.source_order_id
+LEFT JOIN users invitee ON invitee.id = ual.source_user_id
+LEFT JOIN users inviter ON inviter.id = ual.user_id` +
+		affiliateLedgerSofrLateralJoinSQL +
+		affiliateLedgerOrderReversalLateralJoinSQL + `
+WHERE ` + strings.Join(clauses, " AND ")
 
-	countSQL := "SELECT COUNT(*) " + baseJoin + where
+	countSQL := "SELECT COUNT(*) " + baseJoin
 	countArgs := append([]any(nil), args...)
 
-	orderBy := buildAffiliateRecordOrderBy(filter, map[string]string{
-		"order":         "po.id",
-		"inviter":       "inviter.email",
-		"invitee":       "invitee.email",
-		"order_amount":  "po.amount",
-		"pay_amount":    "po.pay_amount",
-		"rebate_amount": "ual.amount",
-		"payment_type":  "po.payment_type",
-		"order_status":  "po.status",
-		"created_at":    "ual.created_at",
+	orderBy := buildAffiliateSortOrderBy(filter.SortBy, filter.SortDesc, map[string]string{
+		"order":                       "po.id",
+		"inviter":                     "inviter.email",
+		"invitee":                     "invitee.email",
+		"order_amount":                "COALESCE(po.amount, sofr.principal_amount, 0)",
+		"pay_amount":                  "COALESCE(po.pay_amount, 0)",
+		"rebate_amount":               "ual.amount",
+		"payment_type":                "po.payment_type",
+		"order_status":                "po.status",
+		"created_at":                  "ual.created_at",
+		"frozen_until":                affiliateLedgerFrozenUntilSortExpr,
+		"platform_amount":             affiliateLedgerPlatformAmountExpr,
+		"subsite_owner_excess_amount": affiliateLedgerOwnerExcessExpr,
 	}, "ual.created_at", "ual.id")
 	listArgs := append(append([]any(nil), args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
 	listSQL := `
-SELECT po.id,
-       po.out_trade_no,
+SELECT ual.id,
+       ual.action,
+       (` + affiliateLedgerSourceTypeExpr + `) AS source_type,
+       (` + affiliateLedgerStatusExpr + `) AS status,
+       ual.frozen_until,
+       ual.subsite_id,
+       (` + affiliateLedgerPlatformAmountExpr + `)::double precision AS platform_amount,
+       (` + affiliateLedgerOwnerExcessExpr + `)::double precision AS subsite_owner_excess_amount,
+       COALESCE(po.id, 0),
+       COALESCE(po.out_trade_no, ''),
        ual.user_id,
        COALESCE(inviter.email, ''),
        COALESCE(inviter.username, ''),
-       ual.source_user_id,
+       COALESCE(ual.source_user_id, 0),
        COALESCE(invitee.email, ''),
        COALESCE(invitee.username, ''),
-       po.amount::double precision,
-       po.pay_amount::double precision,
+       COALESCE(po.amount, sofr.principal_amount, 0)::double precision,
+       COALESCE(po.pay_amount, 0)::double precision,
        ual.amount::double precision,
-       po.payment_type,
-       po.status,
+       COALESCE(po.payment_type, ''),
+       COALESCE(po.status, ''),
        ual.created_at
-` + baseJoin + where + `
+` + baseJoin + `
 ` + orderBy + `
 LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 
@@ -2718,8 +2745,20 @@ LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 
 		items := make([]service.AffiliateRebateRecord, 0)
 		for rows.Next() {
-			var item service.AffiliateRebateRecord
+			var (
+				item        service.AffiliateRebateRecord
+				frozenUntil sql.NullTime
+				subsiteID   sql.NullInt64
+			)
 			if err := rows.Scan(
+				&item.ID,
+				&item.Action,
+				&item.SourceType,
+				&item.Status,
+				&frozenUntil,
+				&subsiteID,
+				&item.PlatformAmount,
+				&item.SubsiteOwnerExcessAmount,
 				&item.OrderID,
 				&item.OutTradeNo,
 				&item.InviterID,
@@ -2737,6 +2776,13 @@ LIMIT $` + fmt.Sprint(len(listArgs)-1) + ` OFFSET $` + fmt.Sprint(len(listArgs))
 			); err != nil {
 				return nil, err
 			}
+			item.FrozenUntil = activeFrozenUntilPtr(item.Status, frozenUntil)
+			item.SubsiteID = nullableInt64Ptr(subsiteID)
+			item.PlatformAmount = roundAffiliateQuota(item.PlatformAmount)
+			item.SubsiteOwnerExcessAmount = roundAffiliateQuota(item.SubsiteOwnerExcessAmount)
+			item.OrderAmount = roundAffiliateQuota(item.OrderAmount)
+			item.PayAmount = roundAffiliateQuota(item.PayAmount)
+			item.RebateAmount = roundAffiliateQuota(item.RebateAmount)
 			items = append(items, item)
 		}
 		if err := rows.Err(); err != nil {
@@ -2950,7 +2996,11 @@ func buildAffiliateRecordWhere(filter service.AffiliateRecordFilter, timeColumn 
 	}
 	if filter.EndAt != nil {
 		args = append(args, *filter.EndAt)
-		clauses = append(clauses, fmt.Sprintf("%s <= $%d", timeColumn, len(args)))
+		op := "<="
+		if filter.EndExclusive {
+			op = "<"
+		}
+		clauses = append(clauses, fmt.Sprintf("%s %s $%d", timeColumn, op, len(args)))
 	}
 	search := strings.TrimSpace(filter.Search)
 	if search != "" && len(searchColumns) > 0 {
@@ -2968,19 +3018,7 @@ func buildAffiliateRecordWhere(filter service.AffiliateRecordFilter, timeColumn 
 }
 
 func buildAffiliateRecordOrderBy(filter service.AffiliateRecordFilter, sortColumns map[string]string, fallbackColumn, tieBreakerColumn string) string {
-	column := sortColumns[filter.SortBy]
-	if column == "" {
-		column = fallbackColumn
-	}
-	direction := "DESC"
-	if !filter.SortDesc {
-		direction = "ASC"
-	}
-	orderBy := "ORDER BY " + column + " " + direction + " NULLS LAST"
-	if tieBreakerColumn != "" && tieBreakerColumn != column {
-		orderBy += ", " + tieBreakerColumn + " " + direction
-	}
-	return orderBy
+	return buildAffiliateSortOrderBy(filter.SortBy, filter.SortDesc, sortColumns, fallbackColumn, tieBreakerColumn)
 }
 
 func queryAffiliateRecordCount(ctx context.Context, client affiliateQueryExecer, query string, args ...any) (int64, error) {
