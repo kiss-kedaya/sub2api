@@ -46,6 +46,10 @@ var runtimeExcludeTablePattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*\.)
 
 // NewPgDumper creates a new PgDumper
 func NewPgDumper(cfg *config.Config, db *sql.DB) service.DBDumper {
+	return newPgDumper(cfg, db)
+}
+
+func newPgDumper(cfg *config.Config, db *sql.DB) *PgDumper {
 	return &PgDumper{
 		cfg:            &cfg.Database,
 		backup:         cfg.Backup,
@@ -55,19 +59,37 @@ func NewPgDumper(cfg *config.Config, db *sql.DB) service.DBDumper {
 	}
 }
 
-// pgDumpLockWaitTimeout bounds how long a partial dump waits for table locks, so
-// a stuck DDL cannot hold the backup (and the migration advisory lock) forever.
+// NewUpdateBackupDumper returns a full-database dumper for pre-migration update
+// snapshots. It ignores backup.exclude_table_data so every table can be
+// restored if a migration fails, while still bounding table lock waits so a
+// stuck DDL cannot hold the shared migration advisory lock indefinitely.
+func NewUpdateBackupDumper(cfg *config.Config, db *sql.DB) service.UpdateBackupDumper {
+	dumper := newPgDumper(cfg, db)
+	return func(ctx context.Context) (io.ReadCloser, error) {
+		return dumper.dumpWithOptions(ctx, nil, pgDumpLockWaitTimeout)
+	}
+}
+
+// pgDumpLockWaitTimeout bounds how long a dump waits for table locks, so a
+// stuck DDL cannot hold the backup (and the migration advisory lock) forever.
 const pgDumpLockWaitTimeout = "30s"
 
 // pgDumpCommandForExcludes returns the program and arguments for pg_dump.
 //
-// Without excludeTableData this is the original full dump, argument for
-// argument. With it, the dump is a partial snapshot: every table's schema is kept
-// but the listed tables' rows are skipped. --clean/--if-exists are deliberately
-// dropped there: replaying such a snapshot into a live database must fail on the
-// first "already exists" and roll back under --single-transaction, rather than
-// DROP the very tables whose data the snapshot does not contain.
+// Without excludeTableData and lockWaitTimeout this is the original full dump,
+// argument for argument. With lockWaitTimeout set on a full dump (used by
+// pre-migration update backups), --lock-wait-timeout is appended alongside
+// --clean/--if-exists. With excludeTableData, the dump is a partial snapshot:
+// every table's schema is kept but the listed tables' rows are skipped.
+// --clean/--if-exists are deliberately dropped there: replaying such a snapshot
+// into a live database must fail on the first "already exists" and roll back
+// under --single-transaction, rather than DROP the very tables whose data the
+// snapshot does not contain.
 func (d *PgDumper) pgDumpCommandForExcludes(excludeTableData []string) (string, []string) {
+	return d.pgDumpCommandWithOptions(excludeTableData, "")
+}
+
+func (d *PgDumper) pgDumpCommandWithOptions(excludeTableData []string, lockWaitTimeout string) (string, []string) {
 	args := []string{
 		"-h", d.cfg.Host,
 		"-p", fmt.Sprintf("%d", d.cfg.Port),
@@ -79,12 +101,19 @@ func (d *PgDumper) pgDumpCommandForExcludes(excludeTableData []string) (string, 
 	name := d.pgDumpBinary()
 
 	if len(excludeTableData) == 0 {
-		return name, append(args, "--clean", "--if-exists")
+		args = append(args, "--clean", "--if-exists")
+		if lockWaitTimeout != "" {
+			args = append(args, "--lock-wait-timeout="+lockWaitTimeout)
+		}
+		return name, args
 	}
 	for _, table := range excludeTableData {
 		args = append(args, "--exclude-table-data="+table)
 	}
-	args = append(args, "--lock-wait-timeout="+pgDumpLockWaitTimeout)
+	if lockWaitTimeout == "" {
+		lockWaitTimeout = pgDumpLockWaitTimeout
+	}
+	args = append(args, "--lock-wait-timeout="+lockWaitTimeout)
 
 	// A scheduled snapshot should not compete with request traffic for CPU.
 	if d.useNice() {
@@ -154,10 +183,14 @@ func (d *PgDumper) DumpWithOptions(ctx context.Context, opts service.BackupDumpO
 }
 
 func (d *PgDumper) dumpWithExcludeTableData(ctx context.Context, excludeTableData []string) (io.ReadCloser, error) {
+	return d.dumpWithOptions(ctx, excludeTableData, "")
+}
+
+func (d *PgDumper) dumpWithOptions(ctx context.Context, excludeTableData []string, lockWaitTimeout string) (io.ReadCloser, error) {
 	if d.db == nil {
 		return nil, errors.New("acquire backup migration lock: nil sql db")
 	}
-	name, args := d.pgDumpCommandForExcludes(excludeTableData)
+	name, args := d.pgDumpCommandWithOptions(excludeTableData, lockWaitTimeout)
 	if err := d.checkExecutables(name); err != nil {
 		return nil, err
 	}

@@ -22,11 +22,14 @@ type SystemHandler struct {
 	lockSvc   *service.SystemOperationLockService
 }
 
-// systemUpdateTimeout bounds a full in-place update or rollback: the release
-// manifest fetch plus a large binary download over slow links. It must stay
-// above the GitHub download client timeout (10 minutes) so the download owns
-// its own deadline.
-const systemUpdateTimeout = 15 * time.Minute
+// systemUpdateTimeout bounds a full in-place update or rollback, including
+// release manifest fetch, binary download + checksum verification (10m sub-budget),
+// pre-migration check (1m), full PostgreSQL backup (6m), -migrate-only (10m30s,
+// above the child binary's internal 10m timeout so it cancels queries gracefully
+// instead of being SIGKILLed), and post-migration verification (1m).
+// It remains well below DefaultSystemOperationIdempotencyTTL (1h), and
+// SystemOperationLockService renews the processing lease in the background.
+const systemUpdateTimeout = 30 * time.Minute
 
 // systemUpdateContext detaches a long-running update/rollback from the HTTP
 // request lifetime. Browsers and reverse proxies commonly abort idle requests
