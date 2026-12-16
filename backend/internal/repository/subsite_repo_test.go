@@ -235,6 +235,18 @@ func TestSubsiteRepo_P0_3_TicketPreviewTruncatesByRunesValidUTF8(t *testing.T) {
 	repo := NewSubsiteRepository(db)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO support_ticket_user_locks`)).
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id FROM support_ticket_user_locks WHERE user_id = $1 FOR UPDATE`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(10)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets WHERE user_id = \$1`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_tickets`)).
 		WithArgs(int64(10), int64(1), "中文主题", "normal", sqlmock.AnyArg(), preview).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(77)))
@@ -1662,6 +1674,18 @@ func TestSubsiteRepo_CreateSubsiteOwnerTicketWithAttachments_RollsBackOnIDOR(t *
 	require.True(t, ok)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO support_ticket_user_locks`)).
+		WithArgs(int64(20)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id FROM support_ticket_user_locks WHERE user_id = $1 FOR UPDATE`)).
+		WithArgs(int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(20)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets WHERE user_id = \$1`).
+		WithArgs(int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_ticket_rate_limits`)).
+		WithArgs(int64(20)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO support_tickets`)).
 		WithArgs(int64(20), int64(2), "subject", "normal", sqlmock.AnyArg(), service.TicketImageOnlyContent).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))

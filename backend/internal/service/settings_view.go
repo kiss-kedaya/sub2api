@@ -173,9 +173,11 @@ type SystemSettings struct {
 	PurchaseSubscriptionURL     string
 	TableDefaultPageSize        int
 	TablePageSizeOptions        []int
-	CustomMenuItems             string // JSON array of custom menu items
-	CustomEndpoints             string // JSON array of custom endpoints
-	TicketAdminEmail            string // support inbox for new ticket notifications
+	CustomMenuItems             string  // JSON array of custom menu items
+	CustomEndpoints             string  // JSON array of custom endpoints
+	TicketAdminEmail            string  // support inbox for new ticket notifications
+	TicketMinBalance            float64 // minimum RMB balance required to create a support ticket (0 = disabled)
+	TicketDailyLimit            int     // max tickets per user per day in Asia/Shanghai (0 = unlimited)
 
 	DefaultConcurrency           int
 	DefaultBalance               float64

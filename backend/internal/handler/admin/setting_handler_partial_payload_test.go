@@ -417,3 +417,49 @@ func TestUpdateSettingsIssue953FeatureTogglesDefaultToggleAndPartialOmit(t *test
 	require.Contains(t, changed, "feishu_notify_enabled")
 	require.Contains(t, changed, "wecom_notify_enabled")
 }
+
+func TestUpdateSettingsTicketMinBalanceAndDailyLimit(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+
+	// 1. Setting ticket_min_balance=0 and ticket_daily_limit=5 persists and echoes.
+	rec := doUpdateSettings(t, h, map[string]any{
+		"ticket_min_balance": 0,
+		"ticket_daily_limit": 5,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "0", repo.values[service.SettingKeyTicketMinBalance])
+	require.Equal(t, "5", repo.values[service.SettingKeyTicketDailyLimit])
+	require.Contains(t, rec.Body.String(), `"ticket_min_balance":0`)
+	require.Contains(t, rec.Body.String(), `"ticket_daily_limit":5`)
+
+	// 2. Partial payload omitting both preserves 0 and 5 (must not reset to defaults 20 / 1).
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Site"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "0", repo.values[service.SettingKeyTicketMinBalance])
+	require.Equal(t, "5", repo.values[service.SettingKeyTicketDailyLimit])
+
+	// 3. Setting ticket_daily_limit=0 (unlimited) is accepted and preserved.
+	rec = doUpdateSettings(t, h, map[string]any{"ticket_daily_limit": 0}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "0", repo.values[service.SettingKeyTicketDailyLimit])
+
+	// 4. Out-of-bounds values are rejected with 400.
+	for _, bad := range []map[string]any{
+		{"ticket_min_balance": -1},
+		{"ticket_min_balance": 100001},
+		{"ticket_daily_limit": -1},
+		{"ticket_daily_limit": 101},
+	} {
+		rec = doUpdateSettings(t, h, bad, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "payload=%v body=%s", bad, rec.Body.String())
+	}
+
+	// 5. Audit diff tracks changes to both fields.
+	changed := diffSettings(
+		&service.SystemSettings{TicketMinBalance: 20, TicketDailyLimit: 1},
+		&service.SystemSettings{TicketMinBalance: 0, TicketDailyLimit: 5},
+		nil, nil, UpdateSettingsRequest{},
+	)
+	require.Contains(t, changed, "ticket_min_balance")
+	require.Contains(t, changed, "ticket_daily_limit")
+}

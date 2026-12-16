@@ -1783,6 +1783,8 @@ export interface Account {
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
+    upstream_billing_probe_interval_minutes?: number | null
+    upstream_billing_probe_balance_interval_minutes?: number | null
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     upstream_rate_guard?: UpstreamRateGuardConfig
     upstream_rate_guard_pause?: UpstreamRateGuardPause
@@ -2168,6 +2170,9 @@ export interface CreateAccountRequest {
   expires_at?: number | null
   auto_pause_on_expired?: boolean
   upstream_billing_probe_enabled?: boolean
+  upstream_billing_rate_sync_enabled?: boolean
+  upstream_billing_probe_interval_minutes?: number
+  upstream_billing_probe_balance_interval_minutes?: number
   confirm_mixed_channel_risk?: boolean
 }
 
@@ -2189,6 +2194,8 @@ export interface UpdateAccountRequest {
   auto_pause_on_expired?: boolean
   upstream_billing_probe_enabled?: boolean
   upstream_billing_rate_sync_enabled?: boolean
+  upstream_billing_probe_interval_minutes?: number
+  upstream_billing_probe_balance_interval_minutes?: number
   confirm_mixed_channel_risk?: boolean
 }
 

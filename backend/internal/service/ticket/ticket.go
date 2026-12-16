@@ -104,6 +104,8 @@ type TicketStats struct {
 	Unread              int64      `json:"unread"`
 	CanCreate           bool       `json:"can_create"`
 	NextCreateAt        *time.Time `json:"next_create_at"`
+	DailyLimit          int        `json:"daily_limit"`
+	TodayCreated        int        `json:"today_created"`
 	MinCreateBalance    float64    `json:"min_create_balance,omitempty"`
 	CurrentBalance      *float64   `json:"current_balance,omitempty"`
 	BalanceInsufficient bool       `json:"balance_insufficient,omitempty"`
@@ -139,6 +141,7 @@ type CreateTicketInput struct {
 	ClientID      string  `json:"client_id"`
 	AttachmentIDs []int64 `json:"attachment_ids,omitempty"`
 	ImageOnly     bool    `json:"-"`
+	DailyLimit    *int    `json:"-"`
 }
 
 type AdminCreateTicketInput struct {
@@ -229,11 +232,42 @@ func (s *TicketService) EnableEmailWake() {
 	}
 }
 
-func (s *TicketService) minCreateBalance(ctx context.Context) float64 {
-	repo := s.settings
-	if repo == nil && s.emailSender != nil {
-		repo = s.emailSender.SettingReader()
+func (s *TicketService) settingReader() SettingReader {
+	if s == nil {
+		return nil
 	}
+	if s.settings != nil {
+		return s.settings
+	}
+	if s.emailSender != nil {
+		return s.emailSender.SettingReader()
+	}
+	return nil
+}
+
+func (s *TicketService) resolveSubsiteTicketSettings(ctx context.Context, subsiteID *int64) SubsiteTicketSettings {
+	if subsiteID == nil || *subsiteID <= 0 {
+		return SubsiteTicketSettings{}
+	}
+	repo := s.settingReader()
+	if repo == nil {
+		return SubsiteTicketSettings{}
+	}
+	raw, err := repo.GetValue(ctx, SubsiteTicketSettingsKey(*subsiteID))
+	if err != nil {
+		return SubsiteTicketSettings{}
+	}
+	return ParseSubsiteTicketSettings(raw)
+}
+
+func (s *TicketService) minCreateBalance(ctx context.Context, subsiteID *int64) float64 {
+	if override := s.resolveSubsiteTicketSettings(ctx, subsiteID); override.MinBalance != nil {
+		if *override.MinBalance <= 0 {
+			return 0
+		}
+		return *override.MinBalance
+	}
+	repo := s.settingReader()
 	if repo == nil {
 		return DefaultTicketMinCreateBalance
 	}
@@ -241,18 +275,42 @@ func (s *TicketService) minCreateBalance(ctx context.Context) float64 {
 	if err != nil {
 		return DefaultTicketMinCreateBalance
 	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return DefaultTicketMinCreateBalance
+	return ParseTicketMinBalance(raw)
+}
+
+func (s *TicketService) dailyCreateLimit(ctx context.Context, subsiteID *int64) int {
+	if override := s.resolveSubsiteTicketSettings(ctx, subsiteID); override.DailyLimit != nil {
+		if *override.DailyLimit <= 0 {
+			return 0
+		}
+		return *override.DailyLimit
 	}
-	parsed, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-		return DefaultTicketMinCreateBalance
+	repo := s.settingReader()
+	if repo == nil {
+		return DefaultTicketDailyLimit
 	}
-	if parsed <= 0 {
-		return 0
+	raw, err := repo.GetValue(ctx, SettingKeyTicketDailyLimit)
+	if err != nil {
+		return DefaultTicketDailyLimit
 	}
-	return parsed
+	return ParseTicketDailyLimit(raw)
+}
+
+// DailyLimitError builds a TICKET_DAILY_LIMIT 409 error carrying metadata for UI localization.
+func DailyLimitError(dailyLimit, todayCreated int) error {
+	if dailyLimit <= 1 {
+		return ErrTicketDailyLimit.WithMetadata(map[string]string{
+			"daily_limit":   "1",
+			"today_created": strconv.Itoa(max(todayCreated, 1)),
+		})
+	}
+	return infraerrors.Conflict(
+		"TICKET_DAILY_LIMIT",
+		fmt.Sprintf("今日已达工单新建上限（%d 条），请在北京时间明天零点后再新建；已有工单可继续回复", dailyLimit),
+	).WithMetadata(map[string]string{
+		"daily_limit":   strconv.Itoa(dailyLimit),
+		"today_created": strconv.Itoa(todayCreated),
+	})
 }
 
 func ticketBalanceBelowMin(balance, minBal float64) bool {
@@ -366,7 +424,21 @@ func (s *TicketService) Stats(ctx context.Context, actor TicketActor) (*TicketSt
 		return stats, err
 	}
 	if !actor.Admin {
-		minBal := s.minCreateBalance(ctx)
+		dailyLimit := s.dailyCreateLimit(ctx, u.SubsiteID)
+		stats.DailyLimit = dailyLimit
+		// Backward-compatible fallback for repository stubs that only set CanCreate=false without TodayCreated.
+		if stats.TodayCreated == 0 && !stats.CanCreate {
+			stats.TodayCreated = 1
+		}
+		dailyReached := dailyLimit > 0 && stats.TodayCreated >= dailyLimit
+		if dailyReached {
+			stats.CanCreate = false
+		} else {
+			stats.CanCreate = true
+			stats.NextCreateAt = nil
+		}
+
+		minBal := s.minCreateBalance(ctx, u.SubsiteID)
 		stats.MinCreateBalance = minBal
 		bal := u.Balance
 		stats.CurrentBalance = &bal
@@ -397,7 +469,7 @@ func (s *TicketService) Create(ctx context.Context, actor TicketActor, in Create
 		return nil, ticketInvalid("create tickets through the user route")
 	}
 	if !u.Admin {
-		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
+		if minBal := s.minCreateBalance(ctx, u.SubsiteID); ticketBalanceBelowMin(u.Balance, minBal) {
 			return nil, ticketMinBalanceError(minBal, u.Balance)
 		}
 	}
@@ -431,6 +503,8 @@ func (s *TicketService) Create(ctx context.Context, actor TicketActor, in Create
 	if err != nil {
 		return nil, err
 	}
+	dailyLimit := s.dailyCreateLimit(ctx, u.SubsiteID)
+	in.DailyLimit = &dailyLimit
 	id, err := s.repo.Create(ctx, actor, in, hash)
 	if err != nil {
 		return nil, err

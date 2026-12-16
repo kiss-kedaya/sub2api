@@ -414,6 +414,7 @@ const (
 	SettingKeyCustomEndpoints             = "custom_endpoints"              // 自定义端点列表（JSON 数组）
 	SettingKeyTicketAdminEmail            = "ticket_admin_email"            // 工单通知管理员邮箱（为空时回退到首个管理员账号邮箱）
 	SettingKeyTicketMinBalance            = "ticket_min_balance"            // 发起工单最低余额门槛（元，默认 20；<=0 表示关闭）
+	SettingKeyTicketDailyLimit            = "ticket_daily_limit"            // 每用户每日新建工单上限（默认 1；0 表示不限制，仍受分钟级限流保护）
 
 	// 默认配置
 	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量

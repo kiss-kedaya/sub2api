@@ -12,8 +12,10 @@ import {
   localizeDomainSecurityErrorCode as localizeSubsiteSecurityErrorCode,
 } from './authSecurityErrors'
 import {
+  TICKET_DAILY_LIMIT,
   TICKET_MIN_BALANCE_REQUIRED,
   formatTicketBalanceAmount,
+  localizeTicketDailyLimitError,
   localizeTicketMinBalanceError,
   parseTicketBalanceNumber,
   registerGlobalErrorTranslator,
@@ -21,6 +23,7 @@ import {
 } from './ticketErrors'
 
 export {
+  TICKET_DAILY_LIMIT,
   TICKET_MIN_BALANCE_REQUIRED,
   formatTicketBalanceAmount,
   localizePasskeyError,
@@ -28,6 +31,7 @@ export {
   localizeStepUpErrorCode,
   localizeSubsiteSecurityError,
   localizeSubsiteSecurityErrorCode,
+  localizeTicketDailyLimitError,
   localizeTicketMinBalanceError,
   parseTicketBalanceNumber,
   registerGlobalErrorTranslator,
@@ -136,6 +140,8 @@ export function extractI18nErrorMessage(
     if (stepUpMessage) return stepUpMessage
     const ticketBalanceMessage = localizeTicketMinBalanceError(err, t)
     if (ticketBalanceMessage) return ticketBalanceMessage
+    const ticketDailyLimitMessage = localizeTicketDailyLimitError(err, t)
+    if (ticketDailyLimitMessage) return ticketDailyLimitMessage
     const passkeyMessage = localizePasskeyError(err)
     if (passkeyMessage) return passkeyMessage
     const subsiteSecurityMessage = localizeSubsiteSecurityError(err, t)
@@ -181,6 +187,8 @@ export function extractApiErrorMessage(
   // Shared domain error codes (e.g. ticket minimum balance gate, passkey, subsite security): prefer localized copy over raw backend text.
   const ticketBalanceMessage = localizeTicketMinBalanceError(err)
   if (ticketBalanceMessage) return ticketBalanceMessage
+  const ticketDailyLimitMessage = localizeTicketDailyLimitError(err)
+  if (ticketDailyLimitMessage) return ticketDailyLimitMessage
   const passkeyMessage = localizePasskeyError(err)
   if (passkeyMessage) return passkeyMessage
   const subsiteSecurityMessage = localizeSubsiteSecurityError(err)

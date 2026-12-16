@@ -13,8 +13,10 @@ import (
 )
 
 type upstreamBillingProbeEnabledRequest struct {
-	Enabled         *bool `json:"enabled" binding:"required"`
-	RateSyncEnabled *bool `json:"rate_sync_enabled"`
+	Enabled                *bool `json:"enabled" binding:"required"`
+	RateSyncEnabled        *bool `json:"rate_sync_enabled"`
+	IntervalMinutes        *int  `json:"interval_minutes"`
+	BalanceIntervalMinutes *int  `json:"balance_interval_minutes"`
 }
 
 type upstreamBillingProbeTriggerRequest struct {
@@ -76,13 +78,26 @@ func (h *AccountHandler) SetUpstreamBillingProbeEnabled(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if err := h.upstreamBillingProbe.SetAccountProbeSettings(c.Request.Context(), accountID, *req.Enabled, req.RateSyncEnabled); err != nil {
+	if err := h.upstreamBillingProbe.SetAccountProbeSettingsWithIntervals(
+		c.Request.Context(),
+		accountID,
+		*req.Enabled,
+		req.RateSyncEnabled,
+		req.IntervalMinutes,
+		req.BalanceIntervalMinutes,
+	); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	out := gin.H{"account_id": accountID, "enabled": *req.Enabled}
 	if req.RateSyncEnabled != nil {
 		out["rate_sync_enabled"] = *req.RateSyncEnabled
+	}
+	if req.IntervalMinutes != nil {
+		out["interval_minutes"] = *req.IntervalMinutes
+	}
+	if req.BalanceIntervalMinutes != nil {
+		out["balance_interval_minutes"] = *req.BalanceIntervalMinutes
 	}
 	response.Success(c, out)
 }

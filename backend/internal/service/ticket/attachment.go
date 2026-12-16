@@ -207,7 +207,7 @@ func (s *TicketService) UploadAttachment(ctx context.Context, actor TicketActor,
 		return nil, err
 	}
 	if !actor.Admin && !u.Admin {
-		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
+		if minBal := s.minCreateBalance(ctx, u.SubsiteID); ticketBalanceBelowMin(u.Balance, minBal) {
 			stats, statsErr := s.repo.Stats(ctx, actor)
 			if statsErr != nil {
 				return nil, statsErr

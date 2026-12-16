@@ -225,6 +225,9 @@
           <p v-if="rateSyncEnabled" class="text-[11px] text-muted" data-testid="upstream-billing-sync-state">
             {{ t('admin.accounts.upstreamBilling.syncRateManagedHint') }}
           </p>
+          <p v-if="customIntervalSummary" class="text-[11px] text-muted tabular-nums" data-testid="upstream-billing-custom-interval">
+            {{ customIntervalSummary }}
+          </p>
           <p
             v-if="globalProbeEnabled === false"
             data-testid="upstream-billing-global-probe-state"
@@ -351,6 +354,27 @@ const snapshot = computed<UpstreamBillingProbeSnapshotExt | undefined>(
 const data = computed(() => snapshot.value?.data)
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
 const rateSyncEnabled = computed(() => props.account.extra?.upstream_billing_rate_sync_enabled === true)
+const customRateIntervalMinutes = computed<number | null>(() => {
+  const v = props.account.extra?.upstream_billing_probe_interval_minutes
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null
+})
+const customBalanceIntervalMinutes = computed<number | null>(() => {
+  const v = props.account.extra?.upstream_billing_probe_balance_interval_minutes
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null
+})
+const customIntervalSummary = computed(() => {
+  const rate = customRateIntervalMinutes.value
+  const balance = customBalanceIntervalMinutes.value
+  if (rate === null && balance === null) return ''
+  const parts: string[] = []
+  if (rate !== null) {
+    parts.push(t('admin.accounts.upstreamBilling.customRateIntervalBadge', { minutes: rate }))
+  }
+  if (balance !== null) {
+    parts.push(t('admin.accounts.upstreamBilling.customBalanceIntervalBadge', { minutes: balance }))
+  }
+  return `${t('admin.accounts.upstreamBilling.customIntervalPrefix')}${parts.join(' · ')}`
+})
 const rateGuardPause = computed(() => {
   if (props.account.schedulable) return null
   const raw = props.account.extra?.upstream_rate_guard_pause

@@ -170,6 +170,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.TicketAdminEmail != after.TicketAdminEmail {
 		changed = append(changed, "ticket_admin_email")
 	}
+	if before.TicketMinBalance != after.TicketMinBalance {
+		changed = append(changed, "ticket_min_balance")
+	}
+	if before.TicketDailyLimit != after.TicketDailyLimit {
+		changed = append(changed, "ticket_daily_limit")
+	}
 	if before.TurnstileEnabled != after.TurnstileEnabled {
 		changed = append(changed, "turnstile_enabled")
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1187,4 +1188,92 @@ func TestSubsiteHandlerM2_ProbeUpstreamBillingConfirmRateAnomalyRequiresStepUp(t
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"synced_rate_multiplier":1.5`)
 	require.Equal(t, 1.5, *accRepo.accounts[15].RateMultiplier)
+}
+
+func TestSubsiteHandlerM2_AccountUpdateProbeIntervalsAndKeyRotationRefresh(t *testing.T) {
+	h, subsite, accRepo, _, _, _, testUpstream := newM2TestHandlerEnv(t)
+	subID := subsite.ID
+	oldRate := 0.3
+	accRepo.accounts[18] = &service.Account{
+		ID:             18,
+		SubsiteID:      &subID,
+		Name:           "SubsiteKeyRotateAccount",
+		Platform:       service.PlatformOpenAI,
+		Type:           service.AccountTypeAPIKey,
+		Status:         service.StatusActive,
+		Schedulable:    true,
+		Concurrency:    2,
+		RateMultiplier: &oldRate,
+		Credentials:    map[string]any{"api_key": "test-old-key-value", "base_url": "https://93.184.216.34"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey:    true,
+			service.UpstreamBillingRateSyncEnabledExtraKey: true,
+		},
+	}
+	testUpstream.do = func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing") {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.4,"resolved_rate_multiplier":0.4,"peak_rate_enabled":false,"effective_rate_multiplier":0.4,"observed_at":"2026-12-16T01:00:00Z"}`)),
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	// 1. Out-of-bounds per-account probe interval is rejected with 400.
+	c, w := makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
+		"probe_interval_minutes": 4,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// 2. Valid per-account probe intervals persist cleanly and strip any forged rebaseline flag in extra.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
+		"probe_interval_minutes":         15,
+		"probe_balance_interval_minutes": 45,
+		"extra": map[string]any{
+			service.UpstreamBillingRateSyncRebaselineExtraKey: true,
+		},
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 15, accRepo.accounts[18].Extra[service.UpstreamBillingProbeIntervalMinutesExtraKey])
+	require.Equal(t, 45, accRepo.accounts[18].Extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+	require.NotContains(t, accRepo.accounts[18].Extra, service.UpstreamBillingRateSyncRebaselineExtraKey)
+
+	// 3. Clearing interval with 0 removes the per-account override.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
+		"probe_interval_minutes": 0,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotContains(t, accRepo.accounts[18].Extra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+	require.Equal(t, 45, accRepo.accounts[18].Extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+
+	// 4. Updating probe config endpoint also supports per-account intervals.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18/upstream-billing-probe", map[string]any{
+		"enabled":                  true,
+		"interval_minutes":         12,
+		"balance_interval_minutes": 20,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.SetSelfOperatedAccountUpstreamBillingProbeEnabled(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 12, accRepo.accounts[18].Extra[service.UpstreamBillingProbeIntervalMinutesExtraKey])
+	require.Equal(t, 20, accRepo.accounts[18].Extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+
+	// 5. Rotating api_key triggers immediate background probe and updates rate multiplier from 0.3 -> 0.4.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
+		"credentials": map[string]any{"api_key": "test-new-key-value", "base_url": "https://93.184.216.34"},
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Eventually(t, func() bool {
+		return accRepo.accounts[18].RateMultiplier != nil && math.Abs(*accRepo.accounts[18].RateMultiplier-0.4) < 1e-9
+	}, 2*time.Second, 20*time.Millisecond, "rotating api_key must refresh rate_multiplier from 0.3 to 0.4")
 }

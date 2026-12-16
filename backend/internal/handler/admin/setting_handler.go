@@ -301,6 +301,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		TicketAdminEmail:                                       settings.TicketAdminEmail,
+		TicketMinBalance:                                       settings.TicketMinBalance,
+		TicketDailyLimit:                                       settings.TicketDailyLimit,
 		DefaultConcurrency:                                     settings.DefaultConcurrency,
 		DefaultBalance:                                         settings.DefaultBalance,
 		RiskControlEnabled:                                     settings.RiskControlEnabled,

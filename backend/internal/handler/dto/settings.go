@@ -237,6 +237,8 @@ type SystemSettings struct {
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 	TicketAdminEmail            string           `json:"ticket_admin_email"`
+	TicketMinBalance            float64          `json:"ticket_min_balance"`
+	TicketDailyLimit            int              `json:"ticket_daily_limit"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
 	DefaultBalance               float64                      `json:"default_balance"`

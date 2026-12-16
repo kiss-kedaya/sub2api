@@ -1506,3 +1506,159 @@ func TestUpstreamBillingProbeRateSyncOverflowProducesMarshalableSnapshot(t *test
 		require.Equal(t, -1e308, *declared)
 	})
 }
+
+func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
+	t.Run("rebaseline_allows_large_jump_once_but_enforces_legal_bounds", func(t *testing.T) {
+		now := time.Now().UTC()
+		oldRate := 0.3
+		account := &Account{
+			ID:             711,
+			Platform:       PlatformOpenAI,
+			Type:           AccountTypeAPIKey,
+			RateMultiplier: &oldRate,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey:       true,
+				UpstreamBillingRateSyncEnabledExtraKey:    true,
+				UpstreamBillingRateSyncRebaselineExtraKey: true,
+			},
+		}
+		// Jump from 0.3x -> 2.0x (>3x ratio): without rebaseline would be rejected as spike_too_high;
+		// with rebaseline=true it must succeed once!
+		body := []byte(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":2.0,"resolved_rate_multiplier":2.0,"peak_rate_enabled":false,"effective_rate_multiplier":2.0,"observed_at":"2026-12-16T01:00:00Z"}`)
+		snap, syncRate := upstreamBillingRateSnapshotFromResultWithOptions(
+			account, 30, now,
+			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: body},
+			oldRate, false, nil,
+		)
+		require.NotNil(t, syncRate)
+		require.InDelta(t, 2.0, *syncRate, 1e-9)
+		require.Empty(t, snap.RateSyncRejectedReason)
+
+		// Without rebaseline, same jump from 0.3x -> 2.0x is blocked as spike_too_high.
+		delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		snap2, syncRate2 := upstreamBillingRateSnapshotFromResultWithOptions(
+			account, 30, now,
+			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: body},
+			oldRate, false, nil,
+		)
+		require.Nil(t, syncRate2)
+		require.Equal(t, "spike_too_high", snap2.RateSyncRejectedReason)
+
+		// Even WITH rebaseline=true, out-of-range (>100 or <=0) must still be rejected!
+		account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = true
+		badBody := []byte(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":150,"resolved_rate_multiplier":150,"peak_rate_enabled":false,"effective_rate_multiplier":150,"observed_at":"2026-12-16T01:00:00Z"}`)
+		snap3, syncRate3 := upstreamBillingRateSnapshotFromResultWithOptions(
+			account, 30, now,
+			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: badBody},
+			oldRate, false, nil,
+		)
+		require.Nil(t, syncRate3)
+		require.Equal(t, "out_of_range", snap3.RateSyncRejectedReason)
+	})
+
+	t.Run("per_account_interval_validation_and_resolution", func(t *testing.T) {
+		// Valid overrides normalize cleanly and resolve over global base intervals.
+		extra := map[string]any{
+			UpstreamBillingProbeIntervalMinutesExtraKey:        float64(10),
+			UpstreamBillingProbeBalanceIntervalMinutesExtraKey: float64(45),
+		}
+		require.NoError(t, ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra))
+		require.Equal(t, 10, extra[UpstreamBillingProbeIntervalMinutesExtraKey])
+		require.Equal(t, 45, extra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+
+		acc := &Account{ID: 712, Extra: extra}
+		rateInt, balInt := resolveAccountProbeIntervalsFromBase(acc, 30, 60)
+		require.Equal(t, 10, rateInt)
+		require.Equal(t, 45, balInt)
+
+		// 0 / nil removes override -> falls back to global defaults.
+		extraZero := map[string]any{
+			UpstreamBillingProbeIntervalMinutesExtraKey:        0,
+			UpstreamBillingProbeBalanceIntervalMinutesExtraKey: nil,
+		}
+		require.NoError(t, ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extraZero))
+		require.NotContains(t, extraZero, UpstreamBillingProbeIntervalMinutesExtraKey)
+		require.NotContains(t, extraZero, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+		rateInt, balInt = resolveAccountProbeIntervalsFromBase(&Account{ID: 712, Extra: extraZero}, 30, 60)
+		require.Equal(t, 30, rateInt)
+		require.Equal(t, 60, balInt)
+
+		// Invalid values / types are rejected.
+		for _, bad := range []any{-1, 4, 1441, 10.5, "15", true, map[string]any{}} {
+			m := map[string]any{UpstreamBillingProbeIntervalMinutesExtraKey: bad}
+			require.Error(t, ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(m), "bad=%#v", bad)
+		}
+	})
+
+	t.Run("schedule_account_probe_async_coalesces_with_singleflight", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		oldRate := 0.3
+		account := &Account{
+			ID:             715,
+			Platform:       PlatformOpenAI,
+			Type:           AccountTypeAPIKey,
+			Status:         StatusActive,
+			Concurrency:    1,
+			RateMultiplier: &oldRate,
+			Credentials:    map[string]any{"api_key": "test-probe-token", "base_url": "https://93.184.216.34"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey:       true,
+				UpstreamBillingRateSyncEnabledExtraKey:    true,
+				UpstreamBillingRateSyncRebaselineExtraKey: true,
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{715: account}}
+		var calls atomic.Int32
+		upstream := &funcBillingProbeUpstream{
+			fn: func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing") {
+					if calls.Add(1) == 1 {
+						select {
+						case started <- struct{}{}:
+						default:
+						}
+						<-release
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.4,"resolved_rate_multiplier":0.4,"peak_rate_enabled":false,"effective_rate_multiplier":0.4,"observed_at":"2026-12-16T01:00:00Z"}`)),
+					}, nil
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+			},
+		}
+		svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+		svc.ScheduleAccountProbeAsync(715)
+		<-started
+		// Concurrent manual ProbeAccount must coalesce onto the in-flight singleflight call.
+		done := make(chan *UpstreamBillingProbeSnapshot, 1)
+		go func() {
+			res, err := svc.ProbeAccount(context.Background(), 715)
+			require.NoError(t, err)
+			done <- res
+		}()
+		time.Sleep(25 * time.Millisecond)
+		close(release)
+		res := <-done
+		svc.Stop()
+		require.NotNil(t, res)
+		require.Equal(t, UpstreamBillingProbeStatusOK, res.Status)
+		require.NotNil(t, account.RateMultiplier)
+		require.InDelta(t, 0.4, *account.RateMultiplier, 1e-9)
+		require.Equal(t, int32(1), calls.Load(), "async and manual probe must coalesce into one upstream billing request")
+	})
+}
+
+type funcBillingProbeUpstream struct {
+	fn func(req *http.Request) (*http.Response, error)
+}
+
+func (u *funcBillingProbeUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return u.fn(req)
+}
+
+func (u *funcBillingProbeUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}

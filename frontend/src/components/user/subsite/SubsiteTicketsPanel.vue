@@ -1,6 +1,93 @@
 <template>
   <section v-show="visible" class="space-y-4" data-testid="subsite-panel-tickets">
     <div class="surface-card overflow-hidden">
+      <!-- Subsite Ticket Policy Bar (#1231) -->
+      <div
+        class="border-b border-default bg-elevated/30 px-4 py-2.5"
+        data-testid="subsite-ticket-settings-bar"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
+            <span class="font-medium text-highlighted">{{ t('subsiteAdmin.tickets.settings.title') }}</span>
+            <span class="tabular-nums" data-testid="subsite-ticket-settings-summary">
+              {{ ticketSettingsSummary }}
+            </span>
+          </div>
+          <UButton
+            v-if="!readOnly"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            :icon="ticketSettingsOpen ? 'i-lucide-chevron-up' : 'i-lucide-sliders-horizontal'"
+            :label="t(ticketSettingsOpen ? 'subsiteAdmin.tickets.settings.collapse' : 'subsiteAdmin.tickets.settings.configure')"
+            data-testid="subsite-ticket-settings-toggle"
+            @click="() => toggleTicketSettings()"
+          />
+        </div>
+
+        <form
+          v-if="ticketSettingsOpen && !readOnly"
+          class="mt-3 space-y-3 border-t border-default pt-3"
+          data-testid="subsite-ticket-settings-form"
+          @submit.prevent="saveTicketSettings"
+        >
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <UFormField
+              :label="t('subsiteAdmin.tickets.settings.minBalanceLabel')"
+              :help="t('subsiteAdmin.tickets.settings.minBalanceHint', { defaultVal: ticketSettingsGlobalMinDisplay })"
+            >
+              <UInput
+                v-model="ticketSettingsForm.min_balance"
+                type="number"
+                step="0.01"
+                min="0"
+                max="100000"
+                class="w-full"
+                :disabled="savingTicketSettings"
+                :placeholder="t('subsiteAdmin.tickets.settings.inheritPlaceholder', { value: ticketSettingsGlobalMinDisplay })"
+                data-testid="subsite-ticket-min-balance-input"
+              />
+            </UFormField>
+            <UFormField
+              :label="t('subsiteAdmin.tickets.settings.dailyLimitLabel')"
+              :help="t('subsiteAdmin.tickets.settings.dailyLimitHint', { defaultVal: ticketSettingsGlobalDailyDisplay })"
+            >
+              <UInput
+                v-model="ticketSettingsForm.daily_limit"
+                type="number"
+                step="1"
+                min="0"
+                max="100"
+                class="w-full"
+                :disabled="savingTicketSettings"
+                :placeholder="t('subsiteAdmin.tickets.settings.inheritPlaceholder', { value: ticketSettingsGlobalDailyDisplay })"
+                data-testid="subsite-ticket-daily-limit-input"
+              />
+            </UFormField>
+          </div>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <UButton
+              type="button"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              :disabled="savingTicketSettings"
+              :label="t('subsiteAdmin.tickets.settings.resetDefault')"
+              data-testid="subsite-ticket-settings-reset"
+              @click="() => resetTicketSettingsForm()"
+            />
+            <UButton
+              type="submit"
+              size="xs"
+              color="primary"
+              :loading="savingTicketSettings"
+              :label="t('common.save')"
+              data-testid="subsite-ticket-settings-save"
+            />
+          </div>
+        </form>
+      </div>
+
       <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:items-center">
         <SearchInput
           v-model="ticketsQuery.search"
@@ -403,6 +490,7 @@ import { extractSubsiteErrorMessage, formatSubsiteDateTime } from '@/utils/subsi
 import {
   subsiteAdminAPI,
   type SubsiteTicketDetail,
+  type SubsiteTicketSettings,
   type SubsiteTicketSummary,
 } from '@/api/subsiteAdmin'
 
@@ -457,6 +545,14 @@ const tickets = ref<SubsiteTicketSummary[]>([])
 const ticketsTotal = ref(0)
 const ticketsLoading = ref(false)
 const ticketsLoaded = ref(false)
+const ticketSettings = ref<SubsiteTicketSettings | null>(null)
+const ticketSettingsLoaded = ref(false)
+const ticketSettingsOpen = ref(false)
+const savingTicketSettings = ref(false)
+const ticketSettingsForm = reactive<{ min_balance: string; daily_limit: string }>({
+  min_balance: '',
+  daily_limit: '',
+})
 const ticketsQuery = reactive({ page: 1, page_size: 20, search: '', status: '' })
 const ticketDetailOpen = ref(false)
 const ticketDetailLoading = ref(false)
@@ -601,7 +697,108 @@ async function loadTickets() {
   }
 }
 
+const ticketSettingsGlobalMinDisplay = computed(() => {
+  const v = ticketSettings.value?.global_min_balance ?? 20
+  return v <= 0 ? t('subsiteAdmin.tickets.settings.unlimited') : `¥${v}`
+})
+
+const ticketSettingsGlobalDailyDisplay = computed(() => {
+  const v = ticketSettings.value?.global_daily_limit ?? 1
+  return v <= 0
+    ? t('subsiteAdmin.tickets.settings.unlimited')
+    : t('subsiteAdmin.tickets.settings.perDayCount', { count: v })
+})
+
+const ticketSettingsSummary = computed(() => {
+  const effMin = ticketSettings.value?.effective_min_balance ?? 20
+  const effDaily = ticketSettings.value?.effective_daily_limit ?? 1
+  const minText =
+    effMin <= 0
+      ? t('subsiteAdmin.tickets.settings.summaryNoBalance')
+      : t('subsiteAdmin.tickets.settings.summaryMinBalance', { amount: effMin })
+  const dailyText =
+    effDaily <= 0
+      ? t('subsiteAdmin.tickets.settings.summaryNoDailyLimit')
+      : t('subsiteAdmin.tickets.settings.summaryDailyLimit', { limit: effDaily })
+  return `${minText} · ${dailyText}`
+})
+
+function syncTicketSettingsForm(cfg: SubsiteTicketSettings | null) {
+  ticketSettingsForm.min_balance = cfg?.min_balance != null ? String(cfg.min_balance) : ''
+  ticketSettingsForm.daily_limit = cfg?.daily_limit != null ? String(cfg.daily_limit) : ''
+}
+
+async function loadTicketSettings() {
+  if (typeof subsiteAdminAPI.getTicketSettings !== 'function') return
+  try {
+    const cfg = await subsiteAdminAPI.getTicketSettings()
+    ticketSettings.value = cfg
+    ticketSettingsLoaded.value = true
+    syncTicketSettingsForm(cfg)
+  } catch {
+    // Non-fatal: keep defaults visible without blocking ticket listing
+  }
+}
+
+function toggleTicketSettings() {
+  ticketSettingsOpen.value = !ticketSettingsOpen.value
+  if (ticketSettingsOpen.value && !ticketSettingsLoaded.value) {
+    void loadTicketSettings()
+  }
+}
+
+function resetTicketSettingsForm() {
+  ticketSettingsForm.min_balance = ''
+  ticketSettingsForm.daily_limit = ''
+}
+
+async function saveTicketSettings() {
+  if (props.readOnly || savingTicketSettings.value) return
+  const rawMin = String(ticketSettingsForm.min_balance ?? '').trim()
+  const rawDaily = String(ticketSettingsForm.daily_limit ?? '').trim()
+
+  let minBalance: number | null = null
+  if (rawMin !== '') {
+    const parsed = Number(rawMin)
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) {
+      appStore.showError(t('subsiteAdmin.tickets.settings.minBalanceInvalid'))
+      return
+    }
+    minBalance = parsed
+  }
+
+  let dailyLimit: number | null = null
+  if (rawDaily !== '') {
+    const parsed = Number(rawDaily)
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || parsed > 100) {
+      appStore.showError(t('subsiteAdmin.tickets.settings.dailyLimitInvalid'))
+      return
+    }
+    dailyLimit = parsed
+  }
+
+  savingTicketSettings.value = true
+  try {
+    const saved = await subsiteAdminAPI.updateTicketSettings({
+      min_balance: minBalance,
+      daily_limit: dailyLimit,
+    })
+    ticketSettings.value = saved
+    ticketSettingsLoaded.value = true
+    syncTicketSettingsForm(saved)
+    appStore.showSuccess(t('subsiteAdmin.tickets.settings.saveSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingTicketSettings.value = false
+  }
+}
+
 async function ensureLoaded() {
+  if (!ticketSettingsLoaded.value) {
+    void loadTicketSettings()
+  }
   if (ticketsLoaded.value || ticketsLoading.value) return
   await loadTickets()
 }

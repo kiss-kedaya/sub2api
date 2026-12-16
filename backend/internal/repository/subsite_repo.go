@@ -6780,6 +6780,50 @@ func (r *subsiteRepository) CreateSubsiteOwnerTicketWithAttachments(ctx context.
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO support_ticket_user_locks (user_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+		ownerUserID,
+	); err != nil {
+		return nil, err
+	}
+	var lockedOwnerID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT user_id FROM support_ticket_user_locks WHERE user_id = $1 FOR UPDATE`,
+		ownerUserID,
+	).Scan(&lockedOwnerID); err != nil {
+		return nil, err
+	}
+
+	dailyLimit := service.DefaultTicketDailyLimit
+	if v, ok := service.TicketDailyLimitFromContext(ctx); ok {
+		dailyLimit = v
+	}
+	if dailyLimit > 0 {
+		var todayCount int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM support_tickets WHERE user_id = $1 AND creation_day = (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date`,
+			ownerUserID,
+		).Scan(&todayCount); err != nil {
+			return nil, err
+		}
+		if todayCount >= dailyLimit {
+			return nil, service.TicketDailyLimitError(dailyLimit, todayCount)
+		}
+	}
+
+	var rateCount int
+	if err := tx.QueryRowContext(ctx, `INSERT INTO support_ticket_rate_limits (user_id, action) VALUES ($1, 'create')
+		ON CONFLICT (user_id, action) DO UPDATE SET
+		count = CASE WHEN support_ticket_rate_limits.window_start <= clock_timestamp() - INTERVAL '1 minute' THEN 1 ELSE support_ticket_rate_limits.count + 1 END,
+		window_start = CASE WHEN support_ticket_rate_limits.window_start <= clock_timestamp() - INTERVAL '1 minute' THEN clock_timestamp() ELSE support_ticket_rate_limits.window_start END
+		WHERE support_ticket_rate_limits.window_start <= clock_timestamp() - INTERVAL '1 minute' OR support_ticket_rate_limits.count < 3
+		RETURNING count`, ownerUserID).Scan(&rateCount); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTicketRateLimit
+		}
+		return nil, err
+	}
+
 	var ticketID int64
 	clientUUID := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		uint32(time.Now().Unix()), uint16(subsiteID&0xffff), uint16(ownerUserID&0xffff), uint16(time.Now().Nanosecond()&0xffff), uint64(time.Now().UnixNano())&0xffffffffffff)
@@ -6792,7 +6836,7 @@ func (r *subsiteRepository) CreateSubsiteOwnerTicketWithAttachments(ctx context.
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "support_tickets_user_day_unique" {
-			return nil, service.ErrTicketDailyLimit
+			return nil, service.TicketDailyLimitError(dailyLimit, dailyLimit)
 		}
 		return nil, err
 	}

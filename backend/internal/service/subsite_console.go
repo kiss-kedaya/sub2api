@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -3101,14 +3102,106 @@ func (s *SubsiteConsoleService) CreateOwnerTicketWithAttachments(ctx context.Con
 		return nil, err
 	}
 	dbPriority := normalizeSubsiteTicketPriority(priority)
+	dailyLimit := ticket.DefaultTicketDailyLimit
+	if s.settingService != nil {
+		if raw, rErr := s.settingService.GetRawSetting(ctx, SettingKeyTicketDailyLimit); rErr == nil {
+			dailyLimit = ticket.ParseTicketDailyLimit(raw)
+		}
+	}
+	createCtx := ticket.WithTicketDailyLimit(ctx, dailyLimit)
 	if len(normalizedIDs) > 0 {
 		attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
 		if !ok {
 			return nil, ErrServiceUnavailable
 		}
-		return attRepo.CreateSubsiteOwnerTicketWithAttachments(ctx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority, normalizedIDs, imageOnly)
+		return attRepo.CreateSubsiteOwnerTicketWithAttachments(createCtx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority, normalizedIDs, imageOnly)
 	}
-	return repo.CreateSubsiteOwnerTicket(ctx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority)
+	return repo.CreateSubsiteOwnerTicket(createCtx, subsite.ID, subsite.OwnerUserID, cleanSubject, cleanContent, dbPriority)
+}
+
+// SubsiteTicketSettingsView exposes a subsite's optional overrides and resolved effective ticket limits.
+type SubsiteTicketSettingsView struct {
+	MinBalance          *float64 `json:"min_balance"`
+	DailyLimit          *int     `json:"daily_limit"`
+	EffectiveMinBalance float64  `json:"effective_min_balance"`
+	EffectiveDailyLimit int      `json:"effective_daily_limit"`
+	GlobalMinBalance    float64  `json:"global_min_balance"`
+	GlobalDailyLimit    int      `json:"global_daily_limit"`
+}
+
+func (s *SubsiteConsoleService) resolveGlobalTicketPolicy(ctx context.Context) (float64, int) {
+	globalMin := ticket.DefaultTicketMinCreateBalance
+	globalDaily := ticket.DefaultTicketDailyLimit
+	if s == nil || s.settingService == nil {
+		return globalMin, globalDaily
+	}
+	if raw, err := s.settingService.GetRawSetting(ctx, SettingKeyTicketMinBalance); err == nil {
+		globalMin = ticket.ParseTicketMinBalance(raw)
+	}
+	if raw, err := s.settingService.GetRawSetting(ctx, SettingKeyTicketDailyLimit); err == nil {
+		globalDaily = ticket.ParseTicketDailyLimit(raw)
+	}
+	return globalMin, globalDaily
+}
+
+func buildSubsiteTicketSettingsView(cfg ticket.SubsiteTicketSettings, globalMin float64, globalDaily int) *SubsiteTicketSettingsView {
+	effMin := globalMin
+	if cfg.MinBalance != nil {
+		effMin = *cfg.MinBalance
+	}
+	effDaily := globalDaily
+	if cfg.DailyLimit != nil {
+		effDaily = *cfg.DailyLimit
+	}
+	return &SubsiteTicketSettingsView{
+		MinBalance:          cfg.MinBalance,
+		DailyLimit:          cfg.DailyLimit,
+		EffectiveMinBalance: effMin,
+		EffectiveDailyLimit: effDaily,
+		GlobalMinBalance:    globalMin,
+		GlobalDailyLimit:    globalDaily,
+	}
+}
+
+// GetOwnerTicketSettings returns the subsite's ticket threshold/daily-limit overrides and effective values.
+func (s *SubsiteConsoleService) GetOwnerTicketSettings(ctx context.Context, subsite *Subsite) (*SubsiteTicketSettingsView, error) {
+	if s == nil || subsite == nil || subsite.ID <= 0 {
+		return nil, ErrServiceUnavailable
+	}
+	globalMin, globalDaily := s.resolveGlobalTicketPolicy(ctx)
+	var cfg ticket.SubsiteTicketSettings
+	if s.settingService != nil {
+		if raw, err := s.settingService.GetRawSetting(ctx, ticket.SubsiteTicketSettingsKey(subsite.ID)); err == nil {
+			cfg = ticket.ParseSubsiteTicketSettings(raw)
+		}
+	}
+	return buildSubsiteTicketSettingsView(cfg, globalMin, globalDaily), nil
+}
+
+// UpdateOwnerTicketSettings validates and saves per-subsite ticket thresholds (nil inherits default; 0 disables).
+func (s *SubsiteConsoleService) UpdateOwnerTicketSettings(ctx context.Context, subsite *Subsite, input ticket.SubsiteTicketSettings) (*SubsiteTicketSettingsView, error) {
+	if s == nil || subsite == nil || subsite.ID <= 0 || s.settingService == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if input.MinBalance != nil {
+		if err := ticket.ValidateTicketMinBalance(*input.MinBalance); err != nil {
+			return nil, err
+		}
+	}
+	if input.DailyLimit != nil {
+		if err := ticket.ValidateTicketDailyLimit(*input.DailyLimit); err != nil {
+			return nil, err
+		}
+	}
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return nil, fmt.Errorf("marshal subsite ticket settings: %w", err)
+	}
+	if err := s.settingService.SetRawSetting(ctx, ticket.SubsiteTicketSettingsKey(subsite.ID), string(encoded)); err != nil {
+		return nil, err
+	}
+	globalMin, globalDaily := s.resolveGlobalTicketPolicy(ctx)
+	return buildSubsiteTicketSettingsView(input, globalMin, globalDaily), nil
 }
 
 func (s *SubsiteConsoleService) ReplyOwnerTicket(ctx context.Context, subsite *Subsite, ticketID int64, content string) (*SubsiteTicketMessageItem, error) {

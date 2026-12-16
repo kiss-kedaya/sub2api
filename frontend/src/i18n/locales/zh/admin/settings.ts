@@ -589,6 +589,14 @@ export default {
         defaultPlatformQuotasHint: '新用户注册时自动写入平台限额记录；已有用户不受影响。留空 = 该平台该窗口不限制。',
         platformQuotaNotice: '月限额为 30 天滚动窗口，非自然月',
       },
+      tickets: {
+        title: '工单发起限制',
+        description: '控制普通用户发起新工单的余额门槛与每日上限（分站可在分站后台单独覆盖）',
+        minBalance: '工单最低余额门槛（元）',
+        minBalanceHint: '用户余额低于此值时不可新建工单，默认 20；设为 0 表示关闭余额门槛（0–100000）',
+        dailyLimit: '单用户每日新建工单上限',
+        dailyLimitHint: '按北京时间自然日统计（含已关闭工单），默认 1；设为 0 表示不限每日次数（仍保留每分钟防刷限流，0–100）',
+      },
       platformQuota: {
         platform:    '平台',
         daily:       '日限额 (USD)',

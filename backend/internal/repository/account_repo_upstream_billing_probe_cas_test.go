@@ -348,3 +348,59 @@ func TestUpdateUpstreamBalanceAlertStateMonotonicObservedAtFence(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestUpdateUpstreamBillingProbeSnapshotClearsRebaselineAtomicallyOnRateSync(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectExec(
+		`(?s)`+regexp.QuoteMeta("UPDATE accounts")+
+			`.*`+regexp.QuoteMeta("CASE WHEN $10::numeric IS NOT NULL")+
+			`.*`+regexp.QuoteMeta("- 'upstream_billing_rate_sync_rebaseline'"),
+	).WithArgs(
+		sqlmock.AnyArg(),
+		int64(81),
+		service.PlatformOpenAI,
+		service.AccountTypeAPIKey,
+		mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}),
+		nil,
+		"null",
+		"true",
+		"true",
+		0.4,
+		0.3,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
+		WithArgs(service.SchedulerOutboxEventAccountChanged, int64(81), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	oldRate := 0.3
+	newRate := 0.4
+	account := &service.Account{
+		ID:             81,
+		Platform:       service.PlatformOpenAI,
+		Type:           service.AccountTypeAPIKey,
+		RateMultiplier: &oldRate,
+		Credentials:    map[string]any{"api_key": "test-key-must-not-leak"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey:       true,
+			service.UpstreamBillingRateSyncEnabledExtraKey:    true,
+			service.UpstreamBillingRateSyncRebaselineExtraKey: true,
+		},
+	}
+
+	err = repo.UpdateUpstreamBillingProbeSnapshot(
+		context.Background(),
+		account,
+		&service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK},
+		&newRate,
+	)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

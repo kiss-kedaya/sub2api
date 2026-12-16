@@ -1217,6 +1217,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
 		service.UpstreamBillingProbeExtraKey,
+		service.UpstreamBillingRateSyncRebaselineExtraKey,
 		service.OllamaCloudUsageSessionExtraKey,
 		service.OllamaCloudUsageAutoRefreshExtraKey,
 		service.OllamaCloudUsageSnapshotExtraKey,
@@ -1224,6 +1225,12 @@ func lockAndMergeAccountProbeExtraDetailed(
 		delete(extra, key)
 	}
 	probeAccount := service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type)
+	if !probeAccount {
+		delete(extra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+		delete(extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+	} else if err := service.ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
+		return nil, false, err
+	}
 	probeEnabled := false
 	probeEnabledPresent := false
 	if probeAccount {
@@ -1275,7 +1282,25 @@ func lockAndMergeAccountProbeExtraDetailed(
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, false, err
 		} else if ok {
+			prevRateInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(currentExtra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+			nextRateInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(extra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+			prevBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(currentExtra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+			nextBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+			if (nextRateInt != prevRateInt || nextBalInt != prevBalInt) && (nextRateInt > 0 || nextBalInt > 0) {
+				if clamped, changed := service.ClampUpstreamBillingProbeSnapshotDeadlines(snapshot, nextRateInt, nextBalInt, time.Now().UTC()); changed {
+					snapshot = clamped
+				}
+			}
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
+		}
+		if probeAccount && rateSyncEnabled {
+			if pending, ok := currentExtra[service.UpstreamBillingRateSyncRebaselineExtraKey].(bool); ok && pending {
+				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+			}
+		}
+	} else {
+		if probeAccount && rateSyncEnabled && (!identityUnchanged || !extraOriginsUnchanged) {
+			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
 		}
 	}
 	// Rotating credentials/origin or disabling billing probe invalidates any
@@ -1298,7 +1323,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 			}
 		}
 	}
-	if !identityUnchanged {
+	if !identityUnchanged || !extraOriginsUnchanged {
 		// Clearing the probe snapshot on credential/identity changes must also
 		// drop any stale upstream_billing_user_id carried over from the old key
 		// so a re-probed replacement key cannot join the previous user's wallet.
@@ -1592,6 +1617,11 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 			extraChanged = true
 			delete(extra, service.UpstreamBillingProbeExtraKey)
 			delete(extra, service.UpstreamBillingUserIDExtraKey)
+			probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+			syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+			if probeOn && syncOn {
+				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+			}
 		}
 	}
 
@@ -4302,7 +4332,11 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
-			extra = COALESCE(extra, '{}'::jsonb) || $1::jsonb,
+			extra = CASE
+				WHEN $10::numeric IS NOT NULL
+				THEN (COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb
+				ELSE COALESCE(extra, '{}'::jsonb) || $1::jsonb
+			END,
 			rate_multiplier = CASE
 				WHEN $10::numeric IS NOT NULL
 					AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
@@ -4696,6 +4730,11 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				delete(extra, service.UpstreamBillingProbeExtraKey)
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
 				delete(extra, service.UpstreamBalanceAlertStateExtraKey)
+				probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+				syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+				if probeOn && syncOn {
+					extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+				}
 				if preservedAlertState != nil {
 					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
 				}

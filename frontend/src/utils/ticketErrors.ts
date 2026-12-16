@@ -12,6 +12,7 @@
  */
 
 export const TICKET_MIN_BALANCE_REQUIRED = 'TICKET_MIN_BALANCE_REQUIRED'
+export const TICKET_DAILY_LIMIT = 'TICKET_DAILY_LIMIT'
 
 export type GlobalErrorTranslator = (key: string, params?: Record<string, unknown>) => string | undefined
 
@@ -166,4 +167,23 @@ export function localizeTicketMinBalanceError(err: unknown, t?: TranslateFn): st
   }
 
   return translateKeyWithParams(t, 'tickets.errors.TICKET_MIN_BALANCE_REQUIRED_FALLBACK')
+}
+
+/**
+ * Localize `TICKET_DAILY_LIMIT` errors using `metadata.daily_limit` so custom
+ * daily caps (e.g. 3/day) show the configured limit rather than hardcoded "1".
+ */
+export function localizeTicketDailyLimitError(err: unknown, t?: TranslateFn): string | null {
+  if (readErrorCode(err) !== TICKET_DAILY_LIMIT) return null
+  const metadata = readErrorMetadata(err)
+  const rawLimit = metadata?.daily_limit
+  const parsedLimit = typeof rawLimit === 'number' ? rawLimit : typeof rawLimit === 'string' ? Number(rawLimit) : NaN
+  if (Number.isInteger(parsedLimit) && parsedLimit > 1) {
+    const localized = translateKeyWithParams(t, 'tickets.errors.TICKET_DAILY_LIMIT_MULTIPLE', {
+      daily_limit: parsedLimit,
+      limit: parsedLimit,
+    })
+    if (localized) return localized
+  }
+  return translateKeyWithParams(t, 'tickets.errors.TICKET_DAILY_LIMIT')
 }

@@ -13,7 +13,7 @@ import {
   localizeStepUpErrorCode,
   stepUpMarkerOf,
 } from '@/utils/stepUpErrors'
-import { localizeTicketMinBalanceError } from '@/utils/ticketErrors'
+import { localizeTicketDailyLimitError, localizeTicketMinBalanceError } from '@/utils/ticketErrors'
 import { localizePasskeyError } from '@/utils/passkeyErrors'
 import {
   isLoginForbiddenCode,
@@ -95,6 +95,7 @@ function localizeDomainErrorMessage(
 ): string {
   return (
     localizeTicketMinBalanceError(payload) ??
+    localizeTicketDailyLimitError(payload) ??
     localizePasskeyError(payload) ??
     localizeDomainSecurityError(payload) ??
     fallback
