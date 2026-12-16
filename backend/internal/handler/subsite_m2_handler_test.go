@@ -1210,8 +1210,10 @@ func TestSubsiteHandlerM2_AccountUpdateProbeIntervalsAndKeyRotationRefresh(t *te
 			service.UpstreamBillingRateSyncEnabledExtraKey: true,
 		},
 	}
+	var billingProbeCalls atomic.Int32
 	testUpstream.do = func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing") {
+			billingProbeCalls.Add(1)
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -1266,7 +1268,18 @@ func TestSubsiteHandlerM2_AccountUpdateProbeIntervalsAndKeyRotationRefresh(t *te
 	require.Equal(t, 12, accRepo.accounts[18].Extra[service.UpstreamBillingProbeIntervalMinutesExtraKey])
 	require.Equal(t, 20, accRepo.accounts[18].Extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
 
-	// 5. Rotating api_key triggers immediate background probe and updates rate multiplier from 0.3 -> 0.4.
+	// 5. Rotating api_key with skip_auto_probe=true suppresses backend background probe (frontend runs single probe).
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
+		"credentials":     map[string]any{"api_key": "test-skip-probe-key", "base_url": "https://93.184.216.34"},
+		"skip_auto_probe": true,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	h.UpdateSelfOperatedAccount(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	time.Sleep(80 * time.Millisecond)
+	require.Equal(t, int32(0), billingProbeCalls.Load(), "skip_auto_probe=true must suppress backend async probe")
+
+	// 6. Rotating api_key without skip_auto_probe triggers immediate background probe and updates rate multiplier from 0.3 -> 0.4.
 	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/accounts/18", map[string]any{
 		"credentials": map[string]any{"api_key": "test-new-key-value", "base_url": "https://93.184.216.34"},
 	}, subsite, 101)
@@ -1276,4 +1289,5 @@ func TestSubsiteHandlerM2_AccountUpdateProbeIntervalsAndKeyRotationRefresh(t *te
 	require.Eventually(t, func() bool {
 		return accRepo.accounts[18].RateMultiplier != nil && math.Abs(*accRepo.accounts[18].RateMultiplier-0.4) < 1e-9
 	}, 2*time.Second, 20*time.Millisecond, "rotating api_key must refresh rate_multiplier from 0.3 to 0.4")
+	require.GreaterOrEqual(t, billingProbeCalls.Load(), int32(1))
 }

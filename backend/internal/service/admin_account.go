@@ -1033,9 +1033,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if requestedProbeEnabledUpdate != nil {
 		account.Extra[UpstreamBillingProbeEnabledExtraKey] = *requestedProbeEnabledUpdate
+		if !*requestedProbeEnabledUpdate {
+			delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		}
 	}
 	if requestedRateSyncEnabledUpdate != nil {
 		account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *requestedRateSyncEnabledUpdate
+		if !*requestedRateSyncEnabledUpdate {
+			delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		}
 	}
 	// 影子代理恒继承母账号(由 propagateProxyToShadows 同步),不接受独立编辑——外审 B/P1;
 	// 否则要等母账号下次改 proxy 才被覆盖,期间影子会出现"有时继承、有时独立"的漂移。
@@ -1060,7 +1066,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
 			delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 		} else if upstreamBillingRateSyncEnabled(account) {
-			account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = true
+			account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC())
 		}
 	}
 	if account.Extra != nil {
@@ -1111,6 +1117,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, ErrUpstreamBillingRateSyncConflict
 		}
 		account.RateMultiplier = input.RateMultiplier
+		if account.Extra != nil {
+			delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		}
 	}
 	if input.LoadFactor != nil {
 		if *input.LoadFactor <= 0 {
@@ -1238,12 +1247,16 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, UpstreamRateGuardPauseExtraKey)
 	delete(updates, UpstreamBalancePauseExtraKey)
 	delete(updates, UpstreamBalanceAlertStateExtraKey)
+	rateIntVal, rateIntSet := 0, false
+	balIntVal, balIntSet := 0, false
 	if _, hasRateInt := updates[UpstreamBillingProbeIntervalMinutesExtraKey]; hasRateInt {
 		val, hasVal, err := parseStrictProbeIntervalExtraValue(updates[UpstreamBillingProbeIntervalMinutesExtraKey], false)
 		if err != nil {
 			return err
 		}
+		rateIntSet = true
 		if hasVal {
+			rateIntVal = val
 			updates[UpstreamBillingProbeIntervalMinutesExtraKey] = val
 		} else {
 			updates[UpstreamBillingProbeIntervalMinutesExtraKey] = nil
@@ -1254,7 +1267,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 		if err != nil {
 			return err
 		}
+		balIntSet = true
 		if hasVal {
+			balIntVal = val
 			updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey] = val
 		} else {
 			updates[UpstreamBillingProbeBalanceIntervalMinutesExtraKey] = nil
@@ -1271,6 +1286,36 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 		}
 		loadedAccount = account
 		return loadedAccount, nil
+	}
+	if rateIntSet || balIntSet {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if (rateIntVal > 0 || balIntVal > 0) && !isUpstreamBillingProbeAccount(account) {
+			return ErrUpstreamBillingProbeAccountInvalid
+		}
+		if isUpstreamBillingProbeAccount(account) && account.Extra != nil {
+			effRate := rateIntVal
+			if !rateIntSet {
+				if existing, ok := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeIntervalMinutesExtraKey); ok {
+					effRate = existing
+				}
+			}
+			effBal := balIntVal
+			if !balIntSet {
+				if existing, ok := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey); ok {
+					effBal = existing
+				}
+			}
+			if effRate > 0 || effBal > 0 {
+				if rawSnap, ok := account.Extra[UpstreamBillingProbeExtraKey]; ok && rawSnap != nil {
+					if clamped, changed := ClampUpstreamBillingProbeSnapshotDeadlines(rawSnap, effRate, effBal, time.Now().UTC()); changed {
+						updates[UpstreamBillingProbeExtraKey] = clamped
+					}
+				}
+			}
+		}
 	}
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
 		account, err := loadAccount()
@@ -1398,10 +1443,13 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
 	_, _, scoped := AccountOwnerScopeDetail(ctx)
+	extraRateInt, hasExtraRateInt := ExtractUpstreamBillingProbeIntervalOverride(input.Extra, UpstreamBillingProbeIntervalMinutesExtraKey)
+	extraBalInt, hasExtraBalInt := ExtractUpstreamBillingProbeIntervalOverride(input.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+	hasPositiveProbeInterval := (input.ProbeIntervalMinutes != nil && *input.ProbeIntervalMinutes > 0) ||
+		(input.ProbeBalanceIntervalMinutes != nil && *input.ProbeBalanceIntervalMinutes > 0) ||
+		hasExtraRateInt || hasExtraBalInt
 	var cachedTargets []*Account
-	if scoped || len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil ||
-		(input.ProbeIntervalMinutes != nil && *input.ProbeIntervalMinutes > 0) ||
-		(input.ProbeBalanceIntervalMinutes != nil && *input.ProbeBalanceIntervalMinutes > 0) {
+	if scoped || len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasPositiveProbeInterval {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1430,9 +1478,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 		result.LongContextInheritedCount = inheritedCount
 	}
-	if input.ProbeEnabled != nil ||
-		(input.ProbeIntervalMinutes != nil && *input.ProbeIntervalMinutes > 0) ||
-		(input.ProbeBalanceIntervalMinutes != nil && *input.ProbeBalanceIntervalMinutes > 0) {
+	if input.ProbeEnabled != nil || hasPositiveProbeInterval {
 		for _, accountID := range input.AccountIDs {
 			account, ok := targetsByID[accountID]
 			if !ok {
@@ -1542,6 +1588,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		repoUpdates.Extra[UpstreamBillingProbeEnabledExtraKey] = *input.ProbeEnabled
 		if !*input.ProbeEnabled {
 			repoUpdates.Extra[UpstreamBillingRateSyncEnabledExtraKey] = false
+			repoUpdates.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = nil
 		}
 	}
 	if input.ProbeIntervalMinutes != nil {
@@ -1587,6 +1634,10 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	if input.RateMultiplier != nil {
 		repoUpdates.RateMultiplier = input.RateMultiplier
+		if repoUpdates.Extra == nil {
+			repoUpdates.Extra = make(map[string]any)
+		}
+		repoUpdates.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = nil
 	}
 	if input.LoadFactor != nil {
 		if *input.LoadFactor <= 0 {
@@ -1611,6 +1662,51 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	// Scheduling intent is scoped to the explicit bulk update above.
 	ctx = accounttimer.WithoutManualIntent(ctx)
+
+	if hasPositiveProbeInterval && !(input.ProbeEnabled != nil && !*input.ProbeEnabled) &&
+		!updatesUpstreamBillingProbeIdentity(input.Credentials) && input.ProxyID == nil {
+		nowUTC := time.Now().UTC()
+		for _, account := range cachedTargets {
+			if account == nil || account.Extra == nil {
+				continue
+			}
+			rawSnap, hasSnap := account.Extra[UpstreamBillingProbeExtraKey]
+			if !hasSnap || rawSnap == nil {
+				continue
+			}
+			effRate := 0
+			switch {
+			case input.ProbeIntervalMinutes != nil:
+				effRate = *input.ProbeIntervalMinutes
+			case hasExtraRateInt:
+				effRate = extraRateInt
+			default:
+				if existing, ok := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeIntervalMinutesExtraKey); ok {
+					effRate = existing
+				}
+			}
+			effBal := 0
+			switch {
+			case input.ProbeBalanceIntervalMinutes != nil:
+				effBal = *input.ProbeBalanceIntervalMinutes
+			case hasExtraBalInt:
+				effBal = extraBalInt
+			default:
+				if existing, ok := ExtractUpstreamBillingProbeIntervalOverride(account.Extra, UpstreamBillingProbeBalanceIntervalMinutesExtraKey); ok {
+					effBal = existing
+				}
+			}
+			if effRate <= 0 && effBal <= 0 {
+				continue
+			}
+			if clamped, changed := ClampUpstreamBillingProbeSnapshotDeadlines(rawSnap, effRate, effBal, nowUTC); changed {
+				if clampErr := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{UpstreamBillingProbeExtraKey: clamped}); clampErr != nil {
+					slog.Warn("bulk update failed to clamp upstream billing probe snapshot deadlines",
+						"account_id", account.ID, "error", clampErr)
+				}
+			}
+		}
+	}
 
 	// 将 proxy 变更传播到每个目标账号的 spark 影子账号
 	if repoUpdates.ProxyID != nil {

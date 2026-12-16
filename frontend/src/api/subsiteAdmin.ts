@@ -1774,6 +1774,7 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   rate_sync_enabled?: boolean
   probe_interval_minutes?: number
   probe_balance_interval_minutes?: number
+  skip_auto_probe?: boolean
 }
 
 export interface SubsiteSelfOperatedGroupBoundAccount {

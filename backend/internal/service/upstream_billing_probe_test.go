@@ -1508,8 +1508,8 @@ func TestUpstreamBillingProbeRateSyncOverflowProducesMarshalableSnapshot(t *test
 }
 
 func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
-	t.Run("rebaseline_allows_large_jump_once_but_enforces_legal_bounds", func(t *testing.T) {
-		now := time.Now().UTC()
+	t.Run("rebaseline_allows_large_jump_once_within_ttl_and_enforces_legal_bounds", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
 		oldRate := 0.3
 		account := &Account{
 			ID:             711,
@@ -1519,20 +1519,39 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 			Extra: map[string]any{
 				UpstreamBillingProbeEnabledExtraKey:       true,
 				UpstreamBillingRateSyncEnabledExtraKey:    true,
-				UpstreamBillingRateSyncRebaselineExtraKey: true,
+				UpstreamBillingRateSyncRebaselineExtraKey: NewUpstreamBillingRateSyncRebaselineDeadline(now),
 			},
 		}
 		// Jump from 0.3x -> 2.0x (>3x ratio): without rebaseline would be rejected as spike_too_high;
-		// with rebaseline=true it must succeed once!
+		// with unexpired RFC3339 rebaseline deadline it must succeed once!
 		body := []byte(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":2.0,"resolved_rate_multiplier":2.0,"peak_rate_enabled":false,"effective_rate_multiplier":2.0,"observed_at":"2026-12-16T01:00:00Z"}`)
 		snap, syncRate := upstreamBillingRateSnapshotFromResultWithOptions(
-			account, 30, now,
+			account, 30, now.Add(time.Minute),
 			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: body},
 			oldRate, false, nil,
 		)
 		require.NotNil(t, syncRate)
 		require.InDelta(t, 2.0, *syncRate, 1e-9)
 		require.Empty(t, snap.RateSyncRejectedReason)
+
+		// Expired rebaseline deadline (past 15m TTL) must be ignored -> blocked as spike_too_high.
+		snapExpired, syncRateExpired := upstreamBillingRateSnapshotFromResultWithOptions(
+			account, 30, now.Add(UpstreamBillingRateSyncRebaselineTTL+time.Second),
+			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: body},
+			oldRate, false, nil,
+		)
+		require.Nil(t, syncRateExpired)
+		require.Equal(t, "spike_too_high", snapExpired.RateSyncRejectedReason)
+
+		// Bare boolean true without TTL must NOT bypass the delta guard.
+		account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = true
+		snapBool, syncRateBool := upstreamBillingRateSnapshotFromResultWithOptions(
+			account, 30, now,
+			upstreamBillingProbeHTTPResult{statusCode: http.StatusOK, body: body},
+			oldRate, false, nil,
+		)
+		require.Nil(t, syncRateBool)
+		require.Equal(t, "spike_too_high", snapBool.RateSyncRejectedReason)
 
 		// Without rebaseline, same jump from 0.3x -> 2.0x is blocked as spike_too_high.
 		delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
@@ -1544,8 +1563,8 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 		require.Nil(t, syncRate2)
 		require.Equal(t, "spike_too_high", snap2.RateSyncRejectedReason)
 
-		// Even WITH rebaseline=true, out-of-range (>100 or <=0) must still be rejected!
-		account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = true
+		// Even WITH active rebaseline deadline, out-of-range (>100 or <=0) must still be rejected!
+		account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = NewUpstreamBillingRateSyncRebaselineDeadline(now)
 		badBody := []byte(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":150,"resolved_rate_multiplier":150,"peak_rate_enabled":false,"effective_rate_multiplier":150,"observed_at":"2026-12-16T01:00:00Z"}`)
 		snap3, syncRate3 := upstreamBillingRateSnapshotFromResultWithOptions(
 			account, 30, now,
@@ -1583,8 +1602,8 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 		require.Equal(t, 30, rateInt)
 		require.Equal(t, 60, balInt)
 
-		// Invalid values / types are rejected.
-		for _, bad := range []any{-1, 4, 1441, 10.5, "15", true, map[string]any{}} {
+		// Invalid values / types (including float64/int64 overflow) are rejected.
+		for _, bad := range []any{-1, 4, 1441, 10.5, float64(1e20), -float64(1e20), math.NaN(), math.Inf(1), int64(1 << 40), json.Number("999999999999999999"), "15", true, map[string]any{}} {
 			m := map[string]any{UpstreamBillingProbeIntervalMinutesExtraKey: bad}
 			require.Error(t, ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(m), "bad=%#v", bad)
 		}
@@ -1605,7 +1624,7 @@ func TestUpstreamBillingProbeRebaselineAndPerAccountIntervals(t *testing.T) {
 			Extra: map[string]any{
 				UpstreamBillingProbeEnabledExtraKey:       true,
 				UpstreamBillingRateSyncEnabledExtraKey:    true,
-				UpstreamBillingRateSyncRebaselineExtraKey: true,
+				UpstreamBillingRateSyncRebaselineExtraKey: NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC()),
 			},
 		}
 		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{715: account}}

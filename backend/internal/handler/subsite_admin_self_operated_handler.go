@@ -341,6 +341,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		UpstreamProbeInterval       *int                   `json:"upstream_billing_probe_interval_minutes"`
 		ProbeBalanceIntervalMinutes *int                   `json:"probe_balance_interval_minutes"`
 		UpstreamProbeBalInterval    *int                   `json:"upstream_billing_probe_balance_interval_minutes"`
+		SkipAutoProbe               *bool                  `json:"skip_auto_probe"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -389,6 +390,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		RateSyncEnabled:             firstBool(req.RateSyncEnabled, req.UpstreamRateSyncEnabled),
 		ProbeIntervalMinutes:        firstInt(req.ProbeIntervalMinutes, req.UpstreamProbeInterval),
 		ProbeBalanceIntervalMinutes: firstInt(req.ProbeBalanceIntervalMinutes, req.UpstreamProbeBalInterval),
+		SkipAutoProbe:               req.SkipAutoProbe,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

@@ -39,11 +39,13 @@ const (
 	UpstreamBillingProbeIntervalMinutesExtraKey        = "upstream_billing_probe_interval_minutes"
 	UpstreamBillingProbeBalanceIntervalMinutesExtraKey = "upstream_billing_probe_balance_interval_minutes"
 	// UpstreamBillingRateSyncRebaselineExtraKey is a server-managed one-shot marker
-	// set when an authenticated operator rotates credentials/origin while rate sync
-	// is enabled. It lets the first successful rate probe re-baseline from the old
+	// (RFC3339 expiry timestamp) set when an authenticated operator rotates
+	// credentials/origin while rate sync is enabled. It lets the first deterministic
+	// rate probe within UpstreamBillingRateSyncRebaselineTTL re-baseline from the old
 	// key's rate without tripping the relative delta guard (legal (0, 100] bounds
-	// still strictly apply), and is atomically cleared on write-back.
+	// still strictly apply), and is atomically cleared on write-back or manual edit.
 	UpstreamBillingRateSyncRebaselineExtraKey = "upstream_billing_rate_sync_rebaseline"
+	UpstreamBillingRateSyncRebaselineTTL      = 15 * time.Minute
 
 	upstreamBillingProbeDefaultIntervalMinutes = 30
 	upstreamBillingProbeMinIntervalMinutes     = 5
@@ -413,15 +415,18 @@ func parseStrictProbeIntervalExtraValue(raw any, isBalance bool) (int, bool, err
 	case int32:
 		parsed = int(v)
 	case int64:
+		if v < 0 || v > int64(upstreamBillingProbeMaxIntervalMinutes) {
+			return 0, false, probeIntervalValidationErr(isBalance)
+		}
 		parsed = int(v)
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 0 || v > float64(upstreamBillingProbeMaxIntervalMinutes) {
 			return 0, false, probeIntervalValidationErr(isBalance)
 		}
 		parsed = int(v)
 	case json.Number:
 		i, err := v.Int64()
-		if err != nil {
+		if err != nil || i < 0 || i > int64(upstreamBillingProbeMaxIntervalMinutes) {
 			return 0, false, probeIntervalValidationErr(isBalance)
 		}
 		parsed = int(i)
@@ -591,12 +596,44 @@ func ClampUpstreamBillingProbeSnapshotDeadlines(rawSnapshot any, rateMinutes, ba
 	return &snap, true
 }
 
-func upstreamBillingRateSyncRebaselinePending(account *Account) bool {
-	if account == nil || account.Extra == nil {
+// NewUpstreamBillingRateSyncRebaselineDeadline creates the bounded RFC3339 expiry
+// stored under UpstreamBillingRateSyncRebaselineExtraKey when credentials rotate.
+func NewUpstreamBillingRateSyncRebaselineDeadline(now time.Time) string {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now.UTC().Add(UpstreamBillingRateSyncRebaselineTTL).Format(time.RFC3339)
+}
+
+// UpstreamBillingRateSyncRebaselinePendingAt returns true only when extra carries
+// a valid, unexpired RFC3339 rebaseline deadline relative to now.
+func UpstreamBillingRateSyncRebaselinePendingAt(extra map[string]any, now time.Time) bool {
+	if extra == nil {
 		return false
 	}
-	v, ok := account.Extra[UpstreamBillingRateSyncRebaselineExtraKey].(bool)
-	return ok && v
+	raw, ok := extra[UpstreamBillingRateSyncRebaselineExtraKey].(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	deadline, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now.UTC().Before(deadline)
+}
+
+func upstreamBillingRateSyncRebaselinePending(account *Account, now time.Time) bool {
+	if account == nil {
+		return false
+	}
+	return UpstreamBillingRateSyncRebaselinePendingAt(account.Extra, now)
 }
 
 // UpstreamBillingProbeService discovers a remote Sub2API billing snapshot.
@@ -2797,7 +2834,7 @@ func upstreamBillingRateSnapshotFromResultWithOptionsAndMode(
 	// 指数退避——探测本身成功了，原始声明照常存进快照供展示。
 	var syncRate *float64
 	if upstreamBillingRateSyncEnabled(account) {
-		allowRebaseline := upstreamBillingRateSyncRebaselinePending(account)
+		allowRebaseline := upstreamBillingRateSyncRebaselinePending(account, now)
 		if value, rejectReason, declaredRounded, valid := validateUpstreamBillingProbeSyncRateWithRebaseline(data, previousRate, allowAnomalyOverride, allowRebaseline, expectedRateMultiplier); valid {
 			syncRate = &value
 			snapshot.SyncedRateMultiplier = &value

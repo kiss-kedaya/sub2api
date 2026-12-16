@@ -67,6 +67,7 @@ type SubsiteSelfOperatedAccountUpdateInput struct {
 	RateSyncEnabled             *bool
 	ProbeIntervalMinutes        *int
 	ProbeBalanceIntervalMinutes *int
+	SkipAutoProbe               *bool
 }
 
 type SubsiteSelfOperatedAccountBatchUpdateFields struct {
@@ -1205,7 +1206,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			requestedProbeEnabledUpdate = &disabled
 			requestedRateSyncEnabledUpdate = &disabled
 		} else if upstreamBillingRateSyncEnabled(account) {
-			account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = true
+			account.Extra[UpstreamBillingRateSyncRebaselineExtraKey] = NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC())
 		}
 	}
 	if account.Extra != nil {
@@ -1236,6 +1237,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, ErrUpstreamBillingRateSyncConflict
 		}
 		account.RateMultiplier = input.RateMultiplier
+		if account.Extra != nil {
+			delete(account.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		}
 	}
 	if input.LoadFactor != nil {
 		account.LoadFactor = input.LoadFactor
@@ -1321,7 +1325,8 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
 	if s.upstreamBillingProbeSvc != nil {
-		shouldAutoProbe := ShouldAutoProbeAccountAfterUpdate(account) && (probeIdentityChanged || originsChanged ||
+		skipAutoProbe := input.SkipAutoProbe != nil && *input.SkipAutoProbe
+		shouldAutoProbe := !skipAutoProbe && ShouldAutoProbeAccountAfterUpdate(account) && (probeIdentityChanged || originsChanged ||
 			(!previousRateSyncEnabled && upstreamBillingRateSyncEnabled(account)) ||
 			(!previousProbeEnabled && upstreamBillingProbeEnabled(account)))
 		if shouldAutoProbe {
@@ -1934,6 +1939,9 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			if fields.RateMultiplier != nil {
 				rm := *fields.RateMultiplier
 				acc.RateMultiplier = &rm
+				if acc.Extra != nil {
+					delete(acc.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+				}
 			}
 			if fields.Concurrency != nil {
 				acc.Concurrency = *fields.Concurrency
@@ -1961,10 +1969,14 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 					acc.Extra[UpstreamBillingProbeEnabledExtraKey] = *effectiveProbeEnabled
 					if !*effectiveProbeEnabled {
 						delete(acc.Extra, UpstreamBalanceAlertStateExtraKey)
+						delete(acc.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
 					}
 				}
 				if effectiveRateSyncEnabled != nil {
 					acc.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *effectiveRateSyncEnabled
+					if !*effectiveRateSyncEnabled {
+						delete(acc.Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+					}
 				}
 				if fields.ProbeIntervalMinutes != nil {
 					if *fields.ProbeIntervalMinutes == 0 {

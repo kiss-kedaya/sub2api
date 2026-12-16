@@ -2196,6 +2196,7 @@ export interface UpdateAccountRequest {
   upstream_billing_rate_sync_enabled?: boolean
   upstream_billing_probe_interval_minutes?: number
   upstream_billing_probe_balance_interval_minutes?: number
+  skip_auto_probe?: boolean
   confirm_mixed_channel_risk?: boolean
 }
 

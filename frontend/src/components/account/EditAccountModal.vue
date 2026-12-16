@@ -3379,14 +3379,17 @@ const submitUpdateAccount = async (
 ) => {
   submitting.value = true
   try {
-    const payloadToSend = formCaps.value.allowProxy ? updatePayload : (() => {
-      const cloned = { ...updatePayload }
-      delete cloned.proxy_id
-      return cloned
-    })()
+    const willProbeFromClient = shouldProbeAfterUpdate && Boolean(activeAdapter.value.probeUpstreamBilling)
+    const payloadToSend: Record<string, unknown> = {
+      ...updatePayload,
+      ...(willProbeFromClient ? { skip_auto_probe: true } : {}),
+    }
+    if (!formCaps.value.allowProxy) {
+      delete payloadToSend.proxy_id
+    }
     let updatedAccount = await activeAdapter.value.updateAccount(accountID, withAntigravityConfirmFlag(payloadToSend))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
-    if (shouldProbeAfterUpdate && activeAdapter.value.probeUpstreamBilling) {
+    if (willProbeFromClient && activeAdapter.value.probeUpstreamBilling) {
       try {
         const probeResult = await activeAdapter.value.probeUpstreamBilling(accountID)
         const snapshot = probeResult && typeof probeResult === 'object' ? probeResult.snapshot : undefined

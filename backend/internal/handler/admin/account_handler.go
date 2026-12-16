@@ -180,6 +180,7 @@ type UpdateAccountRequest struct {
 	RateSyncEnabled             *bool          `json:"upstream_billing_rate_sync_enabled"`
 	ProbeIntervalMinutes        *int           `json:"upstream_billing_probe_interval_minutes"`
 	ProbeBalanceIntervalMinutes *int           `json:"upstream_billing_probe_balance_interval_minutes"`
+	SkipAutoProbe               *bool          `json:"skip_auto_probe"`
 	ConfirmMixedChannelRisk     *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
@@ -1455,7 +1456,8 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		}
 	}
 	if h.upstreamBillingProbe != nil {
-		shouldAutoProbe := service.ShouldAutoProbeAccountAfterUpdate(account) &&
+		skipAutoProbe := req.SkipAutoProbe != nil && *req.SkipAutoProbe
+		shouldAutoProbe := !skipAutoProbe && service.ShouldAutoProbeAccountAfterUpdate(account) &&
 			accountProbeRefreshNeededAfterUpdate(existingBeforeUpdate, account, req.Credentials, req.ProxyID, req.ProbeEnabled, req.RateSyncEnabled)
 		if shouldAutoProbe {
 			h.upstreamBillingProbe.ScheduleAccountProbeAsync(accountID)

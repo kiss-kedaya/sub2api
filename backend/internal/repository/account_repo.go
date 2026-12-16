@@ -900,7 +900,7 @@ func (r *accountRepository) updateLockedAccount(
 	if err := validateAccountInput(account); err != nil {
 		return nil, err
 	}
-	extra, balancePauseCleared, err := lockAndMergeAccountProbeExtraDetailed(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled)
+	extra, balancePauseCleared, err := lockAndMergeAccountProbeExtraWithOptions(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled, explicitRateMultiplier != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1069,6 +1069,17 @@ func lockAndMergeAccountProbeExtraDetailed(
 	account *service.Account,
 	explicitProbeEnabled *bool,
 	explicitRateSyncEnabled *bool,
+) (map[string]any, bool, error) {
+	return lockAndMergeAccountProbeExtraWithOptions(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled, false)
+}
+
+func lockAndMergeAccountProbeExtraWithOptions(
+	ctx context.Context,
+	client *dbent.Client,
+	account *service.Account,
+	explicitProbeEnabled *bool,
+	explicitRateSyncEnabled *bool,
+	manualRateEdit bool,
 ) (map[string]any, bool, error) {
 	credentials, err := credentialsCASParam(account.Credentials)
 	if err != nil {
@@ -1278,6 +1289,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 	}
 	probeExplicitlyDisabled := probeEnabledPresent && !probeEnabled
 	extraOriginsUnchanged := !service.UpstreamExtraOriginsChanged(currentExtra, extra)
+	nowUTC := time.Now().UTC()
 	if identityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, false, err
@@ -1287,20 +1299,18 @@ func lockAndMergeAccountProbeExtraDetailed(
 			prevBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(currentExtra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
 			nextBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
 			if (nextRateInt != prevRateInt || nextBalInt != prevBalInt) && (nextRateInt > 0 || nextBalInt > 0) {
-				if clamped, changed := service.ClampUpstreamBillingProbeSnapshotDeadlines(snapshot, nextRateInt, nextBalInt, time.Now().UTC()); changed {
+				if clamped, changed := service.ClampUpstreamBillingProbeSnapshotDeadlines(snapshot, nextRateInt, nextBalInt, nowUTC); changed {
 					snapshot = clamped
 				}
 			}
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
 		}
-		if probeAccount && rateSyncEnabled {
-			if pending, ok := currentExtra[service.UpstreamBillingRateSyncRebaselineExtraKey].(bool); ok && pending {
-				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
-			}
+		if probeAccount && rateSyncEnabled && !manualRateEdit && service.UpstreamBillingRateSyncRebaselinePendingAt(currentExtra, nowUTC) {
+			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = currentExtra[service.UpstreamBillingRateSyncRebaselineExtraKey]
 		}
 	} else {
-		if probeAccount && rateSyncEnabled && (!identityUnchanged || !extraOriginsUnchanged) {
-			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+		if probeAccount && rateSyncEnabled && !manualRateEdit && (!identityUnchanged || !extraOriginsUnchanged) {
+			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(nowUTC)
 		}
 	}
 	// Rotating credentials/origin or disabling billing probe invalidates any
@@ -1620,7 +1630,7 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 			probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
 			syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
 			if probeOn && syncOn {
-				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC())
 			}
 		}
 	}
@@ -4170,6 +4180,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 
 	clearProbeSnapshot := upstreamBillingProbeExplicitlyDisabled(updates) || upstreamBillingProbeSnapshotClearRequested(updates)
 	clearBalanceAlertState := clearProbeSnapshot || service.UpstreamBalanceAlertExplicitlyDisabled(updates)
+	clearRebaseline := clearProbeSnapshot || upstreamBillingRateSyncExplicitlyDisabled(updates) || upstreamBillingRateSyncRebaselineClearRequested(updates)
 	durableSchedulerChange := shouldEnqueueSchedulerOutboxForExtraUpdates(updates) || clearProbeSnapshot
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
@@ -4193,6 +4204,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	}
 	if clearBalanceAlertState {
 		extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
+	}
+	if clearRebaseline {
+		extraExpression = "(" + extraExpression + ") - 'upstream_billing_rate_sync_rebaseline'"
 	}
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -4329,14 +4343,18 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 		proxyID = *account.ProxyID
 	}
 	expectedRateMultiplier := account.BillingRateMultiplier()
+	clearRebaseline := rateMultiplier != nil ||
+		(snapshot != nil && (snapshot.Status == service.UpstreamBillingProbeStatusOK ||
+			snapshot.Status == service.UpstreamBillingProbeStatusUnsupported ||
+			strings.TrimSpace(snapshot.RateSyncRejectedReason) != ""))
+	extraSetSQL := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
+	if clearRebaseline {
+		extraSetSQL = "(COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb"
+	}
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
-			extra = CASE
-				WHEN $10::numeric IS NOT NULL
-				THEN (COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb
-				ELSE COALESCE(extra, '{}'::jsonb) || $1::jsonb
-			END,
+			extra = `+extraSetSQL+`,
 			rate_multiplier = CASE
 				WHEN $10::numeric IS NOT NULL
 					AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
@@ -4531,6 +4549,16 @@ func upstreamBillingProbeExplicitlyDisabled(extra map[string]any) bool {
 
 func upstreamBillingProbeSnapshotClearRequested(extra map[string]any) bool {
 	value, ok := extra[service.UpstreamBillingProbeExtraKey]
+	return ok && value == nil
+}
+
+func upstreamBillingRateSyncExplicitlyDisabled(extra map[string]any) bool {
+	enabled, ok := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+	return ok && !enabled
+}
+
+func upstreamBillingRateSyncRebaselineClearRequested(extra map[string]any) bool {
+	value, ok := extra[service.UpstreamBillingRateSyncRebaselineExtraKey]
 	return ok && value == nil
 }
 
@@ -4733,7 +4761,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
 				syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
 				if probeOn && syncOn {
-					extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = true
+					extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(nowUTC)
 				}
 				if preservedAlertState != nil {
 					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
@@ -5009,6 +5037,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_balance_alert_state'"
 			} else if service.UpstreamBalanceAlertExplicitlyDisabled(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
+			}
+			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) ||
+				upstreamBillingRateSyncExplicitlyDisabled(updates.Extra) ||
+				upstreamBillingRateSyncRebaselineClearRequested(updates.Extra) ||
+				updates.RateMultiplier != nil {
+				extraExpression = "(" + extraExpression + ") - 'upstream_billing_rate_sync_rebaseline'"
 			}
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"

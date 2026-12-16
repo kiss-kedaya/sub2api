@@ -2573,6 +2573,7 @@ describe('EditAccountModal section nav', () => {
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_interval_minutes).toBe(15)
     expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_balance_interval_minutes).toBe(45)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.skip_auto_probe).toBe(true)
     expect(probeUpstreamBillingMock).toHaveBeenCalledTimes(1)
     expect(probeUpstreamBillingMock).toHaveBeenCalledWith(42)
 

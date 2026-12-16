@@ -419,6 +419,9 @@ function normalizeUpdatePayload(payload: Record<string, unknown>): UpdateSubsite
   if (probeBalanceIntervalMinutes !== undefined) {
     out.probe_balance_interval_minutes = probeBalanceIntervalMinutes
   }
+  if (typeof payload.skip_auto_probe === 'boolean') {
+    out.skip_auto_probe = payload.skip_auto_probe
+  }
   return out
 }
 
