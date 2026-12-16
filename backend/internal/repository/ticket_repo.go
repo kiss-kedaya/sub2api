@@ -227,18 +227,23 @@ func (r *ticketRepository) Stats(ctx context.Context, actor service.TicketActor)
 		return s, nil
 	}
 
-	var next time.Time
+	var (
+		todayCreated int
+		next         time.Time
+	)
 	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE t.status = 'open'), COUNT(*) FILTER (WHERE t.status = 'in_progress'),
 		COUNT(*) FILTER (WHERE t.status = 'waiting_user'), COUNT(*) FILTER (WHERE t.status = 'resolved'),
 		COUNT(*) FILTER (WHERE t.status = 'closed'),
 		COUNT(*) FILTER (WHERE `+ticketHasUnread(actor)+`),
-		COUNT(*) FILTER (WHERE t.creation_day = (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date) = 0,
+		COUNT(*) FILTER (WHERE t.creation_day = (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date),
 		(((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
-		FROM support_tickets t WHERE `+where, args...).Scan(&s.Total, &s.Open, &s.InProgress, &s.WaitingUser, &s.Resolved, &s.Closed, &s.Unread, &s.CanCreate, &next)
+		FROM support_tickets t WHERE `+where, args...).Scan(&s.Total, &s.Open, &s.InProgress, &s.WaitingUser, &s.Resolved, &s.Closed, &s.Unread, &todayCreated, &next)
 	if err != nil {
 		return nil, err
 	}
+	s.TodayCreated = todayCreated
+	s.CanCreate = todayCreated == 0
 	if !s.CanCreate {
 		next = next.UTC()
 		s.NextCreateAt = &next
@@ -549,13 +554,19 @@ func (r *ticketRepository) Create(ctx context.Context, actor service.TicketActor
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		var used bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM support_tickets WHERE user_id = $1
-			AND creation_day = (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)`, actor.UserID).Scan(&used); err != nil {
-			return err
+		dailyLimit := service.DefaultTicketDailyLimit
+		if in.DailyLimit != nil {
+			dailyLimit = *in.DailyLimit
 		}
-		if used {
-			return service.ErrTicketDailyLimit
+		if dailyLimit > 0 {
+			var todayCount int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_tickets WHERE user_id = $1
+				AND creation_day = (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date`, actor.UserID).Scan(&todayCount); err != nil {
+				return err
+			}
+			if todayCount >= dailyLimit {
+				return service.TicketDailyLimitError(dailyLimit, todayCount)
+			}
 		}
 		if err := ticketTakeRate(ctx, tx, actor, "create"); err != nil {
 			return err
@@ -565,7 +576,7 @@ func (r *ticketRepository) Create(ctx context.Context, actor service.TicketActor
 		if err != nil {
 			var conflict *pq.Error
 			if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.Constraint == "support_tickets_user_day_unique" {
-				return service.ErrTicketDailyLimit
+				return service.TicketDailyLimitError(dailyLimit, dailyLimit)
 			}
 			return err
 		}

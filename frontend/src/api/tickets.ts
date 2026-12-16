@@ -103,6 +103,8 @@ export interface TicketDetail {
 export type TicketStats = Record<TicketStatus | 'total' | 'unread', number> & {
   can_create?: boolean
   next_create_at?: string | null
+  daily_limit?: number
+  today_created?: number
   min_create_balance?: number
   current_balance?: number
   balance_insufficient?: boolean

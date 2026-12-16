@@ -695,3 +695,140 @@ func TestBulkUpdateOpenAITierAddressChange(t *testing.T) {
 		}
 	}
 }
+
+func TestLockAndMergeAccountProbeExtraRebaselineAndIntervalClamp(t *testing.T) {
+	t.Run("credential rotation sets rebaseline when rate sync is enabled and strips forged client flag on unchanged edit", func(t *testing.T) {
+		for _, unchanged := range []bool{true, false} {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+				WithArgs(int64(51), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-rotated"}), nil).
+				WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+					AddRow(unchanged, false, true, []byte(`true`), []byte(`true`), []byte(`{"status":"ok"}`), nil, nil, nil, []byte(`{}`), nil, false, ""))
+
+			account := &service.Account{
+				ID:          51,
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key-rotated"},
+				Extra: map[string]any{
+					// Client attempting to forge rebaseline on an ordinary edit must have it stripped.
+					service.UpstreamBillingRateSyncRebaselineExtraKey: true,
+				},
+			}
+			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+			require.NoError(t, err)
+			if unchanged {
+				require.NotContains(t, got, service.UpstreamBillingRateSyncRebaselineExtraKey)
+			} else {
+				deadlineStr, ok := got[service.UpstreamBillingRateSyncRebaselineExtraKey].(string)
+				require.True(t, ok, "rebaseline marker must be an RFC3339 deadline string")
+				deadline, parseErr := time.Parse(time.RFC3339, deadlineStr)
+				require.NoError(t, parseErr)
+				require.WithinDuration(t, time.Now().UTC().Add(service.UpstreamBillingRateSyncRebaselineTTL), deadline, 30*time.Second)
+				require.NotContains(t, got, service.UpstreamBillingProbeExtraKey)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		}
+	})
+
+	t.Run("manual rate edit and expired deadline both drop pending rebaseline", func(t *testing.T) {
+		activeDeadline := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)
+		expiredDeadline := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+		for _, tc := range []struct {
+			name           string
+			currentExtra   string
+			manualRateEdit bool
+			wantPreserved  bool
+		}{
+			{
+				name:           "unexpired preserved on ordinary edit",
+				currentExtra:   `{"upstream_billing_rate_sync_rebaseline":"` + activeDeadline + `"}`,
+				manualRateEdit: false,
+				wantPreserved:  true,
+			},
+			{
+				name:           "unexpired cleared on manual rate edit",
+				currentExtra:   `{"upstream_billing_rate_sync_rebaseline":"` + activeDeadline + `"}`,
+				manualRateEdit: true,
+				wantPreserved:  false,
+			},
+			{
+				name:           "expired dropped on ordinary edit",
+				currentExtra:   `{"upstream_billing_rate_sync_rebaseline":"` + expiredDeadline + `"}`,
+				manualRateEdit: false,
+				wantPreserved:  false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				db, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = db.Close() })
+				client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+				t.Cleanup(func() { _ = client.Close() })
+
+				mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+					WithArgs(int64(53), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-same"}), nil).
+					WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+						AddRow(true, false, true, []byte(`true`), []byte(`true`), nil, nil, nil, nil, []byte(tc.currentExtra), nil, false, ""))
+
+				account := &service.Account{
+					ID:          53,
+					Platform:    service.PlatformOpenAI,
+					Type:        service.AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "test-key-same"},
+				}
+				got, _, err := lockAndMergeAccountProbeExtraWithOptions(context.Background(), client, account, nil, nil, tc.manualRateEdit)
+				require.NoError(t, err)
+				if tc.wantPreserved {
+					require.Equal(t, activeDeadline, got[service.UpstreamBillingRateSyncRebaselineExtraKey])
+				} else {
+					require.NotContains(t, got, service.UpstreamBillingRateSyncRebaselineExtraKey)
+				}
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		}
+	})
+
+	t.Run("shortening per-account probe interval clamps future next_probe_at deadline", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+
+		farFuture := time.Now().UTC().Add(3 * time.Hour).Format(time.RFC3339)
+		snapJSON := []byte(`{"status":"ok","next_probe_at":"` + farFuture + `","balance":{"status":"ok","next_probe_at":"` + farFuture + `"}}`)
+
+		mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+			WithArgs(int64(52), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-same"}), nil).
+			WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+				AddRow(true, false, true, []byte(`true`), []byte(`false`), snapJSON, nil, nil, nil, []byte(`{}`), nil, false, ""))
+
+		account := &service.Account{
+			ID:          52,
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key-same"},
+			Extra: map[string]any{
+				service.UpstreamBillingProbeIntervalMinutesExtraKey:        10,
+				service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey: 15,
+			},
+		}
+		got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, 10, got[service.UpstreamBillingProbeIntervalMinutesExtraKey])
+		require.Equal(t, 15, got[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+		snapObj, ok := got[service.UpstreamBillingProbeExtraKey].(*service.UpstreamBillingProbeSnapshot)
+		require.True(t, ok)
+		require.WithinDuration(t, time.Now().UTC().Add(10*time.Minute), snapObj.NextProbeAt, 15*time.Second)
+		require.NotNil(t, snapObj.Balance)
+		require.NotNil(t, snapObj.Balance.NextProbeAt)
+		require.WithinDuration(t, time.Now().UTC().Add(15*time.Minute), *snapObj.Balance.NextProbeAt, 15*time.Second)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

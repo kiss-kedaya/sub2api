@@ -3,12 +3,14 @@ import { i18n } from '@/i18n'
 import zhTickets from '@/i18n/locales/zh/tickets'
 import enTickets from '@/i18n/locales/en/tickets'
 import {
+  TICKET_DAILY_LIMIT,
   TICKET_MIN_BALANCE_REQUIRED,
   extractApiErrorCode,
   extractApiErrorMessage,
   extractApiErrorMetadata,
   extractI18nErrorMessage,
   formatTicketBalanceAmount,
+  localizeTicketDailyLimitError,
   localizeTicketMinBalanceError,
   parseTicketBalanceNumber,
 } from '../apiError'
@@ -125,5 +127,21 @@ describe('TICKET_MIN_BALANCE_REQUIRED error localization', () => {
       expect(message).not.toContain('{min_balance}')
       expect(message).not.toContain('{amount}')
     }
+  })
+
+  it.each([
+    ['zh', '今日新建工单已达上限（每日最多 3 条），请在北京时间明天零点后再新建；已有工单可继续回复'],
+    ['en', 'Daily new ticket limit reached (up to 3 per day). Try again after midnight (UTC+8) or reply to an existing ticket.'],
+  ] as const)('localizes %s TICKET_DAILY_LIMIT with custom daily_limit metadata (#1231)', (lang, expected) => {
+    i18n.global.locale.value = lang
+    const err = {
+      status: 409,
+      code: 409,
+      reason: TICKET_DAILY_LIMIT,
+      message: 'raw backend text',
+      metadata: { daily_limit: '3', today_created: '3' },
+    }
+    expect(localizeTicketDailyLimitError(err)).toBe(expected)
+    expect(extractApiErrorMessage(err, 'fallback')).toBe(expected)
   })
 })

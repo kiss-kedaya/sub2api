@@ -96,6 +96,7 @@
     "PUT /subsite-admin/self-operated/proxies/${id} :: src/api/subsiteAdmin.ts#updateSelfOperatedProxy",
     "PUT /subsite-admin/self-operated/scheduled-test-plans/${id} :: src/api/subsiteAdmin.ts#updateSelfOperatedScheduledTestPlan",
     "PUT /subsite-admin/payout-account :: src/api/subsiteAdmin.ts#updateSubsitePayoutAccount",
+    "PUT /subsite-admin/tickets/settings :: src/api/subsiteAdmin.ts#updateTicketSettings",
     "PUT /subsite-admin/tickets/${id}/status :: src/api/subsiteAdmin.ts#updateTicketStatus",
     "PUT /subsite-admin/users/${id}/allowed-groups :: src/api/subsiteAdmin.ts#updateUserAllowedGroups",
     "PUT /subsite-admin/users/${id}/balance-disabled :: src/api/subsiteAdmin.ts#updateUserBalanceDisabled",

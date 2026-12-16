@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
@@ -187,6 +188,45 @@ func TestUpdateAccountPreservesManagedUpstreamBillingProbeStateForUnrelatedEdit(
 	require.Equal(t, true, updated.Extra[UpstreamBillingRateSyncEnabledExtraKey])
 	require.Contains(t, updated.Extra, UpstreamBillingProbeExtraKey)
 	require.Equal(t, "value", updated.Extra["custom"])
+}
+
+func TestUpdateAccountPreservesCustomProbeIntervalsOnOrdinaryEdit(t *testing.T) {
+	accountID := int64(111)
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+		accountID: {
+			ID:       accountID,
+			Name:     "old-name",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey:                true,
+				UpstreamBillingProbeIntervalMinutesExtraKey:        15,
+				UpstreamBillingProbeBalanceIntervalMinutesExtraKey: 45,
+			},
+		},
+	}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	// Ordinary rename submitting extra without interval keys (as EditAccountModal does) must preserve 15/45.
+	updated, err := svc.UpdateAccount(context.Background(), accountID, &UpdateAccountInput{
+		Name:  "new-name",
+		Extra: map[string]any{"custom": "keep"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "new-name", updated.Name)
+	require.Equal(t, 15, updated.Extra[UpstreamBillingProbeIntervalMinutesExtraKey])
+	require.Equal(t, 45, updated.Extra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
+
+	// Explicit 0 clears the rate interval while keeping the balance interval intact.
+	zero := 0
+	cleared, err := svc.UpdateAccount(context.Background(), accountID, &UpdateAccountInput{
+		Extra:                map[string]any{"custom": "keep"},
+		ProbeIntervalMinutes: &zero,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, cleared.Extra, UpstreamBillingProbeIntervalMinutesExtraKey)
+	require.Equal(t, 45, cleared.Extra[UpstreamBillingProbeBalanceIntervalMinutesExtraKey])
 }
 
 func TestUpdateAccountPreservesGrokBillingSnapshotForUnrelatedEdit(t *testing.T) {
@@ -748,4 +788,103 @@ func TestBulkUpdateAccountsKeepsProbeSnapshotForUnrelatedCredentials(t *testing.
 	require.NoError(t, err)
 	require.Len(t, repo.bulkUpdates, 1)
 	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamBillingProbeExtraKey)
+}
+
+func TestUpdateAccountExtraValidatesProbeIntervalAccountTypeAndClampsSnapshot(t *testing.T) {
+	farFuture := time.Now().UTC().Add(3 * time.Hour)
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+		1: {
+			ID:       1,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+		},
+		2: {
+			ID:       2,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:      UpstreamBillingProbeStatusOK,
+					NextProbeAt: farFuture,
+				},
+			},
+		},
+	}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	// OAuth account cannot set a positive probe interval override via raw UpdateAccountExtra.
+	err := svc.UpdateAccountExtra(context.Background(), 1, map[string]any{
+		UpstreamBillingProbeIntervalMinutesExtraKey: 10,
+	})
+	require.ErrorIs(t, err, ErrUpstreamBillingProbeAccountInvalid)
+
+	// API-key account succeeds and clamps its far-future next_probe_at deadline.
+	err = svc.UpdateAccountExtra(context.Background(), 2, map[string]any{
+		UpstreamBillingProbeIntervalMinutesExtraKey: 10,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 10, repo.accounts[2].Extra[UpstreamBillingProbeIntervalMinutesExtraKey])
+	clampedSnap, ok := repo.accounts[2].Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot)
+	require.True(t, ok)
+	require.WithinDuration(t, time.Now().UTC().Add(10*time.Minute), clampedSnap.NextProbeAt, 20*time.Second)
+}
+
+func TestBulkUpdateAccountsHardensRawExtraIntervalsAndClearsRebaseline(t *testing.T) {
+	farFuture := time.Now().UTC().Add(3 * time.Hour)
+	t.Run("raw extra interval rejected on non-apikey target", func(t *testing.T) {
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		}}
+		_, err := (&adminServiceImpl{accountRepo: repo}).BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+			AccountIDs: []int64{1, 2},
+			Extra:      map[string]any{UpstreamBillingProbeIntervalMinutesExtraKey: 15},
+		})
+		require.ErrorIs(t, err, ErrUpstreamBillingProbeAccountInvalid)
+		require.Empty(t, repo.bulkUpdates)
+	})
+
+	t.Run("bulk shortening probe interval clamps existing snapshot deadlines", func(t *testing.T) {
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+			10: {
+				ID:       10,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+						Status:      UpstreamBillingProbeStatusOK,
+						NextProbeAt: farFuture,
+					},
+				},
+			},
+		}}
+		interval := 12
+		res, err := (&adminServiceImpl{accountRepo: repo}).BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+			AccountIDs:           []int64{10},
+			ProbeIntervalMinutes: &interval,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Success)
+		clampedSnap, ok := repo.accounts[10].Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot)
+		require.True(t, ok)
+		require.WithinDuration(t, time.Now().UTC().Add(12*time.Minute), clampedSnap.NextProbeAt, 20*time.Second)
+	})
+
+	t.Run("bulk disabling probe clears rebaseline marker", func(t *testing.T) {
+		disabled := false
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{
+			11: {ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		}}
+		res, err := (&adminServiceImpl{accountRepo: repo}).BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+			AccountIDs:   []int64{11},
+			ProbeEnabled: &disabled,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Success)
+		require.Len(t, repo.bulkUpdates, 1)
+		require.Contains(t, repo.bulkUpdates[0].Extra, UpstreamBillingRateSyncRebaselineExtraKey)
+		require.Nil(t, repo.bulkUpdates[0].Extra[UpstreamBillingRateSyncRebaselineExtraKey])
+	})
 }

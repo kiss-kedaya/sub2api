@@ -83,10 +83,29 @@
               {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
             </label>
             <Select
-              v-model="newForm.cron_expression"
+              :model-value="intervalSelectValue(newForm)"
               :options="intervalOptionsFor(newForm.quality_check_enabled)"
               :searchable="false"
+              data-testid="subsite-scheduled-create-interval-select"
+              @update:model-value="(val) => onIntervalSelectChange(newForm, String(val ?? ''))"
             />
+            <div v-if="isCustomIntervalSelected(newForm)" class="mt-2 space-y-1">
+              <UInput
+                v-model="newForm.cron_expression"
+                class="w-full font-mono text-xs"
+                :placeholder="newForm.quality_check_enabled ? '0 */3 * * *' : '*/20 * * * *'"
+                data-testid="subsite-scheduled-create-custom-cron-input"
+              />
+              <p class="text-[11px] text-muted">
+                {{
+                  t(
+                    newForm.quality_check_enabled
+                      ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
+                      : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
+                  )
+                }}
+              </p>
+            </div>
           </div>
           <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
             <label class="mb-1 block text-xs font-medium text-muted">
@@ -364,10 +383,29 @@
                   {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
                 </label>
                 <Select
-                  v-model="editForm.cron_expression"
+                  :model-value="intervalSelectValue(editForm)"
                   :options="intervalOptionsFor(editForm.quality_check_enabled)"
                   :searchable="false"
+                  data-testid="subsite-scheduled-edit-interval-select"
+                  @update:model-value="(val) => onIntervalSelectChange(editForm, String(val ?? ''))"
                 />
+                <div v-if="isCustomIntervalSelected(editForm)" class="mt-2 space-y-1">
+                  <UInput
+                    v-model="editForm.cron_expression"
+                    class="w-full font-mono text-xs"
+                    :placeholder="editForm.quality_check_enabled ? '0 */3 * * *' : '*/20 * * * *'"
+                    data-testid="subsite-scheduled-edit-custom-cron-input"
+                  />
+                  <p class="text-[11px] text-muted">
+                    {{
+                      t(
+                        editForm.quality_check_enabled
+                          ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
+                          : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
+                      )
+                    }}
+                  </p>
+                </div>
               </div>
               <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
                 <label class="mb-1 block text-xs font-medium text-muted">
@@ -736,25 +774,66 @@ const newQualityHint = computed(() => {
 
 const protocolOptions = ['auto', 'chat', 'anthropic', 'openai'].map((value) => ({ value, label: value }))
 
+const CUSTOM_INTERVAL_SENTINEL = '__custom__'
+
 const qualityIntervalPresets = computed(() => [
   { value: '*/30 * * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every30m') },
   { value: '0 * * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every1h') },
   { value: '0 */2 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every2h') },
+  { value: '0 */3 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every3h') },
+  { value: '0 */4 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every4h') },
   { value: '0 */6 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every6h') },
+  { value: '0 */8 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every8h') },
   { value: '0 */12 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every12h') },
   { value: '0 9 * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every24h') },
 ])
 
-function intervalOptionsFor(qualityEnabled: boolean) {
+function presetOptionsFor(qualityEnabled: boolean) {
   if (qualityEnabled) return qualityIntervalPresets.value
   return [
     { value: '*/15 * * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every15m') },
+    { value: '*/20 * * * *', label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.every20m') },
     ...qualityIntervalPresets.value,
   ]
 }
 
+function intervalOptionsFor(qualityEnabled: boolean) {
+  return [
+    ...presetOptionsFor(qualityEnabled),
+    { value: CUSTOM_INTERVAL_SENTINEL, label: t('subsiteAdmin.selfOperated.scheduledTests.intervals.custom') },
+  ]
+}
+
+const customCronForms = reactive<{ new: boolean; edit: boolean }>({ new: false, edit: false })
+
+function isCustomIntervalSelected(form: PlanFormState): boolean {
+  const flag = form === newForm ? customCronForms.new : customCronForms.edit
+  if (flag) return true
+  const presets = presetOptionsFor(form.quality_check_enabled)
+  return !presets.some((opt) => opt.value === form.cron_expression)
+}
+
+function intervalSelectValue(form: PlanFormState): string {
+  return isCustomIntervalSelected(form) ? CUSTOM_INTERVAL_SENTINEL : form.cron_expression
+}
+
+function onIntervalSelectChange(form: PlanFormState, value: string) {
+  const key = form === newForm ? 'new' : 'edit'
+  if (value === CUSTOM_INTERVAL_SENTINEL) {
+    customCronForms[key] = true
+    return
+  }
+  customCronForms[key] = false
+  form.cron_expression = value
+}
+
+function isFiveFieldCron(expr: string): boolean {
+  const parts = expr.trim().split(/\s+/).filter(Boolean)
+  return parts.length === 5
+}
+
 function formatIntervalLabel(cronExpr: string): string {
-  const match = intervalOptionsFor(false).find((opt) => opt.value === cronExpr)
+  const match = presetOptionsFor(false).find((opt) => opt.value === cronExpr)
   return match ? match.label : cronExpr
 }
 
@@ -814,7 +893,7 @@ function qualityValidationError(cfg: SubsiteScheduledTestQualityConfig, modelId:
 }
 
 function canSubmitForm(form: PlanFormState): boolean {
-  if (!form.model_id.trim() || !form.cron_expression.trim()) return false
+  if (!form.model_id.trim() || !isFiveFieldCron(form.cron_expression)) return false
   if (form.quality_check_enabled && !isQualityConfigValid(form.quality_config, form.model_id)) return false
   return true
 }
@@ -828,20 +907,23 @@ function canEnableQualityOnEdit(plan: SubsiteScheduledTestPlan): boolean {
 
 function onToggleNewQuality(val: boolean) {
   newForm.quality_check_enabled = val
-  if (val && newForm.cron_expression === '*/15 * * * *') {
+  if (val && (newForm.cron_expression === '*/15 * * * *' || newForm.cron_expression === '*/20 * * * *')) {
     newForm.cron_expression = '*/30 * * * *'
+    customCronForms.new = false
   }
 }
 
 function onToggleEditQuality(val: boolean) {
   editForm.quality_check_enabled = val
-  if (val && editForm.cron_expression === '*/15 * * * *') {
+  if (val && (editForm.cron_expression === '*/15 * * * *' || editForm.cron_expression === '*/20 * * * *')) {
     editForm.cron_expression = '*/30 * * * *'
+    customCronForms.edit = false
   }
 }
 
 function resetNewForm() {
   Object.assign(newForm, defaultPlanForm())
+  customCronForms.new = false
 }
 
 function toggleAddForm() {
@@ -911,6 +993,7 @@ async function handleCreate() {
 
 function startEdit(plan: SubsiteScheduledTestPlan) {
   editingPlanId.value = plan.id
+  customCronForms.edit = !presetOptionsFor(plan.quality_check_enabled).some((opt) => opt.value === plan.cron_expression)
   const cfg = plan.quality_config || defaultQualityConfig()
   const cond = cfg.stop_condition || defaultChanshuiStopCondition()
   Object.assign(editForm, {

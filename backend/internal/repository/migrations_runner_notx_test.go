@@ -807,6 +807,10 @@ func TestApplyMigrationsFS_NonTransactionalMigration_PG18P0V252Indexes(t *testin
 			filename:  mediaBillingJobsRecoveryIndexMigration,
 			indexName: mediaBillingJobsRecoveryIndex,
 		},
+		{
+			filename:  supportTicketsUserDayIndexMigration,
+			indexName: supportTicketsUserDayIndex,
+		},
 	}
 
 	for _, tc := range cases {

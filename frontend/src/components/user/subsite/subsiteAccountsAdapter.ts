@@ -32,6 +32,9 @@ export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
   'upstream_billing_probe',
   'upstream_billing_probe_enabled',
   'upstream_billing_rate_sync_enabled',
+  'upstream_billing_rate_sync_rebaseline',
+  'upstream_billing_probe_interval_minutes',
+  'upstream_billing_probe_balance_interval_minutes',
   'upstream_balance_alert_state',
   'upstream_balance_pause',
   'upstream_rate_guard_pause',
@@ -275,6 +278,13 @@ function readOptionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined
 }
 
+function readOptionalNonNegInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value
+  }
+  return undefined
+}
+
 function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSelfOperatedAccountRequest {
   const raw = payload as CreateAccountRequest & Record<string, unknown>
   const rawExtra =
@@ -289,6 +299,14 @@ function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSel
     readOptionalBoolean(raw.rate_sync_enabled) ??
     readOptionalBoolean(raw.upstream_billing_rate_sync_enabled) ??
     readOptionalBoolean(rawExtra?.upstream_billing_rate_sync_enabled)
+  const probeIntervalMinutes =
+    readOptionalNonNegInt(raw.probe_interval_minutes) ??
+    readOptionalNonNegInt(payload.upstream_billing_probe_interval_minutes) ??
+    readOptionalNonNegInt(rawExtra?.upstream_billing_probe_interval_minutes)
+  const probeBalanceIntervalMinutes =
+    readOptionalNonNegInt(raw.probe_balance_interval_minutes) ??
+    readOptionalNonNegInt(payload.upstream_billing_probe_balance_interval_minutes) ??
+    readOptionalNonNegInt(rawExtra?.upstream_billing_probe_balance_interval_minutes)
   const sanitizedExtra = sanitizeSubsiteAccountExtra(rawExtra)
 
   const out: CreateSubsiteSelfOperatedAccountRequest = {
@@ -317,6 +335,10 @@ function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSel
   }
   if (probeEnabled !== undefined) out.probe_enabled = probeEnabled
   if (rateSyncEnabled !== undefined) out.rate_sync_enabled = rateSyncEnabled
+  if (probeIntervalMinutes !== undefined) out.probe_interval_minutes = probeIntervalMinutes
+  if (probeBalanceIntervalMinutes !== undefined) {
+    out.probe_balance_interval_minutes = probeBalanceIntervalMinutes
+  }
   return out
 }
 
@@ -333,6 +355,14 @@ function normalizeUpdatePayload(payload: Record<string, unknown>): UpdateSubsite
     readOptionalBoolean(payload.rate_sync_enabled) ??
     readOptionalBoolean(payload.upstream_billing_rate_sync_enabled) ??
     readOptionalBoolean(rawExtra?.upstream_billing_rate_sync_enabled)
+  const probeIntervalMinutes =
+    readOptionalNonNegInt(payload.probe_interval_minutes) ??
+    readOptionalNonNegInt(payload.upstream_billing_probe_interval_minutes) ??
+    readOptionalNonNegInt(rawExtra?.upstream_billing_probe_interval_minutes)
+  const probeBalanceIntervalMinutes =
+    readOptionalNonNegInt(payload.probe_balance_interval_minutes) ??
+    readOptionalNonNegInt(payload.upstream_billing_probe_balance_interval_minutes) ??
+    readOptionalNonNegInt(rawExtra?.upstream_billing_probe_balance_interval_minutes)
   const sanitizedExtra = sanitizeSubsiteAccountExtra(rawExtra)
 
   const out: UpdateSubsiteSelfOperatedAccountRequest = {}
@@ -385,6 +415,13 @@ function normalizeUpdatePayload(payload: Record<string, unknown>): UpdateSubsite
   }
   if (probeEnabled !== undefined) out.probe_enabled = probeEnabled
   if (rateSyncEnabled !== undefined) out.rate_sync_enabled = rateSyncEnabled
+  if (probeIntervalMinutes !== undefined) out.probe_interval_minutes = probeIntervalMinutes
+  if (probeBalanceIntervalMinutes !== undefined) {
+    out.probe_balance_interval_minutes = probeBalanceIntervalMinutes
+  }
+  if (typeof payload.skip_auto_probe === 'boolean') {
+    out.skip_auto_probe = payload.skip_auto_probe
+  }
   return out
 }
 

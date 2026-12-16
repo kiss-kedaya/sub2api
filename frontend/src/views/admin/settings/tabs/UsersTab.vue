@@ -212,6 +212,58 @@
             </SettingPanel>
           </SettingsSection>
 
+          <!-- Support Ticket Settings -->
+          <SettingsSection
+            id="settings-tickets"
+            :title="t('admin.settings.tickets.title')"
+            :description="t('admin.settings.tickets.description')"
+          >
+            <SettingPanel hide-summary>
+              <SettingGroup>
+                <div class="grid">
+                  <SettingRow
+                    :label="t('admin.settings.tickets.minBalance')"
+                    :hint="t('admin.settings.tickets.minBalanceHint')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <UInput
+                        v-model.number="form.ticket_min_balance"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100000"
+                        placeholder="20"
+                        data-testid="settings-ticket-min-balance"
+                        class="w-full"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.tickets.dailyLimit')"
+                    :hint="t('admin.settings.tickets.dailyLimitHint')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <UInput
+                        v-model.number="form.ticket_daily_limit"
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="100"
+                        placeholder="1"
+                        data-testid="settings-ticket-daily-limit"
+                        class="w-full"
+                      />
+                    </template>
+                  </SettingRow>
+                </div>
+              </SettingGroup>
+            </SettingPanel>
+          </SettingsSection>
+
           <SettingsSection
             :title="t('admin.settings.authSourceDefaults.title')"
             :description="t('admin.settings.authSourceDefaults.description')"

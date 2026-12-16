@@ -721,17 +721,51 @@
             />
           </HintFormField>
           <!-- 上游倍率自动探测：antigravity upstream 也是 API-key 账号 -->
-          <div class="flex items-center justify-between gap-4 pt-2">
-            <div>
-              <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip></label>
-              
+          <div class="space-y-2 pt-2">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip></label>
+              </div>
+              <Toggle
+                :model-value="upstreamBillingAutoProbeEnabled"
+                data-testid="upstream-billing-auto-probe-antigravity"
+                :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"
+                @update:model-value="handleUpstreamBillingAutoProbeChange"
+              />
             </div>
-            <Toggle
-              :model-value="upstreamBillingAutoProbeEnabled"
-              data-testid="upstream-billing-auto-probe-antigravity"
-              :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"
-              @update:model-value="handleUpstreamBillingAutoProbeChange"
-            />
+            <div
+              v-if="upstreamBillingAutoProbeEnabled"
+              class="grid grid-cols-1 gap-3 border-s border-default ps-3 sm:grid-cols-2"
+            >
+              <UFormField
+                :label="t('admin.accounts.upstreamBilling.customRateInterval')"
+                :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+              >
+                <UInput
+                  v-model="upstreamBillingProbeIntervalInput"
+                  type="number"
+                  min="5"
+                  max="1440"
+                  step="1"
+                  :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField
+                :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
+                :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+              >
+                <UInput
+                  v-model="upstreamBillingProbeBalanceIntervalInput"
+                  type="number"
+                  min="5"
+                  max="1440"
+                  step="1"
+                  :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
           </div>
         </div>
 
@@ -879,18 +913,55 @@
           <!-- 上游倍率自动探测：Cloudflare 没有这套探测接口 -->
           <div
             v-if="form.type !== 'cloudflare'"
-            class="flex items-center justify-between gap-4 pt-2"
+            class="space-y-2 pt-2"
           >
-            <div>
-              <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip><HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.bedrockForceGlobalHint') }}</span></HelpTooltip></label>
-              
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip><HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.bedrockForceGlobalHint') }}</span></HelpTooltip></label>
+              </div>
+              <Toggle
+                :model-value="upstreamBillingAutoProbeEnabled"
+                data-testid="upstream-billing-auto-probe"
+                :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"
+                @update:model-value="handleUpstreamBillingAutoProbeChange"
+              />
             </div>
-            <Toggle
-              :model-value="upstreamBillingAutoProbeEnabled"
-              data-testid="upstream-billing-auto-probe"
-              :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"
-              @update:model-value="handleUpstreamBillingAutoProbeChange"
-            />
+            <div
+              v-if="upstreamBillingAutoProbeEnabled"
+              class="grid grid-cols-1 gap-3 border-s border-default ps-3 sm:grid-cols-2"
+              data-testid="create-upstream-billing-probe-intervals"
+            >
+              <UFormField
+                :label="t('admin.accounts.upstreamBilling.customRateInterval')"
+                :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+              >
+                <UInput
+                  v-model="upstreamBillingProbeIntervalInput"
+                  type="number"
+                  min="5"
+                  max="1440"
+                  step="1"
+                  :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                  data-testid="create-upstream-billing-probe-interval-input"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField
+                :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
+                :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+              >
+                <UInput
+                  v-model="upstreamBillingProbeBalanceIntervalInput"
+                  type="number"
+                  min="5"
+                  max="1440"
+                  step="1"
+                  :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                  data-testid="create-upstream-billing-probe-balance-interval-input"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
           </div>
   
           <div v-if="form.platform === 'gemini' && accountCategory === 'apikey'">
@@ -2142,6 +2213,18 @@ const apiKeyValue = ref('')
 const cloudflareAccountID = ref('')
 const upstreamBillingAutoProbeEnabled = ref(true)
 const upstreamBillingRateSyncEnabled = ref(false)
+const upstreamBillingProbeIntervalInput = ref('')
+const upstreamBillingProbeBalanceIntervalInput = ref('')
+
+const parseOptionalProbeIntervalMinutes = (raw: string | number | null | undefined): { valid: boolean; value: number | null } => {
+  const s = String(raw ?? '').trim()
+  if (s === '') return { valid: true, value: null }
+  const n = Number(s)
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 5 || n > 1440) {
+    return { valid: false, value: null }
+  }
+  return { valid: true, value: n }
+}
 const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultUpstreamBalanceAlertConfig())
 const schedulingFieldsRef = ref<InstanceType<typeof AccountSchedulingFields> | null>(null)
 
@@ -3154,7 +3237,20 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       activeAdapter.value.probeUpstreamBilling
     ) {
       try {
-        await activeAdapter.value.probeUpstreamBilling(account.id)
+        const probeResult = await activeAdapter.value.probeUpstreamBilling(account.id)
+        const snapshot = probeResult && typeof probeResult === 'object' ? probeResult.snapshot : undefined
+        if (snapshot) {
+          account = {
+            ...account,
+            ...(typeof snapshot.synced_rate_multiplier === 'number' && Number.isFinite(snapshot.synced_rate_multiplier)
+              ? { rate_multiplier: snapshot.synced_rate_multiplier }
+              : {}),
+            extra: {
+              ...(account.extra ?? {}),
+              upstream_billing_probe: snapshot,
+            },
+          }
+        }
       } catch {
         appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
       }
@@ -3259,6 +3355,8 @@ const resetForm = () => {
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   upstreamBillingAutoProbeEnabled.value = true
   upstreamBillingRateSyncEnabled.value = false
+  upstreamBillingProbeIntervalInput.value = ''
+  upstreamBillingProbeBalanceIntervalInput.value = ''
   upstreamBalanceAlertConfig.value = defaultUpstreamBalanceAlertConfig()
   openAICompactMode.value = 'auto'
   openAIMultimodalMode.value = 'auto'
@@ -3837,6 +3935,15 @@ const handleSubmit = async () => {
     return
   }
 
+  const parsedRateInterval =
+    form.type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
+  const parsedBalInterval =
+    form.type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
+  if (!parsedRateInterval.valid || !parsedBalInterval.valid) {
+    appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
+    return
+  }
+
   await doCreateAccount({
     ...form,
     platform: form.platform,
@@ -3844,6 +3951,13 @@ const handleSubmit = async () => {
     group_ids: form.group_ids,
     extra: billingExtraResult.extra,
     upstream_billing_probe_enabled: form.type === 'cloudflare' ? false : upstreamBillingAutoProbeEnabled.value,
+    ...(form.type === 'apikey' && upstreamBillingRateSyncEnabled.value ? { upstream_billing_rate_sync_enabled: true } : {}),
+    ...(form.type === 'apikey' && parsedRateInterval.value != null
+      ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
+      : {}),
+    ...(form.type === 'apikey' && parsedBalInterval.value != null
+      ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+      : {}),
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }
@@ -3934,6 +4048,14 @@ const createAccountAndFinish = async (
       delete credentials.model_mapping
     }
   }
+  const parsedRateInterval =
+    type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
+  const parsedBalInterval =
+    type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
+  if (!parsedRateInterval.valid || !parsedBalInterval.valid) {
+    appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
+    return
+  }
   await doCreateAccount({
     name: form.name,
     notes: form.notes,
@@ -3951,6 +4073,13 @@ const createAccountAndFinish = async (
     // 上游倍率探测对全部 API-key 平台开放（antigravity upstream 走本 helper）；
     // 非 apikey 类型（bedrock/oauth）不传，后端不动作。
     upstream_billing_probe_enabled: type === 'apikey' ? upstreamBillingAutoProbeEnabled.value : undefined,
+    ...(type === 'apikey' && upstreamBillingRateSyncEnabled.value ? { upstream_billing_rate_sync_enabled: true } : {}),
+    ...(type === 'apikey' && parsedRateInterval.value != null
+      ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
+      : {}),
+    ...(type === 'apikey' && parsedBalInterval.value != null
+      ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+      : {}),
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }

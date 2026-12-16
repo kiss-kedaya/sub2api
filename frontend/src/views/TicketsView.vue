@@ -26,9 +26,9 @@
           {{ t('tickets.goRecharge') }}<Icon name="arrowRight" size="xs" />
         </router-link>
       </div>
-      <div v-else-if="!admin" class="tickets-quota" :class="{ 'tickets-quota-used': isDailyLimitReached }" data-testid="tickets-daily-quota">
+      <div v-else-if="!admin && hasDailyTicketLimit" class="tickets-quota" :class="{ 'tickets-quota-used': isDailyLimitReached }" data-testid="tickets-daily-quota">
         <Icon :name="isDailyLimitReached ? 'clock' : 'infoCircle'" size="sm" />
-        <span>{{ t(isDailyLimitReached ? 'tickets.dailyUsed' : 'tickets.dailyLimit') }}</span>
+        <span>{{ dailyQuotaMessage }}</span>
         <time v-if="isDailyLimitReached && stats.next_create_at">{{ t('tickets.nextCreate', { time: quotaTime(stats.next_create_at) }) }}</time>
       </div>
 
@@ -257,8 +257,8 @@
             {{ t('tickets.goRecharge') }}<Icon name="arrowRight" size="xs" />
           </router-link>
         </div>
-        <div v-else-if="isDailyLimitReached" class="ticket-create-note tickets-quota-used"><Icon name="clock" size="sm" />{{ t('tickets.dailyUsed') }}</div>
-        <div v-else class="ticket-create-note"><Icon name="clock" size="sm" />{{ t('tickets.dailyLimit') }}</div>
+        <div v-else-if="hasDailyTicketLimit && isDailyLimitReached" class="ticket-create-note tickets-quota-used"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
+        <div v-else-if="hasDailyTicketLimit" class="ticket-create-note"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
         <label for="ticket-subject">{{ t('tickets.subject') }}<input id="ticket-subject" v-model="newTicket.subject" class="input" maxlength="160" required :placeholder="t('tickets.subjectPlaceholder')" :disabled="mutating" /></label>
         <label for="ticket-category">{{ t('tickets.category') }}<Select id="ticket-category" v-model="newTicket.category" :options="newTicketCategoryOptions" :disabled="mutating" /></label>
         <label for="ticket-contact">{{ t('tickets.contact') }}<input id="ticket-contact" v-model="newTicket.contact" class="input" maxlength="200" :placeholder="t('tickets.contactPlaceholder')" :disabled="mutating" autocomplete="off" /></label>
@@ -436,10 +436,37 @@ const isBalanceInsufficient = computed(() => {
   }
   return false
 })
+const effectiveDailyLimit = computed(() => {
+  const raw = stats.value.daily_limit
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw <= 0 ? 0 : Math.trunc(raw)
+  }
+  return 1
+})
+const hasDailyTicketLimit = computed(() => effectiveDailyLimit.value > 0)
+const todayCreatedCount = computed(() => {
+  const raw = stats.value.today_created
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0
+})
 const isDailyLimitReached = computed(() => {
-  if (props.admin) return false
+  if (props.admin || !hasDailyTicketLimit.value) return false
   if (stats.value.next_create_at) return true
   return stats.value.can_create === false && !isBalanceInsufficient.value
+})
+const dailyQuotaMessage = computed(() => {
+  const limit = effectiveDailyLimit.value
+  const used = todayCreatedCount.value
+  if (isDailyLimitReached.value) {
+    return limit > 1
+      ? t('tickets.dailyUsedMultiple', { limit, used: Math.max(used, limit) })
+      : t('tickets.dailyUsed')
+  }
+  if (limit > 1) {
+    return used > 0
+      ? t('tickets.dailyLimitProgress', { used, limit })
+      : t('tickets.dailyLimitMultiple', { limit })
+  }
+  return t('tickets.dailyLimit')
 })
 const canCreateTicket = computed(() => {
   if (props.admin) return true

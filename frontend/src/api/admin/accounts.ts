@@ -1200,8 +1200,19 @@ export async function updateUpstreamBillingProbeSettings(
   return data
 }
 
-export async function setUpstreamBillingProbeEnabled(id: number, enabled: boolean): Promise<void> {
-  await apiClient.put(`/admin/accounts/${id}/upstream-billing-probe`, { enabled })
+export async function setUpstreamBillingProbeEnabled(
+  id: number,
+  enabled: boolean,
+  options?: {
+    rate_sync_enabled?: boolean
+    interval_minutes?: number
+    balance_interval_minutes?: number
+  }
+): Promise<void> {
+  await apiClient.put(`/admin/accounts/${id}/upstream-billing-probe`, {
+    enabled,
+    ...(options ?? {}),
+  })
 }
 
 export async function probeUpstreamBilling(id: number): Promise<UpstreamBillingProbeResult> {

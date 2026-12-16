@@ -189,6 +189,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Tickets
 	group.GET("/tickets", h.SubsiteAdmin.ListTickets)
+	group.GET("/tickets/settings", h.SubsiteAdmin.GetTicketSettings)
+	group.PUT("/tickets/settings", h.SubsiteAdmin.UpdateTicketSettings)
 	group.POST("/tickets", h.SubsiteAdmin.CreateTicket)
 	group.POST("/tickets/batch", h.SubsiteAdmin.BatchTickets)
 	group.POST("/tickets/attachments", h.SubsiteAdmin.UploadTicketAttachment)

@@ -477,6 +477,8 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	g.GET("/redeem-codes", h.ListRedeemCodes)
 	g.POST("/redeem-codes", h.CreateRedeemCodes)
 	g.DELETE("/announcements/:id", h.DeleteAnnouncement)
+	g.GET("/tickets/settings", h.GetTicketSettings)
+	g.PUT("/tickets/settings", h.UpdateTicketSettings)
 	return r
 }
 
@@ -1382,4 +1384,85 @@ func TestSubsiteAdminHandler_WildcardClaimAndSetPrimary(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"domain":"custom.nebula.org"`)
 	require.Contains(t, w.Body.String(), `"is_primary":true`)
+}
+
+func TestSubsiteAdminHandler_TicketSettingsGetUpdateAndReset(t *testing.T) {
+	subID := int64(31)
+	sub := &service.Subsite{
+		ID:          subID,
+		OwnerUserID: 301,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    "Ticket Site",
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		wallets:  map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	settingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeyTicketMinBalance: "25",
+			service.SettingKeyTicketDailyLimit: "2",
+		},
+	}
+	cfg := &config.Config{}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. Default GET inherits platform values (25 / 2) with nil overrides.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/tickets/settings", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp struct {
+		Data service.SubsiteTicketSettingsView `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Nil(t, resp.Data.MinBalance)
+	require.Nil(t, resp.Data.DailyLimit)
+	require.Equal(t, float64(25), resp.Data.EffectiveMinBalance)
+	require.Equal(t, 2, resp.Data.EffectiveDailyLimit)
+	require.Equal(t, float64(25), resp.Data.GlobalMinBalance)
+	require.Equal(t, 2, resp.Data.GlobalDailyLimit)
+
+	// 2. PUT sets subsite-specific min_balance=0 and daily_limit=4.
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/tickets/settings", bytes.NewBufferString(`{"min_balance":0,"daily_limit":4}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Data.MinBalance)
+	require.Equal(t, float64(0), *resp.Data.MinBalance)
+	require.NotNil(t, resp.Data.DailyLimit)
+	require.Equal(t, 4, *resp.Data.DailyLimit)
+	require.Equal(t, float64(0), resp.Data.EffectiveMinBalance)
+	require.Equal(t, 4, resp.Data.EffectiveDailyLimit)
+
+	// 3. PUT with out-of-range values fails with 400.
+	for _, body := range []string{
+		`{"min_balance":-1}`,
+		`{"min_balance":100001}`,
+		`{"daily_limit":-1}`,
+		`{"daily_limit":101}`,
+	} {
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/tickets/settings", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s resp=%s", body, w.Body.String())
+	}
+
+	// 4. PUT with explicit nulls resets both overrides back to platform default.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/tickets/settings", bytes.NewBufferString(`{"min_balance":null,"daily_limit":null}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Nil(t, resp.Data.MinBalance)
+	require.Nil(t, resp.Data.DailyLimit)
+	require.Equal(t, float64(25), resp.Data.EffectiveMinBalance)
+	require.Equal(t, 2, resp.Data.EffectiveDailyLimit)
 }

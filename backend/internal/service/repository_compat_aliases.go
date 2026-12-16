@@ -49,9 +49,16 @@ const (
 	TicketMessagePageSize              = ticket.TicketMessagePageSize
 	TicketMaxPendingAttachmentsPerUser = ticket.TicketMaxPendingAttachmentsPerUser
 	TicketImageOnlyContent             = ticket.TicketImageOnlyContent
+	DefaultTicketMinCreateBalance      = ticket.DefaultTicketMinCreateBalance
+	MaxTicketMinCreateBalance          = ticket.MaxTicketMinCreateBalance
+	DefaultTicketDailyLimit            = ticket.DefaultTicketDailyLimit
+	MaxTicketDailyLimit                = ticket.MaxTicketDailyLimit
 )
 
 var (
+	TicketDailyLimitError       = ticket.DailyLimitError
+	TicketDailyLimitFromContext = ticket.TicketDailyLimitFromContext
+	WithTicketDailyLimit        = ticket.WithTicketDailyLimit
 	ErrTicketNotFound           = ticket.ErrTicketNotFound
 	ErrTicketClosed             = ticket.ErrTicketClosed
 	ErrTicketClientConflict     = ticket.ErrTicketClientConflict

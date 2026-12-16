@@ -900,7 +900,7 @@ func (r *accountRepository) updateLockedAccount(
 	if err := validateAccountInput(account); err != nil {
 		return nil, err
 	}
-	extra, balancePauseCleared, err := lockAndMergeAccountProbeExtraDetailed(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled)
+	extra, balancePauseCleared, err := lockAndMergeAccountProbeExtraWithOptions(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled, explicitRateMultiplier != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1070,6 +1070,17 @@ func lockAndMergeAccountProbeExtraDetailed(
 	explicitProbeEnabled *bool,
 	explicitRateSyncEnabled *bool,
 ) (map[string]any, bool, error) {
+	return lockAndMergeAccountProbeExtraWithOptions(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled, false)
+}
+
+func lockAndMergeAccountProbeExtraWithOptions(
+	ctx context.Context,
+	client *dbent.Client,
+	account *service.Account,
+	explicitProbeEnabled *bool,
+	explicitRateSyncEnabled *bool,
+	manualRateEdit bool,
+) (map[string]any, bool, error) {
 	credentials, err := credentialsCASParam(account.Credentials)
 	if err != nil {
 		return nil, false, err
@@ -1217,6 +1228,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
 		service.UpstreamBillingProbeExtraKey,
+		service.UpstreamBillingRateSyncRebaselineExtraKey,
 		service.OllamaCloudUsageSessionExtraKey,
 		service.OllamaCloudUsageAutoRefreshExtraKey,
 		service.OllamaCloudUsageSnapshotExtraKey,
@@ -1224,6 +1236,12 @@ func lockAndMergeAccountProbeExtraDetailed(
 		delete(extra, key)
 	}
 	probeAccount := service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type)
+	if !probeAccount {
+		delete(extra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+		delete(extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+	} else if err := service.ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
+		return nil, false, err
+	}
 	probeEnabled := false
 	probeEnabledPresent := false
 	if probeAccount {
@@ -1271,11 +1289,28 @@ func lockAndMergeAccountProbeExtraDetailed(
 	}
 	probeExplicitlyDisabled := probeEnabledPresent && !probeEnabled
 	extraOriginsUnchanged := !service.UpstreamExtraOriginsChanged(currentExtra, extra)
+	nowUTC := time.Now().UTC()
 	if identityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, false, err
 		} else if ok {
+			prevRateInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(currentExtra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+			nextRateInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(extra, service.UpstreamBillingProbeIntervalMinutesExtraKey)
+			prevBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(currentExtra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+			nextBalInt, _ := service.ExtractUpstreamBillingProbeIntervalOverride(extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey)
+			if (nextRateInt != prevRateInt || nextBalInt != prevBalInt) && (nextRateInt > 0 || nextBalInt > 0) {
+				if clamped, changed := service.ClampUpstreamBillingProbeSnapshotDeadlines(snapshot, nextRateInt, nextBalInt, nowUTC); changed {
+					snapshot = clamped
+				}
+			}
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
+		}
+		if probeAccount && rateSyncEnabled && !manualRateEdit && service.UpstreamBillingRateSyncRebaselinePendingAt(currentExtra, nowUTC) {
+			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = currentExtra[service.UpstreamBillingRateSyncRebaselineExtraKey]
+		}
+	} else {
+		if probeAccount && rateSyncEnabled && !manualRateEdit && (!identityUnchanged || !extraOriginsUnchanged) {
+			extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(nowUTC)
 		}
 	}
 	// Rotating credentials/origin or disabling billing probe invalidates any
@@ -1298,7 +1333,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 			}
 		}
 	}
-	if !identityUnchanged {
+	if !identityUnchanged || !extraOriginsUnchanged {
 		// Clearing the probe snapshot on credential/identity changes must also
 		// drop any stale upstream_billing_user_id carried over from the old key
 		// so a re-probed replacement key cannot join the previous user's wallet.
@@ -1592,6 +1627,11 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 			extraChanged = true
 			delete(extra, service.UpstreamBillingProbeExtraKey)
 			delete(extra, service.UpstreamBillingUserIDExtraKey)
+			probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+			syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+			if probeOn && syncOn {
+				extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC())
+			}
 		}
 	}
 
@@ -4178,6 +4218,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 
 	clearProbeSnapshot := upstreamBillingProbeExplicitlyDisabled(updates) || upstreamBillingProbeSnapshotClearRequested(updates)
 	clearBalanceAlertState := clearProbeSnapshot || service.UpstreamBalanceAlertExplicitlyDisabled(updates)
+	clearRebaseline := clearProbeSnapshot || upstreamBillingRateSyncExplicitlyDisabled(updates) || upstreamBillingRateSyncRebaselineClearRequested(updates)
 	durableSchedulerChange := shouldEnqueueSchedulerOutboxForExtraUpdates(updates) || clearProbeSnapshot
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
@@ -4201,6 +4242,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	}
 	if clearBalanceAlertState {
 		extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
+	}
+	if clearRebaseline {
+		extraExpression = "(" + extraExpression + ") - 'upstream_billing_rate_sync_rebaseline'"
 	}
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -4337,10 +4381,18 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 		proxyID = *account.ProxyID
 	}
 	expectedRateMultiplier := account.BillingRateMultiplier()
+	clearRebaseline := rateMultiplier != nil ||
+		(snapshot != nil && (snapshot.Status == service.UpstreamBillingProbeStatusOK ||
+			snapshot.Status == service.UpstreamBillingProbeStatusUnsupported ||
+			strings.TrimSpace(snapshot.RateSyncRejectedReason) != ""))
+	extraSetSQL := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
+	if clearRebaseline {
+		extraSetSQL = "(COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb"
+	}
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
-			extra = COALESCE(extra, '{}'::jsonb) || $1::jsonb,
+			extra = `+extraSetSQL+`,
 			rate_multiplier = CASE
 				WHEN $10::numeric IS NOT NULL
 					AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
@@ -4535,6 +4587,16 @@ func upstreamBillingProbeExplicitlyDisabled(extra map[string]any) bool {
 
 func upstreamBillingProbeSnapshotClearRequested(extra map[string]any) bool {
 	value, ok := extra[service.UpstreamBillingProbeExtraKey]
+	return ok && value == nil
+}
+
+func upstreamBillingRateSyncExplicitlyDisabled(extra map[string]any) bool {
+	enabled, ok := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+	return ok && !enabled
+}
+
+func upstreamBillingRateSyncRebaselineClearRequested(extra map[string]any) bool {
+	value, ok := extra[service.UpstreamBillingRateSyncRebaselineExtraKey]
 	return ok && value == nil
 }
 
@@ -4734,6 +4796,11 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				delete(extra, service.UpstreamBillingProbeExtraKey)
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
 				delete(extra, service.UpstreamBalanceAlertStateExtraKey)
+				probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+				syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+				if probeOn && syncOn {
+					extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(nowUTC)
+				}
 				if preservedAlertState != nil {
 					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
 				}
@@ -5008,6 +5075,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_balance_alert_state'"
 			} else if service.UpstreamBalanceAlertExplicitlyDisabled(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
+			}
+			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) ||
+				upstreamBillingRateSyncExplicitlyDisabled(updates.Extra) ||
+				upstreamBillingRateSyncRebaselineClearRequested(updates.Extra) ||
+				updates.RateMultiplier != nil {
+				extraExpression = "(" + extraExpression + ") - 'upstream_billing_rate_sync_rebaseline'"
 			}
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"

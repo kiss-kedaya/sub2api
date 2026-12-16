@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
@@ -183,6 +184,8 @@ type UpdateSettingsRequest struct {
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 	TicketAdminEmail            string                `json:"ticket_admin_email"`
+	TicketMinBalance            *float64              `json:"ticket_min_balance"`
+	TicketDailyLimit            *int                  `json:"ticket_daily_limit"`
 
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
@@ -927,6 +930,30 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
+	}
+	ticketMinBalance := previousSettings.TicketMinBalance
+	if _, sent := sentFields[service.SettingKeyTicketMinBalance]; sent {
+		if req.TicketMinBalance == nil {
+			response.BadRequest(c, "ticket_min_balance must be a valid number")
+			return
+		}
+		if err := ticket.ValidateTicketMinBalance(*req.TicketMinBalance); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ticketMinBalance = *req.TicketMinBalance
+	}
+	ticketDailyLimit := previousSettings.TicketDailyLimit
+	if _, sent := sentFields[service.SettingKeyTicketDailyLimit]; sent {
+		if req.TicketDailyLimit == nil {
+			response.BadRequest(c, "ticket_daily_limit must be an integer")
+			return
+		}
+		if err := ticket.ValidateTicketDailyLimit(*req.TicketDailyLimit); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ticketDailyLimit = *req.TicketDailyLimit
 	}
 	req.TencentCaptchaAppID = strings.TrimSpace(req.TencentCaptchaAppID)
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
@@ -2071,6 +2098,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		TicketAdminEmail:                       req.TicketAdminEmail,
+		TicketMinBalance:                       ticketMinBalance,
+		TicketDailyLimit:                       ticketDailyLimit,
 		DefaultConcurrency:                     req.DefaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
 		AffiliateRebateRate:                    affiliateRebateRate,
@@ -2898,6 +2927,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		TicketAdminEmail:                                       updatedSettings.TicketAdminEmail,
+		TicketMinBalance:                                       updatedSettings.TicketMinBalance,
+		TicketDailyLimit:                                       updatedSettings.TicketDailyLimit,
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,
 		AffiliateRebateRate:                                    updatedSettings.AffiliateRebateRate,

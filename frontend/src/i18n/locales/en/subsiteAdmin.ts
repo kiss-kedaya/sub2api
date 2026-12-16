@@ -945,7 +945,29 @@ export default {
     subjectPlaceholder: 'Summarize your issue',
     contentLabel: 'Details',
     contentPlaceholder: 'Describe your question...',
-    createSuccess: 'Ticket submitted'
+    createSuccess: 'Ticket submitted',
+    settings: {
+      title: 'Ticket Creation Limits',
+      configure: 'Configure',
+      collapse: 'Hide',
+      minBalanceLabel: 'Minimum Balance (¥)',
+      minBalanceHint: 'Leave blank to inherit platform default ({defaultVal}); set 0 to disable (0–100000)',
+      dailyLimitLabel: 'Daily New Tickets per User',
+      dailyLimitHint: 'Leave blank to inherit platform default ({defaultVal}); set 0 for unlimited daily cap (per-minute rate limit still applies, 0–100)',
+      inheritPlaceholder: 'Inherit default ({value})',
+      resetDefault: 'Reset Default',
+      saveSuccess: 'Subsite ticket limits saved',
+      minBalanceInvalid: 'Minimum balance must be between 0 and 100000',
+      dailyLimitInvalid: 'Daily ticket limit must be an integer between 0 and 100',
+      unlimited: 'Unlimited',
+      perDayCount: '{count}/day',
+      summaryNoBalance: 'No balance minimum',
+      summaryMinBalance: 'Balance ≥ ¥{amount}',
+      summaryNoDailyLimit: 'No daily cap',
+      summaryDailyLimit: 'Up to {limit}/day',
+      loadFailed: 'Failed to load ticket limits. Retry before saving.',
+      retry: 'Retry'
+    }
   },
   finance: {
     subtabs: {
@@ -2392,13 +2414,20 @@ export default {
       interval: 'Probe Interval',
       intervals: {
         every15m: 'Every 15 minutes (connectivity only)',
+        every20m: 'Every 20 minutes (connectivity only)',
         every30m: 'Every 30 minutes',
         every1h: 'Every 1 hour',
         every2h: 'Every 2 hours',
+        every3h: 'Every 3 hours',
+        every4h: 'Every 4 hours',
         every6h: 'Every 6 hours',
+        every8h: 'Every 8 hours',
         every12h: 'Every 12 hours',
-        every24h: 'Daily at 09:00 (24 hours)'
+        every24h: 'Daily at 09:00 (24 hours)',
+        custom: 'Custom Cron Expression'
       },
+      customCronHint: 'Enter a 5-field cron expression (e.g. */20 * * * *, 0 */3 * * *). Minimum spacing is 15 minutes for connectivity probes.',
+      customCronQualityHint: 'Enter a 5-field cron expression (e.g. 0 */3 * * *, 0 0,8,16 * * *). Minimum spacing is 30 minutes for quality audits.',
       maxResults: 'Retained History (1–50)',
       enabled: 'Enabled',
       autoRecover: 'Auto Recover',

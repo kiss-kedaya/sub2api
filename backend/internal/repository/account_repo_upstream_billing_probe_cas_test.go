@@ -243,6 +243,77 @@ func TestUpdateUpstreamBillingProbeSnapshotRejectsChangedBaselineRateMultiplier(
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestUpdateUpstreamBillingProbeSnapshotClearsRebaselineOnDeterministicOutcomes(t *testing.T) {
+	tests := []struct {
+		name            string
+		snapshot        *service.UpstreamBillingProbeSnapshot
+		rateMultiplier  *float64
+		wantClearMarker bool
+	}{
+		{
+			name:            "ok without rate change clears rebaseline",
+			snapshot:        &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK},
+			wantClearMarker: true,
+		},
+		{
+			name:            "unsupported clears rebaseline",
+			snapshot:        &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusUnsupported},
+			wantClearMarker: true,
+		},
+		{
+			name: "rejected rate sync clears rebaseline",
+			snapshot: &service.UpstreamBillingProbeSnapshot{
+				Status:                 service.UpstreamBillingProbeStatusOK,
+				RateSyncRejectedReason: "out_of_range",
+			},
+			wantClearMarker: true,
+		},
+		{
+			name:            "transient failure keeps rebaseline until TTL",
+			snapshot:        &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusFailed, LastError: "timeout"},
+			wantClearMarker: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			expectedExtraExpr := regexp.QuoteMeta("extra = COALESCE(extra, '{}'::jsonb) || $1::jsonb")
+			if tt.wantClearMarker {
+				expectedExtraExpr = regexp.QuoteMeta("extra = (COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb")
+			}
+
+			mock.ExpectBegin()
+			mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+expectedExtraExpr).
+				WithArgs(sqlmock.AnyArg(), int64(21), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "sk-test"}), nil, "null", "true", "true", tt.rateMultiplier, 1.0).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
+				WithArgs(service.SchedulerOutboxEventAccountChanged, int64(21), nil, nil, sqlmock.AnyArg()).
+				WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectCommit()
+
+			repo := newAccountRepositoryWithSQL(client, db, nil)
+			account := &service.Account{
+				ID:          21,
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "sk-test"},
+				Extra: map[string]any{
+					service.UpstreamBillingProbeEnabledExtraKey:    true,
+					service.UpstreamBillingRateSyncEnabledExtraKey: true,
+				},
+			}
+			require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(context.Background(), account, tt.snapshot, tt.rateMultiplier))
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestUpdateUpstreamBalanceAlertStateMonotonicObservedAtFence(t *testing.T) {
 	obsTime := time.Date(2026, 12, 6, 12, 5, 0, 123456000, time.UTC)
 
@@ -347,4 +418,59 @@ func TestUpdateUpstreamBalanceAlertStateMonotonicObservedAtFence(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestUpdateUpstreamBillingProbeSnapshotClearsRebaselineAtomicallyOnRateSync(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectExec(
+		`(?s)`+regexp.QuoteMeta("UPDATE accounts")+
+			`.*`+regexp.QuoteMeta("extra = (COALESCE(extra, '{}'::jsonb) - 'upstream_billing_rate_sync_rebaseline') || $1::jsonb"),
+	).WithArgs(
+		sqlmock.AnyArg(),
+		int64(81),
+		service.PlatformOpenAI,
+		service.AccountTypeAPIKey,
+		mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}),
+		nil,
+		"null",
+		"true",
+		"true",
+		0.4,
+		0.3,
+	).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).
+		WithArgs(service.SchedulerOutboxEventAccountChanged, int64(81), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	oldRate := 0.3
+	newRate := 0.4
+	account := &service.Account{
+		ID:             81,
+		Platform:       service.PlatformOpenAI,
+		Type:           service.AccountTypeAPIKey,
+		RateMultiplier: &oldRate,
+		Credentials:    map[string]any{"api_key": "test-key-must-not-leak"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey:       true,
+			service.UpstreamBillingRateSyncEnabledExtraKey:    true,
+			service.UpstreamBillingRateSyncRebaselineExtraKey: service.NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC()),
+		},
+	}
+
+	err = repo.UpdateUpstreamBillingProbeSnapshot(
+		context.Background(),
+		account,
+		&service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK},
+		&newRate,
+	)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -23,6 +23,9 @@ export default {
     statsUnavailable: 'Statistics are temporarily unavailable. Refresh later.',
     rechargeStatsHint: 'Credit amount of paid balance orders, including pending credit. Excludes redeem codes and admin adjustments.',
     dailyLimit: 'One new ticket per day (UTC+8)', dailyUsed: 'Today\'s ticket submitted. You can reply to existing tickets.',
+    dailyLimitMultiple: 'Up to {limit} new tickets per day (UTC+8)',
+    dailyLimitProgress: '{used} / {limit} new tickets created today (UTC+8)',
+    dailyUsedMultiple: 'Daily ticket limit reached ({used}/{limit}). You can still reply to existing tickets.',
     vendorStatusHint: 'Seeing timeouts or 5xx? Check official vendor status first to rule out vendor outages.',
     vendorStatusIncidentHint: 'Active official incident detected on {vendors}. Check vendor status before submitting.',
     vendorStatusAction: 'View vendor status',
@@ -34,6 +37,8 @@ export default {
     errors: {
       TICKET_MIN_BALANCE_REQUIRED: 'A minimum balance of ¥{min_balance} is required to create a support ticket. Please top up first.',
       TICKET_MIN_BALANCE_REQUIRED_FALLBACK: 'Insufficient balance to create a support ticket. Please top up first.',
+      TICKET_DAILY_LIMIT: 'You have already submitted a ticket today. Try again after midnight (UTC+8) or reply to an existing ticket.',
+      TICKET_DAILY_LIMIT_MULTIPLE: 'Daily new ticket limit reached (up to {daily_limit} per day). Try again after midnight (UTC+8) or reply to an existing ticket.',
     },
     content: 'Details', contentPlaceholder: 'Time, order or request ID, error message...',
     cancel: 'Cancel', close: 'Close ticket', reopen: 'Reopen', resolve: 'Mark resolved',

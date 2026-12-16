@@ -945,7 +945,29 @@ export default {
     subjectPlaceholder: '简述问题',
     contentLabel: '内容',
     contentPlaceholder: '描述具体问题...',
-    createSuccess: '工单已提交'
+    createSuccess: '工单已提交',
+    settings: {
+      title: '工单发起限制',
+      configure: '配置限制',
+      collapse: '收起设置',
+      minBalanceLabel: '最低余额门槛（元）',
+      minBalanceHint: '留空继承平台默认（{defaultVal}）；设为 0 关闭余额门槛（0–100000）',
+      dailyLimitLabel: '每日新建工单上限',
+      dailyLimitHint: '留空继承平台默认（{defaultVal}）；设为 0 不限每日次数（保留每分钟防刷限流，0–100）',
+      inheritPlaceholder: '留空继承默认（{value}）',
+      resetDefault: '恢复默认',
+      saveSuccess: '分站工单限制已保存',
+      minBalanceInvalid: '最低余额门槛需在 0–100000 之间',
+      dailyLimitInvalid: '每日新建工单上限需为 0–100 之间的整数',
+      unlimited: '不限',
+      perDayCount: '每天 {count} 条',
+      summaryNoBalance: '不限余额',
+      summaryMinBalance: '余额 ≥ ¥{amount}',
+      summaryNoDailyLimit: '每日不限次数',
+      summaryDailyLimit: '每日最多 {limit} 条',
+      loadFailed: '加载工单限制设置失败，请重试后再保存',
+      retry: '重试'
+    }
   },
   finance: {
     subtabs: {
@@ -2392,13 +2414,20 @@ export default {
       interval: '探测间隔',
       intervals: {
         every15m: '每 15 分钟（仅连通性）',
+        every20m: '每 20 分钟（仅连通性）',
         every30m: '每 30 分钟',
         every1h: '每 1 小时',
         every2h: '每 2 小时',
+        every3h: '每 3 小时',
+        every4h: '每 4 小时',
         every6h: '每 6 小时',
+        every8h: '每 8 小时',
         every12h: '每 12 小时',
-        every24h: '每天 09:00（24 小时）'
+        every24h: '每天 09:00（24 小时）',
+        custom: '自定义 Cron 表达式'
       },
+      customCronHint: '填写标准 5 段 Cron（如 */20 * * * *、0 */3 * * *），连通性探测相邻触发间隔至少 15 分钟。',
+      customCronQualityHint: '填写标准 5 段 Cron（如 0 */3 * * *、0 0,8,16 * * *），质量审计相邻触发间隔至少 30 分钟。',
       maxResults: '历史保留条数（1–50）',
       enabled: '启用计划',
       autoRecover: '通过后自动恢复',

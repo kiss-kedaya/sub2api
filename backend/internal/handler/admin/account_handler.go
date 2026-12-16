@@ -11,6 +11,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,63 +138,71 @@ func NewAccountHandler(
 
 // CreateAccountRequest represents create account request
 type CreateAccountRequest struct {
-	Name                    string         `json:"name" binding:"required"`
-	Notes                   *string        `json:"notes"`
-	Platform                string         `json:"platform" binding:"required"`
-	Type                    string         `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock service_account cloudflare"`
-	Credentials             map[string]any `json:"credentials" binding:"required"`
-	Extra                   map[string]any `json:"extra"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             int            `json:"concurrency"`
-	Priority                int            `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	GroupIDs                []int64        `json:"group_ids"`
-	ExpiresAt               *int64         `json:"expires_at"`
-	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
-	ProbeEnabled            *bool          `json:"upstream_billing_probe_enabled"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	Name                        string         `json:"name" binding:"required"`
+	Notes                       *string        `json:"notes"`
+	Platform                    string         `json:"platform" binding:"required"`
+	Type                        string         `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock service_account cloudflare"`
+	Credentials                 map[string]any `json:"credentials" binding:"required"`
+	Extra                       map[string]any `json:"extra"`
+	ProxyID                     *int64         `json:"proxy_id"`
+	Concurrency                 int            `json:"concurrency"`
+	Priority                    int            `json:"priority"`
+	RateMultiplier              *float64       `json:"rate_multiplier"`
+	LoadFactor                  *int           `json:"load_factor"`
+	GroupIDs                    []int64        `json:"group_ids"`
+	ExpiresAt                   *int64         `json:"expires_at"`
+	AutoPauseOnExpired          *bool          `json:"auto_pause_on_expired"`
+	ProbeEnabled                *bool          `json:"upstream_billing_probe_enabled"`
+	RateSyncEnabled             *bool          `json:"upstream_billing_rate_sync_enabled"`
+	ProbeIntervalMinutes        *int           `json:"upstream_billing_probe_interval_minutes"`
+	ProbeBalanceIntervalMinutes *int           `json:"upstream_billing_probe_balance_interval_minutes"`
+	ConfirmMixedChannelRisk     *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
 // UpdateAccountRequest represents update account request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateAccountRequest struct {
-	Name                    string         `json:"name"`
-	Notes                   *string        `json:"notes"`
-	Type                    string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account cloudflare"`
-	Credentials             map[string]any `json:"credentials"`
-	Extra                   map[string]any `json:"extra"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             *int           `json:"concurrency"`
-	Priority                *int           `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	Status                  string         `json:"status" binding:"omitempty,oneof=active inactive error"`
-	GroupIDs                *[]int64       `json:"group_ids"`
-	ExpiresAt               *int64         `json:"expires_at"`
-	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
-	ProbeEnabled            *bool          `json:"upstream_billing_probe_enabled"`
-	RateSyncEnabled         *bool          `json:"upstream_billing_rate_sync_enabled"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	Name                        string         `json:"name"`
+	Notes                       *string        `json:"notes"`
+	Type                        string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account cloudflare"`
+	Credentials                 map[string]any `json:"credentials"`
+	Extra                       map[string]any `json:"extra"`
+	ProxyID                     *int64         `json:"proxy_id"`
+	Concurrency                 *int           `json:"concurrency"`
+	Priority                    *int           `json:"priority"`
+	RateMultiplier              *float64       `json:"rate_multiplier"`
+	LoadFactor                  *int           `json:"load_factor"`
+	Status                      string         `json:"status" binding:"omitempty,oneof=active inactive error"`
+	GroupIDs                    *[]int64       `json:"group_ids"`
+	ExpiresAt                   *int64         `json:"expires_at"`
+	AutoPauseOnExpired          *bool          `json:"auto_pause_on_expired"`
+	ProbeEnabled                *bool          `json:"upstream_billing_probe_enabled"`
+	RateSyncEnabled             *bool          `json:"upstream_billing_rate_sync_enabled"`
+	ProbeIntervalMinutes        *int           `json:"upstream_billing_probe_interval_minutes"`
+	ProbeBalanceIntervalMinutes *int           `json:"upstream_billing_probe_balance_interval_minutes"`
+	SkipAutoProbe               *bool          `json:"skip_auto_probe"`
+	ConfirmMixedChannelRisk     *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
 type BulkUpdateAccountsRequest struct {
-	AccountIDs              []int64                   `json:"account_ids"`
-	Filters                 *BulkUpdateAccountFilters `json:"filters"`
-	Name                    string                    `json:"name"`
-	ProxyID                 *int64                    `json:"proxy_id"`
-	Concurrency             *int                      `json:"concurrency"`
-	Priority                *int                      `json:"priority"`
-	RateMultiplier          *float64                  `json:"rate_multiplier"`
-	LoadFactor              *int                      `json:"load_factor"`
-	Status                  string                    `json:"status" binding:"omitempty,oneof=active inactive error"`
-	Schedulable             *bool                     `json:"schedulable"`
-	GroupIDs                *[]int64                  `json:"group_ids"`
-	Credentials             map[string]any            `json:"credentials"`
-	Extra                   map[string]any            `json:"extra"`
-	ProbeEnabled            *bool                     `json:"upstream_billing_probe_enabled"`
-	ConfirmMixedChannelRisk *bool                     `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	AccountIDs                  []int64                   `json:"account_ids"`
+	Filters                     *BulkUpdateAccountFilters `json:"filters"`
+	Name                        string                    `json:"name"`
+	ProxyID                     *int64                    `json:"proxy_id"`
+	Concurrency                 *int                      `json:"concurrency"`
+	Priority                    *int                      `json:"priority"`
+	RateMultiplier              *float64                  `json:"rate_multiplier"`
+	LoadFactor                  *int                      `json:"load_factor"`
+	Status                      string                    `json:"status" binding:"omitempty,oneof=active inactive error"`
+	Schedulable                 *bool                     `json:"schedulable"`
+	GroupIDs                    *[]int64                  `json:"group_ids"`
+	Credentials                 map[string]any            `json:"credentials"`
+	Extra                       map[string]any            `json:"extra"`
+	ProbeEnabled                *bool                     `json:"upstream_billing_probe_enabled"`
+	ProbeIntervalMinutes        *int                      `json:"upstream_billing_probe_interval_minutes"`
+	ProbeBalanceIntervalMinutes *int                      `json:"upstream_billing_probe_balance_interval_minutes"`
+	ConfirmMixedChannelRisk     *bool                     `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
 type BulkUpdateAccountFilters struct {
@@ -1222,22 +1231,25 @@ func (h *AccountHandler) Create(c *gin.Context) {
 
 	result, err := executeAdminIdempotent(c, "admin.accounts.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		account, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
-			Name:                  req.Name,
-			Notes:                 req.Notes,
-			Platform:              req.Platform,
-			Type:                  req.Type,
-			Credentials:           req.Credentials,
-			Extra:                 req.Extra,
-			ProxyID:               req.ProxyID,
-			Concurrency:           req.Concurrency,
-			Priority:              req.Priority,
-			RateMultiplier:        req.RateMultiplier,
-			LoadFactor:            req.LoadFactor,
-			GroupIDs:              req.GroupIDs,
-			ExpiresAt:             req.ExpiresAt,
-			AutoPauseOnExpired:    req.AutoPauseOnExpired,
-			ProbeEnabled:          req.ProbeEnabled,
-			SkipMixedChannelCheck: skipCheck,
+			Name:                        req.Name,
+			Notes:                       req.Notes,
+			Platform:                    req.Platform,
+			Type:                        req.Type,
+			Credentials:                 req.Credentials,
+			Extra:                       req.Extra,
+			ProxyID:                     req.ProxyID,
+			Concurrency:                 req.Concurrency,
+			Priority:                    req.Priority,
+			RateMultiplier:              req.RateMultiplier,
+			LoadFactor:                  req.LoadFactor,
+			GroupIDs:                    req.GroupIDs,
+			ExpiresAt:                   req.ExpiresAt,
+			AutoPauseOnExpired:          req.AutoPauseOnExpired,
+			ProbeEnabled:                req.ProbeEnabled,
+			RateSyncEnabled:             req.RateSyncEnabled,
+			ProbeIntervalMinutes:        req.ProbeIntervalMinutes,
+			ProbeBalanceIntervalMinutes: req.ProbeBalanceIntervalMinutes,
+			SkipMixedChannelCheck:       skipCheck,
 		})
 		if execErr != nil {
 			return nil, execErr
@@ -1368,38 +1380,49 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// base_url / api_base_urls 是服务端主动出站的目标地址：改到内网等于把账号
 	// 变成内网请求代理。只有真实变更才要求 step-up，普通编辑不打断。
 	var outboundChange *accountOutboundCredentialChange
-	if credentialsTouchOutbound(req.Credentials) {
+	var existingBeforeUpdate *service.Account
+	needPreUpdateSnapshot := credentialsTouchOutbound(req.Credentials) ||
+		(h.upstreamBillingProbe != nil && (len(req.Credentials) > 0 || req.ProxyID != nil || req.Extra != nil || req.RateSyncEnabled != nil || req.ProbeEnabled != nil))
+	if needPreUpdateSnapshot {
 		existing, loadErr := h.adminService.GetAccount(c.Request.Context(), accountID)
 		if loadErr != nil {
-			response.ErrorFrom(c, loadErr)
-			return
-		}
-		outboundChange = detectAccountOutboundChange(existing.Credentials, req.Credentials)
-		if outboundChange != nil {
-			if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+			if credentialsTouchOutbound(req.Credentials) {
+				response.ErrorFrom(c, loadErr)
 				return
+			}
+		} else {
+			existingBeforeUpdate = existing
+			if credentialsTouchOutbound(req.Credentials) {
+				outboundChange = detectAccountOutboundChange(existing.Credentials, req.Credentials)
+				if outboundChange != nil {
+					if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+						return
+					}
+				}
 			}
 		}
 	}
 
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		Name:                  req.Name,
-		Notes:                 req.Notes,
-		Type:                  req.Type,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency, // 指针类型，nil 表示未提供
-		Priority:              req.Priority,    // 指针类型，nil 表示未提供
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		GroupIDs:              req.GroupIDs,
-		ExpiresAt:             req.ExpiresAt,
-		AutoPauseOnExpired:    req.AutoPauseOnExpired,
-		ProbeEnabled:          req.ProbeEnabled,
-		RateSyncEnabled:       req.RateSyncEnabled,
-		SkipMixedChannelCheck: skipCheck,
+		Name:                        req.Name,
+		Notes:                       req.Notes,
+		Type:                        req.Type,
+		Credentials:                 req.Credentials,
+		Extra:                       req.Extra,
+		ProxyID:                     req.ProxyID,
+		Concurrency:                 req.Concurrency, // 指针类型，nil 表示未提供
+		Priority:                    req.Priority,    // 指针类型，nil 表示未提供
+		RateMultiplier:              req.RateMultiplier,
+		LoadFactor:                  req.LoadFactor,
+		Status:                      req.Status,
+		GroupIDs:                    req.GroupIDs,
+		ExpiresAt:                   req.ExpiresAt,
+		AutoPauseOnExpired:          req.AutoPauseOnExpired,
+		ProbeEnabled:                req.ProbeEnabled,
+		RateSyncEnabled:             req.RateSyncEnabled,
+		ProbeIntervalMinutes:        req.ProbeIntervalMinutes,
+		ProbeBalanceIntervalMinutes: req.ProbeBalanceIntervalMinutes,
+		SkipMixedChannelCheck:       skipCheck,
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -1433,11 +1456,64 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		}
 	}
 	if h.upstreamBillingProbe != nil {
-		h.upstreamBillingProbe.InvalidateAccountCache(accountID)
+		skipAutoProbe := req.SkipAutoProbe != nil && *req.SkipAutoProbe
+		shouldAutoProbe := !skipAutoProbe && service.ShouldAutoProbeAccountAfterUpdate(account) &&
+			accountProbeRefreshNeededAfterUpdate(existingBeforeUpdate, account, req.Credentials, req.ProxyID, req.ProbeEnabled, req.RateSyncEnabled)
+		if shouldAutoProbe {
+			h.upstreamBillingProbe.ScheduleAccountProbeAsync(accountID)
+		} else {
+			h.upstreamBillingProbe.InvalidateAccountCache(accountID)
+		}
 	}
 	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+}
+
+// accountProbeRefreshNeededAfterUpdate reports whether an account edit rotated
+// credentials/endpoint/proxy or newly enabled upstream probing/rate-sync so an
+// immediate background probe should refresh cached multiplier and balance.
+func accountProbeRefreshNeededAfterUpdate(
+	before *service.Account,
+	after *service.Account,
+	reqCredentials map[string]any,
+	reqProxyID *int64,
+	reqProbeEnabled *bool,
+	reqRateSyncEnabled *bool,
+) bool {
+	if after == nil {
+		return false
+	}
+	if before == nil {
+		// Fallback when pre-update snapshot was unavailable: trigger on explicit credential/rate-sync change.
+		if len(reqCredentials) > 0 || reqProxyID != nil {
+			return true
+		}
+		return (reqRateSyncEnabled != nil && *reqRateSyncEnabled) || (reqProbeEnabled != nil && *reqProbeEnabled)
+	}
+	if before.Platform != after.Platform || before.Type != after.Type {
+		return true
+	}
+	if (before.ProxyID == nil) != (after.ProxyID == nil) ||
+		(before.ProxyID != nil && after.ProxyID != nil && *before.ProxyID != *after.ProxyID) {
+		return true
+	}
+	for _, key := range []string{"api_key", "base_url", "api_base_urls", "header_override_enabled", "header_overrides"} {
+		if !reflect.DeepEqual(before.Credentials[key], after.Credentials[key]) {
+			return true
+		}
+	}
+	if service.UpstreamExtraOriginsChanged(before.Extra, after.Extra) {
+		return true
+	}
+	prevSync, _ := before.Extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+	nextSync, _ := after.Extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
+	if !prevSync && nextSync {
+		return true
+	}
+	prevProbe, _ := before.Extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+	nextProbe, _ := after.Extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+	return !prevProbe && nextProbe
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
@@ -2672,7 +2748,9 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		req.GroupIDs != nil ||
 		len(req.Credentials) > 0 ||
 		len(req.Extra) > 0 ||
-		req.ProbeEnabled != nil
+		req.ProbeEnabled != nil ||
+		req.ProbeIntervalMinutes != nil ||
+		req.ProbeBalanceIntervalMinutes != nil
 
 	if !hasUpdates {
 		response.BadRequest(c, "No updates provided")
@@ -2680,21 +2758,23 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 	}
 
 	result, err := h.adminService.BulkUpdateAccounts(accountManualSchedulingContext(c, req.Schedulable != nil), &service.BulkUpdateAccountsInput{
-		AccountIDs:            req.AccountIDs,
-		Filters:               toServiceBulkUpdateAccountFilters(req.Filters),
-		Name:                  req.Name,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency,
-		Priority:              req.Priority,
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		Schedulable:           req.Schedulable,
-		GroupIDs:              req.GroupIDs,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		ProbeEnabled:          req.ProbeEnabled,
-		SkipMixedChannelCheck: skipCheck,
+		AccountIDs:                  req.AccountIDs,
+		Filters:                     toServiceBulkUpdateAccountFilters(req.Filters),
+		Name:                        req.Name,
+		ProxyID:                     req.ProxyID,
+		Concurrency:                 req.Concurrency,
+		Priority:                    req.Priority,
+		RateMultiplier:              req.RateMultiplier,
+		LoadFactor:                  req.LoadFactor,
+		Status:                      req.Status,
+		Schedulable:                 req.Schedulable,
+		GroupIDs:                    req.GroupIDs,
+		Credentials:                 req.Credentials,
+		Extra:                       req.Extra,
+		ProbeEnabled:                req.ProbeEnabled,
+		ProbeIntervalMinutes:        req.ProbeIntervalMinutes,
+		ProbeBalanceIntervalMinutes: req.ProbeBalanceIntervalMinutes,
+		SkipMixedChannelCheck:       skipCheck,
 	})
 	if err != nil {
 		var mixedErr *service.MixedChannelError

@@ -1234,6 +1234,32 @@ export async function createBalanceTransfer(
   return data
 }
 
+export interface SubsiteTicketSettings {
+  min_balance: number | null
+  daily_limit: number | null
+  effective_min_balance: number
+  effective_daily_limit: number
+  global_min_balance: number
+  global_daily_limit: number
+}
+
+export interface UpdateSubsiteTicketSettingsRequest {
+  min_balance: number | null
+  daily_limit: number | null
+}
+
+export async function getTicketSettings(): Promise<SubsiteTicketSettings> {
+  const { data } = await apiClient.get<SubsiteTicketSettings>('/subsite-admin/tickets/settings')
+  return data
+}
+
+export async function updateTicketSettings(
+  payload: UpdateSubsiteTicketSettingsRequest,
+): Promise<SubsiteTicketSettings> {
+  const { data } = await apiClient.put<SubsiteTicketSettings>('/subsite-admin/tickets/settings', payload)
+  return data
+}
+
 export async function listTickets(
   params?: SubsiteListQuery,
 ): Promise<PaginatedResponse<SubsiteTicketSummary>> {
@@ -1705,6 +1731,8 @@ export interface SubsiteSelfOperatedAccount {
   extra?: ({
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe_enabled?: boolean
+    upstream_billing_probe_interval_minutes?: number
+    upstream_billing_probe_balance_interval_minutes?: number
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     upstream_balance_alert?: UpstreamBalanceAlertConfig
     upstream_balance_alert_state?: UpstreamBalanceAlertState
@@ -1798,6 +1826,8 @@ export interface CreateSubsiteSelfOperatedAccountRequest {
   auto_pause_on_expired?: boolean
   probe_enabled?: boolean
   rate_sync_enabled?: boolean
+  probe_interval_minutes?: number
+  probe_balance_interval_minutes?: number
 }
 
 export interface UpdateSubsiteSelfOperatedAccountRequest {
@@ -1820,6 +1850,9 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   auto_pause_on_expired?: boolean
   probe_enabled?: boolean
   rate_sync_enabled?: boolean
+  probe_interval_minutes?: number
+  probe_balance_interval_minutes?: number
+  skip_auto_probe?: boolean
 }
 
 export interface SubsiteSelfOperatedGroupBoundAccount {
@@ -2143,12 +2176,16 @@ export async function detectSelfOperatedAccountUpstreamRequestIdHeaderPreview(
 export interface SubsiteUpstreamBillingProbeConfigRequest {
   enabled: boolean
   rate_sync_enabled?: boolean
+  interval_minutes?: number
+  balance_interval_minutes?: number
 }
 
 export interface SubsiteUpstreamBillingProbeConfigResponse {
   account_id: number
   enabled: boolean
   rate_sync_enabled?: boolean
+  interval_minutes?: number
+  balance_interval_minutes?: number
 }
 
 export async function setSelfOperatedUpstreamBillingProbeConfig(
@@ -2632,6 +2669,8 @@ export interface BatchSelfOperatedAccountUpdates {
   clear_proxy?: boolean
   probe_enabled?: boolean
   rate_sync_enabled?: boolean
+  probe_interval_minutes?: number
+  probe_balance_interval_minutes?: number
 }
 
 export interface BatchSelfOperatedAccountsRequest {
@@ -3491,6 +3530,8 @@ export const subsiteAdminAPI = {
   syncSelfOperatedChannelPricingModels,
   syncSelfOperatedChannelUpstreamTimePricing,
   getSelfOperatedChannelDomesticPricingBatch,
+  getTicketSettings,
+  updateTicketSettings,
   listTickets,
   createTicket,
   getTicket,

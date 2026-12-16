@@ -1015,6 +1015,8 @@ export function useSettingsViewState() {
     default_subscriptions: [],
     force_email_on_third_party_signup: false,
     default_user_rpm_limit: 0,
+    ticket_min_balance: 20,
+    ticket_daily_limit: 1,
     site_name: "Sub2API",
     site_logo: "",
     site_subtitle: "Subscription to API Conversion Platform",
@@ -2828,6 +2830,16 @@ export function useSettingsViewState() {
         default_subscriptions: normalizedDefaultSubscriptions,
         force_email_on_third_party_signup: form.force_email_on_third_party_signup,
         default_user_rpm_limit: form.default_user_rpm_limit,
+        ticket_min_balance:
+          typeof form.ticket_min_balance === "number" &&
+          Number.isFinite(form.ticket_min_balance)
+            ? Math.min(100000, Math.max(0, form.ticket_min_balance))
+            : 20,
+        ticket_daily_limit:
+          typeof form.ticket_daily_limit === "number" &&
+          Number.isFinite(form.ticket_daily_limit)
+            ? Math.min(100, Math.max(0, Math.trunc(form.ticket_daily_limit)))
+            : 1,
         site_name: form.site_name,
         site_logo: form.site_logo,
         site_subtitle: form.site_subtitle,

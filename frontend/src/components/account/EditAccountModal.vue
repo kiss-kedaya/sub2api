@@ -1075,6 +1075,44 @@
                     />
                   </template>
                 </SettingRow>
+                <div
+                  v-if="upstreamBillingAutoProbeEnabled"
+                  class="mb-3 ms-4 space-y-2 border-s border-default ps-4"
+                  data-testid="upstream-billing-probe-intervals"
+                >
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <UFormField
+                      :label="t('admin.accounts.upstreamBilling.customRateInterval')"
+                      :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+                    >
+                      <UInput
+                        v-model="upstreamBillingProbeIntervalInput"
+                        type="number"
+                        min="5"
+                        max="1440"
+                        step="1"
+                        :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                        data-testid="upstream-billing-probe-interval-input"
+                        class="w-full"
+                      />
+                    </UFormField>
+                    <UFormField
+                      :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
+                      :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+                    >
+                      <UInput
+                        v-model="upstreamBillingProbeBalanceIntervalInput"
+                        type="number"
+                        min="5"
+                        max="1440"
+                        step="1"
+                        :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                        data-testid="upstream-billing-probe-balance-interval-input"
+                        class="w-full"
+                      />
+                    </UFormField>
+                  </div>
+                </div>
               </div>
 
               <UpstreamRateGuardCard
@@ -1990,6 +2028,20 @@ const autoResetCreditSummary = computed(() => {
 const upstreamBillingAutoProbeEnabled = ref(false)
 const upstreamBillingAutoProbeDirty = ref(false)
 const upstreamBillingRateSyncEnabled = ref(false)
+const upstreamBillingProbeIntervalInput = ref('')
+const upstreamBillingProbeBalanceIntervalInput = ref('')
+const initialUpstreamBillingProbeInterval = ref<number | null>(null)
+const initialUpstreamBillingProbeBalanceInterval = ref<number | null>(null)
+
+const parseOptionalProbeIntervalMinutes = (raw: string | number | null | undefined): { valid: boolean; value: number | null } => {
+  const s = String(raw ?? '').trim()
+  if (s === '') return { valid: true, value: null }
+  const n = Number(s)
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 5 || n > 1440) {
+    return { valid: false, value: null }
+  }
+  return { valid: true, value: n }
+}
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
@@ -2639,6 +2691,16 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	upstreamBillingAutoProbeDirty.value = false
   upstreamBillingRateSyncEnabled.value =
     upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_rate_sync_enabled === true
+  const rawProbeInt = extra?.upstream_billing_probe_interval_minutes
+  initialUpstreamBillingProbeInterval.value =
+    typeof rawProbeInt === 'number' && Number.isInteger(rawProbeInt) && rawProbeInt > 0 ? rawProbeInt : null
+  upstreamBillingProbeIntervalInput.value =
+    initialUpstreamBillingProbeInterval.value != null ? String(initialUpstreamBillingProbeInterval.value) : ''
+  const rawBalProbeInt = extra?.upstream_billing_probe_balance_interval_minutes
+  initialUpstreamBillingProbeBalanceInterval.value =
+    typeof rawBalProbeInt === 'number' && Number.isInteger(rawBalProbeInt) && rawBalProbeInt > 0 ? rawBalProbeInt : null
+  upstreamBillingProbeBalanceIntervalInput.value =
+    initialUpstreamBillingProbeBalanceInterval.value != null ? String(initialUpstreamBillingProbeBalanceInterval.value) : ''
   const rawRateGuard = extra?.upstream_rate_guard as Record<string, unknown> | undefined
   initialHadUpstreamRateGuard.value = Boolean(rawRateGuard && typeof rawRateGuard === 'object')
   if (rawRateGuard && typeof rawRateGuard === 'object') {
@@ -3310,16 +3372,46 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
   return updatedAccount
 }
 
-const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
+const submitUpdateAccount = async (
+  accountID: number,
+  updatePayload: Record<string, unknown>,
+  shouldProbeAfterUpdate = false
+) => {
   submitting.value = true
   try {
-    const payloadToSend = formCaps.value.allowProxy ? updatePayload : (() => {
-      const cloned = { ...updatePayload }
-      delete cloned.proxy_id
-      return cloned
-    })()
+    const willProbeFromClient = shouldProbeAfterUpdate && Boolean(activeAdapter.value.probeUpstreamBilling)
+    const payloadToSend: Record<string, unknown> = {
+      ...updatePayload,
+      ...(willProbeFromClient ? { skip_auto_probe: true } : {}),
+    }
+    if (!formCaps.value.allowProxy) {
+      delete payloadToSend.proxy_id
+    }
     let updatedAccount = await activeAdapter.value.updateAccount(accountID, withAntigravityConfirmFlag(payloadToSend))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
+    if (willProbeFromClient && activeAdapter.value.probeUpstreamBilling) {
+      try {
+        const probeResult = await activeAdapter.value.probeUpstreamBilling(accountID)
+        const snapshot = probeResult && typeof probeResult === 'object' ? probeResult.snapshot : undefined
+        if (snapshot) {
+          const canApplySyncedRate =
+            upstreamBillingRateSyncEnabled.value &&
+            payloadToSend.upstream_billing_rate_sync_enabled !== false &&
+            typeof snapshot.synced_rate_multiplier === 'number' &&
+            Number.isFinite(snapshot.synced_rate_multiplier)
+          updatedAccount = {
+            ...updatedAccount,
+            ...(canApplySyncedRate ? { rate_multiplier: snapshot.synced_rate_multiplier } : {}),
+            extra: {
+              ...(updatedAccount.extra ?? {}),
+              upstream_billing_probe: snapshot,
+            },
+          }
+        }
+      } catch {
+        appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
+      }
+    }
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
     emit('updated', updatedAccount)
     handleClose()
@@ -3329,7 +3421,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
         message: error.message,
         onConfirm: async () => {
           antigravityMixedChannelConfirmed.value = true
-          await submitUpdateAccount(accountID, updatePayload)
+          await submitUpdateAccount(accountID, updatePayload, shouldProbeAfterUpdate)
         }
       })
       return
@@ -3392,6 +3484,22 @@ const handleSubmit = async () => {
         updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
       }
       updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
+      const parsedRateInterval = parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value)
+      if (!parsedRateInterval.valid) {
+        appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
+        return
+      }
+      const parsedBalInterval = parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value)
+      if (!parsedBalInterval.valid) {
+        appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
+        return
+      }
+      if (parsedRateInterval.value !== initialUpstreamBillingProbeInterval.value) {
+        updatePayload.upstream_billing_probe_interval_minutes = parsedRateInterval.value ?? 0
+      }
+      if (parsedBalInterval.value !== initialUpstreamBillingProbeBalanceInterval.value) {
+        updatePayload.upstream_billing_probe_balance_interval_minutes = parsedBalInterval.value ?? 0
+      }
       if (upstreamBillingRateSyncEnabled.value) {
         delete updatePayload.rate_multiplier
       }
@@ -3995,6 +4103,9 @@ const handleSubmit = async () => {
       if (props.account.type === 'apikey') {
         delete newExtra.upstream_billing_probe_enabled
         delete newExtra.upstream_billing_rate_sync_enabled
+        delete newExtra.upstream_billing_rate_sync_rebaseline
+        delete newExtra.upstream_billing_probe_interval_minutes
+        delete newExtra.upstream_billing_probe_balance_interval_minutes
       }
       applyAccountQuotaLimitsExtra(newExtra, quotaLimits, 'edit')
       // Quota notify config
@@ -4107,14 +4218,35 @@ const handleSubmit = async () => {
       }
     }
 
+    const shouldProbeAfterUpdate = (() => {
+      if (props.account?.type !== 'apikey') return false
+      if (!upstreamBillingAutoProbeEnabled.value && !upstreamBillingRateSyncEnabled.value) return false
+      if (hasPendingApiKeyEdit.value) return true
+      const prevProxyId = props.account.proxy_id ?? null
+      if ((form.proxy_id ?? null) !== prevProxyId) return true
+      const prevCreds = (props.account.credentials as Record<string, unknown>) || {}
+      const nextCreds = (updatePayload.credentials as Record<string, unknown> | undefined) ?? prevCreds
+      if (
+        JSON.stringify(prevCreds.base_url ?? '') !== JSON.stringify(nextCreds.base_url ?? '') ||
+        JSON.stringify(prevCreds.api_base_urls ?? null) !== JSON.stringify(nextCreds.api_base_urls ?? null) ||
+        Boolean(prevCreds.header_override_enabled) !== Boolean(nextCreds.header_override_enabled) ||
+        JSON.stringify(prevCreds.header_overrides ?? null) !== JSON.stringify(nextCreds.header_overrides ?? null)
+      ) {
+        return true
+      }
+      const prevProbe = props.account.extra?.upstream_billing_probe_enabled === true
+      const prevRateSync = props.account.extra?.upstream_billing_rate_sync_enabled === true
+      return (!prevProbe && upstreamBillingAutoProbeEnabled.value) || (!prevRateSync && upstreamBillingRateSyncEnabled.value)
+    })()
+
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
-      await submitUpdateAccount(accountID, updatePayload)
+      await submitUpdateAccount(accountID, updatePayload, shouldProbeAfterUpdate)
     })
     if (!canContinue) {
       return
     }
 
-    await submitUpdateAccount(accountID, updatePayload)
+    await submitUpdateAccount(accountID, updatePayload, shouldProbeAfterUpdate)
   } catch (error: any) {
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
   }

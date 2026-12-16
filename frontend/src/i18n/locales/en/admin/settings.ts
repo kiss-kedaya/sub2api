@@ -594,6 +594,14 @@ export default {
         defaultPlatformQuotasHint: 'Automatically assigned to new users on signup; existing users are not affected. Leave blank = unlimited.',
         platformQuotaNotice: 'Monthly quota uses a 30-day rolling window, not a calendar month.',
       },
+      tickets: {
+        title: 'Support Ticket Limits',
+        description: 'Control the minimum balance and daily ticket creation cap for regular users (subsites can override in their own console)',
+        minBalance: 'Minimum Balance for New Tickets (¥)',
+        minBalanceHint: 'Users with balance below this threshold cannot open new tickets (default 20; set 0 to disable, 0–100000)',
+        dailyLimit: 'Daily New Tickets per User',
+        dailyLimitHint: 'Counted per UTC+8 calendar day including closed tickets (default 1; set 0 for unlimited daily cap while keeping per-minute rate limit, 0–100)',
+      },
       platformQuota: {
         platform:    'Platform',
         daily:       'Daily (USD)',

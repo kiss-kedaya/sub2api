@@ -626,6 +626,65 @@
         </template>
       </SettingRow>
 
+      <!-- Upstream billing per-account probe interval (any API-key platform) -->
+      <SettingRow
+        v-if="allBillingProbeCapable"
+        :label="t('admin.accounts.upstreamBilling.customIntervalSection')"
+        :hint="t('admin.accounts.upstreamBilling.bulkIntervalHint')"
+        :on="enableUpstreamBillingProbeIntervals"
+        test-id="bulk-edit-row-upstream-billing-probe-intervals"
+      >
+        <template #leading>
+          <UCheckbox
+            v-model="enableUpstreamBillingProbeIntervals"
+            id="bulk-edit-upstream-billing-probe-intervals-enabled"
+            aria-controls="bulk-edit-upstream-billing-probe-intervals"
+            aria-labelledby="bulk-edit-upstream-billing-probe-intervals-label"
+          />
+        </template>
+        <template #title>
+          <span id="bulk-edit-upstream-billing-probe-intervals-label" class="setting-row__label-text">
+            {{ t('admin.accounts.upstreamBilling.customIntervalSection') }}
+          </span>
+        </template>
+        <template #fields>
+          <div
+            id="bulk-edit-upstream-billing-probe-intervals"
+            :class="!enableUpstreamBillingProbeIntervals && 'pointer-events-none opacity-50'"
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            role="group"
+            aria-labelledby="bulk-edit-upstream-billing-probe-intervals-label"
+          >
+            <UFormField :label="t('admin.accounts.upstreamBilling.customRateInterval')">
+              <UInput
+                v-model="bulkProbeIntervalInput"
+                type="number"
+                min="0"
+                max="1440"
+                step="1"
+                :disabled="!enableUpstreamBillingProbeIntervals"
+                :placeholder="t('admin.accounts.upstreamBilling.bulkIntervalPlaceholder')"
+                data-testid="bulk-edit-probe-interval-input"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField :label="t('admin.accounts.upstreamBilling.customBalanceInterval')">
+              <UInput
+                v-model="bulkProbeBalanceIntervalInput"
+                type="number"
+                min="0"
+                max="1440"
+                step="1"
+                :disabled="!enableUpstreamBillingProbeIntervals"
+                :placeholder="t('admin.accounts.upstreamBilling.bulkIntervalPlaceholder')"
+                data-testid="bulk-edit-probe-balance-interval-input"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
+        </template>
+      </SettingRow>
+
       <!-- OpenAI API Key endpoint capabilities -->
       <SettingRow
         v-if="allOpenAIAPIKey"
@@ -1389,6 +1448,9 @@ const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
 const enableUpstreamBillingAutoProbe = ref(false)
+const enableUpstreamBillingProbeIntervals = ref(false)
+const bulkProbeIntervalInput = ref('')
+const bulkProbeBalanceIntervalInput = ref('')
 const enableUpstreamRateGuard = ref(false)
 const upstreamRateGuardEnabled = ref(false)
 const upstreamRateGuardMode = ref<'selling_price' | 'custom' | 'both'>('selling_price')
@@ -1847,6 +1909,26 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.upstream_billing_probe_enabled = upstreamBillingAutoProbeMode.value === 'enabled'
   }
 
+  if (enableUpstreamBillingProbeIntervals.value) {
+    const parseBulkInterval = (raw: string | number | null | undefined): number | null => {
+      const s = String(raw ?? '').trim()
+      if (s === '') return null
+      const n = Number(s)
+      if (!Number.isFinite(n) || !Number.isInteger(n) || (n !== 0 && (n < 5 || n > 1440))) {
+        return -1
+      }
+      return n
+    }
+    const rInt = parseBulkInterval(bulkProbeIntervalInput.value)
+    const bInt = parseBulkInterval(bulkProbeBalanceIntervalInput.value)
+    if (rInt !== null && rInt >= 0) {
+      updates.upstream_billing_probe_interval_minutes = rInt
+    }
+    if (bInt !== null && bInt >= 0) {
+      updates.upstream_billing_probe_balance_interval_minutes = bInt
+    }
+  }
+
   if (enableUpstreamRateGuard.value) {
     const extra = ensureExtra()
     const payloadGuard: Record<string, unknown> = {
@@ -2020,6 +2102,7 @@ const handleSubmit = async () => {
     enableOpenAIWSMode.value ||
     enableOpenAIAPIKeyWSMode.value ||
     enableUpstreamBillingAutoProbe.value ||
+    enableUpstreamBillingProbeIntervals.value ||
     enableUpstreamRateGuard.value ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
@@ -2033,6 +2116,24 @@ const handleSubmit = async () => {
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
     return
+  }
+
+  if (enableUpstreamBillingProbeIntervals.value) {
+    const validateBulkInterval = (raw: string | number | null | undefined): 'empty' | 'ok' | 'invalid' => {
+      const s = String(raw ?? '').trim()
+      if (s === '') return 'empty'
+      const n = Number(s)
+      if (!Number.isFinite(n) || !Number.isInteger(n) || (n !== 0 && (n < 5 || n > 1440))) {
+        return 'invalid'
+      }
+      return 'ok'
+    }
+    const rStatus = validateBulkInterval(bulkProbeIntervalInput.value)
+    const bStatus = validateBulkInterval(bulkProbeBalanceIntervalInput.value)
+    if (rStatus === 'invalid' || bStatus === 'invalid' || (rStatus === 'empty' && bStatus === 'empty')) {
+      appStore.showError(t('admin.accounts.upstreamBilling.bulkIntervalInvalid'))
+      return
+    }
   }
 
   // base_url 现在也会作用于 Grok OAuth 订阅账号的转发端点；坏值会让请求期
@@ -2210,6 +2311,9 @@ watch(
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
       enableUpstreamBillingAutoProbe.value = false
+      enableUpstreamBillingProbeIntervals.value = false
+      bulkProbeIntervalInput.value = ''
+      bulkProbeBalanceIntervalInput.value = ''
       enableUpstreamRateGuard.value = false
       upstreamRateGuardEnabled.value = false
       upstreamRateGuardMode.value = 'selling_price'

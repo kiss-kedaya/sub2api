@@ -2666,6 +2666,45 @@ func (h *SubsiteAdminHandler) ListTickets(c *gin.Context) {
 	response.Paginated(c, out, total, page, pageSize)
 }
 
+// GetTicketSettings GET /api/v1/subsite-admin/tickets/settings
+func (h *SubsiteAdminHandler) GetTicketSettings(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	settings, err := h.consoleSvc.GetOwnerTicketSettings(c.Request.Context(), subsite)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
+}
+
+// UpdateTicketSettings PUT /api/v1/subsite-admin/tickets/settings
+func (h *SubsiteAdminHandler) UpdateTicketSettings(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req ticket.SubsiteTicketSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	updated, err := h.consoleSvc.UpdateOwnerTicketSettings(c.Request.Context(), subsite, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.ticket.settings_update", "subsite", strconv.FormatInt(subsite.ID, 10), map[string]any{
+		"min_balance":           updated.MinBalance,
+		"daily_limit":           updated.DailyLimit,
+		"effective_min_balance": updated.EffectiveMinBalance,
+		"effective_daily_limit": updated.EffectiveDailyLimit,
+	}, ip.GetClientIP(c))
+	response.Success(c, updated)
+}
+
 // CreateTicket POST /api/v1/subsite-admin/tickets
 func (h *SubsiteAdminHandler) CreateTicket(c *gin.Context) {
 	subsite, actorID, ok := h.requireSubsite(c)

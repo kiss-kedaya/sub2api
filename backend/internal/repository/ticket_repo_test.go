@@ -211,25 +211,70 @@ func TestTicketRepositoryCreateIdempotencyPrecedesDayAndRateLimits(t *testing.T)
 	}
 }
 
-func ticketExpectNewCreate(mock sqlmock.Sqlmock, used bool) {
+func ticketExpectNewCreate(mock sqlmock.Sqlmock, todayCount int) {
 	ticketExpectOwner(mock)
 	mock.ExpectQuery("SELECT id, request_hash FROM support_tickets").WithArgs(int64(7), ticketSQLUUID).WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(`SELECT EXISTS .*creation_day = \(clock_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date`).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"used"}).AddRow(used))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets WHERE user_id = \$1 AND creation_day = \(clock_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date`).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(todayCount))
 }
 
 func TestTicketRepositoryDailyLimitIncludesClosedTickets(t *testing.T) {
 	r, mock := ticketSQLMock(t)
-	ticketExpectNewCreate(mock, true)
+	ticketExpectNewCreate(mock, 1)
 	mock.ExpectRollback()
 	_, err := r.Create(context.Background(), ticketSQLActor, service.CreateTicketInput{ClientID: ticketSQLUUID}, "hash")
 	require.ErrorIs(t, err, service.ErrTicketDailyLimit)
+}
+
+func TestTicketRepositoryConfigurableDailyLimit(t *testing.T) {
+	t.Run("daily_limit=3 allows 3rd and rejects 4th", func(t *testing.T) {
+		limit := 3
+		// 2 existing today -> allowed (3rd ticket)
+		r, mock := ticketSQLMock(t)
+		ticketExpectNewCreate(mock, 2)
+		mock.ExpectQuery("INSERT INTO support_ticket_rate_limits.*RETURNING count").WithArgs(int64(7), "create", 3).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`INSERT INTO support_tickets \(user_id, subsite_id, subject, contact, category, priority, client_id, request_hash\)`).WithArgs(int64(7), "help", "contact", "api", "normal", ticketSQLUUID, "hash").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
+		mock.ExpectQuery("INSERT INTO support_ticket_messages").WithArgs(int64(11), int64(7), "user", "body", "reply", "", "{}", "", "").WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(21, ticketSQLTime))
+		mock.ExpectExec("INSERT INTO settings").WithArgs("ticket_reply_email:21", `{"ticket_id":11,"message_id":21,"attempts":0}`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("UPDATE support_tickets SET status").WithArgs(int64(11), "open", "normal", nil, int64(21), "body", ticketSQLTime).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		id, err := r.Create(context.Background(), ticketSQLActor, service.CreateTicketInput{
+			Subject: "help", Contact: "contact", Content: "body", Category: "api", Priority: "normal", ClientID: ticketSQLUUID, DailyLimit: &limit,
+		}, "hash")
+		require.NoError(t, err)
+		require.Equal(t, int64(11), id)
+
+		// 3 existing today -> rejected (4th ticket)
+		r2, mock2 := ticketSQLMock(t)
+		ticketExpectNewCreate(mock2, 3)
+		mock2.ExpectRollback()
+		_, err = r2.Create(context.Background(), ticketSQLActor, service.CreateTicketInput{
+			Subject: "help", Contact: "contact", Content: "body", Category: "api", Priority: "normal", ClientID: ticketSQLUUID, DailyLimit: &limit,
+		}, "hash")
+		require.ErrorIs(t, err, service.ErrTicketDailyLimit)
+	})
+
+	t.Run("daily_limit=0 skips daily count query while preserving per-minute rate limit", func(t *testing.T) {
+		limit := 0
+		r, mock := ticketSQLMock(t)
+		ticketExpectOwner(mock)
+		mock.ExpectQuery("SELECT id, request_hash FROM support_tickets").WithArgs(int64(7), ticketSQLUUID).WillReturnError(sql.ErrNoRows)
+		// No SELECT COUNT(*) query expected when daily_limit == 0; per-minute rate limit still runs
+		mock.ExpectQuery("INSERT INTO support_ticket_rate_limits.*RETURNING count").WithArgs(int64(7), "create", 3).WillReturnError(sql.ErrNoRows)
+		mock.ExpectRollback()
+
+		_, err := r.Create(context.Background(), ticketSQLActor, service.CreateTicketInput{
+			Subject: "help", Contact: "contact", Content: "body", Category: "api", Priority: "normal", ClientID: ticketSQLUUID, DailyLimit: &limit,
+		}, "hash")
+		require.ErrorIs(t, err, service.ErrTicketRateLimit)
+	})
 }
 
 func TestTicketRepositoryCreateAtomicAndUniqueConstraint(t *testing.T) {
 	for _, failure := range []string{"", "unique", "message", "rate"} {
 		t.Run(failure, func(t *testing.T) {
 			r, mock := ticketSQLMock(t)
-			ticketExpectNewCreate(mock, false)
+			ticketExpectNewCreate(mock, 0)
 			rate := mock.ExpectQuery("INSERT INTO support_ticket_rate_limits.*RETURNING count").WithArgs(int64(7), "create", 3)
 			if failure == "rate" {
 				rate.WillReturnError(sql.ErrNoRows)
@@ -302,15 +347,17 @@ func TestTicketRepositoryReplyRollsBackStatusAndEvent(t *testing.T) {
 }
 
 func TestTicketRepositoryStatsUsesShanghaiDayAndUTCReset(t *testing.T) {
-	for _, canCreate := range []bool{false, true} {
+	for _, todayCreated := range []int{1, 0} {
+		canCreate := todayCreated == 0
 		r, mock := ticketSQLMock(t)
 		midnight := time.Date(2026, 9, 25, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
 		mock.ExpectQuery(`SELECT COUNT\(\*\),.*t\.last_message_id > t\.user_read_id AND EXISTS .*m.author_role = 'admin'.*creation_day = \(statement_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date.*FROM support_tickets t WHERE t.user_id = \$1`).
 			WithArgs(int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread", "can_create", "next"}).
-				AddRow(2, 0, 0, 0, 1, 1, 1, canCreate, midnight))
+			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread", "today_created", "next"}).
+				AddRow(2, 0, 0, 0, 1, 1, 1, todayCreated, midnight))
 		stats, err := r.Stats(context.Background(), ticketSQLActor)
 		require.NoError(t, err)
+		require.Equal(t, todayCreated, stats.TodayCreated)
 		require.Equal(t, canCreate, stats.CanCreate)
 		if canCreate {
 			require.Nil(t, stats.NextCreateAt)

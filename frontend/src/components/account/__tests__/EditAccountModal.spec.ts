@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const { updateAccountMock, checkMixedChannelRiskMock, revealAPIKeyMock, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, revealAPIKeyMock, probeUpstreamBillingMock, authIsSimpleMode } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   revealAPIKeyMock: vi.fn(),
+  probeUpstreamBillingMock: vi.fn(),
   authIsSimpleMode: { value: true }
 }))
 
@@ -31,6 +32,7 @@ vi.mock('@/api/admin', () => ({
       update: updateAccountMock,
       checkMixedChannelRisk: checkMixedChannelRiskMock,
       revealAPIKey: revealAPIKeyMock,
+      probeUpstreamBilling: probeUpstreamBillingMock,
       getModelWhitelistAutoSync: vi.fn().mockResolvedValue({
         account_id: 1,
         supported: true,
@@ -2528,6 +2530,100 @@ describe('EditAccountModal section nav', () => {
     const form = wrapper.get('form#edit-account-form')
     expect(form.classes()).toContain('min-h-[min(680px,calc(95dvh_-_11rem))]')
     expect(form.classes()).toContain('sm:min-h-[min(680px,calc(90dvh_-_9.75rem))]')
+    wrapper.unmount()
+  })
+
+  it('triggers immediate probe after API key rotation and merges synced_rate_multiplier + supports per-account probe intervals (#1232, #1238)', async () => {
+    const account = {
+      ...buildAccount(),
+      id: 42,
+      rate_multiplier: 0.3,
+      credentials: { api_key: 'test-old-key', base_url: 'https://relay.example/v1' },
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        upstream_billing_probe_interval_minutes: 30,
+      },
+    }
+    updateAccountMock.mockReset().mockResolvedValue({ ...account })
+    probeUpstreamBillingMock.mockReset().mockResolvedValue({
+      account_id: 42,
+      snapshot: {
+        status: 'ok',
+        synced_rate_multiplier: 0.4,
+        last_attempt_at: '2026-12-16T00:00:00Z',
+        next_probe_at: '2026-12-16T00:15:00Z',
+      },
+    })
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    // Rotate API key and customize probe intervals
+    const apiKeyInput = wrapper.find('input[type="password"]')
+    await apiKeyInput.setValue('test-new-key-04')
+    await wrapper.get<HTMLInputElement>('[data-testid="upstream-billing-probe-interval-input"]').setValue('15')
+    await wrapper.get<HTMLInputElement>('[data-testid="upstream-billing-probe-balance-interval-input"]').setValue('45')
+    await flushPromises()
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_interval_minutes).toBe(15)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_balance_interval_minutes).toBe(45)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.skip_auto_probe).toBe(true)
+    expect(probeUpstreamBillingMock).toHaveBeenCalledTimes(1)
+    expect(probeUpstreamBillingMock).toHaveBeenCalledWith(42)
+
+    const emitted = wrapper.emitted('updated')
+    expect(emitted).toBeTruthy()
+    const updatedAcc = emitted?.[0]?.[0] as any
+    expect(updatedAcc.rate_multiplier).toBe(0.4)
+    expect(updatedAcc.extra?.upstream_billing_probe?.synced_rate_multiplier).toBe(0.4)
+    wrapper.unmount()
+  })
+
+  it('does not overwrite manual rate_multiplier with probe synced_rate_multiplier when rate sync is disabled', async () => {
+    const account = {
+      ...buildAccount(),
+      id: 43,
+      rate_multiplier: 0.75,
+      credentials: { api_key: 'test-old-key', base_url: 'https://relay.example/v1' },
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      },
+    }
+    updateAccountMock.mockReset().mockResolvedValue({ ...account, rate_multiplier: 0.75 })
+    probeUpstreamBillingMock.mockReset().mockResolvedValue({
+      account_id: 43,
+      snapshot: {
+        status: 'ok',
+        synced_rate_multiplier: 0.99,
+        last_attempt_at: '2026-12-16T00:00:00Z',
+        next_probe_at: '2026-12-16T00:30:00Z',
+      },
+    })
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    const apiKeyInput = wrapper.find('input[type="password"]')
+    await apiKeyInput.setValue('test-rotated-key-manual-rate')
+    await flushPromises()
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(probeUpstreamBillingMock).toHaveBeenCalledTimes(1)
+    const emitted = wrapper.emitted('updated')
+    expect(emitted).toBeTruthy()
+    const updatedAcc = emitted?.[0]?.[0] as any
+    expect(updatedAcc.rate_multiplier).toBe(0.75)
+    expect(updatedAcc.extra?.upstream_billing_probe?.status).toBe('ok')
     wrapper.unmount()
   })
 

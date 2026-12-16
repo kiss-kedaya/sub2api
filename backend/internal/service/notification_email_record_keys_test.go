@@ -78,6 +78,8 @@ func TestNonConfigSettingKeyPrefixes(t *testing.T) {
 		"crypto.signer.vault",
 		"crypto.sweep.enabled",
 		"ticket_min_balance",
+		"ticket_daily_limit",
+		"subsite:1:ticket_settings",
 	} {
 		require.False(t, IsNonConfigSettingKey(cfgKey),
 			"config key %q must not be classified as non-config runtime record", cfgKey)

@@ -23,6 +23,9 @@ export default {
     statsUnavailable: '统计暂不可用，请稍后刷新',
     rechargeStatsHint: '按已支付余额充值订单的额度统计，含待到账；不含卡密和管理员加款。',
     dailyLimit: '每天可新建 1 条工单（北京时间）', dailyUsed: '今日已提交，可继续回复已有工单',
+    dailyLimitMultiple: '每天最多可新建 {limit} 条工单（北京时间）',
+    dailyLimitProgress: '今日已新建 {used}/{limit} 条工单（北京时间）',
+    dailyUsedMultiple: '今日新建工单已达上限（{used}/{limit} 条），可继续回复已有工单',
     vendorStatusHint: '遇到超时 / 5xx？建议先查看官方状态排除厂商故障',
     vendorStatusIncidentHint: '当前检测到 {vendors} 官方存在异常，建议先核对官方状态',
     vendorStatusAction: '查看官方状态',
@@ -34,6 +37,8 @@ export default {
     errors: {
       TICKET_MIN_BALANCE_REQUIRED: '账户余额满 {min_balance} 元才可发起工单，请先充值后再提交',
       TICKET_MIN_BALANCE_REQUIRED_FALLBACK: '账户余额不足，请先充值后再发起工单',
+      TICKET_DAILY_LIMIT: '今天已提交过工单，请在北京时间明天零点后再新建；已有工单可继续回复',
+      TICKET_DAILY_LIMIT_MULTIPLE: '今日新建工单已达上限（每日最多 {daily_limit} 条），请在北京时间明天零点后再新建；已有工单可继续回复',
     },
     content: '问题详情', contentPlaceholder: '发生时间、相关订单号或请求 ID、错误信息…',
     cancel: '取消', close: '关闭工单', reopen: '重新打开', resolve: '标记已解决',

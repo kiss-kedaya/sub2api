@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -826,5 +827,127 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 		var appErr *infraerrors.ApplicationError
 		require.ErrorAs(t, err, &appErr)
 		require.Equal(t, "50", appErr.Metadata["min_balance"])
+	})
+}
+
+func TestTicketSubsiteOverridesAndDailyLimit(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(101)
+	subB := int64(202)
+	validPNG := ticketTestImageBytes(t, "png", 4, 4)
+	validInput := CreateTicketInput{
+		Subject:  "Subsite ticket",
+		Content:  "Need help",
+		Category: "api",
+		Priority: "normal",
+		ClientID: ticketTestUUID,
+	}
+
+	settings := &ticketSettingRepoStub{
+		values: map[string]string{
+			SettingKeyTicketMinBalance:     "20",
+			SettingKeyTicketDailyLimit:     "1",
+			SubsiteTicketSettingsKey(subA): `{"min_balance":0,"daily_limit":3}`,
+			SubsiteTicketSettingsKey(subB): `{"daily_limit":0}`,
+		},
+	}
+
+	t.Run("subsite_A_overrides_min_balance_0_and_daily_limit_3", func(t *testing.T) {
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, TodayCreated: 2, CanCreate: false},
+		}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 0, SubsiteID: &subA},
+		})
+		svc.SetSettingRepository(settings)
+
+		stats, err := svc.Stats(ctx, TicketActor{UserID: 7})
+		require.NoError(t, err)
+		require.Equal(t, float64(0), stats.MinCreateBalance)
+		require.Equal(t, 3, stats.DailyLimit)
+		require.Equal(t, 2, stats.TodayCreated)
+		require.False(t, stats.BalanceInsufficient)
+		require.True(t, stats.CanCreate, "2 < 3 must remain creatable")
+		require.Nil(t, stats.NextCreateAt)
+
+		// UploadAttachment for 0-ticket user honors subsite A min_balance=0
+		att, err := svc.UploadAttachment(ctx, TicketActor{UserID: 7}, UploadTicketAttachmentInput{
+			FileName: "shot.png",
+			Data:     validPNG,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, att)
+
+		// Create passes DailyLimit=3 down to repository
+		_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
+		require.NoError(t, err)
+		require.NotNil(t, repo.created)
+		require.NotNil(t, repo.created.DailyLimit)
+		require.Equal(t, 3, *repo.created.DailyLimit)
+
+		// When TodayCreated == 3, Stats marks CanCreate=false
+		nextAt := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+		repo.stats = &TicketStats{Total: 3, TodayCreated: 3, CanCreate: false, NextCreateAt: &nextAt}
+		stats, err = svc.Stats(ctx, TicketActor{UserID: 7})
+		require.NoError(t, err)
+		require.False(t, stats.CanCreate)
+		require.NotNil(t, stats.NextCreateAt)
+	})
+
+	t.Run("subsite_B_inherits_global_min_balance_and_disables_daily_limit", func(t *testing.T) {
+		nextAt := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 8, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, TodayCreated: 5, CanCreate: false, NextCreateAt: &nextAt},
+		}
+		// Balance 10 < global 20 -> blocked for Create and 0-ticket UploadAttachment
+		svcLow := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 8, Active: true, Admin: false, Balance: 10, SubsiteID: &subB},
+		})
+		svcLow.SetSettingRepository(settings)
+
+		_, err := svcLow.Create(ctx, TicketActor{UserID: 8}, validInput)
+		require.Equal(t, 403, infraerrors.Code(err))
+		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
+
+		_, err = svcLow.UploadAttachment(ctx, TicketActor{UserID: 8}, UploadTicketAttachmentInput{
+			FileName: "shot.png",
+			Data:     validPNG,
+		})
+		require.Equal(t, 403, infraerrors.Code(err))
+		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
+
+		// Balance 25 >= global 20 + daily_limit=0 -> Stats CanCreate=true, NextCreateAt=nil, Create passes DailyLimit=0
+		svcOK := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 8, Active: true, Admin: false, Balance: 25, SubsiteID: &subB},
+		})
+		svcOK.SetSettingRepository(settings)
+		stats, err := svcOK.Stats(ctx, TicketActor{UserID: 8})
+		require.NoError(t, err)
+		require.Equal(t, float64(20), stats.MinCreateBalance)
+		require.Equal(t, 0, stats.DailyLimit)
+		require.True(t, stats.CanCreate)
+		require.Nil(t, stats.NextCreateAt)
+
+		_, err = svcOK.Create(ctx, TicketActor{UserID: 8}, validInput)
+		require.NoError(t, err)
+		require.NotNil(t, repo.created.DailyLimit)
+		require.Equal(t, 0, *repo.created.DailyLimit)
+	})
+
+	t.Run("main_site_user_is_isolated_from_subsite_overrides", func(t *testing.T) {
+		repo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 9, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 0, TodayCreated: 0, CanCreate: true},
+		}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 9, Active: true, Admin: false, Balance: 5, SubsiteID: nil},
+		})
+		svc.SetSettingRepository(settings)
+
+		_, err := svc.Create(ctx, TicketActor{UserID: 9}, validInput)
+		require.Equal(t, 403, infraerrors.Code(err))
+		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
 	})
 }
