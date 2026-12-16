@@ -1235,6 +1235,13 @@ func responsesAudioPartToChat(part map[string]json.RawMessage) *ChatInputAudio {
 }
 
 func audioFormatToMIME(format string) string {
+	return AudioFormatToMIME(format)
+}
+
+// AudioFormatToMIME converts an OpenAI audio format token (e.g. "wav", "mp3",
+// "ogg") into a canonical audio/* MIME type for data URIs. Malformed tokens
+// containing whitespace or data-URI delimiters fall back to "audio/wav".
+func AudioFormatToMIME(format string) string {
 	f := strings.ToLower(strings.TrimSpace(format))
 	switch f {
 	case "", "wav", "wave":
@@ -1256,11 +1263,29 @@ func audioFormatToMIME(format string) string {
 	case "pcm", "pcm16":
 		return "audio/pcm"
 	default:
-		if strings.HasPrefix(f, "audio/") {
-			return f
+		sub := f
+		if cut, ok := strings.CutPrefix(f, "audio/"); ok {
+			sub = cut
 		}
-		return "audio/" + f
+		if !isSafeAudioMIMESubtype(sub) {
+			return "audio/wav"
+		}
+		return "audio/" + sub
 	}
+}
+
+func isSafeAudioMIMESubtype(sub string) bool {
+	if sub == "" || len(sub) > 64 {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func audioMIMEToFormat(mime string) string {

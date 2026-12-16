@@ -563,6 +563,12 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 }
 
 func isEmptyBase64DataURI(raw string) bool {
+	return IsEmptyBase64DataURI(raw)
+}
+
+// IsEmptyBase64DataURI reports whether raw is a base64 data URI whose payload
+// after the comma is empty or whitespace-only.
+func IsEmptyBase64DataURI(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) < len("data:;base64,") || !strings.EqualFold(trimmed[:5], "data:") {
 		return false
