@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -59,9 +60,12 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
+const accountDataEpoch = ref(0)
+
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     user: { id: 1, email: 'user@example.test', role: 'user' },
+    get accountDataEpoch() { return accountDataEpoch.value },
     isAuthenticated: true,
   }),
 }))
@@ -133,6 +137,7 @@ async function mountGuide(props: {
 
 describe('AgentSetupGuide', () => {
   beforeEach(() => {
+    accountDataEpoch.value = 0
     mocks.copy.mockClear()
     mocks.showSuccess.mockClear()
     mocks.showError.mockClear()
@@ -222,6 +227,43 @@ describe('AgentSetupGuide', () => {
     await wrapper.get('[data-testid="agent-copy-gateway"]').trigger('click')
     await flushPromises()
     expect(mocks.copy).toHaveBeenCalledWith('https://gateway.example.test', 'Copied')
+    wrapper.unmount()
+  })
+
+  it.each(['success', 'failure'])('ignores late key creation %s after a same-user session change', async (outcome) => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    mocks.createKey.mockImplementationOnce(async () => {
+      await pending
+      if (outcome === 'failure') throw new Error('previous session')
+      return { id: 88, key: 'previous-session' }
+    })
+
+    const { wrapper, pinia } = await mountGuide({ isAuthenticated: true })
+    await wrapper.get('[data-testid="workflow-step-2"]').trigger('click')
+    await wrapper.get('[data-testid="ccs-guided-create-key-btn"]').trigger('click')
+    await flushPromises()
+    const submit = wrapper.get('[data-testid="create-key-submit-btn"]')
+    await submit.trigger('click')
+    expect(mocks.createKey).toHaveBeenCalledTimes(1)
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    accountDataEpoch.value += 1
+    await flushPromises()
+    expect(wrapper.find('[data-testid="create-api-key-modal-form"]').exists()).toBe(false)
+
+    // A fresh modal must not receive the previous operation's completion.
+    await wrapper.get('[data-testid="ccs-guided-create-key-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="create-key-submit-btn"]').attributes('disabled')).toBeUndefined()
+
+    finish()
+    await flushPromises()
+    expect(useEphemeralKeyStore(pinia).recall(88)).toBeUndefined()
+    expect(mocks.showSuccess).not.toHaveBeenCalled()
+    expect(mocks.showError).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="api-key-secret-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="create-api-key-modal-form"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

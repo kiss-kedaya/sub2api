@@ -70,14 +70,27 @@ const handleUpdateProfile = async () => {
     return
   }
 
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   loading.value = true
   try {
     const updatedUser = await userAPI.updateProfile({
       username: username.value
     })
-    authStore.user = updatedUser
+    const current = authStore.user
+    if (!current || current.id !== userId || updatedUser.id !== userId || authStore.accountDataEpoch !== epoch) return
+
+    // PUT /user omits the tenant scope supplied by /auth/me. Explicit response values win.
+    authStore.user = {
+      tenant_isolated: current.tenant_isolated,
+      is_subsite_user: current.is_subsite_user,
+      subsite_id: current.subsite_id,
+      tenant_profile: current.tenant_profile,
+      ...updatedUser,
+    }
     appStore.showSuccess(t('profile.updateSuccess'))
   } catch (error: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(error, t('profile.updateFailed')))
   } finally {
     loading.value = false
