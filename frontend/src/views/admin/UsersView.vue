@@ -374,6 +374,15 @@
             </div>
           </template>
 
+          <template #cell-total_spent="{ row }">
+            <span
+              class="whitespace-nowrap font-medium tabular-nums text-highlighted"
+              :data-testid="`user-total-spent-${row.id}`"
+            >
+              ${{ (usageStats[row.id]?.cumulative_actual_cost ?? 0).toFixed(4) }}
+            </span>
+          </template>
+
           <!-- Usage columns: a sort menu (today / last 30 days, desc → asc → off) sorts the current page only -->
           <template
             v-for="usageKey in USAGE_COLUMN_KEYS"
@@ -689,6 +698,7 @@ const allColumns = computed<Column[]>(() => [
   { key: 'subscriptions', label: t('admin.users.columns.subscriptions'), sortable: false },
   { key: 'balance', label: t('admin.users.columns.balance'), sortable: true },
   { key: 'total_recharged', label: t('admin.users.totalRecharged'), sortable: true },
+  { key: 'total_spent', label: t('admin.users.columns.totalSpent'), sortable: false },
   { key: 'balance_platform_quota', label: t('admin.users.columns.balancePlatformQuota'), sortable: false },
   { key: 'usage', label: t('admin.users.columns.usage'), sortable: false },
   { key: 'usage_anthropic', label: t('admin.users.columns.usageAnthropic'), sortable: false },
@@ -716,7 +726,7 @@ const hiddenColumns = reactive<Set<string>>(new Set())
 const DEFAULT_HIDDEN_COLUMNS = [
   'notes', 'groups', 'subscriptions', 'usage', 'concurrency',
   'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity',
-  'balance_platform_quota', 'total_recharged'
+  'balance_platform_quota', 'total_recharged', 'total_spent'
 ]
 const REMOVED_COLUMNS = new Set(['last_login_at'])
 // 强制可见列：加载时会被强制移出 hiddenColumns，并在列设置 UI 上 disabled。
@@ -729,11 +739,12 @@ const HIDDEN_COLUMNS_KEY = 'user-hidden-columns'
 // 并在 VERSION_NEW_HIDDEN_COLUMNS 中登记该版本新增的 key。
 // 这样老用户升级后这些新列会被自动隐藏一次，而不会影响他们对其它老列的偏好。
 const COLUMN_SETTINGS_VERSION_KEY = 'user-column-settings-version'
-const COLUMN_SETTINGS_VERSION = 4
+const COLUMN_SETTINGS_VERSION = 5
 const VERSION_NEW_HIDDEN_COLUMNS: Record<number, string[]> = {
   2: ['usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity'],
   3: ['balance_platform_quota'],
-  4: ['total_recharged']
+  4: ['total_recharged'],
+  5: ['total_spent']
 }
 
 // Load saved column settings
@@ -799,7 +810,7 @@ const toggleColumn = (key: string) => {
   if (wasHidden && key === 'balance_platform_quota') {
     // 配额内联在列表响应里：重新显示时重拉当前页（1 次请求），不再逐行请求。
     loadUsers()
-  } else if (wasHidden && (key === 'usage' || key.startsWith('usage_') || key.startsWith('attr_'))) {
+  } else if (wasHidden && (key === 'usage' || key === 'total_spent' || key.startsWith('usage_') || key.startsWith('attr_'))) {
     refreshCurrentPageSecondaryData()
   }
   if (key === 'subscriptions') {
@@ -840,6 +851,7 @@ const PLATFORM_USAGE_COLUMNS = USAGE_COLUMN_KEYS.filter((k) => k !== 'usage')
 const hasVisibleUsageColumn = computed(
   () => !hiddenColumns.has('usage') || PLATFORM_USAGE_COLUMNS.some((k) => !hiddenColumns.has(k))
 )
+const hasVisibleCumulativeSpendColumn = computed(() => !hiddenColumns.has('total_spent'))
 const hasVisibleGroupsColumn = computed(() => !hiddenColumns.has('groups'))
 const hasVisiblePlatformQuotaColumn = computed(() => !hiddenColumns.has('balance_platform_quota'))
 const hasVisibleAttributeColumns = computed(() =>
@@ -1277,13 +1289,17 @@ const loadUsersSecondaryData = async (
   const idSet = currentUserIdSet(userIds)
   const tasks: Promise<void>[] = []
 
-  if (hasVisibleUsageColumn.value) {
+  if (hasVisibleUsageColumn.value || hasVisibleCumulativeSpendColumn.value) {
     tasks.push(
       (async () => {
         try {
           const includePlatformBreakdown = ['usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity']
             .some(key => !hiddenColumns.has(key))
-          const usageResponse = await adminAPI.dashboard.getBatchUsersUsage(userIds, { signal, includePlatformBreakdown })
+          const usageResponse = await adminAPI.dashboard.getBatchUsersUsage(userIds, {
+            signal,
+            includePlatformBreakdown,
+            includeCumulativeSpend: hasVisibleCumulativeSpendColumn.value
+          })
           if (isStaleSecondary(signal, expectedSeq)) return
           usageStats.value = keepOnly(usageResponse.stats, idSet)
         } catch (e) {

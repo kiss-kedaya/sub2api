@@ -251,7 +251,7 @@ func TestBatchUserUsageStatsWithOptions_UsesRollupAndRawTail(t *testing.T) {
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"user_id", "total_cost", "today_cost"}).AddRow(int64(7), 0.5, 0.5))
 	}
 
-	got, err := repo.GetBatchUserUsageStatsWithOptions(context.Background(), []int64{9, 7}, start, now, false)
+	got, err := repo.GetBatchUserUsageStatsWithOptions(context.Background(), []int64{9, 7}, start, now, false, false)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 	expectedTotal := 12.5
@@ -264,6 +264,26 @@ func TestBatchUserUsageStatsWithOptions_UsesRollupAndRawTail(t *testing.T) {
 	require.InDelta(t, expectedToday, got[7].TodayActualCost, 1e-9)
 	require.InDelta(t, 0, got[9].TotalActualCost, 1e-9)
 	require.Contains(t, captured.queries[2], "FROM usage_dashboard_hourly_users")
+}
+
+func TestBatchUserUsageStatsWithOptions_IncludesCumulativeSpend(t *testing.T) {
+	useRollupTestTimezone(t, "Asia/Shanghai")
+	now := time.Now().In(timezone.Location())
+	start := timezone.StartOfDay(now).Add(-24 * time.Hour)
+
+	db, mock, captured := newCapturingSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.clock = func() time.Time { return now }
+
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"user_id", "total_cost", "today_cost"}).AddRow(int64(7), 1.5, 0.5))
+	mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"user_id", "cumulative_cost"}).AddRow(int64(7), 42.25))
+
+	got, err := repo.GetBatchUserUsageStatsWithOptions(context.Background(), []int64{7}, start, now, false, true)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.InDelta(t, 1.5, got[7].TotalActualCost, 1e-9)
+	require.InDelta(t, 42.25, got[7].CumulativeActualCost, 1e-9)
+	require.Contains(t, captured.queries[1], "FROM usage_dashboard_hourly_users")
 }
 
 func TestUserPlatformUsageFast_UsesUserGroupRollup(t *testing.T) {

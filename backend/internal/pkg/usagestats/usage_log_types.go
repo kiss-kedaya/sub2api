@@ -401,10 +401,13 @@ type PlatformUsage struct {
 
 // BatchUserUsageStats represents usage stats for a single user
 type BatchUserUsageStats struct {
-	UserID          int64           `json:"user_id"`
-	TodayActualCost float64         `json:"today_actual_cost"`
-	TotalActualCost float64         `json:"total_actual_cost"`
-	ByPlatform      []PlatformUsage `json:"by_platform,omitempty"`
+	UserID          int64   `json:"user_id"`
+	TodayActualCost float64 `json:"today_actual_cost"`
+	TotalActualCost float64 `json:"total_actual_cost"`
+	// CumulativeActualCost sums the retained user hourly rollups (same source as
+	// subsite total_spent); it is only populated when include_cumulative_spend is set.
+	CumulativeActualCost float64         `json:"cumulative_actual_cost,omitempty"`
+	ByPlatform           []PlatformUsage `json:"by_platform,omitempty"`
 }
 
 // BatchAPIKeyUsageStats represents usage stats for a single API key

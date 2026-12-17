@@ -1626,7 +1626,7 @@ func normalizePositiveInt64IDs(ids []int64) []int64 {
 // GetBatchUserUsageStats gets today and total actual_cost for multiple users within a time range.
 // If startTime is zero, defaults to 30 days ago.
 func (r *usageLogRepository) GetBatchUserUsageStats(ctx context.Context, userIDs []int64, startTime, endTime time.Time) (map[int64]*BatchUserUsageStats, error) {
-	return r.GetBatchUserUsageStatsWithOptions(ctx, userIDs, startTime, endTime, true)
+	return r.GetBatchUserUsageStatsWithOptions(ctx, userIDs, startTime, endTime, true, false)
 }
 
 func formatInt64IDList(ids []int64) string {
@@ -1649,7 +1649,10 @@ func formatInt64IDList(ids []int64) string {
 // The users list only needs ByPlatform when one of the platform usage columns is
 // visible. Without that column the extra two JOINs and the second GROUP BY key
 // only make a bounded 30-day slice more expensive for no visible benefit.
-func (r *usageLogRepository) GetBatchUserUsageStatsWithOptions(ctx context.Context, userIDs []int64, startTime, endTime time.Time, includePlatformBreakdown bool) (map[int64]*BatchUserUsageStats, error) {
+// IncludeCumulativeSpend additionally sums the retained per-user hourly rollups
+// (the same source as subsite total_spent) so the users list can show a
+// cumulative spend column without scanning usage_logs.
+func (r *usageLogRepository) GetBatchUserUsageStatsWithOptions(ctx context.Context, userIDs []int64, startTime, endTime time.Time, includePlatformBreakdown, includeCumulativeSpend bool) (map[int64]*BatchUserUsageStats, error) {
 	normalizedUserIDs := normalizePositiveInt64IDs(userIDs)
 	if len(normalizedUserIDs) == 0 {
 		return map[int64]*BatchUserUsageStats{}, nil
@@ -1662,13 +1665,13 @@ func (r *usageLogRepository) GetBatchUserUsageStatsWithOptions(ctx context.Conte
 		Start:    startTime.UTC().Format(time.RFC3339Nano),
 		End:      endTime.UTC().Format(time.RFC3339Nano),
 		Timezone: resolveUsageStatsTimezone(),
-		Extra:    fmt.Sprintf("ids=%s|plat=%t|today=%s", formatInt64IDList(normalizedUserIDs), includePlatformBreakdown, today.UTC().Format(time.RFC3339Nano)),
+		Extra:    fmt.Sprintf("ids=%s|plat=%t|cum=%t|today=%s", formatInt64IDList(normalizedUserIDs), includePlatformBreakdown, includeCumulativeSpend, today.UTC().Format(time.RFC3339Nano)),
 	}, func(ctx context.Context) (map[int64]*BatchUserUsageStats, error) {
-		return r.getBatchUserUsageStatsUncached(ctx, normalizedUserIDs, startTime, endTime, today, includePlatformBreakdown)
+		return r.getBatchUserUsageStatsUncached(ctx, normalizedUserIDs, startTime, endTime, today, includePlatformBreakdown, includeCumulativeSpend)
 	})
 }
 
-func (r *usageLogRepository) getBatchUserUsageStatsUncached(ctx context.Context, normalizedUserIDs []int64, startTime, endTime, today time.Time, includePlatformBreakdown bool) (map[int64]*BatchUserUsageStats, error) {
+func (r *usageLogRepository) getBatchUserUsageStatsUncached(ctx context.Context, normalizedUserIDs []int64, startTime, endTime, today time.Time, includePlatformBreakdown, includeCumulativeSpend bool) (map[int64]*BatchUserUsageStats, error) {
 	now := r.dashboardNow()
 	if startTime.IsZero() {
 		startTime = now.AddDate(0, 0, -30)
@@ -1677,12 +1680,59 @@ func (r *usageLogRepository) getBatchUserUsageStatsUncached(ctx context.Context,
 		endTime = now
 	}
 
+	var stats map[int64]*BatchUserUsageStats
+	var err error
 	if r.rollupReadEnabled.Load() {
-		if stats, covered, err := r.getBatchUserUsageStatsWithRollups(ctx, normalizedUserIDs, startTime, endTime, today, now, includePlatformBreakdown); err == nil && covered {
-			return stats, nil
+		if rollupStats, covered, rollupErr := r.getBatchUserUsageStatsWithRollups(ctx, normalizedUserIDs, startTime, endTime, today, now, includePlatformBreakdown); rollupErr == nil && covered {
+			stats = rollupStats
 		}
 	}
-	return r.getBatchUserUsageStatsRaw(ctx, normalizedUserIDs, startTime, endTime, today, time.Time{}, time.Time{}, includePlatformBreakdown)
+	if stats == nil {
+		stats, err = r.getBatchUserUsageStatsRaw(ctx, normalizedUserIDs, startTime, endTime, today, time.Time{}, time.Time{}, includePlatformBreakdown)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if includeCumulativeSpend {
+		if err := r.attachBatchUserCumulativeSpend(ctx, normalizedUserIDs, stats); err != nil {
+			return nil, err
+		}
+	}
+	return stats, nil
+}
+
+// attachBatchUserCumulativeSpend reads the retained usage_dashboard_hourly_users
+// rollups for the given users. Retaining only rollup rows keeps the cumulative
+// spend column from issuing an unbounded SUM over usage_logs.
+func (r *usageLogRepository) attachBatchUserCumulativeSpend(ctx context.Context, normalizedUserIDs []int64, stats map[int64]*BatchUserUsageStats) error {
+	const query = `
+		SELECT user_id, COALESCE(SUM(actual_cost), 0)
+		FROM usage_dashboard_hourly_users
+		WHERE user_id = ANY($1)
+		GROUP BY user_id
+	`
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(normalizedUserIDs))
+	if err != nil {
+		if isMissingRelationOrColumnError(err) {
+			return nil
+		}
+		return err
+	}
+	for rows.Next() {
+		var userID int64
+		var cumulative float64
+		if err := rows.Scan(&userID, &cumulative); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if s, ok := stats[userID]; ok {
+			s.CumulativeActualCost = cumulative
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return rows.Err()
 }
 
 func (r *usageLogRepository) getBatchUserUsageStatsWithRollups(ctx context.Context, normalizedUserIDs []int64, startTime, endTime, today, now time.Time, includePlatformBreakdown bool) (map[int64]*BatchUserUsageStats, bool, error) {

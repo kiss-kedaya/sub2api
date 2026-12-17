@@ -291,6 +291,8 @@ export interface BatchUserUsageStats {
   user_id: number
   today_actual_cost: number
   total_actual_cost: number
+  // Retained hourly rollup sum (same source as subsite total_spent).
+  cumulative_actual_cost?: number
   by_platform?: PlatformUsage[]
 }
 
@@ -305,7 +307,7 @@ export interface BatchUsersUsageResponse {
  */
 export async function getBatchUsersUsage(
   userIds: number[],
-  options?: { signal?: AbortSignal; includePlatformBreakdown?: boolean }
+  options?: { signal?: AbortSignal; includePlatformBreakdown?: boolean; includeCumulativeSpend?: boolean }
 ): Promise<BatchUsersUsageResponse> {
   const { data } = await apiClient.post<BatchUsersUsageResponse>(
     '/admin/dashboard/users-usage',
@@ -314,6 +316,7 @@ export async function getBatchUsersUsage(
       // The repository skips two joins and the platform GROUP BY key when no
       // platform usage column is visible on the users list.
       include_platform_breakdown: options?.includePlatformBreakdown !== false,
+      include_cumulative_spend: options?.includeCumulativeSpend === true,
     },
     { signal: options?.signal }
   )

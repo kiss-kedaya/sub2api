@@ -125,6 +125,7 @@ const DataTableStub = {
         <slot name="cell-username" :value="row.username" :row="row" />
         <slot name="cell-balance" :value="row.balance" :row="row" />
         <slot name="cell-last_used_at" :value="row.last_used_at" :row="row" />
+        <slot name="cell-total_spent" :row="row" />
       </div>
     </div>
   `
@@ -689,6 +690,54 @@ describe('admin UsersView', () => {
       expect.any(Object)
     )
     expect(localStorage.getItem('user-filter-values')).toContain('"hideDisabled":true')
+    wrapper.unmount()
+  })
+
+  it('renders cumulative spend as its own column and requests rollup totals only for visible columns', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('user-column-settings-version', '5')
+    localStorage.setItem(
+      'user-hidden-columns',
+      JSON.stringify([
+        'notes',
+        'groups',
+        'subscriptions',
+        'usage',
+        'concurrency',
+        'usage_anthropic',
+        'usage_openai',
+        'usage_gemini',
+        'usage_antigravity',
+        'balance_platform_quota',
+        'total_recharged'
+      ])
+    )
+    getBatchUsersUsage.mockResolvedValue({
+      stats: {
+        42: {
+          user_id: 42,
+          today_actual_cost: 0,
+          total_actual_cost: 0,
+          cumulative_actual_cost: 12.3456,
+          by_platform: []
+        }
+      }
+    })
+
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="columns"]').text().split(',')).toContain('total_spent')
+    expect(wrapper.get('[data-testid="user-total-spent-42"]').text()).toBe('$12.3456')
+    expect(getBatchUsersUsage).toHaveBeenLastCalledWith(
+      [42],
+      expect.objectContaining({
+        includePlatformBreakdown: false,
+        includeCumulativeSpend: true
+      })
+    )
     wrapper.unmount()
   })
 })
