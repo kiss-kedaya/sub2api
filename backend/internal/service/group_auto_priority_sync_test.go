@@ -830,3 +830,58 @@ func TestGroupAutoPriorityToggleCRUDAndDuplicate(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, subUpdated.AutoPriorityByRateEnabled)
 }
+
+func TestAdminGroupAutoPriorityToggleRejectsRestrictedOwnerScope(t *testing.T) {
+	groupRepo := &autoPrioritySyncGroupRepo{
+		groups: map[int64]*Group{
+			1: {ID: 1, Name: "Off Group", Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1.0, AutoPriorityByRateEnabled: false},
+			2: {ID: 2, Name: "On Group", Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1.0, AutoPriorityByRateEnabled: true},
+		},
+	}
+	accountRepo := &autoPrioritySyncAccountRepo{accounts: make(map[int64]*Account)}
+	adminSvc := &adminServiceImpl{groupRepo: groupRepo, accountRepo: accountRepo}
+
+	restrictedCtx := WithAccountOwnerScope(context.Background(), 77, 1)
+	fullPoolCtx := WithAccountOwnerScope(context.Background(), 1, 1)
+	enableTrue := true
+	disableFalse := false
+
+	// Restricted admin cannot create a group with auto_priority_by_rate_enabled=true.
+	_, err := adminSvc.CreateGroup(restrictedCtx, &CreateGroupInput{
+		Name: "Restricted Auto", Platform: PlatformOpenAI, RateMultiplier: 1.0, AutoPriorityByRateEnabled: true,
+	})
+	require.ErrorIs(t, err, ErrAccountOwnerScopeDenied)
+
+	// Restricted admin CAN still create a group with default false.
+	createdOff, err := adminSvc.CreateGroup(restrictedCtx, &CreateGroupInput{
+		Name: "Restricted Default", Platform: PlatformOpenAI, RateMultiplier: 1.0, AutoPriorityByRateEnabled: false,
+	})
+	require.NoError(t, err)
+	require.False(t, createdOff.AutoPriorityByRateEnabled)
+
+	// Restricted admin cannot enable (false -> true) or disable (true -> false) on UpdateGroup.
+	_, err = adminSvc.UpdateGroup(restrictedCtx, 1, &UpdateGroupInput{AutoPriorityByRateEnabled: &enableTrue})
+	require.ErrorIs(t, err, ErrAccountOwnerScopeDenied)
+	_, err = adminSvc.UpdateGroup(restrictedCtx, 2, &UpdateGroupInput{AutoPriorityByRateEnabled: &disableFalse})
+	require.ErrorIs(t, err, ErrAccountOwnerScopeDenied)
+
+	// Restricted admin CAN still rename a group while echoing the unchanged toggle value.
+	renamed, err := adminSvc.UpdateGroup(restrictedCtx, 2, &UpdateGroupInput{
+		Name:                      "On Group Renamed",
+		AutoPriorityByRateEnabled: &enableTrue,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "On Group Renamed", renamed.Name)
+	require.True(t, renamed.AutoPriorityByRateEnabled)
+
+	// Full-pool owner CAN enable/disable on CreateGroup and UpdateGroup.
+	ownerCreated, err := adminSvc.CreateGroup(fullPoolCtx, &CreateGroupInput{
+		Name: "Owner Auto", Platform: PlatformOpenAI, RateMultiplier: 1.0, AutoPriorityByRateEnabled: true,
+	})
+	require.NoError(t, err)
+	require.True(t, ownerCreated.AutoPriorityByRateEnabled)
+
+	ownerUpdated, err := adminSvc.UpdateGroup(fullPoolCtx, 1, &UpdateGroupInput{AutoPriorityByRateEnabled: &enableTrue})
+	require.NoError(t, err)
+	require.True(t, ownerUpdated.AutoPriorityByRateEnabled)
+}

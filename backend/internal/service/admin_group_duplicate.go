@@ -235,6 +235,11 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 	}
 
 	duplicate := cloneGroupForDuplicate(source, duplicateGroupOperationID(id, actorScope, operationKey))
+	if duplicate.AutoPriorityByRateEnabled {
+		if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+			duplicate.AutoPriorityByRateEnabled = false
+		}
+	}
 	sanitizeGroupReasoningEffortPolicy(duplicate)
 	for copyNumber := 1; ; copyNumber++ {
 		duplicate.Name = duplicateGroupName(source.Name, copyNumber)

@@ -732,6 +732,11 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
+	if platform != PlatformComposite && input.AutoPriorityByRateEnabled {
+		if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+			return nil, ErrAccountOwnerScopeDenied
+		}
+	}
 	// 固定账号 manifest 配置：账号绑定发生在创建之后，创建时无法校验成员关系，
 	// 拒绝开启并在创建后的编辑里配置。
 	if normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig).Enabled {
@@ -1604,6 +1609,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if group.Platform == PlatformComposite {
 		group.AutoPriorityByRateEnabled = false
 	} else if input.AutoPriorityByRateEnabled != nil {
+		if *input.AutoPriorityByRateEnabled != group.AutoPriorityByRateEnabled {
+			if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+				return nil, ErrAccountOwnerScopeDenied
+			}
+		}
 		group.AutoPriorityByRateEnabled = *input.AutoPriorityByRateEnabled
 	}
 	if input.AllowLive != nil {
@@ -2353,16 +2363,24 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	return &ReplaceUserGroupResult{MigratedKeys: migrated}, nil
 }
 
-func (s *adminServiceImpl) loadMainSiteGroupAccountsForAutoPriority(ctx context.Context, groupID int64) (*Group, []Account, error) {
+func (s *adminServiceImpl) loadMainSiteGroupForAutoPriority(ctx context.Context, groupID int64) (*Group, error) {
 	if s == nil || s.groupRepo == nil || s.accountRepo == nil {
-		return nil, nil, ErrServiceUnavailable
+		return nil, ErrServiceUnavailable
 	}
 	group, err := s.GetGroup(ctx, groupID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
-		return nil, nil, infraerrors.Forbidden("ACCOUNT_OWNER_SCOPE_DENIED", "auto-configuring group priorities requires full account pool access")
+		return nil, ErrAccountOwnerScopeDenied
+	}
+	return group, nil
+}
+
+func (s *adminServiceImpl) loadMainSiteGroupAccountsForAutoPriority(ctx context.Context, groupID int64) (*Group, []Account, error) {
+	group, err := s.loadMainSiteGroupForAutoPriority(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
 	}
 	owned, err := loadMainSiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, group.ID)
 	if err != nil {
@@ -2387,7 +2405,14 @@ func (s *adminServiceImpl) PreviewGroupAutoPriorityByRate(ctx context.Context, g
 // (lowest effective rate multiplier = highest priority 1) for all accounts bound
 // to a main-site group and syncs scheduler_outbox.
 func (s *adminServiceImpl) AutoConfigureGroupPriorityByRate(ctx context.Context, groupID int64) (*GroupAutoPriorityResult, error) {
-	group, accounts, err := s.loadMainSiteGroupAccountsForAutoPriority(ctx, groupID)
+	group, err := s.loadMainSiteGroupForAutoPriority(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	unlock := lockGroupAutoPriority(group.ID)
+	defer unlock()
+
+	accounts, err := loadMainSiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, group.ID)
 	if err != nil {
 		return nil, err
 	}

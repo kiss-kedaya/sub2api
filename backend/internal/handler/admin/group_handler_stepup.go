@@ -162,7 +162,8 @@ func createGroupRequestTouchesPricing(req *CreateGroupRequest) bool {
 	}
 	if (req.FallbackGroupID != nil && *req.FallbackGroupID > 0) ||
 		(req.FallbackGroupIDOnInvalidRequest != nil && *req.FallbackGroupIDOnInvalidRequest > 0) ||
-		len(req.CopyAccountsFromGroupIDs) > 0 {
+		len(req.CopyAccountsFromGroupIDs) > 0 ||
+		req.AutoPriorityByRateEnabled {
 		return true
 	}
 	if req.PeakRateEnabled || req.PeakRateMultiplier != nil {
@@ -255,7 +256,8 @@ func updateGroupRequestTouchesPricing(target *service.Group, req *UpdateGroupReq
 	}
 	if differentOptionalGroupID(req.FallbackGroupID, target.FallbackGroupID) ||
 		differentOptionalGroupID(req.FallbackGroupIDOnInvalidRequest, target.FallbackGroupIDOnInvalidRequest) ||
-		len(req.CopyAccountsFromGroupIDs) > 0 {
+		len(req.CopyAccountsFromGroupIDs) > 0 ||
+		(req.AutoPriorityByRateEnabled != nil && *req.AutoPriorityByRateEnabled != target.AutoPriorityByRateEnabled) {
 		return true
 	}
 	if req.PeakRateEnabled != nil && *req.PeakRateEnabled != target.PeakRateEnabled {

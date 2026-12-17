@@ -2273,12 +2273,24 @@ func (s *SubsiteConsoleService) AutoConfigureOwnerSelfOperatedGroupPriorityByRat
 	subsite *Subsite,
 	groupID int64,
 ) (*GroupAutoPriorityResult, error) {
-	grp, accounts, err := s.loadOwnerSelfOperatedGroupAccountsForAutoPriority(ctx, subsite, groupID)
+	if s == nil || s.groupRepo == nil || s.accountRepo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	grp, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID)
 	if err != nil {
 		return nil, err
 	}
 	subID := subsite.ID
-	plan, err := applyGroupAutoPriorityByRate(ctx, s.accountRepo, grp, accounts, &subID)
+	plan, err := func() (*GroupAutoPriorityResult, error) {
+		unlock := lockGroupAutoPriority(grp.ID)
+		defer unlock()
+
+		accounts, loadErr := loadSubsiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, subID, grp.ID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		return applyGroupAutoPriorityByRate(ctx, s.accountRepo, grp, accounts, &subID)
+	}()
 	if err != nil {
 		return nil, err
 	}

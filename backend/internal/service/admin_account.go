@@ -1791,7 +1791,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 				continue
 			}
 			if prevAcc == nil {
-				loaded, loadErr := s.accountRepo.GetByID(WithoutAccountOwnerScope(ctx), accountID)
+				loaded, loadErr := s.accountRepo.GetByID(ctx, accountID)
 				if loadErr != nil || loaded == nil {
 					continue
 				}

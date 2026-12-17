@@ -9,7 +9,15 @@ import (
 	"strings"
 	"sync"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+)
+
+// ErrAccountOwnerScopeDenied is returned when a restricted admin (scoped && !fullPool)
+// attempts to trigger or enable whole-group account priority reordering.
+var ErrAccountOwnerScopeDenied = infraerrors.Forbidden(
+	"ACCOUNT_OWNER_SCOPE_DENIED",
+	"auto-configuring group priorities requires full account pool access",
 )
 
 // GroupAccountPriorityPlanItem describes one bound account's effective rate and
