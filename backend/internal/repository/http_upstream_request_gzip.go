@@ -1170,6 +1170,11 @@ func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 		strings.Contains(lower, "required request body is missing") ||
 		strings.Contains(lower, "missing request body") ||
 		strings.Contains(lower, "unexpected end of json input") ||
+		// 某些上游（部分 OpenAI 兼容网关）不识别 Content-Encoding: gzip，
+		// 把压缩后的二进制直接当 JSON 解析失败，只回一句泛化的
+		// "Request body must be JSON."，既不含 gzip 也不含具体解码错误。
+		// 命中后只会多一次明文重放：明文同样失败且报错相同则不会把 origin 标为不支持。
+		strings.Contains(lower, "must be json") ||
 		strings.Contains(lower, "unable to decode request body") ||
 		strings.Contains(lower, "failed to decode request body") ||
 		strings.Contains(lower, "cannot decode request body") ||
