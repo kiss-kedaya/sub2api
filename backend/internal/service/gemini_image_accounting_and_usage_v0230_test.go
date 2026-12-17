@@ -55,8 +55,8 @@ func TestAntigravitySystemIdentityNeutralization(t *testing.T) {
 
 				sysText := strings.Builder{}
 				gjson.GetBytes(out, "request.systemInstruction.parts").ForEach(func(_, part gjson.Result) bool {
-					sysText.WriteString(part.Get("text").String())
-					sysText.WriteString("\n")
+					_, _ = sysText.WriteString(part.Get("text").String())
+					_, _ = sysText.WriteString("\n")
 					return true
 				})
 				joined := sysText.String()
