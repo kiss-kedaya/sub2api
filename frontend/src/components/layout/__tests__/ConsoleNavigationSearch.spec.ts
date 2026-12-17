@@ -149,6 +149,22 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
   })
 
+  it('clears local search state when a fresh session belongs to the same user', async () => {
+    const { wrapper, router } = await render('user')
+    const auth = useAuthStore()
+    await router.push('/usage')
+    await search('tokens')
+    auth.user = { ...auth.user!, balance: 20 }
+    await flushPromises()
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('tokens')
+
+    auth.setAuthFromResponse({ user: { ...auth.user! }, access_token: '', token_type: 'Bearer' })
+    await flushPromises()
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
+    auth.$dispose()
+  })
+
   it('tracks the embedded plaza by path but never replays arbitrary query fields', async () => {
     const { wrapper, router, push } = await render('user')
     useAppStore().cachedPublicSettings!.model_plaza_enabled = true

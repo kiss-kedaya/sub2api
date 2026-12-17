@@ -215,6 +215,34 @@ describe('viewCache', () => {
     expect(getViewCache('user:usage:init')).toBeUndefined()
   })
 
+  it('preserves cached data and refresh deduplication when an old request finishes after A -> B -> A', async () => {
+    const key = 'user:dashboard:init'
+    setViewCacheScope('A')
+    let resolveOld!: (value: string) => void
+    const old = prefetchViewCache(key, () => new Promise<string>((resolve) => { resolveOld = resolve }))
+
+    setViewCacheScope('B')
+    setViewCache(key, 'snapshot-b')
+    setViewCacheScope('A')
+    expect(getViewCache(key)).toBeUndefined()
+
+    // Keep a new snapshot readable while the same key is being refreshed.
+    setViewCache(key, 'snapshot-a', { staleTimeMs: 0 })
+    let resolveRefresh!: (value: string) => void
+    const fetcher = vi.fn(() => new Promise<string>((resolve) => { resolveRefresh = resolve }))
+    const refresh = prefetchViewCache(key, fetcher)
+
+    resolveOld('old-a')
+    expect(await old).toBeUndefined()
+    expect(getViewCache(key)).toBe('snapshot-a')
+
+    const joined = prefetchViewCache(key, fetcher)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    resolveRefresh('fresh-a')
+    expect(await Promise.all([refresh, joined])).toEqual(['fresh-a', 'fresh-a'])
+    expect(getViewCache(key)).toBe('fresh-a')
+  })
+
   it('prevents an older in-flight prefetch from overwriting a newer setViewCache write', async () => {
     let resolveOld!: (value: string) => void
     const pending = prefetchViewCache(
