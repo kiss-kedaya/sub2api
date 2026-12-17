@@ -124,7 +124,7 @@ export interface BatchTestAccount {
   status?: string
 }
 
-const MEDIA_MODEL_RE = /image|video|whisper|tts|flux|diffusion|audio|realtime/i
+const MEDIA_MODEL_RE = /image|video|whisper|tts|flux|diffusion|audio|realtime|banana/i
 
 export function isMediaHeavyModel(id: string): boolean {
   return MEDIA_MODEL_RE.test(id)
