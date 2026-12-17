@@ -305,6 +305,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore, useAuthStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { isRegistrationEmailFormatValid } from '@/utils/registrationEmailPolicy'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteUsd } from '@/utils/subsiteFormat'
 import {
@@ -496,7 +497,6 @@ async function confirmRevokeRedeemCode() {
 }
 
 const TRANSFER_USER_ID_RE = /^[1-9]\d*$/
-const TRANSFER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function handleBalanceTransfer() {
   const rawTarget = String(balanceTransferForm.target ?? '').trim()
@@ -510,7 +510,7 @@ function handleBalanceTransfer() {
       userId = parsedId
       targetDisplay = `#${parsedId}`
     }
-  } else if (rawTarget.length <= 255 && TRANSFER_EMAIL_RE.test(rawTarget)) {
+  } else if (isRegistrationEmailFormatValid(rawTarget)) {
     email = rawTarget.toLowerCase()
     targetDisplay = email
   }

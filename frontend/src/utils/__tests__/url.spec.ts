@@ -6,6 +6,7 @@ import {
   sanitizeRedirectPath,
   sanitizeSubsiteHandoffUrl,
   sanitizeUrl,
+  validateSupportContactInput,
 } from '../url'
 
 describe('sanitizeRedirectPath', () => {
@@ -46,6 +47,14 @@ describe('url sanitization helpers', () => {
     'dashboard',
   ])('sanitizeInternalRedirectPath rejects unsafe redirect (%s)', (bad) => {
     expect(sanitizeInternalRedirectPath(bad, '/dashboard')).toBe('/dashboard')
+  })
+
+  it('validateSupportContactInput applies the 300-char limit to plain text only', () => {
+    expect(validateSupportContactInput(`https://support.example.test/${'a'.repeat(320)}`)).toBe(true)
+    expect(validateSupportContactInput('a'.repeat(300))).toBe(true)
+    expect(validateSupportContactInput('a'.repeat(301))).toBe(false)
+    expect(validateSupportContactInput('http://support.example.test')).toBe(false)
+    expect(validateSupportContactInput('support@partner.example.test')).toBe(true)
   })
 
   it('sanitizeInternalRedirectPath preserves valid relative paths', () => {

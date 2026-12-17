@@ -1882,6 +1882,27 @@ describe('SubsiteAdminView', () => {
     expect(apiMock.createBalanceTransfer).toHaveBeenCalledWith(
       expect.objectContaining({ email: 'alice@partner.test', amount: 20 }),
     )
+
+    // Trailing-dot FQDN emails accepted by CreateOwnerUser are also transferable by email.
+    apiMock.createBalanceTransfer.mockClear()
+    apiMock.createBalanceTransfer.mockResolvedValueOnce({
+      transfer_id: 903,
+      user_id: 910002,
+      user_email: 'dot@partner.test.',
+      amount: 5,
+      user_balance_after: 10,
+      owner_balance_after: 60,
+      available_commission_after: 30,
+    })
+    await wrapper.get('[data-testid="balance-transfer-user-id"]').setValue('Dot@Partner.Test.')
+    await wrapper.get('[data-testid="balance-transfer-amount"]').setValue('5')
+    await transferForm!.trigger('submit')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.createBalanceTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'dot@partner.test.', amount: 5 }),
+    )
     wrapper.unmount()
   })
 
