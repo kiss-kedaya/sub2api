@@ -605,15 +605,15 @@ func TestListSubsiteUsers_RefundDeductionAndTransientAudit(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
 	}
 	mock.ExpectQuery(`(?s)FROM users u`).
 		WithArgs(subsiteID, 20, 0).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(int64(201), "full@sub.test", "Full", "active", false, 0.0, 100.0, false, subsiteID, now, now).
-			AddRow(int64(202), "partial@sub.test", "Partial", "active", false, 60.0, 100.0, false, subsiteID, now, now).
-			AddRow(int64(203), "transient@sub.test", "Transient", "active", false, 70.0, 100.0, false, subsiteID, now, now).
-			AddRow(int64(204), "clean@sub.test", "Clean", "active", false, 80.0, 80.0, false, subsiteID, now, now))
+			AddRow(int64(201), "full@sub.test", "Full", "active", false, 0.0, 100.0, false, subsiteID, now, now, "").
+			AddRow(int64(202), "partial@sub.test", "Partial", "active", false, 60.0, 100.0, false, subsiteID, now, now, "").
+			AddRow(int64(203), "transient@sub.test", "Transient", "active", false, 70.0, 100.0, false, subsiteID, now, now, "").
+			AddRow(int64(204), "clean@sub.test", "Clean", "active", false, 80.0, 80.0, false, subsiteID, now, now, ""))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups`).
 		WithArgs(pq.Array(ids)).
@@ -715,16 +715,16 @@ func TestListSubsiteUsers_SortWhitelistAndSQL(t *testing.T) {
 		wantAbsent  string
 	}{
 		{
-			name:        "default empty falls back to u.id DESC without extra joins",
+			name:        "default empty falls back to u.id DESC without sort joins",
 			wantOrderBy: "ORDER BY u.id DESC",
-			wantAbsent:  "LEFT JOIN",
+			wantAbsent:  "payment_orders",
 		},
 		{
 			name:        "balance ASC with deterministic tie-breaker",
 			sortBy:      "balance",
 			sortOrder:   "asc",
 			wantOrderBy: "ORDER BY u.balance ASC, u.id ASC",
-			wantAbsent:  "LEFT JOIN",
+			wantAbsent:  "payment_orders",
 		},
 		{
 			name:        "created_at DESC",
