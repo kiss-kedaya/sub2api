@@ -196,7 +196,7 @@ func (s *ScheduledTestRunnerService) executeDuePlans(ctx context.Context, plans 
 		}
 		if plan.SubsiteID == nil {
 			mainPlans = append(mainPlans, plan)
-			if plan.QualityCheckEnabled && !hasMainQualityPending {
+			if plan.QualityCheckEnabled && !isProbeQualityProvider(plan.QualityProvider) && !hasMainQualityPending {
 				if !hasChanshuiRepo {
 					hasMainQualityPending = true
 				} else if state, err := chanshuiRepo.GetChanshuiAudit(ctx, plan.ID); err != nil || state == nil {
@@ -379,7 +379,16 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	}
 
 	if plan.QualityCheckEnabled {
-		result, wait, err := s.runChanshuiPlan(ctx, plan)
+		var (
+			result *ScheduledTestResult
+			wait   time.Duration
+			err    error
+		)
+		if isProbeQualityProvider(plan.QualityProvider) {
+			result, wait, err = s.runProbePlan(ctx, plan)
+		} else {
+			result, wait, err = s.runChanshuiPlan(ctx, plan)
+		}
 		if err != nil {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit step failed: %v", plan.ID, err)
 			return
@@ -452,10 +461,12 @@ func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *
 					return
 				}
 			}
-			if repo, ok := s.planRepo.(ScheduledChanshuiRepository); ok {
-				if err := repo.SetChanshuiAudit(ctx, plan.ID, nil); err != nil {
-					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit state clear failed", plan.ID)
-					return
+			if !isProbeQualityProvider(plan.QualityProvider) {
+				if repo, ok := s.planRepo.(ScheduledChanshuiRepository); ok {
+					if err := repo.SetChanshuiAudit(ctx, plan.ID, nil); err != nil {
+						logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit state clear failed", plan.ID)
+						return
+					}
 				}
 			}
 		} else if result.Status == "success" && plan.AutoRecover && s.rateLimitSvc != nil {

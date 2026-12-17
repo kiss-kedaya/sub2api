@@ -3174,19 +3174,33 @@ export interface TotpLogin2FARequest {
 
 // ==================== Scheduled Test Types ====================
 
+export interface TextProbe {
+  id?: string
+  prompt: string
+  expect: string
+  pattern?: string
+  match: 'equals' | 'contains' | 'regex' | 'not_contains'
+  case_sensitive?: boolean
+  max_output_tokens?: number
+  weight?: number
+  critical?: boolean
+}
+
 export interface ChanshuiQualityConfig {
   base_url: string
   protocol: 'auto' | 'chat' | 'anthropic' | 'openai'
   timeout: number
   sections: string[]
+  probes?: TextProbe[]
   stop_condition?: ChanshuiStopCondition
 }
 
 export interface ChanshuiStopRule {
-  type: 'fingerprint_mismatch' | 'total_score_below' | 'section_status'
+  type: 'fingerprint_mismatch' | 'total_score_below' | 'section_status' | 'probe_failed'
   threshold?: number | null
   section?: string
   status?: string
+  min_failed?: number | null
 }
 export interface ChanshuiStopCondition {
   match: 'any' | 'all'
@@ -3205,7 +3219,7 @@ export interface ScheduledTestPlan {
   max_results: number
   auto_recover: boolean
   quality_check_enabled: boolean
-  quality_provider?: 'pelican' | 'chanshui'
+  quality_provider?: 'pelican' | 'chanshui' | 'probe'
   quality_config?: ChanshuiQualityConfig
   active_audit?: { id: string; status: string; started_at: string; expires_at: number }
   last_run_at: string | null
@@ -3236,7 +3250,7 @@ export interface CreateScheduledTestPlanRequest {
   max_results?: number
   auto_recover?: boolean
   quality_check_enabled?: boolean
-  quality_provider?: 'pelican' | 'chanshui'
+  quality_provider?: 'pelican' | 'chanshui' | 'probe'
   quality_config?: ChanshuiQualityConfig
 }
 
@@ -3249,7 +3263,7 @@ export interface UpdateScheduledTestPlanRequest {
   max_results?: number
   auto_recover?: boolean
   quality_check_enabled?: boolean
-  quality_provider?: 'pelican' | 'chanshui'
+  quality_provider?: 'pelican' | 'chanshui' | 'probe'
   quality_config?: ChanshuiQualityConfig
 }
 

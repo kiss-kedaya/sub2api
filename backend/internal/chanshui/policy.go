@@ -14,6 +14,7 @@ type StopRule struct {
 	Threshold *float64 `json:"threshold,omitempty"`
 	Section   string   `json:"section,omitempty"`
 	Status    string   `json:"status,omitempty"`
+	MinFailed *int     `json:"min_failed,omitempty"`
 }
 
 // StopCondition combines rules with any/all matching.
