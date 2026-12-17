@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -24,11 +26,11 @@ type onlineClawbackSource struct {
 }
 
 type errOnlineClawbackMissingInviterLock struct {
-	inviterID int64
+	inviterIDs []int64
 }
 
 func (e errOnlineClawbackMissingInviterLock) Error() string {
-	return fmt.Sprintf("online clawback inviter %d was not pre-locked", e.inviterID)
+	return fmt.Sprintf("online clawback inviters %v were not pre-locked", e.inviterIDs)
 }
 
 func querySubsiteAllowOnlineClawback(ctx context.Context, q subsiteSQLQuerier, subsiteID int64) (bool, error) {
@@ -52,18 +54,21 @@ func querySubsiteAllowOnlineClawback(ctx context.Context, q subsiteSQLQuerier, s
 // computeProtectedClawbackLimitsWithOnline enforces funding sovereignty across
 // Tier 1a (owner net-funded transfers/redeem codes), optional Tier 1b (subsite-paid
 // uninvoiced online recharges when admin-enabled), and Tier 2 (non-refundable forfeit),
-// while strictly protecting pre-migration main-site balance and invoiced subsite redeem principal:
-//   - withdrawable = max(0, targetBal - unsettled)
-//   - clawbackable = max(0, withdrawable - max(0, invoicedSubsiteRedeem))
-//   - protected    = min(max(0, targetBal), max(0, preMigrationBal))
-//   - tier1aMax    = min(clawbackable, max(0, ownerNetFunded))
-//   - room         = max(0, clawbackable - tier1aMax - protected)
-//   - tier1bMax    = min(room, max(0, rawOnlineReclaimable))
-//   - maxRefundable = tier1aMax + tier1bMax
+// while strictly protecting pre-migration main-site balance, invoiced subsite redeem
+// principal, and fungible ineligible balance floors (active-invoiced online orders +
+// post-binding admin_balance/main-site promo/affiliate-transfer credits):
+//   - withdrawable   = max(0, targetBal - unsettled)
+//   - clawbackable   = max(0, withdrawable - max(0, invoicedSubsiteRedeem))
+//   - protected      = min(max(0, targetBal), max(0, preMigrationBal))
+//   - tier1aMax      = min(clawbackable, max(0, ownerNetFunded))
+//   - room           = max(0, clawbackable - tier1aMax - protected)
+//   - tier1bRoom     = max(0, room - max(0, ineligibleProtected))
+//   - tier1bMax      = min(tier1bRoom, max(0, rawOnlineReclaimable))
+//   - maxRefundable  = tier1aMax + tier1bMax
 //   - maxForfeitable = max(0, room - tier1bMax)
 //   - maxDeductible  = maxRefundable + maxForfeitable
 func computeProtectedClawbackLimitsWithOnline(
-	targetBal, unsettled, ownerNetFunded, rawOnlineReclaimable, preMigrationBal, invoicedSubsiteRedeem decimal.Decimal,
+	targetBal, unsettled, ownerNetFunded, rawOnlineReclaimable, preMigrationBal, invoicedSubsiteRedeem, ineligibleProtected decimal.Decimal,
 ) (withdrawable, maxRefundable, tier1aMax, tier1bMax, maxForfeitable, maxDeductible, protected decimal.Decimal) {
 	withdrawable = subsiteTrunc8(targetBal.Sub(unsettled))
 	if withdrawable.IsNegative() {
@@ -100,11 +105,19 @@ func computeProtectedClawbackLimitsWithOnline(
 	if room.IsNegative() {
 		room = decimal.Zero
 	}
+	ineligibleFloor := ineligibleProtected
+	if ineligibleFloor.IsNegative() {
+		ineligibleFloor = decimal.Zero
+	}
+	tier1bRoom := subsiteTrunc8(room.Sub(ineligibleFloor))
+	if tier1bRoom.IsNegative() {
+		tier1bRoom = decimal.Zero
+	}
 	onlineCap := rawOnlineReclaimable
 	if onlineCap.IsNegative() {
 		onlineCap = decimal.Zero
 	}
-	tier1bMax = room
+	tier1bMax = tier1bRoom
 	if onlineCap.LessThan(tier1bMax) {
 		tier1bMax = onlineCap
 	}
@@ -115,6 +128,402 @@ func computeProtectedClawbackLimitsWithOnline(
 	}
 	maxDeductible = subsiteTrunc8(maxRefundable.Add(maxForfeitable))
 	return withdrawable, maxRefundable, tier1aMax, tier1bMax, maxForfeitable, maxDeductible, protected
+}
+
+type onlineClawbackRefundAuditEntry struct {
+	ID      int64
+	OrderID string
+	Action  string
+	Detail  string
+}
+
+func isOnlineRefundActionFamily(action, base string) bool {
+	return action == base || strings.HasPrefix(action, base+"_")
+}
+
+// hasUnresolvedRefundAttemptOrRollbackMarker mirrors PaymentService's
+// findUnresolvedRefundAttemptWithClient and activeRefundRollbackMarkerWithClient
+// semantics so an online order with an ambiguous gateway refund timeout or an
+// unconsumed REFUND_ROLLBACK_FAILED marker can NEVER be clawed back into a
+// subsite owner's wallet (preventing 200% double payout).
+// entries MUST be ordered by id DESC.
+func hasUnresolvedRefundAttemptOrRollbackMarker(entries []onlineClawbackRefundAuditEntry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+
+	// 1. Check unresolved REFUND_ATTEMPT* entries newer than latest REFUND_SUCCESS*.
+	settledAttempts := make(map[string]struct{})
+	confirmedFailedAttempts := make(map[string]struct{})
+	var maxSuccessID int64
+	var attemptEntries []onlineClawbackRefundAuditEntry
+
+	// 2. Check unconsumed REFUND_ROLLBACK_FAILED* marker.
+	consumedMarkers := make(map[string]struct{})
+	settledOrPendingAttempts := make(map[string]struct{})
+	var maxSettledOrPendingID int64
+	var latestMarkerEntry *onlineClawbackRefundAuditEntry
+
+	for i := range entries {
+		entry := entries[i]
+		switch {
+		case isOnlineRefundActionFamily(entry.Action, "REFUND_ATTEMPT"):
+			attemptEntries = append(attemptEntries, entry)
+		case isOnlineRefundActionFamily(entry.Action, "REFUND_ROLLBACK_FAILED"):
+			if latestMarkerEntry == nil {
+				latestMarkerEntry = &entries[i]
+			}
+		case isOnlineRefundActionFamily(entry.Action, "REFUND_SUCCESS"):
+			if entry.ID > maxSuccessID {
+				maxSuccessID = entry.ID
+			}
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
+			}
+			var meta struct {
+				AttemptID              string `json:"attemptID"`
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			_ = json.Unmarshal([]byte(entry.Detail), &meta)
+			if aid := strings.TrimSpace(meta.AttemptID); aid != "" {
+				settledAttempts[aid] = struct{}{}
+				settledOrPendingAttempts[aid] = struct{}{}
+			}
+			if cm := strings.TrimSpace(meta.ConsumedRollbackMarker); cm != "" {
+				consumedMarkers[cm] = struct{}{}
+			}
+		case isOnlineRefundActionFamily(entry.Action, "REFUND_PENDING"):
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
+			}
+			var meta struct {
+				AttemptID              string `json:"attemptID"`
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			_ = json.Unmarshal([]byte(entry.Detail), &meta)
+			if aid := strings.TrimSpace(meta.AttemptID); aid != "" {
+				settledOrPendingAttempts[aid] = struct{}{}
+			}
+			if cm := strings.TrimSpace(meta.ConsumedRollbackMarker); cm != "" {
+				consumedMarkers[cm] = struct{}{}
+			}
+		case isOnlineRefundActionFamily(entry.Action, "REFUND_FAILED"),
+			isOnlineRefundActionFamily(entry.Action, "REFUND_GATEWAY_FAILED"):
+			var meta struct {
+				AttemptID              string `json:"attemptID"`
+				ProviderFailed         bool   `json:"providerFailed"`
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			_ = json.Unmarshal([]byte(entry.Detail), &meta)
+			if meta.ProviderFailed {
+				if aid := strings.TrimSpace(meta.AttemptID); aid != "" {
+					confirmedFailedAttempts[aid] = struct{}{}
+				}
+			}
+			if cm := strings.TrimSpace(meta.ConsumedRollbackMarker); cm != "" {
+				consumedMarkers[cm] = struct{}{}
+			}
+		}
+	}
+
+	for _, entry := range attemptEntries {
+		if entry.ID <= maxSuccessID {
+			break
+		}
+		var attempt struct {
+			AttemptID string `json:"attemptID"`
+		}
+		if err := json.Unmarshal([]byte(entry.Detail), &attempt); err != nil {
+			return true
+		}
+		aid := strings.TrimSpace(attempt.AttemptID)
+		if aid == "" {
+			return true
+		}
+		_, isSettled := settledAttempts[aid]
+		_, isConfirmedFailed := confirmedFailedAttempts[aid]
+		if !isSettled && !isConfirmedFailed {
+			return true
+		}
+	}
+
+	if latestMarkerEntry != nil {
+		if _, consumed := consumedMarkers[latestMarkerEntry.Action]; !consumed {
+			var marker struct {
+				AttemptID string `json:"attemptID"`
+			}
+			if err := json.Unmarshal([]byte(latestMarkerEntry.Detail), &marker); err != nil {
+				return true
+			}
+			aid := strings.TrimSpace(marker.AttemptID)
+			if aid != "" {
+				if _, settled := settledOrPendingAttempts[aid]; !settled {
+					return true
+				}
+			} else if maxSettledOrPendingID <= latestMarkerEntry.ID {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func queryBlockedOnlineOrderRefundAuditIDs(
+	ctx context.Context,
+	q subsiteSQLQuerier,
+	orderIDs []int64,
+) (map[int64]bool, error) {
+	blocked := make(map[int64]bool)
+	if len(orderIDs) == 0 {
+		return blocked, nil
+	}
+	orderIDStrs := make([]string, 0, len(orderIDs))
+	strToID := make(map[string]int64, len(orderIDs))
+	for _, id := range orderIDs {
+		if id <= 0 {
+			continue
+		}
+		s := strconv.FormatInt(id, 10)
+		if _, ok := strToID[s]; ok {
+			continue
+		}
+		strToID[s] = id
+		orderIDStrs = append(orderIDStrs, s)
+	}
+	if len(orderIDStrs) == 0 {
+		return blocked, nil
+	}
+
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, order_id, action, COALESCE(detail, '')
+		FROM payment_audit_logs
+		WHERE order_id = ANY($1)
+		  AND (
+		      action = 'REFUND_ATTEMPT' OR action LIKE 'REFUND_ATTEMPT\_%' ESCAPE '\'
+		      OR action = 'REFUND_ROLLBACK_FAILED' OR action LIKE 'REFUND_ROLLBACK_FAILED\_%' ESCAPE '\'
+		      OR action = 'REFUND_SUCCESS' OR action LIKE 'REFUND_SUCCESS\_%' ESCAPE '\'
+		      OR action = 'REFUND_PENDING' OR action LIKE 'REFUND_PENDING\_%' ESCAPE '\'
+		      OR action = 'REFUND_GATEWAY_FAILED' OR action LIKE 'REFUND_GATEWAY_FAILED\_%' ESCAPE '\'
+		      OR action = 'REFUND_FAILED' OR action LIKE 'REFUND_FAILED\_%' ESCAPE '\'
+		  )
+		ORDER BY id DESC
+	`, pq.Array(orderIDStrs))
+	if err != nil {
+		return nil, fmt.Errorf("query payment_audit_logs for online clawback refund safety: %w", err)
+	}
+	byOrder := make(map[int64][]onlineClawbackRefundAuditEntry)
+	for rows.Next() {
+		var entry onlineClawbackRefundAuditEntry
+		if scanErr := rows.Scan(&entry.ID, &entry.OrderID, &entry.Action, &entry.Detail); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan payment_audit_logs for online clawback refund safety: %w", scanErr)
+		}
+		if oid, ok := strToID[strings.TrimSpace(entry.OrderID)]; ok {
+			byOrder[oid] = append(byOrder[oid], entry)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate payment_audit_logs for online clawback refund safety: %w", rErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close payment_audit_logs for online clawback refund safety: %w", closeErr)
+	}
+	for oid, entries := range byOrder {
+		if hasUnresolvedRefundAttemptOrRollbackMarker(entries) {
+			blocked[oid] = true
+		}
+	}
+	return blocked, nil
+}
+
+// queryOnlineClawbackIneligibleProtectedPrincipal computes the fungible-balance
+// protection floor for Tier 1b online clawbacks:
+//  1. Principal of active-invoiced subsite online balance payment_orders.
+//  2. Post-subsite-binding non-eligible positive balance inflows:
+//     - main-site admin_balance positive net adjustments (excluding shadow rows),
+//     - main-site promo/balance redeem_codes (subsite_id IS NULL, value > 0, excluding shadow rows),
+//     - invite rebate transfers to balance (user_affiliate_ledger.action = 'transfer').
+//
+// Subtracting this floor from Tier 1b room prevents washing later admin compensations,
+// promo credits, rebate transfers, or invoiced online orders into the subsite owner's
+// wallet via previously spent uninvoiced online orders.
+func queryOnlineClawbackIneligibleProtectedPrincipal(
+	ctx context.Context,
+	q subsiteSQLQuerier,
+	subsiteID, userID int64,
+) (decimal.Decimal, error) {
+	if q == nil || subsiteID <= 0 || userID <= 0 {
+		return decimal.Zero, nil
+	}
+	var (
+		invoicedOnlineStr string
+		adminBalNetStr    string
+		mainRedeemStr     string
+		rebateTransferStr string
+	)
+	err := q.QueryRowContext(ctx, `
+		SELECT
+			COALESCE((
+				SELECT SUM(GREATEST(
+					po.amount - COALESCE(po.refund_amount, 0) - COALESCE((
+						SELECT SUM(oc.amount)
+						FROM subsite_online_order_clawbacks oc
+						WHERE oc.source_type = 'payment_order'
+						  AND oc.source_id = po.id
+					), 0),
+					0
+				))
+				FROM payment_orders po
+				WHERE po.subsite_id = $1
+				  AND po.user_id = $2
+				  AND po.order_type = 'balance'
+				  AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED')
+				  AND EXISTS (
+				      SELECT 1
+				      FROM invoice_request_orders iro
+				      JOIN invoice_requests ir ON ir.id = iro.invoice_request_id
+				      WHERE iro.payment_order_id = po.id
+				        AND iro.active = TRUE
+				        AND ir.status NOT IN ('REJECTED', 'CANCELLED')
+				  )
+			), 0)::text,
+			GREATEST(COALESCE((
+				SELECT SUM(rc.value)
+				FROM redeem_codes rc
+				WHERE rc.used_by = $2
+				  AND rc.status = 'used'
+				  AND rc.subsite_id IS NULL
+				  AND rc.type = 'admin_balance'
+				  AND (u.subsite_bound_at IS NULL OR COALESCE(rc.used_at, rc.created_at) >= u.subsite_bound_at)
+				  AND LOWER(BTRIM(COALESCE(rc.code, ''))) NOT LIKE 'pay-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code, ''))) NOT LIKE 'crypto-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code_prefix, ''))) NOT LIKE 'pay-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code_prefix, ''))) NOT LIKE 'crypto-%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'crypto_deposit:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'crypto:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'payment:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'payment_order:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'invoice_fee:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'invoice_fee_refund:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'subsite:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'refund:%'
+			), 0), 0)::text,
+			COALESCE((
+				SELECT SUM(rc.value)
+				FROM redeem_codes rc
+				WHERE rc.used_by = $2
+				  AND rc.status = 'used'
+				  AND rc.subsite_id IS NULL
+				  AND rc.type = 'balance'
+				  AND rc.value > 0
+				  AND (u.subsite_bound_at IS NULL OR COALESCE(rc.used_at, rc.created_at) >= u.subsite_bound_at)
+				  AND LOWER(BTRIM(COALESCE(rc.code, ''))) NOT LIKE 'pay-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code, ''))) NOT LIKE 'crypto-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code_prefix, ''))) NOT LIKE 'pay-%'
+				  AND LOWER(BTRIM(COALESCE(rc.code_prefix, ''))) NOT LIKE 'crypto-%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'crypto_deposit:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'crypto:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'payment:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'payment_order:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'invoice_fee:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'invoice_fee_refund:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'subsite:%'
+				  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'refund:%'
+			), 0)::text,
+			COALESCE((
+				SELECT SUM(ABS(ual.amount))
+				FROM user_affiliate_ledger ual
+				WHERE ual.user_id = $2
+				  AND ual.action = 'transfer'
+				  AND (u.subsite_bound_at IS NULL OR ual.created_at >= u.subsite_bound_at)
+			), 0)::text
+		FROM users u
+		WHERE u.id = $2
+	`, subsiteID, userID).Scan(&invoicedOnlineStr, &adminBalNetStr, &mainRedeemStr, &rebateTransferStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return decimal.Zero, nil
+	}
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query online clawback ineligible protected principal: %w", err)
+	}
+	sum := decimal.Zero
+	for _, raw := range []string{invoicedOnlineStr, adminBalNetStr, mainRedeemStr, rebateTransferStr} {
+		v := subsiteTrunc8(subsiteParseDecimal(raw))
+		if v.IsPositive() {
+			sum = subsiteTrunc8(sum.Add(v))
+		}
+	}
+	return sum, nil
+}
+
+// queryReplayOnlineClawbackSummary unconditionally queries historical Tier 1b
+// online clawback totals and any affected third-party inviter IDs for an
+// idempotent replay, even if the super-admin later disabled allow_online_balance_clawback.
+func queryReplayOnlineClawbackSummary(
+	ctx context.Context,
+	q subsiteSQLQuerier,
+	subsiteID int64,
+	clawbackIdempKey string,
+) (onlineClawedBack decimal.Decimal, rebateReversed decimal.Decimal, affectedInviterIDs []int64, err error) {
+	if q == nil || subsiteID <= 0 || strings.TrimSpace(clawbackIdempKey) == "" {
+		return decimal.Zero, decimal.Zero, nil, nil
+	}
+	var onlineSumStr, rebateSumStr string
+	if err := q.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(oc.amount), 0)::text, COALESCE(SUM(oc.rebate_reversed), 0)::text
+		FROM subsite_online_order_clawbacks oc
+		JOIN subsite_offline_clawbacks c ON c.id = oc.clawback_id
+		WHERE c.subsite_id = $1 AND c.idempotency_key = $2
+	`, subsiteID, clawbackIdempKey).Scan(&onlineSumStr, &rebateSumStr); err != nil {
+		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("query replay online clawback summary: %w", err)
+	}
+	onlineClawedBack = subsiteTrunc8(subsiteParseDecimal(onlineSumStr))
+	if onlineClawedBack.IsNegative() {
+		onlineClawedBack = decimal.Zero
+	}
+	rebateReversed = subsiteTrunc8(subsiteParseDecimal(rebateSumStr))
+	if rebateReversed.IsNegative() {
+		rebateReversed = decimal.Zero
+	}
+	if !onlineClawedBack.IsPositive() {
+		return onlineClawedBack, rebateReversed, nil, nil
+	}
+
+	rows, err := q.QueryContext(ctx, `
+		SELECT DISTINCT l.user_id
+		FROM subsite_online_order_clawbacks oc
+		JOIN subsite_offline_clawbacks c ON c.id = oc.clawback_id
+		JOIN user_affiliate_ledger l
+		  ON l.source_order_id = oc.source_id
+		 AND l.action = 'refund_reversal'
+		WHERE c.subsite_id = $1
+		  AND c.idempotency_key = $2
+		  AND oc.source_type = 'payment_order'
+		ORDER BY l.user_id ASC
+	`, subsiteID, clawbackIdempKey)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("query replay affected online clawback inviters: %w", err)
+	}
+	for rows.Next() {
+		var uid int64
+		if scanErr := rows.Scan(&uid); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, decimal.Zero, nil, fmt.Errorf("scan replay affected online clawback inviter: %w", scanErr)
+		}
+		if uid > 0 {
+			affectedInviterIDs = append(affectedInviterIDs, uid)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("iterate replay affected online clawback inviters: %w", rErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("close replay affected online clawback inviters: %w", closeErr)
+	}
+	return onlineClawedBack, rebateReversed, uniqueSortedPositiveIDs(affectedInviterIDs...), nil
 }
 
 // queryEligibleOnlineClawbackSources loads (and optionally row-locks FOR UPDATE
@@ -153,6 +562,7 @@ func queryEligibleOnlineClawbackSources(
 		      FROM invoice_request_orders iro
 		      JOIN invoice_requests ir ON ir.id = iro.invoice_request_id
 		      WHERE iro.payment_order_id = po.id
+		        AND iro.active = TRUE
 		        AND ir.status NOT IN ('REJECTED', 'CANCELLED')
 		  )
 		  AND NOT EXISTS (
@@ -167,8 +577,10 @@ func queryEligibleOnlineClawbackSources(
 	}
 
 	var (
-		sources []onlineClawbackSource
-		total   decimal.Decimal
+		orderCandidates []onlineClawbackSource
+		candidateIDs    []int64
+		sources         []onlineClawbackSource
+		total           decimal.Decimal
 	)
 	orderRows, err := q.QueryContext(ctx, orderSQL, subsiteID, userID)
 	if err != nil {
@@ -196,7 +608,7 @@ func queryEligibleOnlineClawbackSources(
 		if !rem.IsPositive() || !orderAmt.IsPositive() {
 			continue
 		}
-		sources = append(sources, onlineClawbackSource{
+		orderCandidates = append(orderCandidates, onlineClawbackSource{
 			sourceType:      service.SubsiteOnlineClawbackSourcePaymentOrder,
 			sourceID:        id,
 			orderAmount:     orderAmt,
@@ -204,7 +616,7 @@ func queryEligibleOnlineClawbackSources(
 			priorClawedBack: priorCb,
 			remaining:       rem,
 		})
-		total = subsiteTrunc8(total.Add(rem))
+		candidateIDs = append(candidateIDs, id)
 	}
 	if rErr := orderRows.Err(); rErr != nil {
 		_ = orderRows.Close()
@@ -212,6 +624,20 @@ func queryEligibleOnlineClawbackSources(
 	}
 	if closeErr := orderRows.Close(); closeErr != nil {
 		return nil, decimal.Zero, fmt.Errorf("close eligible online payment_orders: %w", closeErr)
+	}
+
+	if len(candidateIDs) > 0 {
+		blockedOrders, auditErr := queryBlockedOnlineOrderRefundAuditIDs(ctx, q, candidateIDs)
+		if auditErr != nil {
+			return nil, decimal.Zero, auditErr
+		}
+		for _, src := range orderCandidates {
+			if blockedOrders[src.sourceID] {
+				continue
+			}
+			sources = append(sources, src)
+			total = subsiteTrunc8(total.Add(src.remaining))
+		}
 	}
 
 	cryptoSQL := `
@@ -232,6 +658,15 @@ func queryEligibleOnlineClawbackSources(
 		  AND d.status = 'credited'
 		  AND d.provisional = FALSE
 		  AND d.revoked_at IS NULL
+		  AND (COALESCE(d.native_price_usd, 0) > 0 OR UPPER(COALESCE(d.token, '')) IN ('USDT', 'USDC'))
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM payment_orders po
+		      WHERE po.user_id = $2
+		        AND po.payment_type = 'crypto'
+		        AND LOWER(COALESCE(po.payment_trade_no, '')) = LOWER(COALESCE(d.tx_hash, ''))
+		        AND COALESCE(d.tx_hash, '') <> ''
+		  )
 		  AND EXISTS (
 		      SELECT 1
 		      FROM deposit_addresses da
@@ -431,6 +866,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	tx *sql.Tx,
 	sourceOrderID int64,
 	ratio float64,
+	inviterID, inviteeID int64,
 	prelockedAffIDs map[int64]bool,
 	prelockedUserIDs map[int64]bool,
 	lockedSubsiteID, lockedOwnerUserID int64,
@@ -442,28 +878,27 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		ratio = 1
 	}
 
-	var (
-		inviterID, inviteeID int64
-		detail               service.AffiliateRebateReversalDetail
-	)
-	err := tx.QueryRowContext(ctx, `
-		SELECT user_id, COALESCE(source_user_id, 0)
-		FROM user_affiliate_ledger
-		WHERE source_order_id = $1 AND action = 'accrue'
-		ORDER BY id ASC
-		LIMIT 1
-	`, sourceOrderID).Scan(&inviterID, &inviteeID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return detail, nil
-	}
-	if err != nil {
-		return detail, fmt.Errorf("load online order affiliate accrual owner: %w", err)
+	var detail service.AffiliateRebateReversalDetail
+	if inviterID <= 0 {
+		err := tx.QueryRowContext(ctx, `
+			SELECT user_id, COALESCE(source_user_id, 0)
+			FROM user_affiliate_ledger
+			WHERE source_order_id = $1 AND action = 'accrue'
+			ORDER BY id ASC
+			LIMIT 1
+		`, sourceOrderID).Scan(&inviterID, &inviteeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return detail, nil
+		}
+		if err != nil {
+			return detail, fmt.Errorf("load online order affiliate accrual owner: %w", err)
+		}
 	}
 	if inviterID <= 0 {
 		return detail, nil
 	}
 	if !prelockedAffIDs[inviterID] || !prelockedUserIDs[inviterID] {
-		return detail, errOnlineClawbackMissingInviterLock{inviterID: inviterID}
+		return detail, errOnlineClawbackMissingInviterLock{inviterIDs: []int64{inviterID}}
 	}
 	detail.InviterID = inviterID
 
@@ -801,6 +1236,56 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	return detail, nil
 }
 
+type onlineOrderAccrualOwner struct {
+	inviterID int64
+	inviteeID int64
+}
+
+func loadOnlineOrderAccrualOwnersTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	orderIDs []int64,
+) (map[int64]onlineOrderAccrualOwner, error) {
+	owners := make(map[int64]onlineOrderAccrualOwner, len(orderIDs))
+	sortedIDs := uniqueSortedPositiveIDs(orderIDs...)
+	if len(sortedIDs) == 0 {
+		return owners, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT source_order_id, user_id, COALESCE(source_user_id, 0)
+		FROM user_affiliate_ledger
+		WHERE source_order_id = ANY($1) AND action = 'accrue'
+		ORDER BY source_order_id ASC, id ASC
+	`, pq.Array(sortedIDs))
+	if err != nil {
+		return nil, fmt.Errorf("load online order affiliate accrual owners: %w", err)
+	}
+	for rows.Next() {
+		var orderID, inviterID, inviteeID int64
+		if scanErr := rows.Scan(&orderID, &inviterID, &inviteeID); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan online order affiliate accrual owner: %w", scanErr)
+		}
+		if orderID <= 0 || inviterID <= 0 {
+			continue
+		}
+		if _, exists := owners[orderID]; !exists {
+			owners[orderID] = onlineOrderAccrualOwner{
+				inviterID: inviterID,
+				inviteeID: inviteeID,
+			}
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate online order affiliate accrual owners: %w", rErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close online order affiliate accrual owners: %w", closeErr)
+	}
+	return owners, nil
+}
+
 func applyOnlineClawbackAllocationsTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -808,53 +1293,105 @@ func applyOnlineClawbackAllocationsTx(
 	tier1bTake decimal.Decimal,
 	sources []onlineClawbackSource,
 	prelockedAffIDs, prelockedUserIDs map[int64]bool,
-) (decimal.Decimal, []service.SubsiteClawbackBalanceDelta, error) {
+) (decimal.Decimal, decimal.Decimal, []service.SubsiteClawbackBalanceDelta, error) {
 	rem := subsiteTrunc8(tier1bTake)
 	if !rem.IsPositive() || len(sources) == 0 {
-		return decimal.Zero, nil, nil
+		return decimal.Zero, decimal.Zero, nil, nil
 	}
-	totalRebateReversed := decimal.Zero
-	var balanceDeltas []service.SubsiteClawbackBalanceDelta
 
+	type plannedAllocation struct {
+		src  onlineClawbackSource
+		take decimal.Decimal
+	}
+	var (
+		planned         []plannedAllocation
+		plannedOrderIDs []int64
+		planRem         = rem
+	)
 	for _, src := range sources {
-		if !rem.IsPositive() {
+		if !planRem.IsPositive() {
 			break
 		}
-		take := decimal.Min(rem, src.remaining).Truncate(8)
+		take := decimal.Min(planRem, src.remaining).Truncate(8)
 		if !take.IsPositive() {
 			continue
 		}
+		planned = append(planned, plannedAllocation{src: src, take: take})
+		if src.sourceType == service.SubsiteOnlineClawbackSourcePaymentOrder && src.orderAmount.IsPositive() {
+			plannedOrderIDs = append(plannedOrderIDs, src.sourceID)
+		}
+		planRem = subsiteTrunc8(planRem.Sub(take))
+	}
+	if planRem.IsPositive() {
+		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("online clawback allocation shortfall: remaining %s exceeds locked online sources", planRem.StringFixed(8))
+	}
+
+	// Single-pass pre-check of all accrual inviters across planned payment orders
+	// before mutating any rows: if any inviter appeared concurrently after discovery,
+	// collect ALL missing inviter IDs in one pass so the bounded retry converges quickly.
+	orderOwners, ownerErr := loadOnlineOrderAccrualOwnersTx(ctx, tx, plannedOrderIDs)
+	if ownerErr != nil {
+		return decimal.Zero, decimal.Zero, nil, ownerErr
+	}
+	var missingInviters []int64
+	for _, orderID := range plannedOrderIDs {
+		owner, ok := orderOwners[orderID]
+		if !ok || owner.inviterID <= 0 {
+			continue
+		}
+		if !prelockedAffIDs[owner.inviterID] || !prelockedUserIDs[owner.inviterID] {
+			missingInviters = append(missingInviters, owner.inviterID)
+		}
+	}
+	if len(missingInviters) > 0 {
+		return decimal.Zero, decimal.Zero, nil, errOnlineClawbackMissingInviterLock{
+			inviterIDs: uniqueSortedPositiveIDs(missingInviters...),
+		}
+	}
+
+	totalRebateReversed := decimal.Zero
+	totalRebateBalDeducted := decimal.Zero
+	var balanceDeltas []service.SubsiteClawbackBalanceDelta
+
+	for _, item := range planned {
+		src := item.src
+		take := item.take
 
 		orderRebateReversed := decimal.Zero
 		if src.sourceType == service.SubsiteOnlineClawbackSourcePaymentOrder && src.orderAmount.IsPositive() {
-			cumReversed := src.refundAmount.Add(src.priorClawedBack).Add(take).Truncate(8)
-			ratio, _ := cumReversed.Div(src.orderAmount).Float64()
-			if ratio > 1 {
-				ratio = 1
-			}
-			revDetail, revErr := reverseOnlineOrderAffiliateRebateInTx(
-				ctx, tx, src.sourceID, ratio,
-				prelockedAffIDs, prelockedUserIDs,
-				subsiteID, ownerUserID,
-			)
-			if revErr != nil {
-				return decimal.Zero, nil, revErr
-			}
-			if revDetail.TotalReversed > 0 {
-				orderRebateReversed = decimal.NewFromFloat(revDetail.TotalReversed).Truncate(8)
-				totalRebateReversed = totalRebateReversed.Add(orderRebateReversed).Truncate(8)
-			}
-			if revDetail.BalanceDeducted > 0 && revDetail.InviterID > 0 {
-				balanceDeltas = append(balanceDeltas, service.SubsiteClawbackBalanceDelta{
-					UserID: revDetail.InviterID,
-					Delta:  -revDetail.BalanceDeducted,
-				})
-			}
-			if revDetail.OwnerBalanceRefunded > 0 && revDetail.OwnerUserID > 0 {
-				balanceDeltas = append(balanceDeltas, service.SubsiteClawbackBalanceDelta{
-					UserID: revDetail.OwnerUserID,
-					Delta:  revDetail.OwnerBalanceRefunded,
-				})
+			if owner, hasOwner := orderOwners[src.sourceID]; hasOwner && owner.inviterID > 0 {
+				cumReversed := src.refundAmount.Add(src.priorClawedBack).Add(take).Truncate(8)
+				ratio, _ := cumReversed.Div(src.orderAmount).Float64()
+				if ratio > 1 {
+					ratio = 1
+				}
+				revDetail, revErr := reverseOnlineOrderAffiliateRebateInTx(
+					ctx, tx, src.sourceID, ratio,
+					owner.inviterID, owner.inviteeID,
+					prelockedAffIDs, prelockedUserIDs,
+					subsiteID, ownerUserID,
+				)
+				if revErr != nil {
+					return decimal.Zero, decimal.Zero, nil, revErr
+				}
+				if revDetail.TotalReversed > 0 {
+					orderRebateReversed = decimal.NewFromFloat(revDetail.TotalReversed).Truncate(8)
+					totalRebateReversed = totalRebateReversed.Add(orderRebateReversed).Truncate(8)
+				}
+				if revDetail.BalanceDeducted > 0 && revDetail.InviterID > 0 {
+					balDed := decimal.NewFromFloat(revDetail.BalanceDeducted).Truncate(8)
+					totalRebateBalDeducted = totalRebateBalDeducted.Add(balDed).Truncate(8)
+					balanceDeltas = append(balanceDeltas, service.SubsiteClawbackBalanceDelta{
+						UserID: revDetail.InviterID,
+						Delta:  -revDetail.BalanceDeducted,
+					})
+				}
+				if revDetail.OwnerBalanceRefunded > 0 && revDetail.OwnerUserID > 0 {
+					balanceDeltas = append(balanceDeltas, service.SubsiteClawbackBalanceDelta{
+						UserID: revDetail.OwnerUserID,
+						Delta:  revDetail.OwnerBalanceRefunded,
+					})
+				}
 			}
 		}
 
@@ -872,14 +1409,9 @@ func applyOnlineClawbackAllocationsTx(
 			take.StringFixed(8),
 			orderRebateReversed.StringFixed(8),
 		); err != nil {
-			return decimal.Zero, nil, fmt.Errorf("insert subsite_online_order_clawbacks (%s:%d): %w", src.sourceType, src.sourceID, err)
+			return decimal.Zero, decimal.Zero, nil, fmt.Errorf("insert subsite_online_order_clawbacks (%s:%d): %w", src.sourceType, src.sourceID, err)
 		}
-
-		rem = subsiteTrunc8(rem.Sub(take))
 	}
 
-	if rem.IsPositive() {
-		return decimal.Zero, nil, fmt.Errorf("online clawback allocation shortfall: remaining %s exceeds locked online sources", rem.StringFixed(8))
-	}
-	return totalRebateReversed, balanceDeltas, nil
+	return totalRebateReversed, totalRebateBalDeducted, balanceDeltas, nil
 }

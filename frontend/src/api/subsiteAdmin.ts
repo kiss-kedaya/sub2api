@@ -644,6 +644,7 @@ export interface SubsiteDisableAndReclaimResult {
   owner_refunded: number
   online_clawed_back?: number
   forfeited_amount: number
+  rebate_reversed?: number
   idempotent_replay?: boolean
   user?: SubsiteDownstreamUser
 }

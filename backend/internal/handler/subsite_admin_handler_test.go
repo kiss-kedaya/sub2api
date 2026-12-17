@@ -509,6 +509,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	g.PUT("/groups/:group_id", h.UpdateGroup)
 	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
 	g.POST("/users/:id/reset-password", h.ResetUserPassword)
+	g.POST("/users/:id/disable-and-reclaim", h.DisableUserAndReclaim)
 	g.GET("/redeem-codes", h.ListRedeemCodes)
 	g.POST("/redeem-codes", h.CreateRedeemCodes)
 	g.DELETE("/announcements/:id", h.DeleteAnnouncement)
@@ -1539,4 +1540,101 @@ func TestSubsiteAdminHandler_AllowOnlineBalanceClawbackIsReadOnlyForOwner(t *tes
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":true`)
+}
+
+type fakeConsoleDisableReclaimRepo struct {
+	*fakeConsoleSubsiteRepo
+	disableResult *service.SubsiteDisableAndReclaimResult
+}
+
+func (f *fakeConsoleDisableReclaimRepo) UpdateSubsiteUserBalanceDisabled(context.Context, int64, int64, bool) error {
+	return nil
+}
+
+func (f *fakeConsoleDisableReclaimRepo) DisableSubsiteUserAndReclaimAtomic(context.Context, service.SubsiteDisableAndReclaimAtomicInput) (*service.SubsiteDisableAndReclaimResult, error) {
+	return f.disableResult, nil
+}
+
+func TestSubsiteAdminHandler_DisableUserAndReclaim_ReturnsOnlineClawedBackAndRebateReversed(t *testing.T) {
+	subID := int64(33)
+	ownerID := int64(303)
+	memberID := int64(304)
+	sub := &service.Subsite{
+		ID:                         subID,
+		OwnerUserID:                ownerID,
+		Status:                     service.SubsiteStatusActive,
+		SiteName:                   "Disable Online Site",
+		AllowOnlineBalanceClawback: true,
+	}
+	baseRepo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		subUsers: map[int64]*service.SubsiteUserSummary{
+			memberID: {ID: memberID, Email: "member304@example.test", SubsiteID: subID, Status: service.StatusDisabled},
+		},
+	}
+	repo := &fakeConsoleDisableReclaimRepo{
+		fakeConsoleSubsiteRepo: baseRepo,
+		disableResult: &service.SubsiteDisableAndReclaimResult{
+			UserID:           memberID,
+			Status:           service.StatusDisabled,
+			ReclaimMode:      service.SubsiteDisableReclaimModeAllAvailable,
+			BalanceDeducted:  50,
+			BeforeBalance:    50,
+			AfterBalance:     0,
+			DebtOffset:       0,
+			OwnerRefunded:    35,
+			OnlineClawedBack: 25,
+			ForfeitedAmount:  15,
+			RebateReversed:   2.5,
+		},
+	}
+	userRepo := &fakeConsoleUserRepo{
+		users: map[int64]*service.User{
+			ownerID:  {ID: ownerID, Email: "owner303@example.test", Role: service.RoleUser, Status: service.StatusActive},
+			memberID: {ID: memberID, Email: "member304@example.test", SubsiteID: &subID, Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	body := `{"reclaim_mode":"all_available","reason":"abuse","idempotency_key":"dr-handler-1"}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/304/disable-and-reclaim", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			OnlineClawedBack float64 `json:"online_clawed_back"`
+			RebateReversed   float64 `json:"rebate_reversed"`
+			OwnerRefunded    float64 `json:"owner_refunded"`
+			ForfeitedAmount  float64 `json:"forfeited_amount"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, 0, resp.Code)
+	require.InDelta(t, 25.0, resp.Data.OnlineClawedBack, 1e-9)
+	require.InDelta(t, 2.5, resp.Data.RebateReversed, 1e-9)
+	require.InDelta(t, 35.0, resp.Data.OwnerRefunded, 1e-9)
+	require.InDelta(t, 15.0, resp.Data.ForfeitedAmount, 1e-9)
+
+	// When zero, both optional fields are omitted cleanly.
+	repo.disableResult = &service.SubsiteDisableAndReclaimResult{
+		UserID:          memberID,
+		Status:          service.StatusDisabled,
+		ReclaimMode:     service.SubsiteDisableReclaimModeOwnerFunded,
+		BalanceDeducted: 10,
+		OwnerRefunded:   10,
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/304/disable-and-reclaim", bytes.NewBufferString(`{"reclaim_mode":"owner_funded","reason":"off","idempotency_key":"dr-handler-2"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), `"online_clawed_back"`)
+	require.NotContains(t, w.Body.String(), `"rebate_reversed"`)
 }

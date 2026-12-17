@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stdsql "database/sql"
 	"fmt"
 	"math"
 	"strings"
@@ -16,6 +17,23 @@ const (
 	SubsiteOnlineClawbackSourcePaymentOrder  = "payment_order"
 	SubsiteOnlineClawbackSourceCryptoDeposit = "crypto_deposit"
 )
+
+func isNilPaymentSQLExecutor(exec PaymentSQLExecutor) bool {
+	if exec == nil {
+		return true
+	}
+	switch v := exec.(type) {
+	case *dbent.Client:
+		return v == nil
+	case *dbent.Tx:
+		return v == nil
+	case *stdsql.DB:
+		return v == nil
+	case *stdsql.Tx:
+		return v == nil
+	}
+	return false
+}
 
 func isSQLiteMissingOnlineClawbackTableError(exec PaymentSQLExecutor, err error) bool {
 	if err == nil {
@@ -43,7 +61,7 @@ func isSQLiteMissingOnlineClawbackTableError(exec PaymentSQLExecutor, err error)
 // PostgreSQL errors fail closed; bespoke SQLite unit tests that manually create
 // only payment_orders without PaymentSQLiteSchemaDDL return 0.
 func sumOnlineClawedBackForPaymentOrder(ctx context.Context, exec PaymentSQLExecutor, orderID int64) (float64, error) {
-	if exec == nil || orderID <= 0 {
+	if isNilPaymentSQLExecutor(exec) || orderID <= 0 {
 		return 0, nil
 	}
 	rows, err := exec.QueryContext(ctx, `
@@ -83,7 +101,7 @@ func sumOnlineClawedBackForPaymentOrder(ctx context.Context, exec PaymentSQLExec
 // principal already returned to a subsite owner from an order's remaining
 // gateway-refundable balance so the same order can never be refunded twice.
 func deductOnlineClawbackFromRefundCap(ctx context.Context, exec PaymentSQLExecutor, orderID int64, remainingRefundable float64) (float64, error) {
-	if remainingRefundable <= 0 || orderID <= 0 || exec == nil {
+	if remainingRefundable <= 0 || orderID <= 0 || isNilPaymentSQLExecutor(exec) {
 		return math.Max(0, remainingRefundable), nil
 	}
 	clawedBack, err := sumOnlineClawedBackForPaymentOrder(ctx, exec, orderID)
@@ -146,26 +164,32 @@ func checkRefundPlanOnlineClawbackCapInTx(ctx context.Context, tx *dbent.Tx, p *
 
 // cumulativeOrderRebateReversalRatio combines settled online refunds with any
 // subsite online balance clawbacks on the same order so multi-stage partial
-// clawback + partial online refund cumulatively reverses 100% of invite rebates.
+// clawback + partial online refund cumulatively reverses 100% of invite rebates
+// and subsite spread commissions. Fails closed on storage errors so post-commit
+// settlement steps trigger failure audits/alerts rather than silently under-reversing.
 func cumulativeOrderRebateReversalRatio(
 	ctx context.Context,
 	exec PaymentSQLExecutor,
 	orderID int64,
 	orderAmount, cumulativeRefunded float64,
-) float64 {
+) (float64, error) {
 	if orderAmount <= 0 {
-		return 0
+		return 0, nil
 	}
 	total := math.Max(0, cumulativeRefunded)
-	if clawedBack, err := sumOnlineClawedBackForPaymentOrder(ctx, exec, orderID); err == nil && clawedBack > 0 {
+	clawedBack, err := sumOnlineClawedBackForPaymentOrder(ctx, exec, orderID)
+	if err != nil {
+		return 0, err
+	}
+	if clawedBack > 0 {
 		total += clawedBack
 	}
 	ratio := total / orderAmount
 	if ratio < 0 {
-		return 0
+		return 0, nil
 	}
 	if ratio > 1 {
-		return 1
+		return 1, nil
 	}
-	return ratio
+	return ratio, nil
 }

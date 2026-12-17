@@ -561,6 +561,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 		WithArgs(int64(7), int64(101)).
 		WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("15.00000000"))
+	mock.ExpectQuery(`(?s)FROM subsite_online_order_clawbacks oc\s+JOIN subsite_offline_clawbacks c ON c\.id = oc\.clawback_id`).
+		WithArgs(int64(7), "k-bal-1").
+		WillReturnRows(sqlmock.NewRows([]string{"online_sum", "rebate_sum"}).AddRow("0.00000000", "0.00000000"))
 	mock.ExpectRollback()
 
 	res, err := repo.ClawbackUserBalanceAtomic(ctx, service.SubsiteBalanceClawbackAtomicInput{
@@ -727,6 +730,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
 			WithArgs(int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)FROM subsite_online_order_clawbacks oc\s+JOIN subsite_offline_clawbacks c ON c\.id = oc\.clawback_id`).
+			WithArgs(int64(7), "dr:b:k-dis-1").
+			WillReturnRows(sqlmock.NewRows([]string{"online_sum", "rebate_sum"}).AddRow("0.00000000", "0.00000000"))
 		// No UPDATE users SET status = 'disabled' on replay!
 		mock.ExpectRollback()
 

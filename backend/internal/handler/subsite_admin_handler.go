@@ -1801,6 +1801,12 @@ func (h *SubsiteAdminHandler) DisableUserAndReclaim(c *gin.Context) {
 		"forfeited_amount":     res.ForfeitedAmount,
 		"idempotent_replay":    res.IdempotentReplay,
 	}
+	if res.OnlineClawedBack > 0 {
+		payload["online_clawed_back"] = res.OnlineClawedBack
+	}
+	if res.RebateReversed > 0 {
+		payload["rebate_reversed"] = res.RebateReversed
+	}
 	if res.User != nil {
 		payload["user"] = toSubsiteUserDTO(*res.User)
 	}
