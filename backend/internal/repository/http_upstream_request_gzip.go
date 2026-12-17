@@ -1390,6 +1390,12 @@ func confirmPlaintextFallbackProvesGzipUnsupported(
 	if plainErr != nil || plainResp == nil {
 		return false
 	}
+	// A transient rate-limit or server error on the plaintext replay says nothing
+	// about gzip support; do not let it change the shared origin policy.
+	if plainResp.StatusCode == http.StatusTooManyRequests ||
+		plainResp.StatusCode >= http.StatusInternalServerError {
+		return false
+	}
 	switch gzipStatus {
 	case http.StatusUnsupportedMediaType, http.StatusNotImplemented:
 		// If plaintext returns the exact same 415/501 status, the endpoint itself
