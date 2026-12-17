@@ -116,12 +116,16 @@ func TestUpdateAccountRoutesRateIntentThroughAtomicBillingUpdater(t *testing.T) 
 func TestCreateAccountDropsManagedUpstreamBillingProbeState(t *testing.T) {
 	repo := &upstreamBillingProbeAccountRepo{}
 	svc := &adminServiceImpl{accountRepo: repo}
+	disabled := false
 
+	// Explicit ProbeEnabled=false must never be bypassed by forged extra keys,
+	// and forged upstream_billing_probe snapshots are always dropped.
 	created, err := svc.CreateAccount(context.Background(), &CreateAccountInput{
 		Name:                 "upstream",
 		Platform:             PlatformOpenAI,
 		Type:                 AccountTypeAPIKey,
-		Credentials:          map[string]any{"api_key": "sk-test"},
+		Credentials:          map[string]any{"api_key": "local-test-val"},
+		ProbeEnabled:         &disabled,
 		SkipDefaultGroupBind: true,
 		Extra: map[string]any{
 			UpstreamBillingProbeEnabledExtraKey:    true,
@@ -131,9 +135,27 @@ func TestCreateAccountDropsManagedUpstreamBillingProbeState(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.NotContains(t, created.Extra, UpstreamBillingProbeEnabledExtraKey)
-	require.NotContains(t, created.Extra, UpstreamBillingRateSyncEnabledExtraKey)
+	require.Equal(t, false, created.Extra[UpstreamBillingProbeEnabledExtraKey])
+	require.Equal(t, false, created.Extra[UpstreamBillingRateSyncEnabledExtraKey])
 	require.NotContains(t, created.Extra, UpstreamBillingProbeExtraKey)
+
+	// Non-probe account types also drop all forged managed probe keys.
+	oauthCreated, err := svc.CreateAccount(context.Background(), &CreateAccountInput{
+		Name:                 "oauth-forged",
+		Platform:             PlatformOpenAI,
+		Type:                 AccountTypeOAuth,
+		Credentials:          map[string]any{"access_token": "tok"},
+		SkipDefaultGroupBind: true,
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+			UpstreamBillingProbeExtraKey:           map[string]any{"status": "ok"},
+		},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, oauthCreated.Extra, UpstreamBillingProbeEnabledExtraKey)
+	require.NotContains(t, oauthCreated.Extra, UpstreamBillingRateSyncEnabledExtraKey)
+	require.NotContains(t, oauthCreated.Extra, UpstreamBillingProbeExtraKey)
 }
 
 func TestCreateAccountAcceptsDedicatedUpstreamBillingProbeSetting(t *testing.T) {

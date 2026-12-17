@@ -910,9 +910,9 @@
             <template #help><span v-if="apiKeyHint" class="block">{{ apiKeyHint }}</span><span v-if="form.type === 'cloudflare'" class="block">{{ t('admin.accounts.openai.cloudflareApiTokenHint') }}</span></template>
           </UFormField>
   
-          <!-- 上游倍率自动探测：Cloudflare 没有这套探测接口 -->
+          <!-- 上游倍率自动探测：仅对支持的 API Key 平台开放（不含 Cloudflare / TypeSafe） -->
           <div
-            v-if="form.type !== 'cloudflare'"
+            v-if="isUpstreamBillingProbeSupported"
             class="space-y-2 pt-2"
           >
             <div class="flex items-center justify-between gap-4">
@@ -1194,8 +1194,8 @@
         <AccountSchedulingFields
           ref="schedulingFieldsRef"
           mode="create"
-          :show-rate-sync="accountCategory === 'apikey' && form.type !== 'cloudflare'"
-          :rate-multiplier-disabled="accountCategory === 'apikey' && form.type !== 'cloudflare' && upstreamBillingRateSyncEnabled"
+          :show-rate-sync="isUpstreamBillingProbeSupported"
+          :rate-multiplier-disabled="isUpstreamBillingProbeSupported && upstreamBillingRateSyncEnabled"
           :rate-multiplier-error="createAccountRateMultiplierError"
           :upstream-billing-rate-sync-enabled="upstreamBillingRateSyncEnabled"
           :browser-time-zone="browserTimeZone"
@@ -1272,8 +1272,9 @@
         />
         </SettingGroup>
 
-        <div v-if="(form.type === 'apikey' || form.type === 'cloudflare') && form.platform !== 'antigravity'" class="grid min-w-0 gap-[18px]">
+        <div v-if="form.type === 'apikey' || form.type === 'cloudflare'" class="grid min-w-0 gap-[18px]">
           <AccountErrorPolicySection
+            :show-custom-error-codes="form.platform !== 'antigravity'"
             v-model:pool-mode-enabled="poolModeEnabled"
             v-model:pool-mode-retry-count="poolModeRetryCount"
             v-model:pool-mode-retry-status-codes-input="poolModeRetryStatusCodesInput"
@@ -1475,13 +1476,13 @@
 
               <SettingGroup
                 v-if="
-                  (accountCategory === 'apikey' && form.type !== 'cloudflare') ||
+                  isUpstreamBillingProbeSupported ||
                   (form.platform === 'openai' && !hideAccountLongContextBilling && (accountCategory === 'oauth-based' || accountCategory === 'apikey'))
                 "
                 :title="t('admin.accounts.formSections.billing')"
               >
               <UpstreamBalanceAlertCard
-                v-if="accountCategory === 'apikey' && form.type !== 'cloudflare'"
+                v-if="isUpstreamBillingProbeSupported"
                 :config="upstreamBalanceAlertConfig"
                 @update:config="handleUpstreamBalanceAlertConfigChange"
               />
@@ -1880,12 +1881,13 @@ import {
   buildValidatedUpstreamBalanceAlertPayload,
   createAccountQuotaLimitsState,
   createAnthropicOAuthQuotaState,
-  defaultUpstreamBalanceAlertConfig,
+  defaultCreateUpstreamBalanceAlertConfig,
   needsMixedChannelCheck,
   normalizePoolModeRetryCount,
   parsePoolModeRetryStatusCodes,
   resetAccountQuotaLimitsState,
   resetAnthropicOAuthQuotaState,
+  supportsUpstreamBillingProbe,
   useCustomErrorCodesForm,
   useMixedChannelCheck,
   useModelMappingHelpers,
@@ -2212,7 +2214,7 @@ const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
 const cloudflareAccountID = ref('')
 const upstreamBillingAutoProbeEnabled = ref(true)
-const upstreamBillingRateSyncEnabled = ref(false)
+const upstreamBillingRateSyncEnabled = ref(true)
 const upstreamBillingProbeIntervalInput = ref('')
 const upstreamBillingProbeBalanceIntervalInput = ref('')
 
@@ -2225,7 +2227,7 @@ const parseOptionalProbeIntervalMinutes = (raw: string | number | null | undefin
   }
   return { valid: true, value: n }
 }
-const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultUpstreamBalanceAlertConfig())
+const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultCreateUpstreamBalanceAlertConfig())
 const schedulingFieldsRef = ref<InstanceType<typeof AccountSchedulingFields> | null>(null)
 
 const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
@@ -2515,7 +2517,7 @@ const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
 const upstreamModelsPreviewed = ref(false)
-const poolModeEnabled = ref(false)
+const poolModeEnabled = ref(!formCaps.value.allowInteractiveOAuth)
 const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
 const poolModeRetryStatusCodesInput = ref('')
 const {
@@ -2779,6 +2781,10 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const isUpstreamBillingProbeSupported = computed(() =>
+  supportsUpstreamBillingProbe(form.platform, form.type)
+)
+
 const rateMultiplierInput = ref('1')
 const parsedCreateAccountRateMultiplier = computed<number | null>(() => {
   const raw = String(rateMultiplierInput.value ?? '').trim()
@@ -2790,6 +2796,9 @@ const isValidAccountRateMultiplier = (val: number | null): val is number =>
   val !== null && val >= 0 && (val === 0 || val >= 0.0001) && val <= 999999
 
 const createAccountRateMultiplierError = computed(() => {
+  if (isUpstreamBillingProbeSupported.value && upstreamBillingRateSyncEnabled.value) {
+    return ''
+  }
   if (!isValidAccountRateMultiplier(parsedCreateAccountRateMultiplier.value)) {
     return t('admin.accounts.billingRateMultiplierInvalid')
   }
@@ -2930,6 +2939,26 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => form.type,
+  (nextType, prevType) => {
+    if (nextType === prevType) return
+    poolModeEnabled.value = nextType === 'apikey'
+  },
+  { immediate: true }
+)
+
+watch(
+  isUpstreamBillingProbeSupported,
+  (supported, prevSupported) => {
+    if (supported && prevSupported === false) {
+      upstreamBillingAutoProbeEnabled.value = true
+      upstreamBillingRateSyncEnabled.value = true
+      upstreamBalanceAlertConfig.value = defaultCreateUpstreamBalanceAlertConfig()
+    }
+  }
 )
 
 watch(accountCategory, (category) => {
@@ -3194,7 +3223,8 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
     let account = await activeAdapter.value.createAccount(withAntigravityConfirmFlag(requestPayload))
     if (
       account &&
-      payload.type === 'apikey' &&
+      supportsUpstreamBillingProbe(payload.platform, payload.type) &&
+      payload.upstream_billing_probe_enabled === true &&
       upstreamBillingRateSyncEnabled.value &&
       (account.extra as Record<string, unknown> | undefined)?.upstream_billing_rate_sync_enabled !== true &&
       typeof activeAdapter.value.updateAccount === 'function'
@@ -3232,7 +3262,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       }
     }
     if (
-      payload.type === 'apikey' &&
+      supportsUpstreamBillingProbe(payload.platform, payload.type) &&
       payload.upstream_billing_probe_enabled === true &&
       activeAdapter.value.probeUpstreamBilling
     ) {
@@ -3322,7 +3352,6 @@ const resetForm = () => {
   zeroOutputClientCancelPolicy.value = ''
   relayKeepaliveEvents.value = []
   upstreamVendorFingerprint.value = ''
-  upstreamBillingAutoProbeEnabled.value = true
   createSchedulingThresholdOverrideEnabled.value = false
   createSchedulingThresholdOverrideValue.value = 100
   resetAccountQuotaLimitsState(quotaLimits)
@@ -3334,7 +3363,7 @@ const resetForm = () => {
   antigravityModelRestrictionMode.value = 'mapping'
   antigravityWhitelistModels.value = []
   loadAntigravityDefaultMappingsForForm()
-  poolModeEnabled.value = false
+  poolModeEnabled.value = !formCaps.value.allowInteractiveOAuth
   poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
   poolModeRetryStatusCodesInput.value = ''
   customErrorCodesEnabled.value = false
@@ -3354,10 +3383,10 @@ const resetForm = () => {
   openAILongContextBillingTouched.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   upstreamBillingAutoProbeEnabled.value = true
-  upstreamBillingRateSyncEnabled.value = false
+  upstreamBillingRateSyncEnabled.value = true
   upstreamBillingProbeIntervalInput.value = ''
   upstreamBillingProbeBalanceIntervalInput.value = ''
-  upstreamBalanceAlertConfig.value = defaultUpstreamBalanceAlertConfig()
+  upstreamBalanceAlertConfig.value = defaultCreateUpstreamBalanceAlertConfig()
   openAICompactMode.value = 'auto'
   openAIMultimodalMode.value = 'auto'
   openAIMultimodalAutoProbeEnabled.value = true
@@ -3622,29 +3651,28 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 
 const applyOptionalUpstreamBillingExtra = (
   extra: Record<string, unknown> | undefined,
+  platform: AccountPlatform,
   accountType: AccountType
 ): { ok: true; extra: Record<string, unknown> | undefined } | { ok: false } => {
-  if (accountType !== 'apikey') {
+  if (!supportsUpstreamBillingProbe(platform, accountType)) {
     return { ok: true, extra }
   }
   const nextExtra: Record<string, unknown> = extra ? { ...extra } : {}
   let mutated = false
 
-  if (upstreamBillingRateSyncEnabled.value) {
+  if (upstreamBillingAutoProbeEnabled.value && upstreamBillingRateSyncEnabled.value) {
     nextExtra.upstream_billing_rate_sync_enabled = true
     mutated = true
   }
 
-  if (upstreamBalanceAlertConfig.value.enabled) {
-    const validated = buildValidatedUpstreamBalanceAlertPayload(
-      upstreamBalanceAlertConfig.value,
-      appStore.showError,
-      t
-    )
-    if (!validated.ok) return { ok: false }
-    nextExtra.upstream_balance_alert = validated.payload
-    mutated = true
-  }
+  const validated = buildValidatedUpstreamBalanceAlertPayload(
+    upstreamBalanceAlertConfig.value,
+    appStore.showError,
+    t
+  )
+  if (!validated.ok) return { ok: false }
+  nextExtra.upstream_balance_alert = validated.payload
+  mutated = true
 
   return { ok: true, extra: mutated ? nextExtra : extra }
 }
@@ -3653,9 +3681,7 @@ const handleSubmit = async () => {
   if (!ensureSubmittableAccountConcurrency(form.concurrency, schedulingFieldsRef.value?.getConcurrencyInputEl() ?? null)) return
 
   const skipRateMultiplierCheck =
-    accountCategory.value === 'apikey' &&
-    form.type !== 'cloudflare' &&
-    upstreamBillingRateSyncEnabled.value
+    isUpstreamBillingProbeSupported.value && upstreamBillingRateSyncEnabled.value
   if (!skipRateMultiplierCheck) {
     const parsedRate = parsedCreateAccountRateMultiplier.value
     if (!isValidAccountRateMultiplier(parsedRate)) {
@@ -3772,6 +3798,17 @@ const handleSubmit = async () => {
     )
     if (antigravityModelMapping) {
       credentials.model_mapping = antigravityModelMapping
+    }
+
+    if (poolModeEnabled.value) {
+      credentials.pool_mode = true
+      credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
+      const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
+      if (parsedRetryStatusCodes.length > 0) {
+        credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
+      }
+    } else {
+      credentials.pool_mode = false
     }
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
@@ -3891,7 +3928,7 @@ const handleSubmit = async () => {
     }
   }
 
-  // Add pool mode if enabled
+  // Add pool mode (explicit false when opted out on API-key accounts so backend defaults do not re-enable it)
   if (poolModeEnabled.value) {
     credentials.pool_mode = true
     credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
@@ -3899,6 +3936,8 @@ const handleSubmit = async () => {
     if (parsedRetryStatusCodes.length > 0) {
       credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
     }
+  } else if (form.type === 'apikey') {
+    credentials.pool_mode = false
   }
 
   // Add custom error codes if enabled
@@ -3929,16 +3968,18 @@ const handleSubmit = async () => {
   const extra = buildAnthropicExtra(buildOpenAIExtra())
   const billingExtraResult = applyOptionalUpstreamBillingExtra(
     applyAPIKeyQuotaExtra(withUpstreamRequestIdHeader(extra), form.type),
+    form.platform,
     form.type
   )
   if (!billingExtraResult.ok) {
     return
   }
 
+  const probeSupported = isUpstreamBillingProbeSupported.value
   const parsedRateInterval =
-    form.type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
+    probeSupported ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
   const parsedBalInterval =
-    form.type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
+    probeSupported ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
   if (!parsedRateInterval.valid || !parsedBalInterval.valid) {
     appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
     return
@@ -3950,13 +3991,19 @@ const handleSubmit = async () => {
     type: form.type,
     group_ids: form.group_ids,
     extra: billingExtraResult.extra,
-    upstream_billing_probe_enabled: form.type === 'cloudflare' ? false : upstreamBillingAutoProbeEnabled.value,
-    ...(form.type === 'apikey' && upstreamBillingRateSyncEnabled.value ? { upstream_billing_rate_sync_enabled: true } : {}),
-    ...(form.type === 'apikey' && parsedRateInterval.value != null
-      ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
-      : {}),
-    ...(form.type === 'apikey' && parsedBalInterval.value != null
-      ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+    ...(probeSupported
+      ? {
+          upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
+          upstream_billing_rate_sync_enabled: upstreamBillingAutoProbeEnabled.value
+            ? upstreamBillingRateSyncEnabled.value
+            : false,
+          ...(parsedRateInterval.value != null
+            ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
+            : {}),
+          ...(parsedBalInterval.value != null
+            ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+            : {}),
+        }
       : {}),
     auto_pause_on_expired: autoPauseOnExpired.value
   })
@@ -4021,7 +4068,7 @@ const createAccountAndFinish = async (
   // Inject quota limits for apikey/bedrock accounts
   let finalExtra = withUpstreamRequestIdHeader(extra)
   finalExtra = applyAPIKeyQuotaExtra(finalExtra, type)
-  const billingExtraResult = applyOptionalUpstreamBillingExtra(finalExtra, type)
+  const billingExtraResult = applyOptionalUpstreamBillingExtra(finalExtra, platform, type)
   if (!billingExtraResult.ok) {
     return
   }
@@ -4048,10 +4095,11 @@ const createAccountAndFinish = async (
       delete credentials.model_mapping
     }
   }
+  const probeSupported = supportsUpstreamBillingProbe(platform, type)
   const parsedRateInterval =
-    type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
+    probeSupported ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeIntervalInput.value) : { valid: true, value: null }
   const parsedBalInterval =
-    type === 'apikey' ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
+    probeSupported ? parseOptionalProbeIntervalMinutes(upstreamBillingProbeBalanceIntervalInput.value) : { valid: true, value: null }
   if (!parsedRateInterval.valid || !parsedBalInterval.valid) {
     appStore.showError(t('admin.accounts.upstreamBilling.customIntervalInvalid'))
     return
@@ -4070,15 +4118,21 @@ const createAccountAndFinish = async (
     rate_multiplier: form.rate_multiplier,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
-    // 上游倍率探测对全部 API-key 平台开放（antigravity upstream 走本 helper）；
-    // 非 apikey 类型（bedrock/oauth）不传，后端不动作。
-    upstream_billing_probe_enabled: type === 'apikey' ? upstreamBillingAutoProbeEnabled.value : undefined,
-    ...(type === 'apikey' && upstreamBillingRateSyncEnabled.value ? { upstream_billing_rate_sync_enabled: true } : {}),
-    ...(type === 'apikey' && parsedRateInterval.value != null
-      ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
-      : {}),
-    ...(type === 'apikey' && parsedBalInterval.value != null
-      ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+    // 上游倍率探测对支持的 API-key 平台开放（antigravity upstream 走本 helper）；
+    // 非支持类型（bedrock/oauth/service_account/typesafe）不传，后端不动作。
+    ...(probeSupported
+      ? {
+          upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
+          upstream_billing_rate_sync_enabled: upstreamBillingAutoProbeEnabled.value
+            ? upstreamBillingRateSyncEnabled.value
+            : false,
+          ...(parsedRateInterval.value != null
+            ? { upstream_billing_probe_interval_minutes: parsedRateInterval.value }
+            : {}),
+          ...(parsedBalInterval.value != null
+            ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
+            : {}),
+        }
       : {}),
     auto_pause_on_expired: autoPauseOnExpired.value
   })

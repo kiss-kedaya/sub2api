@@ -567,23 +567,33 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		enabled := true
 		requestedProbeEnabled = &enabled
 	}
-	if requestedProbeEnabled != nil && *requestedProbeEnabled {
-		if !isUpstreamBillingProbeAccount(account) {
-			return nil, ErrUpstreamBillingProbeAccountInvalid
-		}
-		if account.Extra == nil {
-			account.Extra = make(map[string]any)
-		}
-		account.Extra[UpstreamBillingProbeEnabledExtraKey] = true
+	if requestedProbeEnabled != nil && !*requestedProbeEnabled {
+		disabled := false
+		requestedRateSyncEnabled = &disabled
 	}
-	if requestedRateSyncEnabled != nil && *requestedRateSyncEnabled {
+	if requestedProbeEnabled != nil {
 		if !isUpstreamBillingProbeAccount(account) {
-			return nil, ErrUpstreamBillingProbeAccountInvalid
+			if *requestedProbeEnabled {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+		} else {
+			if account.Extra == nil {
+				account.Extra = make(map[string]any)
+			}
+			account.Extra[UpstreamBillingProbeEnabledExtraKey] = *requestedProbeEnabled
 		}
-		if account.Extra == nil {
-			account.Extra = make(map[string]any)
+	}
+	if requestedRateSyncEnabled != nil {
+		if !isUpstreamBillingProbeAccount(account) {
+			if *requestedRateSyncEnabled {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+		} else {
+			if account.Extra == nil {
+				account.Extra = make(map[string]any)
+			}
+			account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *requestedRateSyncEnabled
 		}
-		account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = true
 	}
 	if input.ProbeIntervalMinutes != nil {
 		if *input.ProbeIntervalMinutes > 0 {
@@ -689,17 +699,28 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 	delete(accountExtra, UpstreamBalancePauseExtraKey)
 	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
+	createInput := *input
+	if !createInput.SkipCreateDefaults {
+		createInput.Credentials, accountExtra, createInput.ProbeEnabled, createInput.RateSyncEnabled = applyAPIKeyAccountCreateDefaults(
+			createInput.Platform,
+			createInput.Type,
+			createInput.Credentials,
+			accountExtra,
+			createInput.ProbeEnabled,
+			createInput.RateSyncEnabled,
+		)
+	}
 	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
 		return nil, err
 	}
-	accountExtra = applyDefaultModelWhitelistAutoSyncOnCreate(input.Type, input.Credentials, accountExtra)
+	accountExtra = applyDefaultModelWhitelistAutoSyncOnCreate(createInput.Type, createInput.Credentials, accountExtra)
 
 	// 绑定分组
-	groupIDs := input.GroupIDs
+	groupIDs := createInput.GroupIDs
 	// 如果没有指定分组,自动绑定对应平台的默认分组
-	if len(groupIDs) == 0 && !input.SkipDefaultGroupBind {
-		defaultGroupName := input.Platform + "-default"
-		groups, err := s.groupRepo.ListActiveByPlatform(ctx, input.Platform)
+	if len(groupIDs) == 0 && !createInput.SkipDefaultGroupBind {
+		defaultGroupName := createInput.Platform + "-default"
+		groups, err := s.groupRepo.ListActiveByPlatform(ctx, createInput.Platform)
 		if err == nil {
 			for _, g := range groups {
 				if g.SubsiteID != nil && *g.SubsiteID > 0 {
@@ -714,23 +735,23 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 
 	// 检查混合渠道风险（除非用户已确认）
-	if len(groupIDs) > 0 && !input.SkipMixedChannelCheck {
-		if err := s.checkMixedChannelRisk(ctx, 0, input.Platform, groupIDs); err != nil {
+	if len(groupIDs) > 0 && !createInput.SkipMixedChannelCheck {
+		if err := s.checkMixedChannelRisk(ctx, 0, createInput.Platform, groupIDs); err != nil {
 			return nil, err
 		}
 	}
 
 	// 校验并规范化请求头覆写配置（header 名小写化、格式检查）
-	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
+	if err := NormalizeHeaderOverrideCredentials(createInput.Credentials); err != nil {
 		return nil, err
 	}
-	if err := ValidateHeaderOverrideVariableUsage(input.Type, input.Credentials); err != nil {
+	if err := ValidateHeaderOverrideVariableUsage(createInput.Type, createInput.Credentials); err != nil {
 		return nil, err
 	}
 	// Never persist ephemeral SSO/password secrets after OAuth conversion.
-	input.Credentials = SanitizeStoredCredentials(input.Platform, input.Credentials)
+	createInput.Credentials = SanitizeStoredCredentials(createInput.Platform, createInput.Credentials)
 
-	account, err := buildAccountForCreate(input, accountExtra)
+	account, err := buildAccountForCreate(&createInput, accountExtra)
 	if err != nil {
 		return nil, err
 	}

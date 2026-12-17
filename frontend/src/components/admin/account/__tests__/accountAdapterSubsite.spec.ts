@@ -759,4 +759,70 @@ describe('accountAdapter capabilities, cache & subsite zero-adminAPI invariants'
     })
     expect(defaultGroup.long_context_pricing_enabled).toBe(false)
   })
+
+  it('CreateAccountModal in subsite mode initializes with #1257 API-key defaults and honors manual opt-out', async () => {
+    const createAccount = vi.fn().mockResolvedValue(
+      makeSubsiteAccount({
+        id: 702,
+        extra: { upstream_billing_rate_sync_enabled: true },
+      })
+    )
+    const updateAccount = vi.fn()
+    const probeUpstreamBilling = vi.fn().mockResolvedValue({})
+    const subsiteAdapter: AccountFormAdapter = {
+      mode: 'subsite',
+      capabilities: { ...DEFAULT_SUBSITE_FORM_CAPABILITIES },
+      createAccount,
+      updateAccount,
+      probeUpstreamBilling,
+    }
+
+    const wrapper = mount(CreateAccountModal, {
+      props: {
+        show: true,
+        groups: [],
+        proxies: [],
+        adapter: subsiteAdapter,
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          GroupSelector: GroupSelectorCaptureStub,
+          ModelWhitelistSelector: ModelWhitelistCaptureStub,
+          Select: { template: '<div />' },
+          ConfirmDialog: true,
+          Icon: true,
+          PlatformIcon: true,
+          ProxySelector: true,
+          QuotaLimitCard: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Subsite Default Relay')
+    await wrapper.get('[data-testid="wizard-next"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('local-test-val')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccount).toHaveBeenCalledTimes(1)
+    const payload = createAccount.mock.calls[0]?.[0]
+    expect(payload?.type).toBe('apikey')
+    expect(payload?.credentials?.pool_mode).toBe(true)
+    expect(payload?.upstream_billing_probe_enabled).toBe(true)
+    expect(payload?.upstream_billing_rate_sync_enabled).toBe(true)
+    expect(payload?.extra?.upstream_balance_alert).toMatchObject({
+      enabled: true,
+      threshold: 10,
+      auto_pause_enabled: false,
+      auto_resume_enabled: false,
+    })
+    expect(payload?.extra?.upstream_rate_guard).toBeUndefined()
+    expect(updateAccount).not.toHaveBeenCalled()
+    expect(probeUpstreamBilling).toHaveBeenCalledWith(702)
+    expectZeroAdminAPICalls()
+    wrapper.unmount()
+  })
 })

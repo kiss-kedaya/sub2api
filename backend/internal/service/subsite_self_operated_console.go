@@ -788,10 +788,20 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamRateGuardExtra(extra); err != nil {
 			return nil, err
 		}
-		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
+		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
 			return nil, err
 		}
-		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
+	}
+	creds, extra, probeEnabled, rateSyncEnabled := applyAPIKeyAccountCreateDefaults(
+		input.Platform,
+		input.Type,
+		creds,
+		extra,
+		input.ProbeEnabled,
+		input.RateSyncEnabled,
+	)
+	if extra != nil {
+		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
 			return nil, err
 		}
 		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, nil, extra); err != nil {
@@ -809,8 +819,6 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		}
 	}
 
-	probeEnabled := input.ProbeEnabled
-	rateSyncEnabled := input.RateSyncEnabled
 	if rateSyncEnabled != nil && *rateSyncEnabled {
 		if probeEnabled != nil && !*probeEnabled {
 			return nil, infraerrors.BadRequest(

@@ -467,10 +467,53 @@
             <UInput v-model.number="importForm.priority" type="number" min="0" step="1" class="mt-1 w-full" />
           </label>
         </div>
-        <label class="inline-flex items-center gap-2 text-sm">
-          <USwitch v-model="importForm.upstream_billing_probe_enabled" />
-          <span>{{ t('upstreamChannels.apiKeys.importProbeToggle') }}</span>
-        </label>
+        <div class="space-y-2.5 rounded-xl border border-default bg-default/40 p-3">
+          <label class="flex items-center justify-between gap-3 text-sm">
+            <span>{{ t('upstreamChannels.apiKeys.importPoolModeToggle') }}</span>
+            <USwitch
+              v-model="importForm.pool_mode"
+              data-test="import-pool-mode-switch"
+            />
+          </label>
+          <label class="flex items-center justify-between gap-3 text-sm">
+            <span>{{ t('upstreamChannels.apiKeys.importProbeToggle') }}</span>
+            <USwitch
+              :model-value="importForm.upstream_billing_probe_enabled"
+              data-test="import-probe-switch"
+              @update:model-value="handleImportProbeChange(Boolean($event))"
+            />
+          </label>
+          <label class="flex items-center justify-between gap-3 text-sm">
+            <span>{{ t('upstreamChannels.apiKeys.importRateSyncToggle') }}</span>
+            <USwitch
+              :model-value="importForm.upstream_billing_rate_sync_enabled"
+              data-test="import-rate-sync-switch"
+              @update:model-value="handleImportRateSyncChange(Boolean($event))"
+            />
+          </label>
+          <div class="space-y-2">
+            <label class="flex items-center justify-between gap-3 text-sm">
+              <span>{{ t('upstreamChannels.apiKeys.importBalanceAlertToggle') }}</span>
+              <USwitch
+                :model-value="importForm.balance_alert_enabled"
+                data-test="import-balance-alert-switch"
+                @update:model-value="handleImportBalanceAlertChange(Boolean($event))"
+              />
+            </label>
+            <label v-if="importForm.balance_alert_enabled" class="block text-xs text-muted">
+              {{ t('upstreamChannels.apiKeys.importBalanceAlertThreshold') }}
+              <UInput
+                v-model="importForm.balance_alert_threshold"
+                type="number"
+                min="0"
+                max="10000000"
+                step="any"
+                class="mt-1 w-full"
+                data-test="import-balance-alert-threshold"
+              />
+            </label>
+          </div>
+        </div>
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -516,6 +559,12 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import accountsAPI from '@/api/admin/accounts'
+import {
+  DEFAULT_POOL_MODE_RETRY_COUNT,
+  DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD,
+  buildValidatedUpstreamBalanceAlertPayload,
+  defaultCreateUpstreamBalanceAlertConfig,
+} from '@/components/account/upstreamBillingDefaults'
 import type { AccountPlatform } from '@/types'
 import {
   createUpstreamAPIKey,
@@ -564,8 +613,36 @@ const importForm = reactive({
   base_url: '',
   concurrency: 5,
   priority: 50,
+  pool_mode: true,
   upstream_billing_probe_enabled: true,
+  upstream_billing_rate_sync_enabled: true,
+  balance_alert_enabled: true,
+  balance_alert_threshold: String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD),
 })
+
+function handleImportProbeChange(enabled: boolean) {
+  importForm.upstream_billing_probe_enabled = enabled
+  if (!enabled) {
+    importForm.upstream_billing_rate_sync_enabled = false
+  }
+}
+
+function handleImportRateSyncChange(enabled: boolean) {
+  importForm.upstream_billing_rate_sync_enabled = enabled
+  if (enabled) {
+    importForm.upstream_billing_probe_enabled = true
+  }
+}
+
+function handleImportBalanceAlertChange(enabled: boolean) {
+  importForm.balance_alert_enabled = enabled
+  if (enabled) {
+    importForm.upstream_billing_probe_enabled = true
+    if (!String(importForm.balance_alert_threshold ?? '').trim()) {
+      importForm.balance_alert_threshold = String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD)
+    }
+  }
+}
 
 const selectedChannel = computed(() => channels.value.find(c => c.id === channelId.value) ?? null)
 const isNewAPI = computed(() => selectedChannel.value?.site_kind === 'newapi')
@@ -947,7 +1024,11 @@ function openImport(key: UpstreamAPIKey) {
   importForm.base_url = (ch?.site_url || '').replace(/\/+$/, '')
   importForm.concurrency = 5
   importForm.priority = 50
+  importForm.pool_mode = true
   importForm.upstream_billing_probe_enabled = true
+  importForm.upstream_billing_rate_sync_enabled = true
+  importForm.balance_alert_enabled = true
+  importForm.balance_alert_threshold = String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD)
   error.value = ''
 }
 
@@ -963,13 +1044,35 @@ async function confirmImport() {
   const cid = channelId.value
   const target = importTarget.value
   const parsedPriority = String(importForm.priority ?? '').trim() === '' ? NaN : Number(importForm.priority)
+  const rawThreshold = String(importForm.balance_alert_threshold ?? '').trim()
+  const parsedThreshold = rawThreshold === '' ? null : Number(rawThreshold)
+  const alertValidation = buildValidatedUpstreamBalanceAlertPayload(
+    {
+      ...defaultCreateUpstreamBalanceAlertConfig(),
+      enabled: importForm.balance_alert_enabled,
+      threshold: parsedThreshold != null && Number.isFinite(parsedThreshold) ? parsedThreshold : null,
+      auto_pause_enabled: false,
+      auto_pause_threshold: null,
+      auto_resume_enabled: false,
+    },
+    (msg) => {
+      error.value = msg
+    },
+    t
+  )
+  if (!alertValidation.ok) return
+  const probeEnabled = importForm.upstream_billing_probe_enabled
+  const rateSyncEnabled = probeEnabled && importForm.upstream_billing_rate_sync_enabled
   const snapshot = {
     name: importForm.name.trim(),
     platform: importForm.platform,
     base_url: importForm.base_url.trim().replace(/\/+$/, ''),
     concurrency: Math.max(1, Number(importForm.concurrency) || 5),
     priority: Number.isFinite(parsedPriority) ? Math.max(0, parsedPriority) : 50,
-    upstream_billing_probe_enabled: importForm.upstream_billing_probe_enabled,
+    pool_mode: importForm.pool_mode,
+    upstream_billing_probe_enabled: probeEnabled,
+    upstream_billing_rate_sync_enabled: rateSyncEnabled,
+    upstream_balance_alert: alertValidation.payload,
   }
   importing.value = true
   error.value = ''
@@ -984,10 +1087,16 @@ async function confirmImport() {
         credentials: {
           api_key: revealedKey.key,
           base_url: snapshot.base_url,
+          pool_mode: snapshot.pool_mode,
+          ...(snapshot.pool_mode ? { pool_mode_retry_count: DEFAULT_POOL_MODE_RETRY_COUNT } : {}),
+        },
+        extra: {
+          upstream_balance_alert: snapshot.upstream_balance_alert,
         },
         concurrency: snapshot.concurrency,
         priority: snapshot.priority,
         upstream_billing_probe_enabled: snapshot.upstream_billing_probe_enabled,
+        upstream_billing_rate_sync_enabled: snapshot.upstream_billing_rate_sync_enabled,
       })
     )
     if (opId !== importOpSeq || !created) return

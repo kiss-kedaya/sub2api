@@ -1332,7 +1332,7 @@ export default {
       },
       upstreamBalanceAlert: {
         title: '上游余额低于自定义阈值提醒',
-        hint: '当上游探测余额低于自定义阈值时，自动通过邮件或 Bark 推送提醒；余额恢复到阈值以上时自动发送恢复通知。默认关闭。',
+        hint: '当上游探测余额低于自定义阈值时，自动通过邮件或 Bark 推送提醒；余额恢复到阈值以上时自动发送恢复通知。新建 API Key 账号默认开启（默认阈值 10），可手动关闭。',
         thresholdLabel: '提醒阈值',
         thresholdPlaceholder: '例如 10',
         thresholdHint: '余额低于该值（或 ≤ 0）时触发提醒，单位与上游探测余额一致（通常为 USD）。',

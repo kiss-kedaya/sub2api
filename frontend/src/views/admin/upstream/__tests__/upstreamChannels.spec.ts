@@ -414,9 +414,26 @@ describe('ApiKeysPanel New API tokens & pool import', () => {
         credentials: {
           api_key: 'sk-demo1234',
           base_url: 'https://newapi.example.com',
+          pool_mode: true,
+          pool_mode_retry_count: 3,
+        },
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        extra: {
+          upstream_balance_alert: expect.objectContaining({
+            enabled: true,
+            threshold: 10,
+            cooldown_minutes: 60,
+            notify_email: true,
+            notify_bark: true,
+            auto_pause_enabled: false,
+            auto_resume_enabled: false,
+          }),
         },
       })
     )
+    const createArg = vi.mocked(accountsAPI.create).mock.calls[0]?.[0]
+    expect(createArg?.extra?.upstream_rate_guard).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -519,6 +536,89 @@ describe('ApiKeysPanel New API tokens & pool import', () => {
     await flushPromises()
 
     expect(accountsAPI.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('allows manually opting out of pool mode, probe, rate sync, and balance alert during one-click import', async () => {
+    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
+      items: [newAPIChannel],
+      total: 1,
+      page: 1,
+      page_size: 100,
+      pages: 1,
+    })
+    vi.mocked(upstreamApi.listUpstreamAPIKeyGroups).mockResolvedValue({
+      items: [{ id: 1, name: 'vip', description: 'VIP', ratio: 0.8 }],
+    })
+    vi.mocked(upstreamApi.listUpstreamAPIKeys).mockResolvedValue({
+      items: [
+        {
+          id: 22,
+          name: 'optout-key',
+          key_masked: 'sk-opt...2222',
+          status: 'active',
+          group_id: null,
+          group_name: 'vip',
+          quota: 10,
+          quota_used: 0,
+          remain_quota: 10,
+          unlimited_quota: false,
+          ip_whitelist: [],
+          ip_blacklist: [],
+          rate_limit_5h: 0,
+          rate_limit_1d: 0,
+          rate_limit_7d: 0,
+          usage_5h: 0,
+          usage_1d: 0,
+          usage_7d: 0,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockResolvedValue({ key: 'local-test-val' })
+    vi.mocked(accountsAPI.create).mockResolvedValue({ id: 502, name: 'Star NewAPI - optout-key' } as never)
+
+    const wrapper = mount(ApiKeysPanel, { global: { plugins: [router], stubs } })
+    await flushPromises()
+
+    await wrapper.find('[data-test="import-key-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-test="import-pool-mode-switch"]').trigger('click')
+    await wrapper.find('[data-test="import-probe-switch"]').trigger('click')
+    await wrapper.find('[data-test="import-balance-alert-switch"]').trigger('click')
+    await flushPromises()
+
+    // Turning probe off automatically unchecks rate sync
+    const rateSyncEl = wrapper.find('[data-test="import-rate-sync-switch"]')
+    expect(
+      rateSyncEl.attributes('aria-checked') === 'false' ||
+        (rateSyncEl.element as HTMLInputElement).checked === false
+    ).toBe(true)
+
+    await wrapper.find('[data-test="confirm-import-key"]').trigger('click')
+    await flushPromises()
+
+    expect(accountsAPI.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        credentials: {
+          api_key: 'local-test-val',
+          base_url: 'https://newapi.example.com',
+          pool_mode: false,
+        },
+        upstream_billing_probe_enabled: false,
+        upstream_billing_rate_sync_enabled: false,
+        extra: {
+          upstream_balance_alert: expect.objectContaining({
+            enabled: false,
+            auto_pause_enabled: false,
+          }),
+        },
+      })
+    )
     wrapper.unmount()
   })
 })

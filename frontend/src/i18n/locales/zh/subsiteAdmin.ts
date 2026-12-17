@@ -2286,7 +2286,7 @@ export default {
       rateSyncOverrideSuccess: '已确认并重新同步「{name}」的上游倍率',
       balanceAlert: {
         title: '上游余额低于自定义阈值提醒',
-        hint: '当上游探测余额低于设定阈值时，通过邮件或 Bark 推送提醒；余额恢复后自动发送恢复通知。默认关闭。',
+        hint: '当上游探测余额低于设定阈值时，通过邮件或 Bark 推送提醒；余额恢复后自动发送恢复通知。新建 API Key 账号默认开启（默认阈值 10），可手动关闭。',
         thresholdLabel: '提醒阈值',
         thresholdPlaceholder: '例如 10',
         thresholdHint: '余额低于该值（或 ≤ 0）时触发提醒，单位与上游探测余额一致（通常为 USD）。',
