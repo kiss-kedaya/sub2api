@@ -283,15 +283,6 @@ func (r *ModelPricingResolver) resolveChannelPerRequestPricingEntry(ctx context.
 	return chPricing, &p
 }
 
-// resolveChannelPerRequestPrice returns an explicit non-negative channel-level
-// per_request price for the model (0 = explicit free), or nil when none exists.
-// Only exact model name matches are accepted so wildcard patterns like
-// "deepseek-*" cannot accidentally apply across heterogeneous tool units.
-func (r *ModelPricingResolver) resolveChannelPerRequestPrice(ctx context.Context, group *Group, model string) *float64 {
-	_, price := r.resolveChannelPerRequestPricingEntry(ctx, group, model)
-	return price
-}
-
 // applyChannelOverrides 应用渠道定价覆盖
 func (r *ModelPricingResolver) applyChannelOverrides(ctx context.Context, groupID int64, model string, resolved *ResolvedPricing) {
 	chPricing := r.lookupChannelPricingNormalized(ctx, groupID, model)

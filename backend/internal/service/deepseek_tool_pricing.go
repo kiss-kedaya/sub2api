@@ -125,11 +125,6 @@ func matchGroupPerRequestPricingEntry(group *Group, model string) (*ChannelModel
 	return nil, nil
 }
 
-func matchGroupPerRequestPrice(group *Group, model string) *float64 {
-	_, price := matchGroupPerRequestPricingEntry(group, model)
-	return price
-}
-
 // ResolveDeepSeekToolUnitPrice resolves the base unit price (before customer
 // multiplier) for any of the five DeepSeek tool labels using one shared
 // precedence chain across billing, inflight reservation, and Model Plaza:
