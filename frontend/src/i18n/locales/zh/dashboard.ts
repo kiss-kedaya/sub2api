@@ -1139,7 +1139,9 @@ export default {
       maxOutputHint: '单次回复的最大输出长度（tokens）',
       reasoning: '思考',
       imageInput: '图片输入',
+      audioInput: '音频输入',
       videoInput: '视频输入',
+      pdfInput: '文档输入',
       toolCall: '工具调用',
       descriptionToggle: '简介',
       descriptionHide: '收起'

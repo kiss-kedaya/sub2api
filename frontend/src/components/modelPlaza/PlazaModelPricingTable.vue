@@ -918,7 +918,9 @@ function capabilityChips(m: PlazaModel): CapabilityChip[] {
   if (m.reasoning) chips.push({ key: 'reasoning', label: t('modelPlaza.table.reasoning') })
   const input = m.input_modalities ?? []
   if (input.includes('image')) chips.push({ key: 'image', label: t('modelPlaza.table.imageInput') })
+  if (input.includes('audio')) chips.push({ key: 'audio', label: t('modelPlaza.table.audioInput') })
   if (input.includes('video')) chips.push({ key: 'video', label: t('modelPlaza.table.videoInput') })
+  if (input.includes('pdf')) chips.push({ key: 'pdf', label: t('modelPlaza.table.pdfInput') })
   if (m.tool_call) chips.push({ key: 'tools', label: t('modelPlaza.table.toolCall') })
   return chips
 }

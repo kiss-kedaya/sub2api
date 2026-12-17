@@ -773,13 +773,14 @@ func isOpenAICodexGPTModel(modelID string) bool {
 
 func isOpenAICodexReasoningGPTModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
-	return isOpenAIGPT6AstraModel(normalized) || openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "" || strings.HasPrefix(normalized, "gpt-5")
+	return isOpenAIGPT6AstraModel(normalized) || openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "" || openai.GPT63ModelID(normalized) != "" || strings.HasPrefix(normalized, "gpt-5")
 }
 
 func isOpenAICodexImageInputModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
 	return isOpenAIGPT6AstraModel(normalized) ||
 		openai.GPT62ModelID(normalized) != "" ||
+		openai.GPT63ModelID(normalized) != "" ||
 		strings.HasPrefix(normalized, "gpt-5") ||
 		strings.HasPrefix(normalized, "gpt-4o") ||
 		strings.HasPrefix(normalized, "gpt-4.1") ||
@@ -1057,8 +1058,9 @@ func buildCodexModelsManifest(
 		}
 		if imageInputModels[modelID] {
 			// Apply the capability-derived modality after upstream metadata so
-			// a stale official Astra snapshot cannot downgrade the catalog.
-			descriptor.InputModalities = []string{"text", "image"}
+			// a stale official Astra snapshot cannot downgrade the catalog,
+			// while preserving richer modalities (such as audio or video).
+			descriptor.InputModalities = ensureCodexImageInputModality(descriptor.InputModalities)
 		}
 		if metadataModelID != modelID {
 			descriptor.DisplayName = modelID
@@ -1378,7 +1380,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				// text-only modality list. Keep explicit provider metadata
 				// authoritative for compatible hosts, but repair that stale
 				// official snapshot at the capability boundary.
-				if isOpenAIGPT6AstraModel(upstreamModel) && isOfficialOpenAICodexAccount(account) {
+				if (isOpenAIGPT6AstraModel(upstreamModel) || openai.GPT63ModelID(upstreamModel) != "") && isOfficialOpenAICodexAccount(account) {
 					return true
 				}
 				return stringSliceContains(modalities, "image")
@@ -2717,10 +2719,10 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
 		if accountCodexModelSupportsImageInput(account, slug) {
-			descriptor.InputModalities = []string{"text", "image"}
+			descriptor.InputModalities = ensureCodexImageInputModality(descriptor.InputModalities)
 		}
 		if forceOfficialImage {
-			descriptor.InputModalities = []string{"text", "image"}
+			descriptor.InputModalities = ensureCodexImageInputModality(descriptor.InputModalities)
 			descriptor.SupportsImageDetailOriginal = true
 		}
 		defaultBody, err := json.Marshal(descriptor)
@@ -2758,7 +2760,9 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			modelChanged = merged || modelChanged
 		}
 		if forceOfficialImage {
-			modalities, err := json.Marshal([]string{"text", "image"})
+			var existingModalities []string
+			_ = json.Unmarshal(model["input_modalities"], &existingModalities)
+			modalities, err := json.Marshal(ensureCodexImageInputModality(existingModalities))
 			if err != nil {
 				return nil, fmt.Errorf("encode input modalities for model %q: %w", slug, err)
 			}
