@@ -28,10 +28,10 @@ func TestWave9TicketList_AdminOmitsUsersJoinWithoutSearchAndRunsParallel(t *test
 	mock.ExpectQuery(`(?s)FROM support_tickets t LEFT JOIN users u.*WHERE TRUE AND t\.status = \$1 ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$2 OFFSET \$3`).
 		WithArgs("open", 20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "subject", "contact", "category", "priority", "status",
+			"id", "user_id", "subsite_id", "subject", "contact", "category", "priority", "status",
 			"assignee_id", "assignee_name", "user_name", "user_email",
 			"created_at", "updated_at", "last_message_at", "last_message_preview", "unread", "last_message_id",
-		}).AddRow(int64(10), int64(7), "help", "", "api", "normal", "open", nil, "", "alice", "a@example.com", now, now, now, "hi", 1, int64(100)))
+		}).AddRow(int64(10), int64(7), nil, "help", "", "api", "normal", "open", nil, "", "alice", "a@example.com", now, now, now, "hi", 1, int64(100)))
 
 	items, total, err := repo.listWithMode(context.Background(), service.TicketActor{Admin: true, UserID: 1}, service.TicketFilter{
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
@@ -50,7 +50,7 @@ func TestWave9TicketList_AdminOmitsUsersJoinWithoutSearchAndRunsParallel(t *test
 	mock.ExpectQuery(`(?s)FROM support_tickets t LEFT JOIN users u.*ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$2 OFFSET \$3`).
 		WithArgs("%alice%", 20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "subject", "contact", "category", "priority", "status",
+			"id", "user_id", "subsite_id", "subject", "contact", "category", "priority", "status",
 			"assignee_id", "assignee_name", "user_name", "user_email",
 			"created_at", "updated_at", "last_message_at", "last_message_preview", "unread", "last_message_id",
 		}))
@@ -76,10 +76,10 @@ func TestWave9TicketDetail_ParallelAdminEnrichmentAndRequesterStats(t *testing.T
 	mock.ExpectQuery(`(?s)FROM support_tickets t LEFT JOIN users u.*WHERE t\.id = \$1 AND TRUE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "subject", "contact", "category", "priority", "status",
+			"id", "user_id", "subsite_id", "subject", "contact", "category", "priority", "status",
 			"assignee_id", "assignee_name", "user_name", "user_email",
 			"created_at", "updated_at", "last_message_at", "last_message_preview", "unread", "last_message_id",
-		}).AddRow(int64(10), int64(7), "help", "", "api", "normal", "open", nil, "", "alice", "a@example.com", now, now, now, "hi", 1, int64(100)))
+		}).AddRow(int64(10), int64(7), nil, "help", "", "api", "normal", "open", nil, "", "alice", "a@example.com", now, now, now, "hi", 1, int64(100)))
 
 	mock.ExpectQuery(`(?s)FROM support_ticket_messages m LEFT JOIN users u`).
 		WithArgs(int64(10), int64(100), int64(0)).
