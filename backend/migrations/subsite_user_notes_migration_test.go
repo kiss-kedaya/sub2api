@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubsiteUserNotesMigration(t *testing.T) {
-	content, err := FS.ReadFile("492_subsite_user_notes.sql")
+	content, err := FS.ReadFile("493_subsite_user_notes.sql")
 	require.NoError(t, err)
 	sql := strings.Join(strings.Fields(string(content)), " ")
 
