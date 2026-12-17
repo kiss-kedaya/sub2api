@@ -78,8 +78,8 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	}
 	row := r.db.QueryRowContext(ctx, `
 		UPDATE scheduled_test_plans
-		SET group_id = $2, model_id = $3, prompt_text = $4, cron_expression = $5, enabled = $6, max_results = $7, auto_recover = $8, quality_check_enabled = $9, quality_provider = $10, quality_config = $11,
-			quality_audit_state = CASE WHEN $9::boolean AND $10 = 'chanshui' THEN quality_audit_state ELSE '{}'::jsonb END,
+		SET group_id = $2, model_id = $3, prompt_text = $4, cron_expression = $5, enabled = $6, max_results = $7, auto_recover = $8, quality_check_enabled = $9, quality_provider = $10::text, quality_config = $11,
+			quality_audit_state = CASE WHEN $9::boolean AND $10::text = 'chanshui' THEN quality_audit_state ELSE '{}'::jsonb END,
 			next_run_at = $12, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
@@ -254,8 +254,8 @@ func (r *scheduledTestPlanRepository) UpdateSubsitePlanWithQuota(
 
 	row := tx.QueryRowContext(ctx, `
 		UPDATE scheduled_test_plans
-		SET group_id = $3, model_id = $4, prompt_text = $5, cron_expression = $6, enabled = $7, max_results = $8, auto_recover = $9, quality_check_enabled = $10, quality_provider = $11, quality_config = $12,
-			quality_audit_state = CASE WHEN $10::boolean AND $11 = 'chanshui' THEN quality_audit_state ELSE '{}'::jsonb END,
+		SET group_id = $3, model_id = $4, prompt_text = $5, cron_expression = $6, enabled = $7, max_results = $8, auto_recover = $9, quality_check_enabled = $10, quality_provider = $11::text, quality_config = $12,
+			quality_audit_state = CASE WHEN $10::boolean AND $11::text = 'chanshui' THEN quality_audit_state ELSE '{}'::jsonb END,
 			next_run_at = $13, updated_at = NOW()
 		WHERE id = $1 AND subsite_id = $2
 		RETURNING id, account_id, subsite_id, group_id, model_id, prompt_text, cron_expression, enabled, max_results, auto_recover, quality_check_enabled, quality_provider, quality_config, quality_audit_state, last_run_at, next_run_at, created_at, updated_at
