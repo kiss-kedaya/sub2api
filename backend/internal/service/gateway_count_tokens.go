@@ -73,6 +73,15 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return nil
 	}
 
+	// Anthropic Vertex service_account 账号的 /v1/messages 有专属 Vertex builder，但
+	// count_tokens 没有：继续执行会把 Google access token 当 x-api-key 发往
+	// api.anthropic.com，401 后 HandleUpstreamError 还会永久禁用账号。
+	// 返回标准 404 not_found_error 让客户端回落本地估算；限定 PlatformAnthropic 避免影响 Gemini SA。
+	if account.Platform == PlatformAnthropic && account.IsVertexServiceAccount() {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+		return nil
+	}
+
 	body := parsed.Body.Bytes()
 	replaceBody := func(next []byte) error {
 		if err := parsed.ReplaceBody(next); err != nil {

@@ -1970,8 +1970,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	nonBillableUpstreamError := false
 	incompleteStream := false
 	policyRefusalBilled := false
-	partialOnError := false
-	streamFinished := false
 	// clientGone: the client left after the upstream accepted the request. The upstream
 	// body is closed by the deferred close above, with no drain window, and the request
 	// is billed from what was observed plus the estimates (gemini_family_incomplete_usage.go).
@@ -2021,8 +2019,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			nonBillableUpstreamError = streamRes.nonBillableUpstreamError
 			incompleteStream = streamRes.incompleteStream
 			policyRefusalBilled = streamRes.policyRefusalBilled
-			partialOnError = streamRes.partialOnError
-			streamFinished = streamRes.finished
 		}
 	} else {
 		if useUpstreamStream {
@@ -2133,12 +2129,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 	}
 
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	if clientGone || balanceAborted || (partialOnError && !streamFinished) {
-		// The model-name floor of one image only holds for a request that ran to the
-		// end; a client that left or an upstream stream that broke before finishReason
-		// bills only the images it really received.
-		imageCount = observedGeminiImageOutputs(c)
+	// Never infer an image charge from a model name on the native API:
+	// countTokens, explicit text-only requests, NO_IMAGE and empty-image
+	// responses must only bill actually observed non-thought image outputs.
+	imageCount := observedGeminiImageOutputs(c)
+	if action == "countTokens" {
+		imageCount = 0
 	}
 
 	responseModel := observedUpstreamResponseModel(c)
@@ -2362,8 +2358,11 @@ func sleepGeminiBackoff(ctx context.Context, attempt int) {
 }
 
 var (
-	retryInRegex = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	retryInRegex           = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	geminiSubsecondRetryRE = regexp.MustCompile(`Please retry in ([0-9.]+(?:ms|us|µs|μs|ns))[.,]?(?:\s|$)`)
 )
+
+const geminiRetryInfoMaxDelay = 15 * time.Minute
 
 func sanitizeUpstreamErrorMessage(msg string) string {
 	if msg == "" {
@@ -3229,6 +3228,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	var parser openAICompatSSEFrameParser
 	var last map[string]any
 	var lastWithParts map[string]any
+	var maxImages int
 	var collectedTextParts []string
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
@@ -3286,7 +3286,11 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 						stats.hasFinalOutput = true
 					}
 					if parts := extractGeminiParts(parsed); len(parts) > 0 {
-						lastWithParts = parsed
+						// A trailing text or usage chunk must not evict an earlier image.
+						if images := countGeminiImageOutputs(rawBytes); images >= maxImages {
+							maxImages = images
+							lastWithParts = parsed
+						}
 						for _, part := range parts {
 							if text, ok := part["text"].(string); ok && text != "" {
 								collectedTextParts = append(collectedTextParts, text)
@@ -4397,14 +4401,27 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 	cached := usage.Get("cachedContentTokenCount")
 	thoughts := usage.Get("thoughtsTokenCount")
 
-	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
-	var imageTokens gjson.Result
+	// 从 candidatesTokensDetails / candidates_tokens_details 提取并累加全部 IMAGE 模态 token 数
+	var imageOutputTokens int
+	var hasImageTokens bool
 	candidateDetails := usage.Get("candidatesTokensDetails")
+	if !candidateDetails.Exists() {
+		candidateDetails = usage.Get("candidates_tokens_details")
+	}
 	if candidateDetails.Exists() {
 		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
-			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens = detail.Get("tokenCount")
-				return false
+			if !strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+				return true
+			}
+			tc := detail.Get("tokenCount")
+			if !tc.Exists() || tc.Type == gjson.Null {
+				tc = detail.Get("token_count")
+			}
+			if tc.Exists() && tc.Type != gjson.Null {
+				hasImageTokens = true
+				if v := int(tc.Int()); v > 0 {
+					imageOutputTokens += v
+				}
 			}
 			return true
 		})
@@ -4413,7 +4430,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 	// A frame without usage counters must not replace usage already seen in the stream.
 	// Explicit zeroes are valid counters.
 	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
-		thoughts.Type == gjson.Null && imageTokens.Type == gjson.Null {
+		thoughts.Type == gjson.Null && !hasImageTokens {
 		return nil
 	}
 
@@ -4425,7 +4442,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
 		OutputTokens:         int(cand.Int() + thoughts.Int()),
 		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
+		ImageOutputTokens:    imageOutputTokens,
 	}
 }
 
@@ -4472,6 +4489,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	isCodeAssist := account.IsGeminiCodeAssist()
 
 	resetAt := ParseGeminiRateLimitResetTime(body)
+	if resetAt == nil && account.IsGemini() && account.Type == AccountTypeAPIKey {
+		resetAt = parseGeminiSubsecondRetryResetTime(body)
+	}
 	if resetAt == nil {
 		// 根据账号类型使用不同的默认重置时间
 		var ra time.Time
@@ -4519,19 +4539,31 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 
-	// 遍历 error.details 查找 quotaResetDelay
+	// 遍历 error.details 查找 quotaResetDelay 与 google.rpc.RetryInfo.retryDelay
 	var found *int64
 	gjson.GetBytes(body, "error.details").ForEach(func(_, detail gjson.Result) bool {
 		v := detail.Get("metadata.quotaResetDelay").String()
-		if v == "" {
-			return true
+		if v != "" {
+			if dur, err := time.ParseDuration(v); err == nil {
+				// Use ceil to avoid undercounting fractional seconds (e.g. 10.1s should not become 10s),
+				// which can affect scheduling decisions around thresholds (like 10s).
+				ts := time.Now().Unix() + int64(math.Ceil(dur.Seconds()))
+				found = &ts
+				return false
+			}
 		}
-		if dur, err := time.ParseDuration(v); err == nil {
-			// Use ceil to avoid undercounting fractional seconds (e.g. 10.1s should not become 10s),
-			// which can affect scheduling decisions around thresholds (like 10s).
-			ts := time.Now().Unix() + int64(math.Ceil(dur.Seconds()))
-			found = &ts
-			return false
+		if detail.Get("@type").String() == googleRPCTypeRetryInfo {
+			if retryDelay := strings.TrimSpace(detail.Get("retryDelay").String()); retryDelay != "" {
+				if dur, err := time.ParseDuration(retryDelay); err == nil && dur > 0 {
+					deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+					ts := deadline.Unix()
+					if deadline.Nanosecond() != 0 {
+						ts++
+					}
+					found = &ts
+					return false
+				}
+			}
 		}
 		return true
 	})
@@ -4549,6 +4581,24 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 	}
 
 	return nil
+}
+
+func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
+	msg := gjson.GetBytes(body, "error.message")
+	match := geminiSubsecondRetryRE.FindStringSubmatch(msg.Str)
+	if match == nil {
+		return nil
+	}
+	dur, err := time.ParseDuration(match[1])
+	if err != nil || dur <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+	ts := deadline.Unix()
+	if deadline.Nanosecond() != 0 {
+		ts++
+	}
+	return &ts
 }
 
 func looksLikeGeminiDailyQuota(message string) bool {
@@ -4695,6 +4745,10 @@ func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
 }
 
 func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
+	return buildGeminiGenerateContent(body, stripClaudeBillingHeaderLine)
+}
+
+func buildGeminiGenerateContent(body []byte, filterSystemText func(string) string) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -4702,7 +4756,7 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
 
 	toolUseIDToName := make(map[string]string)
 
-	systemText := extractClaudeSystemText(req["system"])
+	systemText := extractClaudeSystemText(req["system"], filterSystemText)
 	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName)
 	if err != nil {
 		return nil, err
@@ -4759,9 +4813,26 @@ func stripGeminiFunctionIDs(req map[string]any) {
 	}
 }
 
-func extractClaudeSystemText(system any) string {
+func stripClaudeBillingHeaderLine(text string) string {
+	if !strings.HasPrefix(text, claudeCodeBillingHeaderPrefix+": ") {
+		return text
+	}
+	end := strings.IndexAny(text, "\r\n")
+	if end < 0 {
+		return ""
+	}
+	if strings.HasPrefix(text[end:], "\r\n") {
+		end++
+	}
+	return text[end+1:]
+}
+
+func extractClaudeSystemText(system any, filter func(string) string) string {
 	switch v := system.(type) {
 	case string:
+		if filter != nil {
+			v = filter(v)
+		}
 		return strings.TrimSpace(v)
 	case []any:
 		var parts []string
@@ -4773,7 +4844,11 @@ func extractClaudeSystemText(system any) string {
 			if t, _ := pm["type"].(string); t != "text" {
 				continue
 			}
-			if text, ok := pm["text"].(string); ok && strings.TrimSpace(text) != "" {
+			text, _ := pm["text"].(string)
+			if filter != nil {
+				text = filter(text)
+			}
+			if strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 			}
 		}

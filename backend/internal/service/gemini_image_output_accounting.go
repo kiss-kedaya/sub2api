@@ -129,9 +129,9 @@ func countGeminiImageOutputs(payload []byte) int {
 }
 
 // geminiPartIsImage 单遍扫描 part 的顶层键，识别带有效图片 MIME 与非空字符串数据/URI 的
-// inlineData/inline_data/fileData/file_data 字段；同一个 part 最多计一次。
+// inlineData/inline_data/fileData/file_data 字段；排除 thought=true 的思考过程预览图；同一个 part 最多计一次。
 func geminiPartIsImage(part gjson.Result) bool {
-	if !part.IsObject() {
+	if !part.IsObject() || part.Get("thought").Bool() {
 		return false
 	}
 	matched := false

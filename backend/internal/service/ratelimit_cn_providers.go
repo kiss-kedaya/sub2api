@@ -85,6 +85,8 @@ const cnFrequencyLimitQuotaGuardPercent = 90
 // 智谱实测文案：「您的账户已达到速率限制，请您控制请求频率」（错误码 1302）。
 // 智谱平台过载（错误码 1305）的实测文案「该模型当前访问量过大，请您稍后再试」
 // 与账号额度无关，同样按秒级冷却处理。
+// Kimi（Moonshot）引擎过载的 429 文案「The engine is currently overloaded,
+// please try again later」（type engine_overloaded_error）同理。
 var cnFrequencyLimitMarkers = []string{
 	"速率限制",
 	"请求频率",
@@ -96,6 +98,7 @@ var cnFrequencyLimitMarkers = []string{
 	"rate_limit_exceeded",
 	"ratelimit exceeded",
 	"访问量过大",
+	"overloaded",
 }
 
 // cnQuotaExhaustionMarkers 是额度耗尽类文案；命中任一即认为 429 与额度有关，
@@ -243,7 +246,12 @@ func (s *RateLimitService) applyCNProviderReactive429(
 		s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
 		return true
 	}
-	// 2) 频率型/平台过载 429（智谱 1302 速率限制、1305 访问量过大等）：与滚动窗口
+	// 2) 智谱 Coding Plan 额度耗尽（1308/1310）文案自带重置时刻：直接冷却到该时刻，
+	// 解析失败或写库失败时回退到下面的快照冷却。
+	if s.cooldownZhipuQuotaToStatedReset(ctx, account, responseBody) {
+		return true
+	}
+	// 3) 频率型/平台过载 429（智谱 1302 速率限制、1305 访问量过大、Kimi engine_overloaded_error 等）：与滚动窗口
 	// 额度无关，交给默认 429 兜底使用秒级冷却（管理端可配，默认 5s）。否则一次并发
 	// 突发或平台瞬态过载会把账号冷却到 5h 窗口结束（实测 1.5~4.8 小时），把「限频/过载」
 	// 误伤成「额度耗尽」。
