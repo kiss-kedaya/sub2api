@@ -1562,6 +1562,82 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.Equal(t, int32(2), plainHits.Load())
 	})
 
+	t.Run("plaintext_replay_429_or_5xx_is_inconclusive", func(t *testing.T) {
+		for _, plainStatus := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			var mode atomic.Int32 // 0 = gzip 400 + plain transient error, 1 = both 200
+			var gzipHits, plainHits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Content-Encoding") == "gzip" {
+					gzipHits.Add(1)
+				} else {
+					plainHits.Add(1)
+				}
+				if mode.Load() == 0 {
+					if r.Header.Get("Content-Encoding") == "gzip" {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":"request body is empty"}`))
+						return
+					}
+					w.WriteHeader(plainStatus)
+					_, _ = w.Write([]byte(`{"error":"temporarily unavailable"}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":"recovered"}`))
+			}))
+			defer srv.Close()
+
+			svc, ok := NewHTTPUpstream(&config.Config{
+				Gateway: config.GatewayConfig{
+					ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+					UpstreamRequestGzipAuto:     true,
+					UpstreamRequestGzipMinBytes: 4096,
+				},
+				Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+			}).(*httpUpstreamService)
+			require.True(t, ok)
+
+			// Gzip 400 triggers a plaintext replay; the replay's transient 429/5xx must not
+			// be treated as proof that the origin rejects gzip.
+			req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+			req1.Header.Set("Content-Type", "application/json")
+			resp1, err := svc.Do(req1, "", 1, 1)
+			require.NoError(t, err)
+			_ = resp1.Body.Close()
+			require.Equal(t, plainStatus, resp1.StatusCode)
+			require.Equal(t, int32(1), gzipHits.Load())
+			require.Equal(t, int32(1), plainHits.Load())
+			require.Nil(t, svc.getRequestGzipState().cacheSnap.Load())
+
+			// Once the upstream recovers, the next request still probes gzip and learns supported.
+			mode.Store(1)
+			req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+			req2.Header.Set("Content-Type", "application/json")
+			resp2, err := svc.Do(req2, "", 1, 1)
+			require.NoError(t, err)
+			_ = resp2.Body.Close()
+			require.Equal(t, http.StatusOK, resp2.StatusCode)
+			require.Equal(t, int32(2), gzipHits.Load())
+			require.Equal(t, int32(1), plainHits.Load())
+		}
+
+		// Direct checks for both 400/422 and 415/501 fallback paths.
+		for _, gzipStatus := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusUnsupportedMediaType, http.StatusNotImplemented} {
+			for _, plainStatus := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+				require.False(t, confirmPlaintextFallbackProvesGzipUnsupported(
+					gzipStatus,
+					[]byte(`{"error":"request body is empty"}`),
+					&http.Response{
+						StatusCode: plainStatus,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":"temporarily unavailable"}`)),
+					},
+					nil,
+				))
+			}
+		}
+	})
+
 	t.Run("422_utf8_decode_error_and_accept_encoding_identity_trigger_fallback", func(t *testing.T) {
 		var gzipHits, plainHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
