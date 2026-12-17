@@ -1979,11 +1979,15 @@ const openCreateModal = () => {
   })
 }
 
-const loadVerificationFactors = async (): Promise<ApiKeyVerificationFactors> => {
+const loadVerificationFactors = async (): Promise<ApiKeyVerificationFactors | null> => {
+  const epoch = authStore.accountDataEpoch
   verificationFactorsLoading.value = true
   try {
-    verificationFactors.value = await keysAPI.getVerificationFactors()
+    const factors = await keysAPI.getVerificationFactors()
+    if (epoch !== authStore.accountDataEpoch) return null
+    verificationFactors.value = factors
   } catch {
+    if (epoch !== authStore.accountDataEpoch) return null
     // 接口临时不可用时：服务端仍然是校验的唯一依据，这里只决定前端展示，不能因为一次抖动
     // 把创建流程整个堵死，更不能再把所有人拦在输密码这一步。开了 TOTP / Passkey 的账号如果
     // 恰好撞上这次抖动，服务端会拒绝并给出带刷新指引的提示，重新打开弹窗即可。
@@ -1997,9 +2001,9 @@ const loadVerificationFactors = async (): Promise<ApiKeyVerificationFactors> => 
       create_verification_required: false,
     }
   } finally {
-    verificationFactorsLoading.value = false
+    if (epoch === authStore.accountDataEpoch) verificationFactorsLoading.value = false
   }
-  return verificationFactors.value as ApiKeyVerificationFactors
+  return verificationFactors.value
 }
 
 /** 第一步 → 第二步：先做与提交相同的必填校验，通过后进入身份校验。 */
@@ -2915,15 +2919,17 @@ const rotateKeyValue = async (key: ApiKey) => {
     return
   }
   if (rotatingKeyId.value !== null) return
+  const epoch = authStore.accountDataEpoch
   rotatingKeyId.value = key.id
   try {
     const verification = await requestKeyRotateVerification()
-    if (verification === null) {
+    if (epoch !== authStore.accountDataEpoch || verification === null) {
       // 用户在校验弹窗点了取消：不轮换（旧 Key 保持原样）。
       return
     }
     const payload = verification === ROTATE_VERIFY_NO_FACTOR ? undefined : verification
     const updated = await keysAPI.rotateKey(key.id, payload)
+    if (epoch !== authStore.accountDataEpoch) return
     markKeysMutated()
     const { key: rotatedSecret, ...rotatedMasked } = updated
     const merged = mergeKeyLocally(rotatedMasked as ApiKey)
@@ -2939,6 +2945,7 @@ const rotateKeyValue = async (key: ApiKey) => {
     // 轮换即整改：角标就地消失，门禁汇总数量同步减少。
     await syncRotationRemediation()
   } catch (error: any) {
+    if (epoch !== authStore.accountDataEpoch) return
     const code = extractApiErrorCode(error)
     const detail = code === 'API_KEY_DISABLED_BY_ADMIN'
       ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
@@ -2947,7 +2954,7 @@ const rotateKeyValue = async (key: ApiKey) => {
         : t('keys.riskRotateFailed')
     appStore.showError(detail)
   } finally {
-    rotatingKeyId.value = null
+    if (epoch === authStore.accountDataEpoch) rotatingKeyId.value = null
   }
 }
 
@@ -2961,7 +2968,7 @@ const requestKeyRotateVerification = async (): Promise<ApiKeyVerificationPayload
   rotateVerifyLoading.value = true
   showRotateVerifyDialog.value = true
   const factors = await loadVerificationFactors()
-  if (seq !== rotateVerifySeq) {
+  if (!factors || seq !== rotateVerifySeq) {
     return null
   }
   rotateVerifyLoading.value = false
@@ -3432,6 +3439,7 @@ const handleSubmit = async () => {
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
   const scopeGen = keyScopeGeneration
+  const epoch = authStore.accountDataEpoch
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
@@ -3457,6 +3465,7 @@ const handleSubmit = async () => {
         updates.status = formData.value.status
       }
       const updated = await keysAPI.update(selectedKey.value.id, updates)
+      if (epoch !== authStore.accountDataEpoch) return
       markKeysMutated()
       if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
         mergeKeyLocally(updated)
@@ -3484,6 +3493,7 @@ const handleSubmit = async () => {
           ...(verification ? { verification } : {}),
         }
       )
+      if (epoch !== authStore.accountDataEpoch) return
       // 明文只在当次响应里：列表行只放脱敏视图，明文交给回执弹窗。
       markKeysMutated(true)
       const { key: createdSecret, ...createdMasked } = created
@@ -3517,8 +3527,9 @@ const handleSubmit = async () => {
         onboardingStore.nextStep(500)
       }
     }
-    closeModals()
+    if (epoch === authStore.accountDataEpoch) closeModals()
   } catch (error: any) {
+    if (epoch !== authStore.accountDataEpoch) return
     // 身份校验失败要显示具体原因（密码不正确 / 验证码错误 / Passkey 失败），
     // 不能笼统提示「保存失败」让用户猜。
     const reason = error?.reason || extractApiErrorCode(error)
@@ -3538,7 +3549,7 @@ const handleSubmit = async () => {
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
-    submitting.value = false
+    if (epoch === authStore.accountDataEpoch) submitting.value = false
   }
 }
 
@@ -3645,6 +3656,7 @@ const createVerificationErrorText = (reason?: string): string =>
 const handleBatchRotate = async () => {
   const ids = selectedKeyIds.value.map((id) => Number(id)).filter((id) => Number.isFinite(id))
   if (ids.length === 0 || batchRotateRunning.value) return
+  const epoch = authStore.accountDataEpoch
   batchRotateRunning.value = true
   try {
     // 批量轮换会一次性下发每把 Key 的新明文，和创建 Key 同级：当前步骤里
@@ -3652,6 +3664,7 @@ const handleBatchRotate = async () => {
     // batchRotateFactors 为空，服务端会显式放行并记 skipped_no_factor。
     const verification = batchRotateVerificationPayload.value ?? verificationPayload.value
     const result = await keysAPI.batchRotateKeys(ids, verification ?? undefined)
+    if (epoch !== authStore.accountDataEpoch) return
     markKeysMutated()
     batchRotateResult.value = result
     // 成功条目的新明文只进内存 store（与单条轮换一致），刷新/登出即失效。
@@ -3669,8 +3682,9 @@ const handleBatchRotate = async () => {
     }
     selectedKeyIds.value = []
     await loadApiKeys()
-    void syncRotationRemediation()
+    if (epoch === authStore.accountDataEpoch) void syncRotationRemediation()
   } catch (error: any) {
+    if (epoch !== authStore.accountDataEpoch) return
     const code = extractApiErrorCode(error)
     const detail = code === 'API_KEY_DISABLED_BY_ADMIN'
       ? t('keys.errors.API_KEY_DISABLED_BY_ADMIN')
@@ -3679,7 +3693,7 @@ const handleBatchRotate = async () => {
         : error?.response?.data?.detail || t('keys.batchRotate.failed')
     appStore.showError(detail)
   } finally {
-    batchRotateRunning.value = false
+    if (epoch === authStore.accountDataEpoch) batchRotateRunning.value = false
   }
 }
 
@@ -3688,7 +3702,9 @@ const openBatchRotateVerification = async () => {
   showBatchRotateDialog.value = false
   batchRotateVerificationPayload.value = null
   batchRotateFactorsLoading.value = true
+  const epoch = authStore.accountDataEpoch
   const factors = await loadVerificationFactors()
+  if (epoch !== authStore.accountDataEpoch || !factors) return
   batchRotateFactors.value = factors
   batchRotateFactorsLoading.value = false
   // 不需要校验（没开 TOTP / Passkey，绝大多数账号）：根本不弹校验对话框，直接轮换，服务端显式放行
@@ -3743,18 +3759,22 @@ const resealRotatedKeys = async () => {
     batchRotateSealError.value = t('keys.seal.passwordRequired')
     return
   }
+  const epoch = authStore.accountDataEpoch
   batchRotateSealing.value = true
   batchRotateSealError.value = ''
   const status: Record<number, 'sealed' | 'failed' | 'skipped'> = {}
   for (const item of targets) {
     try {
       const payload = await sealApiKey(item.key!, batchRotateSealPassword.value)
+      if (epoch !== authStore.accountDataEpoch) return
       await keysAPI.putSecretSeal(item.id, payload, {
         password: batchRotateSealPassword.value,
         authFactor: 'password',
       })
+      if (epoch !== authStore.accountDataEpoch) return
       status[item.id] = 'sealed'
     } catch (error) {
+      if (epoch !== authStore.accountDataEpoch) return
       status[item.id] = 'failed'
       // 登录密码不对 / 密码失败预算用尽：剩下的每一条都会同样失败，别再往下打——服务端按用户限制
       // 密码输错的次数，把剩下的全打一遍只会把这个账号锁一分钟。
@@ -3989,6 +4009,32 @@ watch(
     consumeQuickCreateQuery()
   },
 )
+
+// An identity change is not a personal/team table switch. Drop open
+// receipts immediately; late completions must not reopen them or clear a
+// newer operation's loading state.
+watch(() => authStore.accountDataEpoch, () => {
+  closeSecretDialog()
+  closeUseKeyModal()
+  closeRevealDialog()
+  closeNoSealDialog()
+  closeCcsImportModal()
+  closeModals()
+  ephemeralBarKeyId.value = null
+  submitting.value = false
+  verificationFactors.value = null
+  verificationFactorsLoading.value = false
+  cancelRotateVerification()
+  rotateVerifyPayload.value = null
+  rotatingKeyId.value = null
+  showBatchRotateDialog.value = false
+  batchRotateRunning.value = false
+  batchRotateFactorsLoading.value = false
+  batchRotateSealing.value = false
+  cancelBatchRotateVerification()
+  closeBatchRotateResult()
+  selectedKeyIds.value = []
+}, { flush: 'sync' })
 
 const handleFloatingDropdownReposition = () => {
   if (showColumnDropdown.value) {

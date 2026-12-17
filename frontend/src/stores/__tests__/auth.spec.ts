@@ -968,6 +968,62 @@ describe('useAuthStore', () => {
       return { ephemeral, spend }
     }
 
+    it('clears local account data before waiting for sign-out, including late spend responses', async () => {
+      const store = useAuthStore()
+      store.user = { ...fakeUser }
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      setViewCache('user:dashboard:init', 'previous')
+      let finishRevoke!: () => void
+      let finishStats!: (stats: { today_actual_cost: number }) => void
+      mockRevokeAllSessions.mockImplementationOnce(() => new Promise<void>(resolve => { finishRevoke = resolve }))
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockGetDashboardStats.mockImplementationOnce(() => new Promise(resolve => { finishStats = resolve }))
+      const pending = spend.refreshTodaySpend(fakeUser.id, true)
+      const signingOut = store.logout()
+
+      expect(mockRevokeAllSessions).toHaveBeenCalledTimes(1)
+      expect(mockLogout).not.toHaveBeenCalled()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(getViewCache('user:dashboard:init')).toBeUndefined()
+      finishStats({ today_actual_cost: 77 })
+      expect(await pending).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+      finishRevoke()
+      await signingOut
+      expect(mockLogout).toHaveBeenCalledTimes(1)
+      expect(store.user).toBeNull()
+    })
+
+    it('keeps account state warm on ordinary refresh but resets it on a same-user site change', async () => {
+      const store = useAuthStore()
+      const member = { ...fakeUser, tenant_isolated: true, subsite_id: 11 }
+      store.user = member
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const teams = useTeamsStore()
+      teams.setActiveTeamId(17)
+      setViewCache('user:dashboard:init', 'same-site')
+      const epoch = store.accountDataEpoch
+
+      store.user = { ...member, balance: 110 }
+      expect(store.accountDataEpoch).toBe(epoch)
+      expect(getViewCache('user:dashboard:init')).toBe('same-site')
+      expect(ephemeral.has(101)).toBe(true)
+      expect(spend.todayCost.value).toBe(42.5)
+      expect(teams.activeTeamId).toBe(17)
+
+      store.user = { ...member, subsite_id: 22 }
+      expect(store.accountDataEpoch).toBeGreaterThan(epoch)
+      expect(getViewCache('user:dashboard:init')).toBeUndefined()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(teams.activeTeamId).toBeNull()
+      expect(localStorage.getItem('app.active_team_id')).toBeNull()
+    })
+
     it('clears ephemeral keys and today spend cache on setAuthFromResponse (token mode)', async () => {
       const { ephemeral, spend } = await seedPreviousAccountCaches()
       const store = useAuthStore()
@@ -1302,7 +1358,8 @@ describe('useAuthStore', () => {
       expect(teamsStore.loaded).toBe(false)
       expect(teamsStore.activeTeamId).toBeNull()
 
-      // Subsequent profile_revision change invalidates SWR cache again.
+      // A profile revision is a boundary even without a change to user or site.
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
       setViewCache('user:dashboard:stats', { rev: 1 })
       mockGetCurrentUser.mockResolvedValueOnce({
         data: {
@@ -1323,6 +1380,8 @@ describe('useAuthStore', () => {
       })
       await store.refreshUser({ force: true })
       expect(getViewCache('user:dashboard:stats')).toBeUndefined()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(spend.todayCost.value).toBeNull()
     })
   })
 })

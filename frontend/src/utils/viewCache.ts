@@ -2,7 +2,7 @@
  * Scoped, bounded in-memory SWR cache for console route view data.
  *
  * Design invariants:
- * - Every entry is namespaced by the active auth scope (`${userId}:${role}:${origin}`)
+ * - Every entry is namespaced by the active account scope (see auth.computeViewCacheScope)
  *   and the entire cache + in-flight table is wiped whenever the scope changes or
  *   `clearViewCache()` is called, preventing cross-user / cross-subsite leaks.
  * - Bounded LRU (max 80 entries) keeps memory usage flat across long sessions.

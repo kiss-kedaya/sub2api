@@ -797,13 +797,15 @@ watch(
 )
 
 watch(
-  () => authStore.user?.id ?? null,
-  (nextId, prevId) => {
-    if (nextId !== prevId) {
-      modalSessionGen += 1
-      submitting.value = false
+  [() => authStore.user?.id ?? null, () => authStore.accountDataEpoch],
+  () => {
+    modalSessionGen += 1
+    if (props.show) {
+      resetForm()
+      emit('close')
     }
   },
+  { flush: 'sync' },
 )
 
 const closeModal = () => {
@@ -874,6 +876,13 @@ const handleSubmit = async () => {
 
   const submitGen = modalSessionGen
   const submitAccountId = authStore.user?.id ?? null
+  const submitEpoch = authStore.accountDataEpoch
+  const isCurrentSubmission = () =>
+    props.show &&
+    submitGen === modalSessionGen &&
+    submitEpoch === authStore.accountDataEpoch &&
+    (authStore.user?.id ?? null) === submitAccountId
+
   submitting.value = true
   try {
     const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
@@ -894,9 +903,7 @@ const handleSubmit = async () => {
       },
     )
 
-    if (!props.show || submitGen !== modalSessionGen || (authStore.user?.id ?? null) !== submitAccountId) {
-      return
-    }
+    if (!isCurrentSubmission()) return
 
     const { key: createdSecret, ...createdMasked } = created
     const primaryGroupId =
@@ -938,6 +945,7 @@ const handleSubmit = async () => {
     }
     emit('close')
   } catch (error: unknown) {
+    if (!isCurrentSubmission()) return
     const err = error as { reason?: string; response?: { data?: { detail?: string } } }
     const reason = err?.reason
     const isVerifyReason =
@@ -954,11 +962,9 @@ const handleSubmit = async () => {
         : reason === 'API_KEY_GROUP_REQUIRED'
           ? t('keys.groupRequiredByServer')
           : err?.response?.data?.detail || t('keys.failedToSave')
-    if (props.show && submitGen === modalSessionGen && (authStore.user?.id ?? null) === submitAccountId) {
-      appStore.showError(errorMsg)
-    }
+    appStore.showError(errorMsg)
   } finally {
-    if (submitGen === modalSessionGen) {
+    if (isCurrentSubmission()) {
       submitting.value = false
     }
   }

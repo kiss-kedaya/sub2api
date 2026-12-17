@@ -151,6 +151,8 @@ export const useAuthStore = defineStore('auth', () => {
   // Monotonic tick incremented only when refreshUser() finishes a real server fetch
   // (not when returning from the 5s reuse window), paired with whether any wallet field changed.
   const userSyncSeq = ref(0)
+  // Opaque invalidation signal for component-local state, never a credential.
+  const accountDataEpoch = ref(0)
   const lastUserSyncWalletChanged = ref(false)
   let lastRefreshAt = 0
   let inflightRefresh: Promise<User> | null = null
@@ -168,8 +170,9 @@ export const useAuthStore = defineStore('auth', () => {
     if (!currentUser || typeof currentUser !== 'object' || currentUser.id == null) return ''
     const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'ssr'
     const tenantState = isTenantIsolatedUser(currentUser) ? 't1' : 't0'
+    const siteId = currentUser.subsite_id ?? 0
     const revision = currentUser.tenant_profile?.profile_revision?.trim() || ''
-    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}:${tenantState}:${revision}`
+    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}:${tenantState}:${siteId}:${revision}`
   }
 
   function clearLoadedTeamsStore(): void {
@@ -191,6 +194,16 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // A scope transition already invalidates viewCache via setViewCacheScope.
+  // Explicit session replacement also clears it when the user has not changed.
+  function clearAccountData(): void {
+    useEphemeralKeyStore().clear()
+    resetTodaySpendCache()
+    clearLoadedTeamsStore()
+    resetRouteDataPrefetchCooldowns()
+    accountDataEpoch.value += 1
+  }
+
   function syncViewCacheScope(currentUser: User | null): void {
     const scope = computeViewCacheScope(currentUser)
     setViewCacheScope(scope)
@@ -199,14 +212,13 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  // Keep viewCache and loaded teams state strictly isolated per user/role/origin even if `user` changes reactively.
+  // A regular profile refresh keeps warm data; a change of identity does not.
   watch(
     () => computeViewCacheScope(user.value),
     (nextScope, prevScope) => {
       setViewCacheScope(nextScope)
       if (!nextScope || (prevScope && nextScope !== prevScope)) {
-        clearLoadedTeamsStore()
-        resetRouteDataPrefetchCooldowns()
+        clearAccountData()
       }
       if (!nextScope) {
         clearViewCache()
@@ -567,11 +579,8 @@ export const useAuthStore = defineStore('auth', () => {
   function setAuthFromResponse(response: AuthResponse): void {
     // Clear in-memory key plaintexts, today-spend cache, and view SWR cache before
     // adopting a fresh session payload (including the cookieSession early return below).
-    useEphemeralKeyStore().clear()
-    resetTodaySpendCache()
-    clearLoadedTeamsStore()
+    clearAccountData()
     clearViewCache()
-    resetRouteDataPrefetchCooldowns()
     // A fresh login payload is authoritative; never answer from a window that
     // belonged to the previous session.
     resetSessionRefreshState()
@@ -646,13 +655,10 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
-    useEphemeralKeyStore().clear()
-    resetTodaySpendCache()
-    clearLoadedTeamsStore()
+    if (getAppRuntimeContext()?.cookieSession) return adoptCookieSession()
+    clearAccountData()
     setViewCacheScope('')
     clearViewCache()
-    resetRouteDataPrefetchCooldowns()
-    if (getAppRuntimeContext()?.cookieSession) return adoptCookieSession()
 
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
@@ -701,12 +707,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function adoptCookieSession(): Promise<User> {
-    useEphemeralKeyStore().clear()
-    resetTodaySpendCache()
-    clearLoadedTeamsStore()
+    clearAccountData()
     setViewCacheScope('')
     clearViewCache()
-    resetRouteDataPrefetchCooldowns()
     stopAutoRefresh()
     stopTokenRefresh()
     const adoptionGen = resetSessionRefreshState()
@@ -769,11 +772,10 @@ export const useAuthStore = defineStore('auth', () => {
    * called afterwards to clear server-side OAuth / crypto-grant state.
    */
   async function logout(options?: { revokeAllDevices?: boolean }): Promise<void> {
-    // Signing out drops this account's dialog drafts, teams state, and view SWR cache
-    // immediately so a shared browser never leaks data while logout API calls run.
-    clearLoadedTeamsStore()
+    // Clear local account data before waiting for remote revocation. Keep
+    // the session itself intact until the existing sign-out flow finishes.
+    clearAccountData()
     clearViewCache()
-    resetRouteDataPrefetchCooldowns()
     const signingOutUserId = user.value?.id ?? null
     const revokeAllDevices = options?.revokeAllDevices !== false
     if (revokeAllDevices) {
@@ -882,12 +884,9 @@ export const useAuthStore = defineStore('auth', () => {
     // A key-rotation block belongs to one account; never carry it to the next user.
     resetKeyRotationGate()
     // Created / rotated key plaintexts live in memory only; signing out drops them.
-    useEphemeralKeyStore().clear()
-    resetTodaySpendCache()
-    clearLoadedTeamsStore()
+    clearAccountData()
     setViewCacheScope('')
     clearViewCache()
-    resetRouteDataPrefetchCooldowns()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh
@@ -928,6 +927,7 @@ export const useAuthStore = defineStore('auth', () => {
     hasPendingAuthSession,
     userSyncState,
     userSyncSeq: readonly(userSyncSeq),
+    accountDataEpoch: readonly(accountDataEpoch),
     lastUserSyncWalletChanged: readonly(lastUserSyncWalletChanged),
 
     // Actions

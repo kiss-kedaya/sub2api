@@ -374,11 +374,7 @@ watch(currentPath, (path) => {
   recentPaths.value = [path, ...recentPaths.value.filter(p => p !== path)].slice(0, 4)
 }, { immediate: true })
 watch([
-  () => auth.user?.id,
-  () => auth.user?.role,
-  () => auth.isSubsiteUser,
-  () => auth.user?.subsite_id,
-  () => auth.user?.tenant_profile?.profile_revision,
+  () => auth.accountDataEpoch,
   () => app.subsiteId,
 ], () => {
   recentPaths.value = []

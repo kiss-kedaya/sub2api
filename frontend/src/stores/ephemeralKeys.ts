@@ -2,11 +2,11 @@
  * Ephemeral API key plaintexts.
  *
  * A key created or rotated in this tab stays readable here until the page is
- * refreshed, the tab is closed or the user signs out. This is deliberately a
- * plain in-memory Map:
+ * refreshed, the tab is closed, sign-out starts or the account scope changes.
+ * This is deliberately a plain in-memory Map:
  *  - never persisted to localStorage / sessionStorage / IndexedDB
  *  - never sent to the server
- *  - cleared on logout (see stores/auth.ts clearAuth)
+ *  - cleared at session and account boundaries (see stores/auth.ts clearAccountData)
  *
  * The list uses it to decide whether a row can show the full key + copy button
  * or must fall back to the server-side mask / password decryption.
