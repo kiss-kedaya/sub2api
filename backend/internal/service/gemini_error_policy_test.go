@@ -647,6 +647,11 @@ func TestHandleGeminiUpstreamError_APIKeySubsecondRetryHint(t *testing.T) {
 			wait: 15 * time.Minute,
 		},
 		{
+			name: "quota_reset_delay_wins_over_preceding_retry_info",
+			body: `{"error":{"message":"Quota exceeded.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4h30m"},{"@type":"type.googleapis.com/google.rpc.ErrorInfo","metadata":{"quotaResetDelay":"4h30m"}}]}}`,
+			wait: 4*time.Hour + 30*time.Minute,
+		},
+		{
 			name: "daily_quota_takes_priority",
 			body: `{"error":{"message":"Quota exceeded for requests per day. Please retry in 736.228256ms."}}`,
 		},

@@ -412,7 +412,9 @@ func hasExtendedNameParam(disposition string) bool {
 			if inQuotes {
 				continue
 			}
-			parameter := strings.TrimLeft(disposition[i+1:], " \t")
+			// Match mime.consumeMediaParam / mime.ParseMediaType, which skips all Unicode
+			// whitespace (unicode.IsSpace), including UTF-8 NBSP (\u00a0) allowed by net/textproto.
+			parameter := strings.TrimLeftFunc(disposition[i+1:], unicode.IsSpace)
 			const prefix = "name*"
 			if len(parameter) >= len(prefix) && strings.EqualFold(parameter[:len(prefix)], prefix) {
 				return true

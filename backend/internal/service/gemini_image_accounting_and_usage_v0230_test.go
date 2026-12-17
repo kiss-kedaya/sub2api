@@ -149,17 +149,60 @@ func TestGeminiForwardNative_NoPhantomImageFallback(t *testing.T) {
 }
 
 func TestCollectGeminiSSE_RetainsImageChunkOverTrailingText(t *testing.T) {
-	imgChunk := geminiImageResponse(`{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/cat.png"}}`)
-	textChunk := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4}}`
-	stream := "data: " + imgChunk + "\n\ndata: " + textChunk + "\n\n"
+	t.Run("preserves image parts and merges trailing terminal metadata", func(t *testing.T) {
+		imgChunk := `{"candidates":[{"content":{"role":"model","parts":[{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/cat.png"}}]}}],"usageMetadata":{"promptTokenCount":5}}`
+		textChunk := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello!"}]},"finishReason":"STOP","safetyRatings":[{"category":"HARM_CATEGORY_HATE_SPEECH","probability":"NEGLIGIBLE"}],"groundingMetadata":{"webSearchQueries":["cat"]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4},"modelVersion":"gemini-3-pro-image","responseId":"resp-tail-1"}`
+		stream := "data: " + imgChunk + "\n\ndata: " + textChunk + "\n\n"
 
-	collected, usage, _, err := collectGeminiSSEObservedWithLimits(context.Background(), strings.NewReader(stream), false, sseScannerTokenMax, 1<<20, nil)
-	require.NoError(t, err)
-	require.Equal(t, 4, usage.OutputTokens)
-	parts := extractGeminiParts(collected)
-	require.Len(t, parts, 2)
-	require.Equal(t, "hello!", parts[0]["text"])
-	require.Contains(t, parts[1], "fileData")
+		collected, usage, _, err := collectGeminiSSEObservedWithLimits(context.Background(), strings.NewReader(stream), false, sseScannerTokenMax, 1<<20, nil)
+		require.NoError(t, err)
+		require.Equal(t, 4, usage.OutputTokens)
+
+		parts := extractGeminiParts(collected)
+		require.Len(t, parts, 2)
+		require.Equal(t, "hello!", parts[0]["text"])
+		require.Contains(t, parts[1], "fileData")
+
+		// Top-level terminal metadata from trailing chunk must be preserved.
+		require.Equal(t, "gemini-3-pro-image", collected["modelVersion"])
+		require.Equal(t, "resp-tail-1", collected["responseId"])
+		um, ok := collected["usageMetadata"].(map[string]any)
+		require.True(t, ok)
+		require.EqualValues(t, 4, um["candidatesTokenCount"])
+
+		// candidates[0] terminal fields must be preserved alongside image + merged text.
+		cands, ok := collected["candidates"].([]any)
+		require.True(t, ok)
+		require.Len(t, cands, 1)
+		cand0, ok := cands[0].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "STOP", cand0["finishReason"])
+		require.NotNil(t, cand0["safetyRatings"])
+		require.NotNil(t, cand0["groundingMetadata"])
+	})
+
+	t.Run("three-chunk stream keeps image, candidate terminal, and final usage frame", func(t *testing.T) {
+		imgChunk := `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}]}}],"modelVersion":"gemini-3-pro-image"}`
+		textChunk := `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP","safetyRatings":[{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","probability":"NEGLIGIBLE"}]}],"responseId":"resp-3chunk"}`
+		usageOnlyChunk := `{"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":1300}}`
+		stream := "data: " + imgChunk + "\n\ndata: " + textChunk + "\n\ndata: " + usageOnlyChunk + "\n\n"
+
+		collected, usage, _, err := collectGeminiSSEObservedWithLimits(context.Background(), strings.NewReader(stream), false, sseScannerTokenMax, 1<<20, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1300, usage.OutputTokens)
+		parts := extractGeminiParts(collected)
+		require.Len(t, parts, 2)
+		require.Equal(t, "done", parts[0]["text"])
+		require.Contains(t, parts[1], "inlineData")
+		require.Equal(t, "gemini-3-pro-image", collected["modelVersion"])
+		require.Equal(t, "resp-3chunk", collected["responseId"])
+		um, ok := collected["usageMetadata"].(map[string]any)
+		require.True(t, ok)
+		require.EqualValues(t, 1300, um["candidatesTokenCount"])
+		cand0 := collected["candidates"].([]any)[0].(map[string]any)
+		require.Equal(t, "STOP", cand0["finishReason"])
+		require.NotNil(t, cand0["safetyRatings"])
+	})
 }
 
 func TestExtractGeminiUsage_ImageOutputTokensVariantsAndSum(t *testing.T) {
@@ -291,6 +334,63 @@ func TestRecordUsage_MarksPricingIncompleteWhenTokenBilledImageMissingTokens(t *
 		})
 		require.NoError(t, err)
 		require.NotNil(t, usageRepo.lastLog)
+		require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagPricingIncomplete)
+	})
+
+	t.Run("zero-multiplier free group does not flag DiagFlagPricingIncomplete", func(t *testing.T) {
+		usageRepo.lastLog = nil
+		zeroGroup := &Group{ID: groupID, Platform: PlatformGemini, RateMultiplier: 0}
+		zeroKey := &APIKey{ID: 203, UserID: user.ID, GroupID: &groupID, Group: zeroGroup}
+		err := svc.RecordUsage(context.Background(), &RecordUsageInput{
+			Result: &ForwardResult{
+				RequestID:     "req-zero-mult-img",
+				Model:         model,
+				UpstreamModel: model,
+				ImageCount:    1,
+				Usage: ClaudeUsage{
+					InputTokens:       100,
+					OutputTokens:      50,
+					ImageOutputTokens: 0,
+				},
+				Duration: time.Second,
+			},
+			APIKey:  zeroKey,
+			User:    user,
+			Account: account,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagPricingIncomplete)
+	})
+
+	t.Run("explicit free model does not flag DiagFlagPricingIncomplete", func(t *testing.T) {
+		usageRepo.lastLog = nil
+		freeSvc := *svc
+		freeSvc.settingService = NewSettingService(&gatewayTTLSettingRepo{
+			data: map[string]string{
+				SettingKeyBillingPricingGuardSettings: `{"mode":"allow_warn","free_models":["` + model + `"]}`,
+			},
+		}, nil)
+		err := freeSvc.RecordUsage(context.Background(), &RecordUsageInput{
+			Result: &ForwardResult{
+				RequestID:     "req-explicit-free-img",
+				Model:         model,
+				UpstreamModel: model,
+				ImageCount:    1,
+				Usage: ClaudeUsage{
+					InputTokens:       100,
+					OutputTokens:      50,
+					ImageOutputTokens: 0,
+				},
+				Duration: time.Second,
+			},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.NotZero(t, usageRepo.lastLog.DiagFlags&DiagFlagExplicitFree)
 		require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagPricingIncomplete)
 	})
 }

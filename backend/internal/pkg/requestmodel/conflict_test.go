@@ -354,6 +354,9 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 		{name: "RFC 2231 扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
 			return rawMultipart("", "Content-Disposition: form-data; name=\"model\"; name*=UTF-8''prompt\r\n\r\ngpt-image-2")
 		}},
+		{name: "Unicode NBSP 前导的 RFC 2231 扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
+			return rawMultipart("", "Content-Disposition: form-data; name=\"model\";\xc2\xa0name*=UTF-8''ignored\r\n\r\ngpt-image-2")
+		}},
 		{name: "分段的扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
 			return rawMultipart("", "Content-Disposition: form-data; name=\"model\";name*0=\"pro\"; name*1=\"mpt\"\r\n\r\ngpt-image-2")
 		}},

@@ -3228,7 +3228,10 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	var parser openAICompatSSEFrameParser
 	var last map[string]any
 	var lastWithParts map[string]any
+	var lastSeq int
+	var lastWithPartsSeq int
 	var maxImages int
+	var tailMeta geminiCollectTailMeta
 	var collectedTextParts []string
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
@@ -3279,6 +3282,8 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 						stats.errorSignal = signal
 					}
 					last = parsed
+					lastSeq = stats.dataEvents
+					tailMeta.observe(parsed)
 					if u := extractGeminiUsage(rawBytes); u != nil {
 						usage = u
 					}
@@ -3290,6 +3295,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 						if images := countGeminiImageOutputs(rawBytes); images >= maxImages {
 							maxImages = images
 							lastWithParts = parsed
+							lastWithPartsSeq = stats.dataEvents
 						}
 						for _, part := range parts {
 							if text, ok := part["text"].(string); ok && text != "" {
@@ -3309,12 +3315,101 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 			break
 		}
 	}
-	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+	return mergeCollectedTextParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts), usage, stats, nil
+}
+
+type geminiCollectTailMeta struct {
+	usageMetadata     any
+	modelVersion      any
+	responseID        any
+	finishReason      any
+	safetyRatings     any
+	groundingMetadata any
+}
+
+func (m *geminiCollectTailMeta) observe(parsed map[string]any) {
+	if v, ok := parsed["usageMetadata"]; ok && v != nil {
+		m.usageMetadata = v
+	}
+	if v, ok := parsed["modelVersion"]; ok && v != nil {
+		m.modelVersion = v
+	}
+	if v, ok := parsed["responseId"]; ok && v != nil {
+		m.responseID = v
+	}
+	candidates, ok := parsed["candidates"].([]any)
+	if !ok || len(candidates) == 0 {
+		return
+	}
+	cand, ok := candidates[0].(map[string]any)
+	if !ok {
+		return
+	}
+	if v, ok := cand["finishReason"]; ok && v != nil {
+		if s, isStr := v.(string); !isStr || strings.TrimSpace(s) != "" {
+			m.finishReason = v
+		}
+	}
+	if v, ok := cand["safetyRatings"]; ok && v != nil {
+		m.safetyRatings = v
+	}
+	if v, ok := cand["groundingMetadata"]; ok && v != nil {
+		m.groundingMetadata = v
+	}
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
 	if lastWithParts != nil {
 		return lastWithParts
+	}
+	if last != nil {
+		return last
+	}
+	return map[string]any{}
+}
+
+func pickGeminiCollectResultWithTailMeta(last map[string]any, lastWithParts map[string]any, preserveTailMeta bool, tailMeta geminiCollectTailMeta) map[string]any {
+	if lastWithParts != nil {
+		if !preserveTailMeta || last == nil {
+			return lastWithParts
+		}
+		result := make(map[string]any, len(lastWithParts)+3)
+		for k, v := range lastWithParts {
+			result[k] = v
+		}
+		if tailMeta.usageMetadata != nil {
+			result["usageMetadata"] = tailMeta.usageMetadata
+		}
+		if tailMeta.modelVersion != nil {
+			result["modelVersion"] = tailMeta.modelVersion
+		}
+		if tailMeta.responseID != nil {
+			result["responseId"] = tailMeta.responseID
+		}
+		if tailMeta.finishReason != nil || tailMeta.safetyRatings != nil || tailMeta.groundingMetadata != nil {
+			if origCandidates, ok := result["candidates"].([]any); ok && len(origCandidates) > 0 {
+				if origCand, ok := origCandidates[0].(map[string]any); ok {
+					candidatesCopy := make([]any, len(origCandidates))
+					copy(candidatesCopy, origCandidates)
+					candCopy := make(map[string]any, len(origCand)+3)
+					for k, v := range origCand {
+						candCopy[k] = v
+					}
+					if tailMeta.finishReason != nil {
+						candCopy["finishReason"] = tailMeta.finishReason
+					}
+					if tailMeta.safetyRatings != nil {
+						candCopy["safetyRatings"] = tailMeta.safetyRatings
+					}
+					if tailMeta.groundingMetadata != nil {
+						candCopy["groundingMetadata"] = tailMeta.groundingMetadata
+					}
+					candidatesCopy[0] = candCopy
+					result["candidates"] = candidatesCopy
+				}
+			}
+		}
+		return result
 	}
 	if last != nil {
 		return last
@@ -4539,8 +4634,11 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 
-	// 遍历 error.details 查找 quotaResetDelay 与 google.rpc.RetryInfo.retryDelay
+	// 遍历 error.details 查找 quotaResetDelay 与 google.rpc.RetryInfo.retryDelay。
+	// quotaResetDelay 权威优先于 RetryInfo（后者有 15m 上限）：遇到 RetryInfo 先暂存不早停，
+	// 防止无序 details 数组中前置 RetryInfo 截断后置的 ErrorInfo.metadata.quotaResetDelay。
 	var found *int64
+	var retryInfoFound *int64
 	gjson.GetBytes(body, "error.details").ForEach(func(_, detail gjson.Result) bool {
 		v := detail.Get("metadata.quotaResetDelay").String()
 		if v != "" {
@@ -4552,7 +4650,7 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 				return false
 			}
 		}
-		if detail.Get("@type").String() == googleRPCTypeRetryInfo {
+		if retryInfoFound == nil && detail.Get("@type").String() == googleRPCTypeRetryInfo {
 			if retryDelay := strings.TrimSpace(detail.Get("retryDelay").String()); retryDelay != "" {
 				if dur, err := time.ParseDuration(retryDelay); err == nil && dur > 0 {
 					deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
@@ -4560,8 +4658,7 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 					if deadline.Nanosecond() != 0 {
 						ts++
 					}
-					found = &ts
-					return false
+					retryInfoFound = &ts
 				}
 			}
 		}
@@ -4569,6 +4666,9 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 	})
 	if found != nil {
 		return found
+	}
+	if retryInfoFound != nil {
+		return retryInfoFound
 	}
 
 	// 第二阶段：regex 回退匹配 "Please retry in Xs"

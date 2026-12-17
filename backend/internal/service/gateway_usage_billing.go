@@ -1893,6 +1893,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if !nonBillableUpstreamError {
 		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
 		if result.ImageCount > 0 && result.Usage.ImageOutputTokens == 0 &&
+			!billingRes.ExplicitFree && multiplier > 0 &&
 			cost != nil && (cost.BillingMode == string(BillingModeToken) || cost.BillingMode == "") &&
 			s.hasConfiguredImageOutputTokenPrice(billingCtx, billingModel, apiKey) {
 			extraPricingFlags |= DiagFlagPricingIncomplete
