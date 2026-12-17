@@ -1221,7 +1221,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, sessionHash, account, err)
-			if result != nil && result.ClientDisconnect {
+			if service.IsClientStreamDisconnectError(err) || (result != nil && result.ClientDisconnect) {
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
@@ -2140,7 +2140,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					retainedUsage.retain(openAISettleUsage(result, submitMessagesUsage))
 					continue
 				}
-				if result != nil && result.ClientDisconnect {
+				if service.IsClientStreamDisconnectError(err) || (result != nil && result.ClientDisconnect) {
 					reqLog.Info("openai_messages.client_disconnected",
 						zap.Int64("account_id", account.ID),
 						zap.Error(err),

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -2828,6 +2829,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 ) (*openaiStreamingResultPassthrough, error) {
 	nativeReasoning := s.newDeepSeekNativeReasoningRecorder(c, account)
 	requestCtx := openAIRequestContext(c)
+	// clientClosedUpstream records that the gateway itself closed the upstream
+	// body because the client left. Read errors after this close must not be
+	// blamed on the upstream account.
+	var clientClosedUpstream atomic.Bool
 	// The upstream request is detached from the client, so nothing cancels a quiet
 	// upstream when the client leaves (owner decision 2026-11-06: the upstream is
 	// closed at once). Close the body then: the blocked read fails immediately, and
@@ -2836,7 +2841,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	if resp.Body != nil {
 		for _, watched := range []context.Context{ctx, requestCtx} {
 			if watched != nil && watched.Done() != nil {
-				stop := context.AfterFunc(watched, func() { _ = resp.Body.Close() })
+				stop := context.AfterFunc(watched, func() {
+					clientClosedUpstream.Store(true)
+					_ = resp.Body.Close()
+				})
 				defer stop()
 			}
 		}
@@ -2887,6 +2895,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return
 		}
 		clientDisconnected = true
+		clientClosedUpstream.Store(true)
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -3622,6 +3631,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			failureDelivered = true
 		}
 	}
+	clientClosedBeforeEnd := clientClosedUpstream.Load()
 	if openAIClientGone(ctx, requestCtx) {
 		markClientDisconnected()
 	}
@@ -3659,7 +3669,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 				err = normalizeNonClientCancelError(err)
 			}
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+			disconnectErr := fmt.Errorf("stream usage incomplete: %w", err)
+			if clientGone {
+				return resultWithUsage(), markClientStreamDisconnectedError(disconnectErr)
+			}
+			return resultWithUsage(), disconnectErr
 		}
 		if errors.Is(err, bufio.ErrTooLong) {
 			if !clientDisconnected {
@@ -3673,7 +3687,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return resultWithUsage(), err
 		}
 		if clientDisconnected {
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
+			disconnectErr := fmt.Errorf("stream usage incomplete after disconnect: %w", err)
+			if clientClosedBeforeEnd && isClientCloseInducedReadError(err) {
+				return resultWithUsage(), markClientStreamDisconnectedError(disconnectErr)
+			}
+			return resultWithUsage(), disconnectErr
 		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 			msg := "OpenAI stream disconnected before completion"
@@ -3728,7 +3746,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		// The client left and the upstream was closed before any terminal frame: the
 		// stream ended cleanly from the reader's side but no usage was ever reported.
 		// Say so, so the estimate is billed instead of a zero-usage "success".
-		return resultWithUsage(), errors.New("stream usage incomplete after disconnect: missing terminal event")
+		return resultWithUsage(), markClientStreamDisconnectedError(errors.New("stream usage incomplete after disconnect: missing terminal event"))
 	}
 	if (sawDone || sawTerminalEvent) && !sawFailedEvent {
 		s.clearOpenAIProxyStreamDisconnect(account)

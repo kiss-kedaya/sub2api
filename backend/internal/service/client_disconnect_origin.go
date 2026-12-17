@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -15,6 +19,70 @@ import (
 // incomplete-usage estimators from misclassifying an upstream cancellation as a
 // client disconnect (HTTP 499 / zero-output estimated input charge).
 var ErrUpstreamContextCanceled = errors.New("upstream context canceled")
+
+// ErrClientStreamDisconnected marks a stream error caused by the downstream
+// client leaving: the gateway closed the upstream connection (or the body was
+// already closed) and the resulting read/termination error is not evidence of
+// an upstream account failure. Association cleanup and route health must ignore
+// it while partial usage is still settled by the handler.
+var ErrClientStreamDisconnected = errors.New("client stream disconnected")
+
+// clientStreamDisconnectedError preserves the original error message so logs
+// and tests keep their wording while errors.Is/errors.As can detect both
+// ErrClientStreamDisconnected and the underlying cause.
+type clientStreamDisconnectedError struct {
+	err error
+}
+
+func (e *clientStreamDisconnectedError) Error() string {
+	if e == nil || e.err == nil {
+		return ErrClientStreamDisconnected.Error()
+	}
+	return e.err.Error()
+}
+
+func (e *clientStreamDisconnectedError) Unwrap() []error {
+	if e == nil || e.err == nil {
+		return []error{ErrClientStreamDisconnected}
+	}
+	return []error{ErrClientStreamDisconnected, e.err}
+}
+
+func markClientStreamDisconnectedError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &clientStreamDisconnectedError{err: err}
+}
+
+// IsClientStreamDisconnectError reports whether err was produced because the
+// downstream client left and the upstream stream was closed with it.
+func IsClientStreamDisconnectError(err error) bool {
+	return errors.Is(err, ErrClientStreamDisconnected)
+}
+
+// isClientCloseInducedReadError reports whether a stream read error is the
+// expected consequence of the gateway closing the upstream body because the
+// client left (pipe/net/http/HTTP2 closed-body errors). Other read errors, such
+// as connection resets, remain independent upstream failure evidence even when
+// the client context also ended.
+func isClientCloseInducedReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, http.ErrBodyReadAfterClose) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "response body closed") ||
+		strings.Contains(msg, "use of closed network connection") ||
+		strings.Contains(msg, "read on closed body")
+}
 
 // isClientContextEnded reports whether either the caller execution context or
 // the Gin HTTP request context has terminated.

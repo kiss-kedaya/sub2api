@@ -632,7 +632,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					retainedUsage.retain(openAISettleUsage(result, submitChatUsage))
 					continue
 				}
-				if result != nil && result.ClientDisconnect {
+				if service.IsClientStreamDisconnectError(err) || (result != nil && result.ClientDisconnect) {
 					reqLog.Info("openai_chat_completions.client_disconnected",
 						zap.Int64("account_id", account.ID),
 						zap.Error(err),
