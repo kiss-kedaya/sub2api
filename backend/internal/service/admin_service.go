@@ -872,6 +872,18 @@ type adminRechargeAffiliateAccruer interface {
 	AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error)
 }
 
+type adminBalanceAffiliateAccruer interface {
+	AccrueInviteRebateForAdminBalance(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, adjustmentID int64) (AffiliateRebateAccrualDetail, error)
+}
+
+type adminBalanceAffiliateReverser interface {
+	ReverseInviteRebateForAdminBalance(ctx context.Context, inviteeUserID int64, clawbackPrincipal float64, adjustmentID int64) (AffiliateRebateReversalDetail, error)
+}
+
+type adminBalanceOwnerOfflineRebateReconciler interface {
+	ReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx context.Context, ownerUserID int64, adjustmentID int64) (SubsiteOwnerOfflineRebateReversalDetail, error)
+}
+
 type userGroupRateBatchReader interface {
 	GetByUserIDs(ctx context.Context, userIDs []int64) (map[int64]map[int64]float64, error)
 }

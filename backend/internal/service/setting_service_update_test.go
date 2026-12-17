@@ -192,15 +192,25 @@ type defaultSubGroupReaderStub struct {
 }
 
 func TestSettingService_AffiliateAdminRechargeSetting(t *testing.T) {
-	t.Run("missing value defaults to disabled", func(t *testing.T) {
+	t.Run("missing value defaults to enabled", func(t *testing.T) {
 		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{}}, &config.Config{})
+
+		settings, err := svc.GetAllSettings(context.Background())
+		require.NoError(t, err)
+		require.True(t, settings.AdminRechargeRebateEnabled)
+	})
+
+	t.Run("explicit false disables", func(t *testing.T) {
+		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{
+			SettingKeyAffiliateAdminRechargeEnabled: "false",
+		}}, &config.Config{})
 
 		settings, err := svc.GetAllSettings(context.Background())
 		require.NoError(t, err)
 		require.False(t, settings.AdminRechargeRebateEnabled)
 	})
 
-	t.Run("explicit value is parsed", func(t *testing.T) {
+	t.Run("explicit true is parsed", func(t *testing.T) {
 		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{
 			SettingKeyAffiliateAdminRechargeEnabled: "true",
 		}}, &config.Config{})
@@ -215,10 +225,10 @@ func TestSettingService_AffiliateAdminRechargeSetting(t *testing.T) {
 		svc := NewSettingService(repo, &config.Config{})
 
 		err := svc.UpdateSettings(context.Background(), &SystemSettings{
-			AdminRechargeRebateEnabled: true,
+			AdminRechargeRebateEnabled: false,
 		})
 		require.NoError(t, err)
-		require.Equal(t, "true", repo.updates[SettingKeyAffiliateAdminRechargeEnabled])
+		require.Equal(t, "false", repo.updates[SettingKeyAffiliateAdminRechargeEnabled])
 	})
 }
 

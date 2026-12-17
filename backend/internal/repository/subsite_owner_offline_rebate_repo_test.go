@@ -133,7 +133,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_AntiArbitrageLocks(t *tes
 		mock.ExpectQuery(`(?s)FROM payment_orders po.*order_type = 'balance'.*IN \('COMPLETED', 'PARTIALLY_REFUNDED'\).*deposit_transactions d.*d\.status <> 'credited' OR d\.revoked_at IS NOT NULL OR d\.provisional = TRUE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("200.00000000"))
-		mock.ExpectQuery(`(?s)FROM redeem_codes.*subsite_id IS NULL.*type = 'balance'.*NOT LIKE 'pay-%'.*NOT LIKE 'crypto-%'`).
+		mock.ExpectQuery(`(?s)FROM redeem_codes.*subsite_id IS NULL.*type IN \('balance', 'admin_balance'\).*NOT LIKE 'pay-%'.*NOT LIKE 'crypto-%'`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("50.00000000"))
 		mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates.*WHERE owner_user_id = \$1`).

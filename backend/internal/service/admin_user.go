@@ -780,13 +780,14 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	balanceDiff := change.New - change.Old
 	user.Balance = change.New
 
+	var adjustmentRecord *RedeemCode
 	if balanceDiff != 0 {
 		code, err := GenerateRedeemCode()
 		if err != nil {
 			return nil, fmt.Errorf("generate balance adjustment source record: %w", err)
 		}
 
-		adjustmentRecord := &RedeemCode{
+		adjustmentRecord = &RedeemCode{
 			Code:   code,
 			Type:   AdjustmentTypeAdminBalance,
 			Value:  balanceDiff,
@@ -809,6 +810,11 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	}
 	committed = true
 
+	var adjustmentID int64
+	if adjustmentRecord != nil {
+		adjustmentID = adjustmentRecord.ID
+	}
+
 	if balanceDiff != 0 {
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCacheService,
@@ -820,17 +826,34 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}
 	}
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+	if operation == "add" && balance > 0 {
+		s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance, adjustmentID)
+	} else if balanceDiff < 0 {
+		s.tryReverseAffiliateRebateForAdminBalance(ctx, userID, -balanceDiff, adjustmentID)
+		s.tryReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx, userID, adjustmentID)
+	}
 	s.applySettledBalanceRefundToUser(ctx, user)
 
 	return user, nil
 }
 
-func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64) {
+func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64, adjustmentID int64) {
 	if operation != "add" || amount <= 0 || s.settingService == nil || s.affiliateService == nil {
 		return
 	}
 	if !s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+		return
+	}
+
+	if adminAccruer, ok := s.affiliateService.(adminBalanceAffiliateAccruer); ok {
+		detail, err := adminAccruer.AccrueInviteRebateForAdminBalance(ctx, userID, amount, adjustmentID)
+		if err != nil {
+			logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d adjustment_id=%d amount=%.8f err=%v", userID, adjustmentID, amount, err)
+			return
+		}
+		if detail.TotalAccrued > 0 {
+			logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d adjustment_id=%d amount=%.8f rebate=%.8f", userID, adjustmentID, amount, detail.TotalAccrued)
+		}
 		return
 	}
 
@@ -841,6 +864,42 @@ func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.
 	}
 	if rebate > 0 {
 		logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f", userID, amount, rebate)
+	}
+}
+
+func (s *adminServiceImpl) tryReverseAffiliateRebateForAdminBalance(ctx context.Context, userID int64, clawbackPrincipal float64, adjustmentID int64) {
+	if clawbackPrincipal <= 0 || s.affiliateService == nil {
+		return
+	}
+	reverser, ok := s.affiliateService.(adminBalanceAffiliateReverser)
+	if !ok {
+		return
+	}
+	detail, err := reverser.ReverseInviteRebateForAdminBalance(ctx, userID, clawbackPrincipal, adjustmentID)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversal failed for admin balance deduction: user_id=%d adjustment_id=%d principal=%.8f err=%v", userID, adjustmentID, clawbackPrincipal, err)
+		return
+	}
+	if detail.TotalReversed > 0 {
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversed for admin balance deduction: user_id=%d inviter_id=%d adjustment_id=%d principal=%.8f reversed=%.8f balance_deducted=%.8f", userID, detail.InviterID, adjustmentID, clawbackPrincipal, detail.TotalReversed, detail.BalanceDeducted)
+	}
+}
+
+func (s *adminServiceImpl) tryReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx context.Context, ownerUserID int64, adjustmentID int64) {
+	if ownerUserID <= 0 || s.affiliateService == nil {
+		return
+	}
+	reconciler, ok := s.affiliateService.(adminBalanceOwnerOfflineRebateReconciler)
+	if !ok {
+		return
+	}
+	detail, err := reconciler.ReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx, ownerUserID, adjustmentID)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "subsite owner offline rebate reconciliation failed for admin balance deduction: owner_user_id=%d adjustment_id=%d err=%v", ownerUserID, adjustmentID, err)
+		return
+	}
+	if detail.TotalReversed > 0 {
+		logger.LegacyPrintf("service.admin", "subsite owner offline rebate reversed for admin balance deduction: owner_user_id=%d adjustment_id=%d excess_principal=%.8f reversed=%.8f balance_deducted=%.8f", ownerUserID, adjustmentID, detail.ExcessPrincipal, detail.TotalReversed, detail.BalanceDeducted)
 	}
 }
 

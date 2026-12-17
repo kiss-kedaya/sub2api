@@ -562,17 +562,18 @@ func (s *AffiliateService) validateInviterBinding(ctx context.Context, inviteeUs
 // clawback across affiliate frozen quota, available quota, inviter balance, and
 // any proportional refund back to a subsite owner's commission/balance.
 type AffiliateRebateReversalDetail struct {
-	InviterID               int64
-	SubsiteID               *int64
-	OwnerUserID             int64
-	Accrued                 float64
-	AlreadyReversed         float64
-	TotalReversed           float64
-	QuotaDeducted           float64
-	FrozenDeducted          float64
-	BalanceDeducted         float64
-	OwnerCommissionRefunded float64
-	OwnerBalanceRefunded    float64
+	InviterID                int64
+	SubsiteID                *int64
+	OwnerUserID              int64
+	Accrued                  float64
+	AlreadyReversed          float64
+	TotalReversed            float64
+	QuotaDeducted            float64
+	FrozenDeducted           float64
+	BalanceDeducted          float64
+	OwnerCommissionRefunded  float64
+	OwnerBalanceRefunded     float64
+	ExtraOwnerBalanceRefunds []AffiliateOwnerBalanceRefund
 }
 
 // AffiliateSubsiteSplitAccrualInput carries split-funded accrual inputs when an
