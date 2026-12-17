@@ -28,6 +28,16 @@
           </div>
         </template>
 
+        <template #cell-note="{ row }">
+          <span
+            data-testid="usage-user-note"
+            class="block max-w-[220px] whitespace-normal break-words text-xs text-toned"
+            :title="row.user_note?.trim() || undefined"
+          >
+            {{ row.user_note?.trim() || '-' }}
+          </span>
+        </template>
+
         <template #cell-user_balance="{ row }">
           <div
             v-if="!observer && hasDisplayUserBalance(row)"
@@ -1025,7 +1035,7 @@ const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
 
-const wrappingColumns = new Set(['user', 'api_key', 'account', 'model', 'endpoint', 'group'])
+const wrappingColumns = new Set(['user', 'note', 'api_key', 'account', 'model', 'endpoint', 'group'])
 const layoutColumns = computed(() => props.columns.map(column => ({
   ...column,
   class: [column.class, wrappingColumns.has(column.key) ? 'usage-text-column' : '', column.key === 'created_at' ? 'usage-date-column' : ''].filter(Boolean).join(' '),

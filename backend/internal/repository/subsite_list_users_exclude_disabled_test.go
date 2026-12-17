@@ -26,13 +26,13 @@ func TestSubsiteRepo_ListSubsiteUsers_ExcludeDisabledClause(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
 
 	now := time.Now().UTC()
-	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, .* FROM users u\s+WHERE u\.subsite_id = \$1 AND u\.deleted_at IS NULL AND u\.status <> \$2\s+ORDER BY u\.id DESC\s+LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, .* FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$1 AND n\.user_id = u\.id\s+WHERE u\.subsite_id = \$1 AND u\.deleted_at IS NULL AND u\.status <> \$2\s+ORDER BY u\.id DESC\s+LIMIT \$3 OFFSET \$4`).
 		WithArgs(int64(88), service.StatusDisabled, 20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "email", "username", "status", "balance_disabled",
 			"balance", "total_recharged", "restrict_public_groups",
-			"subsite_id", "last_login_at", "created_at",
-		}).AddRow(int64(101), "active@example.com", "active", service.StatusActive, false, 0.0, 0.0, false, int64(88), nil, now))
+			"subsite_id", "last_login_at", "created_at", "note",
+		}).AddRow(int64(101), "active@example.com", "active", service.StatusActive, false, 0.0, 0.0, false, int64(88), nil, now, ""))
 
 	mock.ExpectQuery(`(?s)SELECT user_id, group_id FROM user_allowed_groups`).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}))

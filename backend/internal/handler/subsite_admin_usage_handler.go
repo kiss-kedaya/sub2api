@@ -52,6 +52,9 @@ type SubsiteUsageLogDTO struct {
 	// the platform's internal upstream cost of distributed rows. Omitted when the wholesale amount
 	// of a distributed row could not be loaded (never guessed).
 	OwnerCost *float64 `json:"owner_cost,omitempty"`
+	// UserNote is the subsite owner's private note for the row's user, when the user belongs
+	// to this subsite. Empty when no note exists.
+	UserNote string `json:"user_note"`
 }
 
 // SubsiteUsageStatsDTO omits main-site account cost and upstream endpoint breakdowns.
@@ -777,6 +780,7 @@ func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 	ownedChannelIDs := h.resolveOwnedUsageChannelIDs(c.Request.Context(), subsite.ID, records)
 	platformCosts := h.loadSubsiteUsagePlatformCosts(c.Request.Context(), subsite.ID, records)
 	var bonusBalances map[int64]float64
+	var userNotes map[int64]string
 	if len(records) > 0 {
 		userIDs := make([]int64, 0, len(records))
 		for i := range records {
@@ -786,11 +790,16 @@ func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 		}
 		if len(userIDs) > 0 {
 			bonusBalances = h.consoleSvc.ListOwnerUserBonusBalances(c.Request.Context(), subsite, userIDs)
+			userNotes = h.consoleSvc.ListOwnerUserNotes(c.Request.Context(), subsite, userIDs)
 		}
 	}
 	out := make([]SubsiteUsageLogDTO, 0, len(records))
 	for i := range records {
-		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs, platformCosts, bonusBalances))
+		rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs, platformCosts, bonusBalances)
+		if records[i].User != nil && records[i].User.SubsiteID != nil && *records[i].User.SubsiteID == subsite.ID {
+			rowDTO.UserNote = userNotes[records[i].User.ID]
+		}
+		out = append(out, rowDTO)
 	}
 	var total int64
 	if pageRes != nil {

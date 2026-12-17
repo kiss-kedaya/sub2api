@@ -105,6 +105,7 @@ const DataTableStub = {
   template: `
     <div>
       <div v-for="row in data" :key="row.request_id">
+        <slot name="cell-note" :row="row" />
         <slot name="cell-model" :row="row" :value="row.model" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
         <slot name="cell-billing_mode" :row="row" />
@@ -1815,5 +1816,21 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(observerTable.find('[data-testid="usage-user-balance"]').exists()).toBe(false)
     expect(observerTable.find('[data-testid="usage-upstream-host"]').exists()).toBe(false)
     observerTable.unmount()
+  })
+
+  it('renders the optional subsite user note cell with a dash fallback', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'note-row', user_note: 'VIP customer' },
+          { ...baseImageRow, request_id: 'no-note-row', user_note: '' },
+        ] as never,
+        loading: false,
+        columns: [],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const notes = wrapper.findAll('[data-testid="usage-user-note"]').map((el) => el.text())
+    expect(notes).toEqual(['VIP customer', '-'])
   })
 })

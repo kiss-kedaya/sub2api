@@ -3040,6 +3040,12 @@
                           #{{ row.id }}
                         </button>
                       </div>
+                      <p
+                        class="mt-1 max-w-full whitespace-normal break-words text-xs text-muted"
+                        :data-testid="`mobile-subsite-user-note-${row.id}`"
+                      >
+                        <span class="text-[11px]">{{ t('subsiteAdmin.users.columns.note') }}: </span>{{ row.note?.trim() || '-' }}
+                      </p>
                     </div>
                   </div>
                   <div class="flex shrink-0 flex-col items-end gap-1">
@@ -3194,6 +3200,16 @@
                       </button>
                     </div>
                   </div>
+                </template>
+
+                <template #cell-note="{ row }">
+                  <span
+                    class="block max-w-[180px] whitespace-normal break-words text-xs text-toned"
+                    :title="row.note?.trim() || undefined"
+                    :data-testid="`subsite-user-note-${row.id}`"
+                  >
+                    {{ row.note?.trim() || '-' }}
+                  </span>
                 </template>
 
                 <template #cell-status="{ row }">
@@ -4176,6 +4192,35 @@
           </div>
         </div>
 
+        <!-- Section 1B: Subsite Owner Note -->
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <div>
+            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.noteSection') }}</h3>
+            <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.noteHint') }}</p>
+          </div>
+          <UFormField :label="t('subsiteAdmin.users.noteLabel')">
+            <UTextarea
+              v-model="managingUserNote"
+              class="w-full"
+              :rows="2"
+              maxlength="500"
+              :disabled="isSubsiteReadOnly || savingUserNote"
+              :placeholder="t('subsiteAdmin.users.notePlaceholder')"
+              data-testid="manage-user-note-input"
+            />
+          </UFormField>
+          <div class="flex justify-end">
+            <UButton
+              color="primary"
+              :loading="savingUserNote"
+              :disabled="isSubsiteReadOnly"
+              :label="t('subsiteAdmin.users.noteSave')"
+              data-testid="manage-user-note-save-btn"
+              @click="handleSaveUserNote"
+            />
+          </div>
+        </div>
+
         <!-- Section 2: Per-User Exclusive Group Rates -->
         <div class="space-y-3 rounded-lg border border-default p-4">
           <div>
@@ -5023,6 +5068,7 @@ const groupColumns = computed<Column[]>(() => [
 const userColumns = computed<Column[]>(() => [
   { key: 'user', label: t('subsiteAdmin.users.columns.user'), sortable: true },
   { key: 'status', label: t('subsiteAdmin.users.columns.status'), sortable: true },
+  { key: 'note', label: t('subsiteAdmin.users.columns.note') },
   { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right', sortable: true },
   { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right', sortable: true },
   { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right', sortable: true },
@@ -7289,6 +7335,8 @@ const managingUserBalanceOverride = { userId: 0, seq: 0, value: false }
 const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
+const managingUserNote = ref('')
+const savingUserNote = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
 const newUserRateValue = ref<string>('1')
 let newUserRateManuallyEdited = false
@@ -7458,6 +7506,7 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   managingUser.value = { ...user, group_rates: { ...(user.group_rates || {}) } }
   managingRestrictGroups.value = Array.isArray(user.allowed_groups)
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
+  managingUserNote.value = user.note || ''
   managingUserKeys.value = []
   managingUserKeysLoading.value = true
   resetPasswordForm.reason = ''
@@ -7501,6 +7550,7 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
+    managingUserNote.value = detail.note || ''
     managingUserKeys.value = keys
     if (
       !newUserRateManuallyEdited &&
@@ -7605,6 +7655,8 @@ function closeManageUserModal() {
   managingUser.value = null
   managingRestrictGroups.value = false
   managingAllowedGroups.value = []
+  managingUserNote.value = ''
+  savingUserNote.value = false
   managingUserKeys.value = []
   managingUserKeysLoading.value = false
   userApiKeySelection.clear()
@@ -7784,6 +7836,29 @@ async function handleSaveAllowedGroups() {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     savingAllowedGroups.value = false
+  }
+}
+
+async function handleSaveUserNote() {
+  if (!managingUser.value || isSubsiteReadOnly.value) return
+  const targetUserId = managingUser.value.id
+  const note = String(managingUserNote.value ?? '').trim()
+  savingUserNote.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateUserNote(targetUserId, note)
+    const savedNote = updated.note ?? note
+    if (managingUser.value?.id === targetUserId) {
+      managingUser.value.note = savedNote
+      managingUserNote.value = savedNote
+    }
+    const row = users.value.find((u) => u.id === targetUserId)
+    if (row) row.note = savedNote
+    appStore.showSuccess(t('subsiteAdmin.users.noteSaved'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingUserNote.value = false
   }
 }
 

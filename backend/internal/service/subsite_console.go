@@ -2222,6 +2222,55 @@ func (s *SubsiteConsoleService) UpdateOwnerUserStatus(ctx context.Context, subsi
 	return s.GetOwnerUser(ctx, subsite, targetUserID)
 }
 
+// SubsiteUserNoteWriter updates one tenant-scoped owner note for a downstream user.
+type SubsiteUserNoteWriter interface {
+	UpdateSubsiteUserNote(ctx context.Context, subsiteID, userID int64, note string, updatedBy int64) error
+}
+
+// SubsiteUserNoteReader batch-reads tenant-scoped owner notes for usage display.
+type SubsiteUserNoteReader interface {
+	ListSubsiteUserNotes(ctx context.Context, subsiteID int64, userIDs []int64) (map[int64]string, error)
+}
+
+const subsiteMaxUserNoteRunes = 500
+
+// UpdateOwnerUserNote sets or clears the subsite owner's private note for a downstream user.
+func (s *SubsiteConsoleService) UpdateOwnerUserNote(ctx context.Context, subsite *Subsite, actorUserID, targetUserID int64, note string) (*SubsiteUserSummary, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
+		return nil, err
+	}
+	noteWriter, ok := repo.(SubsiteUserNoteWriter)
+	if !ok || noteWriter == nil {
+		return nil, ErrServiceUnavailable
+	}
+	cleanNote := SanitizeSubsitePlainText(note, subsiteMaxUserNoteRunes)
+	if err := noteWriter.UpdateSubsiteUserNote(ctx, subsite.ID, targetUserID, cleanNote, actorUserID); err != nil {
+		return nil, err
+	}
+	return s.GetOwnerUser(ctx, subsite, targetUserID)
+}
+
+// ListOwnerUserNotes batch-reads owner notes for subsite users (empty map on unavailable repo).
+func (s *SubsiteConsoleService) ListOwnerUserNotes(ctx context.Context, subsite *Subsite, userIDs []int64) map[int64]string {
+	if s == nil || subsite == nil || subsite.ID <= 0 || len(userIDs) == 0 {
+		return nil
+	}
+	repo := s.repo()
+	reader, ok := repo.(SubsiteUserNoteReader)
+	if !ok || reader == nil {
+		return nil
+	}
+	res, err := reader.ListSubsiteUserNotes(ctx, subsite.ID, userIDs)
+	if err != nil {
+		return nil
+	}
+	return res
+}
+
 func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context, subsite *Subsite, targetUserID int64, allowedGroups *[]int64) (*SubsiteUserSummary, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
