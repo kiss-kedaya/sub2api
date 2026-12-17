@@ -2096,8 +2096,30 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		}
 		return result, cause
 	}
+	interruptionErrorWritten := false
+	writeInterruptionError := func(readErr error) {
+		if interruptionErrorWritten || !clientOutputStarted || isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()) {
+			return
+		}
+		if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
+			return
+		}
+		if errors.Is(readErr, errOpenAIUpstreamWaitLimit) || len(pendingBareError) > 0 {
+			return
+		}
+		interruptionErrorWritten = true
+		if readErr != nil {
+			s.recordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_read_error", "OpenAI messages stream read error")
+		}
+		writeStreamHeaders()
+		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE("api_error", "Upstream stream interrupted")); err == nil {
+			c.Writer.Flush()
+		}
+		MarkResponseCommitted(c)
+	}
 	// handleScanErr logs scanner errors if meaningful.
 	handleScanErr := func(err error) {
+		writeInterruptionError(err)
 		if err != nil && !watch.Gone() && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai messages stream: read error",
 				zap.Error(err),
@@ -2123,6 +2145,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 		}
 		s.recordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_missing_terminal", message)
+		writeInterruptionError(nil)
 		return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
 	}
 	processFrame := func(frame openAICompatSSEFrame) bool {
@@ -2269,6 +2292,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				zap.String("model", originalModel),
 				zap.Duration("interval", streamInterval),
 			)
+			writeInterruptionError(fmt.Errorf("stream data interval timeout"))
 			return finishIncomplete(fmt.Errorf("stream data interval timeout"))
 
 		case <-keepalive.C():

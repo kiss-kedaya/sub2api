@@ -523,7 +523,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	instructions := requestTop.Get("instructions")
 	instructionsEmpty := !instructions.Exists() || instructions.Type != gjson.String || strings.TrimSpace(instructions.String()) == ""
 	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses &&
-		(isCompactRequest || !usesGPT62CodexCachePrefix(upstreamModel)) {
+		(isCompactRequest || !usesCacheableCodexDeveloperPrefix(upstreamModel)) {
 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
 	}
 	if billingModel != requestedModel {
@@ -671,6 +671,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// 带真实 device_id 时补齐 client_metadata 安装标识，与真实 Codex 对齐（compact 形态不同，跳过）。
 		if !isCompactRequest && applyCodexClientMetadata(decoded, account) {
 			markDecodedModified()
+		}
+		// Stage the fallback before credential scoping so the body and HTTP
+		// session headers use the same seed as an explicit client cache key.
+		if _, provided := decoded["prompt_cache_key"]; !provided && !compatMessagesBridge && account.IsOpenAIOAuth() {
+			if key := responsesHeaderPromptCacheKey(c, getAPIKeyIDFromContext(c)); key != "" {
+				decoded["prompt_cache_key"] = key
+				markDecodedModified()
+			}
 		}
 		if currentClientPromptCacheKey, ok := decoded["prompt_cache_key"].(string); ok {
 			clientPromptCacheKey = currentClientPromptCacheKey
@@ -1028,15 +1036,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			)
 			return true
 		}
-		recoverInvalidEncryptedContent := func(attempt int) bool {
+		recoverInvalidEncryptedContent := func(attempt int, errMsg string) bool {
 			if wsInvalidEncryptedContentRecoveryTried {
 				return false
 			}
 			// 写入 lineage 后，同一失效密文在后续 turn 进场时被预剥离，不再重复
-			// 触发上游拒绝与重连。摘要取自进场形态的 body（密文项只可能来自
-			// 客户端进场请求，重复摘要幂等）。
-			invalidDigests := collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-			strippedEncryptedContent := stripOpenAIUnhydratableEncryptedContent(wsReqBody)
+			// 触发上游拒绝与重连。摘要取自进场形态的 body（上游点名 cmp_/rs_ 时
+			// 仅记该项并精准剥离，避免误伤同轮其他健康密文项）。
+			invalidDigests := collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, errMsg)
+			strippedEncryptedContent := stripOpenAIUnhydratableEncryptedContentForError(wsReqBody, errMsg)
 			if !strippedEncryptedContent {
 				logOpenAIWSModeInfo(
 					"reconnect_invalid_encrypted_content_recovery_skip account_id=%d attempt=%d reason=missing_encrypted_content_items",
@@ -1130,7 +1138,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if reason == "previous_response_not_found" && recoverPrevResponseNotFound(attempt) {
 				continue
 			}
-			if reason == "invalid_encrypted_content" && recoverInvalidEncryptedContent(attempt) {
+			if reason == "invalid_encrypted_content" && recoverInvalidEncryptedContent(attempt, wsErr.Error()) {
 				continue
 			}
 			if retryable && attempt < maxAttempts {
@@ -1414,14 +1422,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					strings.Contains(upstreamMsg, "The encrypted content") &&
 					strings.Contains(upstreamMsg, "could not be verified") &&
 					strings.Contains(upstreamMsg, "could not be decrypted or parsed")) ||
-				openAIEncryptedContentHydrationFailedMessage(upstreamMsg)
+				openAIEncryptedContentHydrationFailedMessage(upstreamMsg) ||
+				isOpenAIInvalidEncryptedReasoningMessage(upstreamMsg)
 			if !nativeDeepSeekResponses && !httpInvalidEncryptedContentRetryTried && resp.StatusCode == http.StatusBadRequest && invalidEncryptedContentError {
 				decoded, decodeErr := ensureReqBody()
 				if decodeErr != nil {
 					return nil, decodeErr
 				}
-				invalidDigests := collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-				if stripOpenAIUnhydratableEncryptedContent(decoded) {
+				invalidDigests := collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, upstreamMsg)
+				if stripOpenAIUnhydratableEncryptedContentForError(decoded, upstreamMsg) {
 					body, err = marshalOpenAIUpstreamJSON(decoded)
 					if err != nil {
 						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
@@ -2114,4 +2123,18 @@ func (s *OpenAIGatewayService) codexIdentityOverrideUA(account *Account) string 
 		return ""
 	}
 	return account.GetOpenAIUserAgent()
+}
+
+// Header-only clients can have sticky scheduling without an upstream cache
+// identity. Only use explicit session headers, never a content or request ID.
+func responsesHeaderPromptCacheKey(c *gin.Context, apiKeyID int64) string {
+	if apiKeyID <= 0 || GetOpenAIClientTransport(c) != OpenAIClientTransportHTTP || c == nil || c.Request == nil || c.Request.URL == nil ||
+		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
+		return ""
+	}
+	session := sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+	if session == "" {
+		return ""
+	}
+	return deriveStableUUIDv4(fmt.Sprintf("sub2api:responses-cache:v1:%d:%s", apiKeyID, session))
 }

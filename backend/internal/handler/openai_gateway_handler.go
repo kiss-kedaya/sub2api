@@ -3624,6 +3624,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	cyberBlockPendingAfterFailover := false
 	var cyberTurnBodiesMu sync.Mutex
 	cyberTurnBodies := map[int][]byte{1: append([]byte(nil), firstMessage...)}
+	resetCyberTurnBodies := func(initialTurn int, firstPayload []byte) {
+		if initialTurn <= 0 {
+			initialTurn = 1
+		}
+		cyberTurnBodiesMu.Lock()
+		clear(cyberTurnBodies)
+		cyberTurnBodies[initialTurn] = append([]byte(nil), firstPayload...)
+		cyberTurnBodiesMu.Unlock()
+	}
 	turnEstimateModels := map[int]string{1: reqModel}
 	setCyberTurnBody := func(turn int, payload []byte) {
 		cyberTurnBodiesMu.Lock()
@@ -4838,6 +4847,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnPreauthCtx := turnPreauth.contextForTurn(turn, ctx)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				settleTurn = func(settleCtx context.Context) error {
 					var billingErr error
 					task := service.UsageRecordTask(func(taskCtx context.Context) {
@@ -4856,6 +4866,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							QuotaPlatform:      quotaPlatform,
 							SessionID:          sessionID,
 							ChannelUsageFields: turnUsageFields,
+							NativeCompactionV2: nativeV2,
 							PricingAt:          turnRecordPricingAt,
 							CyberBlocked:       cyberBlocked,
 						})
@@ -4901,6 +4912,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			// Each proxy attempt starts at attemptInitialTurn, and wsFirstMessage may
+			// carry a failover continuation payload rather than the initial frame.
+			resetCyberTurnBodies(attemptInitialTurn, wsFirstMessage)
 			turn1Cap := turnZeroOutputCaptures.reset(attemptInitialTurn, account)
 			proxyCallCtx := preserveDeferredUserSlotRelease(
 				zerooutputdiag.WithCapture(turnPreauth.contextForTurn(attemptInitialTurn, ctx), turn1Cap),

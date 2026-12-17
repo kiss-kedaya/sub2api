@@ -37,7 +37,7 @@ func applyForcedCodexInstructionsTemplate(
 	// If it incorporates user guidance, keep the established turn-scoped contract.
 	previous, _ := reqBody["previous_response_id"].(string)
 	model, _ := reqBody["model"].(string)
-	if usesGPT62CodexCachePrefix(model) && strings.TrimSpace(existing) == "" &&
+	if usesCacheableCodexDeveloperPrefix(model) && strings.TrimSpace(existing) == "" &&
 		strings.TrimSpace(data.ExistingInstructions) == "" && strings.TrimSpace(previous) == "" {
 		input, _ := reqBody["input"].([]any)
 		if hasCodexDeveloperPrefix(input, rendered) {

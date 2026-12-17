@@ -2604,7 +2604,10 @@ func TestForwardGrokResponsesInvalidEncryptedContentRetryFailureIsTerminal(t *te
 	require.Len(t, upstream.requests, 2)
 	require.Len(t, upstream.bodies, 2)
 	require.True(t, gjson.GetBytes(upstream.bodies[0], "input.0.encrypted_content").Exists())
-	require.False(t, gjson.GetBytes(upstream.bodies[1], `input.#(type=="reasoning")`).Exists())
+	// #9519 backfills summary:[] on reasoning items, so stripping encrypted_content
+	// keeps a structurally valid reasoning skeleton instead of dropping the item.
+	require.False(t, gjson.GetBytes(upstream.bodies[1], `input.#(type=="reasoning").encrypted_content`).Exists())
+	require.NotContains(t, string(upstream.bodies[1]), "cipher")
 
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)

@@ -331,7 +331,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		})
 		defer releaseFallback()
 		TriggerRequestBodyRelease(ctx, c, account)
-		return s.streamChatCompletionsAsResponses(c, resp, originalModel, customTools, functionTools, toolSearch, namespaceTools, localShellTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		return s.streamChatCompletionsAsResponsesWithAccount(c, resp, account, originalModel, customTools, functionTools, toolSearch, namespaceTools, localShellTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	}
 	return s.bufferChatCompletionsAsResponses(c, resp, originalModel, customTools, functionTools, toolSearch, namespaceTools, localShellTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 }
@@ -449,6 +449,25 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	serviceTier *string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	return s.streamChatCompletionsAsResponsesWithAccount(c, resp, nil, originalModel, customTools, functionTools, toolSearch, namespaceTools, localShellTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+}
+
+func (s *OpenAIGatewayService) streamChatCompletionsAsResponsesWithAccount(
+	c *gin.Context,
+	resp *http.Response,
+	account *Account,
+	originalModel string,
+	customTools map[string]bool,
+	functionTools map[string]bool,
+	toolSearch bool,
+	namespaceTools map[string]apicompat.NamespacedToolName,
+	localShellTools map[string]bool,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	serviceTier *string,
+	startTime time.Time,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
@@ -503,7 +522,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 
 	// scanCCStream reads the body through the watch, which reports the read error that
 	// closing it causes as a canceled context, as the shared scanner expects.
-	scan := s.scanCCStream(c, watch.wrapResponse(resp), "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
+	scan := s.scanCCStreamWithAccount(c, watch.wrapResponse(resp), account, upstreamModel, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != nil && isOpenAIPolicyRefusalFinishReason(*ch.FinishReason) {
 				policyRefusal = true
@@ -520,7 +539,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	// own error; writing the upstream-error frame as well would send two errors.
 	// A mid-stream balance abort already delivered output and must never be waived
 	// as a non-billable upstream error.
-	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) {
+	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) && !errors.Is(scan.Err, errOpenAISSEPanic) {
 		directOutcome.MarkFailed()
 		upstreamErr = writeCompatUpstreamStreamError(c, "responses", originalModel, scan.UpstreamError)
 	}
@@ -574,6 +593,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				writeResponsesError(c, status, errType, message)
 			}
 			return result, scan.Err
+		}
+		if errors.Is(scan.Err, errOpenAISSEPanic) {
+			return result, errOpenAISSEPanic
 		}
 		if gone {
 			return result, nil

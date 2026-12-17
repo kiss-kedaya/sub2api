@@ -330,7 +330,8 @@ type ccStreamScanState struct {
 	NonBillableUpstreamError bool
 	// UpstreamError retains the last provider rejection until a successful terminal.
 	UpstreamError []byte
-	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
+	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
+	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
 	Err error
@@ -348,16 +349,42 @@ func (s *OpenAIGatewayService) scanCCStream(
 	startTime time.Time,
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
+	return s.scanCCStreamWithAccount(c, resp, nil, "", logPrefix, requestID, startTime, emit)
+}
+
+func (s *OpenAIGatewayService) scanCCStreamWithAccount(
+	c *gin.Context,
+	resp *http.Response,
+	account *Account,
+	upstreamModel string,
+	logPrefix string,
+	requestID string,
+	startTime time.Time,
+	emit func(*apicompat.ChatCompletionsChunk),
+) ccStreamScanState {
 	var st ccStreamScanState
 	pendingEventType := ""
 	sawSuccessfulFinish := false
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 
-	scanner, releaseScannerBuf := s.newUpstreamSSEScannerPooled(resp.Body)
-	defer releaseScannerBuf()
+	// 读间隔上限：上游返回 200 后挂住 SSE（不发数据也不断连）时结束读取，
+	// 复用 resolveOpenAIRawChatStreamIntervalTimeout 以避开 DeepSeek 语义静默计时器。
+	// 启用行泵 goroutine 时使用非池化 scanner，避免提前退出后把缓冲区还回池引发竞态。
+	streamInterval := resolveOpenAIRawChatStreamIntervalTimeout(s.cfg, account, resp.Body)
+	var scanner *bufio.Scanner
+	if streamInterval <= 0 {
+		var releaseScannerBuf func()
+		scanner, releaseScannerBuf = s.newUpstreamSSEScannerPooled(resp.Body)
+		defer releaseScannerBuf()
+	} else {
+		scanner = s.newUpstreamSSEScanner(resp.Body)
+	}
 	streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
-	for scanner.Scan() {
-		line := scanner.Text()
+
+	// handleLine 处理一行上游 SSE；返回 (stop, aborted)：
+	// stop=true 表示读到 [DONE] 哨兵或触发余额预授权中止，停止读取；
+	// aborted=true 表示因余额预授权中止需立即返回当前 st。
+	handleLine := func(line string) (stop bool, aborted bool) {
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingEventType = eventType
 		}
@@ -366,15 +393,15 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		payload, ok := extractOpenAISSEDataLine(line)
 		if !ok {
-			continue
+			return false, false
 		}
 		payload = strings.TrimSpace(payload)
 		if payload == "" {
-			continue
+			return false, false
 		}
 		if payload == "[DONE]" {
 			st.SawDone = true
-			break
+			return true, false
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
 		// CC chunk 无 type 字段，按 untyped payload 观察（上游约束：只有终止
@@ -401,7 +428,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if openAIExplicitUpstreamError(root, pendingEventType) {
 			st.NonBillableUpstreamError = true
 			st.UpstreamError = append(st.UpstreamError[:0], payload...)
-			continue
+			return false, false
 		}
 
 		var chunk apicompat.ChatCompletionsChunk
@@ -410,7 +437,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 				zap.Error(err),
 				zap.String("request_id", requestID),
 			)
-			continue
+			return false, false
 		}
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != nil && *choice.FinishReason != "" && *choice.FinishReason != "error" {
@@ -438,13 +465,58 @@ func (s *OpenAIGatewayService) scanCCStream(
 				st.NonBillableUpstreamError = false
 				st.UpstreamError = nil
 				st.Err = wrapStreamOutputHoldTopUpFailure(topUpErr)
+				return true, true
+			}
+		}
+		return false, false
+	}
+
+	if streamInterval <= 0 {
+		for scanner.Scan() {
+			stop, aborted := handleLine(scanner.Text())
+			if aborted {
 				return st
+			}
+			if stop {
+				break
+			}
+		}
+		st.Err = scanner.Err()
+	} else {
+		pump := newAnthropicNativeLinePump(scanner, streamInterval)
+		defer pump.stop()
+		for {
+			line, rerr := pump.next()
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					st.Err = rerr
+				}
+				break
+			}
+			stop, aborted := handleLine(line)
+			if aborted {
+				return st
+			}
+			if stop {
+				break
 			}
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
+	if errors.Is(st.Err, errAnthropicNativeStreamIdle) {
+		// 关闭上游连接，解除泵 goroutine 阻塞的读并归还连接池位。
+		_ = resp.Body.Close()
+		logger.L().Warn(logPrefix+": data interval timeout",
+			zap.String("request_id", requestID),
+			zap.String("model", upstreamModel),
+			zap.Duration("interval", streamInterval),
+		)
+		if s.rateLimitService != nil && account != nil && c != nil && c.Request != nil {
+			s.rateLimitService.HandleStreamTimeout(c.Request.Context(), account, upstreamModel)
+		}
+	} else if err := st.Err; err != nil {
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) && sawSuccessfulFinish && !st.NonBillableUpstreamError {
+			st.Err = nil
 			return st
 		}
 		if !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
@@ -453,7 +525,6 @@ func (s *OpenAIGatewayService) scanCCStream(
 				zap.String("request_id", requestID),
 			)
 		}
-		st.Err = err
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) {
 			st.NonBillableUpstreamError, st.Err = true, openAIStreamSilenceError(err)
 			writeOpenAIStreamSilenceError(c, true)

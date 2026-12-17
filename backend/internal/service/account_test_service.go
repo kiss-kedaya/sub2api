@@ -1137,7 +1137,13 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if isOAuth {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
+	// A standard Platform API connectivity test must not identify as Codex:
+	// an organization can have Responses access without Codex API-key access.
+	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth, prompt)
+	if officialAPIKey {
+		delete(payload, "instructions")
+	}
 	payloadBytes, _ := json.Marshal(payload)
 	payloadBytes, policyErr := s.applyAccountTestReasoningEffortPolicy(ctx, payloadBytes, reasoningEffortProtocolOpenAIResponses, upstreamTestModelID)
 	if policyErr != nil {
@@ -1159,9 +1165,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set common headers
 	req.Header.Set("Content-Type", "application/json")
-	if !isOAuth {
-		applyOpenAICodexProbeHeaders(req.Header)
-	}
+	// Plain API Key connectivity tests must stay standard OpenAI requests:
+	// injecting a synthetic Codex identity makes official Keys backed by
+	// ChatGPT subscription API-credit promos fail with
+	// codex_byok_restricted_by_api_credit_promo (#9506). OAuth accounts get
+	// their Codex identity in the OAuth branch below.
 	if credentialAccount.IsOpenAIAgentIdentity() {
 		authHeaders, authErr := buildAgentIdentityAuthenticationHeadersWithProxyRepo(ctx, s.accountRepo, s.proxyRepository(), s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
@@ -3161,7 +3169,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool, prompts ...string) ma
 		payload["store"] = false
 	}
 
-	// All accounts require instructions for Responses API
+	// Codex and compatible upstreams use the default Codex instructions.
 	payload["instructions"] = openai.DefaultInstructions
 
 	return payload

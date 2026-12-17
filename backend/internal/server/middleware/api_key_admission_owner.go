@@ -52,7 +52,8 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 				c.Request.URL.Path == "/v1/usage" ||
 				isCodexUsageMeRequest(c.Request.Method, c.Request.URL.Path) ||
 				isKeySelfServicePath(c.Request.URL.Path) ||
-				isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path))
+				isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
+				isOpenAIFileDeleteRequest(c.Request.Method, c.Request.URL.Path))
 		revalidate := newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, key, skipBillingCheck)
 		base := service.WithAPIKeyQueueAuthRevalidator(
 			service.WithAPIKeyQueueRequestPermissions(c.Request.Context(), initialKeyQueuePermissions(c)),
