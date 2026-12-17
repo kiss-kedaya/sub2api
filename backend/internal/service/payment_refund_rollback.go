@@ -263,10 +263,6 @@ func refundBalanceAndHoldRollbackAction(p *RefundPlan, heldToRelease float64) st
 	return "REFUND_BALANCE_ROLLBACK_" + hex.EncodeToString(digest[:8])
 }
 
-func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *RefundPlan) (LedgerBalanceResult, error) {
-	return s.restoreRefundBalanceAndHoldWithAudit(ctx, p, p.BalanceToDeduct, 0)
-}
-
 func (s *PaymentService) restoreRefundBalanceAndHoldWithAudit(ctx context.Context, p *RefundPlan, balToRestore, heldToRelease float64) (LedgerBalanceResult, error) {
 	if s == nil || s.entClient == nil || p == nil || p.Order == nil {
 		return LedgerBalanceResult{}, errors.New("refund balance rollback transaction is unavailable")
