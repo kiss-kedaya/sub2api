@@ -746,6 +746,66 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	selRouteVideo, _, err := svcRoute.SelectAccountWithScheduler(videoCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.Equal(t, accVideoCapable.ID, selRouteVideo.Account.ID)
+
+	// 5. When EVERY account in the group has recently confirmed VideoRead is
+	//    unsupported, selection fast-fails with ErrOpenAIVideoReadUnsupported
+	//    instead of failing open into slow upstream retries, then self-heals
+	//    once openAIVideoReadFastRejectWindow elapses.
+	accNoVideo2 := accNoVideo
+	accNoVideo2.ID = 605
+	accNoVideo2.Priority = 2
+	cacheAllUnsup := newStubSIWCRedisGatewayCache(nil)
+	svcAllUnsup := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accNoVideo2}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accNoVideo, accNoVideo2),
+		},
+		cache:            cacheAllUnsup,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo2, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+
+	_, _, err = svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "fast-fail-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
+	require.True(t, shouldContinueAlongKeyRoutes(err), "multi-group smart routing must still try next group")
+
+	// Non-video_read hosted tools still select normally.
+	selNonVideo, _, err := svcAllUnsup.SelectAccountWithScheduler(codeInterpCtx, &groupID, "", "fast-fail-ci", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accNoVideo.ID, selNonVideo.Account.ID)
+
+	// Once the fast-reject window expires, selection fails open so upgraded upstreams self-heal.
+	capCache := svcAllUnsup.getOpenAISIWCCapabilityCache()
+	staleAt := time.Now().Add(-openAIVideoReadFastRejectWindow - time.Second)
+	capCache.mu.Lock()
+	for _, id := range []int64{accNoVideo.ID, accNoVideo2.ID} {
+		e := capCache.entries[id]
+		e.videoReadRecordedAt = staleAt
+		capCache.entries[id] = e
+	}
+	capCache.mu.Unlock()
+	selReprobe, _, err := svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "reprobe-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selReprobe)
+	svcAllUnsup.ObserveOpenAISIWCCapabilitySuccess(videoCtx, selReprobe.Account)
+	selHealed, _, err := svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "healed-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, selReprobe.Account.ID, selHealed.Account.ID)
+
+	// An account marked HostedTools-only (never confirmed lacking VideoRead) must still fail open.
+	svcHostedOnly := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accSIWC}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accSIWC),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	svcHostedOnly.getOpenAISIWCCapabilityCache().recordUnsupported(accSIWC.ID, OpenAISIWCCapabilityHostedTools, time.Now())
+	selHostedFallback, _, err := svcHostedOnly.SelectAccountWithScheduler(videoCtx, &groupID, "", "hosted-only", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accSIWC.ID, selHostedFallback.Account.ID)
 }
 
 func TestOpenAIUnsupportedAudioInputCapabilityFailover(t *testing.T) {

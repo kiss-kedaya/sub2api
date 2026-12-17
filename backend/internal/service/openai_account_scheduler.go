@@ -2711,7 +2711,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	ctx = s.withOpenAISIWCCapabilityGate(ctx)
+	ctx = s.withFreshOpenAISIWCCapabilityGate(ctx)
 	selection, decision, err := s.selectAccountWithSchedulerBySize(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	if err == nil || openAISIWCCapabilityBypassed(ctx) {
 		return selection, decision, err
@@ -2728,6 +2728,14 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	}
 	if !openAISIWCCapabilityGateVetoedAny(ctx) && !s.getOpenAISIWCCapabilityCache().hasAnyUnsupported(reqMask, time.Now()) {
 		return selection, decision, err
+	}
+	// When every candidate account in the group has recently confirmed it does
+	// not support native Responses video_read, fail fast with a dedicated error
+	// instead of failing open into slow upstream rejection loops behind SSE
+	// keepalive headers. After openAIVideoReadFastRejectWindow elapses, one
+	// fail-open probe runs automatically so upgraded upstreams self-heal.
+	if reqMask&OpenAISIWCCapabilityVideoRead != 0 && openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx) {
+		return nil, decision, ErrOpenAIVideoReadUnsupported
 	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)
 	return s.selectAccountWithSchedulerBySize(withOpenAISIWCCapabilityBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)

@@ -460,6 +460,7 @@ func shouldContinueAlongKeyRoutes(err error) bool {
 		errors.Is(err, ErrSchedulerCacheNotReady) ||
 		errors.Is(err, ErrClaudeCodeOnly) ||
 		errors.Is(err, ErrNoAvailableCompactAccounts) ||
+		errors.Is(err, ErrOpenAIVideoReadUnsupported) ||
 		errors.Is(err, ErrGroupNotFound)
 }
 
