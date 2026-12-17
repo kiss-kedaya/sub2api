@@ -248,6 +248,9 @@ func groupCodexModelMetadata(
 		return codexModelMetadataOverride{}, false
 	}
 	metadata := intersectUpstreamModelMetadata(modelID, candidates)
+	if platform == PlatformAnthropic && len(metadata.InputModalities) > 0 {
+		metadata.InputModalities = filterAnthropicCodexInputModalities(metadata.InputModalities)
+	}
 	if missingMetadata {
 		metadata = codexModelMetadataOverride{UpstreamModelMetadata: UpstreamModelMetadata{
 			CodexToolCapabilities: metadata.CodexToolCapabilities,
@@ -571,6 +574,29 @@ func applyUpstreamModelMetadataToCodexDescriptor(
 		descriptor.MaxContextWindow = metadata.MaxContextWindow
 		descriptor.ContextWindow = min(descriptor.ContextWindow, metadata.MaxContextWindow)
 	}
+}
+
+func ensureCodexImageInputModality(modalities []string) []string {
+	normalized := normalizeCodexInputModalities(modalities)
+	out := make([]string, 0, len(normalized)+2)
+	out = append(out, "text", "image")
+	for _, m := range normalized {
+		if m == "text" || m == "image" {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func filterAnthropicCodexInputModalities(modalities []string) []string {
+	out := make([]string, 0, len(modalities))
+	for _, m := range normalizeCodexInputModalities(modalities) {
+		if m == "text" || m == "image" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func configuredCodexReasoningLevelDescription(level string) string {

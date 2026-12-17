@@ -70,3 +70,60 @@ func TestBuildCodexModelsManifestForGroupPreservesCompatibleAstraTextOnlyMetadat
 	require.Len(t, models, 1)
 	require.Equal(t, []any{"text"}, models[0]["input_modalities"])
 }
+
+func TestBuildCodexModelsManifestForGroupPreservesAstraAudioModality(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 782
+	account := Account{
+		ID:          3,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: []string{"text", "image", "audio"}},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	body, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformOpenAI},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text", "image", "audio"}, models[0]["input_modalities"])
+}
+
+func TestCompleteAPIKeyCodexModelsManifestPreservesOfficialAstraAudioModality(t *testing.T) {
+	t.Parallel()
+
+	account := &Account{
+		ID:          4,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+	}
+
+	raw := []byte(`{"models":[{"slug":"gpt-6.3-astra","input_modalities":["text","image","audio"]}]}`)
+	completed, err := completeAPIKeyCodexModelsManifestMetadata(raw, true, account)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, completed)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text", "image", "audio"}, models[0]["input_modalities"])
+
+	stale := []byte(`{"models":[{"slug":"gpt-6.3-astra","input_modalities":["text"]}]}`)
+	repaired, err := completeAPIKeyCodexModelsManifestMetadata(stale, true, account)
+	require.NoError(t, err)
+	repairedModels := decodeCodexManifestModels(t, repaired)
+	require.Len(t, repairedModels, 1)
+	require.Equal(t, []any{"text", "image"}, repairedModels[0]["input_modalities"])
+}

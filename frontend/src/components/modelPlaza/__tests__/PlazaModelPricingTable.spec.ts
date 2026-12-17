@@ -76,7 +76,7 @@ describe('PlazaModelPricingTable', () => {
     const model = tokenModel({
       context_window: 1048576,
       max_output_tokens: 393216,
-      input_modalities: ['text', 'image'],
+      input_modalities: ['text', 'image', 'audio', 'pdf'],
       reasoning: true,
       tool_call: true
     })
@@ -88,6 +88,8 @@ describe('PlazaModelPricingTable', () => {
     expect(text).toContain('384K')
     expect(text).toContain('modelPlaza.table.reasoning')
     expect(text).toContain('modelPlaza.table.imageInput')
+    expect(text).toContain('modelPlaza.table.audioInput')
+    expect(text).toContain('modelPlaza.table.pdfInput')
     expect(text).toContain('modelPlaza.table.toolCall')
     expect(text).not.toContain('modelPlaza.table.videoInput')
   })

@@ -1136,7 +1136,9 @@ export default {
       maxOutputHint: 'Maximum output tokens per response',
       reasoning: 'Thinking',
       imageInput: 'Image input',
+      audioInput: 'Audio input',
       videoInput: 'Video input',
+      pdfInput: 'PDF input',
       toolCall: 'Tool calls',
       descriptionToggle: 'Details',
       descriptionHide: 'Hide'
