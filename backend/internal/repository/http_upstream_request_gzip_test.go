@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1679,8 +1680,20 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"unexpected end of JSON input"}`)))
 		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Invalid 'messages[0].content': empty string"}`)))
 		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"invalid JSON in tool arguments"}`)))
+		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[1]: unknown variant 'tool_use'"}}`)))
+		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":{"message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'"}}`)))
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":{"message":"Request body must be JSON.","type":"invalid_request_error"}}`)))
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"detail":"request body must be json"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":{"code":"INVALID_PARAM","message":"Invalid request: Invalid request: invalid JSON request body","request_id":"46c50381"}}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Failed to parse the request body as JSON"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Malformed JSON"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"invalid JSON"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`invalid json`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"detail":"Expecting value: line 1 column 1 (char 0)"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"expected value at line 1 column 1"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Unexpected token in JSON at position 0"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"解析请求体失败"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"JSON 格式错误"}`)))
 
 		// RFC 7694 Accept-Encoding: identity on 400 triggers fallback.
 		respIdentity := &http.Response{
@@ -1738,6 +1751,179 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.Equal(t, http.StatusOK, resp2.StatusCode)
 		require.Equal(t, int32(1), gzipHits.Load())
 		require.Equal(t, int32(2), plainHits.Load())
+	})
+
+	t.Run("gzip_400_invalid_json_request_body_on_images_edits_triggers_plaintext_fallback_and_negative_cache", func(t *testing.T) {
+		var gzipHits, plainHits atomic.Int32
+		const invalidJSONBody = `{"error":{"code":"INVALID_PARAM","message":"Invalid request: Invalid request: invalid JSON request body","request_id":"46c50381"}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(invalidJSONBody))
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"created":1797529736,"data":[{"b64_json":"ok"}]}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		// First large JSON /v1/images/edits request probes gzip, gets INVALID_PARAM invalid JSON request body,
+		// transparently replays plaintext and returns 200 OK while caching the origin as unsupported.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusOK, resp1.StatusCode)
+		require.Equal(t, `{"created":1797529736,"data":[{"b64_json":"ok"}]}`, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+
+		originKey, _, hasOrigin := normalizeUpstreamGzipOrigin(req1.URL)
+		require.True(t, hasOrigin)
+		snap := svc.getRequestGzipState().cacheSnap.Load()
+		require.NotNil(t, snap)
+		require.Equal(t, upstreamGzipOriginUnsupported, (*snap)[originKey].status)
+
+		// Next large JSON /v1/images/generations request skips gzip immediately.
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/generations", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(2), plainHits.Load())
+	})
+
+	t.Run("gzip_400_invalid_json_request_body_on_already_supported_origin_recovers_and_flips_unsupported", func(t *testing.T) {
+		var gzipHits, plainHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				if r.URL.Path == "/v1/images/edits" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"code":"INVALID_PARAM","message":"Invalid request: Invalid request: invalid JSON request body","request_id":"69460ae3"}}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":"chat-gzip"}`))
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":"edits-plain"}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		// Step 1: /v1/chat/completions succeeds with gzip -> origin cached as supported.
+		reqChat, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader(rawPayload))
+		reqChat.Header.Set("Content-Type", "application/json")
+		respChat, err := svc.Do(reqChat, "", 1, 1)
+		require.NoError(t, err)
+		_ = respChat.Body.Close()
+		require.Equal(t, http.StatusOK, respChat.StatusCode)
+
+		// Step 2: /v1/images/edits on same origin rejects gzip -> replays plaintext, returns 200, and flips origin unsupported.
+		reqEdit1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		reqEdit1.Header.Set("Content-Type", "application/json")
+		respEdit1, err := svc.Do(reqEdit1, "", 1, 1)
+		require.NoError(t, err)
+		gotEdit1, err := io.ReadAll(respEdit1.Body)
+		require.NoError(t, err)
+		_ = respEdit1.Body.Close()
+		require.Equal(t, http.StatusOK, respEdit1.StatusCode)
+		require.Equal(t, `{"ok":"edits-plain"}`, string(gotEdit1))
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+
+		// Step 3: Next /v1/images/edits goes straight plaintext without hitting gzip 400.
+		reqEdit2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		reqEdit2.Header.Set("Content-Type", "application/json")
+		respEdit2, err := svc.Do(reqEdit2, "", 1, 1)
+		require.NoError(t, err)
+		_ = respEdit2.Body.Close()
+		require.Equal(t, http.StatusOK, respEdit2.StatusCode)
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(2), plainHits.Load())
+	})
+
+	t.Run("gzip_and_plain_both_return_invalid_json_body_with_distinct_request_ids_does_not_poison_origin", func(t *testing.T) {
+		var mode atomic.Int32
+		var seq atomic.Int32
+		var gzipHits, plainHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+			} else {
+				plainHits.Add(1)
+			}
+			if mode.Load() == 0 {
+				id := seq.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":"INVALID_PARAM","message":"Invalid request: invalid JSON request body","request_id":"req-%d"}}`, id)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		// Both gzip and plaintext fail with invalid JSON request body (distinct request_id) -> must NOT mark unsupported.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp1.StatusCode)
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+		require.Nil(t, svc.getRequestGzipState().cacheSnap.Load())
+
+		// Next healthy request still probes gzip and caches supported.
+		mode.Store(1)
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
 	})
 
 	t.Run("inconclusive_401_429_502_releases_probe_without_marking_supported", func(t *testing.T) {

@@ -1144,6 +1144,122 @@ func (r gzipPeekErrReader) Read([]byte) (int, error) {
 	return 0, r.err
 }
 
+var upstreamGzipUnsupportedErrorPhrases = []string{
+	"content-encoding",
+	"content encoding",
+	`invalid character '\x1f'`,
+	`invalid character '\\x1f'`,
+	`\u001f`,
+	`\x1f`,
+	"byte 0x8b",
+	"ctrl-char, code 31",
+	"invalid utf-8",
+	"invalid utf8",
+	"not valid utf-8",
+	"contain valid utf-8",
+	"empty request body",
+	"request body is empty",
+	"request body cannot be empty",
+	"required request body is missing",
+	"missing request body",
+	"unexpected end of json input",
+	// 某些上游（部分 OpenAI 兼容网关 / 图片中转节点）不识别 Content-Encoding: gzip，
+	// 把压缩后的二进制直接当 JSON 解析失败，只回一句泛化的请求体 JSON 解析错误
+	// （如 "Request body must be JSON."、"Invalid request: invalid JSON request body"、
+	// "Failed to parse the request body as JSON" 等），既不含 gzip 也不含 \x1f。
+	// 命中后只会透明明文重放一次：若明文同样命中此类错误或返回完全相同的错误体，
+	// confirmPlaintextFallbackProvesGzipUnsupported 不会把 origin 误标为不支持。
+	"must be json",
+	"must be valid json",
+	"not valid json",
+	"invalid json request body",
+	"invalid json body",
+	"invalid json payload",
+	"invalid json in request body",
+	"invalid json format",
+	"invalid json syntax",
+	"invalid json data",
+	"invalid json input",
+	`"invalid json"`,
+	`"invalid json."`,
+	"malformed json",
+	"malformed request body",
+	"json syntax error",
+	"syntax error in json",
+	"json parse error",
+	"json parsing error",
+	"json decode error",
+	"json decoding error",
+	"json unmarshal error",
+	"failed to parse request body",
+	"failed to parse the request body",
+	"failed to parse json",
+	"unable to parse request body",
+	"unable to parse json",
+	"cannot parse request body",
+	"cannot parse json",
+	"could not parse request body",
+	"could not parse json",
+	"error parsing request body",
+	"error parsing json",
+	"unable to decode request body",
+	"failed to decode request body",
+	"cannot decode request body",
+	"could not decode request body",
+	"failed to decode json",
+	"unable to decode json",
+	"cannot decode json",
+	"could not decode json",
+	"error decoding json",
+	"failed to unmarshal request body",
+	"failed to unmarshal json",
+	"error unmarshaling",
+	"expecting value: line 1 column 1",
+	"expected value at line 1 column 1",
+	"in json at position 0",
+	"无效的json",
+	"无效的 json",
+	"json格式错误",
+	"json 格式错误",
+	"json格式不正确",
+	"json 格式不正确",
+	"json解析失败",
+	"json 解析失败",
+	"解析请求体失败",
+	"请求体不是有效的json",
+	"请求体不是有效的 json",
+	"unsupported encoding",
+	"encoding not supported",
+	"unsupported compression",
+	"compression not supported",
+	"decompress",
+	"gunzip",
+}
+
+var upstreamGzipMentionErrorPhrases = []string{
+	"unsupported gzip",
+	"gzip not supported",
+	"gzip is not supported",
+	"gzip encoding",
+	"gzip compression",
+	"gzip compressed",
+	"gzip header",
+	"gzip stream",
+	"gzip body",
+	"gzip payload",
+	"gzip data",
+	"gzip format",
+	"gzip request",
+	"invalid gzip",
+	"corrupt gzip",
+	"malformed gzip",
+	"bad gzip",
+	"decode gzip",
+	"decoding gzip",
+	"gzip decode",
+	"gzip error",
+}
+
 func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 	if len(body) == 0 {
 		return false
@@ -1152,40 +1268,14 @@ func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 		return true
 	}
 	lower := strings.ToLower(string(body))
-	if strings.Contains(lower, "content-encoding") ||
-		strings.Contains(lower, "content encoding") ||
-		strings.Contains(lower, `invalid character '\x1f'`) ||
-		strings.Contains(lower, `invalid character '\\x1f'`) ||
-		strings.Contains(lower, `\u001f`) ||
-		strings.Contains(lower, `\x1f`) ||
-		strings.Contains(lower, "byte 0x8b") ||
-		strings.Contains(lower, "ctrl-char, code 31") ||
-		strings.Contains(lower, "invalid utf-8") ||
-		strings.Contains(lower, "invalid utf8") ||
-		strings.Contains(lower, "not valid utf-8") ||
-		strings.Contains(lower, "contain valid utf-8") ||
-		strings.Contains(lower, "empty request body") ||
-		strings.Contains(lower, "request body is empty") ||
-		strings.Contains(lower, "request body cannot be empty") ||
-		strings.Contains(lower, "required request body is missing") ||
-		strings.Contains(lower, "missing request body") ||
-		strings.Contains(lower, "unexpected end of json input") ||
-		// 某些上游（部分 OpenAI 兼容网关）不识别 Content-Encoding: gzip，
-		// 把压缩后的二进制直接当 JSON 解析失败，只回一句泛化的
-		// "Request body must be JSON."，既不含 gzip 也不含具体解码错误。
-		// 命中后只会多一次明文重放：明文同样失败且报错相同则不会把 origin 标为不支持。
-		strings.Contains(lower, "must be json") ||
-		strings.Contains(lower, "unable to decode request body") ||
-		strings.Contains(lower, "failed to decode request body") ||
-		strings.Contains(lower, "cannot decode request body") ||
-		strings.Contains(lower, "could not decode request body") ||
-		strings.Contains(lower, "unsupported encoding") ||
-		strings.Contains(lower, "encoding not supported") ||
-		strings.Contains(lower, "unsupported compression") ||
-		strings.Contains(lower, "compression not supported") ||
-		strings.Contains(lower, "decompress") ||
-		strings.Contains(lower, "gunzip") {
+	trimmed := strings.TrimSpace(lower)
+	if trimmed == "invalid json" || trimmed == "invalid json." {
 		return true
+	}
+	for _, phrase := range upstreamGzipUnsupportedErrorPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
 	}
 	if !strings.Contains(lower, "gzip") {
 		return false
@@ -1193,29 +1283,7 @@ func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 	// Require explicit compression/decoding error phrases around "gzip" so ordinary
 	// parameter validation errors (e.g. {"type":"invalid_request_error","message":"Unknown model gzip-test"})
 	// never trip plaintext replay or negative caching.
-	for _, phrase := range []string{
-		"unsupported gzip",
-		"gzip not supported",
-		"gzip is not supported",
-		"gzip encoding",
-		"gzip compression",
-		"gzip compressed",
-		"gzip header",
-		"gzip stream",
-		"gzip body",
-		"gzip payload",
-		"gzip data",
-		"gzip format",
-		"gzip request",
-		"invalid gzip",
-		"corrupt gzip",
-		"malformed gzip",
-		"bad gzip",
-		"decode gzip",
-		"decoding gzip",
-		"gzip decode",
-		"gzip error",
-	} {
+	for _, phrase := range upstreamGzipMentionErrorPhrases {
 		if strings.Contains(lower, phrase) {
 			return true
 		}
