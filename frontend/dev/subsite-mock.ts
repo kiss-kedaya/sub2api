@@ -3527,8 +3527,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (method === 'POST' && path === '/api/v1/subsite-admin/balance-transfers') {
         const userId = Number(body.user_id)
+        const rawEmail = String(body.email || '').trim().toLowerCase()
         const amount = Number(body.amount)
-        const target = downstreamUsers.find((u) => u.id === userId)
+        let target = Number.isInteger(userId) && userId > 0
+          ? downstreamUsers.find((u) => u.id === userId)
+          : undefined
+        if (target && rawEmail && target.email.toLowerCase() !== rawEmail) {
+          throw new PreviewError(400, '用户 ID 与邮箱不匹配')
+        }
+        if (!target && rawEmail) {
+          target = downstreamUsers.find((u) => u.email.toLowerCase() === rawEmail)
+        }
         if (!target) throw new PreviewError(404, '下级用户不存在')
         if (!Number.isFinite(amount) || amount <= 0) throw new PreviewError(422, '划转金额无效')
         if (body.funding_source === 'commission') {
@@ -3539,12 +3548,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           ownerUser.balance = Number((ownerUser.balance - amount).toFixed(4))
         }
         target.balance = Number((target.balance + amount).toFixed(4))
-        userOwnerTransferIn.set(userId, Number(((userOwnerTransferIn.get(userId) ?? 0) + amount).toFixed(4)))
-        userOwnerNetFunded.set(userId, Number(((userOwnerNetFunded.get(userId) ?? 0) + amount).toFixed(4)))
-        recordAudit(s.id, 'subsite.balance.transfer', 'user', String(userId), { amount })
+        userOwnerTransferIn.set(target.id, Number(((userOwnerTransferIn.get(target.id) ?? 0) + amount).toFixed(4)))
+        userOwnerNetFunded.set(target.id, Number(((userOwnerNetFunded.get(target.id) ?? 0) + amount).toFixed(4)))
+        recordAudit(s.id, 'subsite.balance.transfer', 'user', String(target.id), {
+          amount,
+          user_email: target.email,
+        })
         return {
           transfer_id: nextId++,
-          user_id: userId,
+          user_id: target.id,
+          user_email: target.email,
           amount,
           user_balance_after: target.balance,
           owner_balance_after: ownerUser.balance,

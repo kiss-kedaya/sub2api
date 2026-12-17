@@ -723,7 +723,8 @@ export interface CreateSubsiteRedeemCodesResponse {
 }
 
 export interface CreateSubsiteBalanceTransferRequest {
-  user_id: number
+  user_id?: number
+  email?: string
   amount: number
   funding_source: 'balance' | 'commission'
   notes?: string
@@ -732,6 +733,7 @@ export interface CreateSubsiteBalanceTransferRequest {
 export interface CreateSubsiteBalanceTransferResponse {
   transfer_id: number
   user_id: number
+  user_email?: string
   amount: number
   user_balance_after: number
   owner_balance_after?: number

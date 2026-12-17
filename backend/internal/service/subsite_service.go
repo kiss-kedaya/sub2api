@@ -2400,7 +2400,7 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 		sanitized.LogoURL = &v
 	}
 	if input.ContactURL != nil {
-		v, err := SanitizeSubsiteBrandURL(*input.ContactURL, false)
+		v, err := SanitizeSubsiteContactValue(*input.ContactURL)
 		if err != nil {
 			return nil, err
 		}

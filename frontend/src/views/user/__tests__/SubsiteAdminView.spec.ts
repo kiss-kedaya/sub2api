@@ -1035,6 +1035,24 @@ describe('SubsiteAdminView', () => {
     await wrapper.get('[data-testid="subsite-panel-brand"] form').trigger('submit')
     expect(apiMock.updateBrand).not.toHaveBeenCalled()
     expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.brand.invalidContactUrl')
+
+    // Plain-text contact info (WeChat/QQ/Email) is accepted on brand update.
+    apiMock.updateBrand.mockResolvedValueOnce({
+      site_name: 'Partner AI',
+      site_subtitle: '',
+      logo_url: 'https://cdn.example.test/logo.png',
+      contact_url: '微信号：kedaya_support',
+      footer_text: '',
+      model_plaza_description: '',
+      show_main_announcements: true,
+    })
+    await wrapper.get('[data-testid="brand-contact-url"]').setValue('微信号：kedaya_support')
+    expect(wrapper.find('[data-testid="brand-contact-error"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="subsite-panel-brand"] form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith(
+      expect.objectContaining({ contact_url: '微信号：kedaya_support' }),
+    )
     wrapper.unmount()
   })
 
@@ -1836,6 +1854,34 @@ describe('SubsiteAdminView', () => {
       expect.objectContaining({ user_id: 910001, amount: 15 }),
     )
     expect(refreshUserMock).toHaveBeenCalledWith({ force: true })
+
+    // Also supports transferring by downstream user email and rejects malformed target strings.
+    apiMock.createBalanceTransfer.mockClear()
+    showErrorMock.mockClear()
+    await wrapper.get('[data-testid="balance-transfer-user-id"]').setValue('not-an-id-or-email')
+    await wrapper.get('[data-testid="balance-transfer-amount"]').setValue('15')
+    await transferForm!.trigger('submit')
+    expect(showErrorMock).toHaveBeenCalledWith('subsiteAdmin.finance.invalidTransferInput')
+    expect(apiMock.createBalanceTransfer).not.toHaveBeenCalled()
+
+    apiMock.createBalanceTransfer.mockResolvedValueOnce({
+      transfer_id: 902,
+      user_id: 910001,
+      user_email: 'alice@partner.test',
+      amount: 20,
+      user_balance_after: 55,
+      owner_balance_after: 65,
+      available_commission_after: 30,
+    })
+    await wrapper.get('[data-testid="balance-transfer-user-id"]').setValue('Alice@Partner.Test')
+    await wrapper.get('[data-testid="balance-transfer-amount"]').setValue('20')
+    await transferForm!.trigger('submit')
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.createBalanceTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'alice@partner.test', amount: 20 }),
+    )
     wrapper.unmount()
   })
 

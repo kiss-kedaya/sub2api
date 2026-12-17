@@ -1,6 +1,12 @@
 import type { CurrentUserTenantProfile, CustomMenuItem, PublicSettings, User } from '@/types'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
-import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import {
+  hasUnsafeControlOrBackslash,
+  isForbiddenSvgUrl,
+  sanitizeHttpsUrl,
+  sanitizeSupportContactText,
+  sanitizeUrl,
+} from '@/utils/url'
 
 type TenantScopedUser = Pick<User, 'tenant_isolated' | 'is_subsite_user' | 'subsite_id' | 'tenant_profile'>
 
@@ -98,6 +104,18 @@ export function resolveEffectiveContactUrl(ctx: EffectiveBrandContext): string {
   return sanitizeHttpsUrl(raw)
 }
 
+export function resolveEffectiveContactText(ctx: EffectiveBrandContext): string {
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    return sanitizeSupportContactText(ctx.user?.tenant_profile?.contact_url ?? '')
+  }
+  const raw =
+    ctx.publicSettings?.site_contact_url ??
+    ctx.publicSettings?.subsite_contact_url ??
+    ctx.fallbackContactUrl ??
+    ''
+  return sanitizeSupportContactText(raw)
+}
+
 export function resolveEffectiveFooterText(ctx: EffectiveBrandContext): string {
   if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
     return (ctx.user?.tenant_profile?.footer_text ?? '').trim()
@@ -172,7 +190,7 @@ export function resolveEffectiveModelPlazaDescription(ctx: EffectiveBrandContext
 
 export function resolveEffectiveContactInfo(ctx: EffectiveBrandContext): string {
   if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
-    return ''
+    return resolveEffectiveContactText(ctx)
   }
   return (ctx.publicSettings?.contact_info || ctx.fallbackContactInfo || '').trim()
 }

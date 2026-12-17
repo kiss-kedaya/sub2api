@@ -134,6 +134,9 @@
           {{ t('common.contactSupport') }}
         </a>
       </p>
+      <p v-else-if="subsiteContactText" data-testid="home-subsite-contact-text" class="mt-2 text-xs wrap-anywhere">
+        {{ t('common.contactSupport') }}: <span class="font-medium text-default select-all">{{ subsiteContactText }}</span>
+      </p>
       <p class="mt-3">&copy; {{ currentYear }} {{ siteName }}</p>
       <div class="mt-3">
         <LegalFooterLinks />
@@ -738,6 +741,13 @@
           >
             {{ t('common.contactSupport') }}
           </a>
+          <span
+            v-else-if="subsiteContactText"
+            data-testid="home-subsite-contact-text"
+            class="inline-flex min-h-11 items-center px-1 text-xs text-muted wrap-anywhere sm:min-h-0"
+          >
+            {{ t('common.contactSupport') }}: <span class="ml-1 font-medium text-default select-all">{{ subsiteContactText }}</span>
+          </span>
           <router-link
             v-if="docUrl && !docsLink.external"
             :to="docsLink.to"
@@ -780,7 +790,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
-import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
@@ -846,6 +856,13 @@ const subsiteContactUrl = computed(() => {
     return sanitizeHttpsUrl(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
   }
   return sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '')
+})
+const subsiteContactText = computed(() => {
+  if (subsiteContactUrl.value) return ''
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return sanitizeSupportContactText(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactText ?? '')
+  }
+  return sanitizeSupportContactText(appStore.effectiveContactText ?? appStore.subsiteContactUrl ?? '')
 })
 const homeContent = computed(() => (isSubsite.value ? '' : appStore.cachedPublicSettings?.home_content || ''))
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)

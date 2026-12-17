@@ -655,6 +655,16 @@ describe('HomeView footer', () => {
       const compact = await mountHome({ compact_home_enabled: true })
       expect(byTestId(compact, 'home-subsite-footer').text()).toBe('Powered by Partner AI')
       expect(byTestId(compact, 'home-subsite-contact').attributes('href')).toBe('https://support.partner.test/help')
+
+      // Plain-text contact renders as safe text without an anchor href.
+      appStore.subsiteContactUrl = 'QQ群: 123456789'
+      const plainHome = await mountHome()
+      expect(plainHome.find('[data-testid="home-subsite-contact"]').exists()).toBe(false)
+      expect(byTestId(plainHome, 'home-subsite-contact-text').text()).toContain('QQ群: 123456789')
+
+      const plainCompact = await mountHome({ compact_home_enabled: true })
+      expect(plainCompact.find('[data-testid="home-subsite-contact"]').exists()).toBe(false)
+      expect(byTestId(plainCompact, 'home-subsite-contact-text').text()).toContain('QQ群: 123456789')
     } finally {
       appStore.subsiteId = 0
       appStore.subsiteFooterText = ''

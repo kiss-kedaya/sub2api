@@ -178,16 +178,20 @@ describe('tenant_profile read-only overlay & rollback', () => {
     expect(JSON.stringify(appStore.cachedPublicSettings)).toBe(cachedSnapshotBefore)
     expect(JSON.stringify(window.__APP_CONFIG__)).toBe(windowSnapshotBefore)
 
-    // Reject SVG logos in tenant_profile as well.
+    // Reject SVG logos in tenant_profile as well, and project plain-text contact safely without href.
     authStore.user = {
       ...authStore.user,
       tenant_profile: {
         ...authStore.user.tenant_profile!,
         site_logo: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+        contact_url: '微信：partner_wx',
         tenant_active: false,
       },
     }
     expect(appStore.effectiveSiteLogo).toBe('')
+    expect(appStore.effectiveContactUrl).toBe('')
+    expect(appStore.effectiveContactText).toBe('微信：partner_wx')
+    expect(appStore.effectiveContactInfo).toBe('微信：partner_wx')
     expect(appStore.effectiveTenantActive).toBe(false)
 
     // Logout synchronously rolls every effective getter back to main-site settings.

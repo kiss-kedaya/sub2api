@@ -8,6 +8,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
@@ -484,6 +486,53 @@ func SanitizeSubsiteBrandURL(raw string, imageOnly bool) (string, error) {
 	}
 
 	return trimmed, nil
+}
+
+// SanitizeSubsiteContactValue validates a subsite support contact value.
+// Empty strings clear the field. Values starting with https:// must pass strict
+// public HTTPS URL validation; otherwise plain-text contact details (WeChat, QQ,
+// Telegram handle, email, etc.) up to 300 runes are accepted while explicitly
+// rejecting insecure/executable schemes, HTML tags, backslashes, and control chars.
+func SanitizeSubsiteContactValue(raw string) (string, error) {
+	if hasUnsafeSubsiteChars(raw) {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(trimmed) > 300 || strings.ContainsAny(trimmed, "<>") {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		return SanitizeSubsiteBrandURL(trimmed, false)
+	}
+	var compact strings.Builder
+	compact.Grow(len(trimmed))
+	for _, r := range trimmed {
+		if !unicode.IsSpace(r) {
+			compact.WriteRune(unicode.ToLower(r))
+		}
+	}
+	compactLower := compact.String()
+	for _, forbiddenPrefix := range []string{
+		"http://", "ftp://", "file://", "ws://", "wss://", "//",
+		"javascript:", "vbscript:", "data:", "blob:", "about:",
+	} {
+		if strings.HasPrefix(compactLower, forbiddenPrefix) {
+			return "", ErrSubsiteBrandURLInvalid
+		}
+	}
+	for _, forbiddenSubstr := range []string{"javascript:", "vbscript:", "data:text/"} {
+		if strings.Contains(compactLower, forbiddenSubstr) {
+			return "", ErrSubsiteBrandURLInvalid
+		}
+	}
+	cleaned := SanitizeSubsitePlainText(trimmed, 300)
+	if cleaned == "" {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	return cleaned, nil
 }
 
 // SanitizeSubsitePlainText strips HTML, dangerous schemes, control chars and bidi overrides.

@@ -1947,7 +1947,11 @@
                   />
                 </UFormField>
 
-                <UFormField :label="t('subsiteAdmin.brand.contactUrl')" class="md:col-span-2">
+                <UFormField
+                  :label="t('subsiteAdmin.brand.contactUrl')"
+                  :hint="t('subsiteAdmin.brand.contactUrlHint')"
+                  class="md:col-span-2"
+                >
                   <UInput
                     v-model.trim="brandForm.contact_url"
                     class="w-full"
@@ -4880,8 +4884,8 @@ import {
   isSubsiteApexDomain,
   localizeSubsiteDomainError,
   normalizeAndValidateSubsiteDomain,
-  sanitizeSubsiteContactUrl,
   sanitizeSubsiteLogoUrl,
+  validateSubsiteContactInput,
   subsiteCertStatusColor,
   subsiteCommissionStatusColor,
   subsiteDomainStatusColor,
@@ -6062,7 +6066,7 @@ const brandLogoError = computed(() => {
 const brandContactError = computed(() => {
   const raw = brandForm.contact_url.trim()
   if (!raw) return ''
-  return sanitizeSubsiteContactUrl(raw) ? '' : t('subsiteAdmin.brand.invalidContactUrl')
+  return validateSubsiteContactInput(raw) ? '' : t('subsiteAdmin.brand.invalidContactUrl')
 })
 const safeBrandLogoPreview = computed(() => sanitizeSubsiteLogoUrl(brandForm.logo_url))
 

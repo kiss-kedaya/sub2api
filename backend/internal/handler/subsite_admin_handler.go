@@ -2678,7 +2678,8 @@ func (h *SubsiteAdminHandler) CreateBalanceTransfer(c *gin.Context) {
 		return
 	}
 	var req struct {
-		UserID        int64   `json:"user_id" binding:"required"`
+		UserID        int64   `json:"user_id"`
+		Email         string  `json:"email"`
 		Amount        float64 `json:"amount" binding:"required"`
 		FundingSource string  `json:"funding_source" binding:"required"`
 		Notes         string  `json:"notes"`
@@ -2687,24 +2688,41 @@ func (h *SubsiteAdminHandler) CreateBalanceTransfer(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	res, err := h.consoleSvc.TransferOwnerToSubUser(c.Request.Context(), subsite, req.UserID, req.Amount, req.FundingSource, req.Notes)
+	targetUserID, targetEmail, err := h.consoleSvc.ResolveOwnerTransferTargetUser(c.Request.Context(), subsite, req.UserID, req.Email)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.balance.transfer", "user", strconv.FormatInt(req.UserID, 10), map[string]any{
+	res, err := h.consoleSvc.TransferOwnerToSubUser(c.Request.Context(), subsite, targetUserID, req.Amount, req.FundingSource, req.Notes)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	userEmail := strings.TrimSpace(res.UserEmail)
+	if userEmail == "" {
+		userEmail = targetEmail
+	}
+	auditDetails := map[string]any{
 		"amount":         res.Amount,
 		"funding_source": strings.TrimSpace(strings.ToLower(req.FundingSource)),
 		"notes":          req.Notes,
-	}, ip.GetClientIP(c))
-	response.Success(c, gin.H{
+	}
+	if userEmail != "" {
+		auditDetails["user_email"] = userEmail
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.balance.transfer", "user", strconv.FormatInt(res.UserID, 10), auditDetails, ip.GetClientIP(c))
+	resp := gin.H{
 		"transfer_id":                res.TransferID,
 		"user_id":                    res.UserID,
 		"amount":                     res.Amount,
 		"user_balance_after":         res.UserBalanceAfter,
 		"owner_balance_after":        res.OwnerBalanceAfter,
 		"available_commission_after": res.AvailableCommissionAfter,
-	})
+	}
+	if userEmail != "" {
+		resp["user_email"] = userEmail
+	}
+	response.Success(c, resp)
 }
 
 // --- 8. Tickets ---
