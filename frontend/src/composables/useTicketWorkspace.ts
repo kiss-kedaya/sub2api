@@ -51,7 +51,17 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     const id = Number(route.params.id)
     return Number.isSafeInteger(id) && id > 0 ? id : 0
   })
-  const filters = reactive<TicketFilters>({ page: 1, page_size: 20, search: '', status: '', category: '', priority: '', assigned_to: 'all' })
+  const filters = reactive<TicketFilters>({
+    page: 1,
+    page_size: 20,
+    search: '',
+    status: '',
+    category: '',
+    priority: '',
+    assigned_to: 'all',
+    scope: 'main',
+    subsite_id: undefined,
+  })
   const items = ref<Ticket[]>([])
   const total = ref(0)
   const pages = computed(() => Math.max(1, Math.ceil(total.value / filters.page_size)))
@@ -119,9 +129,15 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     const sequence = ++listSequence
     const requestAdmin = admin.value
     const requestCacheGen = getViewCacheGeneration()
+    const adminScope = requestAdmin ? (filters.scope || 'main') : undefined
+    const adminSubsiteID = requestAdmin && adminScope === 'subsite' && filters.subsite_id && filters.subsite_id > 0
+      ? filters.subsite_id
+      : undefined
     const requestFilters: TicketFilters = {
       ...filters,
       assigned_to: requestAdmin ? filters.assigned_to : undefined,
+      scope: adminScope,
+      subsite_id: adminSubsiteID,
     }
     listController?.abort()
     const controller = new AbortController()
@@ -130,7 +146,12 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     try {
       const [list, counts] = await Promise.all([
         api.value.list(requestFilters, controller.signal),
-        api.value.stats(controller.signal)
+        requestAdmin
+          ? api.value.stats(controller.signal, {
+              scope: adminScope,
+              ...(adminSubsiteID ? { subsite_id: adminSubsiteID } : {}),
+            })
+          : api.value.stats(controller.signal),
       ])
       if (!active || sequence !== listSequence || !isViewCacheGenerationCurrent(requestCacheGen)) return
       const effectivePageSize = list.page_size > 0 ? list.page_size : requestFilters.page_size
@@ -243,9 +264,19 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
       const itemMatchesCursor = !!item && item.last_message_id === last
       const itemHadUnread = itemMatchesCursor && item.unread_count > 0
       const detailMatchesCursor = detail.value?.ticket.id === id && detail.value.ticket.last_message_id === last
+      const detailSubsiteID = Number(detail.value?.ticket.subsite_id || 0)
+      const detailMatchesScope = !admin.value || (
+        filters.scope === 'subsite'
+          ? detailSubsiteID > 0 && (!filters.subsite_id || detailSubsiteID === filters.subsite_id)
+          : detailSubsiteID <= 0
+      )
       if (detailMatchesCursor && detail.value) detail.value.ticket.unread_count = 0
       if (itemMatchesCursor && item) item.unread_count = 0
-      if ((detailHadUnread || itemHadUnread) && (detailMatchesCursor || itemMatchesCursor) && statsVersion === beforeStatsVersion && stats.value.unread > 0) {
+      if (
+        ((detailHadUnread && detailMatchesCursor && detailMatchesScope) || (itemHadUnread && itemMatchesCursor)) &&
+        statsVersion === beforeStatsVersion &&
+        stats.value.unread > 0
+      ) {
         stats.value.unread -= 1
       }
     } catch { /* The next visible refresh retries this cursor. */ }
@@ -413,7 +444,15 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
   }
 
   function resetFilters() {
-    Object.assign(filters, { page: 1, search: '', status: '', category: '', priority: '', assigned_to: 'all' })
+    Object.assign(filters, {
+      page: 1,
+      search: '',
+      status: '',
+      category: '',
+      priority: '',
+      assigned_to: 'all',
+      subsite_id: undefined,
+    })
   }
   function select(id: number) { return router.push(`${base.value}/${id}`) }
   function back() { return router.push(base.value) }
@@ -422,10 +461,20 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     filters.page = page
     void loadList().catch(() => {})
   }
-  watch([() => filters.status, () => filters.category, () => filters.priority, () => filters.assigned_to], () => {
-    filters.page = 1
-    void loadList().catch(() => {})
-  })
+  watch(
+    [
+      () => filters.status,
+      () => filters.category,
+      () => filters.priority,
+      () => filters.assigned_to,
+      () => filters.scope,
+      () => filters.subsite_id,
+    ],
+    () => {
+      filters.page = 1
+      void loadList().catch(() => {})
+    },
+  )
   watch(() => filters.search, () => {
     clearTimeout(searchTimer)
     searchTimer = setTimeout(() => { filters.page = 1; void loadList().catch(() => {}) }, 300)
@@ -438,7 +487,11 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     loadingOlder.value = false
     void loadDetail().catch(() => {})
   })
-  watch(admin, () => { resetFilters(); void refresh() })
+  watch(admin, () => {
+    filters.scope = 'main'
+    resetFilters()
+    void refresh()
+  })
 
   function schedulePoll() {
     pollTimer = setTimeout(async () => {

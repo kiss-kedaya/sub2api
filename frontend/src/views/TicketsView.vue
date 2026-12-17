@@ -14,6 +14,51 @@
         </div>
       </header>
 
+      <div v-if="admin" class="tickets-scope-bar" data-testid="tickets-scope-bar">
+        <div
+          role="tablist"
+          :aria-label="t('tickets.adminTitle')"
+          class="inline-flex w-fit items-center gap-1 rounded-xl bg-elevated/80 p-1 ring-1 ring-inset ring-default"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeScope === 'main'"
+            data-testid="tickets-scope-main"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+            :class="activeScope === 'main'
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-inset ring-default/70'
+              : 'text-muted hover:text-highlighted'"
+            @click="setAdminScope('main')"
+          >
+            <Icon name="home" size="xs" :class="activeScope === 'main' ? 'text-primary' : 'text-muted'" />
+            <span>{{ t('admin.tickets.scopeTabs.main') }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeScope === 'subsite'"
+            data-testid="tickets-scope-subsite"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+            :class="activeScope === 'subsite'
+              ? 'bg-default text-highlighted shadow-xs ring-1 ring-inset ring-default/70'
+              : 'text-muted hover:text-highlighted'"
+            @click="setAdminScope('subsite')"
+          >
+            <Icon name="globe" size="xs" :class="activeScope === 'subsite' ? 'text-amber-500' : 'text-muted'" />
+            <span>{{ t('admin.tickets.scopeTabs.subsite') }}</span>
+          </button>
+        </div>
+        <div class="tickets-scope-hint">
+          <Icon
+            :name="activeScope === 'main' ? 'shield' : 'exclamationTriangle'"
+            size="xs"
+            :class="activeScope === 'main' ? 'text-emerald-500' : 'text-amber-500'"
+          />
+          <span>{{ activeScope === 'main' ? t('admin.tickets.scopeHintMain') : t('admin.tickets.scopeHintSubsite') }}</span>
+        </div>
+      </div>
+
       <div v-if="!admin && isBalanceInsufficient" class="tickets-quota tickets-quota-balance" data-testid="tickets-balance-notice" role="status">
         <div class="tickets-quota-balance-body">
           <Icon name="wallet" size="sm" />
@@ -44,6 +89,17 @@
             <label class="tickets-search"><Icon name="search" size="sm" /><input v-model="filters.search" type="search" maxlength="160" :aria-label="t('tickets.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" /></label>
             <div class="tickets-list-filters">
               <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-[42px]" />
+              <Select
+                v-if="admin && activeScope === 'subsite'"
+                v-model="subsiteFilterValue"
+                :options="subsiteFilterOptions"
+                searchable
+                :search-placeholder="t('admin.tickets.searchSubsitePlaceholder')"
+                :aria-label="t('admin.tickets.subsiteOwnerLabel')"
+                size="sm"
+                class="min-w-36 flex-1 max-sm:[&_button]:min-h-[42px]"
+                data-testid="tickets-subsite-filter"
+              />
             </div>
           </div>
 
@@ -54,7 +110,20 @@
             <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="resetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && canCreateTicket" type="button" class="ticket-text-button" @click="openNewTicket">{{ t('tickets.newTicket') }}</button><router-link v-else-if="!admin && isBalanceInsufficient && rechargeRoute" :to="rechargeRoute" class="ticket-text-button">{{ t('tickets.goRecharge') }}</router-link></div>
             <template v-else>
               <button v-for="item in items" :key="item.id" type="button" class="ticket-list-item" :class="{ selected: selectedID === item.id, unread: item.unread_count > 0 }" :aria-current="selectedID === item.id ? 'true' : undefined" @click="select(item.id)">
-                <span class="ticket-item-top"><span class="ticket-number">#{{ item.id }}</span><time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time></span>
+                <span class="ticket-item-top">
+                  <span class="ticket-item-id-group">
+                    <span class="ticket-number">#{{ item.id }}</span>
+                    <span
+                      v-if="admin && item.subsite_id && item.subsite_id > 0"
+                      class="ticket-subsite-pill"
+                      data-testid="ticket-list-subsite-badge"
+                      :title="formatTicketSubsiteLabel(item)"
+                    >
+                      <span>{{ t('admin.tickets.subsiteBadgePrefix') }} · {{ formatTicketSubsiteShort(item) }}</span>
+                    </span>
+                  </span>
+                  <time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time>
+                </span>
                 <span class="ticket-item-subject"><strong>{{ item.subject }}</strong><span v-if="item.unread_count" class="ticket-unread" :aria-label="t('tickets.unread')">{{ item.unread_count > 99 ? '99+' : item.unread_count }}</span></span>
                 <span class="ticket-item-preview">{{ formatMessagePreview(item.last_message_preview) }}</span>
                 <span class="ticket-item-bottom"><TicketStatusBadge :status="item.status" /><span class="ticket-item-category">{{ admin ? item.user_name || item.user_email : t(`tickets.categories.${item.category}`) }}</span></span>
@@ -77,7 +146,22 @@
             <header class="ticket-detail-header">
               <div class="ticket-detail-title-row">
                 <button type="button" class="ticket-icon-button tickets-mobile-back" :title="t('tickets.back')" :aria-label="t('tickets.back')" @click="back"><Icon name="arrowLeft" size="sm" /></button>
-                <div class="ticket-detail-title"><div><span class="ticket-number">#{{ detail.ticket.id }}</span><TicketStatusBadge :status="detail.ticket.status" /></div><h2>{{ detail.ticket.subject }}</h2></div>
+                <div class="ticket-detail-title">
+                  <div>
+                    <span class="ticket-number">#{{ detail.ticket.id }}</span>
+                    <TicketStatusBadge :status="detail.ticket.status" />
+                    <span
+                      v-if="isSubsiteTicket"
+                      class="ticket-subsite-pill ticket-subsite-pill-detail"
+                      data-testid="ticket-detail-subsite-badge"
+                      :title="currentTicketSubsiteLabel"
+                    >
+                      <Icon name="globe" size="xs" />
+                      <span>{{ t('admin.tickets.subsiteBadgePrefix') }} · {{ currentTicketSubsiteLabel }}</span>
+                    </span>
+                  </div>
+                  <h2>{{ detail.ticket.subject }}</h2>
+                </div>
                 <button v-if="detail.ticket.status !== 'closed'" type="button" class="ticket-icon-button" :disabled="mutating" :title="t('tickets.close')" :aria-label="t('tickets.close')" @click="closeDialogOpen = true"><Icon name="xCircle" size="md" /></button>
               </div>
               <div class="ticket-detail-meta"><span>{{ t(`tickets.categories.${detail.ticket.category}`) }}</span><time :datetime="detail.ticket.created_at">{{ formatDate(detail.ticket.created_at) }}</time></div>
@@ -123,21 +207,47 @@
                 <div><dt>{{ t('tickets.accountStatus') }}</dt><dd>{{ detail.requester.status === 'active' ? t('tickets.active') : detail.requester.status === 'disabled' ? t('tickets.disabled') : detail.requester.status }}</dd></div>
                 <div class="ticket-requester-email"><dt>{{ t('common.email') }}</dt><dd>{{ detail.requester.email }}</dd></div>
                 <div class="ticket-requester-registered"><dt>{{ t('tickets.registered') }}</dt><dd>{{ shortDate(detail.requester.created_at) }}</dd></div>
+                <div v-if="isSubsiteTicket" class="ticket-requester-subsite"><dt>{{ t('admin.tickets.subsiteOwnerLabel') }}</dt><dd>{{ currentTicketSubsiteLabel }}</dd></div>
               </dl>
               </div>
               </template>
               <div v-else-if="!admin && detail.ticket.contact" class="ticket-user-contact"><Icon name="userCircle" size="sm" /><span>{{ t('tickets.contact') }}: {{ detail.ticket.contact }}</span></div>
             </header>
 
+            <div v-if="isSubsiteTicket" class="ticket-subsite-banner" data-testid="ticket-subsite-warning" role="alert">
+              <Icon name="exclamationTriangle" size="sm" />
+              <div class="ticket-subsite-banner-body">
+                <strong>{{ t('admin.tickets.subsiteBannerTitle', { name: currentTicketSubsiteLabel }) }}</strong>
+                <p>{{ t('admin.tickets.subsiteBannerDesc') }}</p>
+              </div>
+            </div>
             <div v-if="detailError" class="ticket-inline-error" role="alert">{{ detailError }}<button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
             <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" @older="loadOlder" @bottom="onBottom" />
             <div v-if="!atBottom && hasNewMessages" class="ticket-new-message-bar"><button type="button" class="ticket-button" @click="jumpToLatest"><Icon name="arrowDown" size="sm" />{{ t('tickets.newMessages') }}</button></div>
 
             <footer v-if="detail.ticket.status === 'closed'" class="ticket-closed-bar"><span><Icon name="lock" size="sm" />{{ t('tickets.closed') }}</span><button type="button" class="ticket-button" :disabled="mutating" @click="reopenTicket"><Icon name="refresh" size="sm" />{{ t('tickets.reopen') }}</button></footer>
+            <footer v-else-if="isSubsiteReplyLocked" class="ticket-subsite-lock-bar" data-testid="ticket-subsite-reply-lock">
+              <div class="ticket-subsite-lock-copy">
+                <Icon name="lock" size="sm" />
+                <div class="min-w-0">
+                  <strong>{{ t('admin.tickets.subsiteReplyLockedTitle') }}</strong>
+                  <p>{{ t('admin.tickets.subsiteReplyLockedDesc') }}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="ticket-button ticket-subsite-unlock-button"
+                data-testid="ticket-subsite-unlock-btn"
+                @click="unlockSubsiteReply"
+              >
+                <Icon name="exclamationTriangle" size="sm" />
+                <span>{{ t('admin.tickets.subsiteReplyUnlock') }}</span>
+              </button>
+            </footer>
             <form
               v-else
               class="ticket-composer"
-              :class="{ 'drag-over': composerDrop.dragging.value }"
+              :class="{ 'drag-over': composerDrop.dragging.value, 'ticket-composer-subsite': isSubsiteTicket }"
               @submit.prevent="sendReply"
               @keydown="handleComposeKey"
               @dragenter="composerDrop.onDragEnter"
@@ -145,6 +255,20 @@
               @dragleave="composerDrop.onDragLeave"
               @drop="composerDrop.onDrop"
             >
+              <div v-if="isSubsiteTicket" class="ticket-subsite-unlocked-bar" data-testid="ticket-subsite-unlocked-bar">
+                <span class="ticket-subsite-unlocked-text">
+                  <Icon name="exclamationTriangle" size="xs" />
+                  <span>{{ t('admin.tickets.subsiteReplyUnlockedNotice', { name: currentTicketSubsiteLabel }) }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="ticket-text-button ticket-subsite-relock-button"
+                  data-testid="ticket-subsite-relock-btn"
+                  @click="lockSubsiteReply"
+                >
+                  {{ t('admin.tickets.subsiteReplyRelock') }}
+                </button>
+              </div>
               <div v-if="composerDrop.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
               <TicketImagePicker
                 ref="replyImagePicker"
@@ -289,11 +413,23 @@
         <div v-else-if="proactiveUsers.length" class="max-h-56 overflow-y-auto overscroll-contain rounded-lg border border-default bg-default divide-y divide-default shadow-(--app-shadow-popover)">
           <button v-for="candidate in proactiveUsers" :key="candidate.id" type="button" class="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-elevated active:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary" @click="pickProactiveUser(candidate)">
             <span class="min-w-0 flex-1"><strong class="block truncate text-highlighted">{{ candidate.username || '#' + candidate.id }}</strong><span class="block truncate text-xs text-muted">{{ candidate.email }}</span></span>
-            <span class="shrink-0 text-xs tabular-nums text-dimmed">#{{ candidate.id }}</span>
+            <span class="flex shrink-0 items-center gap-1.5">
+              <span v-if="candidate.subsite_id && candidate.subsite_id > 0" class="ticket-subsite-pill">{{ t('admin.tickets.proactiveSubsiteBadge', { id: candidate.subsite_id }) }}</span>
+              <span class="text-xs tabular-nums text-dimmed">#{{ candidate.id }}</span>
+            </span>
           </button>
         </div>
         <p v-else-if="proactiveSearched && proactiveUserSearch.trim()" class="px-3 text-sm text-muted">{{ t('tickets.proactiveNoUsers') }}</p>
         <p v-if="proactiveUser" class="text-sm text-success">{{ t('tickets.proactiveSelected', { user: proactiveUser.username || '#' + proactiveUser.id, email: proactiveUser.email }) }}</p>
+        <div
+          v-if="proactiveUser && proactiveUser.subsite_id && proactiveUser.subsite_id > 0"
+          class="ticket-create-note ticket-create-note-warning"
+          data-testid="proactive-subsite-warning"
+          role="alert"
+        >
+          <Icon name="exclamationTriangle" size="sm" />
+          <span>{{ t('admin.tickets.proactiveSubsiteWarning', { id: proactiveUser.subsite_id }) }}</span>
+        </div>
         <label for="proactive-subject">{{ t('tickets.proactiveSubject') }}<input id="proactive-subject" v-model="proactiveSubject" class="input" maxlength="160" :placeholder="t('tickets.proactiveSubjectPlaceholder')" :disabled="proactiveSending" /></label>
         <label for="proactive-content">{{ t('tickets.proactiveContent') }}<textarea id="proactive-content" v-model="proactiveContent" class="input" rows="6" maxlength="10000" :required="proactiveUpload.images.length === 0" :placeholder="t('tickets.proactiveContentPlaceholder')" :disabled="proactiveSending" @paste="proactiveUpload.onPaste"></textarea></label>
         <div class="ticket-modal-attachments">
@@ -334,7 +470,8 @@ import {
   isViewCacheGenerationCurrent,
   setViewCache,
 } from '@/utils/viewCache'
-import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketStats } from '@/api/tickets'
+import { newClientID, ticketsAPI, ticketCategories, type AdminTicketScope, type CreateTicket, type Ticket, type TicketStats } from '@/api/tickets'
+import type { AdminSubsiteItem } from '@/api/admin/subsites'
 import { usersAPI } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
 import {
@@ -496,10 +633,101 @@ const rechargeRoute = computed(() => {
   return ''
 })
 const statusTabs = ['', 'unread', 'active', 'closed'] as const
-const hasFilters = computed(() => !!(filters.search || filters.status || filters.category))
+const activeScope = computed<'main' | 'subsite'>(() => (filters.scope === 'subsite' ? 'subsite' : 'main'))
+const adminSubsites = ref<AdminSubsiteItem[]>([])
+const adminSubsitesLoaded = ref(false)
+const subsiteFilterValue = computed<string>({
+  get: () => (filters.subsite_id && filters.subsite_id > 0 ? String(filters.subsite_id) : ''),
+  set: (value: string) => {
+    const parsed = Number(value)
+    filters.subsite_id = Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+  },
+})
+const subsiteFilterOptions = computed(() => [
+  { value: '', label: t('admin.tickets.allSubsites') },
+  ...adminSubsites.value.map((sub) => {
+    const primaryDomain =
+      sub.domains?.find((d) => d.status === 'active' && d.is_primary)?.domain ||
+      sub.domains?.find((d) => d.status === 'active')?.domain ||
+      sub.domains?.[0]?.domain ||
+      ''
+    const displayName = sub.site_name?.trim() || primaryDomain || `#${sub.id}`
+    return {
+      value: String(sub.id),
+      label: primaryDomain && sub.site_name?.trim() ? `#${sub.id} ${displayName} · ${primaryDomain}` : `#${sub.id} ${displayName}`,
+    }
+  }),
+])
+async function ensureAdminSubsitesLoaded() {
+  if (!props.admin || adminSubsitesLoaded.value) return
+  try {
+    const { listSubsites } = await import('@/api/admin/subsites')
+    const collected: AdminSubsiteItem[] = []
+    const pageSize = 100
+    for (let page = 1; page <= 5; page += 1) {
+      const res = await listSubsites({ page, page_size: pageSize })
+      const pageItems = res.items || []
+      collected.push(...pageItems)
+      if (pageItems.length < pageSize || (res.pages && page >= res.pages)) break
+    }
+    adminSubsites.value = collected
+    adminSubsitesLoaded.value = true
+  } catch (error) {
+    console.error('Failed to load subsites for ticket scope filter:', error)
+  }
+}
+function formatTicketSubsiteLabel(ticket: Pick<Ticket, 'subsite_id' | 'subsite_name' | 'subsite_domain'>): string {
+  const sid = Number(ticket.subsite_id || 0)
+  if (sid <= 0) return ''
+  const name = (ticket.subsite_name || '').trim()
+  const domain = (ticket.subsite_domain || '').trim()
+  if (name && domain) return `#${sid} ${name} (${domain})`
+  if (name) return `#${sid} ${name}`
+  if (domain) return `#${sid} ${domain}`
+  return `#${sid}`
+}
+function formatTicketSubsiteShort(ticket: Pick<Ticket, 'subsite_id' | 'subsite_name' | 'subsite_domain'>): string {
+  const sid = Number(ticket.subsite_id || 0)
+  if (sid <= 0) return ''
+  const name = (ticket.subsite_name || '').trim()
+  const domain = (ticket.subsite_domain || '').trim()
+  if (name) return `#${sid} ${name}`
+  if (domain) return `#${sid} ${domain}`
+  return `#${sid}`
+}
+const isSubsiteTicket = computed(() => props.admin && Number(detail.value?.ticket.subsite_id || 0) > 0)
+const currentTicketSubsiteLabel = computed(() => (detail.value ? formatTicketSubsiteLabel(detail.value.ticket) : ''))
+const subsiteReplyUnlocked = ref(false)
+const isSubsiteReplyLocked = computed(() => isSubsiteTicket.value && !subsiteReplyUnlocked.value)
+function unlockSubsiteReply() {
+  subsiteReplyUnlocked.value = true
+  void nextTick(() => replyInput.value?.focus())
+}
+function lockSubsiteReply() {
+  subsiteReplyUnlocked.value = false
+}
+function setAdminScope(scope: AdminTicketScope) {
+  if (!props.admin) return
+  const normalized: 'main' | 'subsite' = scope === 'subsite' ? 'subsite' : 'main'
+  if (activeScope.value === normalized) return
+  subsiteReplyUnlocked.value = false
+  filters.scope = normalized
+  if (normalized === 'main') {
+    filters.subsite_id = undefined
+  } else {
+    void ensureAdminSubsitesLoaded()
+  }
+  const currentIsSubsite = Number(detail.value?.ticket.subsite_id || 0) > 0
+  if (selectedID.value && ((normalized === 'main' && currentIsSubsite) || (normalized === 'subsite' && !currentIsSubsite))) {
+    void back()
+  }
+}
+const hasFilters = computed(() => !!(filters.search || filters.status || filters.category || (props.admin && activeScope.value === 'subsite' && filters.subsite_id)))
 const emptyMessageKey = computed(() => {
   if (filters.status === 'unread' && !filters.search && !filters.category) return 'tickets.emptyUnread'
-  return hasFilters.value ? 'tickets.emptyFiltered' : 'tickets.empty'
+  if (hasFilters.value) return 'tickets.emptyFiltered'
+  if (props.admin && activeScope.value === 'subsite') return 'admin.tickets.emptySubsite'
+  return 'tickets.empty'
 })
 function statusTabLabel(status: typeof statusTabs[number]) {
   if (status === 'unread') return 'tickets.unreadTab'
@@ -561,7 +789,7 @@ let lastMessageID = 0
 let createFingerprint = ''
 
 const composerDrop = useTicketImageDropZone({
-  isDisabled: () => mutating.value,
+  isDisabled: () => mutating.value || isSubsiteReplyLocked.value,
   onFiles: (files) => addDraftImages(files),
 })
 
@@ -641,7 +869,14 @@ watch(revision, async () => {
   await nextTick()
   if (shouldScroll) { await timeline.value?.scrollToBottom(); void markRead() }
 })
-watch(selectedID, () => { closeDialogOpen.value = false; requesterExpanded.value = false; atBottom.value = true; hasNewMessages.value = false; composerDrop.resetDrag() })
+watch(selectedID, () => {
+  closeDialogOpen.value = false
+  requesterExpanded.value = false
+  subsiteReplyUnlocked.value = false
+  atBottom.value = true
+  hasNewMessages.value = false
+  composerDrop.resetDrag()
+})
 
 function onBottom(bottom: boolean) {
   atBottom.value = bottom
@@ -655,6 +890,7 @@ async function loadOlder() {
   if (id === selectedID.value && position) await timeline.value?.restorePosition(position)
 }
 async function sendReply() {
+  if (isSubsiteReplyLocked.value) return
   const id = selectedID.value
   if (await send()) {
     if (!props.admin) invalidateViewCache('user:tickets')
@@ -664,7 +900,7 @@ async function sendReply() {
 function handleComposeKey(event: KeyboardEvent) {
   if (!isComposerSendKey(event)) return
   event.preventDefault()
-  if (!canSend.value) return
+  if (isSubsiteReplyLocked.value || !canSend.value) return
   void sendReply()
 }
 function openNewTicket() {
@@ -750,6 +986,13 @@ async function submitProactiveTicket() {
     proactiveSubject.value = ''
     proactiveContent.value = ''
     proactiveUpload.discardAll(false)
+    if (created?.ticket?.subsite_id && created.ticket.subsite_id > 0) {
+      filters.scope = 'subsite'
+      void ensureAdminSubsitesLoaded()
+    } else if (activeScope.value === 'subsite') {
+      filters.scope = 'main'
+      filters.subsite_id = undefined
+    }
     await refresh(true)
     if (created?.ticket?.id) select(created.ticket.id)
     app.showSuccess(t('tickets.proactiveCreated'))

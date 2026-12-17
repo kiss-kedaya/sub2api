@@ -152,6 +152,11 @@ func (s *TicketService) SendAdminNotifyEmail(ctx context.Context, detail *Ticket
 	if requester == nil || requester.Deleted || requester.ID != detail.Ticket.UserID {
 		return ErrTicketNotFound
 	}
+	// Subsite customer tickets belong to their subsite owner and must never notify the main-site admin inbox.
+	if (detail.Ticket.SubsiteID != nil && *detail.Ticket.SubsiteID > 0) ||
+		(requester.SubsiteID != nil && *requester.SubsiteID > 0) {
+		return nil
+	}
 	locale := EmailLocaleChinese
 	link := AdminEmailURL(ctx, s.emailSender.SettingReader(), ticketID)
 	display := "table"

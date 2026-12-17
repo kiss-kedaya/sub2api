@@ -618,6 +618,30 @@ export default {
       failedToLoadUsages: 'Failed to load usage records'
     },
 
+    // Admin Support Tickets (main-site vs subsite isolation)
+    tickets: {
+      scopeTabs: {
+        main: 'Main Site',
+        subsite: 'Subsites',
+      },
+      scopeHintMain: 'Main-site user tickets only, isolated from subsites',
+      scopeHintSubsite: 'Isolated view of subsite customer tickets; replies are locked by default to prevent accidental main-site contact leaks',
+      allSubsites: 'All Subsites',
+      searchSubsitePlaceholder: 'Filter by subsite...',
+      subsiteBadgePrefix: 'Subsite',
+      subsiteOwnerLabel: 'Subsite',
+      subsiteBannerTitle: 'Subsite customer ticket · {name}',
+      subsiteBannerDesc: 'Normally handled by the subsite owner. Do not share main-site QQ, WeChat, or support contact details.',
+      subsiteReplyLockedTitle: 'Reply locked (subsite accidental-reply guard)',
+      subsiteReplyLockedDesc: 'Read-only by default. Unlock manually if platform admin intervention is required.',
+      subsiteReplyUnlock: 'Unlock to intervene',
+      subsiteReplyUnlockedNotice: 'Unlocked: replying to subsite "{name}" — double-check no main-site contact info is included',
+      subsiteReplyRelock: 'Lock again',
+      proactiveSubsiteBadge: 'Subsite #{id}',
+      proactiveSubsiteWarning: 'Warning: this user belongs to subsite #{id}. Messages sent here go directly to that subsite customer; avoid main-site contact details.',
+      emptySubsite: 'No subsite tickets match the current filters',
+    },
+
     // Usage Records
     usage,
 

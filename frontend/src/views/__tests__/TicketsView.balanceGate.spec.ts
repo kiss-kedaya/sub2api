@@ -6,6 +6,8 @@ import TicketsView from '../TicketsView.vue'
 import type { TicketDetail, TicketStats } from '@/api/tickets'
 import zhTickets from '@/i18n/locales/zh/tickets'
 import enTickets from '@/i18n/locales/en/tickets'
+import zhAdminResources from '@/i18n/locales/zh/admin/resources'
+import enAdminResources from '@/i18n/locales/en/admin/resources'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -124,8 +126,8 @@ async function mountTickets(options: {
     legacy: false,
     locale,
     messages: {
-      zh: { ...zhTickets, common: { email: '邮箱' } },
-      en: { ...enTickets, common: { email: 'Email' } },
+      zh: { ...zhTickets, admin: { tickets: zhAdminResources.tickets }, common: { email: '邮箱' } },
+      en: { ...enTickets, admin: { tickets: enAdminResources.tickets }, common: { email: 'Email' } },
     },
   })
   const router = createRouter({

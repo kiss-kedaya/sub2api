@@ -91,12 +91,13 @@ func ticketHasUnread(actor service.TicketActor) string {
 }
 
 func ticketSelect(actor service.TicketActor) string {
-	email, name := "''", "''"
+	email, name, subsiteID := "''", "''", "NULL::bigint"
 	if actor.Admin {
 		email = "COALESCE(u.email, '')"
 		name = "COALESCE(u.username, '')"
+		subsiteID = "t.subsite_id"
 	}
-	return `SELECT t.id, t.user_id, t.subject, t.contact, t.category, t.priority, t.status,
+	return `SELECT t.id, t.user_id, ` + subsiteID + `, t.subject, t.contact, t.category, t.priority, t.status,
 		t.assignee_id, COALESCE(a.username, ''), ` + name + `, ` + email + `,
 		t.created_at, t.updated_at, t.last_message_at, t.last_message_preview,
 		CASE WHEN t.last_message_id > t.` + ticketUnreadCursor(actor) + ` THEN (SELECT COUNT(*) FROM support_ticket_messages m WHERE ` + ticketUnread(actor) + `) ELSE 0 END, t.last_message_id
@@ -106,13 +107,36 @@ func ticketSelect(actor service.TicketActor) string {
 
 func scanTicket(row ticketScanner) (*service.Ticket, error) {
 	t := &service.Ticket{}
-	err := row.Scan(&t.ID, &t.UserID, &t.Subject, &t.Contact, &t.Category, &t.Priority, &t.Status,
+	var subsiteID sql.NullInt64
+	err := row.Scan(&t.ID, &t.UserID, &subsiteID, &t.Subject, &t.Contact, &t.Category, &t.Priority, &t.Status,
 		&t.AssigneeID, &t.AssigneeName, &t.UserName, &t.UserEmail, &t.CreatedAt, &t.UpdatedAt,
 		&t.LastMessageAt, &t.LastMessagePreview, &t.UnreadCount, &t.LastMessageID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTicketNotFound
 	}
+	if subsiteID.Valid && subsiteID.Int64 > 0 {
+		v := subsiteID.Int64
+		t.SubsiteID = &v
+	}
 	return t, err
+}
+
+func ticketAdminTenantClause(actor service.TicketActor, scope string, subsiteID *int64, args *[]any) string {
+	if !actor.Admin {
+		return ""
+	}
+	if subsiteID != nil && *subsiteID > 0 {
+		*args = append(*args, *subsiteID)
+		return fmt.Sprintf("t.subsite_id = $%d", len(*args))
+	}
+	switch scope {
+	case "main":
+		return "t.subsite_id IS NULL"
+	case "subsite":
+		return "t.subsite_id IS NOT NULL"
+	default:
+		return ""
+	}
 }
 
 func (r *ticketRepository) List(ctx context.Context, actor service.TicketActor, filter service.TicketFilter) ([]service.Ticket, int64, error) {
@@ -122,6 +146,9 @@ func (r *ticketRepository) List(ctx context.Context, actor service.TicketActor, 
 func (r *ticketRepository) listWithMode(ctx context.Context, actor service.TicketActor, filter service.TicketFilter, parallel bool) ([]service.Ticket, int64, error) {
 	args := []any{}
 	where := []string{ticketScope(actor, &args)}
+	if tenantClause := ticketAdminTenantClause(actor, filter.Scope, filter.SubsiteID, &args); tenantClause != "" {
+		where = append(where, tenantClause)
+	}
 	needsUserJoin := false
 	for _, f := range []struct{ column, value string }{{"status", filter.Status}, {"priority", filter.Priority}, {"category", filter.Category}} {
 		if f.column == "status" && f.value == "active" {
@@ -211,8 +238,16 @@ func (r *ticketRepository) listWithMode(ctx context.Context, actor service.Ticke
 }
 
 func (r *ticketRepository) Stats(ctx context.Context, actor service.TicketActor) (*service.TicketStats, error) {
+	return r.StatsWithFilter(ctx, actor, service.TicketStatsFilter{})
+}
+
+func (r *ticketRepository) StatsWithFilter(ctx context.Context, actor service.TicketActor, filter service.TicketStatsFilter) (*service.TicketStats, error) {
 	args := []any{}
-	where := ticketScope(actor, &args)
+	whereParts := []string{ticketScope(actor, &args)}
+	if tenantClause := ticketAdminTenantClause(actor, filter.Scope, filter.SubsiteID, &args); tenantClause != "" {
+		whereParts = append(whereParts, tenantClause)
+	}
+	where := strings.Join(whereParts, " AND ")
 	s := &service.TicketStats{CanCreate: true}
 	if actor.Admin {
 		err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),

@@ -77,6 +77,8 @@ type (
 	TicketStats                 = ticket.TicketStats
 	TicketActor                 = ticket.TicketActor
 	TicketFilter                = ticket.TicketFilter
+	TicketStatsFilter           = ticket.TicketStatsFilter
+	ScopedTicketStatsRepository = ticket.ScopedTicketStatsRepository
 	CreateTicketInput           = ticket.CreateTicketInput
 	AdminCreateTicketInput      = ticket.AdminCreateTicketInput
 	ReplyTicketInput            = ticket.ReplyTicketInput

@@ -61,7 +61,7 @@ func ticketPostgres(t *testing.T) (*sql.DB, *service.TicketService, context.Cont
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.ExecContext(ctx, `CREATE TABLE users (
 		id BIGINT PRIMARY KEY, username TEXT, email TEXT NOT NULL, balance NUMERIC(20,8) NOT NULL DEFAULT 100,
-		status TEXT NOT NULL DEFAULT 'active', role TEXT NOT NULL DEFAULT 'user', deleted_at TIMESTAMPTZ,
+		status TEXT NOT NULL DEFAULT 'active', role TEXT NOT NULL DEFAULT 'user', subsite_id BIGINT NULL, deleted_at TIMESTAMPTZ,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp());
 		CREATE TABLE settings (id BIGSERIAL PRIMARY KEY, key VARCHAR(100) UNIQUE NOT NULL, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 		INSERT INTO users (id,username,email) SELECT n, 'user' || n, 'user' || n || '@example.test' FROM generate_series(1,30) n;
@@ -75,6 +75,8 @@ func ticketPostgres(t *testing.T) (*sql.DB, *service.TicketService, context.Cont
 			require.NoError(t, err)
 		}
 	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS subsite_id BIGINT NULL`)
+	require.NoError(t, err)
 	repo := NewTicketRepository(db)
 	return db, service.NewTicketService(repo, &ticketPostgresUsers{db: db}), ctx
 }

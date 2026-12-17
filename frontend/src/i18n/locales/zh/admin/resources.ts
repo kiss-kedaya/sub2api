@@ -615,6 +615,30 @@ export default {
       failedToLoadUsages: '加载使用记录失败'
     },
 
+    // Admin Support Tickets (main-site vs subsite isolation)
+    tickets: {
+      scopeTabs: {
+        main: '主站工单',
+        subsite: '分站工单',
+      },
+      scopeHintMain: '仅展示主站用户工单，已与分站工单隔离',
+      scopeHintSubsite: '仅展示各分站客户工单，默认锁定回复防止误发主站联系方式',
+      allSubsites: '全部分站',
+      searchSubsitePlaceholder: '筛选分站...',
+      subsiteBadgePrefix: '分站',
+      subsiteOwnerLabel: '所属分站',
+      subsiteBannerTitle: '该工单归属分站「{name}」',
+      subsiteBannerDesc: '正常由分站长自行处理。请勿发送主站客服 QQ、微信或群号等联系方式，避免破坏分站隔离。',
+      subsiteReplyLockedTitle: '已锁定回复（分站工单防误发保护）',
+      subsiteReplyLockedDesc: '默认仅可查看，如需以平台管理员身份介入处理，请先手动解锁。',
+      subsiteReplyUnlock: '解锁并介入回复',
+      subsiteReplyUnlockedNotice: '已解锁：正在回复分站「{name}」工单，发送前请确认不含主站联系方式',
+      subsiteReplyRelock: '重新锁定',
+      proactiveSubsiteBadge: '分站 #{id}',
+      proactiveSubsiteWarning: '注意：该用户归属分站 #{id}，发送后会投递给该分站客户，请勿附带主站联系方式。',
+      emptySubsite: '当前筛选条件下暂无分站工单',
+    },
+
     // Usage Records
     usage,
 
