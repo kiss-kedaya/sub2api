@@ -1127,6 +1127,35 @@ func (h *SubsiteAdminHandler) ListGroups(c *gin.Context) {
 	})
 }
 
+// ListGroupToggleHistory GET /api/v1/subsite-admin/groups/toggle-history
+func (h *SubsiteAdminHandler) ListGroupToggleHistory(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	items, pageRes, err := h.consoleSvc.ListOwnerGroupToggleHistory(
+		c.Request.Context(),
+		subsite,
+		service.SubsiteGroupToggleHistoryFilter{
+			Action:           strings.TrimSpace(c.Query("action")),
+			Search:           strings.TrimSpace(c.Query("search")),
+			PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
+		},
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	var total int64
+	if pageRes != nil {
+		total = pageRes.Total
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
+	response.Paginated(c, items, total, page, pageSize)
+}
+
 // GetGroupAutoSyncRule GET /api/v1/subsite-admin/groups/auto-sync-rule
 func (h *SubsiteAdminHandler) GetGroupAutoSyncRule(c *gin.Context) {
 	subsite, _, ok := h.requireSubsite(c)

@@ -853,6 +853,7 @@ type SubsiteRepository interface {
 	ListGroupConfigsBySubsiteID(ctx context.Context, subsiteID int64) ([]SubsiteGroupConfig, error)
 	ListEnabledGroupConfigsBySubsiteID(ctx context.Context, subsiteID int64) ([]SubsiteGroupConfig, error)
 	DeleteGroupConfig(ctx context.Context, subsiteID, groupID int64) error
+	ListSubsiteGroupToggleHistory(ctx context.Context, subsiteID int64, filter SubsiteGroupToggleHistoryFilter) ([]SubsiteGroupToggleHistoryEntry, *pagination.PaginationResult, error)
 
 	UpsertUserGroupRate(ctx context.Context, rate *SubsiteUserGroupRate) error
 	GetUserGroupRate(ctx context.Context, subsiteID, userID, groupID int64) (*SubsiteUserGroupRate, error)

@@ -674,6 +674,27 @@ export default {
       moveUpAria: '上移 {name}',
       moveDownAria: '下移 {name}',
       saveSuccess: '分组排序已保存'
+    },
+    toggleHistory: {
+      button: '上架/下架记录',
+      modalTitle: '分组上架/下架记录',
+      modalHint: '记录本分站分组公开上架与隐藏下架的时间，按时间倒序展示。',
+      searchPlaceholder: '搜索分组名称或 ID...',
+      clearSearch: '清空搜索',
+      filters: {
+        all: '全部',
+        listed: '上架',
+        unlisted: '下架'
+      },
+      actions: {
+        listed: '上架',
+        unlisted: '下架'
+      },
+      noGroup: '未知分组',
+      empty: '暂无上架/下架记录',
+      emptyFiltered: '当前筛选条件下没有匹配的记录',
+      loadError: '加载上架/下架记录失败',
+      retry: '重试'
     }
   },
   users: {

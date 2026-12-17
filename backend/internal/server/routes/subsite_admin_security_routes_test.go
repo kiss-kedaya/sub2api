@@ -72,6 +72,10 @@ func (r *routeTestSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ 
 	return nil, nil
 }
 
+func (r *routeTestSubsiteRepo) ListSubsiteGroupToggleHistory(_ context.Context, _ int64, _ service.SubsiteGroupToggleHistoryFilter) ([]service.SubsiteGroupToggleHistoryEntry, *pagination.PaginationResult, error) {
+	return []service.SubsiteGroupToggleHistoryEntry{}, &pagination.PaginationResult{}, nil
+}
+
 func (r *routeTestSubsiteRepo) ListCommissionLedger(_ context.Context, _ int64, _ service.SubsiteLedgerFilter) ([]service.SubsiteCommissionLedgerEntry, *pagination.PaginationResult, error) {
 	return nil, &pagination.PaginationResult{}, nil
 }
@@ -487,6 +491,7 @@ func TestSubsiteAdminRoutes_HeavyRateLimiterCoversAggregationAndDomainProbes(t *
 		{http.MethodGet, "/api/v1/subsite-admin/orders"},
 		{http.MethodGet, "/api/v1/subsite-admin/commission-ledger"},
 		{http.MethodGet, "/api/v1/subsite-admin/audit-logs"},
+		{http.MethodGet, "/api/v1/subsite-admin/groups/toggle-history"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/wildcard"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns"},
 		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-cname"},
