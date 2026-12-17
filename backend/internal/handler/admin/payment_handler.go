@@ -208,6 +208,7 @@ type AdminPaymentOrderResult struct {
 	RefundRejectedAt     *time.Time `json:"refund_rejected_at,omitempty"`
 	RefundRejectReason   *string    `json:"refund_reject_reason,omitempty"`
 	ActiveRequestAuditID int64      `json:"active_refund_request_audit_id,omitempty"`
+	HeldBalanceAmount    float64    `json:"held_balance_amount,omitempty"`
 	RefundReason         *string    `json:"refund_reason,omitempty"`
 	RefundAt             *time.Time `json:"refund_at,omitempty"`
 	ForceRefund          bool       `json:"force_refund,omitempty"`
@@ -299,6 +300,7 @@ func sanitizeAdminPaymentOrderForResponseWithMeta(order *service.PaymentOrder, m
 		res.RefundRejectedAt = meta.RefundRejectedAt
 		res.RefundRejectReason = meta.RefundRejectReason
 		res.ActiveRequestAuditID = meta.ActiveRequestAuditID
+		res.HeldBalanceAmount = meta.HeldBalanceAmount
 	} else if (order.Status == service.OrderStatusPartiallyRefunded || order.Status == service.OrderStatusRefunded) && order.RefundAmount > 0 {
 		res.SettledRefundAmount = order.RefundAmount
 		res.RefundDecision = "approved"

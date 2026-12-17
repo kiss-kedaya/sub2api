@@ -762,4 +762,28 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     expect(csvText).toContain('SUB-EXPORT-8000')
     wrapper.unmount()
   })
+
+  it('blocks balance-order refund request submission when requested amount exceeds customer available balance', async () => {
+    apiMock.getOrder.mockResolvedValueOnce({
+      order: sampleOrders[0], // balance order, amount=14
+      user_balance: 5,
+      auditLogs: [],
+    })
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="request-refund-order-701"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="refund-request-reason-input"]').setValue('Insufficient balance test')
+    expect(wrapper.find('[data-testid="refund-request-insufficient-balance-alert"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="refund-request-submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.get('[data-testid="refund-request-amount-input"]').setValue('5')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="refund-request-insufficient-balance-alert"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="refund-request-submit-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    wrapper.unmount()
+  })
 })

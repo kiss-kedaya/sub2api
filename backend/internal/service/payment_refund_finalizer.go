@@ -184,14 +184,14 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 			return nil, err
 		}
 	}
-	result, err := s.markRefundOkTx(txCtx, tx.Client(), p)
+	result, heldSync, err := s.markRefundOkTx(txCtx, tx.Client(), p)
 	if err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund finalization: %w", err)
 	}
-	s.runRefundSuccessPostCommit(ctx, p, balanceMutation)
+	s.runRefundSuccessPostCommit(ctx, p, balanceMutation, heldSync)
 	return result, nil
 }
 
@@ -294,7 +294,10 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 		return nil, err
 	}
 
-	var releasedBalance LedgerBalanceResult
+	var (
+		releasedBalance LedgerBalanceResult
+		heldReleased    float64
+	)
 	if releaseRetained {
 		if plan.DeductionType == payment.DeductionTypeBalance && plan.BalanceToDeduct > 0 {
 			releasedBalance, err = s.ledger().CreditBalanceAdjustment(txCtx, o.UserID, plan.BalanceToDeduct, "payment-refund-failed-release")
@@ -314,6 +317,14 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 					return nil, fmt.Errorf("release retained refund subscription: %w", err)
 				}
 			}
+		}
+	}
+	if o != nil && o.OrderType == payment.OrderTypeBalance {
+		if heldDec := normalizeRefundHoldDecimal(pendingDetail.HeldBalanceAmount); heldDec.IsPositive() {
+			if err = releaseUserHeldBalanceForRefundTx(txCtx, tx.Client(), o.UserID, heldDec); err != nil {
+				return nil, fmt.Errorf("release held refund balance on async failure: %w", err)
+			}
+			heldReleased, _ = heldDec.Float64()
 		}
 	}
 
@@ -346,6 +357,9 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 		"subscriptionDaysReleased": subscriptionDaysReleased,
 		"providerFailed":           true,
 	}
+	if heldReleased > 0 {
+		failPayload["heldBalanceReleased"] = heldReleased
+	}
 	if releaseRetained && plan.SubscriptionRevoked {
 		failPayload["subscriptionRestored"] = true
 	}
@@ -374,8 +388,20 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund failure finalization: %w", err)
 	}
+	var postSteps []LedgerPostCommitStep
 	if releasedBalance.AppliedDelta != 0 {
-		s.ledger().RunPostCommitSettlement(ctx, releasedBalance.PostCommitSyncStep(s.ledger(), "refund-failed-balance-release-sync"))
+		postSteps = append(postSteps, releasedBalance.PostCommitSyncStep(s.ledger(), "refund-failed-balance-release-sync"))
+	}
+	if heldReleased > 0 && o != nil {
+		heldSync := LedgerBalanceResult{
+			UserID:       o.UserID,
+			AppliedDelta: heldReleased,
+			EventID:      newLiveBalanceAdjustmentEventID("payment-refund-failed-held-release"),
+		}
+		postSteps = append(postSteps, heldSync.PostCommitSyncStep(s.ledger(), "refund-failed-held-balance-release-sync"))
+	}
+	if len(postSteps) > 0 {
+		s.ledger().RunPostCommitSettlement(ctx, postSteps...)
 	}
 	return &RefundResult{Success: false, Warning: "gateway refund failed: " + psErrMsg(gErr)}, nil
 }
@@ -388,6 +414,9 @@ type refundPendingAuditDetail struct {
 	PriorRefundedAmount    float64 `json:"priorRefundedAmount"`
 	DeductionState         string  `json:"deductionState"`
 	BalanceDeducted        float64 `json:"balanceDeducted"`
+	HeldBalanceAmount      float64 `json:"heldBalanceAmount"`
+	HeldBalanceToConsume   float64 `json:"heldBalanceToConsume"`
+	HeldBalanceToRelease   float64 `json:"heldBalanceToRelease"`
 	SubDaysDeducted        int     `json:"subDaysDeducted"`
 	SubscriptionID         int64   `json:"subscriptionID"`
 	SubscriptionRevoked    bool    `json:"subscriptionRevoked"`
@@ -398,10 +427,38 @@ type refundPendingAuditDetail struct {
 
 const refundDeductionStateRetained = "retained"
 
+func (d refundPendingAuditDetail) applyHeldBalance(p *RefundPlan) {
+	if p == nil {
+		return
+	}
+	held := normalizeRefundHoldAmount(d.HeldBalanceAmount)
+	if held <= 0 {
+		p.HeldBalanceAmount = 0
+		p.HeldBalanceToConsume = 0
+		p.HeldBalanceToRelease = 0
+		return
+	}
+	consume := normalizeRefundHoldAmount(d.HeldBalanceToConsume)
+	release := normalizeRefundHoldAmount(d.HeldBalanceToRelease)
+	if consume == 0 && release == 0 {
+		consume = normalizeRefundHoldAmount(math.Min(held, p.RefundAmount))
+		release = normalizeRefundHoldAmount(held - consume)
+	} else {
+		if consume > held {
+			consume = held
+		}
+		release = normalizeRefundHoldAmount(held - consume)
+	}
+	p.HeldBalanceAmount = held
+	p.HeldBalanceToConsume = consume
+	p.HeldBalanceToRelease = release
+}
+
 func (d refundPendingAuditDetail) applyToFinalizationPlan(p *RefundPlan) bool {
 	if d.applyRetainedDeduction(p) {
 		return false
 	}
+	d.applyHeldBalance(p)
 	if d.DeductionRollbackOK != nil && *d.DeductionRollbackOK {
 		p.BalanceToDeduct = math.Max(0, d.BalanceRolledBack)
 		p.SubDaysToDeduct = max(0, d.SubDaysRolledBack)
@@ -430,6 +487,7 @@ func (d refundPendingAuditDetail) applyRetainedDeduction(p *RefundPlan) bool {
 	p.SubDaysToDeduct = d.SubDaysDeducted
 	p.SubscriptionID = d.SubscriptionID
 	p.SubscriptionRevoked = d.SubscriptionRevoked
+	d.applyHeldBalance(p)
 	return true
 }
 
@@ -488,13 +546,30 @@ func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int6
 
 // runRefundSuccessPostCommit orchestrates all post-commit settlement steps
 // after a refund order commit succeeds through LedgerService.
-func (s *PaymentService) runRefundSuccessPostCommit(ctx context.Context, p *RefundPlan, balanceMutation LedgerBalanceResult) {
+func (s *PaymentService) runRefundSuccessPostCommit(ctx context.Context, p *RefundPlan, balanceMutations ...LedgerBalanceResult) {
 	steps := []LedgerPostCommitStep{
 		s.affiliateRebateReversalStep(p),
 		s.subsiteCommissionReversalStep(p),
 	}
-	if balanceMutation.AppliedDelta != 0 {
-		steps = append(steps, balanceMutation.PostCommitSyncStep(s.ledger(), "refund-final-balance-sync"))
+	syncedAuthForUser := false
+	for _, balanceMutation := range balanceMutations {
+		if balanceMutation.AppliedDelta != 0 {
+			steps = append(steps, balanceMutation.PostCommitSyncStep(s.ledger(), "refund-final-balance-sync"))
+			if p != nil && p.Order != nil && balanceMutation.UserID == p.Order.UserID {
+				syncedAuthForUser = true
+			}
+		}
+	}
+	if !syncedAuthForUser && p != nil && p.Order != nil && normalizeRefundHoldAmount(p.HeldBalanceAmount) > 0 {
+		uid := p.Order.UserID
+		steps = append(steps, LedgerPostCommitStep{
+			Name:    "refund-held-auth-cache-invalidate",
+			Timeout: liveBalanceAdjustmentTimeout,
+			Run: func(invCtx context.Context) error {
+				s.ledger().InvalidateUserAuthCache(invCtx, uid)
+				return nil
+			},
+		})
 	}
 	s.ledger().RunPostCommitSettlement(ctx, steps...)
 }

@@ -22,6 +22,7 @@ export default {
   },
   todaySpent: 'Used today',
   frozenAmount: 'Frozen',
+  frozenAmountHint: 'Includes balance frozen for pending refund requests or in-flight async tasks; automatically released if rejected or cancelled.',
   bonusAmount: 'Bonus',
   balanceExhausted: 'Your balance has run out.',
   balanceHealthy: 'Balance is active and ready for API calls.',

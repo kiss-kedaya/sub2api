@@ -70,6 +70,8 @@
                   <span
                     v-if="frozenBalance > 0"
                     class="text-xs tabular-nums text-warning"
+                    :title="t('billing.frozenAmountHint')"
+                    data-testid="billing-frozen-balance"
                   >
                     {{ t('billing.frozenAmount') }} {{ formatMoney(frozenBalance) }}
                   </span>
@@ -1018,7 +1020,14 @@
 
     <!-- Refund Dialog -->
     <BaseDialog :show="!!refundTarget" :title="t('payment.orders.requestRefund')" @close="refundTarget = null">
-      <div v-if="refundTarget" class="space-y-4">
+      <div v-if="refundTarget" class="space-y-4" data-testid="user-refund-request-dialog">
+        <UAlert
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-lock"
+          :description="t('payment.orders.refundFreezeNotice')"
+          data-testid="user-refund-freeze-notice"
+        />
         <div class="rounded-xl bg-muted p-4 ring ring-default">
           <div class="flex justify-between text-sm">
             <span class="text-muted">{{ t('payment.orders.orderId') }}</span>
@@ -1028,7 +1037,19 @@
             <span class="text-muted">{{ t('payment.orders.amount') }}</span>
             <span class="tabular-nums text-highlighted">${{ Number(refundTarget.amount ?? 0).toFixed(2) }}</span>
           </div>
+          <div class="mt-2 flex justify-between text-sm">
+            <span class="text-muted">{{ t('payment.orders.refundAvailableBalance') }}</span>
+            <span class="tabular-nums text-highlighted" data-testid="user-refund-available-balance">{{ formatMoney(availableBalance) }}</span>
+          </div>
         </div>
+        <UAlert
+          v-if="refundBalanceInsufficient"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-ban"
+          :description="t('payment.orders.refundBalanceInsufficient', { required: formatMoney(Number(refundTarget.amount ?? 0)), available: formatMoney(availableBalance) })"
+          data-testid="user-refund-insufficient-balance-alert"
+        />
         <UFormField :label="t('payment.refundReason')">
           <UTextarea v-model="refundReason" :rows="3" class="w-full" :ui="{ base: 'rounded-xl' }" :placeholder="t('payment.refundReasonPlaceholder')" />
         </UFormField>
@@ -1036,7 +1057,7 @@
       <template #footer>
         <div class="flex flex-wrap justify-end gap-3">
           <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="refundTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
+          <UButton class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading || !refundReason.trim() || refundBalanceInsufficient" data-testid="user-refund-submit-btn" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -1268,6 +1289,12 @@ const detailOrder = ref<PaymentOrder | null>(null)
 const cancelTargetId = ref<number | null>(null)
 const refundTarget = ref<PaymentOrder | null>(null)
 const refundReason = ref('')
+const refundBalanceInsufficient = computed(() => {
+  if (!refundTarget.value) return false
+  if (refundTarget.value.order_type !== 'balance') return false
+  const required = Number(refundTarget.value.amount ?? 0)
+  return Number.isFinite(required) && required > 0 && availableBalance.value + 1e-6 < required
+})
 
 const cryptoDeposits = ref<DepositRecord[]>(cachedCryptoDeposits ?? [])
 const redeemItems = ref<RedeemHistoryItem[]>(cachedRedeem?.items ?? [])
@@ -2059,7 +2086,7 @@ function openRefundDialog(order: PaymentOrder) {
 }
 
 async function confirmRefund() {
-  if (!refundTarget.value || !refundReason.value.trim() || typeof paymentAPI.requestRefund !== 'function') return
+  if (!refundTarget.value || !refundReason.value.trim() || refundBalanceInsufficient.value || typeof paymentAPI.requestRefund !== 'function') return
   actionLoading.value = true
   try {
     await paymentAPI.requestRefund(refundTarget.value.id, { reason: refundReason.value.trim() })
@@ -2071,6 +2098,7 @@ async function confirmRefund() {
     await Promise.all([
       fetchOrdersPage(),
       fetchLedgerOrders(),
+      authStore.refreshUser?.({ force: true, bypassInflight: true }),
     ])
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))

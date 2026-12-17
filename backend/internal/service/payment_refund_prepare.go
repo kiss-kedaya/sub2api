@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
+	"github.com/shopspring/decimal"
 )
 
 type refundPrepareSnapshot struct {
@@ -25,6 +26,7 @@ type refundPrepareSnapshot struct {
 	HasActiveMarker          bool
 	ActiveRequestAuditID     int64
 	RequireRequestAuditMatch bool
+	HeldBalanceAmount        float64
 }
 
 // loadRefundPrepareSnapshot reads the order row, settled refund history, active
@@ -90,6 +92,9 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, exp
 				snap.PriorRefunded = activeReq.PriorRefundedAmount
 			}
 			snap.ActiveRequestAuditID = activeReq.AuditID
+			if o.OrderType == payment.OrderTypeBalance && activeReq.HeldBalanceAmount > 0 {
+				snap.HeldBalanceAmount = normalizeRefundHoldAmount(activeReq.HeldBalanceAmount)
+			}
 		}
 		snap.RequireRequestAuditMatch = true
 	case OrderStatusRefundFailed:
@@ -108,6 +113,9 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, exp
 		snap.HasActiveMarker = hasActiveMarker
 		if hasActiveMarker && activeMarker.PriorRefundedAmount > snap.PriorRefunded {
 			snap.PriorRefunded = activeMarker.PriorRefundedAmount
+		}
+		if hasActiveMarker && o.OrderType == payment.OrderTypeBalance && activeMarker.HeldBalanceAmount > 0 {
+			snap.HeldBalanceAmount = normalizeRefundHoldAmount(activeMarker.HeldBalanceAmount)
 		}
 	}
 	return snap, nil
@@ -153,7 +161,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	hasActiveMarker := snap.HasActiveMarker
 	activeRequestAuditID := snap.ActiveRequestAuditID
 	requireRequestAuditMatch := snap.RequireRequestAuditMatch
-	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.SubDaysDeducted > 0) && !deduct {
+	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.HeldBalanceAmount > 0 || activeMarker.SubDaysDeducted > 0) && !deduct {
 		return nil, nil, infraerrors.Conflict("REFUND_RETRY_DEDUCTION_REQUIRED", "previous attempt still holds a retained deduction; retry with deduction enabled to settle or release it")
 	}
 	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
@@ -187,6 +195,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		ActiveRequestAuditID:     activeRequestAuditID,
 		ExpectedRequestAuditID:   expectedAuditID,
 		RequireRequestAuditMatch: requireRequestAuditMatch,
+		HeldBalanceAmount:        normalizeRefundHoldAmount(snap.HeldBalanceAmount),
 		GatewayAmount:            ga,
 		Reason:                   rr,
 		Force:                    force,
@@ -199,6 +208,10 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		// without deducting balance or revoking subscriptions.
 		p.DeductBalance = false
 		p.DeductionType = payment.DeductionTypeNone
+		if p.HeldBalanceAmount > 0 {
+			p.HeldBalanceToConsume = 0
+			p.HeldBalanceToRelease = p.HeldBalanceAmount
+		}
 	} else if deduct {
 		er, dedErr := s.prepDeductWithSnapshot(ctx, o, p, force, snap)
 		if dedErr != nil {
@@ -207,6 +220,11 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		if er != nil {
 			return nil, er, nil
 		}
+	} else if p.HeldBalanceAmount > 0 {
+		// No balance deduction requested: release the entire held amount back to
+		// users.balance once the refund succeeds.
+		p.HeldBalanceToConsume = 0
+		p.HeldBalanceToRelease = p.HeldBalanceAmount
 	}
 	return p, nil, nil
 }
@@ -262,11 +280,44 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 		return nil, nil
 	}
 	p.DeductionType = payment.DeductionTypeBalance
+	held := normalizeRefundHoldAmount(p.HeldBalanceAmount)
+	if held == 0 && snap != nil && snap.HeldBalanceAmount > 0 {
+		held = normalizeRefundHoldAmount(snap.HeldBalanceAmount)
+	}
+	if held == 0 && hasActiveMarker && activeMarker.HeldBalanceAmount > 0 {
+		held = normalizeRefundHoldAmount(activeMarker.HeldBalanceAmount)
+	}
+	if held > 0 {
+		heldDec := normalizeRefundHoldDecimal(held)
+		refundDec := normalizeRefundHoldDecimal(p.RefundAmount)
+		consumeDec := refundDec
+		if heldDec.LessThan(consumeDec) {
+			consumeDec = heldDec
+		}
+		releaseDec := heldDec.Sub(consumeDec).Round(8)
+		if releaseDec.IsNegative() {
+			releaseDec = decimal.Zero
+		}
+		p.HeldBalanceAmount, _ = heldDec.Float64()
+		p.HeldBalanceToConsume, _ = consumeDec.Float64()
+		p.HeldBalanceToRelease, _ = releaseDec.Float64()
+	} else {
+		p.HeldBalanceAmount = 0
+		p.HeldBalanceToConsume = 0
+		p.HeldBalanceToRelease = 0
+	}
 	if hasActiveMarker && activeMarker.BalanceDeducted > 0 {
 		// Previous attempt already deducted balance and failed to roll it back; retain the
 		// actually deducted amount so forced partial-balance retries match cleanly against
 		// the original installment refund/gateway amounts in ExecuteRefund.
 		p.BalanceToDeduct = activeMarker.BalanceDeducted
+		return nil, nil
+	}
+	additionalNeeded := normalizeRefundHoldAmount(p.RefundAmount - p.HeldBalanceToConsume)
+	if additionalNeeded <= 0 {
+		// Held frozen_balance completely covers this refund; no extra debit from
+		// users.balance is required even when u.Balance == 0.
+		p.BalanceToDeduct = 0
 		return nil, nil
 	}
 	u, err := s.userRepo.GetByID(ctx, o.UserID)
@@ -276,10 +327,10 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 		}
 		return nil, nil
 	}
-	if u.Balance < p.RefundAmount && !force {
+	if u.Balance < additionalNeeded && !force {
 		return &RefundResult{Success: false, Warning: "user balance is insufficient for deduction, use force", RequireForce: true}, nil
 	}
-	p.BalanceToDeduct = math.Max(0, math.Min(p.RefundAmount, u.Balance))
+	p.BalanceToDeduct = normalizeRefundHoldAmount(math.Max(0, math.Min(additionalNeeded, u.Balance)))
 	return nil, nil
 }
 

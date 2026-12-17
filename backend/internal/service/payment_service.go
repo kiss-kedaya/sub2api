@@ -138,6 +138,9 @@ type RefundPlan struct {
 	ConsumedRollbackMarker   string
 	RetainedBalanceDeducted  float64
 	RetainedSubDaysDeducted  int
+	HeldBalanceAmount        float64
+	HeldBalanceToConsume     float64
+	HeldBalanceToRelease     float64
 	GatewayAmount            float64
 	Reason                   string
 	Force                    bool

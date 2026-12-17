@@ -534,6 +534,7 @@ func (h *PaymentHandler) RequestRefund(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(subject.UserID)
 	response.Success(c, gin.H{"message": "refund requested"})
 }
 
