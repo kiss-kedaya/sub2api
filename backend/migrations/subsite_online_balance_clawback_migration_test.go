@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubsiteOnlineBalanceClawbackMigration(t *testing.T) {
-	const name = "493_subsite_online_balance_clawback.sql"
+	const name = "494_subsite_online_balance_clawback.sql"
 	content, err := FS.ReadFile(name)
 	require.NoError(t, err)
 
