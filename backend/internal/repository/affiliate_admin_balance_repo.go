@@ -66,6 +66,31 @@ WHERE used_by = $1
   AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'invoice_fee_refund:%'
   AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'subsite:%'
   AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'refund:%'`
+
+	// inviteeEligibleAdminBalanceNetSQL computes an invitee's live signed net
+	// main-site admin_balance principal (+add/+set-up / -subtract/-set-down),
+	// excluding all payment/crypto/invoice/subsite/billing-refund shadow rows.
+	// Used inside AccrueAdminBalanceRebate under advisory lock to defeat
+	// out-of-order concurrent add + immediate subtract races.
+	inviteeEligibleAdminBalanceNetSQL = `
+SELECT COALESCE(SUM(value), 0)::text
+FROM redeem_codes
+WHERE used_by = $1
+  AND status = 'used'
+  AND subsite_id IS NULL
+  AND type = 'admin_balance'
+  AND LOWER(BTRIM(COALESCE(code, ''))) NOT LIKE 'pay-%'
+  AND LOWER(BTRIM(COALESCE(code, ''))) NOT LIKE 'crypto-%'
+  AND LOWER(BTRIM(COALESCE(code_prefix, ''))) NOT LIKE 'pay-%'
+  AND LOWER(BTRIM(COALESCE(code_prefix, ''))) NOT LIKE 'crypto-%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'crypto_deposit:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'crypto:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'payment:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'payment_order:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'invoice_fee:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'invoice_fee_refund:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'subsite:%'
+  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'refund:%'`
 )
 
 var errAdminBalanceRebateDuplicate = errors.New("admin balance rebate operation already recorded")
@@ -121,6 +146,158 @@ func scaleAffiliateShareByPart(total, part, whole decimal.Decimal) decimal.Decim
 		return total
 	}
 	return decimal.Min(total, total.Mul(part).Div(whole).Truncate(8))
+}
+
+// queryInviteeActiveAdminBalanceAccrualsTx loads all active (unreversed)
+// ADMIN_BALANCE_REBATE_APPLIED audit rows for inviteeUserID via strictly indexed
+// lookups: (1) redeem_codes positive admin_balance IDs ('admin_balance:<id>')
+// and (2) null-order user_affiliate_ledger accrue IDs ('admin_balance:ledger:<id>')
+// for backward compatibility with any legacy ledger-keyed rows.
+func queryInviteeActiveAdminBalanceAccrualsTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	inviteeUserID int64,
+	excludeAuditID int64,
+) ([]activeAdminBalanceAccrualRow, error) {
+	seen := make(map[string]struct{})
+	var orderIDs []string
+	addOrderID := func(oid string) {
+		if oid == "" {
+			return
+		}
+		if _, exists := seen[oid]; exists {
+			return
+		}
+		seen[oid] = struct{}{}
+		orderIDs = append(orderIDs, oid)
+	}
+
+	adjRows, adjErr := tx.QueryContext(ctx, `
+SELECT id
+FROM redeem_codes
+WHERE used_by = $1
+  AND status = 'used'
+  AND subsite_id IS NULL
+  AND type = 'admin_balance'
+  AND value > 0
+ORDER BY id DESC`, inviteeUserID)
+	if adjErr != nil {
+		return nil, fmt.Errorf("query invitee admin balance adjustments: %w", adjErr)
+	}
+	for adjRows.Next() {
+		var id int64
+		if scanErr := adjRows.Scan(&id); scanErr != nil {
+			_ = adjRows.Close()
+			return nil, fmt.Errorf("scan invitee admin balance adjustment id: %w", scanErr)
+		}
+		if id > 0 {
+			addOrderID(service.FormatAdminBalanceRebateSourceRef(id))
+		}
+	}
+	if rErr := adjRows.Err(); rErr != nil {
+		_ = adjRows.Close()
+		return nil, fmt.Errorf("iterate invitee admin balance adjustments: %w", rErr)
+	}
+	if closeErr := adjRows.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close invitee admin balance adjustment rows: %w", closeErr)
+	}
+
+	// Defensive compatibility: also include any legacy ledger-keyed rows
+	// ('admin_balance:ledger:<ual.id>') via indexed user_affiliates -> user_affiliate_ledger.
+	legRows, legErr := tx.QueryContext(ctx, `
+SELECT ual.id
+FROM user_affiliates ua
+JOIN user_affiliate_ledger ual
+  ON ual.user_id = ua.inviter_id
+ AND ual.source_user_id = ua.user_id
+ AND ual.action = 'accrue'
+ AND ual.source_order_id IS NULL
+WHERE ua.user_id = $1
+ORDER BY ual.id DESC`, inviteeUserID)
+	if legErr != nil {
+		return nil, fmt.Errorf("query invitee legacy admin balance ledger ids: %w", legErr)
+	}
+	for legRows.Next() {
+		var lid int64
+		if scanErr := legRows.Scan(&lid); scanErr != nil {
+			_ = legRows.Close()
+			return nil, fmt.Errorf("scan invitee legacy admin balance ledger id: %w", scanErr)
+		}
+		if lid > 0 {
+			addOrderID(fmt.Sprintf("admin_balance:ledger:%d", lid))
+		}
+	}
+	if rErr := legRows.Err(); rErr != nil {
+		_ = legRows.Close()
+		return nil, fmt.Errorf("iterate invitee legacy admin balance ledger ids: %w", rErr)
+	}
+	if closeErr := legRows.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close invitee legacy admin balance ledger rows: %w", closeErr)
+	}
+
+	if len(orderIDs) == 0 {
+		return nil, nil
+	}
+
+	audRows, audErr := tx.QueryContext(ctx, `
+SELECT id, order_id, detail
+FROM payment_audit_logs
+WHERE order_id = ANY($1)
+  AND action = $2
+ORDER BY id DESC`, pq.Array(orderIDs), service.AdminBalanceRebateAuditActionApplied)
+	if audErr != nil {
+		return nil, fmt.Errorf("query admin balance rebate accruals: %w", audErr)
+	}
+	var active []activeAdminBalanceAccrualRow
+	for audRows.Next() {
+		var (
+			auditID int64
+			orderID string
+			raw     string
+		)
+		if scanErr := audRows.Scan(&auditID, &orderID, &raw); scanErr != nil {
+			_ = audRows.Close()
+			return nil, fmt.Errorf("scan admin balance rebate accrual: %w", scanErr)
+		}
+		if excludeAuditID > 0 && auditID == excludeAuditID {
+			continue
+		}
+		var parsed adminBalanceRebateAuditDetail
+		if uErr := json.Unmarshal([]byte(raw), &parsed); uErr != nil {
+			continue
+		}
+		if parsed.InviteeUserID != inviteeUserID || parsed.InviterID <= 0 {
+			continue
+		}
+		prin := parseAffiliateDecimal(parsed.PrincipalAmount)
+		reb := parseAffiliateDecimal(parsed.RebateAmount)
+		revPrin := parseAffiliateDecimal(parsed.ReversedPrincipal)
+		revReb := parseAffiliateDecimal(parsed.ReversedRebate)
+		if !prin.Sub(revPrin).IsPositive() || !reb.Sub(revReb).IsPositive() {
+			continue
+		}
+		active = append(active, activeAdminBalanceAccrualRow{
+			auditID:           auditID,
+			orderID:           orderID,
+			detail:            parsed,
+			principal:         prin,
+			rebate:            reb,
+			ownerComm:         parseAffiliateDecimal(parsed.OwnerCommissionDeducted),
+			ownerBal:          parseAffiliateDecimal(parsed.OwnerBalanceDeducted),
+			reversedPrincipal: revPrin,
+			reversedRebate:    revReb,
+			reversedOwnerComm: parseAffiliateDecimal(parsed.ReversedOwnerCommission),
+			reversedOwnerBal:  parseAffiliateDecimal(parsed.ReversedOwnerBalance),
+		})
+	}
+	if rErr := audRows.Err(); rErr != nil {
+		_ = audRows.Close()
+		return nil, fmt.Errorf("iterate admin balance rebate accruals: %w", rErr)
+	}
+	if closeErr := audRows.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close admin balance rebate accrual rows: %w", closeErr)
+	}
+	return active, nil
 }
 
 // AccrueAdminBalanceRebate atomically accrues an invitee's affiliate rebate for
@@ -225,6 +402,42 @@ RETURNING id`,
 				return fmt.Errorf("mark admin balance rebate skipped: %w", uErr)
 			}
 			return nil
+		}
+
+		// Step 1b (Anti-race net admin_balance headroom cap under advisory lock):
+		// Even if a concurrent subtract / downward set committed before this post-commit
+		// accrual ran, clamp against the invitee's live positive net admin_balance minus
+		// already-active unreversed admin_balance rebated principal so revoked principal
+		// can NEVER earn a zero-retention rebate.
+		inviteeNetAdminCash, netErr := querySingleAffiliateDecimalText(txCtx, txClient, inviteeEligibleAdminBalanceNetSQL, input.InviteeUserID)
+		if netErr != nil {
+			return fmt.Errorf("query invitee live net admin_balance: %w", netErr)
+		}
+		if !inviteeNetAdminCash.IsPositive() {
+			return markSkipped("net_admin_balance_exhausted")
+		}
+		priorActiveAccruals, priorErr := queryInviteeActiveAdminBalanceAccrualsTx(txCtx, txClient, input.InviteeUserID, claimedAuditID)
+		if priorErr != nil {
+			return priorErr
+		}
+		activeRebatedPrincipal := decimal.Zero
+		for _, priorRow := range priorActiveAccruals {
+			remPrin := priorRow.principal.Sub(priorRow.reversedPrincipal).Truncate(8)
+			if remPrin.IsPositive() {
+				activeRebatedPrincipal = activeRebatedPrincipal.Add(remPrin).Truncate(8)
+			}
+		}
+		netHeadroom := inviteeNetAdminCash.Sub(activeRebatedPrincipal).Truncate(8)
+		if !netHeadroom.IsPositive() {
+			return markSkipped("net_admin_balance_exhausted")
+		}
+		if netHeadroom.LessThan(principalDec) {
+			platformDec = scaleAffiliateShareByPart(platformDec, netHeadroom, principalDec)
+			excessDec = scaleAffiliateShareByPart(excessDec, netHeadroom, principalDec)
+			principalDec = netHeadroom
+			if platformDec.IsZero() && excessDec.IsZero() {
+				return markSkipped("net_admin_balance_exhausted")
+			}
 		}
 
 		// Step 2: Lock inviter row (canonical lock order: user_affiliates -> subsite_wallets -> users).
@@ -650,96 +863,11 @@ func (r *affiliateRepository) ReverseAdminBalanceRebateDetailed(
 			}
 		}
 
-		// Step 2: Indexed lookup of invitee's positive admin_balance adjustment IDs.
-		adjRows, adjErr := txClient.QueryContext(txCtx, `
-SELECT id
-FROM redeem_codes
-WHERE used_by = $1
-  AND status = 'used'
-  AND subsite_id IS NULL
-  AND type = 'admin_balance'
-  AND value > 0
-ORDER BY id DESC`, inviteeUserID)
-		if adjErr != nil {
-			return fmt.Errorf("query invitee admin balance adjustments: %w", adjErr)
-		}
-		var orderIDs []string
-		for adjRows.Next() {
-			var id int64
-			if scanErr := adjRows.Scan(&id); scanErr != nil {
-				_ = adjRows.Close()
-				return fmt.Errorf("scan invitee admin balance adjustment id: %w", scanErr)
-			}
-			if id > 0 {
-				orderIDs = append(orderIDs, service.FormatAdminBalanceRebateSourceRef(id))
-			}
-		}
-		if rErr := adjRows.Err(); rErr != nil {
-			_ = adjRows.Close()
-			return fmt.Errorf("iterate invitee admin balance adjustments: %w", rErr)
-		}
-		if closeErr := adjRows.Close(); closeErr != nil {
-			return fmt.Errorf("close invitee admin balance adjustment rows: %w", closeErr)
-		}
-		if len(orderIDs) == 0 {
-			return nil
-		}
-
-		// Step 3: Indexed lookup of ADMIN_BALANCE_REBATE_APPLIED audit records by (order_id, action).
-		audRows, audErr := txClient.QueryContext(txCtx, `
-SELECT id, order_id, detail
-FROM payment_audit_logs
-WHERE order_id = ANY($1)
-  AND action = $2
-ORDER BY id DESC`, pq.Array(orderIDs), service.AdminBalanceRebateAuditActionApplied)
-		if audErr != nil {
-			return fmt.Errorf("query admin balance rebate accruals: %w", audErr)
-		}
-		var active []activeAdminBalanceAccrualRow
-		for audRows.Next() {
-			var (
-				auditID int64
-				orderID string
-				raw     string
-			)
-			if scanErr := audRows.Scan(&auditID, &orderID, &raw); scanErr != nil {
-				_ = audRows.Close()
-				return fmt.Errorf("scan admin balance rebate accrual: %w", scanErr)
-			}
-			var parsed adminBalanceRebateAuditDetail
-			if uErr := json.Unmarshal([]byte(raw), &parsed); uErr != nil {
-				continue
-			}
-			if parsed.InviteeUserID != inviteeUserID || parsed.InviterID <= 0 {
-				continue
-			}
-			prin := parseAffiliateDecimal(parsed.PrincipalAmount)
-			reb := parseAffiliateDecimal(parsed.RebateAmount)
-			revPrin := parseAffiliateDecimal(parsed.ReversedPrincipal)
-			revReb := parseAffiliateDecimal(parsed.ReversedRebate)
-			if !prin.Sub(revPrin).IsPositive() || !reb.Sub(revReb).IsPositive() {
-				continue
-			}
-			active = append(active, activeAdminBalanceAccrualRow{
-				auditID:           auditID,
-				orderID:           orderID,
-				detail:            parsed,
-				principal:         prin,
-				rebate:            reb,
-				ownerComm:         parseAffiliateDecimal(parsed.OwnerCommissionDeducted),
-				ownerBal:          parseAffiliateDecimal(parsed.OwnerBalanceDeducted),
-				reversedPrincipal: revPrin,
-				reversedRebate:    revReb,
-				reversedOwnerComm: parseAffiliateDecimal(parsed.ReversedOwnerCommission),
-				reversedOwnerBal:  parseAffiliateDecimal(parsed.ReversedOwnerBalance),
-			})
-		}
-		if rErr := audRows.Err(); rErr != nil {
-			_ = audRows.Close()
-			return fmt.Errorf("iterate admin balance rebate accruals: %w", rErr)
-		}
-		if closeErr := audRows.Close(); closeErr != nil {
-			return fmt.Errorf("close admin balance rebate accrual rows: %w", closeErr)
+		// Step 2 & 3: Indexed lookup of active unreversed admin_balance accruals
+		// (covers both 'admin_balance:<adjID>' and any legacy 'admin_balance:ledger:<ual.id>').
+		active, actErr := queryInviteeActiveAdminBalanceAccrualsTx(txCtx, txClient, inviteeUserID, 0)
+		if actErr != nil {
+			return actErr
 		}
 		if len(active) == 0 {
 			return nil
@@ -1167,6 +1295,7 @@ WHERE subsite_id = $4`,
 		sort.Slice(ownerIDsForBalRefund, func(i, j int) bool { return ownerIDsForBalRefund[i] < ownerIDsForBalRefund[j] })
 
 		var ownerRefundList []service.AffiliateOwnerBalanceRefund
+		refundedOwnerBalUIDs := make(map[int64]bool, len(ownerIDsForBalRefund))
 		for _, ownerUID := range ownerIDsForBalRefund {
 			balAmt := balRefundByOwner[ownerUID]
 			if !balAmt.IsPositive() {
@@ -1194,6 +1323,7 @@ RETURNING balance::double precision`,
 				if ownerUID == inviterID {
 					balanceAfter = sql.NullFloat64{Float64: nextOwnerBal, Valid: true}
 				}
+				refundedOwnerBalUIDs[ownerUID] = true
 				amtFloat, _ := balAmt.Float64()
 				ownerRefundList = append(ownerRefundList, service.AffiliateOwnerBalanceRefund{
 					OwnerUserID: ownerUID,
@@ -1206,6 +1336,18 @@ RETURNING balance::double precision`,
 			}
 			if closeErr := updOwnerRows.Close(); closeErr != nil {
 				return fmt.Errorf("close refunded subsite owner balance rows: %w", closeErr)
+			}
+		}
+
+		// Keep ledger & audit accounting strictly consistent with actual committed
+		// refunds: if a subsite owner was soft-deleted (UPDATE ... deleted_at IS NULL
+		// affected 0 rows) or wallet wasn't locked, zero that unrefunded component.
+		for i := range plan {
+			if plan[i].balRefund.IsPositive() && !refundedOwnerBalUIDs[plan[i].ownerUserID] {
+				plan[i].balRefund = decimal.Zero
+			}
+			if plan[i].commRefund.IsPositive() && (plan[i].subsiteID == nil || walletStates[*plan[i].subsiteID] == nil || !walletStates[*plan[i].subsiteID].locked) {
+				plan[i].commRefund = decimal.Zero
 			}
 		}
 

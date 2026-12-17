@@ -15,12 +15,15 @@ const (
 	// Payment audit log action constants used for zero-DDL idempotent tracking
 	// of admin-balance affiliate accruals and clawbacks (both Path 1 invitee
 	// rebates and Path 2 subsite owner offline cash-cap reconciliations).
-	AdminBalanceRebateAuditActionApplied        = "ADMIN_BALANCE_REBATE_APPLIED"
-	AdminBalanceRebateAuditActionSkipped        = "ADMIN_BALANCE_REBATE_SKIPPED"
-	AdminBalanceRebateAuditActionLedger         = "ADMIN_BALANCE_REBATE_LEDGER"
-	AdminBalanceRebateAuditActionReversed       = "ADMIN_BALANCE_REBATE_REVERSED"
-	AdminBalanceRebateAuditActionReversalLedger = "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER"
-	AdminBalanceOwnerRebateAuditActionReversed  = "ADMIN_BALANCE_OWNER_REBATE_REVERSED"
+	AdminBalanceRebateAuditActionApplied             = "ADMIN_BALANCE_REBATE_APPLIED"
+	AdminBalanceRebateAuditActionSkipped             = "ADMIN_BALANCE_REBATE_SKIPPED"
+	AdminBalanceRebateAuditActionFailed              = "ADMIN_BALANCE_REBATE_FAILED"
+	AdminBalanceRebateAuditActionLedger              = "ADMIN_BALANCE_REBATE_LEDGER"
+	AdminBalanceRebateAuditActionReversed            = "ADMIN_BALANCE_REBATE_REVERSED"
+	AdminBalanceRebateAuditActionReversalFailed      = "ADMIN_BALANCE_REBATE_REVERSAL_FAILED"
+	AdminBalanceRebateAuditActionReversalLedger      = "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER"
+	AdminBalanceOwnerRebateAuditActionReversed       = "ADMIN_BALANCE_OWNER_REBATE_REVERSED"
+	AdminBalanceOwnerRebateAuditActionReversalFailed = "ADMIN_BALANCE_OWNER_REBATE_REVERSAL_FAILED"
 )
 
 // FormatAdminBalanceRebateSourceRef returns the canonical idempotency key for
@@ -279,17 +282,20 @@ func (s *AffiliateService) AccrueInviteRebateForAdminBalance(
 	if s == nil || s.repo == nil {
 		return AffiliateRebateAccrualDetail{}, nil
 	}
-	if s.settingService != nil && !s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	if s.settingService != nil && !s.settingService.IsAffiliateAdminRechargeEnabled(moneyCtx) {
 		return AffiliateRebateAccrualDetail{}, nil
 	}
 
-	plan, err := s.planAffiliateInviteRebate(ctx, inviteeUserID, baseRechargeAmount)
+	plan, err := s.planAffiliateInviteRebate(moneyCtx, inviteeUserID, baseRechargeAmount)
 	if err != nil || !plan.eligible {
 		return AffiliateRebateAccrualDetail{}, err
 	}
 
 	if adminAccruer, ok := s.repo.(affiliateAdminBalanceAccruer); ok {
-		res, accErr := adminAccruer.AccrueAdminBalanceRebate(ctx, AffiliateAdminBalanceAccrualRepoInput{
+		res, accErr := adminAccruer.AccrueAdminBalanceRebate(moneyCtx, AffiliateAdminBalanceAccrualRepoInput{
 			AdjustmentID:         adjustmentID,
 			SourceRefID:          FormatAdminBalanceRebateSourceRef(adjustmentID),
 			InviterID:            plan.inviterID,
@@ -315,14 +321,14 @@ func (s *AffiliateService) AccrueInviteRebateForAdminBalance(
 			OwnerBalanceDeducted:    res.OwnerBalanceDeducted,
 			OwnerInsufficientFunds:  res.OwnerInsufficientFunds,
 		}
-		if dbent.TxFromContext(ctx) == nil {
-			s.NotifyCommittedRebateAccrual(ctx, detail)
+		if dbent.TxFromContext(moneyCtx) == nil {
+			s.NotifyCommittedRebateAccrual(moneyCtx, detail)
 		}
 		return detail, nil
 	}
 
 	// Fallback for lightweight unit-test repositories that do not implement AccrueAdminBalanceRebate.
-	return s.AccrueInviteRebateForOrderDetailed(ctx, inviteeUserID, baseRechargeAmount, nil)
+	return s.AccrueInviteRebateForOrderDetailed(moneyCtx, inviteeUserID, baseRechargeAmount, nil)
 }
 
 // ReverseInviteRebateForAdminBalance proportionally claws back previously accrued
@@ -346,7 +352,10 @@ func (s *AffiliateService) ReverseInviteRebateForAdminBalance(
 		return AffiliateRebateReversalDetail{}, nil
 	}
 
-	detail, err := reverser.ReverseAdminBalanceRebateDetailed(ctx, inviteeUserID, principalDec, adjustmentID)
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	detail, err := reverser.ReverseAdminBalanceRebateDetailed(moneyCtx, inviteeUserID, principalDec, adjustmentID)
 	if err != nil {
 		return AffiliateRebateReversalDetail{}, err
 	}
@@ -358,9 +367,9 @@ func (s *AffiliateService) ReverseInviteRebateForAdminBalance(
 			newLiveBalanceAdjustmentEventID("affiliate-admin-balance-reversal"),
 			-detail.BalanceDeducted,
 		)
-		cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+		cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
 		s.invalidateAffiliateCaches(cacheCtx, detail.InviterID)
-		cancel()
+		cacheCancel()
 	}
 	if detail.OwnerUserID > 0 && detail.OwnerBalanceRefunded > 0 {
 		syncCommittedLiveBalanceAdjustment(
@@ -369,9 +378,9 @@ func (s *AffiliateService) ReverseInviteRebateForAdminBalance(
 			newLiveBalanceAdjustmentEventID("affiliate-admin-owner-rebate-reversal"),
 			detail.OwnerBalanceRefunded,
 		)
-		cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+		cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
 		s.invalidateAffiliateCaches(cacheCtx, detail.OwnerUserID)
-		cancel()
+		cacheCancel()
 	}
 	for _, extra := range detail.ExtraOwnerBalanceRefunds {
 		if extra.OwnerUserID > 0 && extra.Amount > 0 {
@@ -381,9 +390,9 @@ func (s *AffiliateService) ReverseInviteRebateForAdminBalance(
 				newLiveBalanceAdjustmentEventID("affiliate-admin-owner-rebate-reversal"),
 				extra.Amount,
 			)
-			cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+			cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
 			s.invalidateAffiliateCaches(cacheCtx, extra.OwnerUserID)
-			cancel()
+			cacheCancel()
 		}
 	}
 	return detail, nil
@@ -406,7 +415,10 @@ func (s *AffiliateService) ReconcileSubsiteOwnerOfflineRebateForAdminBalance(
 		return SubsiteOwnerOfflineRebateReversalDetail{}, nil
 	}
 
-	detail, err := reverser.ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(ctx, ownerUserID, adjustmentID)
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	detail, err := reverser.ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(moneyCtx, ownerUserID, adjustmentID)
 	if err != nil {
 		return SubsiteOwnerOfflineRebateReversalDetail{}, err
 	}
@@ -417,9 +429,9 @@ func (s *AffiliateService) ReconcileSubsiteOwnerOfflineRebateForAdminBalance(
 			newLiveBalanceAdjustmentEventID("affiliate-admin-owner-offline-reversal"),
 			-detail.BalanceDeducted,
 		)
-		cacheCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+		cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
 		s.invalidateAffiliateCaches(cacheCtx, detail.OwnerUserID)
-		cancel()
+		cacheCancel()
 	}
 	return detail, nil
 }

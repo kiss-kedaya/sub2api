@@ -23,7 +23,13 @@ import (
 func TestAffiliateRepo_AccrueAdminBalanceRebate_IdempotentAndSubsiteSplit(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("accrues main-site admin_balance rebate with idempotency claim and ledger audit row", func(t *testing.T) {
+	mustJSON := func(d adminBalanceRebateAuditDetail) string {
+		b, err := json.Marshal(d)
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	t.Run("accrues main-site admin_balance rebate with net headroom check, idempotency claim, and ledger audit row", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(adminBalanceRebateAdvisoryLockSQL)).
@@ -32,6 +38,19 @@ func TestAffiliateRepo_AccrueAdminBalanceRebate_IdempotentAndSubsiteSplit(t *tes
 		mock.ExpectQuery(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO NOTHING.*RETURNING id`).
 			WithArgs("admin_balance:501", service.AdminBalanceRebateAuditActionApplied, sqlmock.AnyArg(), service.AdminBalanceRebateAuditActionSkipped).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9001)))
+		// Step 1b: live net admin_balance = 100, prior active accruals = 0 -> headroom = 100 >= 100.
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(value\), 0\)::text\s+FROM redeem_codes.*type = 'admin_balance'`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("100.00000000"))
+		mock.ExpectQuery(`(?s)SELECT id\s+FROM redeem_codes.*type = 'admin_balance'\s+AND value > 0`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(501)))
+		mock.ExpectQuery(`(?s)SELECT ual\.id\s+FROM user_affiliates ua\s+JOIN user_affiliate_ledger ual`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"admin_balance:501"}), service.AdminBalanceRebateAuditActionApplied).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9001), "admin_balance:501", `{"status":"reserved"}`))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -92,6 +111,105 @@ func TestAffiliateRepo_AccrueAdminBalanceRebate_IdempotentAndSubsiteSplit(t *tes
 		require.Zero(t, res.TotalAccrued)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("Critical #2: concurrent add+immediate full subtract before accrual marks SKIPPED with zero rebate", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(adminBalanceRebateAdvisoryLockSQL)).
+			WithArgs(int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO NOTHING.*RETURNING id`).
+			WithArgs("admin_balance:505", service.AdminBalanceRebateAuditActionApplied, sqlmock.AnyArg(), service.AdminBalanceRebateAuditActionSkipped).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9005)))
+		// Concurrent subtract (-100) already committed -> live net admin_balance = 0!
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(value\), 0\)::text\s+FROM redeem_codes.*type = 'admin_balance'`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("0.00000000"))
+		mock.ExpectExec(`UPDATE payment_audit_logs SET action = \$1, detail = \$2 WHERE id = \$3`).
+			WithArgs(service.AdminBalanceRebateAuditActionSkipped, sqlmock.AnyArg(), int64(9005)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.AccrueAdminBalanceRebate(ctx, service.AffiliateAdminBalanceAccrualRepoInput{
+			AdjustmentID:   505,
+			SourceRefID:    "admin_balance:505",
+			InviterID:      7,
+			InviteeUserID:  42,
+			Principal:      decimal.NewFromInt(100),
+			PlatformAmount: decimal.NewFromInt(10),
+			FreezeHours:    72,
+		})
+		require.NoError(t, err)
+		require.Zero(t, res.TotalAccrued)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Critical #2: concurrent add+partial subtract scales accrual strictly to remaining positive net headroom", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		priorDetail := mustJSON(adminBalanceRebateAuditDetail{
+			AdjustmentID:      500,
+			InviteeUserID:     42,
+			InviterID:         7,
+			AffiliateLedgerID: 7000,
+			PrincipalAmount:   "100.00000000",
+			RebateAmount:      "10.00000000",
+			ReversedPrincipal: "0.00000000",
+			ReversedRebate:    "0.00000000",
+		})
+		// Invitee had prior +100 (already rebated), then new +100 and concurrent -40 -> live net = 160!
+		// Available net headroom = 160 - 100 = 60 (< 100) -> scales principal=60, platform=6.00!
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(adminBalanceRebateAdvisoryLockSQL)).
+			WithArgs(int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO NOTHING.*RETURNING id`).
+			WithArgs("admin_balance:506", service.AdminBalanceRebateAuditActionApplied, sqlmock.AnyArg(), service.AdminBalanceRebateAuditActionSkipped).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9006)))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(value\), 0\)::text\s+FROM redeem_codes.*type = 'admin_balance'`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("160.00000000"))
+		mock.ExpectQuery(`(?s)SELECT id\s+FROM redeem_codes.*type = 'admin_balance'\s+AND value > 0`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(506)).AddRow(int64(500)))
+		mock.ExpectQuery(`(?s)SELECT ual\.id\s+FROM user_affiliates ua\s+JOIN user_affiliate_ledger ual`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"admin_balance:506", "admin_balance:500"}), service.AdminBalanceRebateAuditActionApplied).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).
+				AddRow(int64(9006), "admin_balance:506", `{"status":"reserved"}`).
+				AddRow(int64(9000), "admin_balance:500", priorDetail))
+		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectExec(`UPDATE user_affiliates SET aff_frozen_quota = aff_frozen_quota \+ \$1, aff_history_quota = aff_history_quota \+ \$1, updated_at = NOW\(\) WHERE user_id = \$2`).
+			WithArgs("6.00000000", int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'accrue'.*make_interval.*RETURNING id`).
+			WithArgs(int64(7), "6.00000000", int64(42), 72, "6.00000000", "0.00000000", nil, "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7006)))
+		mock.ExpectExec(`UPDATE payment_audit_logs SET detail = \$1 WHERE id = \$2`).
+			WithArgs(sqlmock.AnyArg(), int64(9006)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO UPDATE SET detail = EXCLUDED\.detail`).
+			WithArgs("aff_ledger:7006", service.AdminBalanceRebateAuditActionLedger, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.AccrueAdminBalanceRebate(ctx, service.AffiliateAdminBalanceAccrualRepoInput{
+			AdjustmentID:   506,
+			SourceRefID:    "admin_balance:506",
+			InviterID:      7,
+			InviteeUserID:  42,
+			Principal:      decimal.NewFromInt(100),
+			PlatformAmount: decimal.NewFromInt(10),
+			FreezeHours:    72,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 6.0, res.TotalAccrued, 1e-9)
+		require.InDelta(t, 6.0, res.PlatformAmount, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCapsAndIdempotency(t *testing.T) {
@@ -132,6 +250,9 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		mock.ExpectQuery(`(?s)SELECT id\s+FROM redeem_codes\s+WHERE used_by = \$1.*type = 'admin_balance'\s+AND value > 0`).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(501)))
+		mock.ExpectQuery(`(?s)SELECT ual\.id\s+FROM user_affiliates ua\s+JOIN user_affiliate_ledger ual`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs\s+WHERE order_id = ANY\(\$1\)\s+AND action = \$2`).
 			WithArgs(pq.Array([]string{"admin_balance:501"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9001), "admin_balance:501", origDetail))
@@ -181,7 +302,6 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 	t.Run("over-clawback caps at historical net accrued, runs 4-tier waterfall into inviter balance, and scales subsite owner refund strictly by cash recovered", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		subID := int64(9)
-		// Remaining principal = 60, remaining rebate = 10 (originally 100 -> 15 split: 10 plat + 5 excess = 3 comm + 2 bal; prior 40 -> 5 reversed with 1 comm + 0.5 bal refunded? Let's test clean full unreversed 100 -> 10 total: 6 plat + 4 excess = 2.4 comm + 1.6 bal).
 		origDetail := mustJSON(adminBalanceRebateAuditDetail{
 			AdjustmentID:            510,
 			InviteeUserID:           42,
@@ -200,12 +320,6 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 			ReversedOwnerCommission: "0.00000000",
 			ReversedOwnerBalance:    "0.00000000",
 		})
-		// Request clawback of 250 (> 100 historical!) -> capped at 100 principal / 10.00 rebate.
-		// Inviter has: ownFrozen=2 (accrue row is frozen, aff_frozen_quota=3), aff_quota=3, users.balance=1.50.
-		// Waterfall for 10.00:
-		//   (1) ownFrozenTake = 2.00 (wait: ownFrozenToClawback = 10, min(10, min(10, 3)) = 3.00! Let's set aff_frozen_quota=3 with row NOT frozen -> ownFrozen=0, avail=3, otherFrozen=3, balanceTake=4 from curBal=1.50 -> nextBal=-2.50!)
-		//   Cash recovered = 3 (avail) + 3 (otherFrozen) + 1.50 (positive pre-deduction bal) = 7.50 -> scale = 0.75!
-		//   Scaled owner comm refund = 2.40 * 0.75 = 1.80, owner bal refund = 1.60 * 0.75 = 1.20!
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(adminBalanceRebateAdvisoryLockSQL)).
 			WithArgs(int64(42)).
@@ -216,6 +330,9 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		mock.ExpectQuery(`(?s)SELECT id\s+FROM redeem_codes`).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(510)))
+		mock.ExpectQuery(`(?s)SELECT ual\.id\s+FROM user_affiliates ua\s+JOIN user_affiliate_ledger ual`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
 			WithArgs(pq.Array([]string{"admin_balance:510"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9010), "admin_balance:510", origDetail))
@@ -295,6 +412,96 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("Minor #5 & Major #4: soft-deleted subsite owner zeroes owner_balance_deducted AND legacy admin_balance:ledger:<id> row is discovered and clawed back", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		subID := int64(9)
+		legacyDetail := mustJSON(adminBalanceRebateAuditDetail{
+			AdjustmentID:            0,
+			InviteeUserID:           42,
+			InviterID:               7,
+			AffiliateLedgerID:       7099,
+			SubsiteID:               &subID,
+			OwnerUserID:             99,
+			PrincipalAmount:         "100.00000000",
+			RebateAmount:            "10.00000000",
+			PlatformAmount:          "8.00000000",
+			OwnerExcessAmount:       "2.00000000",
+			OwnerCommissionDeducted: "0.00000000",
+			OwnerBalanceDeducted:    "2.00000000",
+			ReversedPrincipal:       "0.00000000",
+			ReversedRebate:          "0.00000000",
+			ReversedOwnerCommission: "0.00000000",
+			ReversedOwnerBalance:    "0.00000000",
+		})
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(adminBalanceRebateAdvisoryLockSQL)).
+			WithArgs(int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
+			WithArgs("admin_balance_revoke:599", service.AdminBalanceRebateAuditActionReversed).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
+		// No redeem_codes rows -> discovered strictly via user_affiliate_ledger fallback!
+		mock.ExpectQuery(`(?s)SELECT id\s+FROM redeem_codes`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`(?s)SELECT ual\.id\s+FROM user_affiliates ua\s+JOIN user_affiliate_ledger ual`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7099)))
+		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"admin_balance:ledger:7099"}), service.AdminBalanceRebateAuditActionApplied).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9099), "admin_balance:ledger:7099", legacyDetail))
+		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(10.0, 0.0, 10.0))
+		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
+		mock.ExpectQuery(`(?s)SELECT id, \(frozen_until IS NOT NULL\)\s+FROM user_affiliate_ledger`).
+			WithArgs(pq.Array([]int64{7099}), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "is_frozen"}).AddRow(int64(7099), false))
+		// Lock owner 99 in users table, then UPDATE ... deleted_at IS NULL returns 0 rows (soft-deleted)!
+		mock.ExpectQuery(`SELECT balance::text FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(99)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("5.00000000"))
+		mock.ExpectQuery(`(?s)UPDATE users\s+SET balance = balance \+ \$1.*WHERE id = \$2 AND deleted_at IS NULL\s+RETURNING balance::double precision`).
+			WithArgs("2.00000000", int64(99)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"})) // 0 rows -> soft-deleted!
+		mock.ExpectQuery(`SELECT balance::double precision FROM users WHERE id = \$1 LIMIT 1`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(50.0))
+		mock.ExpectExec(`(?s)UPDATE user_affiliates\s+SET aff_quota = \$2, aff_frozen_quota = \$3`).
+			WithArgs(int64(7), "0.00000000", "0.00000000", "10.00000000").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// Audit row must record reversed_owner_balance = "0.00000000" (not "2.00000000").
+		mock.ExpectExec(`UPDATE payment_audit_logs SET detail = \$1 WHERE id = \$2`).
+			WithArgs(sqlmock.AnyArg(), int64(9099)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO UPDATE SET detail = EXCLUDED\.detail`).
+			WithArgs("aff_ledger:7099", service.AdminBalanceRebateAuditActionLedger, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)UPDATE user_affiliate_ledger\s+SET frozen_until = NULL`).
+			WithArgs(int64(7099), int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// Ledger row MUST record owner_balance_deducted = "0.00000000" (zeroed because owner was soft-deleted!).
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'.*RETURNING id`).
+			WithArgs(int64(7), "-10.00000000", int64(42), 50.0, "0.00000000", "0.00000000", "0.00000000", int64(9), "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7100)))
+		mock.ExpectExec(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO UPDATE SET detail = EXCLUDED\.detail`).
+			WithArgs("aff_ledger:7100", service.AdminBalanceRebateAuditActionReversalLedger, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO payment_audit_logs.*ON CONFLICT \(order_id, action\) DO NOTHING.*RETURNING id`).
+			WithArgs("admin_balance_revoke:599", service.AdminBalanceRebateAuditActionReversed, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9100)))
+		mock.ExpectCommit()
+
+		detail, err := repo.ReverseAdminBalanceRebateDetailed(ctx, 42, decimal.NewFromInt(100), 599)
+		require.NoError(t, err)
+		require.InDelta(t, 10.0, detail.TotalReversed, 1e-9)
+		require.Zero(t, detail.OwnerBalanceRefunded)
+		require.Zero(t, detail.OwnerUserID)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("duplicate replay of same revoke adjustmentID is idempotent (returns 0)", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
@@ -314,17 +521,20 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 }
 
 func TestAffiliateRepo_SubsiteOwnerExternalCash_AdminBalanceInclusionAndExclusions(t *testing.T) {
-	// 1. Verify exact PostgreSQL exclusion clauses in production SQL constant.
-	normalizedSQL := strings.Join(strings.Fields(subsiteOwnerExternalRedeemAndAdminCashSQL), " ")
-	require.Contains(t, normalizedSQL, "WHEN type = 'balance' AND value > 0 THEN value")
-	require.Contains(t, normalizedSQL, "WHEN type = 'admin_balance' THEN value")
-	require.Contains(t, normalizedSQL, "type IN ('balance', 'admin_balance')")
-	for _, excludedPrefix := range []string{
-		"crypto_deposit:%", "crypto:%", "payment:%", "payment_order:%",
-		"invoice_fee:%", "invoice_fee_refund:%", "subsite:%", "refund:%",
-	} {
-		require.Contains(t, normalizedSQL, excludedPrefix)
+	// 1. Verify exact PostgreSQL exclusion clauses in production SQL constants.
+	for _, sqlText := range []string{subsiteOwnerExternalRedeemAndAdminCashSQL, inviteeEligibleAdminBalanceNetSQL} {
+		normalizedSQL := strings.Join(strings.Fields(sqlText), " ")
+		for _, excludedPrefix := range []string{
+			"crypto_deposit:%", "crypto:%", "payment:%", "payment_order:%",
+			"invoice_fee:%", "invoice_fee_refund:%", "subsite:%", "refund:%",
+		} {
+			require.Contains(t, normalizedSQL, excludedPrefix)
+		}
 	}
+	normalizedOwnerSQL := strings.Join(strings.Fields(subsiteOwnerExternalRedeemAndAdminCashSQL), " ")
+	require.Contains(t, normalizedOwnerSQL, "WHEN type = 'balance' AND value > 0 THEN value")
+	require.Contains(t, normalizedOwnerSQL, "WHEN type = 'admin_balance' THEN value")
+	require.Contains(t, normalizedOwnerSQL, "type IN ('balance', 'admin_balance')")
 
 	// 2. Execute the exact SQL filter & CASE aggregation against a live SQLite table
 	// (replacing PG's BTRIM/::text with SQLite TRIM/CAST) to prove net math & exclusions end-to-end.
@@ -382,13 +592,20 @@ CREATE TABLE redeem_codes (
 	insertRow("NEGBAL", "NEGBAL", "balance", -40, "used", 10, nil, "")
 	insertRow("OTHER", "OTHER", "admin_balance", 999, "used", 11, nil, "")
 
-	sqliteQuery := strings.ReplaceAll(subsiteOwnerExternalRedeemAndAdminCashSQL, "::text", "")
-	sqliteQuery = strings.ReplaceAll(sqliteQuery, "BTRIM(", "TRIM(")
-	sqliteQuery = strings.ReplaceAll(sqliteQuery, "$1", "?")
+	toSQLite := func(q string) string {
+		q = strings.ReplaceAll(q, "::text", "")
+		q = strings.ReplaceAll(q, "BTRIM(", "TRIM(")
+		q = strings.ReplaceAll(q, "$1", "?")
+		return q
+	}
 
-	var net float64
-	require.NoError(t, db.QueryRow(sqliteQuery, int64(10)).Scan(&net))
-	require.InDelta(t, 250.0, net, 1e-9)
+	var ownerNet float64
+	require.NoError(t, db.QueryRow(toSQLite(subsiteOwnerExternalRedeemAndAdminCashSQL), int64(10)).Scan(&ownerNet))
+	require.InDelta(t, 250.0, ownerNet, 1e-9)
+
+	var inviteeAdminNet float64
+	require.NoError(t, db.QueryRow(toSQLite(inviteeEligibleAdminBalanceNetSQL), int64(10)).Scan(&inviteeAdminNet))
+	require.InDelta(t, 200.0, inviteeAdminNet, 1e-9)
 }
 
 func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *testing.T) {
@@ -543,9 +760,6 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 		mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
 			WithArgs("admin_balance_owner_revoke:9002", service.AdminBalanceOwnerRebateAuditActionReversed).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
-		// Two rows: row 902 (newest, 200 @ 5% = 10), row 901 (older, 300 @ 3% = 9) -> alreadyRebated = 500.
-		// Owner cash dropped to 100 -> excessPrincipal = 400 -> unwinds ALL 200 of row 902 ($10) + 200 of row 901 ($6) = $16!
-		// Owner affiliate has avail=2, frozen=0 -> Tier-4 deducts $14 from owner users.balance!
 		mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"already"}).AddRow("500.00000000"))
@@ -569,25 +783,21 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 			}).
 				AddRow(int64(902), int64(7), int64(102), "200.00000000", "10.00000000", "0.00000000", "0.00000000", int64(8002), false).
 				AddRow(int64(901), int64(7), int64(101), "300.00000000", "9.00000000", "0.00000000", "0.00000000", int64(8001), false))
-		// Row 902 fully reversed -> clears frozen_until!
 		mock.ExpectExec(`(?s)UPDATE subsite_owner_funding_rebates\s+SET reversed_principal = \$1,\s+reversed_rebate = \$2`).
 			WithArgs("200.00000000", "10.00000000", int64(902)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)UPDATE user_affiliate_ledger\s+SET frozen_until = NULL`).
 			WithArgs(int64(8002), int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		// Row 901 partially reversed (200 of 300 -> 6 of 9).
 		mock.ExpectExec(`(?s)UPDATE subsite_owner_funding_rebates\s+SET reversed_principal = \$1,\s+reversed_rebate = \$2`).
 			WithArgs("200.00000000", "6.00000000", int64(901)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		// Tier-4 deducts $14 from owner users.balance (10 -> -4).
 		mock.ExpectQuery(`(?s)UPDATE users\s+SET balance = balance - \$1.*WHERE id = \$2 AND deleted_at IS NULL\s+RETURNING balance::double precision`).
 			WithArgs("14.00000000", int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(-4.0))
 		mock.ExpectExec(`(?s)UPDATE user_affiliates\s+SET aff_quota = \$2,\s+aff_frozen_quota = \$3`).
 			WithArgs(int64(10), "0.00000000", "0.00000000", "16.00000000").
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		// Two refund_reversal ledger rows: target 102 (-10) and target 101 (-6).
 		mock.ExpectExec(`(?s)INSERT INTO user_affiliate_ledger.*'refund_reversal'`).
 			WithArgs(int64(10), "-10.00000000", int64(102), -4.0, "0.00000000", "0.00000000", "3.00000000", int64(7)).
 			WillReturnResult(sqlmock.NewResult(1, 1))
@@ -632,7 +842,6 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 }
 
 func TestAffiliateRepo_AdminBalanceRecordsAndThawSQLInvariants(t *testing.T) {
-	// Records SQL exposes principal_amount and reversal status via indexed aff_ledger:<id> lookup.
 	require.Contains(t, affiliateLedgerAdminAuditLateralJoinSQL, "pal.order_id = 'aff_ledger:' || ual.id::text")
 	require.Contains(t, affiliateLedgerAdminAuditLateralJoinSQL, "ADMIN_BALANCE_REBATE_LEDGER")
 	require.Contains(t, affiliateLedgerAdminAuditLateralJoinSQL, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
@@ -640,8 +849,6 @@ func TestAffiliateRepo_AdminBalanceRecordsAndThawSQLInvariants(t *testing.T) {
 	require.Contains(t, affiliateLedgerStatusExpr, "adm_pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'")
 	require.Contains(t, affiliateLedgerStatusExpr, "adm_pal.reversed_rebate")
 
-	// Thaw, overview, and user summary SQL attribute admin_balance reversals per row so
-	// clawed-back admin_balance rebates never block subsequent frozen accruals from thawing.
 	for name, sqlText := range map[string]string{
 		"overview":    affiliateUserOverviewSQL,
 		"userSummary": userAffiliateRecordSummarySQL,

@@ -200,14 +200,34 @@ func TestSettingService_AffiliateAdminRechargeSetting(t *testing.T) {
 		require.True(t, settings.AdminRechargeRebateEnabled)
 	})
 
-	t.Run("explicit false disables", func(t *testing.T) {
-		svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{
-			SettingKeyAffiliateAdminRechargeEnabled: "false",
-		}}, &config.Config{})
+	t.Run("explicit false variants disable via isFalseSettingValue", func(t *testing.T) {
+		for _, raw := range []string{"false", "0", "off", "disabled", "  OFF  "} {
+			svc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{
+				SettingKeyAffiliateAdminRechargeEnabled: raw,
+			}}, &config.Config{})
 
-		settings, err := svc.GetAllSettings(context.Background())
-		require.NoError(t, err)
-		require.False(t, settings.AdminRechargeRebateEnabled)
+			settings, err := svc.GetAllSettings(context.Background())
+			require.NoError(t, err)
+			require.False(t, settings.AdminRechargeRebateEnabled, "raw=%q", raw)
+
+			repo := &settingRepoStub{values: map[string]string{
+				SettingKeyAffiliateAdminRechargeEnabled: raw,
+			}}
+			require.False(t, NewSettingService(repo, &config.Config{}).IsAffiliateAdminRechargeEnabled(context.Background()), "raw=%q", raw)
+		}
+	})
+
+	t.Run("IsAffiliateAdminRechargeEnabled defaults true on ErrSettingNotFound and fails closed on DB error", func(t *testing.T) {
+		notFoundSvc := NewSettingService(&settingRepoStub{values: map[string]string{}}, &config.Config{})
+		require.True(t, notFoundSvc.IsAffiliateAdminRechargeEnabled(context.Background()))
+
+		blankSvc := NewSettingService(&settingRepoStub{values: map[string]string{
+			SettingKeyAffiliateAdminRechargeEnabled: "   ",
+		}}, &config.Config{})
+		require.True(t, blankSvc.IsAffiliateAdminRechargeEnabled(context.Background()))
+
+		dbErrSvc := NewSettingService(&settingRepoStub{err: errors.New("db connection reset")}, &config.Config{})
+		require.False(t, dbErrSvc.IsAffiliateAdminRechargeEnabled(context.Background()))
 	})
 
 	t.Run("explicit true is parsed", func(t *testing.T) {

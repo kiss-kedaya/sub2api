@@ -384,10 +384,11 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1}},
 		},
 		{
-			name:      "enabled set increase",
+			name:      "enabled set increase accrues on balanceDiff",
 			setting:   adminRechargeSettingService(true),
 			operation: "set",
 			amount:    15,
+			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}},
 		},
 		{
 			name:      "enabled subtract",
