@@ -249,7 +249,15 @@ func groupCodexModelMetadata(
 	}
 	metadata := intersectUpstreamModelMetadata(modelID, candidates)
 	if platform == PlatformAnthropic && len(metadata.InputModalities) > 0 {
-		metadata.InputModalities = filterAnthropicCodexInputModalities(metadata.InputModalities)
+		filtered := filterAnthropicCodexInputModalities(metadata.InputModalities)
+		if len(filtered) == 0 {
+			// Anthropic-platform descriptors accept only text/image input; an
+			// empty result must fail closed instead of falling back to the
+			// official descriptor defaults (e.g. GPT-6.3 image/audio).
+			metadata.inputModalitiesConflict = true
+		} else {
+			metadata.InputModalities = filtered
+		}
 	}
 	if missingMetadata {
 		metadata = codexModelMetadataOverride{UpstreamModelMetadata: UpstreamModelMetadata{
