@@ -387,7 +387,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropicWithAccount(
 	// own error; writing the upstream-error frame as well would send two errors.
 	// A mid-stream balance abort already delivered output and must never be waived
 	// as a non-billable upstream error.
-	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) {
+	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) && !errors.Is(scan.Err, errOpenAISSEPanic) {
 		directOutcome.MarkFailed()
 		upstreamErr = writeCompatUpstreamStreamError(c, "messages", originalModel, scan.UpstreamError)
 	}
@@ -437,6 +437,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropicWithAccount(
 				writeAnthropicError(c, status, errType, message)
 			}
 			return result, scan.Err
+		}
+		if errors.Is(scan.Err, errOpenAISSEPanic) {
+			return result, errOpenAISSEPanic
 		}
 		if gone {
 			return result, nil

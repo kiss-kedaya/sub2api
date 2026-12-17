@@ -3489,6 +3489,12 @@ func buildOpenAIResponseFailedSSEWithRedaction(responseID, model string, source 
 	if code == "" {
 		code = strings.TrimSpace(gjson.GetBytes(source, "code").String())
 	}
+	// 扁平顶层错误（如 {"type":"error","code":"server_is_overloaded","message":"..."}）
+	// 未被嵌套 path 改写时，在此统一把容量降载码归一化为客户端可重试码。
+	switch strings.ToLower(code) {
+	case "server_is_overloaded", "slow_down", "policy_capacity_unavailable":
+		code = openAICapacityShedRetryableClientCode
+	}
 	if code == "" {
 		code = "upstream_error"
 	}

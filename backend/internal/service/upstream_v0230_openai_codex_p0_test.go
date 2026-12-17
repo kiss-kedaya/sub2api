@@ -186,6 +186,47 @@ func TestUpstreamV0230_ConfigurationUpdateEffortPolicyAndUsage(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("remove mapping loops to enforce newly exposed prior configuration_update", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"none"}}]}`)
+		mappings := []ReasoningEffortMapping{{From: "none", To: ReasoningEffortMappingRemove}}
+
+		// Downgrade mode: removes trailing "none" AND downgrades newly exposed prior "max" to "medium".
+		got, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "medium", mappings, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(got, "input.1.reasoning.effort").Exists())
+		require.Equal(t, "medium", gjson.GetBytes(got, "input.0.reasoning.effort").String())
+
+		// Deny mode: removes trailing "none" AND rejects newly exposed prior "max".
+		_, _, err = ApplyOpenAIReasoningEffortPolicy(body, "medium", mappings, ReasoningEffortOverLimitDeny)
+		var overLimitErr *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimitErr)
+		require.Equal(t, "max", overLimitErr.Requested)
+	})
+
+	t.Run("wildcard mapping matches trailing unknown configuration_update", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"mystery_mode"}}]}`)
+
+		// Rewrite wildcard -> low
+		got, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "", []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: "low"}}, "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "low", gjson.GetBytes(got, "input.1.reasoning.effort").String())
+		require.Equal(t, "max", gjson.GetBytes(got, "input.0.reasoning.effort").String())
+
+		// Deny wildcard
+		_, _, err = ApplyOpenAIReasoningEffortPolicy(body, "", []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingDeny}}, "")
+		var denyErr *ReasoningEffortMappingDeniedError
+		require.ErrorAs(t, err, &denyErr)
+
+		// Remove wildcard exposes prior "max" to ceiling downgrade
+		gotRemove, changedRemove, errRemove := ApplyOpenAIReasoningEffortPolicy(body, "medium", []ReasoningEffortMapping{{From: ReasoningEffortSourceUnknown, To: ReasoningEffortMappingRemove}}, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, errRemove)
+		require.True(t, changedRemove)
+		require.False(t, gjson.GetBytes(gotRemove, "input.1.reasoning.effort").Exists())
+		require.Equal(t, "medium", gjson.GetBytes(gotRemove, "input.0.reasoning.effort").String())
+	})
 }
 
 // 3. #9458: Content moderation skips trailing configuration_update / system / developer on BOTH span and gjson fallback paths.
@@ -245,6 +286,32 @@ func TestUpstreamV0230_ContentModerationTrailingConfigurationUpdate(t *testing.T
 		inAssist := ExtractContentModerationInput(ContentModerationProtocolOpenAIResponses, assistantTail)
 		require.Empty(t, inAssist.Text)
 		require.Empty(t, inAssist.Images)
+	})
+
+	t.Run("display span fallback skips trailing non-turn items consistently with collectLastResponsesInput", func(t *testing.T) {
+		// Role-less input_text item is not matched by isResponsesDisplayUserItem (which requires role=="user"),
+		// so collectLastResponsesDisplayOrStrictSpan enters its strict fallback loop; trailing configuration_update
+		// must be skipped to inspect the final turn item just like collectLastResponsesInput.
+		body := []byte(`{
+			"input":[
+				{"type":"input_text","text":"strict fallback prompt"},
+				{"type":"configuration_update","reasoning":{"effort":"high"}},
+				{"type":"message","role":"developer","content":[{"type":"input_text","text":"dev metadata"}]}
+			]
+		}`)
+		fields, ok := scanModerationTopFields(body, ContentModerationProtocolOpenAIResponses, false)
+		require.True(t, ok)
+		require.True(t, fields.hasInput)
+
+		var spanParts, spanImages []string
+		moderationTextCollector{filterReminders: true}.collectLastResponsesDisplayOrStrictSpan(body, fields.input, &spanParts, &spanImages)
+
+		var fallbackParts, fallbackImages []string
+		moderationTextCollector{filterReminders: true}.collectLastResponsesInput(gjson.GetBytes(body, "input"), &fallbackParts, &fallbackImages)
+
+		require.Equal(t, []string{"strict fallback prompt"}, fallbackParts)
+		require.Equal(t, fallbackParts, spanParts)
+		require.Equal(t, "strict fallback prompt", ExtractContentModerationLastUserTurn(ContentModerationProtocolOpenAIResponses, body))
 	})
 }
 
@@ -316,6 +383,15 @@ func TestUpstreamV0230_BuildResponseFailedSSESanitizesCapacityShed(t *testing.T)
 		require.NotContains(t, frame, code)
 		require.NotContains(t, frame, "retry-after")
 		require.Contains(t, frame, `"code":"`+openAICapacityShedRetryableClientCode+`"`)
+	}
+
+	// Flat top-level capacity shed payload without nested error object
+	for _, code := range []string{"server_is_overloaded", "slow_down", "policy_capacity_unavailable"} {
+		flat := buildOpenAIResponseFailedSSE("resp_flat", "gpt-5.5",
+			[]byte(`{"type":"error","code":"`+code+`","message":"`+msg+`"}`), "")
+		require.Contains(t, flat, "event: response.failed")
+		require.NotContains(t, flat, code)
+		require.Contains(t, flat, `"code":"`+openAICapacityShedRetryableClientCode+`"`)
 	}
 
 	other := buildOpenAIResponseFailedSSE("resp_2", "gpt-5.5",
@@ -425,7 +501,62 @@ func TestUpstreamV0230_ScanCCStreamIdleTimeout(t *testing.T) {
 		require.NoError(t, st.Err)
 		require.True(t, st.SawDone)
 	})
+
+	t.Run("client disconnect plus reader panic never swallows errOpenAISSEPanic", func(t *testing.T) {
+		for _, path := range []string{"messages_chat_fallback", "responses_chat_fallback"} {
+			t.Run(path, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+
+				// Emit one upstream error chunk (sets NonBillableUpstreamError=true),
+				// then cancel client context (gone=true) and panic on next Read.
+				firstLine := []byte(`data: {"error":{"type":"server_error","message":"boom"}}` + "\n\n")
+				body := &upstreamV0230PanicAfterFirstRead{first: firstLine, onSecond: cancel}
+
+				cfg := rawChatCompletionsTestConfig()
+				cfg.Gateway.StreamDataIntervalTimeout = 5
+				svc := &OpenAIGatewayService{cfg: cfg}
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       body,
+				}
+				acct := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+				var err error
+				if path == "messages_chat_fallback" {
+					_, err = svc.streamChatCompletionsAsAnthropicWithAccount(c, resp, acct, "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now())
+				} else {
+					_, err = svc.streamChatCompletionsAsResponsesWithAccount(c, resp, acct, "gpt-5.4", nil, nil, false, nil, nil, "gpt-5.4", "gpt-5.4", nil, nil, time.Now())
+				}
+				require.ErrorIs(t, err, errOpenAISSEPanic)
+				require.Empty(t, rec.Body.String())
+			})
+		}
+	})
 }
+
+type upstreamV0230PanicAfterFirstRead struct {
+	first    []byte
+	sent     bool
+	onSecond func()
+}
+
+func (r *upstreamV0230PanicAfterFirstRead) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, r.first), nil
+	}
+	if r.onSecond != nil {
+		r.onSecond()
+	}
+	panic("simulated cc reader panic")
+}
+
+func (r *upstreamV0230PanicAfterFirstRead) Close() error { return nil }
 
 type upstreamV0230ErrTailReader struct {
 	data []byte

@@ -580,11 +580,17 @@ func (collector moderationTextCollector) collectLastResponsesDisplayOrStrictSpan
 				return
 			}
 		}
-		// 回溯不到 user 条目时，保留旧行为：只认严格末条，避免误取历史文本。
-		lastSpan := spans[len(spans)-1]
-		last := gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end]))
-		if collector.isResponsesUserTextItem(last) {
-			collector.collectResponsesItem(last, parts, images)
+		// 回溯不到 user 条目时，与 collectLastResponsesInputSpan 保持一致：
+		// 倒序跳过尾随非对话条目（configuration_update/system/developer）后仅检查末条对话项。
+		for i := len(spans) - 1; i >= 0; i-- {
+			last := gjson.Parse(jsonView(body[spans[i].start:spans[i].end]))
+			if isResponsesNonTurnItem(last) {
+				continue
+			}
+			if collector.isResponsesUserTextItem(last) {
+				collector.collectResponsesItem(last, parts, images)
+			}
+			return
 		}
 	case '{':
 		item := gjson.Parse(jsonView(body[span.start:span.end]))

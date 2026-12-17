@@ -3650,23 +3650,27 @@ func isOpenAICodexModel(model string) bool {
 // billingModel, originalModel）：显式 effort 的模型归一化（max 保留判定）用第一个
 // 非空候选；body 未携带 effort 时的模型后缀推导依次尝试每个候选——OAuth 的
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
+func isGPT63ModelCandidate(modelCandidates []string, top BodyTop) bool {
+	for _, candidate := range modelCandidates {
+		if openai.GPT63ModelID(candidate) != "" {
+			return true
+		}
+	}
+	return openai.GPT63ModelID(top.Get("model").String()) != ""
+}
+
 func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCandidates ...string) *string {
 	top := RequestBodyTop(c, body)
 	model := firstNonEmpty(modelCandidates...)
-	isGPT63 := func() bool {
-		for _, candidate := range modelCandidates {
-			if openai.GPT63ModelID(candidate) != "" {
+	var reasoningEffort string
+	if bodyMayContainConfigurationUpdate(body) {
+		_, reasoningEffort = latestResponsesInputEffort(c, body, func(effort string) bool {
+			if _, ok := isRecognizedReasoningEffortEnum(effort); ok {
 				return true
 			}
-		}
-		return openai.GPT63ModelID(top.Get("model").String()) != ""
+			return strings.EqualFold(strings.TrimSpace(effort), "disabled") && isGPT63ModelCandidate(modelCandidates, top)
+		})
 	}
-	_, reasoningEffort := latestResponsesInputEffort(c, body, func(effort string) bool {
-		if _, ok := isRecognizedReasoningEffortEnum(effort); ok {
-			return true
-		}
-		return strings.EqualFold(strings.TrimSpace(effort), "disabled") && isGPT63()
-	})
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(top.Get("reasoning.effort").String())
 	}
@@ -3674,7 +3678,7 @@ func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCand
 		reasoningEffort = strings.TrimSpace(top.Get("reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		if strings.EqualFold(reasoningEffort, "disabled") && isGPT63() {
+		if strings.EqualFold(reasoningEffort, "disabled") && isGPT63ModelCandidate(modelCandidates, top) {
 			persistent := "persistent"
 			return &persistent
 		}
@@ -3705,6 +3709,10 @@ func JSONMayEscapePlainASCII(body []byte) bool {
 	return bytes.Contains(body, []byte(`\u`))
 }
 
+func bodyMayContainConfigurationUpdate(body []byte) bool {
+	return bytes.Contains(body, []byte(responsesConfigurationUpdate)) || JSONMayEscapePlainASCII(body)
+}
+
 func isGPT63PersistentEffort(model, effort string) bool {
 	return openai.GPT63ModelID(model) != "" && strings.EqualFold(strings.TrimSpace(effort), "disabled")
 }
@@ -3730,7 +3738,7 @@ func recognizedResponsesEffort(model string) func(string) bool {
 // appending per-turn configuration_update items to input[]. Returning the index
 // lets policy rewrite only the active update without mutating cached prefixes.
 func latestResponsesInputEffort(c *gin.Context, body []byte, accept func(string) bool) (int, string) {
-	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
+	if !bodyMayContainConfigurationUpdate(body) {
 		return -1, ""
 	}
 	input := RequestBodyTop(c, body).Get("input")

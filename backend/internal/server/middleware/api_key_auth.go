@@ -255,8 +255,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance. OpenAI file deletes
-		// similarly allow zero-balance keys to clean up previously uploaded files.
-		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || codexUsageMeRequest || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || isOpenAIFileDeleteRequest(c.Request.Method, c.Request.URL.Path)
+		// similarly allow zero-balance keys to clean up previously uploaded files,
+		// while still rejecting quota-exhausted keys and quota-exhausted team members.
+		openAIFileDeleteRequest := isOpenAIFileDeleteRequest(c.Request.Method, c.Request.URL.Path)
+		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || codexUsageMeRequest || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || openAIFileDeleteRequest
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -300,10 +302,20 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// 账号级信息面（/v1/sub2api/account、/v1/account、/v1/account/summary）暴露所属账号的钱包余额、
 		// 全部订阅与全账号当日消耗，配额已耗尽的 Key 不得继续读取全账号财务概览
-		// （仍可访问 /v1/sub2api/key、/v1/account/key 与 /v1/usage 查看自身状态）。
-		if isAccountSummarySelfServicePath(c.FullPath(), path.Clean(c.Request.URL.Path)) &&
+		// （仍可访问 /v1/sub2api/key、/v1/account/key 与 /v1/usage 查看自身状态）；
+		// DELETE /v1/files/:id 仅豁免 0 余额钱包，同样不得放行配额耗尽的 Key 或配额耗尽的团队成员，
+		// 防止已停用的子 Key 删除同用户/同团队其他活跃 Key 的文件。
+		if (isAccountSummarySelfServicePath(c.FullPath(), path.Clean(c.Request.URL.Path)) || openAIFileDeleteRequest) &&
 			(apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted()) {
 			abortWithAPIKeyQuotaError(c)
+			return
+		}
+		if openAIFileDeleteRequest && apiKey.TeamID != nil && *apiKey.TeamID > 0 && apiKey.TeamMember != nil && apiKey.TeamMember.IsQuotaExhausted() {
+			if isCodexOfficialClientRequest(c) {
+				abortWithCodexSpendLimitError(c, "Team member spend limit reached. Please contact your team administrator to adjust your quota.")
+				return
+			}
+			AbortWithError(c, http.StatusTooManyRequests, "TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
 			return
 		}
 
