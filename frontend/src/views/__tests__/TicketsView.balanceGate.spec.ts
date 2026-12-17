@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import TicketsView from '../TicketsView.vue'
+import AdminTicketsView from '../admin/AdminTicketsView.vue'
 import type { TicketDetail, TicketStats } from '@/api/tickets'
 import zhTickets from '@/i18n/locales/zh/tickets'
 import enTickets from '@/i18n/locales/en/tickets'
@@ -140,8 +141,9 @@ async function mountTickets(options: {
   })
   await router.push(path)
   await router.isReady()
-  wrapper = mount(TicketsView, {
-    props: { admin },
+  const component = admin ? AdminTicketsView : TicketsView
+  wrapper = mount(component, {
+    props: admin ? undefined : { admin: false },
     global: {
       plugins: [router, i18n],
       stubs: {

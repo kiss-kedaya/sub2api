@@ -61,7 +61,7 @@ func ticketExpectOwner(mock sqlmock.Sqlmock) {
 }
 
 func ticketExpectLookup(mock sqlmock.Sqlmock, rows *sqlmock.Rows, lock bool, admin bool) {
-	pattern := `SELECT t.id, t.user_id, (?:t\.subsite_id|NULL::bigint), t.subject, t.contact,.*FROM support_tickets t.*WHERE t.id = \$1 AND `
+	pattern := `SELECT t.id, t.user_id, (?:u\.subsite_id|NULL::bigint), t.subject, t.contact,.*FROM support_tickets t.*WHERE t.id = \$1 AND `
 	if admin {
 		pattern += "TRUE"
 	} else {
@@ -614,11 +614,11 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 	adminActor := service.TicketActor{UserID: 9, Admin: true}
 	subID := int64(42)
 
-	t.Run("list_main_only_adds_subsite_id_is_null", func(t *testing.T) {
+	t.Run("list_main_only_adds_user_subsite_id_is_null", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
-		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t WHERE TRUE AND t\.subsite_id IS NULL`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id IS NULL`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery(`SELECT t\.id, t\.user_id, t\.subsite_id,.*WHERE TRUE AND t\.subsite_id IS NULL ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$1 OFFSET \$2`).
+		mock.ExpectQuery(`SELECT t\.id, t\.user_id, u\.subsite_id,.*WHERE TRUE AND u\.subsite_id IS NULL ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$1 OFFSET \$2`).
 			WithArgs(20, 0).
 			WillReturnRows(ticketSQLRows("open", 20)).RowsWillBeClosed()
 
@@ -634,9 +634,9 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 
 	t.Run("list_subsite_all_and_specific_subsite", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
-		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t WHERE TRUE AND t\.subsite_id IS NOT NULL`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id IS NOT NULL`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery(`SELECT t\.id, t\.user_id, t\.subsite_id,.*WHERE TRUE AND t\.subsite_id IS NOT NULL ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$1 OFFSET \$2`).
+		mock.ExpectQuery(`SELECT t\.id, t\.user_id, u\.subsite_id,.*WHERE TRUE AND u\.subsite_id IS NOT NULL ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$1 OFFSET \$2`).
 			WithArgs(20, 0).
 			WillReturnRows(ticketSQLRowsWithSubsite("open", 20, &subID)).RowsWillBeClosed()
 
@@ -650,10 +650,10 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 		require.NotNil(t, items[0].SubsiteID)
 		require.Equal(t, subID, *items[0].SubsiteID)
 
-		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t WHERE TRUE AND t\.subsite_id = \$1`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id = \$1`).
 			WithArgs(subID).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery(`SELECT t\.id, t\.user_id, t\.subsite_id,.*WHERE TRUE AND t\.subsite_id = \$1 ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$2 OFFSET \$3`).
+		mock.ExpectQuery(`SELECT t\.id, t\.user_id, u\.subsite_id,.*WHERE TRUE AND u\.subsite_id = \$1 ORDER BY t\.updated_at DESC, t\.id DESC LIMIT \$2 OFFSET \$3`).
 			WithArgs(subID, 20, 0).
 			WillReturnRows(ticketSQLRowsWithSubsite("open", 20, &subID)).RowsWillBeClosed()
 
@@ -670,7 +670,7 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 
 	t.Run("stats_with_filter_applies_main_subsite_and_subsite_id", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
-		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t WHERE TRUE AND t\.subsite_id IS NULL`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id IS NULL`).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread"}).
 				AddRow(12, 3, 1, 2, 4, 2, 1))
 		st, err := r.StatsWithFilter(context.Background(), adminActor, service.TicketStatsFilter{Scope: "main"})
@@ -678,7 +678,7 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 		require.Equal(t, int64(12), st.Total)
 		require.Equal(t, int64(1), st.Unread)
 
-		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t WHERE TRUE AND t\.subsite_id IS NOT NULL`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id IS NOT NULL`).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread"}).
 				AddRow(5, 2, 0, 1, 1, 1, 2))
 		st, err = r.StatsWithFilter(context.Background(), adminActor, service.TicketStatsFilter{Scope: "subsite"})
@@ -686,7 +686,7 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 		require.Equal(t, int64(5), st.Total)
 		require.Equal(t, int64(2), st.Unread)
 
-		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t WHERE TRUE AND t\.subsite_id = \$1`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\),.*FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE TRUE AND u\.subsite_id = \$1`).
 			WithArgs(subID).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread"}).
 				AddRow(2, 1, 0, 0, 1, 0, 1))

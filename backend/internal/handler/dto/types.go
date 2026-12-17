@@ -54,6 +54,8 @@ type AdminUser struct {
 	// RestrictPublicGroups 为 true 时，该用户仅可使用 allowed_groups 中列出的
 	// 公开分组。这是管理侧的权限开关，不下发给用户自身的接口。
 	RestrictPublicGroups bool `json:"restrict_public_groups"`
+	// SubsiteID 标识该用户归属的分站（仅管理员接口返回，普通用户 DTO 严禁透出）。
+	SubsiteID *int64 `json:"subsite_id,omitempty"`
 }
 
 // APIKey 是 API Key 的对外展示模型。

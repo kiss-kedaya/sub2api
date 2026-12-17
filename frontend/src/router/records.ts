@@ -470,8 +470,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/admin/tickets/:id(\\d+)?',
     name: 'AdminTickets',
-    component: () => import('@/views/TicketsView.vue'),
-    props: { admin: true },
+    component: () => import('@/views/admin/AdminTicketsView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Support inbox', titleKey: 'tickets.adminTitle' }
   },
   {

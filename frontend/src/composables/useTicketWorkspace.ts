@@ -40,7 +40,13 @@ export interface TicketListLoadedMeta {
   seq: number
 }
 
-export function useTicketWorkspace(admin: Ref<boolean>) {
+export interface TicketWorkspaceOptions {
+  getExtraListParams?: () => Record<string, string | number | undefined> | undefined
+  getExtraStatsParams?: () => Record<string, string | number | undefined> | undefined
+  matchesActiveScope?: (ticket: Ticket) => boolean
+}
+
+export function useTicketWorkspace(admin: Ref<boolean>, options?: TicketWorkspaceOptions) {
   const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
@@ -59,8 +65,6 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     category: '',
     priority: '',
     assigned_to: 'all',
-    scope: 'main',
-    subsite_id: undefined,
   })
   const items = ref<Ticket[]>([])
   const total = ref(0)
@@ -129,15 +133,12 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     const sequence = ++listSequence
     const requestAdmin = admin.value
     const requestCacheGen = getViewCacheGeneration()
-    const adminScope = requestAdmin ? (filters.scope || 'main') : undefined
-    const adminSubsiteID = requestAdmin && adminScope === 'subsite' && filters.subsite_id && filters.subsite_id > 0
-      ? filters.subsite_id
-      : undefined
+    const extraListParams = requestAdmin ? options?.getExtraListParams?.() : undefined
+    const extraStatsParams = requestAdmin ? options?.getExtraStatsParams?.() : undefined
     const requestFilters: TicketFilters = {
       ...filters,
       assigned_to: requestAdmin ? filters.assigned_to : undefined,
-      scope: adminScope,
-      subsite_id: adminSubsiteID,
+      ...(extraListParams || {}),
     }
     listController?.abort()
     const controller = new AbortController()
@@ -146,12 +147,7 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     try {
       const [list, counts] = await Promise.all([
         api.value.list(requestFilters, controller.signal),
-        requestAdmin
-          ? api.value.stats(controller.signal, {
-              scope: adminScope,
-              ...(adminSubsiteID ? { subsite_id: adminSubsiteID } : {}),
-            })
-          : api.value.stats(controller.signal),
+        extraStatsParams ? api.value.stats(controller.signal, extraStatsParams) : api.value.stats(controller.signal),
       ])
       if (!active || sequence !== listSequence || !isViewCacheGenerationCurrent(requestCacheGen)) return
       const effectivePageSize = list.page_size > 0 ? list.page_size : requestFilters.page_size
@@ -264,12 +260,9 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
       const itemMatchesCursor = !!item && item.last_message_id === last
       const itemHadUnread = itemMatchesCursor && item.unread_count > 0
       const detailMatchesCursor = detail.value?.ticket.id === id && detail.value.ticket.last_message_id === last
-      const detailSubsiteID = Number(detail.value?.ticket.subsite_id || 0)
-      const detailMatchesScope = !admin.value || (
-        filters.scope === 'subsite'
-          ? detailSubsiteID > 0 && (!filters.subsite_id || detailSubsiteID === filters.subsite_id)
-          : detailSubsiteID <= 0
-      )
+      const detailMatchesScope = !options?.matchesActiveScope || !detail.value
+        ? true
+        : options.matchesActiveScope(detail.value.ticket)
       if (detailMatchesCursor && detail.value) detail.value.ticket.unread_count = 0
       if (itemMatchesCursor && item) item.unread_count = 0
       if (
@@ -451,8 +444,11 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
       category: '',
       priority: '',
       assigned_to: 'all',
-      subsite_id: undefined,
     })
+  }
+  function reloadList(quiet = false) {
+    filters.page = 1
+    return loadList(quiet).catch(() => {})
   }
   function select(id: number) { return router.push(`${base.value}/${id}`) }
   function back() { return router.push(base.value) }
@@ -467,8 +463,6 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
       () => filters.category,
       () => filters.priority,
       () => filters.assigned_to,
-      () => filters.scope,
-      () => filters.subsite_id,
     ],
     () => {
       filters.page = 1
@@ -488,7 +482,6 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
     void loadDetail().catch(() => {})
   })
   watch(admin, () => {
-    filters.scope = 'main'
     resetFilters()
     void refresh()
   })
@@ -517,6 +510,6 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
 
   return { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
     listError, lastLoadedListMeta, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, hasFailedImages, canSend,
-    refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
+    refresh, reloadList, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
     syncBalanceGateFromError }
 }

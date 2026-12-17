@@ -140,11 +140,10 @@ func (s *TicketService) SendAdminNotifyEmail(ctx context.Context, detail *Ticket
 	if s == nil || s.emailSender == nil || s.emailSender.SettingReader() == nil {
 		return fmt.Errorf("notification email service is not configured")
 	}
-	ticketID := detail.Ticket.ID
-	recipient, err := s.ticketAdminRecipient(ctx)
-	if err != nil {
-		return err
+	if detail == nil || detail.Ticket == nil {
+		return ErrTicketNotFound
 	}
+	ticketID := detail.Ticket.ID
 	requester, err := s.users.GetByID(ctx, detail.Ticket.UserID)
 	if err != nil {
 		return err
@@ -152,10 +151,15 @@ func (s *TicketService) SendAdminNotifyEmail(ctx context.Context, detail *Ticket
 	if requester == nil || requester.Deleted || requester.ID != detail.Ticket.UserID {
 		return ErrTicketNotFound
 	}
-	// Subsite customer tickets belong to their subsite owner and must never notify the main-site admin inbox.
-	if (detail.Ticket.SubsiteID != nil && *detail.Ticket.SubsiteID > 0) ||
-		(requester.SubsiteID != nil && *requester.SubsiteID > 0) {
+	// Subsite end-customer tickets (requester.SubsiteID > 0) belong to their subsite owner
+	// and must never notify the main-site admin inbox. Subsite owners themselves have
+	// requester.SubsiteID == nil and still notify the platform admin when submitting platform tickets.
+	if requester.SubsiteID != nil && *requester.SubsiteID > 0 {
 		return nil
+	}
+	recipient, err := s.ticketAdminRecipient(ctx)
+	if err != nil {
+		return err
 	}
 	locale := EmailLocaleChinese
 	link := AdminEmailURL(ctx, s.emailSender.SettingReader(), ticketID)

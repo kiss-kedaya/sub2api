@@ -1023,12 +1023,13 @@ func TestTicketServiceAdminScopeNormalizationAndValidation(t *testing.T) {
 		require.Equal(t, 400, infraerrors.Code(err))
 	})
 
-	t.Run("send_admin_notify_email_skips_subsite_tickets", func(t *testing.T) {
+	t.Run("send_admin_notify_email_skips_subsite_customers_but_notifies_for_subsite_owners", func(t *testing.T) {
+		// Subsite end-customer (requester.SubsiteID > 0): skipped BEFORE resolving admin recipient.
 		repo := &ticketRepoStub{ticket: Ticket{ID: 10, UserID: 7, SubsiteID: &subID, Status: "open"}}
 		sender := &ticketEmailSenderSpy{settings: &ticketSettingRepoStub{values: map[string]string{}}}
 		svc := NewTicketService(repo, &ticketUsersStub{
 			user:  &UserAccount{ID: 7, Active: true, Email: "subuser@example.test", SubsiteID: &subID},
-			admin: &UserAccount{ID: 1, Active: true, Admin: true, Email: "boss@example.test"},
+			admin: nil, // intentionally unset to verify skip precedes admin recipient lookup
 		})
 		svc.SetEmailSender(sender)
 		err := svc.SendAdminNotifyEmail(ctx, &TicketDetail{
@@ -1037,6 +1038,20 @@ func TestTicketServiceAdminScopeNormalizationAndValidation(t *testing.T) {
 		}, 1)
 		require.NoError(t, err)
 		require.Equal(t, 0, sender.sendCount)
+
+		// Subsite owner (requester.SubsiteID == nil) submitting a platform ticket: still notifies main-site admin.
+		ownerSender := &ticketEmailSenderSpy{settings: &ticketSettingRepoStub{values: map[string]string{}}}
+		ownerSvc := NewTicketService(repo, &ticketUsersStub{
+			user:  &UserAccount{ID: 8, Active: true, Email: "owner@example.test", SubsiteID: nil},
+			admin: &UserAccount{ID: 1, Active: true, Admin: true, Email: "boss@example.test"},
+		})
+		ownerSvc.SetEmailSender(ownerSender)
+		err = ownerSvc.SendAdminNotifyEmail(ctx, &TicketDetail{
+			Ticket:   &Ticket{ID: 11, UserID: 8, SubsiteID: &subID, Subject: "Platform support"},
+			Messages: []TicketMessage{{ID: 2, AuthorRole: "user", Kind: "reply", Content: "need help"}},
+		}, 2)
+		require.NoError(t, err)
+		require.Equal(t, 1, ownerSender.sendCount)
 	})
 }
 
