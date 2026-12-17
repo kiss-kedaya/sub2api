@@ -609,19 +609,26 @@ func (s *PaymentService) affiliateRebateReversalStep(p *RefundPlan) LedgerPostCo
 	}
 	priorRefunded := refundPlanPriorRefunded(p)
 	cumulativeRefunded := priorRefunded + p.RefundAmount
-	ratio := cumulativeRefunded / p.Order.Amount
-	if ratio <= 0 {
+	baseRatio := cumulativeRefunded / p.Order.Amount
+	if baseRatio <= 0 {
 		return LedgerPostCommitStep{}
 	}
-	if ratio > 1 {
-		ratio = 1
+	if baseRatio > 1 {
+		baseRatio = 1
 	}
-	seed := fmt.Sprintf("%s|%.8f", p.RefundEventID, ratio)
+	effectiveRatio := baseRatio
+	effectiveSeed := fmt.Sprintf("%s|%.8f", p.RefundEventID, effectiveRatio)
 	return LedgerPostCommitStep{
 		Name:        "affiliate-rebate-reversal",
 		Timeout:     paymentMoneyContextTimeout,
 		MaxAttempts: 1,
 		Run: func(rebateCtx context.Context) error {
+			ratio, err := cumulativeOrderRebateReversalRatio(rebateCtx, s.entClient, p.OrderID, p.Order.Amount, cumulativeRefunded)
+			if err != nil {
+				return err
+			}
+			effectiveRatio = ratio
+			effectiveSeed = fmt.Sprintf("%s|%.8f", p.RefundEventID, ratio)
 			detail, err := s.affiliateService.ReverseInviteRebateForOrderDetailed(rebateCtx, p.OrderID, ratio)
 			if err != nil {
 				return err
@@ -646,7 +653,7 @@ func (s *PaymentService) affiliateRebateReversalStep(p *RefundPlan) LedgerPostCo
 				if detail.OwnerBalanceRefunded > 0 {
 					auditDetail["ownerBalanceRefunded"] = detail.OwnerBalanceRefunded
 				}
-				s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", seed, auditDetail)
+				s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSED", "system", effectiveSeed, auditDetail)
 				return nil
 			}
 			if detail.Accrued > 0 || detail.InviterID > 0 {
@@ -663,14 +670,14 @@ func (s *PaymentService) affiliateRebateReversalStep(p *RefundPlan) LedgerPostCo
 				if detail.InviterID > 0 {
 					auditDetail["inviterID"] = detail.InviterID
 				}
-				s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_SKIPPED", "system", seed, auditDetail)
+				s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_SKIPPED", "system", effectiveSeed, auditDetail)
 			}
 			return nil
 		},
 		OnFailure: func(rebateCtx context.Context, err error) {
-			s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_FAILED", "system", seed, map[string]any{
+			s.writeRepeatableAuditLog(rebateCtx, p.OrderID, "AFFILIATE_REBATE_REVERSAL_FAILED", "system", effectiveSeed, map[string]any{
 				"error": psErrMsg(err),
-				"ratio": ratio,
+				"ratio": effectiveRatio,
 			})
 		},
 	}
@@ -717,25 +724,31 @@ func (s *PaymentService) subsiteCommissionReversalStep(p *RefundPlan) LedgerPost
 	// replaying the exact same refund event remains idempotent.
 	refID := buildSubsiteRefundReversalRefID(p)
 	note := fmt.Sprintf("payment refund order #%d", p.OrderID)
+	effectiveCumulativeRatio := cumulativeRatio
 	return LedgerPostCommitStep{
 		Name:        "subsite-commission-reversal",
 		Timeout:     paymentMoneyContextTimeout,
 		MaxAttempts: 1,
 		Run: func(subsiteCtx context.Context) error {
+			mergedRatio, err := cumulativeOrderRebateReversalRatio(subsiteCtx, s.entClient, p.OrderID, p.Order.Amount, cumulativeRefunded)
+			if err != nil {
+				return err
+			}
+			effectiveCumulativeRatio = mergedRatio
 			reversed, err := s.subsiteService.ReverseCommissionForRefundOrderCumulative(
-				subsiteCtx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, cumulativeRatio, remainingRatio, p.RefundAmount, p.Order.CreatedAt, refID, note,
+				subsiteCtx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, mergedRatio, remainingRatio, p.RefundAmount, p.Order.CreatedAt, refID, note,
 			)
 			if err != nil {
 				return err
 			}
 			if reversed > 0 {
-				s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", refID, map[string]any{"amount": reversed, "ratio": cumulativeRatio})
+				s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", refID, map[string]any{"amount": reversed, "ratio": mergedRatio})
 				s.ledger().InvalidateUserAuthCache(subsiteCtx, p.Order.UserID)
 			}
 			return nil
 		},
 		OnFailure: func(subsiteCtx context.Context, err error) {
-			s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", refID, map[string]any{"error": psErrMsg(err), "ratio": cumulativeRatio})
+			s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSAL_FAILED", "system", refID, map[string]any{"error": psErrMsg(err), "ratio": effectiveCumulativeRatio})
 		},
 	}
 }

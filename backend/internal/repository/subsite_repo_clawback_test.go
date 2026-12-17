@@ -62,12 +62,15 @@ func TestSubsiteRepoClawback_PreviewAndOwnership(t *testing.T) {
 		mock.ExpectQuery(`(?s)FROM redeem_codes rc.*WHERE rc\.subsite_id = \$1\s+AND rc\.used_by = \$2\s+AND rc\.status = 'used'\s+AND rc\.type = 'balance'`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("30.00000000", "0.00000000"))
-		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(debt_offset \+ owner_refunded\), 0\)::text\s+FROM subsite_offline_clawbacks\s+WHERE subsite_id = \$1\s+AND user_id = \$2\s+AND channel = 'balance'`).
+		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks c\s+WHERE c\.subsite_id = \$1\s+AND c\.user_id = \$2\s+AND c\.channel = 'balance'`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("10.00000000"))
 		mock.ExpectQuery(`SELECT debt_balance::text\s+FROM subsite_wallets`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("5.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 
 		got, err := repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 101)
 		require.NoError(t, err)
@@ -277,6 +280,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -361,6 +367,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		// User has balance=100, unsettled=0, ownerNetFunded=20, owner debt=5.
 		// Clawback 60 -> refundable=20 (debt_offset=5, owner_refunded=15), forfeited=40 (NEVER sent to owner or debt).
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -439,6 +448,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -512,6 +524,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 	ctx := context.Background()
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -546,6 +561,9 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
 		WithArgs(int64(7), int64(101)).
 		WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("15.00000000"))
+	mock.ExpectQuery(`(?s)FROM subsite_online_order_clawbacks oc\s+JOIN subsite_offline_clawbacks c ON c\.id = oc\.clawback_id`).
+		WithArgs(int64(7), "k-bal-1").
+		WillReturnRows(sqlmock.NewRows([]string{"online_sum", "rebate_sum"}).AddRow("0.00000000", "0.00000000"))
 	mock.ExpectRollback()
 
 	res, err := repo.ClawbackUserBalanceAtomic(ctx, service.SubsiteBalanceClawbackAtomicInput{
@@ -575,6 +593,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -677,6 +698,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -706,6 +730,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
 			WithArgs(int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)FROM subsite_online_order_clawbacks oc\s+JOIN subsite_offline_clawbacks c ON c\.id = oc\.clawback_id`).
+			WithArgs(int64(7), "dr:b:k-dis-1").
+			WillReturnRows(sqlmock.NewRows([]string{"online_sum", "rebate_sum"}).AddRow("0.00000000", "0.00000000"))
 		// No UPDATE users SET status = 'disabled' on replay!
 		mock.ExpectRollback()
 
@@ -734,6 +761,9 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		ctx := context.Background()
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))

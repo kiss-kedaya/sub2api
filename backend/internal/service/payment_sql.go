@@ -984,6 +984,21 @@ CREATE TABLE IF NOT EXISTS payment_audit_logs (
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS paymentauditlog_order_id ON payment_audit_logs (order_id);
+
+CREATE TABLE IF NOT EXISTS subsite_online_order_clawbacks (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	subsite_id INTEGER NOT NULL,
+	clawback_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL,
+	source_type TEXT NOT NULL CHECK (source_type IN ('payment_order', 'crypto_deposit')),
+	source_id INTEGER NOT NULL,
+	amount REAL NOT NULL CHECK (amount > 0),
+	rebate_reversed REAL NOT NULL DEFAULT 0 CHECK (rebate_reversed >= 0),
+	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_subsite_online_order_clawbacks_source ON subsite_online_order_clawbacks (source_type, source_id);
+CREATE INDEX IF NOT EXISTS idx_subsite_online_order_clawbacks_subsite_user ON subsite_online_order_clawbacks (subsite_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_subsite_online_order_clawbacks_clawback_id ON subsite_online_order_clawbacks (clawback_id);
 `
 
 // EnsurePaymentSQLiteTables ensures payment_orders, payment_provider_instances,

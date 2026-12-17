@@ -51,34 +51,35 @@ type adminSubsiteDomainDTO struct {
 }
 
 type adminSubsiteItemDTO struct {
-	ID                      int64                   `json:"id"`
-	OwnerUserID             int64                   `json:"owner_user_id"`
-	OwnerEmail              string                  `json:"owner_email,omitempty"`
-	OwnerUsername           string                  `json:"owner_username,omitempty"`
-	Status                  string                  `json:"status"`
-	SiteName                string                  `json:"site_name"`
-	SiteSubtitle            string                  `json:"site_subtitle,omitempty"`
-	LogoURL                 string                  `json:"logo_url,omitempty"`
-	ContactURL              string                  `json:"contact_url,omitempty"`
-	FooterText              string                  `json:"footer_text,omitempty"`
-	ModelPlazaDescription   string                  `json:"model_plaza_description,omitempty"`
-	RebateMode              string                  `json:"rebate_mode"`
-	MainSiteAffPolicy       string                  `json:"main_site_aff_policy"`
-	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
-	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
-	DailyTransferLimit      float64                 `json:"daily_transfer_limit"`
-	AutoApproveDomains      bool                    `json:"auto_approve_domains"`
-	Domains                 []adminSubsiteDomainDTO `json:"domains"`
-	DNSVerifiedDomainsCount int                     `json:"dns_verified_domains_count"`
-	DownstreamUsersCount    int64                   `json:"downstream_users_count"`
-	AvailableCommission     float64                 `json:"available_commission"`
-	FrozenCommission        float64                 `json:"frozen_commission"`
-	PendingWithdrawal       float64                 `json:"pending_withdrawal"`
-	TotalEarned             float64                 `json:"total_earned"`
-	TotalWithdrawn          float64                 `json:"total_withdrawn"`
-	DebtBalance             float64                 `json:"debt_balance"`
-	CreatedAt               time.Time               `json:"created_at"`
-	UpdatedAt               time.Time               `json:"updated_at"`
+	ID                         int64                   `json:"id"`
+	OwnerUserID                int64                   `json:"owner_user_id"`
+	OwnerEmail                 string                  `json:"owner_email,omitempty"`
+	OwnerUsername              string                  `json:"owner_username,omitempty"`
+	Status                     string                  `json:"status"`
+	SiteName                   string                  `json:"site_name"`
+	SiteSubtitle               string                  `json:"site_subtitle,omitempty"`
+	LogoURL                    string                  `json:"logo_url,omitempty"`
+	ContactURL                 string                  `json:"contact_url,omitempty"`
+	FooterText                 string                  `json:"footer_text,omitempty"`
+	ModelPlazaDescription      string                  `json:"model_plaza_description,omitempty"`
+	RebateMode                 string                  `json:"rebate_mode"`
+	MainSiteAffPolicy          string                  `json:"main_site_aff_policy"`
+	MaxMarkupRatio             float64                 `json:"max_markup_ratio"`
+	CommissionFreezeDays       int                     `json:"commission_freeze_days"`
+	DailyTransferLimit         float64                 `json:"daily_transfer_limit"`
+	AutoApproveDomains         bool                    `json:"auto_approve_domains"`
+	AllowOnlineBalanceClawback bool                    `json:"allow_online_balance_clawback"`
+	Domains                    []adminSubsiteDomainDTO `json:"domains"`
+	DNSVerifiedDomainsCount    int                     `json:"dns_verified_domains_count"`
+	DownstreamUsersCount       int64                   `json:"downstream_users_count"`
+	AvailableCommission        float64                 `json:"available_commission"`
+	FrozenCommission           float64                 `json:"frozen_commission"`
+	PendingWithdrawal          float64                 `json:"pending_withdrawal"`
+	TotalEarned                float64                 `json:"total_earned"`
+	TotalWithdrawn             float64                 `json:"total_withdrawn"`
+	DebtBalance                float64                 `json:"debt_balance"`
+	CreatedAt                  time.Time               `json:"created_at"`
+	UpdatedAt                  time.Time               `json:"updated_at"`
 }
 
 type adminSubsiteConfigDTO struct {
@@ -204,34 +205,35 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		domains = append(domains, toAdminSubsiteDomainDTO(dom, cnameTarget))
 	}
 	return adminSubsiteItemDTO{
-		ID:                      v.Subsite.ID,
-		OwnerUserID:             v.Subsite.OwnerUserID,
-		OwnerEmail:              v.Subsite.OwnerEmail,
-		OwnerUsername:           v.Subsite.OwnerUsername,
-		Status:                  v.Subsite.Status,
-		SiteName:                v.Subsite.SiteName,
-		SiteSubtitle:            v.Subsite.SiteSubtitle,
-		LogoURL:                 v.Subsite.LogoURL,
-		ContactURL:              v.Subsite.ContactURL,
-		FooterText:              v.Subsite.FooterText,
-		ModelPlazaDescription:   v.Subsite.ModelPlazaDescription,
-		RebateMode:              v.Subsite.RebateMode,
-		MainSiteAffPolicy:       v.Subsite.EffectiveMainSiteAffPolicy(),
-		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
-		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,
-		DailyTransferLimit:      v.Subsite.DailyTransferLimit,
-		AutoApproveDomains:      v.Subsite.AutoApproveDomains,
-		Domains:                 domains,
-		DNSVerifiedDomainsCount: dnsVerifiedCount,
-		DownstreamUsersCount:    v.DownstreamUsersCount,
-		AvailableCommission:     v.Wallet.AvailableCommission,
-		FrozenCommission:        v.Wallet.FrozenCommission,
-		PendingWithdrawal:       v.Wallet.PendingWithdrawal,
-		TotalEarned:             v.Wallet.TotalEarned,
-		TotalWithdrawn:          v.Wallet.TotalWithdrawn,
-		DebtBalance:             v.Wallet.DebtBalance,
-		CreatedAt:               v.Subsite.CreatedAt,
-		UpdatedAt:               v.Subsite.UpdatedAt,
+		ID:                         v.Subsite.ID,
+		OwnerUserID:                v.Subsite.OwnerUserID,
+		OwnerEmail:                 v.Subsite.OwnerEmail,
+		OwnerUsername:              v.Subsite.OwnerUsername,
+		Status:                     v.Subsite.Status,
+		SiteName:                   v.Subsite.SiteName,
+		SiteSubtitle:               v.Subsite.SiteSubtitle,
+		LogoURL:                    v.Subsite.LogoURL,
+		ContactURL:                 v.Subsite.ContactURL,
+		FooterText:                 v.Subsite.FooterText,
+		ModelPlazaDescription:      v.Subsite.ModelPlazaDescription,
+		RebateMode:                 v.Subsite.RebateMode,
+		MainSiteAffPolicy:          v.Subsite.EffectiveMainSiteAffPolicy(),
+		MaxMarkupRatio:             v.Subsite.MaxMarkupRatio,
+		CommissionFreezeDays:       v.Subsite.CommissionFreezeDays,
+		DailyTransferLimit:         v.Subsite.DailyTransferLimit,
+		AutoApproveDomains:         v.Subsite.AutoApproveDomains,
+		AllowOnlineBalanceClawback: v.Subsite.AllowOnlineBalanceClawback,
+		Domains:                    domains,
+		DNSVerifiedDomainsCount:    dnsVerifiedCount,
+		DownstreamUsersCount:       v.DownstreamUsersCount,
+		AvailableCommission:        v.Wallet.AvailableCommission,
+		FrozenCommission:           v.Wallet.FrozenCommission,
+		PendingWithdrawal:          v.Wallet.PendingWithdrawal,
+		TotalEarned:                v.Wallet.TotalEarned,
+		TotalWithdrawn:             v.Wallet.TotalWithdrawn,
+		DebtBalance:                v.Wallet.DebtBalance,
+		CreatedAt:                  v.Subsite.CreatedAt,
+		UpdatedAt:                  v.Subsite.UpdatedAt,
 	}
 }
 
@@ -622,13 +624,14 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 		return
 	}
 	var req struct {
-		SiteName             *string  `json:"site_name"`
-		RebateMode           *string  `json:"rebate_mode"`
-		MainSiteAffPolicy    *string  `json:"main_site_aff_policy"`
-		MaxMarkupRatio       *float64 `json:"max_markup_ratio"`
-		CommissionFreezeDays *int     `json:"commission_freeze_days"`
-		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
-		AutoApproveDomains   *bool    `json:"auto_approve_domains"`
+		SiteName                   *string  `json:"site_name"`
+		RebateMode                 *string  `json:"rebate_mode"`
+		MainSiteAffPolicy          *string  `json:"main_site_aff_policy"`
+		MaxMarkupRatio             *float64 `json:"max_markup_ratio"`
+		CommissionFreezeDays       *int     `json:"commission_freeze_days"`
+		DailyTransferLimit         *float64 `json:"daily_transfer_limit"`
+		AutoApproveDomains         *bool    `json:"auto_approve_domains"`
+		AllowOnlineBalanceClawback *bool    `json:"allow_online_balance_clawback"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -636,25 +639,27 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	}
 	actorID := adminActorID(c)
 	updated, err := h.consoleSvc.SubsiteService().AdminUpdateSubsiteConfig(c.Request.Context(), id, service.SubsiteAdminConfigUpdateInput{
-		SiteName:             req.SiteName,
-		RebateMode:           req.RebateMode,
-		MainSiteAffPolicy:    req.MainSiteAffPolicy,
-		MaxMarkupRatio:       req.MaxMarkupRatio,
-		CommissionFreezeDays: req.CommissionFreezeDays,
-		DailyTransferLimit:   req.DailyTransferLimit,
-		AutoApproveDomains:   req.AutoApproveDomains,
+		SiteName:                   req.SiteName,
+		RebateMode:                 req.RebateMode,
+		MainSiteAffPolicy:          req.MainSiteAffPolicy,
+		MaxMarkupRatio:             req.MaxMarkupRatio,
+		CommissionFreezeDays:       req.CommissionFreezeDays,
+		DailyTransferLimit:         req.DailyTransferLimit,
+		AutoApproveDomains:         req.AutoApproveDomains,
+		AllowOnlineBalanceClawback: req.AllowOnlineBalanceClawback,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	auditDetail := map[string]any{
-		"rebate_mode":            req.RebateMode,
-		"main_site_aff_policy":   req.MainSiteAffPolicy,
-		"max_markup_ratio":       req.MaxMarkupRatio,
-		"commission_freeze_days": req.CommissionFreezeDays,
-		"daily_transfer_limit":   req.DailyTransferLimit,
-		"auto_approve_domains":   req.AutoApproveDomains,
+		"rebate_mode":                   req.RebateMode,
+		"main_site_aff_policy":          req.MainSiteAffPolicy,
+		"max_markup_ratio":              req.MaxMarkupRatio,
+		"commission_freeze_days":        req.CommissionFreezeDays,
+		"daily_transfer_limit":          req.DailyTransferLimit,
+		"auto_approve_domains":          req.AutoApproveDomains,
+		"allow_online_balance_clawback": req.AllowOnlineBalanceClawback,
 	}
 	if req.SiteName != nil && updated != nil {
 		auditDetail["site_name"] = updated.SiteName

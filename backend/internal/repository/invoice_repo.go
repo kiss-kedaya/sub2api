@@ -121,7 +121,13 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 			COALESCE(po.refund_amount, 0)::text,
 			po.provider_snapshot,
 			po.subsite_id,
-			COALESCE(iro.invoice_request_id, 0)
+			COALESCE(iro.invoice_request_id, 0),
+			COALESCE((
+				SELECT SUM(oc.amount)
+				FROM subsite_online_order_clawbacks oc
+				WHERE oc.source_type = 'payment_order'
+				  AND oc.source_id = po.id
+			), 0)::text
 		FROM payment_orders AS po
 		LEFT JOIN invoice_request_orders AS iro
 			ON iro.payment_order_id = po.id AND iro.active = TRUE
@@ -137,11 +143,12 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 	out := make([]service.InvoiceEligibleOrder, 0, len(sortedIDs))
 	for rows.Next() {
 		var (
-			item           service.InvoiceEligibleOrder
-			amtStr, payStr string
-			refundStr      string
-			snapshotRaw    []byte
-			subsiteID      sql.NullInt64
+			item              service.InvoiceEligibleOrder
+			amtStr, payStr    string
+			refundStr         string
+			onlineClawbackStr string
+			snapshotRaw       []byte
+			subsiteID         sql.NullInt64
 		)
 		if scanErr := rows.Scan(
 			&item.ID,
@@ -157,12 +164,14 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 			&snapshotRaw,
 			&subsiteID,
 			&item.ActiveInvoiceID,
+			&onlineClawbackStr,
 		); scanErr != nil {
 			return nil, scanErr
 		}
 		item.Amount = parseInvoiceDecimal(amtStr)
 		item.PayAmount = parseInvoiceDecimal(payStr)
 		item.RefundAmount = parseInvoiceDecimal(refundStr)
+		item.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
 		item.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
 		if subsiteID.Valid && subsiteID.Int64 > 0 {
 			item.SubsiteID = subsiteID.Int64
@@ -342,7 +351,13 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				pay_amount::text,
 				COALESCE(refund_amount, 0)::text,
 				provider_snapshot,
-				subsite_id
+				subsite_id,
+				COALESCE((
+					SELECT SUM(oc.amount)
+					FROM subsite_online_order_clawbacks oc
+					WHERE oc.source_type = 'payment_order'
+					  AND oc.source_id = payment_orders.id
+				), 0)::text
 			FROM payment_orders
 			WHERE id = ANY($1) AND user_id = $2
 			ORDER BY id ASC
@@ -353,11 +368,12 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		}
 		for orderRows.Next() {
 			var (
-				o              service.InvoiceEligibleOrder
-				amtStr, payStr string
-				refundStr      string
-				snapshotRaw    []byte
-				oSubsite       sql.NullInt64
+				o                 service.InvoiceEligibleOrder
+				amtStr, payStr    string
+				refundStr         string
+				onlineClawbackStr string
+				snapshotRaw       []byte
+				oSubsite          sql.NullInt64
 			)
 			if scanErr := orderRows.Scan(
 				&o.ID,
@@ -372,6 +388,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				&refundStr,
 				&snapshotRaw,
 				&oSubsite,
+				&onlineClawbackStr,
 			); scanErr != nil {
 				_ = orderRows.Close()
 				return nil, 0, false, scanErr
@@ -379,6 +396,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			o.Amount = parseInvoiceDecimal(amtStr)
 			o.PayAmount = parseInvoiceDecimal(payStr)
 			o.RefundAmount = parseInvoiceDecimal(refundStr)
+			o.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
 			o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
 			if oSubsite.Valid && oSubsite.Int64 > 0 {
 				o.SubsiteID = oSubsite.Int64
@@ -407,7 +425,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		if o.Status != service.OrderStatusCompleted {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_COMPLETED", "only completed orders are eligible for invoicing")
 		}
-		if !o.RefundAmount.IsZero() {
+		if !o.RefundAmount.IsZero() || o.OnlineClawedBack.IsPositive() {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_REFUNDED", "refunded orders are not eligible for invoicing")
 		}
 		if o.OrderType != payment.OrderTypeBalance && o.OrderType != payment.OrderTypeSubscription {

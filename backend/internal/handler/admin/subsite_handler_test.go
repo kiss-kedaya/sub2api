@@ -211,6 +211,9 @@ func (r *fakeAdminSubsiteRepo) UpdateSubsiteAdminConfig(_ context.Context, id in
 	if input.AutoApproveDomains != nil {
 		s.AutoApproveDomains = *input.AutoApproveDomains
 	}
+	if input.AllowOnlineBalanceClawback != nil {
+		s.AllowOnlineBalanceClawback = *input.AllowOnlineBalanceClawback
+	}
 	cp := *s
 	return &cp, nil
 }
@@ -953,4 +956,60 @@ func TestSubsiteHandler_Config_WildcardBaseDomainsValidationAndPersistence(t *te
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"wildcard_base_domains":["sites.neutral-sub.net"]`)
 	require.Contains(t, w.Body.String(), `"wildcard_max_per_subsite":2`)
+}
+
+func TestSubsiteHandler_UpdatePolicy_TogglesAllowOnlineBalanceClawback(t *testing.T) {
+	now := time.Now().UTC()
+	repo := &fakeAdminSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			10: {
+				ID:                         10,
+				OwnerUserID:                100,
+				Status:                     service.SubsiteStatusActive,
+				SiteName:                   "Alpha Cloud",
+				RebateMode:                 service.SubsiteRebateModeHybrid,
+				MaxMarkupRatio:             3,
+				CommissionFreezeDays:       7,
+				AllowOnlineBalanceClawback: false,
+				CreatedAt:                  now,
+				UpdatedAt:                  now,
+			},
+		},
+		domains: map[int64]*service.SubsiteDomain{},
+		wallets: map[int64]service.SubsiteWallet{10: {SubsiteID: 10}},
+	}
+	cfg := &config.Config{}
+	subsiteSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.PUT("/:id/policy", h.UpdatePolicy)
+
+	// Enable switch -> persisted & echoed in DTO + audit log.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/10/policy", bytes.NewBufferString(`{"allow_online_balance_clawback":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":true`)
+	require.True(t, repo.subsites[10].AllowOnlineBalanceClawback)
+	require.NotEmpty(t, repo.auditLogs)
+	detailRaw, err := json.Marshal(repo.auditLogs[len(repo.auditLogs)-1].DetailJSON)
+	require.NoError(t, err)
+	require.Contains(t, string(detailRaw), `"allow_online_balance_clawback":true`)
+
+	// Disable switch -> reverts to false.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/10/policy", bytes.NewBufferString(`{"allow_online_balance_clawback":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":false`)
+	require.False(t, repo.subsites[10].AllowOnlineBalanceClawback)
 }

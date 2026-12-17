@@ -34,10 +34,10 @@ func TestInvoiceRepoCreateAtomicDuplicateOrderConflict(t *testing.T) {
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
 		WithArgs(pq.Array([]int64{10, 11}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
 		}).
-			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil).
-			AddRow(int64(11), int64(7), "ord_11", "balance", "wxpay", "wxpay", "COMPLETED", "200.000", "200.000", "0.000", []byte(`{"currency":"CNY"}`), nil))
+			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000").
+			AddRow(int64(11), int64(7), "ord_11", "balance", "wxpay", "wxpay", "COMPLETED", "200.000", "200.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
 		WithArgs(int64(7)).
@@ -86,9 +86,9 @@ func TestInvoiceRepoCreateAtomicDeductsBalanceAndWritesLedger(t *testing.T) {
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
 		WithArgs(pq.Array([]int64{10}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
 		}).
-			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil))
+			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
 		WithArgs(int64(7)).
@@ -151,9 +151,9 @@ func TestInvoiceRepoCreateAtomicRejectsEPUSDTOrderWithoutSnapshotCurrency(t *tes
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
 		WithArgs(pq.Array([]int64{15}), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
 		}).
-			AddRow(int64(15), int64(7), "ord_epusdt", "balance", "epusdt", "epusdt", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{}`), nil))
+			AddRow(int64(15), int64(7), "ord_epusdt", "balance", "epusdt", "epusdt", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{}`), nil, "0.00000000"))
 
 	mock.ExpectRollback()
 
@@ -172,6 +172,47 @@ func TestInvoiceRepoCreateAtomicRejectsEPUSDTOrderWithoutSnapshotCurrency(t *tes
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "CNY")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestInvoiceRepoCreateAtomicRejectsOnlineClawedBackOrder(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
+
+	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{505}), int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
+		}).AddRow(int64(505), int64(42), "ord_cb_505", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10), "25.00000000"))
+	mock.ExpectRollback()
+
+	_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+		InvoiceNo:        "INV-ONLINE-CB-505",
+		UserID:           42,
+		RequestSubsiteID: 10,
+		PaymentOrderIDs:  []int64{505},
+		UpstreamFeeRate:  decimal.NewFromInt(3),
+		SurchargeFeeRate: decimal.NewFromInt(1),
+		MinAmountCNY:     decimal.RequireFromString("0.01"),
+		BuyerName:        "测试公司",
+		Category:         "normal",
+		Seller:           "default",
+		TaxRate:          "EXEMPT",
+		ItemName:         "技术服务费",
+	})
+	require.Error(t, err)
+	require.Equal(t, "ORDER_REFUNDED", infraerrors.Reason(err))
+	require.NotContains(t, err.Error(), "subsite")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -834,8 +875,8 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(pq.Array([]int64{501}), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
-			}).AddRow(int64(501), int64(42), "ord_sub_501", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10)))
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
+			}).AddRow(int64(501), int64(42), "ord_sub_501", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10), "0.00000000"))
 		mock.ExpectQuery(`FROM billing_balance_settlements`).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
@@ -937,8 +978,8 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(pq.Array([]int64{502}), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
-			}).AddRow(int64(502), int64(42), "ord_main", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil))
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
+			}).AddRow(int64(502), int64(42), "ord_main", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 		mock.ExpectRollback()
 		_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
 			InvoiceNo:        "INV-CROSS-ORDER",

@@ -74,6 +74,7 @@ export interface AdminSubsiteItem {
   max_markup_ratio: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
+  allow_online_balance_clawback?: boolean
   domains: SubsiteDomain[]
   dns_verified_domains_count?: number
   downstream_users_count: number
@@ -111,6 +112,7 @@ export interface UpdateAdminSubsitePolicyRequest {
   max_markup_ratio: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
+  allow_online_balance_clawback?: boolean
 }
 
 export interface AdminDistributableGroup {

@@ -474,16 +474,26 @@
                   <div class="max-w-28 truncate" :title="rebateModeLabel(row.rebate_mode)">
                     {{ rebateModeShortLabel(row.rebate_mode) }}
                   </div>
-                  <UBadge
-                    v-if="row.main_site_aff_policy === 'auto_bind_subsite'"
-                    color="primary"
-                    variant="subtle"
-                    size="xs"
-                    class="mt-1"
-                    :data-testid="`subsite-auto-bind-badge-${row.id}`"
-                  >
-                    {{ t('admin.subsites.policyDialog.autoBindBadge') }}
-                  </UBadge>
+                  <div class="mt-1 flex flex-wrap gap-1">
+                    <UBadge
+                      v-if="row.main_site_aff_policy === 'auto_bind_subsite'"
+                      color="primary"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`subsite-auto-bind-badge-${row.id}`"
+                    >
+                      {{ t('admin.subsites.policyDialog.autoBindBadge') }}
+                    </UBadge>
+                    <UBadge
+                      v-if="row.allow_online_balance_clawback"
+                      color="warning"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`subsite-online-clawback-badge-${row.id}`"
+                    >
+                      {{ t('admin.subsites.policyDialog.allowOnlineClawbackBadge') }}
+                    </UBadge>
+                  </div>
                 </div>
               </template>
 
@@ -1515,6 +1525,30 @@
           <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
             <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="90" step="1" class="w-full" data-testid="policy-freeze-days-input" />
           </UFormField>
+        </div>
+        <div
+          class="rounded-xl border border-default bg-elevated/45 p-3.5"
+          data-testid="policy-allow-online-clawback-card"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+              <label
+                for="policy-allow-online-clawback-switch"
+                class="block text-sm font-medium text-highlighted"
+              >
+                {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
+              </label>
+              <p class="text-xs leading-5 text-muted">
+                {{ t('admin.subsites.policyDialog.allowOnlineClawbackHint') }}
+              </p>
+            </div>
+            <USwitch
+              id="policy-allow-online-clawback-switch"
+              v-model="policyForm.allow_online_balance_clawback"
+              class="shrink-0 pt-0.5"
+              data-testid="policy-allow-online-clawback-switch"
+            />
+          </div>
         </div>
       </form>
       <template #footer>
@@ -2980,6 +3014,7 @@ const policyForm = reactive({
   main_site_aff_policy: 'keep_main_site' as SubsiteMainSiteAffPolicy,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
+  allow_online_balance_clawback: false,
 })
 
 function openPolicyDialog(item: AdminSubsiteItem) {
@@ -2990,6 +3025,7 @@ function openPolicyDialog(item: AdminSubsiteItem) {
     item.main_site_aff_policy === 'auto_bind_subsite' ? 'auto_bind_subsite' : 'keep_main_site'
   policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
+  policyForm.allow_online_balance_clawback = Boolean(item.allow_online_balance_clawback)
 }
 
 // Batch User Migration Modal
@@ -3023,6 +3059,7 @@ async function handleSavePolicy() {
       main_site_aff_policy: policyForm.main_site_aff_policy,
       max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
+      allow_online_balance_clawback: Boolean(policyForm.allow_online_balance_clawback),
     })
     policyTarget.value = null
     appStore.showSuccess(t('admin.subsites.policyDialog.success'))

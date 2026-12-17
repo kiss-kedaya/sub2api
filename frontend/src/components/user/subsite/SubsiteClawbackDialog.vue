@@ -199,16 +199,47 @@
                 </dd>
               </div>
               <div class="min-w-0">
-                <dt class="leading-4 text-muted">{{ t('subsiteAdmin.users.clawbackOwnerNetFunded') }}</dt>
+                <dt class="leading-4 text-muted">
+                  {{
+                    showOnlineReclaimableSection
+                      ? t('subsiteAdmin.users.clawbackTotalRefundableCap')
+                      : t('subsiteAdmin.users.clawbackOwnerNetFunded')
+                  }}
+                </dt>
                 <dd class="mt-0.5 text-sm font-semibold tabular-nums text-success" data-testid="clawback-refundable-val">
                   {{ formatSubsiteUsd(effectiveMaxRefundable, 4) }}
                 </dd>
+                <p v-if="showOnlineReclaimableSection" class="mt-0.5 text-[11px] leading-4 text-muted tabular-nums">
+                  {{
+                    t('subsiteAdmin.users.clawbackRefundableBreakdown', {
+                      ownerFunded: formatSubsiteUsd(effectiveTier1aRefundable, 4),
+                      online: formatSubsiteUsd(effectiveOnlineReclaimable, 4),
+                    })
+                  }}
+                </p>
               </div>
               <div class="min-w-0">
                 <dt class="leading-4 text-muted">{{ t('subsiteAdmin.users.clawbackForfeitableBalance') }}</dt>
                 <dd class="mt-0.5 text-sm font-semibold tabular-nums text-warning" data-testid="clawback-forfeitable-val">
                   {{ formatSubsiteUsd(effectiveForfeitable, 4) }}
                 </dd>
+              </div>
+              <div
+                v-if="showOnlineReclaimableSection"
+                class="col-span-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs"
+                data-testid="clawback-online-reclaimable-box"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <dt class="font-medium text-highlighted">
+                    {{ t('subsiteAdmin.users.clawbackOnlineReclaimableTitle') }}
+                  </dt>
+                  <dd class="font-mono text-sm font-semibold tabular-nums text-primary" data-testid="clawback-online-reclaimable-val">
+                    {{ formatSubsiteUsd(effectiveOnlineReclaimable, 4) }}
+                  </dd>
+                </div>
+                <p class="mt-1 text-[11px] leading-4 text-muted">
+                  {{ t('subsiteAdmin.users.clawbackOnlineReclaimableHint') }}
+                </p>
               </div>
               <div class="col-span-2 flex items-center justify-between gap-2 border-t border-default pt-2.5">
                 <dt class="font-medium text-default">{{ t('subsiteAdmin.users.clawbackMaxBalance') }}</dt>
@@ -225,7 +256,11 @@
             </dl>
 
             <p class="text-xs leading-5 text-muted">
-              {{ t('subsiteAdmin.users.clawbackMaxCapNote') }}
+              {{
+                showOnlineReclaimableSection
+                  ? t('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
+                  : t('subsiteAdmin.users.clawbackMaxCapNote')
+              }}
             </p>
 
             <UAlert
@@ -434,6 +469,19 @@ const effectiveMaxRefundable = computed(() => {
   return Math.max(0, Math.min(effectiveMaxBalanceClawback.value, Number(preview.value.owner_net_funded ?? 0)))
 })
 
+const effectiveOnlineReclaimable = computed(() => {
+  if (!preview.value?.allow_online_balance_clawback) return 0
+  return Math.max(0, Number(preview.value.online_reclaimable_balance ?? 0))
+})
+
+const showOnlineReclaimableSection = computed(
+  () => Boolean(preview.value?.allow_online_balance_clawback) && effectiveOnlineReclaimable.value > 0,
+)
+
+const effectiveTier1aRefundable = computed(() =>
+  Math.max(0, Number((effectiveMaxRefundable.value - effectiveOnlineReclaimable.value).toFixed(8))),
+)
+
 const effectiveForfeitable = computed(() => {
   if (!preview.value) return 0
   if (typeof preview.value.forfeitable_balance === 'number') {
@@ -460,6 +508,14 @@ const projectedRefundable = computed(() =>
   Math.min(effectiveBalanceTargetAmount.value, effectiveMaxRefundable.value),
 )
 
+const projectedOnlineReclaimed = computed(() => {
+  if (!showOnlineReclaimableSection.value || projectedRefundable.value <= effectiveTier1aRefundable.value) return 0
+  return Math.min(
+    effectiveOnlineReclaimable.value,
+    Math.max(0, Number((projectedRefundable.value - effectiveTier1aRefundable.value).toFixed(8))),
+  )
+})
+
 const projectedForfeited = computed(() =>
   Math.max(0, Number((effectiveBalanceTargetAmount.value - projectedRefundable.value).toFixed(8))),
 )
@@ -476,27 +532,33 @@ const projectedOwnerRefund = computed(() => {
 
 const projectedBalanceSettlementText = computed(() => {
   if (!preview.value || effectiveBalanceTargetAmount.value <= 0) return ''
+  let base = ''
   if (projectedForfeited.value > 0 && projectedRefundable.value <= 0) {
-    return t('subsiteAdmin.users.clawbackDebtPreviewForfeitOnly', {
+    base = t('subsiteAdmin.users.clawbackDebtPreviewForfeitOnly', {
       forfeited: formatSubsiteUsd(projectedForfeited.value, 2),
     })
-  }
-  if (projectedForfeited.value > 0) {
-    return t('subsiteAdmin.users.clawbackDebtPreviewSplit', {
+  } else if (projectedForfeited.value > 0) {
+    base = t('subsiteAdmin.users.clawbackDebtPreviewSplit', {
       debtOffset: formatSubsiteUsd(projectedDebtOffset.value, 2),
       ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
       forfeited: formatSubsiteUsd(projectedForfeited.value, 2),
     })
-  }
-  if (preview.value.owner_debt_balance > 0) {
-    return t('subsiteAdmin.users.clawbackDebtPreviewWithOffset', {
+  } else if (preview.value.owner_debt_balance > 0) {
+    base = t('subsiteAdmin.users.clawbackDebtPreviewWithOffset', {
       debtOffset: formatSubsiteUsd(projectedDebtOffset.value, 2),
       ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
     })
+  } else {
+    base = t('subsiteAdmin.users.clawbackDebtPreviewFullReturn', {
+      ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
+    })
   }
-  return t('subsiteAdmin.users.clawbackDebtPreviewFullReturn', {
-    ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
-  })
+  if (projectedOnlineReclaimed.value > 0) {
+    return `${base} ${t('subsiteAdmin.users.clawbackOnlineReclaimProjectedHint', {
+      online: formatSubsiteUsd(projectedOnlineReclaimed.value, 2),
+    })}`
+  }
+  return base
 })
 
 const submitDisabled = computed(() => {

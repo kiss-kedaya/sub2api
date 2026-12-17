@@ -75,6 +75,17 @@
               })
             }}
           </p>
+          <p
+            v-if="projectedOnlineReclaim > 0"
+            class="text-primary"
+            data-testid="disable-reclaim-preview-online"
+          >
+            {{
+              t('subsiteAdmin.users.disableReclaimPreviewOnlineNote', {
+                online: formatSubsiteUsd(projectedOnlineReclaim, 2),
+              })
+            }}
+          </p>
           <p v-if="projectedForfeited > 0" class="font-medium text-warning">
             {{
               t('subsiteAdmin.users.disableReclaimPreviewForfeited', {
@@ -213,7 +224,10 @@ const reclaimModeOptions = computed<Array<{ value: SubsiteDisableReclaimMode; ti
   {
     value: 'all_available',
     title: t('subsiteAdmin.users.disableReclaimAllAvailable'),
-    desc: t('subsiteAdmin.users.disableReclaimAllAvailableDesc'),
+    desc:
+      preview.value?.allow_online_balance_clawback && onlineReclaimable.value > 0
+        ? t('subsiteAdmin.users.disableReclaimAllAvailableOnlineDesc')
+        : t('subsiteAdmin.users.disableReclaimAllAvailableDesc'),
   },
   {
     value: 'none',
@@ -232,14 +246,28 @@ const maxRefundable = computed(() => {
   }
   return Math.max(0, Math.min(maxAvailable.value, Number(preview.value.owner_net_funded ?? 0)))
 })
+const onlineReclaimable = computed(() =>
+  preview.value?.allow_online_balance_clawback ? Math.max(0, Number(preview.value.online_reclaimable_balance ?? 0)) : 0,
+)
+// owner_funded mode strictly reclaims Tier 1a (owner transfers + subsite redeem codes) only.
+const maxOwnerFundedRefundable = computed(() =>
+  Math.max(0, Number((maxRefundable.value - onlineReclaimable.value).toFixed(8))),
+)
 
 const projectedTotalMain = computed(() => {
-  if (reclaimMode.value === 'owner_funded') return maxRefundable.value
+  if (reclaimMode.value === 'owner_funded') return maxOwnerFundedRefundable.value
   if (reclaimMode.value === 'all_available') return maxAvailable.value
   return 0
 })
 
-const projectedRefundable = computed(() => Math.min(projectedTotalMain.value, maxRefundable.value))
+const projectedRefundable = computed(() => {
+  if (reclaimMode.value === 'owner_funded') return maxOwnerFundedRefundable.value
+  if (reclaimMode.value === 'all_available') return Math.min(projectedTotalMain.value, maxRefundable.value)
+  return 0
+})
+const projectedOnlineReclaim = computed(() =>
+  reclaimMode.value === 'all_available' ? onlineReclaimable.value : 0,
+)
 const projectedForfeited = computed(() =>
   Math.max(0, Number((projectedTotalMain.value - projectedRefundable.value).toFixed(8))),
 )
@@ -282,7 +310,9 @@ async function loadSinglePreview(userId: number) {
         typeof data.max_refundable_clawback === 'number'
           ? data.max_refundable_clawback
           : Math.min(data.max_balance_clawback, data.owner_net_funded)
-      reclaimMode.value = refundable > 0 ? 'owner_funded' : 'none'
+      const online = data.allow_online_balance_clawback ? Math.max(0, Number(data.online_reclaimable_balance ?? 0)) : 0
+      const tier1a = Math.max(0, Number((refundable - online).toFixed(8)))
+      reclaimMode.value = tier1a > 0 ? 'owner_funded' : 'none'
     }
   } catch {
     if (seq !== previewSeq) return

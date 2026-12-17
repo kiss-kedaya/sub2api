@@ -187,4 +187,42 @@ describe('SubsiteDisableUserDialog & SubsiteBalanceFreezeDialog', () => {
     })
     batch.unmount()
   })
+
+  it('keeps owner_funded limited to Tier 1a and shows online reclaimable note under all_available when switch is enabled', async () => {
+    apiMock.getUserClawbackPreview.mockResolvedValueOnce({
+      user_id: 910003,
+      bonus_balance: 0,
+      user_balance: 35,
+      unsettled_balance: 0,
+      available_balance: 35,
+      owner_net_funded: 10,
+      allow_online_balance_clawback: true,
+      online_reclaimable_balance: 20,
+      max_refundable_clawback: 30,
+      forfeitable_balance: 5,
+      max_balance_clawback: 35,
+      owner_debt_balance: 0,
+    })
+
+    const wrapper = mount(SubsiteDisableUserDialog, {
+      props: { show: false, user: sampleUser },
+      global: { stubs: { BaseDialog: dialogStub, Skeleton: { template: '<div />' } } },
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    // owner_funded strictly shows Tier 1a ($10.00) and NO online reclaim note
+    expect(wrapper.get('[data-testid="disable-reclaim-mode-owner_funded"]').attributes('aria-pressed')).toBe('true')
+    const ownerSummary = wrapper.get('[data-testid="disable-reclaim-preview-summary"]').text()
+    expect(ownerSummary).toContain('$10.00')
+    expect(wrapper.find('[data-testid="disable-reclaim-preview-online"]').exists()).toBe(false)
+
+    // all_available unlocks Tier 1a ($10) + Tier 1b ($20) = $30 refundable + $5 forfeited
+    await wrapper.get('[data-testid="disable-reclaim-mode-all_available"]').trigger('click')
+    const allSummary = wrapper.get('[data-testid="disable-reclaim-preview-summary"]').text()
+    expect(allSummary).toContain('$30.00')
+    expect(allSummary).toContain('$5.00')
+    expect(wrapper.get('[data-testid="disable-reclaim-preview-online"]').text()).toContain('$20.00')
+    wrapper.unmount()
+  })
 })

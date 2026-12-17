@@ -415,7 +415,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		if o.Status != OrderStatusCompleted {
 			return nil, infraerrors.BadRequest("ORDER_NOT_COMPLETED", "only completed orders are eligible for invoicing")
 		}
-		if !o.RefundAmount.IsZero() {
+		if !o.RefundAmount.IsZero() || o.OnlineClawedBack.IsPositive() {
 			return nil, infraerrors.BadRequest("ORDER_REFUNDED", "refunded orders are not eligible for invoicing")
 		}
 		if o.OrderType != payment.OrderTypeBalance && o.OrderType != payment.OrderTypeSubscription {

@@ -273,7 +273,7 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "debt_repaid"}).
 			AddRow(int64(106), "5.00000000"))
 
-	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(SUM\(debt_offset \+ owner_refunded\), 0\)::text\s+FROM subsite_offline_clawbacks\s+WHERE subsite_id = \$1\s+AND user_id = ANY\(\$2\)\s+AND channel = 'balance'`).
+	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks c\s+WHERE c\.subsite_id = \$1\s+AND c\.user_id = ANY\(\$2\)\s+AND c\.channel = 'balance'`).
 		WithArgs(subsiteID, pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "clawback"}).
 			AddRow(int64(104), "15.00000000"))
@@ -440,7 +440,7 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 		WithArgs(subsiteID, pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "debt_repaid"}))
 
-	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(SUM\(debt_offset \+ owner_refunded\), 0\)::text\s+FROM subsite_offline_clawbacks\s+WHERE subsite_id = \$1\s+AND user_id = ANY\(\$2\)\s+AND channel = 'balance'`).
+	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks c\s+WHERE c\.subsite_id = \$1\s+AND c\.user_id = ANY\(\$2\)\s+AND c\.channel = 'balance'`).
 		WithArgs(subsiteID, pq.Array(ids)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "clawback"}).
 			AddRow(userID, "5.00000000"))

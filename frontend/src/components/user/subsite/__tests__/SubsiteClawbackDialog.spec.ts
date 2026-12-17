@@ -258,4 +258,46 @@ describe('SubsiteClawbackDialog (Two-Tier Main Balance & Bonus Wallet)', () => {
     )
     wrapper.unmount()
   })
+
+  it('keeps legacy copy unchanged when allow_online_balance_clawback is false and displays online reclaimable panel when enabled with balance', async () => {
+    // 1. Switch OFF (default): no online-reclaimable box, legacy copy preserved.
+    const wrapperOff = mountDialog()
+    await wrapperOff.setProps({ show: true })
+    await flushPromises()
+
+    expect(wrapperOff.find('[data-testid="clawback-online-reclaimable-box"]').exists()).toBe(false)
+    expect(wrapperOff.text()).toContain('subsiteAdmin.users.clawbackOwnerNetFunded')
+    expect(wrapperOff.text()).toContain('subsiteAdmin.users.clawbackMaxCapNote')
+    wrapperOff.unmount()
+
+    // 2. Switch ON + online_reclaimable_balance > 0: displays Tier 1b breakdown & projected warning.
+    apiMock.getUserClawbackPreview.mockResolvedValueOnce({
+      ...samplePreview,
+      user_balance: 50,
+      unsettled_balance: 0,
+      available_balance: 50,
+      owner_net_funded: 10,
+      allow_online_balance_clawback: true,
+      online_reclaimable_balance: 30,
+      max_refundable_clawback: 40,
+      forfeitable_balance: 10,
+      max_balance_clawback: 50,
+      owner_debt_balance: 0,
+    })
+
+    const wrapperOn = mountDialog()
+    await wrapperOn.setProps({ show: true })
+    await flushPromises()
+
+    expect(wrapperOn.find('[data-testid="clawback-online-reclaimable-box"]').exists()).toBe(true)
+    expect(wrapperOn.get('[data-testid="clawback-online-reclaimable-val"]').text()).toContain('$30.0000')
+    expect(wrapperOn.get('[data-testid="clawback-refundable-val"]').text()).toContain('$40.0000')
+    expect(wrapperOn.text()).toContain('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
+
+    await wrapperOn.get('[data-testid="clawback-balance-amount-input"]').setValue('25')
+    const previewText = wrapperOn.get('[data-testid="clawback-debt-preview"]').text()
+    expect(previewText).toContain('clawbackOnlineReclaimProjectedHint')
+    expect(previewText).toContain('$15.00')
+    wrapperOn.unmount()
+  })
 })
