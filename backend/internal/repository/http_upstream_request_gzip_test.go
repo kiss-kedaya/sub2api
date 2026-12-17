@@ -1603,6 +1603,8 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"unexpected end of JSON input"}`)))
 		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Invalid 'messages[0].content': empty string"}`)))
 		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"invalid JSON in tool arguments"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":{"message":"Request body must be JSON.","type":"invalid_request_error"}}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"detail":"request body must be json"}`)))
 
 		// RFC 7694 Accept-Encoding: identity on 400 triggers fallback.
 		respIdentity := &http.Response{
@@ -1611,6 +1613,55 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 			Body:       io.NopCloser(strings.NewReader(`{"error":"bad request"}`)),
 		}
 		require.True(t, shouldFallbackGzipResponse(respIdentity))
+	})
+
+	t.Run("gzip_400_generic_must_be_json_triggers_plaintext_fallback_and_negative_cache", func(t *testing.T) {
+		var gzipHits, plainHits atomic.Int32
+		const mustBeJSON = `{"error":{"message":"Request body must be JSON.","type":"invalid_request_error"}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(mustBeJSON))
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":"plain-after-must-be-json"}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusOK, resp1.StatusCode)
+		require.Equal(t, `{"ok":"plain-after-must-be-json"}`, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+
+		// Negative cache: the next large request goes out as plaintext directly.
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(2), plainHits.Load())
 	})
 
 	t.Run("inconclusive_401_429_502_releases_probe_without_marking_supported", func(t *testing.T) {
