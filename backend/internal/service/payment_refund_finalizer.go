@@ -403,7 +403,14 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 	if len(postSteps) > 0 {
 		s.ledger().RunPostCommitSettlement(ctx, postSteps...)
 	}
-	return &RefundResult{Success: false, Warning: "gateway refund failed: " + psErrMsg(gErr)}, nil
+	var failUserID int64
+	if o != nil {
+		failUserID = o.UserID
+		if releasedBalance.AppliedDelta != 0 || heldReleased > 0 {
+			s.notifyUserBalanceChanged(o.UserID)
+		}
+	}
+	return &RefundResult{UserID: failUserID, Success: false, Warning: "gateway refund failed: " + psErrMsg(gErr)}, nil
 }
 
 type refundPendingAuditDetail struct {
@@ -572,6 +579,9 @@ func (s *PaymentService) runRefundSuccessPostCommit(ctx context.Context, p *Refu
 		})
 	}
 	s.ledger().RunPostCommitSettlement(ctx, steps...)
+	if p != nil && p.Order != nil && (syncedAuthForUser || normalizeRefundHoldAmount(p.HeldBalanceAmount) > 0 || p.BalanceToDeduct > 0) {
+		s.notifyUserBalanceChanged(p.Order.UserID)
+	}
 }
 
 // reverseAffiliateRebateForRefund claws back the inviter's rebate for the

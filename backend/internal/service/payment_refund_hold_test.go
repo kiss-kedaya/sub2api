@@ -787,6 +787,362 @@ func TestRefundHold_SubsiteSubscriptionLegacyAndInvoiceTOCTOU(t *testing.T) {
 	_ = strings.TrimSpace("")
 }
 
+type refundHoldFenceCacheStub struct {
+	*liveBalanceAdjustmentCacheStub
+	mu            sync.Mutex
+	acquireOK     bool
+	acquireErr    error
+	events        []string
+	activeByUser  map[int64]bool
+}
+
+func (c *refundHoldFenceCacheStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
+	c.mu.Lock()
+	c.events = append(c.events, "sync_live_balance")
+	c.mu.Unlock()
+	return c.liveBalanceAdjustmentCacheStub.DeductUserBalance(ctx, userID, amount)
+}
+
+func (c *refundHoldFenceCacheStub) AdjustLiveBalance(ctx context.Context, userID int64, eventID string, delta float64) (LiveBalanceResult, error) {
+	c.mu.Lock()
+	c.events = append(c.events, "sync_live_balance")
+	c.mu.Unlock()
+	return c.liveBalanceAdjustmentCacheStub.AdjustLiveBalance(ctx, userID, eventID, delta)
+}
+
+func (c *refundHoldFenceCacheStub) AcquireInflightBalanceFence(_ context.Context, userID int64, _ string, _ time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, "acquire_fence")
+	if c.acquireErr != nil {
+		return false, c.acquireErr
+	}
+	if !c.acquireOK {
+		return false, nil
+	}
+	if c.activeByUser == nil {
+		c.activeByUser = make(map[int64]bool)
+	}
+	if c.activeByUser[userID] {
+		return false, nil
+	}
+	c.activeByUser[userID] = true
+	return true, nil
+}
+
+func (c *refundHoldFenceCacheStub) ReleaseInflightBalanceFence(_ context.Context, userID int64, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, "release_fence")
+	delete(c.activeByUser, userID)
+	return nil
+}
+
+type refundHoldConcurrencyReaderStub struct {
+	mu     sync.Mutex
+	active int
+	err    error
+	events *[]string
+}
+
+func (r *refundHoldConcurrencyReaderStub) GetUserConcurrency(_ context.Context, _ int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.events != nil {
+		*r.events = append(*r.events, "get_concurrency")
+	}
+	return r.active, r.err
+}
+
+func TestRefundHold_DekkerInflightBalanceFence(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+
+	t.Run("active gateway concurrency rejects and releases fence for user and subsite", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "fence-active@example.com", 100, &subID)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_fence_active", 40, &subID)
+
+		fenceCache := &refundHoldFenceCacheStub{
+			liveBalanceAdjustmentCacheStub: h.billingCache,
+			acquireOK:                      true,
+		}
+		h.svc.redeemService.billingCacheService = &BillingCacheService{
+			cache: fenceCache,
+			cfg:   &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}},
+		}
+		conc := &refundHoldConcurrencyReaderStub{active: 1, events: &fenceCache.events}
+		h.svc.SetConcurrencyService(conc)
+
+		err := h.svc.RequestRefund(ctx, order.ID, user.ID, "active request")
+		require.ErrorIs(t, err, ErrUserInflightRequestsActive)
+		_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "active request", "key-fence-active")
+		require.ErrorIs(t, err, ErrUserInflightRequestsActive)
+
+		require.Empty(t, fenceCache.activeByUser, "fence must be released after concurrency rejection")
+		uAfter, err := GetUserByIDSQL(ctx, h.client, user.ID)
+		require.NoError(t, err)
+		require.InDelta(t, 100.0, uAfter.Balance, 1e-9)
+		require.InDelta(t, 0.0, uAfter.FrozenBalance, 1e-9)
+	})
+
+	t.Run("concurrency lookup error fails closed and releases fence", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "fence-err@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_fence_err", 40, nil)
+
+		fenceCache := &refundHoldFenceCacheStub{
+			liveBalanceAdjustmentCacheStub: h.billingCache,
+			acquireOK:                      true,
+		}
+		h.svc.redeemService.billingCacheService = &BillingCacheService{
+			cache: fenceCache,
+			cfg:   &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}},
+		}
+		h.svc.SetConcurrencyService(&refundHoldConcurrencyReaderStub{err: errors.New("redis timeout")})
+
+		err := h.svc.RequestRefund(ctx, order.ID, user.ID, "redis down")
+		require.ErrorIs(t, err, ErrServiceUnavailable)
+		require.Empty(t, fenceCache.activeByUser)
+	})
+
+	t.Run("happy path releases fence strictly after post-commit live balance sync", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "fence-order@example.com", 100, &subID)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_fence_order", 40, &subID)
+
+		fenceCache := &refundHoldFenceCacheStub{
+			liveBalanceAdjustmentCacheStub: h.billingCache,
+			acquireOK:                      true,
+		}
+		h.svc.redeemService.billingCacheService = &BillingCacheService{
+			cache: fenceCache,
+			cfg:   &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}},
+		}
+		h.svc.SetConcurrencyService(&refundHoldConcurrencyReaderStub{active: 0, events: &fenceCache.events})
+
+		_, err := h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "clean request", "key-fence-ok")
+		require.NoError(t, err)
+		require.Equal(t, []string{"acquire_fence", "get_concurrency", "sync_live_balance", "release_fence"}, fenceCache.events)
+	})
+}
+
+func TestRefundHold_PrepareRefundChecksNetEquityEvenWhenHeldCoversRefund(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("negative balance after hold requires force even when held == refundAmount", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "equity-neg@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_equity_neg", 100, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "full hold"))
+
+		// Simulate balance becoming negative (-$80) while refund request awaits approval.
+		_, err := h.client.ExecContext(ctx, `UPDATE users SET balance = -80 WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		plan, early, err := h.svc.PrepareRefund(ctx, order.ID, 100, "approve", false, true)
+		require.NoError(t, err)
+		require.Nil(t, plan)
+		require.NotNil(t, early)
+		require.False(t, early.Success)
+		require.True(t, early.RequireForce, "net equity -80 + 100 = 20 < 100 must require force")
+
+		// With force=true, approval proceeds consuming held without extra balance debit.
+		planForce, earlyForce, err := h.svc.PrepareRefund(ctx, order.ID, 100, "force approve", true, true)
+		require.NoError(t, err)
+		require.Nil(t, earlyForce)
+		require.NotNil(t, planForce)
+		require.InDelta(t, 0.0, planForce.BalanceToDeduct, 1e-9)
+		require.InDelta(t, 100.0, planForce.HeldBalanceToConsume, 1e-9)
+	})
+
+	t.Run("unsettled personal settlement after hold requires force even when held == refundAmount", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "equity-unsettled@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_equity_unsettled", 100, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "full hold"))
+
+		// Insert $30 unsettled settlement -> net equity = 0 - 30 + 100 = 70 < 100.
+		_, err := h.client.ExecContext(ctx, `
+			INSERT INTO billing_balance_settlements (user_id, team_id, status, hold_usd, amount_usd, request_fingerprint, expires_at)
+			VALUES ($1, NULL, 2, 0, 30, 'fp-equity', $2)
+		`, user.ID, time.Now().UTC().Add(time.Hour))
+		require.NoError(t, err)
+
+		plan, early, err := h.svc.PrepareRefund(ctx, order.ID, 100, "approve", false, true)
+		require.NoError(t, err)
+		require.Nil(t, plan)
+		require.NotNil(t, early)
+		require.True(t, early.RequireForce)
+	})
+}
+
+func TestRefundHold_BlocksProvisionalDepositAsyncBillingAndSubsiteCryptoOrDisabledProvider(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+
+	t.Run("provisional credited deposit blocks both user and subsite refund freeze", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		_, err := h.client.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS deposit_transactions (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				order_id INTEGER NULL,
+				chain TEXT NOT NULL DEFAULT 'bsc',
+				to_address TEXT NOT NULL DEFAULT '',
+				provisional BOOLEAN NOT NULL DEFAULT FALSE,
+				status TEXT NOT NULL DEFAULT 'credited',
+				revoked_at TIMESTAMP NULL
+			);
+			CREATE TABLE IF NOT EXISTS deposit_addresses (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				chain TEXT NOT NULL,
+				address TEXT NOT NULL
+			);
+		`)
+		require.NoError(t, err)
+
+		user := h.createUser(t, "prov-block@example.com", 100, &subID)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_prov_block", 40, &subID)
+		_, err = h.client.ExecContext(ctx, `
+			INSERT INTO deposit_transactions (order_id, chain, to_address, provisional, status, revoked_at)
+			VALUES ($1, 'bsc', '0xabc', TRUE, 'credited', NULL)
+		`, order.ID)
+		require.NoError(t, err)
+
+		err = h.svc.RequestRefund(ctx, order.ID, user.ID, "provisional check")
+		require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+		_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "provisional check", "key-prov-block")
+		require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+
+		uAfter, err := GetUserByIDSQL(ctx, h.client, user.ID)
+		require.NoError(t, err)
+		require.InDelta(t, 100.0, uAfter.Balance, 1e-9)
+		require.InDelta(t, 0.0, uAfter.FrozenBalance, 1e-9)
+	})
+
+	t.Run("unsettled batch_image_jobs blocks refund freeze", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		_, err := h.client.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS batch_image_jobs (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				team_id INTEGER NULL,
+				status TEXT NOT NULL
+			);
+		`)
+		require.NoError(t, err)
+
+		user := h.createUser(t, "async-block@example.com", 100, &subID)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_async_block", 40, &subID)
+		_, err = h.client.ExecContext(ctx, `
+			INSERT INTO batch_image_jobs (user_id, team_id, status) VALUES ($1, NULL, 'running')
+		`, user.ID)
+		require.NoError(t, err)
+
+		err = h.svc.RequestRefund(ctx, order.ID, user.ID, "async job check")
+		require.ErrorIs(t, err, ErrSubsiteUnsettledPersonalBilling)
+		_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "async job check", "key-async-block")
+		require.ErrorIs(t, err, ErrSubsiteUnsettledPersonalBilling)
+	})
+
+	t.Run("SubmitSubsiteRefundRequest rejects crypto orders and disabled or missing provider instances", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "subsite-crypto-reject@example.com", 100, &subID)
+		now := time.Now().UTC()
+
+		cryptoOrder, err := CreatePaymentOrder(ctx, h.client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          &subID,
+			Amount:             50,
+			PayAmount:          50,
+			RechargeCode:       "RC-CRYPTO-1",
+			OutTradeNo:         "ord_sub_crypto_1",
+			PaymentType:        payment.TypeCrypto,
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          now.Add(time.Hour),
+			PaidAt:             &now,
+			ClientIP:           "127.0.0.1",
+			ProviderInstanceID: testPtr(strconv.FormatInt(h.inst.ID, 10)),
+		})
+		require.NoError(t, err)
+
+		_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, cryptoOrder.ID, 50, "crypto refund", "key-crypto-1")
+		require.Error(t, err)
+		require.Equal(t, "REFUND_DISABLED", infraerrors.Reason(err))
+
+		disabledInst, err := CreatePaymentProviderInstance(ctx, h.client, &PaymentProviderInstance{
+			ProviderKey:    payment.TypeStripe,
+			Name:           "stripe-no-refund",
+			Config:         "{}",
+			SupportedTypes: "stripe",
+			Enabled:        true,
+			RefundEnabled:  false,
+		})
+		require.NoError(t, err)
+
+		disabledOrder, err := CreatePaymentOrder(ctx, h.client, &PaymentOrder{
+			UserID:             user.ID,
+			UserEmail:          user.Email,
+			UserName:           user.Username,
+			SubsiteID:          &subID,
+			Amount:             50,
+			PayAmount:          50,
+			RechargeCode:       "RC-NOREF-1",
+			OutTradeNo:         "ord_sub_noref_1",
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     "pi_noref_1",
+			OrderType:          payment.OrderTypeBalance,
+			Status:             OrderStatusCompleted,
+			ExpiresAt:          now.Add(time.Hour),
+			PaidAt:             &now,
+			ClientIP:           "127.0.0.1",
+			ProviderInstanceID: testPtr(strconv.FormatInt(disabledInst.ID, 10)),
+		})
+		require.NoError(t, err)
+
+		_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, disabledOrder.ID, 50, "disabled provider", "key-noref-1")
+		require.Error(t, err)
+		require.Equal(t, "REFUND_DISABLED", infraerrors.Reason(err))
+
+		uAfter, err := GetUserByIDSQL(ctx, h.client, user.ID)
+		require.NoError(t, err)
+		require.InDelta(t, 100.0, uAfter.Balance, 1e-9)
+		require.InDelta(t, 0.0, uAfter.FrozenBalance, 1e-9)
+	})
+}
+
+func TestRefundHold_BalanceDisabledBlocksUserSelfServiceButAllowsSubsiteOwner(t *testing.T) {
+	ctx := context.Background()
+	h := newRefundHoldTestHarness(t)
+	subID := int64(7)
+	user := h.createUser(t, "bal-disabled@example.com", 100, &subID)
+	_, err := h.client.ExecContext(ctx, `UPDATE users SET balance_disabled = TRUE WHERE id = $1`, user.ID)
+	require.NoError(t, err)
+
+	order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_bal_disabled", 40, &subID)
+
+	// User self-service must be rejected with ErrBalanceDisabled.
+	err = h.svc.RequestRefund(ctx, order.ID, user.ID, "self refund while disabled")
+	require.ErrorIs(t, err, ErrBalanceDisabled)
+	uMid, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 100.0, uMid.Balance, 1e-9)
+	require.InDelta(t, 0.0, uMid.FrozenBalance, 1e-9)
+
+	// Subsite owner acting on behalf of a balance_disabled customer succeeds and freezes $40.
+	out, err := h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "owner refund after freeze", "key-bd-owner")
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, out.Order.Status)
+	uAfter, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 60.0, uAfter.Balance, 1e-9)
+	require.InDelta(t, 40.0, uAfter.FrozenBalance, 1e-9)
+}
+
 func TestRefundHold_SoftDeletedUserLifecycle(t *testing.T) {
 	ctx := context.Background()
 	readBalances := func(t *testing.T, client *dbent.Client, userID int64) (float64, float64) {
@@ -840,8 +1196,43 @@ func TestRefundHold_SoftDeletedUserLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, res.Success)
 
+		reloaded, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefunded, reloaded.Status)
+
 		balance, frozen := readBalances(t, h.client, user.ID)
 		require.InDelta(t, 50.0, balance, 1e-9)
+		require.InDelta(t, 0.0, frozen, 1e-9)
+	})
+
+	t.Run("markRefundOk settles held balance when user is soft-deleted after PrepareRefund", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "softdel-ok@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_softdel_ok", 60, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "before delete"))
+
+		plan, early, err := h.svc.PrepareRefund(ctx, order.ID, 60, "approve", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+
+		_, err = h.client.ExecContext(ctx, `UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		restore := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
+			responses: []*payment.RefundResponse{{Status: payment.ProviderStatusSuccess, RefundID: "rf_softdel_ok"}},
+		})
+		defer restore()
+
+		res, err := h.svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+
+		reloaded, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefunded, reloaded.Status)
+
+		balance, frozen := readBalances(t, h.client, user.ID)
+		require.InDelta(t, 40.0, balance, 1e-9)
 		require.InDelta(t, 0.0, frozen, 1e-9)
 	})
 
@@ -869,4 +1260,72 @@ func TestRefundHold_SoftDeletedUserLifecycle(t *testing.T) {
 		require.InDelta(t, 120.0, balance, 1e-9)
 		require.InDelta(t, 0.0, frozen, 1e-9)
 	})
+}
+
+func TestRefundHold_MetaHydratesHeldBalanceOnRefundFailedAndDefensiveFallbackPreventsDoubleDeduct(t *testing.T) {
+	ctx := context.Background()
+	h := newRefundHoldTestHarness(t)
+	user := h.createUser(t, "meta-rb@example.com", 100, nil)
+	order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_meta_rb", 60, nil)
+
+	var notified []int64
+	h.svc.SetOnUserBalanceChanged(func(uid int64) {
+		notified = append(notified, uid)
+	})
+
+	// Hold $40 manually via simulated REFUND_FAILED + unconsumed REFUND_ROLLBACK_FAILED marker.
+	_, err := h.client.ExecContext(ctx, `UPDATE users SET balance = 60, frozen_balance = 40 WHERE id = $1`, user.ID)
+	require.NoError(t, err)
+	_, err = h.client.ExecContext(ctx, `UPDATE payment_orders SET status = $1, refund_amount = 0 WHERE id = $2`, OrderStatusRefundFailed, order.ID)
+	require.NoError(t, err)
+	_, err = CreatePaymentAuditLog(ctx, h.client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order.ID, 10),
+		Action:   "REFUND_ROLLBACK_FAILED_test1",
+		Operator: "admin",
+		Detail:   `{"attemptID":"rf-meta-1","refundAmount":60,"gatewayAmount":60,"balanceDeducted":0,"heldBalanceAmount":40}`,
+	})
+	require.NoError(t, err)
+
+	// 1. GetOrdersRefundMeta must hydrate HeldBalanceAmount=40 on REFUND_FAILED with active rollback marker.
+	failedOrder, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+	require.NoError(t, err)
+	metaMap, err := h.svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{failedOrder})
+	require.NoError(t, err)
+	require.InDelta(t, 40.0, metaMap[order.ID].HeldBalanceAmount, 1e-9)
+
+	// 2. Defensive fallback in ExecuteRefund: manual plan with HeldBalanceAmount=0, BalanceToDeduct=60
+	// must deduct only the delta ($20) from balance and consume $40 from frozen_balance (total $60, NOT $100).
+	restore := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{{Status: payment.ProviderStatusSuccess, RefundID: "rf_def_1"}},
+	})
+	defer restore()
+
+	manualPlan := &RefundPlan{
+		OrderID:         order.ID,
+		Order:           failedOrder,
+		RefundAmount:    60,
+		GatewayAmount:   60,
+		Reason:          "defensive retry",
+		DeductBalance:   true,
+		DeductionType:   payment.DeductionTypeBalance,
+		BalanceToDeduct: 60,
+	}
+	res, err := h.svc.ExecuteRefund(ctx, manualPlan)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	require.InDelta(t, 60.0, res.BalanceDeducted, 1e-9)
+	require.Equal(t, user.ID, res.UserID)
+
+	uFinal, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 40.0, uFinal.Balance, 1e-9, "only $20 delta deducted from balance (60 -> 40)")
+	require.InDelta(t, 0.0, uFinal.FrozenBalance, 1e-9, "$40 held consumed cleanly")
+	require.Contains(t, notified, user.ID, "onUserBalanceChanged must fire on refund completion")
+
+	// 3. After marker is consumed by REFUND_SUCCESS, GetOrdersRefundMeta returns HeldBalanceAmount=0.
+	settledOrder, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+	require.NoError(t, err)
+	metaAfter, err := h.svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{settledOrder})
+	require.NoError(t, err)
+	require.Zero(t, metaAfter[order.ID].HeldBalanceAmount)
 }

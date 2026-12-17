@@ -17,9 +17,10 @@ import (
 
 // PaymentHandler handles admin payment management.
 type PaymentHandler struct {
-	paymentService *service.PaymentService
-	configService  *service.PaymentConfigService
-	invoiceService *invoice.InvoiceService
+	paymentService       *service.PaymentService
+	configService        *service.PaymentConfigService
+	invoiceService       *invoice.InvoiceService
+	onUserBalanceChanged func(userID int64)
 }
 
 // NewPaymentHandler creates a new admin PaymentHandler.
@@ -27,6 +28,20 @@ func NewPaymentHandler(paymentService *service.PaymentService, configService *se
 	return &PaymentHandler{
 		paymentService: paymentService,
 		configService:  configService,
+	}
+}
+
+// SetOnUserBalanceChanged registers a callback invoked after admin refund
+// mutations so process-local /api/v1/auth/me caches drop stale balances.
+func (h *PaymentHandler) SetOnUserBalanceChanged(fn func(userID int64)) {
+	if h != nil {
+		h.onUserBalanceChanged = fn
+	}
+}
+
+func (h *PaymentHandler) notifyUserBalanceChanged(userID int64) {
+	if h != nil && h.onUserBalanceChanged != nil && userID > 0 {
+		h.onUserBalanceChanged(userID)
 	}
 }
 
@@ -356,6 +371,11 @@ func (h *PaymentHandler) ProcessRefund(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if plan != nil && plan.Order != nil {
+		h.notifyUserBalanceChanged(plan.Order.UserID)
+	} else if result != nil {
+		h.notifyUserBalanceChanged(result.UserID)
+	}
 	response.Success(c, result)
 }
 
@@ -371,6 +391,9 @@ func (h *PaymentHandler) QueryAndFinalizeRefund(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if result != nil && result.UserID > 0 {
+		h.notifyUserBalanceChanged(result.UserID)
 	}
 	response.Success(c, result)
 }
@@ -406,6 +429,9 @@ func (h *PaymentHandler) RejectRefund(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if res != nil && res.UserID > 0 {
+		h.notifyUserBalanceChanged(res.UserID)
 	}
 	response.Success(c, res)
 }

@@ -199,6 +199,9 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 			return false
 		}
 		s.ledger().RunPostCommitSettlement(ctx, balRes.PostCommitSyncStep(s.ledger(), "refund-rollback-balance-sync"))
+		if p != nil && p.Order != nil {
+			s.notifyUserBalanceChanged(p.Order.UserID)
+		}
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubscriptionID > 0 && (p.SubscriptionRevoked || subDaysToRestore > 0) {
 		var rollbackErr error

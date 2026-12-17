@@ -153,6 +153,7 @@ type RefundPlan struct {
 }
 
 type RefundResult struct {
+	UserID          int64   `json:"-"`
 	Success         bool    `json:"success"`
 	Warning         string  `json:"warning,omitempty"`
 	RequireForce    bool    `json:"require_force,omitempty"`
@@ -222,6 +223,13 @@ type PaymentService struct {
 	depositAddressResolver DepositAddressResolver
 	// invoiceChecker blocks refunds on payment orders locked by an active invoice request.
 	invoiceChecker InvoiceOrderChecker
+	// concurrencySvc reads live in-flight gateway request counts for the Dekker
+	// balance-mutation fence before freezing balance on refund requests.
+	concurrencySvc SubsiteUserConcurrencyReader
+	// onUserBalanceChanged notifies process-local /api/v1/auth/me caches whenever
+	// a refund lifecycle transition mutates users.balance or users.frozen_balance.
+	onUserBalanceChangedMu sync.RWMutex
+	onUserBalanceChanged   func(userID int64)
 	// ledgerService centralizes authoritative balance mutations, live wallet sync,
 	// auth cache invalidation, and post-commit settlement steps. Guarded by
 	// ledgerMu so struct-literal PaymentService instances in tests lazily initialize safely.
@@ -242,6 +250,38 @@ type InvoiceOrderChecker interface {
 func (s *PaymentService) SetInvoiceChecker(checker InvoiceOrderChecker) {
 	if s != nil {
 		s.invoiceChecker = checker
+	}
+}
+
+// SetConcurrencyService attaches the live gateway concurrency reader used for the
+// Dekker in-flight balance fence on balance-freezing refund requests.
+func (s *PaymentService) SetConcurrencyService(concurrencySvc SubsiteUserConcurrencyReader) {
+	if s != nil {
+		s.concurrencySvc = concurrencySvc
+	}
+}
+
+// SetOnUserBalanceChanged registers a non-blocking callback invoked after a
+// committed refund balance or frozen_balance mutation so local /api/v1/auth/me
+// caches reflect the updated wallet immediately.
+func (s *PaymentService) SetOnUserBalanceChanged(fn func(userID int64)) {
+	if s == nil {
+		return
+	}
+	s.onUserBalanceChangedMu.Lock()
+	s.onUserBalanceChanged = fn
+	s.onUserBalanceChangedMu.Unlock()
+}
+
+func (s *PaymentService) notifyUserBalanceChanged(userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	s.onUserBalanceChangedMu.RLock()
+	fn := s.onUserBalanceChanged
+	s.onUserBalanceChangedMu.RUnlock()
+	if fn != nil {
+		fn(userID)
 	}
 }
 

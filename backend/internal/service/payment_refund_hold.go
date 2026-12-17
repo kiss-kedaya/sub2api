@@ -32,10 +32,50 @@ func normalizeRefundHoldAmount(v float64) float64 {
 }
 
 type lockedRefundHoldUserState struct {
-	Found   bool
-	Deleted bool
-	Balance decimal.Decimal
-	Frozen  decimal.Decimal
+	Found           bool
+	Deleted         bool
+	BalanceDisabled bool
+	Balance         decimal.Decimal
+	Frozen          decimal.Decimal
+}
+
+// acquireRefundInflightBalanceFence installs a short-lived Dekker fence in Redis
+// blocking concurrent gateway admissions / wallet mutations (even when
+// BILLING_BALANCE_PREAUTHORIZATION_ENABLED=false) and verifies zero active
+// gateway concurrency slots for userID. Fails closed on any Redis error or
+// active request conflict. Callers must defer the returned release callback
+// BEFORE beginning the DB transaction so release runs strictly AFTER commit
+// and post-commit Redis balance sync.
+func (s *PaymentService) acquireRefundInflightBalanceFence(ctx context.Context, userID int64) (func(), error) {
+	noop := func() {}
+	if s == nil || userID <= 0 {
+		return noop, nil
+	}
+	release := noop
+	if billingCache := s.provisionalRevokeBillingCache(); billingCache != nil {
+		acquired, rel, err := billingCache.AcquireUserInflightBalanceFence(ctx, userID, defaultInflightBalanceFenceTTL)
+		if err != nil {
+			return noop, ErrServiceUnavailable.WithCause(err)
+		}
+		if !acquired {
+			return noop, ErrUserInflightRequestsActive
+		}
+		if rel != nil {
+			release = rel
+		}
+	}
+	if s.concurrencySvc != nil {
+		activeSlots, err := s.concurrencySvc.GetUserConcurrency(ctx, userID)
+		if err != nil {
+			release()
+			return noop, ErrServiceUnavailable.WithCause(err)
+		}
+		if activeSlots > 0 {
+			release()
+			return noop, ErrUserInflightRequestsActive
+		}
+	}
+	return release, nil
 }
 
 // lockUserBalanceForRefundHoldTx acquires a row lock on users(id) inside an
@@ -50,7 +90,7 @@ func lockUserBalanceForRefundHoldTx(ctx context.Context, client *dbent.Client, u
 	if clientDialect(client) == dbent.DialectPostgres {
 		rows, err := client.QueryContext(
 			ctx,
-			`SELECT balance::text, COALESCE(frozen_balance, 0)::text, (deleted_at IS NOT NULL) FROM users WHERE id = $1 FOR UPDATE`,
+			`SELECT balance::text, COALESCE(frozen_balance, 0)::text, (deleted_at IS NOT NULL), COALESCE(balance_disabled, FALSE) FROM users WHERE id = $1 FOR UPDATE`,
 			userID,
 		)
 		if err != nil {
@@ -64,10 +104,10 @@ func lockUserBalanceForRefundHoldTx(ctx context.Context, client *dbent.Client, u
 			return lockedRefundHoldUserState{}, nil
 		}
 		var (
-			balStr, frozenStr string
-			deleted           bool
+			balStr, frozenStr        string
+			deleted, balanceDisabled bool
 		)
-		if scanErr := rows.Scan(&balStr, &frozenStr, &deleted); scanErr != nil {
+		if scanErr := rows.Scan(&balStr, &frozenStr, &deleted, &balanceDisabled); scanErr != nil {
 			return lockedRefundHoldUserState{}, fmt.Errorf("scan locked user balance: %w", scanErr)
 		}
 		if rowsErr := rows.Err(); rowsErr != nil {
@@ -82,16 +122,17 @@ func lockUserBalanceForRefundHoldTx(ctx context.Context, client *dbent.Client, u
 			return lockedRefundHoldUserState{}, fmt.Errorf("parse locked user frozen balance: %w", err)
 		}
 		return lockedRefundHoldUserState{
-			Found:   true,
-			Deleted: deleted,
-			Balance: balDec.Truncate(8),
-			Frozen:  frozenDec.Truncate(8),
+			Found:           true,
+			Deleted:         deleted,
+			BalanceDisabled: balanceDisabled,
+			Balance:         balDec.Truncate(8),
+			Frozen:          frozenDec.Truncate(8),
 		}, nil
 	}
 
 	rows, err := client.QueryContext(
 		ctx,
-		`SELECT balance, COALESCE(frozen_balance, 0), (deleted_at IS NOT NULL) FROM users WHERE id = $1`,
+		`SELECT balance, COALESCE(frozen_balance, 0), (deleted_at IS NOT NULL), COALESCE(balance_disabled, 0) FROM users WHERE id = $1`,
 		userID,
 	)
 	if err != nil {
@@ -105,20 +146,21 @@ func lockUserBalanceForRefundHoldTx(ctx context.Context, client *dbent.Client, u
 		return lockedRefundHoldUserState{}, nil
 	}
 	var (
-		balF, frozenF float64
-		deleted       bool
+		balF, frozenF            float64
+		deleted, balanceDisabled bool
 	)
-	if scanErr := rows.Scan(&balF, &frozenF, &deleted); scanErr != nil {
+	if scanErr := rows.Scan(&balF, &frozenF, &deleted, &balanceDisabled); scanErr != nil {
 		return lockedRefundHoldUserState{}, fmt.Errorf("scan user balance: %w", scanErr)
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return lockedRefundHoldUserState{}, fmt.Errorf("read user balance: %w", rowsErr)
 	}
 	return lockedRefundHoldUserState{
-		Found:   true,
-		Deleted: deleted,
-		Balance: decimal.NewFromFloat(balF).Round(8),
-		Frozen:  decimal.NewFromFloat(frozenF).Round(8),
+		Found:           true,
+		Deleted:         deleted,
+		BalanceDisabled: balanceDisabled,
+		Balance:         decimal.NewFromFloat(balF).Round(8),
+		Frozen:          decimal.NewFromFloat(frozenF).Round(8),
 	}, nil
 }
 
@@ -215,10 +257,200 @@ func sumUnsettledPersonalSettlementsForRefundTx(ctx context.Context, client *dbe
 	return decimal.NewFromFloat(unsettledF).Truncate(8), nil
 }
 
+// ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx mirrors
+// ensureNoUnsettledPersonalAsyncOrProvisionalTx so refund balance holds can
+// never freeze funds backed by unconfirmed provisional crypto deposits or
+// encumbered by unsettled personal async media/Gemini-cache/batch-image jobs.
+func ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(ctx context.Context, client *dbent.Client, userID int64) error {
+	if client == nil || userID <= 0 {
+		return nil
+	}
+	if clientDialect(client) == dbent.DialectPostgres {
+		rows, err := client.QueryContext(ctx, `
+			SELECT
+				(
+					EXISTS(
+						SELECT 1
+						  FROM media_billing_jobs j
+						  INNER JOIN api_keys k ON k.id = j.api_key_id
+						 WHERE j.user_id = $1
+						   AND k.team_id IS NULL
+						   AND j.status IN ('submitted', 'ready', 'billed')
+					)
+					OR EXISTS(
+						SELECT 1
+						  FROM media_billing_jobs j
+						  INNER JOIN api_keys k ON k.id = j.api_key_id
+						 WHERE j.user_id = $1
+						   AND k.team_id IS NULL
+						   AND j.status IN ('creating', 'reconciliation')
+					)
+				),
+				EXISTS(
+					SELECT 1
+					  FROM gemini_cached_contents c
+					  INNER JOIN api_keys k ON k.id = c.api_key_id
+					 WHERE c.user_id = $1
+					   AND k.team_id IS NULL
+					   AND c.deleted_at IS NULL
+					   AND (c.charge_intent IS NOT NULL OR c.mutation_token IS NOT NULL OR NOT c.billing_ready)
+				),
+				EXISTS(
+					SELECT 1
+					  FROM batch_image_jobs
+					 WHERE user_id = $1
+					   AND team_id IS NULL
+					   AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+				),
+				EXISTS(
+					SELECT 1
+					  FROM deposit_transactions d
+					  JOIN payment_orders o ON o.id = d.order_id
+					 WHERE o.user_id = $1
+					   AND d.provisional = TRUE
+					   AND d.status = 'credited'
+					   AND d.revoked_at IS NULL
+					UNION ALL
+					SELECT 1
+					  FROM deposit_transactions d
+					  JOIN deposit_addresses da ON da.chain = d.chain AND da.address = d.to_address
+					 WHERE da.user_id = $1
+					   AND d.provisional = TRUE
+					   AND d.status = 'credited'
+					   AND d.revoked_at IS NULL
+				)
+		`, userID)
+		if err != nil {
+			return fmt.Errorf("check unsettled personal async billing or provisional deposits: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			if rowsErr := rows.Err(); rowsErr != nil {
+				return fmt.Errorf("iterate unsettled personal async billing check: %w", rowsErr)
+			}
+			return nil
+		}
+		var (
+			hasUnsettledMedia       bool
+			hasUnsettledGeminiCache bool
+			hasUnsettledBatchImage  bool
+			hasProvisionalDeposit   bool
+		)
+		if scanErr := rows.Scan(
+			&hasUnsettledMedia,
+			&hasUnsettledGeminiCache,
+			&hasUnsettledBatchImage,
+			&hasProvisionalDeposit,
+		); scanErr != nil {
+			return fmt.Errorf("scan unsettled personal async billing check: %w", scanErr)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("read unsettled personal async billing check: %w", rowsErr)
+		}
+		if hasUnsettledMedia || hasUnsettledGeminiCache || hasUnsettledBatchImage {
+			return ErrSubsiteUnsettledPersonalBilling
+		}
+		if hasProvisionalDeposit {
+			return ErrSubsiteProvisionalDepositPending
+		}
+		return nil
+	}
+
+	// SQLite unit-test schemas may only create a subset of async/deposit tables;
+	// check each table independently so any populated guard still enforces cleanly.
+	queryExistsSQLite := func(query string) (bool, error) {
+		rows, err := client.QueryContext(ctx, query, userID)
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+				return false, nil
+			}
+			return false, err
+		}
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			return false, rows.Err()
+		}
+		var exists bool
+		if scanErr := rows.Scan(&exists); scanErr != nil {
+			return false, scanErr
+		}
+		return exists, rows.Err()
+	}
+
+	asyncChecks := []string{
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM media_billing_jobs j
+			  INNER JOIN api_keys k ON k.id = j.api_key_id
+			 WHERE j.user_id = $1
+			   AND k.team_id IS NULL
+			   AND j.status IN ('creating', 'reconciliation', 'submitted', 'ready', 'billed')
+		)`,
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM gemini_cached_contents c
+			  INNER JOIN api_keys k ON k.id = c.api_key_id
+			 WHERE c.user_id = $1
+			   AND k.team_id IS NULL
+			   AND c.deleted_at IS NULL
+			   AND (c.charge_intent IS NOT NULL OR c.mutation_token IS NOT NULL OR NOT c.billing_ready)
+		)`,
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM batch_image_jobs
+			 WHERE user_id = $1
+			   AND team_id IS NULL
+			   AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+		)`,
+	}
+	for _, q := range asyncChecks {
+		exists, err := queryExistsSQLite(q)
+		if err != nil {
+			return fmt.Errorf("check unsettled personal async billing: %w", err)
+		}
+		if exists {
+			return ErrSubsiteUnsettledPersonalBilling
+		}
+	}
+
+	provisionalChecks := []string{
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM deposit_transactions d
+			  JOIN payment_orders o ON o.id = d.order_id
+			 WHERE o.user_id = $1
+			   AND d.provisional = TRUE
+			   AND d.status = 'credited'
+			   AND d.revoked_at IS NULL
+		)`,
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM deposit_transactions d
+			  JOIN deposit_addresses da ON da.chain = d.chain AND da.address = d.to_address
+			 WHERE da.user_id = $1
+			   AND d.provisional = TRUE
+			   AND d.status = 'credited'
+			   AND d.revoked_at IS NULL
+		)`,
+	}
+	for _, q := range provisionalChecks {
+		exists, err := queryExistsSQLite(q)
+		if err != nil {
+			return fmt.Errorf("check provisional deposit: %w", err)
+		}
+		if exists {
+			return ErrSubsiteProvisionalDepositPending
+		}
+	}
+	return nil
+}
+
 // freezeUserBalanceForRefundTx atomically moves holdDec from users.balance into
-// users.frozen_balance without altering total_recharged. Returns applied=false
-// when the row is missing/deleted or balance < holdDec.
-func freezeUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, holdDec decimal.Decimal) (bool, error) {
+// users.frozen_balance without altering total_recharged. When
+// requireBalanceEnabled is true (user self-service requests), the UPDATE also
+// enforces balance_disabled = FALSE. Returns applied=false when the row is
+// missing/deleted, balance_disabled (when required), or balance < holdDec.
+func freezeUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, holdDec decimal.Decimal, requireBalanceEnabled bool) (bool, error) {
 	holdDec = holdDec.Round(8)
 	if !holdDec.IsPositive() {
 		return true, nil
@@ -231,24 +463,32 @@ func freezeUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, use
 		err      error
 	)
 	if clientDialect(client) == dbent.DialectPostgres {
-		affected, err = paymentExecRowsAffected(
-			ctx, client,
-			`UPDATE users
+		query := `UPDATE users
 			 SET balance = balance - $1::numeric,
 			     frozen_balance = COALESCE(frozen_balance, 0) + $1::numeric,
 			     updated_at = NOW()
-			 WHERE id = $2 AND deleted_at IS NULL AND balance >= $1::numeric`,
+			 WHERE id = $2 AND deleted_at IS NULL AND balance >= $1::numeric`
+		if requireBalanceEnabled {
+			query += ` AND COALESCE(balance_disabled, FALSE) = FALSE`
+		}
+		affected, err = paymentExecRowsAffected(
+			ctx, client,
+			query,
 			holdDec.StringFixed(8), userID,
 		)
 	} else {
 		holdF, _ := holdDec.Float64()
-		affected, err = paymentExecRowsAffected(
-			ctx, client,
-			`UPDATE users
+		query := `UPDATE users
 			 SET balance = ROUND(balance - $1, 8),
 			     frozen_balance = ROUND(COALESCE(frozen_balance, 0) + $1, 8),
 			     updated_at = CURRENT_TIMESTAMP
-			 WHERE id = $2 AND deleted_at IS NULL AND balance + 1e-9 >= $1`,
+			 WHERE id = $2 AND deleted_at IS NULL AND balance + 1e-9 >= $1`
+		if requireBalanceEnabled {
+			query += ` AND COALESCE(balance_disabled, 0) = 0`
+		}
+		affected, err = paymentExecRowsAffected(
+			ctx, client,
+			query,
 			holdF, userID,
 		)
 	}
@@ -260,8 +500,9 @@ func freezeUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, use
 
 // releaseUserHeldBalanceForRefundTx atomically releases heldDec from
 // users.frozen_balance back into users.balance without altering total_recharged.
-// Soft-deleted users are included so pending refund holds stay releasable after
-// account deletion.
+// Intentionally omits deleted_at IS NULL so soft-deleting a user after a refund
+// hold is created never prevents RejectRefundRequest or gateway-failure recovery
+// from unfreezing held funds.
 func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, heldDec decimal.Decimal) error {
 	heldDec = heldDec.Round(8)
 	if !heldDec.IsPositive() {
@@ -308,8 +549,9 @@ func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client
 // settleUserHeldBalanceForRefundTx atomically settles heldDec out of
 // users.frozen_balance on refund completion, returning any unconsumed excess
 // releaseDec (0 <= releaseDec <= heldDec) back to users.balance without
-// deducting users.balance again or inflating total_recharged. Soft-deleted
-// users are included so frozen refund holds can always be settled.
+// deducting users.balance again or inflating total_recharged.
+// Intentionally omits deleted_at IS NULL so soft-deleting a user while a
+// gateway refund is in flight never wedges an already-refunded order in REFUNDING.
 func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, heldDec, releaseDec decimal.Decimal) error {
 	heldDec = heldDec.Round(8)
 	if !heldDec.IsPositive() {
@@ -426,6 +668,53 @@ func creditSoftDeletedUserBalanceForRefundTx(ctx context.Context, client *dbent.
 	}
 	credited, _ := amountDec.Float64()
 	return credited, nil
+}
+
+// loadUserBalanceIncludingDeletedForRefund reads users.balance without filtering
+// deleted_at IS NULL so PrepareRefund can still verify net equity when a user
+// with an already-held refund freeze was soft-deleted before approval.
+func loadUserBalanceIncludingDeletedForRefund(ctx context.Context, client *dbent.Client, userID int64) (decimal.Decimal, bool, error) {
+	if client == nil || userID <= 0 {
+		return decimal.Zero, false, nil
+	}
+	if clientDialect(client) == dbent.DialectPostgres {
+		rows, err := client.QueryContext(ctx, `SELECT balance::text FROM users WHERE id = $1`, userID)
+		if err != nil {
+			return decimal.Zero, false, fmt.Errorf("load user balance including deleted: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			return decimal.Zero, false, rows.Err()
+		}
+		var balStr string
+		if scanErr := rows.Scan(&balStr); scanErr != nil {
+			return decimal.Zero, false, fmt.Errorf("scan user balance including deleted: %w", scanErr)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return decimal.Zero, false, fmt.Errorf("read user balance including deleted: %w", rowsErr)
+		}
+		d, err := decimal.NewFromString(strings.TrimSpace(balStr))
+		if err != nil {
+			return decimal.Zero, false, fmt.Errorf("parse user balance including deleted: %w", err)
+		}
+		return d.Truncate(8), true, nil
+	}
+	rows, err := client.QueryContext(ctx, `SELECT balance FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return decimal.Zero, false, fmt.Errorf("load user balance including deleted: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return decimal.Zero, false, rows.Err()
+	}
+	var balF float64
+	if scanErr := rows.Scan(&balF); scanErr != nil {
+		return decimal.Zero, false, fmt.Errorf("scan user balance including deleted: %w", scanErr)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return decimal.Zero, false, fmt.Errorf("read user balance including deleted: %w", rowsErr)
+	}
+	return decimal.NewFromFloat(balF).Round(8), true, nil
 }
 
 // computeRefundPlanHeldSettlement returns normalized (held, consume, release)

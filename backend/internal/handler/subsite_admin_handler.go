@@ -2200,6 +2200,9 @@ func (h *SubsiteAdminHandler) SubmitOrderRefundRequest(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if res != nil && !res.IdempotentReplay && res.Order.UserID > 0 {
+		InvalidateCurrentUserCacheForUser(res.Order.UserID)
+	}
 	response.Success(c, gin.H{
 		"order":             toSubsiteOrderDTO(res.Order),
 		"idempotent_replay": res.IdempotentReplay,

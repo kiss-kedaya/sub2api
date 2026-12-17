@@ -346,6 +346,15 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	now := time.Now().UTC()
 	by := fmt.Sprintf("%d", uid)
 
+	// Dekker in-flight balance fence: install fence and verify zero active gateway
+	// concurrency slots before freezing balance; defer releases strictly AFTER
+	// tx.Commit() and post-commit Redis balance sync.
+	releaseFence, err := s.acquireRefundInflightBalanceFence(ctx, o.UserID)
+	if err != nil {
+		return err
+	}
+	defer releaseFence()
+
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin refund request: %w", err)
@@ -367,6 +376,9 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	}
 	if !userState.Found || userState.Deleted {
 		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+	}
+	if userState.BalanceDisabled {
+		return ErrBalanceDisabled
 	}
 
 	// Lock 2: payment_orders(id) FOR UPDATE.
@@ -423,6 +435,9 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if !holdDec.IsPositive() {
 		return infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
 	}
+	if err := ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(txCtx, tx.Client(), uid); err != nil {
+		return err
+	}
 	unsettledDec, err := sumUnsettledPersonalSettlementsForRefundTx(txCtx, tx.Client(), uid)
 	if err != nil {
 		return fmt.Errorf("check unsettled personal settlements for refund: %w", err)
@@ -432,7 +447,7 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
 	}
 
-	frozen, err := freezeUserBalanceForRefundTx(txCtx, tx.Client(), uid, holdDec)
+	frozen, err := freezeUserBalanceForRefundTx(txCtx, tx.Client(), uid, holdDec, true)
 	if err != nil {
 		return err
 	}
@@ -487,6 +502,7 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	committed = true
 	if holdAmt > 0 {
 		s.ledger().SyncCommittedBalance(ctx, uid, newLiveBalanceAdjustmentEventID("payment-refund-request-hold"), -holdAmt)
+		s.notifyUserBalanceChanged(uid)
 	}
 	return nil
 }
@@ -498,6 +514,9 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 	}
 	if o.UserID != uid {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission")
+	}
+	if o.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("USER_REFUND_DISABLED", "refund is not available for this order")
 	}
 	if o.OrderType != payment.OrderTypeBalance {
 		return nil, infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance orders can request refund")
@@ -640,6 +659,30 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if preOrder.SubsiteID == nil || *preOrder.SubsiteID != subsiteID || preOrder.UserID == ownerUserID {
 		return nil, ErrSubsiteOrderNotFound
 	}
+	if preOrder.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+	}
+	if preOrder.Status != OrderStatusRefundRequested {
+		inst, instErr := s.getRefundOrderProviderInstance(ctx, preOrder)
+		if instErr != nil {
+			slog.Warn("subsite refund request: provider instance lookup failed", "orderID", orderID, "error", instErr)
+			return nil, infraerrors.InternalServer("PROVIDER_LOOKUP_FAILED", "failed to look up payment provider for this order")
+		}
+		if inst == nil || !inst.RefundEnabled {
+			return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+		}
+	}
+
+	if preOrder.OrderType == payment.OrderTypeBalance {
+		// Dekker in-flight balance fence: block concurrent gateway admissions
+		// and verify zero active concurrency slots before freezing balance;
+		// defer releases strictly AFTER tx.Commit() and Redis balance sync.
+		releaseFence, fenceErr := s.acquireRefundInflightBalanceFence(ctx, preOrder.UserID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
+	}
 
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -669,6 +712,9 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	}
 	if o.SubsiteID == nil || *o.SubsiteID != subsiteID || o.UserID == ownerUserID || o.UserID != preOrder.UserID {
 		return nil, ErrSubsiteOrderNotFound
+	}
+	if o.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
 	}
 
 	currency := PaymentOrderCurrency(o)
@@ -795,6 +841,9 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		if !userState.Found || userState.Deleted {
 			return nil, infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
 		}
+		if asyncErr := ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(txCtx, tx.Client(), o.UserID); asyncErr != nil {
+			return nil, asyncErr
+		}
 		unsettledDec, unsettledErr := sumUnsettledPersonalSettlementsForRefundTx(txCtx, tx.Client(), o.UserID)
 		if unsettledErr != nil {
 			return nil, fmt.Errorf("check unsettled personal settlements for subsite refund: %w", unsettledErr)
@@ -803,7 +852,10 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		if availableDec.LessThan(holdDec) || userState.Balance.LessThan(holdDec) {
 			return nil, infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
 		}
-		frozen, freezeErr := freezeUserBalanceForRefundTx(txCtx, tx.Client(), o.UserID, holdDec)
+		// Subsite owners may intentionally disable customer balance before
+		// submitting a refund request on the customer's behalf, so allow
+		// freezing even when users.balance_disabled is true.
+		frozen, freezeErr := freezeUserBalanceForRefundTx(txCtx, tx.Client(), o.UserID, holdDec, false)
 		if freezeErr != nil {
 			return nil, freezeErr
 		}
@@ -871,6 +923,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	committed = true
 	if holdAmt > 0 {
 		s.ledger().SyncCommittedBalance(ctx, o.UserID, newLiveBalanceAdjustmentEventID("payment-subsite-refund-request-hold"), -holdAmt)
+		s.notifyUserBalanceChanged(o.UserID)
 	}
 	return &SubsiteRefundRequestOutcome{
 		Order:            updatedOrder,
@@ -881,6 +934,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 
 // RejectRefundResult is returned by PaymentService.RejectRefundRequest.
 type RejectRefundResult struct {
+	UserID               int64     `json:"-"`
 	OrderID              int64     `json:"order_id"`
 	RestoredStatus       string    `json:"restored_status"`
 	RestoredRefundAmount float64   `json:"restored_refund_amount"`
@@ -1096,8 +1150,10 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	committed = true
 	if releasedHeld > 0 {
 		s.ledger().SyncCommittedBalance(ctx, o.UserID, newLiveBalanceAdjustmentEventID("payment-refund-reject-release"), releasedHeld)
+		s.notifyUserBalanceChanged(o.UserID)
 	}
 	return &RejectRefundResult{
+		UserID:               o.UserID,
 		OrderID:              oid,
 		RestoredStatus:       restoredStatus,
 		RestoredRefundAmount: priorRefunded,
@@ -1137,21 +1193,27 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 	})
 
 	var (
-		sumSettled           float64
-		maxCumulative        float64
-		activeRequestPrior   float64
-		activeRequestAuditID int64
-		heldBalanceAmount    float64
-		decision             string
-		rejectedAt           *time.Time
-		rejectReason         *string
+		sumSettled            float64
+		maxCumulative         float64
+		activeRequestPrior    float64
+		activeRequestAuditID  int64
+		heldBalanceAmount     float64
+		decision              string
+		rejectedAt            *time.Time
+		rejectReason          *string
+		latestMarkerEntry     *PaymentAuditLog
+		maxSettledOrPendingID int64
 	)
+	consumedMarkers := make(map[string]struct{})
+	settledAttempts := make(map[string]struct{})
 	for _, entry := range ordered {
 		switch {
 		case isRefundActionFamily(entry.Action, "REFUND_SUCCESS"):
 			var detail struct {
 				RefundAmount           float64 `json:"refundAmount"`
 				CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+				AttemptID              string  `json:"attemptID"`
+				ConsumedRollbackMarker string  `json:"consumedRollbackMarker"`
 			}
 			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
 				if detail.RefundAmount > 0 {
@@ -1160,9 +1222,47 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 				if detail.CumulativeRefundAmount > maxCumulative {
 					maxCumulative = detail.CumulativeRefundAmount
 				}
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+				if aid := strings.TrimSpace(detail.AttemptID); aid != "" {
+					settledAttempts[aid] = struct{}{}
+				}
+			}
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
 			}
 			if decision == "" {
 				decision = "approved"
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_PENDING"):
+			var detail struct {
+				AttemptID              string `json:"attemptID"`
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+				if aid := strings.TrimSpace(detail.AttemptID); aid != "" {
+					settledAttempts[aid] = struct{}{}
+				}
+			}
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_GATEWAY_FAILED"), isRefundActionFamily(entry.Action, "REFUND_FAILED"):
+			var detail struct {
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_ROLLBACK_FAILED"):
+			if latestMarkerEntry == nil {
+				latestMarkerEntry = entry
 			}
 		case isRefundActionFamily(entry.Action, "REFUND_REQUESTED"):
 			if decision == "" {
@@ -1215,6 +1315,25 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 	} else {
 		activeRequestAuditID = 0
 		heldBalanceAmount = 0
+		if order.Status == OrderStatusRefundFailed &&
+			order.OrderType == payment.OrderTypeBalance &&
+			latestMarkerEntry != nil {
+			if _, consumed := consumedMarkers[latestMarkerEntry.Action]; !consumed {
+				var marker refundRollbackMarker
+				if json.Unmarshal([]byte(latestMarkerEntry.Detail), &marker) == nil {
+					marker.AttemptID = strings.TrimSpace(marker.AttemptID)
+					settledAlready := false
+					if marker.AttemptID != "" {
+						_, settledAlready = settledAttempts[marker.AttemptID]
+					} else if maxSettledOrPendingID > latestMarkerEntry.ID {
+						settledAlready = true
+					}
+					if !settledAlready && marker.HeldBalanceAmount > 0 {
+						heldBalanceAmount = normalizeRefundHoldAmount(marker.HeldBalanceAmount)
+					}
+				}
+			}
+		}
 		if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
 			decision = "approved"
 		}
@@ -1252,7 +1371,16 @@ func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*Paym
 	for _, idStr := range orderIDStrs {
 		args = append(args, idStr)
 	}
-	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(len(args)+1, "REFUND_REQUESTED", "REFUND_REJECTED", "REFUND_SUCCESS")
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(
+		len(args)+1,
+		"REFUND_REQUESTED",
+		"REFUND_REJECTED",
+		"REFUND_SUCCESS",
+		"REFUND_ROLLBACK_FAILED",
+		"REFUND_PENDING",
+		"REFUND_GATEWAY_FAILED",
+		"REFUND_FAILED",
+	)
 	args = append(args, actionArgs...)
 	entries, err := queryPaymentAuditLogRows(
 		ctx, s.entClient,

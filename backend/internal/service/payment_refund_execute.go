@@ -19,6 +19,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
+	"github.com/shopspring/decimal"
 )
 
 func newRefundInstallmentID(orderID int64) string {
@@ -337,6 +338,13 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 			p.HeldBalanceAmount, _ = heldDec.Float64()
 			p.HeldBalanceToConsume, _ = consumeDec.Float64()
 			p.HeldBalanceToRelease, _ = releaseDec.Float64()
+			if marker.BalanceDeducted == 0 && p.BalanceToDeduct > 0 {
+				balDec := normalizeRefundHoldDecimal(p.BalanceToDeduct).Sub(consumeDec).Round(8)
+				if balDec.IsNegative() {
+					balDec = decimal.Zero
+				}
+				p.BalanceToDeduct, _ = balDec.Float64()
+			}
 		}
 		if strings.TrimSpace(p.ConsumedRollbackMarker) == "" {
 			p.ConsumedRollbackMarker = marker.Action
@@ -695,7 +703,11 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	}); err != nil {
 		return nil, LedgerBalanceResult{}, fmt.Errorf("write refund audit: %w", err)
 	}
-	return &RefundResult{Success: true, BalanceDeducted: totalBalDeducted, SubDaysDeducted: effectiveSub}, heldSync, nil
+	var resultUserID int64
+	if p.Order != nil {
+		resultUserID = p.Order.UserID
+	}
+	return &RefundResult{UserID: resultUserID, Success: true, BalanceDeducted: totalBalDeducted, SubDaysDeducted: effectiveSub}, heldSync, nil
 }
 
 func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, resp *payment.RefundResponse) (*RefundResult, error) {

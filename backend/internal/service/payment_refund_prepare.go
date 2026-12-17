@@ -4,6 +4,7 @@ import (
 	"context"
 	stdsql "database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -314,23 +315,54 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 		return nil, nil
 	}
 	additionalNeeded := normalizeRefundHoldAmount(p.RefundAmount - p.HeldBalanceToConsume)
-	if additionalNeeded <= 0 {
-		// Held frozen_balance completely covers this refund; no extra debit from
-		// users.balance is required even when u.Balance == 0.
-		p.BalanceToDeduct = 0
-		return nil, nil
+	var (
+		balDec  decimal.Decimal
+		balVal  float64
+		haveBal bool
+	)
+	if s.userRepo != nil {
+		u, err := s.userRepo.GetByID(ctx, o.UserID)
+		if err == nil && u != nil {
+			balVal = u.Balance
+			balDec = decimal.NewFromFloat(u.Balance).Round(8)
+			haveBal = true
+		} else if additionalNeeded <= 0 && (errors.Is(err, ErrUserNotFound) || errors.Is(err, stdsql.ErrNoRows)) {
+			// When held frozen_balance fully covers the refund and the user was
+			// soft-deleted after requesting, inspect the soft-deleted row directly
+			// so net-equity enforcement still holds without wedging settlement.
+			if deletedBal, found, loadErr := loadUserBalanceIncludingDeletedForRefund(ctx, s.entClient, o.UserID); loadErr == nil && found {
+				balDec = deletedBal
+				balVal, _ = deletedBal.Float64()
+				haveBal = true
+			}
+		}
 	}
-	u, err := s.userRepo.GetByID(ctx, o.UserID)
-	if err != nil {
+	if !haveBal {
 		if !force {
 			return &RefundResult{Success: false, Warning: "cannot fetch user balance, use force", RequireForce: true}, nil
 		}
+		p.BalanceToDeduct = 0
 		return nil, nil
 	}
-	if u.Balance < additionalNeeded && !force {
+	unsettledDec, unsettledErr := sumUnsettledPersonalSettlementsForRefundTx(ctx, s.entClient, o.UserID)
+	if unsettledErr != nil {
+		return nil, fmt.Errorf("check unsettled personal settlements for refund prepare: %w", unsettledErr)
+	}
+	heldDec := normalizeRefundHoldDecimal(p.HeldBalanceAmount)
+	refundDec := normalizeRefundHoldDecimal(p.RefundAmount)
+	// Verify net equity (balance - unsettled + held >= refundAmount) even when
+	// held >= refundAmount so an overdrawn/encumbered account still requires force.
+	netEquityDec := balDec.Sub(unsettledDec).Add(heldDec).Truncate(8)
+	if !force && netEquityDec.LessThan(refundDec) {
 		return &RefundResult{Success: false, Warning: "user balance is insufficient for deduction, use force", RequireForce: true}, nil
 	}
-	p.BalanceToDeduct = normalizeRefundHoldAmount(math.Max(0, math.Min(additionalNeeded, u.Balance)))
+	if additionalNeeded <= 0 {
+		// Held frozen_balance completely covers this refund; no extra debit from
+		// users.balance is required once net equity passes (or force is enabled).
+		p.BalanceToDeduct = 0
+		return nil, nil
+	}
+	p.BalanceToDeduct = normalizeRefundHoldAmount(math.Max(0, math.Min(additionalNeeded, balVal)))
 	return nil, nil
 }
 

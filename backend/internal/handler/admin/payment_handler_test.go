@@ -213,6 +213,10 @@ func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
 
 	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := NewPaymentHandler(paySvc, nil)
+	var notifiedUIDs []int64
+	h.SetOnUserBalanceChanged(func(uid int64) {
+		notifiedUIDs = append(notifiedUIDs, uid)
+	})
 
 	doReject := func(orderID int64, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
@@ -325,6 +329,10 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 		return adminTestRefundProvider{providerKey: inst.ProviderKey}, nil
 	})
 	h := NewPaymentHandler(paySvc, nil)
+	var notifiedUIDs []int64
+	h.SetOnUserBalanceChanged(func(uid int64) {
+		notifiedUIDs = append(notifiedUIDs, uid)
+	})
 
 	doPost := func(path string, fn gin.HandlerFunc, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
@@ -401,7 +409,12 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 	require.Equal(t, http.StatusOK, wApproveB.Code)
 	require.Contains(t, wApproveB.Body.String(), `"success":true`)
 
-	// 6. After approval, GetOrderDetail no longer emits active_refund_request_audit_id.
+	// 6. After approval, GetOrderDetail no longer emits active_refund_request_audit_id
+	// and RejectRefund / ProcessRefund both triggered the user balance cache invalidator.
+	require.GreaterOrEqual(t, len(notifiedUIDs), 2)
+	for _, uid := range notifiedUIDs {
+		require.Equal(t, user.ID, uid)
+	}
 	wAfter := httptest.NewRecorder()
 	cAfter, _ := gin.CreateTestContext(wAfter)
 	cAfter.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/payment/orders/%d", order.ID), nil)

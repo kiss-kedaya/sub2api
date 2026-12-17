@@ -461,6 +461,9 @@ func ProvidePaymentHandler(
 	cfg *config.Config,
 ) *PaymentHandler {
 	h := NewPaymentHandler(paymentService, configService)
+	if paymentService != nil {
+		paymentService.SetOnUserBalanceChanged(InvalidateCurrentUserCacheForUser)
+	}
 	h.SetConfig(cfg)
 	h.SetInvoiceService(invoiceService)
 	return h
@@ -484,6 +487,10 @@ func ProvideAdminPaymentHandler(
 	invoiceService *invoice.InvoiceService,
 ) *admin.PaymentHandler {
 	h := admin.NewPaymentHandler(paymentService, configService)
+	if paymentService != nil {
+		paymentService.SetOnUserBalanceChanged(InvalidateCurrentUserCacheForUser)
+	}
+	h.SetOnUserBalanceChanged(InvalidateCurrentUserCacheForUser)
 	h.SetInvoiceService(invoiceService)
 	return h
 }
