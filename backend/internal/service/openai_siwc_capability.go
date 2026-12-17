@@ -1557,10 +1557,11 @@ func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithVideoReadFres
 	return mask, false
 }
 
-// allOpenAISchedulableAccountsFreshVideoReadUnsupported reports whether every
-// schedulable account in the group supports the requested model and has a fresh
-// local video_read-unsupported record. Missing local records fail closed so a
-// candidate filtered for another reason can never trigger the fast-fail path.
+// allOpenAISchedulableAccountsFreshVideoReadUnsupported reports whether at
+// least one schedulable account in the group supports the requested model and
+// every model-eligible account has a fresh local video_read-unsupported record.
+// Missing local records fail closed so a candidate filtered for another reason
+// can never trigger the fast-fail path.
 func (s *OpenAIGatewayService) allOpenAISchedulableAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string) bool {
 	if s == nil {
 		return false
@@ -1574,19 +1575,21 @@ func (s *OpenAIGatewayService) allOpenAISchedulableAccountsFreshVideoReadUnsuppo
 		return false
 	}
 	now := time.Now()
+	eligible := 0
 	for _, account := range accounts {
 		if account == nil || account.Platform != PlatformOpenAI {
 			return false
 		}
 		if requestedModel != "" && !account.IsModelSupported(requestedModel) {
-			return false
+			continue
 		}
+		eligible++
 		mask, hit, fresh := cache.getWithVideoReadFreshness(account.ID, now)
 		if !hit || mask&OpenAISIWCCapabilityVideoRead == 0 || !fresh {
 			return false
 		}
 	}
-	return true
+	return eligible > 0
 }
 
 // openAISIWCCapabilityVetoReason reports whether account should be skipped on

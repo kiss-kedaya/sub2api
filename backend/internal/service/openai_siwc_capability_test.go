@@ -847,6 +847,27 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, selReloaded)
 	require.Equal(t, accNoVideo.ID, selReloaded.Account.ID)
+
+	// An account that cannot serve the requested model is not a video_read
+	// candidate; when every model-eligible account has a fresh rejection, the
+	// group still fast-fails instead of probing a known rejecter.
+	accOtherModel := accVideoCapable
+	accOtherModel.ID = 607
+	accOtherModel.Credentials = map[string]any{
+		"model_mapping": map[string]any{"gpt-only-other": "gpt-only-other"},
+	}
+	require.False(t, accOtherModel.IsModelSupported("gpt-6.3-astra"))
+	svcModelMix := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accOtherModel}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accNoVideo, accOtherModel),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	require.False(t, svcModelMix.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	_, _, err = svcModelMix.SelectAccountWithScheduler(videoCtx, &groupID, "", "model-mix-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
 }
 
 func TestOpenAIUnsupportedAudioInputCapabilityFailover(t *testing.T) {
