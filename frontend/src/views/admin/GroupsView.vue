@@ -884,8 +884,10 @@
       :show="Boolean(autoPriorityGroup)"
       :group-id="autoPriorityGroup?.id ?? null"
       :group-name="autoPriorityGroup?.name"
+      :auto-sync-enabled="Boolean(autoPriorityGroup?.auto_priority_by_rate_enabled)"
       :preview-fn="adminAPI.groups.previewAutoPriority"
       :apply-fn="adminAPI.groups.autoConfigurePriority"
+      :update-auto-sync-fn="handleToggleGroupAutoPrioritySync"
       @close="autoPriorityGroup = null"
       @applied="() => loadGroups()"
     />
@@ -2653,6 +2655,8 @@ const buildGroupSubmitPayload = (
     save_response_msg_id:
       form.platform === "anthropic" && Boolean(form.save_response_msg_id),
     redact_upstream_errors: Boolean(form.redact_upstream_errors),
+    auto_priority_by_rate_enabled:
+      form.platform !== "composite" && Boolean(form.auto_priority_by_rate_enabled),
     messages_dispatch_model_config:
       form.platform === "openai"
         ? messagesDispatchFormStateToConfig({
@@ -2891,6 +2895,8 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.return_requested_model = group.return_requested_model ?? false;
   editForm.redact_upstream_errors =
     group.redact_upstream_errors ?? group.platform === "openai";
+  editForm.auto_priority_by_rate_enabled =
+    group.platform !== "composite" && Boolean(group.auto_priority_by_rate_enabled);
   editForm.opus_mapped_model = messagesDispatchFormState.opus_mapped_model;
   editForm.sonnet_mapped_model = messagesDispatchFormState.sonnet_mapped_model;
   editForm.haiku_mapped_model = messagesDispatchFormState.haiku_mapped_model;
@@ -3094,6 +3100,29 @@ const handleRPMOverrides = (group: AdminGroup) => {
 
 const handleAutoPriority = (group: AdminGroup) => {
   autoPriorityGroup.value = group;
+};
+
+const handleToggleGroupAutoPrioritySync = async (
+  groupId: number,
+  enabled: boolean,
+): Promise<boolean> => {
+  const updated = await adminAPI.groups.update(groupId, {
+    auto_priority_by_rate_enabled: enabled,
+  });
+  const nextValue = Boolean(updated?.auto_priority_by_rate_enabled ?? enabled);
+  invalidateViewCache("admin:groups");
+  groups.value = groups.value.map((item) =>
+    item.id === groupId
+      ? { ...item, auto_priority_by_rate_enabled: nextValue }
+      : item,
+  );
+  if (autoPriorityGroup.value?.id === groupId) {
+    autoPriorityGroup.value = {
+      ...autoPriorityGroup.value,
+      auto_priority_by_rate_enabled: nextValue,
+    };
+  }
+  return nextValue;
 };
 
 const handleDuplicate = async (group: AdminGroup) => {

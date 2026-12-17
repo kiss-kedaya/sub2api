@@ -836,6 +836,9 @@ export interface AdminGroup extends Group {
   // 上游错误脱敏打码开关（仅 OpenAI 分组默认开启）
   redact_upstream_errors?: boolean
 
+  // 上游倍率变动自动重排优先级开关（默认关闭）
+  auto_priority_by_rate_enabled?: boolean
+
   // MCP XML 协议注入（仅 antigravity 平台使用）
   mcp_xml_inject: boolean
 
@@ -1221,6 +1224,7 @@ export interface CreateGroupRequest {
   claude_code_only?: boolean
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
+  auto_priority_by_rate_enabled?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1305,6 +1309,7 @@ export interface UpdateGroupRequest {
   claude_code_only?: boolean
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
+  auto_priority_by_rate_enabled?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean

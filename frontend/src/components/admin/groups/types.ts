@@ -90,6 +90,7 @@ export interface GroupFormState {
   cross_protocol_conversion_enabled: boolean;
   return_requested_model: boolean;
   redact_upstream_errors: boolean;
+  auto_priority_by_rate_enabled: boolean;
   allow_live: boolean;
   default_mapped_model?: string;
   opus_mapped_model: string;
@@ -197,6 +198,7 @@ export function createDefaultGroupForm(
     cross_protocol_conversion_enabled: false,
     return_requested_model: false,
     redact_upstream_errors: false,
+    auto_priority_by_rate_enabled: false,
     allow_live: false,
     opus_mapped_model: dispatchDefaults.opus_mapped_model,
     sonnet_mapped_model: dispatchDefaults.sonnet_mapped_model,

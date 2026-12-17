@@ -993,4 +993,100 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('toggles auto_priority_by_rate_enabled on create and hydrates it on edit', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8302,
+      name: 'AutoPrioGroup',
+      platform: 'anthropic',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      auto_priority_by_rate_enabled: true,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-12-17T00:00:00Z',
+      updated_at: '2026-12-17T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8101,
+      name: 'Self Claude',
+      platform: 'anthropic',
+      rate_multiplier: 1.5,
+      is_exclusive: false,
+      status: 'active',
+      auto_priority_by_rate_enabled: false,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-12-17T00:00:00Z',
+      updated_at: '2026-12-17T00:00:00Z',
+    })
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8101,
+          name: 'Self Claude',
+          platform: 'anthropic',
+          rate_multiplier: 1.5,
+          is_exclusive: false,
+          status: 'active',
+          auto_priority_by_rate_enabled: true,
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Create defaults to false, toggling on displays shared warning and submits true
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    const createSwitch = wrapper.get('[data-testid="self-operated-group-auto-priority-switch"]')
+    expect(createSwitch.attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-testid="self-operated-group-auto-priority-warning"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('AutoPrioGroup')
+    await createSwitch.trigger('click')
+    await flushPromises()
+    expect(createSwitch.attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('[data-testid="self-operated-group-auto-priority-warning"]').exists()).toBe(true)
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'AutoPrioGroup',
+        auto_priority_by_rate_enabled: true,
+      }),
+    )
+
+    // Edit hydrates true, toggling off submits false
+    await wrapper.get('[data-testid="edit-self-operated-group-8101"]').trigger('click')
+    await flushPromises()
+    const editSwitch = wrapper.get('[data-testid="self-operated-group-auto-priority-switch"]')
+    expect(editSwitch.attributes('aria-checked')).toBe('true')
+    await editSwitch.trigger('click')
+    await flushPromises()
+    expect(editSwitch.attributes('aria-checked')).toBe('false')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenCalledWith(
+      8101,
+      expect.objectContaining({
+        auto_priority_by_rate_enabled: false,
+      }),
+    )
+
+    wrapper.unmount()
+  })
 })

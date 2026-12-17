@@ -34,13 +34,14 @@ type subsiteSelfOperatedBoundAccountDTO struct {
 
 type subsiteSelfOperatedGroupDTO struct {
 	*dto.Group
-	SubsiteID           *int64                                `json:"subsite_id,omitempty"`
-	AccountCount        int64                                 `json:"account_count"`
-	ActiveAccountCount  int64                                 `json:"active_account_count"`
-	CurrentConcurrency  *int                                  `json:"current_concurrency,omitempty"`
-	MaxConcurrency      *int                                  `json:"max_concurrency,omitempty"`
-	QualityCheckEnabled *bool                                 `json:"quality_check_enabled,omitempty"`
-	BoundAccounts       *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
+	SubsiteID                 *int64                                `json:"subsite_id,omitempty"`
+	AccountCount              int64                                 `json:"account_count"`
+	ActiveAccountCount        int64                                 `json:"active_account_count"`
+	CurrentConcurrency        *int                                  `json:"current_concurrency,omitempty"`
+	MaxConcurrency            *int                                  `json:"max_concurrency,omitempty"`
+	QualityCheckEnabled       *bool                                 `json:"quality_check_enabled,omitempty"`
+	AutoPriorityByRateEnabled bool                                  `json:"auto_priority_by_rate_enabled"`
+	BoundAccounts             *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
 }
 
 func toSubsiteSelfOperatedGroupDTO(
@@ -49,10 +50,11 @@ func toSubsiteSelfOperatedGroupDTO(
 	concurrencyMap ...map[int64]service.SubsiteSelfOperatedGroupConcurrency,
 ) subsiteSelfOperatedGroupDTO {
 	out := subsiteSelfOperatedGroupDTO{
-		Group:              dto.GroupFromService(g),
-		SubsiteID:          g.SubsiteID,
-		AccountCount:       g.AccountCount,
-		ActiveAccountCount: g.ActiveAccountCount,
+		Group:                     dto.GroupFromService(g),
+		SubsiteID:                 g.SubsiteID,
+		AccountCount:              g.AccountCount,
+		ActiveAccountCount:        g.ActiveAccountCount,
+		AutoPriorityByRateEnabled: g.AutoPriorityByRateEnabled,
 	}
 	if len(concurrencyMap) > 0 && concurrencyMap[0] != nil && g != nil {
 		if stat, ok := concurrencyMap[0][g.ID]; ok {
@@ -564,6 +566,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoModelPrices          map[string]map[string]float64 `json:"video_model_prices"`
 		SupportedModelScopes      []string                      `json:"supported_model_scopes"`
 		LongContextPricingEnabled *bool                         `json:"long_context_pricing_enabled"`
+		AutoPriorityByRateEnabled bool                          `json:"auto_priority_by_rate_enabled"`
 		SortOrder                 *int                          `json:"sort_order"`
 		AccountIDs                []int64                       `json:"account_ids"`
 	}
@@ -598,6 +601,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoModelPrices:          req.VideoModelPrices,
 		SupportedModelScopes:      req.SupportedModelScopes,
 		LongContextPricingEnabled: req.LongContextPricingEnabled,
+		AutoPriorityByRateEnabled: req.AutoPriorityByRateEnabled,
 		SortOrder:                 req.SortOrder,
 		AccountIDs:                req.AccountIDs,
 	})
@@ -648,6 +652,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoModelPrices            map[string]map[string]float64 `json:"video_model_prices"`
 		SupportedModelScopes        *[]string                     `json:"supported_model_scopes"`
 		LongContextPricingEnabled   *bool                         `json:"long_context_pricing_enabled"`
+		AutoPriorityByRateEnabled   *bool                         `json:"auto_priority_by_rate_enabled"`
 		SortOrder                   *int                          `json:"sort_order"`
 		FallbackGroupID             *int64                        `json:"fallback_group_id"`
 		FallbackGroupIDOnInvalidReq *int64                        `json:"fallback_group_id_on_invalid_request"`
@@ -698,6 +703,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoModelPrices:            req.VideoModelPrices,
 		SupportedModelScopes:        req.SupportedModelScopes,
 		LongContextPricingEnabled:   req.LongContextPricingEnabled,
+		AutoPriorityByRateEnabled:   req.AutoPriorityByRateEnabled,
 		SortOrder:                   req.SortOrder,
 		FallbackGroupID:             req.FallbackGroupID,
 		FallbackGroupIDOnInvalidReq: req.FallbackGroupIDOnInvalidReq,

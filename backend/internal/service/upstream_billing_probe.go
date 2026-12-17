@@ -1064,22 +1064,25 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 		dueBySite[siteKey] = append(dueBySite[siteKey], due[i])
 	}
 
+	collector := newAutoPriorityRateChangeCollector()
+	runCtx := withAutoPriorityRateChangeCollector(ctx, collector)
+
 	var group errgroup.Group
 	for _, siteKey := range siteOrder {
 		siteAccounts := dueBySite[siteKey]
 		group.Go(func() error {
 			madeNetworkCall := false
 			for i := range siteAccounts {
-				if ctx.Err() != nil {
+				if runCtx.Err() != nil {
 					return nil
 				}
 				if i > 0 && madeNetworkCall && upstreamSameHostProbeStaggerDelay > 0 {
-					if !upstreamBalanceWait(ctx, upstreamSameHostProbeStaggerDelay) {
+					if !upstreamBalanceWait(runCtx, upstreamSameHostProbeStaggerDelay) {
 						return nil
 					}
 				}
 				accountID := siteAccounts[i].ID
-				probeCtx, netCalls := withUpstreamProbeNetworkCounter(ctx)
+				probeCtx, netCalls := withUpstreamProbeNetworkCounter(runCtx)
 				if _, probeErr := s.probeScheduledAccountWithIntervals(probeCtx, accountID, rateInterval, balanceInterval); probeErr != nil {
 					logger.LegacyPrintf("service.upstream_billing_probe", "probe_due_failed: account_id=%d err=%v", accountID, probeErr)
 				}
@@ -1088,7 +1091,11 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 			return nil
 		})
 	}
-	return group.Wait()
+	err = group.Wait()
+	if targets := collector.Targets(); len(targets) > 0 && ctx.Err() == nil {
+		ReconcileAutoPriorityGroupsForRateChangedAccounts(ctx, s.accountRepo, s.groupRepo, targets, "upstream_billing_probe_scheduled", nil)
+	}
+	return err
 }
 
 func (s *UpstreamBillingProbeService) listDueAccounts(ctx context.Context, now time.Time) ([]Account, error) {
@@ -1219,6 +1226,9 @@ func (s *UpstreamBillingProbeService) deriveSingleflightExecContext(callerCtx co
 	if callerCtx != nil {
 		if counter, ok := callerCtx.Value(upstreamProbeNetworkCounterKey{}).(*atomic.Int32); ok && counter != nil {
 			execCtx = context.WithValue(execCtx, upstreamProbeNetworkCounterKey{}, counter)
+		}
+		if collector := autoPriorityRateChangeCollectorFromContext(callerCtx); collector != nil {
+			execCtx = withAutoPriorityRateChangeCollector(execCtx, collector)
 		}
 	}
 	return execCtx, cancel
@@ -1438,7 +1448,8 @@ func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, account
 		return results
 	}
 	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
-	batchCtx := withUpstreamProbeBatchDedup(ctx, uuid.NewString())
+	collector := newAutoPriorityRateChangeCollector()
+	batchCtx := withAutoPriorityRateChangeCollector(withUpstreamProbeBatchDedup(ctx, uuid.NewString()), collector)
 
 	type batchItem struct {
 		index     int
@@ -1484,6 +1495,9 @@ func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, account
 		})
 	}
 	_ = group.Wait()
+	if targets := collector.Targets(); len(targets) > 0 && ctx.Err() == nil {
+		ReconcileAutoPriorityGroupsForRateChangedAccounts(ctx, s.accountRepo, s.groupRepo, targets, "upstream_billing_probe_batch", nil)
+	}
 	return results
 }
 
@@ -1881,7 +1895,8 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		// generation captured before the probe started.
 		s.publishSharedBalanceIfCurrent(ctx, account, target, normalizedBaseURL, snapshot, probeStartSeq)
 	}
-	if syncRate != nil && previousRate != *syncRate {
+	rateChanged := syncRate != nil && !equalBillingMultiplier(previousRate, *syncRate)
+	if rateChanged {
 		// 写回是后台任务的裸 SQL，不经过管理端路由，因此不会产生 audit_logs 行。
 		// old_rate_multiplier 是本次探测开始时读到的值，并已纳入写回 SQL 的 CAS 校验。
 		slog.Info("upstream_billing_rate_sync_applied",
@@ -1892,6 +1907,21 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		)
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, now)
+	if rateChanged {
+		target := autoPriorityTargetFromAccount(account)
+		if collector := autoPriorityRateChangeCollectorFromContext(ctx); collector != nil {
+			collector.Record(target)
+		} else {
+			ReconcileAutoPriorityGroupsForRateChangedAccounts(
+				ctx,
+				s.accountRepo,
+				s.groupRepo,
+				[]autoPriorityRateChangeTarget{target},
+				"upstream_billing_probe",
+				nil,
+			)
+		}
+	}
 	s.evaluateUpstreamBalanceAlert(ctx, account, snapshot, s.currentTime().UTC())
 	return snapshot, nil
 }

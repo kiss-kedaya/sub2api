@@ -2091,6 +2091,9 @@ export default {
       gotoChannelsButton: 'Configure Time Pricing',
       longContextPricingLabel: 'Enable long-context tiered pricing',
       longContextPricingHint: 'Applies official long-context tiered rates (e.g. >200K/272K tokens) for this self-operated group. Disabled by default.',
+      autoPriorityByRateLabel: 'Auto-reorder priority on rate changes',
+      autoPriorityByRateHint: 'Disabled by default. When enabled, automatically reorders priorities (1..N, lowest rate first) whenever bound self-operated account rates change.',
+      autoPriorityByRateSharedWarning: 'Note: If an account is shared across multiple self-operated groups, automatic reordering will also affect its scheduling priority in those groups.',
       mediaPricing: {
         title: 'Image & Video Model Pricing (Optional)',
         subtitle: 'Leave blank for default; enter 0 for free',

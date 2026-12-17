@@ -2091,6 +2091,9 @@ export default {
       gotoChannelsButton: '前往配置时段定价',
       longContextPricingLabel: '开启长上下文阶梯定价',
       longContextPricingHint: '开启后按官方长上下文阶梯规则计费（如超过 200K/272K Token 触发长上下文倍率）；默认关闭。',
+      autoPriorityByRateLabel: '上游倍率变动自动重排优先级',
+      autoPriorityByRateHint: '默认关闭。开启后，当组内绑定账号有效成本倍率变动时，自动按倍率从低到高重排优先级（1..N）。',
+      autoPriorityByRateSharedWarning: '注意：若账号同时绑定在多个自营分组中，自动重排会同步影响共享账号在其他分组的调度优先级。',
       mediaPricing: {
         title: '图片与视频模型定价（可选）',
         subtitle: '留空沿用默认价，填 0 表示免费',

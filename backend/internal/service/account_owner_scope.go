@@ -39,6 +39,17 @@ func EnsureAccountOwnerScope(ctx context.Context, adminID int64) context.Context
 	return ctx
 }
 
+// WithoutAccountOwnerScope clears any request-scoped admin owner restriction
+// for internal system-level routines (such as automatic group-wide priority
+// reconciliation after an account rate change) that must rank the full group
+// rather than a single admin's partial slice.
+func WithoutAccountOwnerScope(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithValue(ctx, accountOwnerScopeKey{}, accountOwnerScope{})
+}
+
 func AccountOwnerScopeFromContext(ctx context.Context) (int64, bool) {
 	id, _, ok := AccountOwnerScopeDetail(ctx)
 	return id, ok

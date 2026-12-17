@@ -852,6 +852,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	previousTierEndpoint := account.GetCredential("base_url")
+	previousRate := account.BillingRateMultiplier()
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
 	previousExtraOrigins := extractExtraURLOrigins(account.Extra)
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
@@ -1228,6 +1229,22 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, id, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, id)
+	if !equalBillingMultiplier(previousRate, account.BillingRateMultiplier()) {
+		var effectiveGroupIDs []int64
+		if input.GroupIDs != nil {
+			effectiveGroupIDs = *input.GroupIDs
+		} else {
+			effectiveGroupIDs = account.GroupIDs
+		}
+		ReconcileAutoPriorityGroupsForRateChangedAccounts(
+			ctx,
+			s.accountRepo,
+			s.groupRepo,
+			[]autoPriorityRateChangeTarget{autoPriorityTargetFromAccount(account, effectiveGroupIDs...)},
+			"admin_account_update",
+			nil,
+		)
+	}
 
 	// 重新查询以确保返回完整数据（包括正确的 Proxy 关联对象与最新调度状态）
 	updated, err := s.accountRepo.GetByID(ctx, id)
@@ -1763,6 +1780,38 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if touchedBalanceAlert || (input.ProbeEnabled != nil && !*input.ProbeEnabled) {
 		for _, accountID := range result.SuccessIDs {
 			reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, accountID)
+		}
+	}
+	if input.RateMultiplier != nil && len(result.SuccessIDs) > 0 {
+		newRate := *input.RateMultiplier
+		rateChangedTargets := make([]autoPriorityRateChangeTarget, 0, len(result.SuccessIDs))
+		for _, accountID := range result.SuccessIDs {
+			prevAcc := targetsByID[accountID]
+			if prevAcc != nil && equalBillingMultiplier(prevAcc.BillingRateMultiplier(), newRate) {
+				continue
+			}
+			if prevAcc == nil {
+				loaded, loadErr := s.accountRepo.GetByID(WithoutAccountOwnerScope(ctx), accountID)
+				if loadErr != nil || loaded == nil {
+					continue
+				}
+				prevAcc = loaded
+			}
+			if input.GroupIDs != nil {
+				rateChangedTargets = append(rateChangedTargets, autoPriorityTargetFromAccount(prevAcc, *input.GroupIDs...))
+			} else {
+				rateChangedTargets = append(rateChangedTargets, autoPriorityTargetFromAccount(prevAcc))
+			}
+		}
+		if len(rateChangedTargets) > 0 {
+			ReconcileAutoPriorityGroupsForRateChangedAccounts(
+				ctx,
+				s.accountRepo,
+				s.groupRepo,
+				rateChangedTargets,
+				"admin_account_bulk_update",
+				nil,
+			)
 		}
 	}
 

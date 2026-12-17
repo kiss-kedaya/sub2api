@@ -990,6 +990,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ReturnRequestedModel:            input.ReturnRequestedModel,
 		SaveResponseMsgID:               platform == PlatformAnthropic && input.SaveResponseMsgID,
 		RedactUpstreamErrors:            resolveCreateGroupRedactUpstreamErrors(platform, input.RedactUpstreamErrors),
+		AutoPriorityByRateEnabled:       platform != PlatformComposite && input.AutoPriorityByRateEnabled,
 		AllowLive:                       input.AllowLive,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
 		FreeOpenAIFast:                  input.FreeOpenAIFast,
@@ -1599,6 +1600,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.RedactUpstreamErrors != nil {
 		group.RedactUpstreamErrors = *input.RedactUpstreamErrors
+	}
+	if group.Platform == PlatformComposite {
+		group.AutoPriorityByRateEnabled = false
+	} else if input.AutoPriorityByRateEnabled != nil {
+		group.AutoPriorityByRateEnabled = *input.AutoPriorityByRateEnabled
 	}
 	if input.AllowLive != nil {
 		group.AllowLive = *input.AllowLive
@@ -2358,16 +2364,9 @@ func (s *adminServiceImpl) loadMainSiteGroupAccountsForAutoPriority(ctx context.
 	if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
 		return nil, nil, infraerrors.Forbidden("ACCOUNT_OWNER_SCOPE_DENIED", "auto-configuring group priorities requires full account pool access")
 	}
-	allAccounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", group.ID, "")
+	owned, err := loadMainSiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, group.ID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list accounts for group auto-priority: %w", err)
-	}
-	owned := make([]Account, 0, len(allAccounts))
-	for i := range allAccounts {
-		if allAccounts[i].SubsiteID != nil && *allAccounts[i].SubsiteID > 0 {
-			continue
-		}
-		owned = append(owned, allAccounts[i])
+		return nil, nil, err
 	}
 	return group, owned, nil
 }
@@ -2379,7 +2378,9 @@ func (s *adminServiceImpl) PreviewGroupAutoPriorityByRate(ctx context.Context, g
 	if err != nil {
 		return nil, err
 	}
-	return PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts), nil
+	plan := PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts)
+	plan.AutoPriorityByRateEnabled = group.AutoPriorityByRateEnabled
+	return plan, nil
 }
 
 // AutoConfigureGroupPriorityByRate atomically sets deterministic 1..N priorities
@@ -2390,40 +2391,5 @@ func (s *adminServiceImpl) AutoConfigureGroupPriorityByRate(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	plan := PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts)
-	updates := buildAccountPriorityUpdates(plan)
-	if len(updates) == 0 {
-		plan.Applied = true
-		plan.UpdatedCount = 0
-		return plan, nil
-	}
-	if updater, ok := s.accountRepo.(GroupAccountPriorityUpdater); ok && updater != nil {
-		updatedCount, err := updater.ApplyGroupAccountPriorities(ctx, group.ID, nil, updates)
-		if err != nil {
-			return nil, fmt.Errorf("apply group account priorities: %w", err)
-		}
-		plan.Applied = true
-		plan.UpdatedCount = updatedCount
-		return plan, nil
-	}
-	byID := make(map[int64]*Account, len(accounts))
-	for i := range accounts {
-		byID[accounts[i].ID] = &accounts[i]
-	}
-	updatedCount := 0
-	for _, u := range updates {
-		acc := byID[u.AccountID]
-		if acc == nil {
-			continue
-		}
-		cp := *acc
-		cp.Priority = u.NewPriority
-		if err := s.accountRepo.Update(ctx, &cp); err != nil {
-			return nil, fmt.Errorf("update account %d priority: %w", u.AccountID, err)
-		}
-		updatedCount++
-	}
-	plan.Applied = true
-	plan.UpdatedCount = updatedCount
-	return plan, nil
+	return applyGroupAutoPriorityByRate(ctx, s.accountRepo, group, accounts, nil)
 }

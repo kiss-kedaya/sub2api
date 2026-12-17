@@ -280,6 +280,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		ReturnRequestedModel:            g.ReturnRequestedModel,
 		SaveResponseMsgID:               g.SaveResponseMsgID,
 		RedactUpstreamErrors:            g.RedactUpstreamErrors,
+		AutoPriorityByRateEnabled:       g.AutoPriorityByRateEnabled,
 		SearchProviderBaseURL:           g.SearchProviderBaseURL,
 		SearchProviderAPIKeySet:         g.SearchProviderAPIKey != nil && *g.SearchProviderAPIKey != "",
 		ForceOpenAIFast:                 g.ForceOpenAIFast,

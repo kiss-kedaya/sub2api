@@ -77,6 +77,11 @@ const stubs = {
     emits: ['click'],
     template: '<button :disabled="disabled" @click="$emit(\'click\')">{{ label }}<slot /></button>',
   },
+  USwitch: {
+    props: ['modelValue', 'disabled', 'loading'],
+    emits: ['update:modelValue'],
+    template: '<button type="button" role="switch" :aria-checked="String(Boolean(modelValue))" :disabled="disabled" @click="$emit(\'update:modelValue\', !modelValue)" />',
+  },
   UIcon: true,
 }
 
@@ -173,6 +178,47 @@ describe('GroupAutoPriorityModal', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="auto-priority-row-202"]').text()).toContain('admin.accounts.status.inactive')
     expect(wrapper.get('[data-testid="auto-priority-row-201"]').text()).toContain('admin.accounts.status.error')
+    wrapper.unmount()
+  })
+
+  it('renders and persists the auto-reorder switch with shared-group warning and error rollback', async () => {
+    showSuccess.mockClear()
+    showError.mockClear()
+    const previewFn = vi.fn().mockResolvedValue(samplePlan({ auto_priority_by_rate_enabled: false }))
+    const updateAutoSyncFn = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('save failed'))
+
+    const wrapper = mount(GroupAutoPriorityModal, {
+      props: {
+        show: true,
+        groupId: 10,
+        groupName: 'Claude Primary',
+        autoSyncEnabled: false,
+        previewFn,
+        applyFn: vi.fn(),
+        updateAutoSyncFn,
+      },
+      global: { stubs },
+    })
+
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="auto-priority-auto-sync-switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-testid="auto-priority-auto-sync-shared-note"]').exists()).toBe(true)
+
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(updateAutoSyncFn).toHaveBeenNthCalledWith(1, 10, true)
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(wrapper.emitted('auto-sync-changed')?.[0]).toEqual([true])
+    expect(showSuccess).toHaveBeenCalledTimes(1)
+
+    // Roll back switch on save error
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(updateAutoSyncFn).toHaveBeenNthCalledWith(2, 10, false)
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(showError).toHaveBeenCalledTimes(1)
+
     wrapper.unmount()
   })
 })

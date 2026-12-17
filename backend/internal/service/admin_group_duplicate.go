@@ -161,6 +161,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		ReturnRequestedModel:            source.ReturnRequestedModel,
 		SaveResponseMsgID:               source.Platform == PlatformAnthropic && source.SaveResponseMsgID,
 		RedactUpstreamErrors:            source.RedactUpstreamErrors,
+		AutoPriorityByRateEnabled:       source.Platform != PlatformComposite && source.AutoPriorityByRateEnabled,
 		AllowLive:                       source.AllowLive,
 		ForceOpenAIFast:                 source.ForceOpenAIFast,
 		FreeOpenAIFast:                  source.FreeOpenAIFast,

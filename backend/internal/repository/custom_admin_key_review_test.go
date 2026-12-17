@@ -98,6 +98,7 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 			return_requested_model BOOLEAN NOT NULL DEFAULT FALSE,
 			save_response_msg_id BOOLEAN NOT NULL DEFAULT FALSE,
 			redact_upstream_errors BOOLEAN NOT NULL DEFAULT FALSE,
+			auto_priority_by_rate_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 			allow_live BOOLEAN NOT NULL DEFAULT FALSE,
 			force_openai_fast BOOLEAN NOT NULL DEFAULT FALSE,
 			free_openai_fast BOOLEAN NOT NULL DEFAULT FALSE,
