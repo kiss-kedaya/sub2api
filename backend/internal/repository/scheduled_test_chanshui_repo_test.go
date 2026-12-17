@@ -234,11 +234,59 @@ func TestScheduledTestPlanUpdateClearsAuditStateForProbeOrDisabledQuality(t *tes
 	require.NoError(t, err)
 	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
 	plan := &service.ScheduledTestPlan{ID: 1, AccountID: 2, ModelID: "gpt-test", CronExpression: "*/5 * * * *", Enabled: true, MaxResults: 20, QualityCheckEnabled: true, QualityProvider: "probe", QualityConfig: config, NextRunAt: &next}
-	mock.ExpectQuery(`UPDATE scheduled_test_plans\s+SET .*quality_audit_state = CASE WHEN \$9::boolean AND \$10 = 'chanshui' THEN quality_audit_state ELSE '\{\}'::jsonb END`).
+	mock.ExpectQuery(`UPDATE scheduled_test_plans\s+SET .*quality_provider = \$10::text.*quality_audit_state = CASE WHEN \$9::boolean AND \$10::text = 'chanshui' THEN quality_audit_state ELSE '\{\}'::jsonb END`).
 		WithArgs(int64(1), (*int64)(nil), "gpt-test", "", "*/5 * * * *", true, 20, false, true, "probe", string(raw), next).
 		WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 2, nil, nil, "gpt-test", "", "*/5 * * * *", true, 20, false, true, "probe", string(raw), `{}`, nil, next, now, now))
 	saved, err := repo.Update(context.Background(), plan)
 	require.NoError(t, err)
 	require.Nil(t, saved.ActiveAudit)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestScheduledTestPlanUpdateSubsiteCastsQualityProviderParamAsText(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := repository.NewScheduledTestPlanRepository(db)
+	txRepo, ok := repo.(service.ScheduledTestPlanSubsiteTxRepository)
+	require.True(t, ok)
+
+	now := time.Now().UTC()
+	next := now.Add(5 * time.Minute)
+	subID := int64(42)
+	config := service.ChanshuiConfig{Protocol: "auto", Timeout: 30}
+	raw, err := json.Marshal(config)
+	require.NoError(t, err)
+	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
+	upd := &service.ScheduledTestPlan{
+		ID:                  55,
+		AccountID:           200,
+		SubsiteID:           &subID,
+		ModelID:             "gpt-test",
+		CronExpression:      "*/5 * * * *",
+		Enabled:             false,
+		MaxResults:          20,
+		QualityCheckEnabled: true,
+		QualityProvider:     "chanshui",
+		QualityConfig:       config,
+		NextRunAt:           &next,
+	}
+	limits := service.ScheduledTestSubsiteQuotaLimits{MaxPlans: 10, MaxEnabledQualityPlans: 5, MaxQualityPerAccount: 1}
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)`).
+		WithArgs("subsite_scheduled_test_plans:42").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT account_id, enabled, quality_check_enabled\s+FROM scheduled_test_plans\s+WHERE id = \$1 AND subsite_id = \$2\s+FOR UPDATE`).
+		WithArgs(int64(55), subID).
+		WillReturnRows(sqlmock.NewRows([]string{"account_id", "enabled", "quality_check_enabled"}).AddRow(int64(200), true, true))
+	mock.ExpectQuery(`UPDATE scheduled_test_plans\s+SET .*quality_provider = \$11::text.*quality_audit_state = CASE WHEN \$10::boolean AND \$11::text = 'chanshui' THEN quality_audit_state ELSE '\{\}'::jsonb END`).
+		WithArgs(int64(55), subID, (*int64)(nil), "gpt-test", "", "*/5 * * * *", false, 20, false, true, "chanshui", string(raw), next).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow(55, 200, subID, nil, "gpt-test", "", "*/5 * * * *", false, 20, false, true, "chanshui", string(raw), `{}`, nil, next, now, now))
+	mock.ExpectCommit()
+
+	saved, err := txRepo.UpdateSubsitePlanWithQuota(context.Background(), subID, upd, limits)
+	require.NoError(t, err)
+	require.False(t, saved.Enabled)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
