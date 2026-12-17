@@ -40,6 +40,9 @@ func normalizeScheduledQualityProvider(plan *ScheduledTestPlan) error {
 		return plan.QualityConfig.Normalize(plan.ModelID)
 	case QualityProviderProbe:
 		plan.QualityProvider = QualityProviderProbe
+		if !plan.QualityCheckEnabled {
+			return nil
+		}
 		return plan.QualityConfig.NormalizeProbe(plan.ModelID)
 	default:
 		plan.QualityProvider = QualityProviderChanshui

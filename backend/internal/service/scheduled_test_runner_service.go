@@ -461,12 +461,10 @@ func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *
 					return
 				}
 			}
-			if !isProbeQualityProvider(plan.QualityProvider) {
-				if repo, ok := s.planRepo.(ScheduledChanshuiRepository); ok {
-					if err := repo.SetChanshuiAudit(ctx, plan.ID, nil); err != nil {
-						logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit state clear failed", plan.ID)
-						return
-					}
+			if repo, ok := s.planRepo.(ScheduledChanshuiRepository); ok {
+				if err := repo.SetChanshuiAudit(ctx, plan.ID, nil); err != nil {
+					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit state clear failed", plan.ID)
+					return
 				}
 			}
 		} else if result.Status == "success" && plan.AutoRecover && s.rateLimitSvc != nil {

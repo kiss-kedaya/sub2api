@@ -192,8 +192,32 @@ func TestNormalizeScheduledQualityProviderAcceptsProbeAndKeepsLegacyBehavior(t *
 	require.True(t, plan.QualityCheckEnabled)
 	require.Equal(t, "probe_1", plan.QualityConfig.Probes[0].ID)
 
+	// Turning quality checks off must not be blocked by an incomplete probe config.
+	disabled := &ScheduledTestPlan{
+		ModelID: "gpt-test", QualityCheckEnabled: false, QualityProvider: QualityProviderProbe,
+		QualityConfig: ChanshuiConfig{Probes: []TextProbe{{Prompt: ""}}},
+	}
+	require.NoError(t, normalizeScheduledQualityProvider(disabled))
+	require.Equal(t, QualityProviderProbe, disabled.QualityProvider)
+	require.False(t, disabled.QualityCheckEnabled)
+	disabled.QualityCheckEnabled = true
+	require.Error(t, normalizeScheduledQualityProvider(disabled))
+
 	legacy := &ScheduledTestPlan{ModelID: "gpt-test", QualityCheckEnabled: true, QualityProvider: QualityProviderPelican}
 	require.NoError(t, normalizeScheduledQualityProvider(legacy))
 	require.Equal(t, QualityProviderChanshui, legacy.QualityProvider)
 	require.False(t, legacy.QualityCheckEnabled)
+}
+
+func TestProbePlanClearsStaleAuditStateOnCompletion(t *testing.T) {
+	runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+		return chanshuiTestResponse(200, `{"choices":[{"message":{"content":"True"},"finish_reason":"stop"}]}`), nil
+	}))
+	repo := &chanshuiPlanRepoFake{allow: true, state: &ChanshuiAuditState{ID: "stale-audit", Status: "running"}}
+	runner.planRepo = repo
+	runner.scheduledSvc = NewScheduledTestService(repo, results)
+	runner.runOnePlan(context.Background(), plan)
+	require.Len(t, results.results, 1)
+	require.Equal(t, "audit_pass", results.results[0].Status)
+	require.Nil(t, repo.state)
 }
