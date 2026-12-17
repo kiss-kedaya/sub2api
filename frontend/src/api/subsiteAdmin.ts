@@ -3272,10 +3272,11 @@ export async function testSelfOperatedProxyPreview(
 // --- Self-Operated Scheduled Quality/Degradation Probes (#1071) ---
 
 export interface SubsiteScheduledTestStopRule {
-  type: 'fingerprint_mismatch' | 'total_score_below' | 'section_status'
+  type: 'fingerprint_mismatch' | 'total_score_below' | 'section_status' | 'probe_failed'
   threshold?: number | null
   section?: string
   status?: string
+  min_failed?: number | null
 }
 
 export interface SubsiteScheduledTestStopCondition {

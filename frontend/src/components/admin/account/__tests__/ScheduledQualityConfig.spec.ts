@@ -2,8 +2,9 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ScheduledQualityConfig from '../ScheduledQualityConfig.vue'
 import ChanshuiAuditReport from '../ChanshuiAuditReport.vue'
-import { completeChanshuiConfig, defaultChanshuiConfig, isChanshuiPolicyValid } from '@/utils/scheduledTestQuality'
+import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid, parseProbeReport } from '@/utils/scheduledTestQuality'
 import ChanshuiStopConditions from '../ChanshuiStopConditions.vue'
+import ProbeAuditReport from '../ProbeAuditReport.vue'
 import Select from '@/components/common/Select.vue'
 import type { ChanshuiStopCondition } from '@/types'
 
@@ -100,6 +101,97 @@ describe('Chanshui report contract', () => {
     expect(wrapper.text()).toContain('fixture-model')
     expect(wrapper.find('script').exists()).toBe(false)
     expect(wrapper.find('iframe').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('custom text probe configuration', () => {
+  it('renders probe rows and emits edits instead of chanshui fields', async () => {
+    const wrapper = mount(ScheduledQualityConfig, {
+      props: { provider: 'probe', config: defaultProbeConfig(), model: 'gpt-test' },
+      global: { stubs: { Select: true } },
+    })
+    expect(wrapper.find('[data-testid="probe-row-0"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chanshui-service-url"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="probe-prompt-0"]').setValue('Return True')
+    const emitted = wrapper.emitted('update:config')!.at(-1)![0] as ReturnType<typeof defaultProbeConfig>
+    expect(emitted.probes?.[0].prompt).toBe('Return True')
+    await wrapper.get('[data-testid="add-probe"]').trigger('click')
+    const added = wrapper.emitted('update:config')!.at(-1)![0] as ReturnType<typeof defaultProbeConfig>
+    expect(added.probes).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('validates probe prompts, match modes and stop rules', () => {
+    const cfg = defaultProbeConfig()
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.probes = [{ prompt: 'q', expect: 'True', match: 'equals', max_output_tokens: 16, weight: 1, critical: true }]
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[0].max_output_tokens = 65
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.probes[0].max_output_tokens = 16
+    cfg.stop_condition = { match: 'any', expected_model: '', rules: [{ type: 'probe_failed', min_failed: 2 }] }
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.probes.push({ ...cfg.probes[0], prompt: 'q2' })
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[1].match = 'regex'
+    cfg.probes[1].expect = '(?i)tibo'
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[1].expect = ''
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.stop_condition = { match: 'any', expected_model: '', rules: [{ type: 'total_score_below', threshold: 80 }] }
+    expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: 'q', expect: 'True', match: 'equals' }] })).toBe(true)
+    expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: 'q', expect: '中'.repeat(200), match: 'equals' }] })).toBe(false)
+    expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: '中'.repeat(1400), expect: 'True', match: 'equals' }] })).toBe(false)
+  })
+
+  it('canonicalizes regex patterns and probe defaults', () => {
+    const cfg = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'regex', pattern: '(?i)tibo', match: 'regex' }] })
+    expect(cfg.probes?.[0].expect).toBe('(?i)tibo')
+    expect(cfg.probes?.[0].critical).toBe(true)
+    expect(cfg.probes?.[0].max_output_tokens).toBe(16)
+    expect(cfg.stop_condition?.rules).toEqual([{ type: 'probe_failed', min_failed: 1 }])
+    const explicit = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'True', pattern: 'tibo', match: 'regex' }] })
+    expect(explicit.probes?.[0].expect).toBe('tibo')
+  })
+
+  it('edits probe stop condition failure thresholds', async () => {
+    const wrapper = mount(ChanshuiStopConditions, {
+      props: { modelValue: defaultProbeConfig().stop_condition, model: 'gpt-test', mode: 'probe', probeCount: 2, testIdPrefix: 'probe' },
+      global: { stubs: { Select: true } },
+    })
+    expect(wrapper.findAllComponents(Select)[1].props('options')).toHaveLength(2)
+    await wrapper.get('[data-testid="probe-min-failed"]').setValue('2')
+    const latest = wrapper.emitted('update:modelValue')!.at(-1)![0] as ChanshuiStopCondition
+    expect(latest.rules).toEqual([{ type: 'probe_failed', min_failed: 2 }])
+    wrapper.unmount()
+  })
+
+  it('normalizes malformed probe report entries and tolerates provider-only reports', () => {
+    const malformed = parseProbeReport(JSON.stringify({ provider: 'probe', probes: {}, verdict: 'bad', decision: null }))
+    expect(malformed).not.toBeNull()
+    expect(malformed?.probes).toEqual([])
+    expect(malformed?.verdict).toBeUndefined()
+    expect(malformed?.decision).toBeUndefined()
+    const filtered = parseProbeReport(JSON.stringify({ provider: 'probe', probes: [null, 3, { id: 'a' }] }))
+    expect(filtered?.probes).toEqual([{ id: 'a' }])
+    const wrapper = mount(ProbeAuditReport, { props: { report: malformed! } })
+    expect(wrapper.get('[data-testid="probe-total"]').text()).toBe('— / 100')
+    expect(wrapper.findAll('[data-testid="probe-result"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('renders probe report entries and incomplete scores', () => {
+    const wrapper = mount(ProbeAuditReport, { props: { report: {
+      provider: 'probe', model: 'gpt-test',
+      probes: [{ id: 'tibo', status: 'pass', output: 'True', latency_ms: 12 }, { id: 'lead', status: 'error', error: 'probe request failed' }],
+      verdict: { total: { score: null, max: 100, complete: false } },
+      decision: { status: 'unknown', reason: '检测证据不足，保持当前调度状态' },
+    } } })
+    expect(wrapper.get('[data-testid="probe-total"]').text()).toBe('— / 100')
+    expect(wrapper.text()).toContain('admin.scheduledTests.probeIncomplete')
+    expect(wrapper.text()).toContain('True')
+    expect(wrapper.text()).toContain('probe request failed')
     wrapper.unmount()
   })
 })

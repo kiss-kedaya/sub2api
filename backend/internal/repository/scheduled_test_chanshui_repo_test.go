@@ -221,3 +221,24 @@ func TestScheduledTestSubsiteQuotaTx_AdvisoryLockAndUniqueViolation(t *testing.T
 	require.ErrorIs(t, err, service.ErrSubsiteQualityPlanQuotaExceeded)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestScheduledTestPlanUpdateClearsAuditStateForProbeOrDisabledQuality(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := repository.NewScheduledTestPlanRepository(db)
+	now := time.Now().UTC()
+	next := now.Add(5 * time.Minute)
+	config := service.ChanshuiConfig{Protocol: "auto", Timeout: 30, Probes: []service.TextProbe{{ID: "p1", Prompt: "Return True", Expect: "True", Match: "equals", MaxOutputTokens: 16, Weight: 1}}}
+	raw, err := json.Marshal(config)
+	require.NoError(t, err)
+	columns := []string{"id", "account_id", "subsite_id", "group_id", "model_id", "prompt_text", "cron_expression", "enabled", "max_results", "auto_recover", "quality_check_enabled", "quality_provider", "quality_config", "quality_audit_state", "last_run_at", "next_run_at", "created_at", "updated_at"}
+	plan := &service.ScheduledTestPlan{ID: 1, AccountID: 2, ModelID: "gpt-test", CronExpression: "*/5 * * * *", Enabled: true, MaxResults: 20, QualityCheckEnabled: true, QualityProvider: "probe", QualityConfig: config, NextRunAt: &next}
+	mock.ExpectQuery(`UPDATE scheduled_test_plans\s+SET .*quality_audit_state = CASE WHEN \$9::boolean AND \$10 = 'chanshui' THEN quality_audit_state ELSE '\{\}'::jsonb END`).
+		WithArgs(int64(1), (*int64)(nil), "gpt-test", "", "*/5 * * * *", true, 20, false, true, "probe", string(raw), next).
+		WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 2, nil, nil, "gpt-test", "", "*/5 * * * *", true, 20, false, true, "probe", string(raw), `{}`, nil, next, now, now))
+	saved, err := repo.Update(context.Background(), plan)
+	require.NoError(t, err)
+	require.Nil(t, saved.ActiveAudit)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

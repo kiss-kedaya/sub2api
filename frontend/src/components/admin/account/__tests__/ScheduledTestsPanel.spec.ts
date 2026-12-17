@@ -262,4 +262,34 @@ describe('ScheduledTestsPanel quality results', () => {
     await flushPromises()
     expect(update).toHaveBeenCalledWith(9, expect.objectContaining({ group_id: 77 }))
   })
+  it('shows probe reports for probe plans and filters other method history', async () => {
+    const plan = {
+      id: 1, account_id: 2, model_id: 'probe-model', cron_expression: '*/5 * * * *', enabled: true,
+      max_results: 20, auto_recover: false, quality_check_enabled: true, quality_provider: 'probe', next_run_at: null,
+    }
+    listByAccount.mockReset().mockResolvedValue([plan])
+    listResults.mockReset().mockResolvedValue([
+      { id: 5, plan_id: 1, status: 'audit_pass', response_text: JSON.stringify({
+        provider: 'probe', model: 'probe-model',
+        probes: [{ id: 'tibo', status: 'pass', matched: true, critical: true, weight: 1, output: 'True', latency_ms: 3 }],
+        verdict: { total: { score: 100, max: 100, complete: true } },
+        decision: { status: 'audit_pass', reason: 'ok' },
+      }) },
+      { id: 4, plan_id: 1, status: 'audit_pass', response_text: JSON.stringify({ provider: 'chanshui', audit_id: 'old' }) },
+      { id: 3, plan_id: 1, status: 'success', response_text: '<html>legacy artwork</html>' },
+    ])
+    const wrapper = mount(ScheduledTestsPanel, {
+      props: { show: false, accountId: 2, modelOptions: [] },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true } },
+    })
+    await wrapper.setProps({ show: true }); await flushPromises()
+    await wrapper.findAll('div').find(el => el.classes().includes('cursor-pointer') && el.text().includes('probe-model'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="probe-audit-report"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="probe-total"]').text()).toBe('100 / 100')
+    expect(wrapper.findAll('[data-testid="probe-result"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('admin.scheduledTests.customProbe')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
 })

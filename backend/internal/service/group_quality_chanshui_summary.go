@@ -196,7 +196,19 @@ func PopulateGroupQualityAudit(event *GroupQualityEvent, raw string) {
 		event.Status = "degraded"
 	}
 	var data map[string]any
-	if len(raw) > chanshui.MaxBody || json.Unmarshal([]byte(raw), &data) != nil || data["provider"] != QualityProviderChanshui {
+	if len(raw) > chanshui.MaxBody || json.Unmarshal([]byte(raw), &data) != nil {
+		return
+	}
+	if data["provider"] == QualityProviderProbe {
+		event.QualityProvider = QualityProviderProbe
+		verdict := chanshui.Object(data["verdict"])
+		event.AuditSummary = &ChanshuiPublicSummary{
+			Score:    publicAuditScore(chanshui.Object(verdict["total"])["score"]),
+			Sections: []ChanshuiPublicSection{},
+		}
+		return
+	}
+	if data["provider"] != QualityProviderChanshui {
 		return
 	}
 	verdict := chanshui.Object(data["verdict"])

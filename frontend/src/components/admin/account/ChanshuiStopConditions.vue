@@ -15,6 +15,11 @@
         <Select class="min-w-0 flex-1" :model-value="rule.type" :options="ruleOptions" :aria-label="label('stopRuleType')" @update:model-value="setType(index, $event)" />
         <UButton color="neutral" variant="ghost" icon="i-lucide-trash-2" :disabled="condition.rules.length === 1" :label="t('common.delete')" @click="remove(index)" />
       </div>
+      <label v-if="rule.type === 'probe_failed'" class="block text-xs">
+        {{ label('minimumFailedProbes') }}
+        <UInput type="number" class="mt-1 w-full" min="1" :max="maxFailedProbes" step="1" :model-value="rule.min_failed == null ? '' : String(rule.min_failed)" :data-testid="`${testIdPrefix}-min-failed`"
+          @update:model-value="setMinFailed(index, String($event ?? ''))" />
+      </label>
       <label v-if="rule.type === 'total_score_below'" class="block text-xs">
         {{ label('minimumTotal') }}
         <UInput type="number" class="mt-1 w-full" min="0" max="100" step="0.1" :model-value="rule.threshold == null ? '' : String(rule.threshold)" :data-testid="`${testIdPrefix}-score-threshold`"
@@ -27,7 +32,7 @@
       </div>
     </div>
     <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" :disabled="condition.rules.length >= 10" :label="label('addStopRule')" @click="add" />
-    <p class="text-xs text-gray-500">{{ label('stopConditionHint') }}</p>
+    <p class="text-xs text-gray-500">{{ label(mode === 'probe' ? 'probeStopConditionHint' : 'stopConditionHint') }}</p>
   </div>
 </template>
 
@@ -36,7 +41,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import type { ChanshuiStopCondition, ChanshuiStopRule } from '@/types'
-import { defaultChanshuiStopCondition } from '@/utils/scheduledTestQuality'
+import { defaultStopConditionFor } from '@/utils/scheduledTestQuality'
 const props = withDefaults(
   defineProps<{
     modelValue?: ChanshuiStopCondition
@@ -44,38 +49,63 @@ const props = withDefaults(
     i18nPrefix?: string
     allowedSections?: readonly string[]
     testIdPrefix?: string
+    mode?: 'chanshui' | 'probe'
+    probeCount?: number
   }>(),
   {
     i18nPrefix: 'admin.scheduledTests',
     allowedSections: () => ['tools', 'web', 'cache', 'hidden', 'knowledge'],
     testIdPrefix: 'chanshui',
+    mode: 'chanshui',
+    probeCount: 1,
   },
 )
 const emit = defineEmits<{ (event: 'update:modelValue', value: ChanshuiStopCondition): void }>()
 const { t } = useI18n()
 const label = (key: string) => t(`${props.i18nPrefix}.${key}`)
-const condition = computed(() => props.modelValue || defaultChanshuiStopCondition())
+const condition = computed(() => props.modelValue || defaultStopConditionFor(props.mode))
 const matchOptions = computed(() => [{ value: 'any', label: label('matchAny') }, { value: 'all', label: label('matchAll') }])
-const ruleOptions = computed(() => [
-  { value: 'fingerprint_mismatch', label: label('fingerprintMismatch') },
-  { value: 'total_score_below', label: label('totalBelow') },
-  { value: 'section_status', label: label('sectionStatusEquals') },
-])
+const ruleOptions = computed(() => props.mode === 'probe'
+  ? [
+      { value: 'probe_failed', label: label('probeFailed') },
+      { value: 'total_score_below', label: label('totalBelow') },
+    ]
+  : [
+      { value: 'fingerprint_mismatch', label: label('fingerprintMismatch') },
+      { value: 'total_score_below', label: label('totalBelow') },
+      { value: 'section_status', label: label('sectionStatusEquals') },
+    ])
 const supportedSections = computed(() => (props.allowedSections.length ? props.allowedSections : ['tools', 'web', 'cache', 'hidden', 'knowledge']))
 const sectionOptions = computed(() => supportedSections.value.map(value => ({ value, label: label(`sections.${value}`) })))
+const maxFailedProbes = computed(() => Math.max(1, props.probeCount))
 function setMatch(value: unknown) { if (value === 'any' || value === 'all') emit('update:modelValue', { ...condition.value, match: value }) }
 function patch(index: number, value: Partial<ChanshuiStopRule>) {
   emit('update:modelValue', { ...condition.value, rules: condition.value.rules.map((rule, i) => i === index ? { ...rule, ...value } : { ...rule }) })
 }
 function setType(index: number, value: unknown) {
-  if (value !== 'fingerprint_mismatch' && value !== 'total_score_below' && value !== 'section_status') return
+  const allowed = props.mode === 'probe'
+    ? ['probe_failed', 'total_score_below']
+    : ['fingerprint_mismatch', 'total_score_below', 'section_status']
+  if (typeof value !== 'string' || !allowed.includes(value)) return
   const rules = condition.value.rules.map(rule => ({ ...rule }))
   const defaultSection = supportedSections.value[0] || 'tools'
-  rules[index] = value === 'section_status' ? { type: value, section: defaultSection, status: '' } : value === 'total_score_below' ? { type: value, threshold: null } : { type: value }
+  if (value === 'probe_failed') rules[index] = { type: value, min_failed: 1 }
+  else if (value === 'total_score_below') rules[index] = { type: value, threshold: null }
+  else if (value === 'section_status') rules[index] = { type: value, section: defaultSection, status: '' }
+  else if (value === 'fingerprint_mismatch') rules[index] = { type: value }
   emit('update:modelValue', { ...condition.value, rules })
+}
+function setMinFailed(index: number, value: string) {
+  if (value === '') { patch(index, { min_failed: null }); return }
+  const parsed = Number(value)
+  patch(index, { min_failed: Number.isInteger(parsed) ? parsed : null })
 }
 function setThreshold(index: number, value: string) { patch(index, { threshold: value === '' ? null : Number(value) }) }
 function setSection(index: number, value: unknown) { if (typeof value === 'string' && supportedSections.value.includes(value)) patch(index, { section: value }) }
 function remove(index: number) { if (condition.value.rules.length > 1) emit('update:modelValue', { ...condition.value, rules: condition.value.rules.filter((_, i) => i !== index) }) }
-function add() { if (condition.value.rules.length < 10) emit('update:modelValue', { ...condition.value, rules: [...condition.value.rules, { type: 'fingerprint_mismatch' }] }) }
+function add() {
+  if (condition.value.rules.length >= 10) return
+  const rule: ChanshuiStopRule = props.mode === 'probe' ? { type: 'probe_failed', min_failed: 1 } : { type: 'fingerprint_mismatch' }
+  emit('update:modelValue', { ...condition.value, rules: [...condition.value.rules, rule] })
+}
 </script>

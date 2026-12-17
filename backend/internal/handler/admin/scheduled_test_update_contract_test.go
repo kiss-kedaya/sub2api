@@ -153,3 +153,26 @@ func TestScheduledTestUpdateDistinguishesMissingAndExplicitZeroValues(t *testing
 		})
 	}
 }
+
+func TestScheduledTestUpdateAllowsDisabledIncompleteProbeConfig(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	plans := &scheduledUpdatePlans{plan: &service.ScheduledTestPlan{
+		ID: 1, AccountID: 22, ModelID: "gpt-test", PromptText: "p", CronExpression: "*/5 * * * *", MaxResults: 20,
+		QualityCheckEnabled: true, QualityProvider: service.QualityProviderChanshui,
+	}}
+	h := NewScheduledTestHandler(service.NewScheduledTestService(plans, nil), scheduledUpdateAdmin{})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	})
+	router.PUT("/plans/:id", h.Update)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/plans/1", strings.NewReader(`{"quality_check_enabled":false,"quality_provider":"probe","quality_config":{"probes":[{"prompt":""}]}}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.False(t, plans.plan.QualityCheckEnabled)
+	require.Equal(t, service.QualityProviderProbe, plans.plan.QualityProvider)
+}

@@ -14,6 +14,7 @@ type ChanshuiConfig = chanshui.Config
 type ChanshuiStopCondition = chanshui.StopCondition
 type ChanshuiStopRule = chanshui.StopRule
 type ChanshuiDecision = chanshui.Decision
+type TextProbe = chanshui.Probe
 
 // ChanshuiAuditState is the persisted per-plan audit progress.
 type ChanshuiAuditState = chanshui.State
@@ -23,6 +24,7 @@ const (
 	// from runs produced before the pelican reviewer was removed.
 	QualityProviderPelican  = chanshui.ProviderPelican
 	QualityProviderChanshui = chanshui.ProviderChanshui
+	QualityProviderProbe    = chanshui.ProviderProbe
 	DefaultChanshuiBaseURL  = chanshui.DefaultBaseURL
 )
 

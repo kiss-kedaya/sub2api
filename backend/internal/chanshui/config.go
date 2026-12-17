@@ -15,6 +15,7 @@ import (
 const (
 	ProviderPelican  = "pelican"
 	ProviderChanshui = "chanshui"
+	ProviderProbe    = "probe"
 	// DefaultBaseURL is the audit service, NOT the upstream URL sent in POST base_url.
 	DefaultBaseURL = "https://chanshui.dev"
 )
@@ -25,6 +26,7 @@ type Config struct {
 	Protocol      string         `json:"protocol"`
 	Timeout       int            `json:"timeout"`
 	Sections      []string       `json:"sections"`
+	Probes        []Probe        `json:"probes,omitempty"`
 	StopCondition *StopCondition `json:"stop_condition,omitempty"`
 }
 

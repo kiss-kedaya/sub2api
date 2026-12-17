@@ -30,15 +30,29 @@ func HasChanshuiQualityPause(account *Account) bool {
 // The pelican visual reviewer was removed: legacy rows degrade to plain
 // connectivity plans instead of re-enabling a deleted evaluator.
 func normalizeScheduledQualityProvider(plan *ScheduledTestPlan) error {
-	if plan.QualityProvider == "" {
-		plan.QualityProvider = QualityProviderChanshui
+	if plan == nil {
+		return fmt.Errorf("scheduled test plan is required")
 	}
-	if plan.QualityProvider != QualityProviderChanshui {
+	provider := strings.ToLower(strings.TrimSpace(plan.QualityProvider))
+	switch provider {
+	case "", QualityProviderChanshui:
+		plan.QualityProvider = QualityProviderChanshui
+		return plan.QualityConfig.Normalize(plan.ModelID)
+	case QualityProviderProbe:
+		plan.QualityProvider = QualityProviderProbe
+		if !plan.QualityCheckEnabled {
+			return nil
+		}
+		return plan.QualityConfig.NormalizeProbe(plan.ModelID)
+	default:
 		plan.QualityProvider = QualityProviderChanshui
 		plan.QualityCheckEnabled = false
 		return nil
 	}
-	return plan.QualityConfig.Normalize(plan.ModelID)
+}
+
+func isProbeQualityProvider(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), QualityProviderProbe)
 }
 
 // chanshuiDecisionConfigHash fingerprints the model+config pair so a pending
@@ -59,7 +73,7 @@ func chanshuiDecisionConfigHash(plan *ScheduledTestPlan) string {
 // account's own upstream base URL and key are sent to the audit service.
 func chanshuiUpstreamForContext(ctx context.Context, account *Account, config ChanshuiConfig) (string, string, string, error) {
 	if account == nil || account.Type != AccountTypeAPIKey || account.IsCredentialShadow() {
-		return "", "", "", fmt.Errorf("chanshui requires a directly configured API-key account")
+		return "", "", "", fmt.Errorf("quality check requires a directly configured API-key account")
 	}
 	key := strings.TrimSpace(account.GetCredential("api_key"))
 	if key == "" {

@@ -17,7 +17,7 @@ func (r *accountRepository) ApplyChanshuiQualityState(ctx context.Context, accou
 	// automated edit. A prior manual edit must never be laundered into ownership.
 	const priorStamp = `WITH prior_stamp AS MATERIALIZED (SELECT id,updated_at AS previous_updated_at FROM accounts WHERE id=$1 FOR UPDATE), changed AS (`
 	const currentPlan = ` AND EXISTS (SELECT 1 FROM scheduled_test_plans p WHERE p.id=$2::bigint AND p.account_id=$1
- AND p.enabled=TRUE AND p.quality_check_enabled=TRUE AND p.quality_provider='chanshui' AND p.updated_at=$4)`
+ AND p.enabled=TRUE AND p.quality_check_enabled=TRUE AND p.quality_provider IN ('chanshui','probe') AND p.updated_at=$4)`
 	if paused {
 		query = priorStamp + `
    UPDATE accounts SET schedulable=FALSE,

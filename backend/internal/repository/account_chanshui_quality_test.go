@@ -28,7 +28,7 @@ func TestChanshuiAccountStateSQLGuardsAndAtomicOutbox(t *testing.T) {
 			require.Contains(t, q, "deleted_at IS NULL AND status='active'")
 			require.Contains(t, q, "p.account_id=$1")
 			require.Contains(t, q, "p.enabled=TRUE AND p.quality_check_enabled=TRUE")
-			require.Contains(t, q, "p.quality_provider='chanshui' AND p.updated_at=$4")
+			require.Contains(t, q, "p.quality_provider IN ('chanshui','probe') AND p.updated_at=$4")
 			require.Contains(t, q, "jsonb_typeof(extra->'chanshui_quality_pauses')='object'")
 			require.Equal(t, []any{int64(2), int64(3), service.SchedulerOutboxEventAccountChanged, now}, exec.execArgs[0])
 			if paused {

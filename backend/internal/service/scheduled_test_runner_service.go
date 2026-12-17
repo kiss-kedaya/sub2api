@@ -196,7 +196,7 @@ func (s *ScheduledTestRunnerService) executeDuePlans(ctx context.Context, plans 
 		}
 		if plan.SubsiteID == nil {
 			mainPlans = append(mainPlans, plan)
-			if plan.QualityCheckEnabled && !hasMainQualityPending {
+			if plan.QualityCheckEnabled && !isProbeQualityProvider(plan.QualityProvider) && !hasMainQualityPending {
 				if !hasChanshuiRepo {
 					hasMainQualityPending = true
 				} else if state, err := chanshuiRepo.GetChanshuiAudit(ctx, plan.ID); err != nil || state == nil {
@@ -379,7 +379,16 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	}
 
 	if plan.QualityCheckEnabled {
-		result, wait, err := s.runChanshuiPlan(ctx, plan)
+		var (
+			result *ScheduledTestResult
+			wait   time.Duration
+			err    error
+		)
+		if isProbeQualityProvider(plan.QualityProvider) {
+			result, wait, err = s.runProbePlan(ctx, plan)
+		} else {
+			result, wait, err = s.runChanshuiPlan(ctx, plan)
+		}
 		if err != nil {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit step failed: %v", plan.ID, err)
 			return
@@ -433,8 +442,17 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	s.completePlanRun(ctx, plan, result)
 }
 
+const scheduledTestFinalizeTimeout = 15 * time.Second
+
 func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *ScheduledTestPlan, result *ScheduledTestResult) {
-	if err := s.scheduledSvc.SaveResult(ctx, plan.ID, plan.MaxResults, result); err != nil {
+	// Persist and advance the plan even when the shared batch context expired
+	// during execution, so a cancelled probe run still records its outcome.
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), scheduledTestFinalizeTimeout)
+	defer cancelPersist()
+	if err := s.scheduledSvc.SaveResult(persistCtx, plan.ID, plan.MaxResults, result); err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d SaveResult error: %v", plan.ID, err)
 	} else if result != nil {
 		if plan.QualityCheckEnabled {
@@ -447,13 +465,13 @@ func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *
 					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d conditional audit scheduling unavailable", plan.ID)
 					return
 				}
-				if _, err := stateRepo.ApplyChanshuiQualityState(ctx, plan.AccountID, plan.ID, plan.UpdatedAt, result.Status == "audit_fail"); err != nil {
+				if _, err := stateRepo.ApplyChanshuiQualityState(persistCtx, plan.AccountID, plan.ID, plan.UpdatedAt, result.Status == "audit_fail"); err != nil {
 					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit scheduling update failed", plan.ID)
 					return
 				}
 			}
 			if repo, ok := s.planRepo.(ScheduledChanshuiRepository); ok {
-				if err := repo.SetChanshuiAudit(ctx, plan.ID, nil); err != nil {
+				if err := repo.SetChanshuiAudit(persistCtx, plan.ID, nil); err != nil {
 					logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d audit state clear failed", plan.ID)
 					return
 				}
@@ -461,7 +479,7 @@ func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *
 		} else if result.Status == "success" && plan.AutoRecover && s.rateLimitSvc != nil {
 			// Upstream parity for plain plans: a passing test clears recoverable
 			// runtime state only when the plan opted into auto recovery.
-			if _, err := s.rateLimitSvc.RecoverAccountAfterSuccessfulTest(ctx, plan.AccountID); err != nil {
+			if _, err := s.rateLimitSvc.RecoverAccountAfterSuccessfulTest(persistCtx, plan.AccountID); err != nil {
 				logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover failed: %v", plan.ID, err)
 			}
 		}
@@ -473,7 +491,7 @@ func (s *ScheduledTestRunnerService) completePlanRun(ctx context.Context, plan *
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d computeNextRun error: %v", plan.ID, err)
 		return
 	}
-	if err := s.planRepo.UpdateAfterRun(ctx, plan.ID, now, nextRun); err != nil {
+	if err := s.planRepo.UpdateAfterRun(persistCtx, plan.ID, now, nextRun); err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d UpdateAfterRun error: %v", plan.ID, err)
 	}
 }
