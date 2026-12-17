@@ -209,13 +209,24 @@ func (s *SettingService) IsWeComNotifyEnabled(ctx context.Context) (bool, error)
 }
 
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
-// deposits should participate in the affiliate rebate program.
+// deposits should participate in the affiliate rebate program (defaults to true).
+// Transient storage errors fail closed (false); only ErrSettingNotFound or blank
+// values fall back to AdminRechargeRebateEnabledDefault.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateAdminRechargeEnabled)
-	if err != nil {
+	if s == nil || s.settingRepo == nil {
 		return AdminRechargeRebateEnabledDefault
 	}
-	return value == "true"
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateAdminRechargeEnabled)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return AdminRechargeRebateEnabledDefault
+		}
+		return false
+	}
+	if strings.TrimSpace(value) == "" {
+		return AdminRechargeRebateEnabledDefault
+	}
+	return !isFalseSettingValue(value)
 }
 
 // GetAffiliateRebateRatePercent 读取并 clamp 全局返利比例。

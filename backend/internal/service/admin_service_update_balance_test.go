@@ -221,7 +221,9 @@ func (s *adminRechargeAffiliateAccruerStub) AccrueInviteRebate(_ context.Context
 }
 
 func adminRechargeSettingService(enabled bool) *SettingService {
-	values := map[string]string{}
+	values := map[string]string{
+		SettingKeyAffiliateAdminRechargeEnabled: "false",
+	}
 	if enabled {
 		values[SettingKeyAffiliateAdminRechargeEnabled] = "true"
 	}
@@ -356,32 +358,41 @@ func TestAdminService_UpdateUserBalance_NoChangeNoInvalidate(t *testing.T) {
 func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.T) {
 	tests := []struct {
 		name      string
-		enabled   bool
+		setting   *SettingService
 		operation string
 		amount    float64
 		wantCalls []adminRechargeAffiliateAccrual
 	}{
 		{
-			name:      "disabled by default",
+			name:      "enabled by default when setting unset",
+			setting:   NewSettingService(&settingRepoStub{values: map[string]string{}}, nil),
+			operation: "add",
+			amount:    5,
+			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}},
+		},
+		{
+			name:      "explicitly disabled",
+			setting:   adminRechargeSettingService(false),
 			operation: "add",
 			amount:    5,
 		},
 		{
 			name:      "enabled add",
-			enabled:   true,
+			setting:   adminRechargeSettingService(true),
 			operation: "add",
 			amount:    0.1,
 			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1}},
 		},
 		{
-			name:      "enabled set increase",
-			enabled:   true,
+			name:      "enabled set increase accrues on balanceDiff",
+			setting:   adminRechargeSettingService(true),
 			operation: "set",
 			amount:    15,
+			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}},
 		},
 		{
 			name:      "enabled subtract",
-			enabled:   true,
+			setting:   adminRechargeSettingService(true),
 			operation: "subtract",
 			amount:    5,
 		},
@@ -396,7 +407,7 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			svc := &adminServiceImpl{
 				userRepo:         repo,
 				redeemCodeRepo:   redeemRepo,
-				settingService:   adminRechargeSettingService(tt.enabled),
+				settingService:   tt.setting,
 				affiliateService: affiliate,
 				entClient:        newAdminServiceAuthIdentityBindingTestClient(t),
 			}

@@ -38,7 +38,7 @@ const (
 	AffiliateRebateDurationDaysDefault  = 0     // 0 = 永久有效
 	AffiliateRebateDurationDaysMax      = 3650  // ~10 年
 	AffiliateRebatePerInviteeCapDefault = 0.0   // 0 = 无上限
-	AdminRechargeRebateEnabledDefault   = false // 管理员充值默认不产生返利
+	AdminRechargeRebateEnabledDefault   = true  // 管理员加余额默认参与返利（扣余额自动扣回返利）
 )
 
 // Platform constants

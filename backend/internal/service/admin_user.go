@@ -777,16 +777,17 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	if adjustErr != nil {
 		return nil, adjustErr
 	}
-	balanceDiff := change.New - change.Old
+	balanceDiff := roundTo(change.New-change.Old, 8)
 	user.Balance = change.New
 
+	var adjustmentRecord *RedeemCode
 	if balanceDiff != 0 {
 		code, err := GenerateRedeemCode()
 		if err != nil {
 			return nil, fmt.Errorf("generate balance adjustment source record: %w", err)
 		}
 
-		adjustmentRecord := &RedeemCode{
+		adjustmentRecord = &RedeemCode{
 			Code:   code,
 			Type:   AdjustmentTypeAdminBalance,
 			Value:  balanceDiff,
@@ -809,6 +810,14 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	}
 	committed = true
 
+	var adjustmentID int64
+	if adjustmentRecord != nil {
+		adjustmentID = adjustmentRecord.ID
+	}
+
+	postCtx, cancelPost := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancelPost()
+
 	if balanceDiff != 0 {
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCacheService,
@@ -817,20 +826,79 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 			balanceDiff,
 		)
 		if s.authCacheInvalidator != nil {
-			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+			s.authCacheInvalidator.InvalidateAuthCacheByUserID(postCtx, userID)
 		}
 	}
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
-	s.applySettledBalanceRefundToUser(ctx, user)
+	// 账实一致口径：仅对实际净增加余额 balanceDiff > 0（含 add 与 set 上调，自动排除 100% 抵债
+	// balanceDiff == 0 与抵债部分）计提返利；任何 balanceDiff < 0（subtract、set 下调、负 add）
+	// 均在独立 detached money context 下执行 Path 1 邀请返利回扣与 Path 2 分站长超限离线返利回扣。
+	if (operation == "add" || operation == "set") && balanceDiff > 0 {
+		s.tryAccrueAffiliateRebateForAdminRecharge(postCtx, userID, operation, balanceDiff, adjustmentID)
+	} else if balanceDiff < 0 {
+		s.tryReverseAffiliateRebateForAdminBalance(postCtx, userID, -balanceDiff, adjustmentID)
+		if ownerBalDeducted := s.tryReconcileSubsiteOwnerOfflineRebateForAdminBalance(postCtx, userID, adjustmentID); ownerBalDeducted > 0 {
+			preReconcileBalance := change.New
+			if s.userRepo != nil {
+				if refreshed, refreshErr := s.userRepo.GetByID(postCtx, userID); refreshErr == nil && refreshed != nil && refreshed.Balance != preReconcileBalance {
+					user.Balance = refreshed.Balance
+				} else {
+					user.Balance = roundTo(preReconcileBalance-ownerBalDeducted, 8)
+				}
+			} else {
+				user.Balance = roundTo(preReconcileBalance-ownerBalDeducted, 8)
+			}
+		}
+	}
+	s.applySettledBalanceRefundToUser(postCtx, user)
 
 	return user, nil
 }
 
-func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64) {
-	if operation != "add" || amount <= 0 || s.settingService == nil || s.affiliateService == nil {
+func (s *adminServiceImpl) recordAdminBalanceAffiliateFailureAudit(ctx context.Context, orderID, action string, detail map[string]any) {
+	if s == nil || s.entClient == nil || strings.TrimSpace(orderID) == "" || strings.TrimSpace(action) == "" {
+		return
+	}
+	auditCtx, cancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+	defer cancel()
+	detailBytes, _ := json.Marshal(detail)
+	nowExpr := paymentAuditCurrentTimestampExpr(s.entClient)
+	query := fmt.Sprintf(`
+INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
+VALUES ($1, $2, $3, 'system', %s)
+ON CONFLICT (order_id, action) DO UPDATE SET detail = EXCLUDED.detail`, nowExpr)
+	if _, err := s.entClient.ExecContext(auditCtx, query, orderID, action, string(detailBytes)); err != nil {
+		logger.LegacyPrintf("service.admin", "failed to write admin balance affiliate failure audit: order_id=%s action=%s err=%v", orderID, action, err)
+	}
+}
+
+func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.Context, userID int64, operation string, amount float64, adjustmentID int64) {
+	if (operation != "add" && operation != "set") || amount <= 0 || s.settingService == nil || s.affiliateService == nil {
 		return
 	}
 	if !s.settingService.IsAffiliateAdminRechargeEnabled(ctx) {
+		return
+	}
+
+	if adminAccruer, ok := s.affiliateService.(adminBalanceAffiliateAccruer); ok {
+		detail, err := adminAccruer.AccrueInviteRebateForAdminBalance(ctx, userID, amount, adjustmentID)
+		if err != nil {
+			logger.LegacyPrintf("service.admin", "affiliate rebate failed for admin recharge: user_id=%d adjustment_id=%d amount=%.8f err=%v", userID, adjustmentID, amount, err)
+			orderID := FormatAdminBalanceRebateSourceRef(adjustmentID)
+			if orderID == "" {
+				orderID = fmt.Sprintf("admin_balance:user:%d", userID)
+			}
+			s.recordAdminBalanceAffiliateFailureAudit(ctx, orderID, AdminBalanceRebateAuditActionFailed, map[string]any{
+				"user_id":       userID,
+				"adjustment_id": adjustmentID,
+				"operation":     operation,
+				"amount":        amount,
+				"error":         err.Error(),
+			})
+			return
+		}
+		if detail.TotalAccrued > 0 {
+			logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d adjustment_id=%d amount=%.8f rebate=%.8f", userID, adjustmentID, amount, detail.TotalAccrued)
+		}
 		return
 	}
 
@@ -842,6 +910,62 @@ func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.
 	if rebate > 0 {
 		logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f", userID, amount, rebate)
 	}
+}
+
+func (s *adminServiceImpl) tryReverseAffiliateRebateForAdminBalance(ctx context.Context, userID int64, clawbackPrincipal float64, adjustmentID int64) {
+	if clawbackPrincipal <= 0 || s.affiliateService == nil {
+		return
+	}
+	reverser, ok := s.affiliateService.(adminBalanceAffiliateReverser)
+	if !ok {
+		return
+	}
+	detail, err := reverser.ReverseInviteRebateForAdminBalance(ctx, userID, clawbackPrincipal, adjustmentID)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversal failed for admin balance deduction: user_id=%d adjustment_id=%d principal=%.8f err=%v", userID, adjustmentID, clawbackPrincipal, err)
+		orderID := FormatAdminBalanceRebateRevokeRef(adjustmentID)
+		if orderID == "" {
+			orderID = fmt.Sprintf("admin_balance_revoke:user:%d", userID)
+		}
+		s.recordAdminBalanceAffiliateFailureAudit(ctx, orderID, AdminBalanceRebateAuditActionReversalFailed, map[string]any{
+			"user_id":            userID,
+			"adjustment_id":      adjustmentID,
+			"clawback_principal": clawbackPrincipal,
+			"error":              err.Error(),
+		})
+		return
+	}
+	if detail.TotalReversed > 0 {
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversed for admin balance deduction: user_id=%d inviter_id=%d adjustment_id=%d principal=%.8f reversed=%.8f balance_deducted=%.8f", userID, detail.InviterID, adjustmentID, clawbackPrincipal, detail.TotalReversed, detail.BalanceDeducted)
+	}
+}
+
+func (s *adminServiceImpl) tryReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx context.Context, ownerUserID int64, adjustmentID int64) float64 {
+	if ownerUserID <= 0 || s.affiliateService == nil {
+		return 0
+	}
+	reconciler, ok := s.affiliateService.(adminBalanceOwnerOfflineRebateReconciler)
+	if !ok {
+		return 0
+	}
+	detail, err := reconciler.ReconcileSubsiteOwnerOfflineRebateForAdminBalance(ctx, ownerUserID, adjustmentID)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "subsite owner offline rebate reconciliation failed for admin balance deduction: owner_user_id=%d adjustment_id=%d err=%v", ownerUserID, adjustmentID, err)
+		orderID := FormatAdminBalanceOwnerRebateRevokeRef(adjustmentID)
+		if orderID == "" {
+			orderID = fmt.Sprintf("admin_balance_owner_revoke:user:%d", ownerUserID)
+		}
+		s.recordAdminBalanceAffiliateFailureAudit(ctx, orderID, AdminBalanceOwnerRebateAuditActionReversalFailed, map[string]any{
+			"owner_user_id": ownerUserID,
+			"adjustment_id": adjustmentID,
+			"error":         err.Error(),
+		})
+		return 0
+	}
+	if detail.TotalReversed > 0 {
+		logger.LegacyPrintf("service.admin", "subsite owner offline rebate reversed for admin balance deduction: owner_user_id=%d adjustment_id=%d excess_principal=%.8f reversed=%.8f balance_deducted=%.8f", ownerUserID, adjustmentID, detail.ExcessPrincipal, detail.TotalReversed, detail.BalanceDeducted)
+	}
+	return detail.BalanceDeducted
 }
 
 func (s *adminServiceImpl) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]APIKey, int64, error) {

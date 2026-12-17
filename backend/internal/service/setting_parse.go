@@ -180,7 +180,11 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	if perInviteeCap, err := strconv.ParseFloat(settings[SettingKeyAffiliateRebatePerInviteeCap], 64); err == nil && perInviteeCap >= 0 {
 		result.AffiliateRebatePerInviteeCap = perInviteeCap
 	}
-	result.AdminRechargeRebateEnabled = settings[SettingKeyAffiliateAdminRechargeEnabled] == "true"
+	if strings.TrimSpace(settings[SettingKeyAffiliateAdminRechargeEnabled]) == "" {
+		result.AdminRechargeRebateEnabled = AdminRechargeRebateEnabledDefault
+	} else {
+		result.AdminRechargeRebateEnabled = !isFalseSettingValue(settings[SettingKeyAffiliateAdminRechargeEnabled])
+	}
 	result.DefaultSubscriptions = parseDefaultSubscriptions(settings[SettingKeyDefaultSubscriptions])
 
 	// 敏感信息直接返回，方便测试连接时使用
