@@ -1,34 +1,47 @@
 <template>
   <section class="signal-stats min-w-0" :aria-label="t('dashboard.title')">
-    <UPageGrid v-if="section !== 'platforms'" :class="statGridClass">
+    <UPageGrid v-if="section !== 'platforms'" class="signal-summary-grid" :class="statGridClass">
       <DashboardStat v-if="!isSimple" icon="i-lucide-wallet" class="signal-metric signal-metric--balance" :class="corner('balance')">
         <template #title>{{ t('dashboard.balance') }} <span class="signal-unit">USD</span></template>
-        <template #value>$<AnimatedNumber :value="balance" :format="formatBalance" /></template>
+        <template #value>
+          <span :class="{ 'signal-long-value': formatBalance(balance).length > 9 }">$<AnimatedNumber :value="balance" :format="formatBalance" /></span>
+        </template>
         <template #sub>
-          <div class="flex flex-wrap gap-x-3"><span>{{ t('dashboard.recentTotal') }} / {{ t('dashboard.actual') }} <span class="text-highlighted">${{ formatCost(stats?.total_actual_cost || 0) }}</span></span> <span>{{ t('dashboard.standard') }} ${{ formatCost(stats?.total_cost || 0) }}</span></div>
+          <dl class="signal-costs">
+            <div><dt>{{ t('dashboard.recentTotal') }} / {{ t('dashboard.actual') }}</dt><dd class="text-highlighted">${{ formatCost(stats?.total_actual_cost || 0) }}</dd></div>
+            <div><dt>{{ t('dashboard.standard') }}</dt><dd>${{ formatCost(stats?.total_cost || 0) }}</dd></div>
+          </dl>
         </template>
       </DashboardStat>
       <DashboardStat icon="i-lucide-circle-dollar-sign" :title="t('dashboard.todayCost')" class="signal-metric signal-metric--cost" :class="corner('cost')">
-        <template #value><span :title="t('dashboard.actual')">$<AnimatedNumber :value="stats?.today_actual_cost || 0" :format="formatCost" :duration="480" /></span></template>
+        <template #value>
+          <span :title="t('dashboard.actual')" :class="{ 'signal-long-value': formatCost(stats?.today_actual_cost || 0).length > 9 }">
+            $<AnimatedNumber :value="stats?.today_actual_cost || 0" :format="formatCost" :duration="480" />
+          </span>
+        </template>
         <template #sub>{{ t('dashboard.standard') }} <span class="text-highlighted">${{ formatCost(stats?.today_cost || 0) }}</span></template>
       </DashboardStat>
       <DashboardStat icon="i-lucide-coins" :title="t('dashboard.todayTokens')" class="signal-metric signal-metric--tokens" :class="corner('tokens')">
         <template #value><AnimatedNumber :value="stats?.today_tokens || 0" :format="formatTokens" /></template>
         <template #sub>
-          <div class="flex flex-wrap gap-x-3"><span>{{ t('dashboard.input') }} {{ formatTokens(stats?.today_input_tokens || 0) }}</span> <span>{{ t('dashboard.output') }} {{ formatTokens(stats?.today_output_tokens || 0) }}</span> <span>{{ t('dashboard.cache') }} {{ formatTokens((stats?.today_cache_creation_tokens || 0) + (stats?.today_cache_read_tokens || 0)) }}</span></div>
+          <dl class="signal-token-today">
+            <div><dt>{{ t('dashboard.input') }}</dt> <dd>{{ formatTokens(stats?.today_input_tokens || 0) }}</dd></div>
+            <div><dt>{{ t('dashboard.output') }}</dt> <dd>{{ formatTokens(stats?.today_output_tokens || 0) }}</dd></div>
+            <div><dt>{{ t('dashboard.cache') }}</dt> <dd>{{ formatTokens((stats?.today_cache_creation_tokens || 0) + (stats?.today_cache_read_tokens || 0)) }}</dd></div>
+          </dl>
         </template>
       </DashboardStat>
       <DashboardStat icon="i-lucide-chart-column" :title="t('dashboard.todayRequests')" class="signal-metric" :class="corner('requests')">
-        <template #value><AnimatedNumber :value="stats?.today_requests || 0" :decimals="0" /></template>
+        <template #value><AnimatedNumber :class="{ 'signal-long-value': (stats?.today_requests || 0) >= 1e9 }" :value="stats?.today_requests || 0" :decimals="0" /></template>
         <template #sub>{{ t('dashboard.recentTotal') }} <span class="text-highlighted">{{ formatNumber(stats?.total_requests || 0) }}</span></template>
       </DashboardStat>
       <DashboardStat icon="i-lucide-layers" :title="t('dashboard.recentTokens')" class="signal-metric signal-metric--total" :class="corner('total')">
         <template #value><AnimatedNumber :value="stats?.total_tokens || 0" :format="formatTokens" /></template>
         <template #sub>
-          <dl class="signal-token-split flex flex-wrap gap-x-3 gap-y-1">
-            <div class="flex gap-1"><dt>{{ t('dashboard.input') }}</dt><dd class="text-highlighted">{{ formatTokens(stats?.total_input_tokens || 0) }}</dd></div>
-            <div class="flex gap-1"><dt>{{ t('dashboard.output') }}</dt><dd class="text-highlighted">{{ formatTokens(stats?.total_output_tokens || 0) }}</dd></div>
-            <div class="flex gap-1"><dt>{{ t('dashboard.cache') }}</dt><dd class="text-highlighted">{{ formatTokens((stats?.total_cache_creation_tokens || 0) + (stats?.total_cache_read_tokens || 0)) }}</dd></div>
+          <dl class="signal-token-split">
+            <div><dt>{{ t('dashboard.input') }}</dt> <dd>{{ formatTokens(stats?.total_input_tokens || 0) }}</dd></div>
+            <div><dt>{{ t('dashboard.output') }}</dt> <dd>{{ formatTokens(stats?.total_output_tokens || 0) }}</dd></div>
+            <div><dt>{{ t('dashboard.cache') }}</dt> <dd>{{ formatTokens((stats?.total_cache_creation_tokens || 0) + (stats?.total_cache_read_tokens || 0)) }}</dd></div>
           </dl>
         </template>
       </DashboardStat>
@@ -229,11 +242,7 @@ function formatResetTime(iso: string | null | undefined): string {
   })
 }
 
-const formatBalance = (b: number) =>
-  new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  }).format(b)
+const formatBalance = (b: number) => usdFormatter.format(b)
 
 const formatNumber = (n: number) => n.toLocaleString()
 const formatCost = (c: number) => c.toFixed(4)
@@ -247,10 +256,80 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 </script>
 
 <style scoped>
-/* Stat tiles are DashboardStat (UPageCard); these rules only serve the platform panel. */
+/* Keep this treatment local: admin uses the same DashboardStat component. */
+.signal-summary-grid > * {
+  container-type: inline-size;
+  --metric-ink: var(--ui-text-toned);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.signal-summary-grid > .signal-metric--balance {
+  --metric-ink: var(--ui-primary);
+  background: color-mix(in oklab, var(--ui-primary) 5%, var(--ui-bg));
+}
+.signal-metric--balance :deep(span.tabular-nums) { color: var(--ui-primary); }
+.signal-summary-grid > .signal-metric--cost { --metric-ink: var(--ui-warning); }
+.signal-summary-grid > :is(.signal-metric--tokens, .signal-metric--total) { --metric-ink: var(--ui-info); }
+.signal-summary-grid > .signal-reading { --metric-ink: var(--ui-success); }
+.signal-summary-grid :deep([data-slot='container']) {
+  min-width: 0;
+  gap: 0.5rem;
+  padding: clamp(0.75rem, 1.45vw, 1.375rem);
+}
+.signal-summary-grid :deep([data-slot='wrapper']) {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+.signal-summary-grid :deep([data-slot='leading']) {
+  flex: none;
+  margin: 0;
+  padding: 0.375rem;
+  background: color-mix(in oklab, var(--metric-ink) 9%, transparent);
+  --tw-ring-color: color-mix(in oklab, var(--metric-ink) 12%, transparent);
+}
+.signal-summary-grid :deep([data-slot='leadingIcon']) { color: var(--metric-ink); }
+.signal-summary-grid :deep([data-slot='title']) {
+  color: var(--ui-text);
+  font-size: 0.8125rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.signal-summary-grid :deep(span.tabular-nums:not(.animated-number)) {
+  font-size: clamp(1.25rem, 2vw, 1.75rem);
+  letter-spacing: -0.025em;
+}
+.signal-long-value { font-size: clamp(0.8125rem, 9.5cqi, 1em); }
+.signal-active { min-width: 0; white-space: normal; }
+.signal-costs > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.375rem;
+}
+.signal-costs dt { min-width: min(7.2em, 100%); }
+.signal-token-today, .signal-token-split {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 16rem;
+  column-gap: 0.25rem;
+}
+.signal-token-today > div, .signal-token-split > div { flex: 1 0 auto; max-width: 100%; }
+.signal-token-today dd, .signal-token-split dd { color: var(--ui-text-highlighted); font-weight: 500; }
+@container (max-width: 10.5rem) {
+  .signal-token-today, .signal-token-split { flex-direction: column; }
+  .signal-token-today > div, .signal-token-split > div { display: flex; justify-content: space-between; gap: 4px; }
+}
+.signal-unit { color: var(--ui-text-muted); font-size: 0.6875rem; }
+@media (max-width: 639px) {
+  .signal-summary-grid :deep([data-slot='leading']) { padding: 0.25rem; }
+  .signal-summary-grid :deep([data-slot='title']) { font-size: 0.75rem; }
+  .signal-summary-grid :deep(.text-xs) { font-size: 0.6875rem; }
+}
+
 .signal-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ui-text-muted); }
 .signal-spend { color: var(--signal-amber, #b45309); }
-.signal-unit { color: var(--ui-text-dimmed); }
 
 .signal-platform-empty { padding: 40px 0; color: var(--ui-text-muted); font-size: 14px; text-align: center; }
 .signal-platform { min-width: 0; padding: 16px 0; border-top: 1px solid var(--ui-border); }

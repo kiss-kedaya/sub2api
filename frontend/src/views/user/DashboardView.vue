@@ -23,13 +23,13 @@
         data-testid="dashboard-skeleton"
       >
         <div
-          class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4 lg:gap-px"
+          class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 lg:gap-px"
           data-testid="dashboard-kpi-skeleton"
         >
           <div
             v-for="i in 8"
             :key="i"
-            class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default lg:rounded-none"
+            class="h-32 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default lg:rounded-none lg:h-36"
             :class="{
               'lg:rounded-tl-lg': i === 1,
               'lg:rounded-tr-lg': i === 4,
@@ -668,59 +668,5 @@ onUnmounted(() => {
 <style scoped>
 .user-dashboard {
   color: var(--ui-text);
-}
-
-/* Seamless Nuxt UI HomeStats-inspired KPI strip:
- * - Mobile (<640px): clean single-column stacked cards with zero 390px overflow
- * - Tablet (sm): 2-column cards
- * - Desktop (lg+): joined 4-column hairline grid (gap: 1px) with hover:z-1 edge elevation
- */
-.user-dashboard-kpi-strip :deep(.signal-stats > div) {
-  overflow: visible;
-}
-
-@media (max-width: 639.98px) {
-  .user-dashboard-kpi-strip :deep(.signal-stats > div) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75rem;
-  }
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric),
-.user-dashboard-kpi-strip :deep(.signal-reading) {
-  position: relative;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric:hover),
-.user-dashboard-kpi-strip :deep(.signal-metric:focus-within),
-.user-dashboard-kpi-strip :deep(.signal-reading:hover),
-.user-dashboard-kpi-strip :deep(.signal-reading:focus-within) {
-  z-index: 1;
-  --tw-ring-color: var(--ui-border-accented);
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric [data-slot='title']),
-.user-dashboard-kpi-strip :deep(.signal-reading [data-slot='title']) {
-  letter-spacing: 0.02em;
-  text-wrap: pretty;
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric [data-slot='container']),
-.user-dashboard-kpi-strip :deep(.signal-reading [data-slot='container']) {
-  min-width: 0;
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric span.tabular-nums),
-.user-dashboard-kpi-strip :deep(.signal-reading span.tabular-nums) {
-  letter-spacing: -0.025em;
-  font-variant-numeric: tabular-nums;
-}
-
-.user-dashboard-kpi-strip :deep(.signal-metric .text-muted),
-.user-dashboard-kpi-strip :deep(.signal-reading .text-muted) {
-  text-wrap: pretty;
-  overflow-wrap: anywhere;
 }
 </style>

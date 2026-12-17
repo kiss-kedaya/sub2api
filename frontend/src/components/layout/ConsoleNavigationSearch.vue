@@ -9,8 +9,43 @@
     :preserve-group-order="true"
     :fuse="{ resultLimit: 100 }"
     :title="t('common.search')"
-    :placeholder="uiT('dashboardSearchButton.label')"
+    :content="{ onCloseAutoFocus: restorePageSearch }"
+    :placeholder="t('commandPalette.placeholder')"
+    :ui="{
+      modal: 'console-palette rounded-2xl sm:max-w-2xl sm:h-[32rem]',
+      root: 'flex-1',
+      content: 'flex-1',
+      group: 'p-2',
+      label: 'px-2 py-2 text-muted font-medium',
+      item: 'min-h-11 sm:min-h-10 items-center gap-3 px-2.5 before:rounded-lg',
+      itemLabelSuffix: 'text-xs text-primary',
+      itemTrailingHighlightedIcon: 'text-primary',
+      empty: 'my-auto',
+    }"
   >
+    <template #close>
+      <div ref="searchControls" class="flex items-center gap-1">
+        <UButton
+          v-if="query"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-circle-x"
+          class="size-9 justify-center rounded-lg"
+          :aria-label="t('commandPalette.clearSearch')"
+          data-test="palette-clear-input"
+          @click="clearQuery"
+        />
+        <UButton
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-x"
+          class="size-9 justify-center rounded-lg"
+          :aria-label="t('common.close')"
+          data-test="palette-close"
+          @click="open = false"
+        />
+      </div>
+    </template>
     <template #item-leading="{ item, ui }">
       <AgentBrandIcon
         v-if="item.brandIcon"
@@ -30,7 +65,7 @@
     <template #empty>
       <div class="flex flex-col items-center gap-2 px-4 py-8 text-center" data-testid="command-palette-empty">
         <UIcon name="i-lucide-search-x" class="size-6 text-dimmed" aria-hidden="true" />
-        <p class="text-sm font-medium text-default">
+        <p class="max-w-full text-sm font-medium text-default [overflow-wrap:anywhere]">
           {{ uiT('commandPalette.noMatch', { searchTerm: query }) }}
         </p>
         <p class="text-xs text-muted text-pretty">
@@ -41,10 +76,9 @@
           type="button"
           color="neutral"
           variant="outline"
-          size="xs"
-          class="mt-1"
+          class="mt-1 h-10 rounded-xl px-4"
           data-testid="command-palette-clear"
-          @click="query = ''"
+          @click="clearQuery"
         >
           {{ t('commandPalette.clearSearch') }}
         </UButton>
@@ -52,7 +86,7 @@
     </template>
     <template #footer>
       <div
-        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-default px-3 py-2 text-xs text-muted"
+        class="hidden flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-muted/50 px-4 py-3 text-xs text-muted sm:flex"
         data-testid="command-palette-footer"
       >
         <div class="flex flex-wrap items-center gap-3">
@@ -80,7 +114,7 @@
             <UKbd value="D" size="sm" />
             <span>{{ t('commandPalette.shortcuts.theme') }}</span>
           </span>
-          <span class="inline-flex items-center gap-1">
+          <span v-if="hasPageSearchInput" class="inline-flex items-center gap-1">
             <UKbd value="/" size="sm" />
             <span>{{ t('commandPalette.shortcuts.pageSearch') }}</span>
           </span>
@@ -91,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import type { CommandPaletteGroup, CommandPaletteItem } from '@nuxt/ui'
@@ -120,6 +154,13 @@ const operationsNavigation = useOperationsNavigation()
 const colorMode = useSiteColorMode()
 const open = ref(false)
 const query = ref('')
+const searchControls = ref<HTMLElement | null>(null)
+
+function clearQuery() {
+  query.value = ''
+  searchControls.value?.closest('[data-slot="input"]')?.querySelector('input')?.focus()
+}
+
 const hasPageSearchInput = ref(false)
 
 type PartnerSearchModule = typeof import('./consolePartnerSearchEntries')
@@ -181,7 +222,7 @@ const destinations = computed((): Destination[] => {
 
   const personal: Destination[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', group: 'personal' },
-    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round', group: 'personal' },
+    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round', group: 'personal', keywords: ['api key', 'apikey', '密钥', '令牌'] },
     ...(app.cachedPublicSettings?.hide_ccs_import_button !== true
       ? [{ path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), brandIcon: 'ccswitch', group: 'personal' as const, keywords: ['cc switch', 'ccswitch', 'ccs', '接入', '一键导入'] }]
       : []),
@@ -194,7 +235,7 @@ const destinations = computed((): Destination[] => {
       ? [{ path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal' as const, keywords: ['canvas', '无限画布', '画布'] }]
       : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.aiTools) && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
-    ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
+    ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const, keywords: ['用量', '使用记录', '消耗', 'tokens'] }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.teams) ? [{ path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', group: 'personal' as const, keywords: ['team', 'teams', 'workspace', 'members', '团队', '协作', '钱包'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/traffic', label: t('traffic.title'), icon: 'i-lucide-arrow-left-right', group: 'personal' as const, keywords: ['traffic', '流量', '请求'] }] : []),
     ...(!auth.isSimpleMode && availableChannelsEnabledForUser ? [{ path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', group: 'personal' as const, keywords: ['channels', '可用渠道'] }] : []),
@@ -321,14 +362,41 @@ const settingsDestinations = computed((): Destination[] => {
   ]
 })
 
-// Plain substring match on label, path and keywords (a path such as /admin/accounts works too).
+// Only keep paths in this mounted shell. Never retain search terms, query
+// parameters, or labels; resolve recent pages against the live permissions.
+const recentPaths = ref<string[]>([])
+const currentPath = computed(() => router.currentRoute.value.path)
+const destinationByPath = computed(() => new Map(
+  destinations.value.map(item => [item.path.split('?')[0], item] as const)
+))
+watch(currentPath, (path) => {
+  if (!destinationByPath.value.has(path)) return
+  recentPaths.value = [path, ...recentPaths.value.filter(p => p !== path)].slice(0, 4)
+}, { immediate: true })
+watch([
+  () => auth.user?.id,
+  () => auth.user?.role,
+  () => auth.isSubsiteUser,
+  () => auth.user?.subsite_id,
+  () => auth.user?.tenant_profile?.profile_revision,
+  () => app.subsiteId,
+], () => {
+  recentPaths.value = []
+  query.value = ''
+}, { flush: 'sync' })
+
+const searchIndex = computed(() => [...destinations.value, ...settingsDestinations.value].map(item => ({
+  item,
+  text: [item.label, item.path, ...(item.keywords ?? [])].join(' ').toLocaleLowerCase()
+})))
+
 const results = computed(() => {
   const term = query.value.trim().toLocaleLowerCase()
-  const all = [...destinations.value, ...settingsDestinations.value]
-  if (!term) return all
-  return all.filter(item =>
-    (item.label + ' ' + item.path + ' ' + (item.keywords?.join(' ') ?? '')).toLocaleLowerCase().includes(term)
-  )
+  if (!term) return searchIndex.value.map(entry => entry.item)
+  const terms = term.split(/\s+/)
+  return searchIndex.value
+    .filter(entry => terms.every(word => entry.text.includes(word)))
+    .map(entry => entry.item)
 })
 
 const MODE_ICONS: Record<ThemeMode, string> = {
@@ -342,15 +410,22 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
     label: item.label,
     icon: item.brandIcon ? undefined : item.icon,
     brandIcon: item.brandIcon,
+    suffix: destinationByPath.value.get(currentPath.value) === item ? t('commandPalette.currentPage') : undefined,
     class: 'console-search-result',
     onSelect: () => navigate(item.path)
   })
+  const recent = query.value.trim() ? [] : recentPaths.value
+    .filter(path => path !== currentPath.value)
+    .map(path => destinationByPath.value.get(path))
+    .filter((item): item is Destination => Boolean(item))
+    .slice(0, 3)
   const hasAdminGroup = results.value.some(item => item.group === 'admin')
   const navigation = (['admin', 'personal', 'settings'] as const).flatMap((group) => {
-    const items = results.value.filter(item => item.group === group).map(toItem)
+    const items = results.value.filter(item => item.group === group && !recent.includes(item)).map(toItem)
     if (!items.length) return []
     return [{
       id: `nav-${group}`,
+      highlightedIcon: 'i-lucide-corner-down-left',
       label: group === 'admin'
         ? t('commandPalette.groups.admin')
         : group === 'personal'
@@ -361,6 +436,15 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
       items
     }]
   })
+  if (recent.length) {
+    navigation.unshift({
+      id: 'nav-recent',
+      label: t('commandPalette.groups.recent'),
+      highlightedIcon: 'i-lucide-corner-down-left',
+      ignoreFilter: true,
+      items: recent.map(toItem),
+    })
+  }
   const quickActionItems: CommandPaletteItem[] = [
     {
       label: t('commandPalette.actions.toggleTheme'),
@@ -376,10 +460,8 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
           icon: 'i-lucide-search',
           kbds: ['/'],
           onSelect: () => {
+            focusAfterClose = true
             open.value = false
-            void nextTick(() => {
-              focusPageSearchInput()
-            })
           }
         }]
       : [])
@@ -434,11 +516,13 @@ function hasOpenModalDialog(): boolean {
 }
 
 function isEligiblePageSearchInput(el: HTMLInputElement): boolean {
-  if (el.disabled || el.readOnly || el.hidden) return false
+  // Shared SearchInput stays readonly until focus to avoid autofill.
+  if (el.disabled || el.hidden || (el.readOnly && !el.hasAttribute('data-page-search'))) return false
   if (el.type && !['text', 'search', 'email', 'url', 'tel'].includes(el.type.toLowerCase())) return false
   if (el.closest('[hidden], [aria-hidden="true"], [inert], [role="dialog"], [role="alertdialog"], [data-test="palette"]')) {
     return false
   }
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false
   const style = window.getComputedStyle(el)
   if (style.display === 'none' || style.visibility === 'hidden') return false
   return true
@@ -474,8 +558,17 @@ function focusPageSearchInput(): boolean {
   const input = findPageSearchInput()
   if (!input) return false
   input.focus()
+  if (document.activeElement !== input) return false
   input.select?.()
   return true
+}
+
+// The dialog traps focus until it has actually closed, even after nextTick.
+let focusAfterClose = false
+function restorePageSearch(event: Event) {
+  if (!focusAfterClose) return
+  focusAfterClose = false
+  if (!open.value && focusPageSearchInput()) event.preventDefault()
 }
 
 function handleGlobalShortcut(event: KeyboardEvent) {
@@ -518,3 +611,30 @@ function navigate(path?: string) {
   void router.push(path)
 }
 </script>
+
+<style>
+/* Teleported to body. Keep the result highlight visible with both themes. */
+.console-palette [data-slot="input"] > input {
+  height: 3.5rem;
+  padding-inline: 2.75rem 5.75rem;
+}
+
+.console-palette [data-slot="input"] > [data-slot="leading"] {
+  padding-inline-start: 1rem;
+  color: var(--ui-primary);
+}
+
+.console-palette [data-slot="item"][data-highlighted]::before {
+  background-color: color-mix(in oklab, var(--ui-primary) 11%, var(--ui-bg));
+}
+
+.console-palette [data-slot="item"][data-highlighted] [data-slot="itemLeadingIcon"] {
+  color: var(--ui-primary);
+}
+
+@media (max-width: 639px) {
+  .console-palette [data-slot="footer"] {
+    display: none;
+  }
+}
+</style>

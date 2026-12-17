@@ -41,7 +41,7 @@
         <UDashboardSearchButton
           :collapsed="false"
           tooltip
-          class="console-search-trigger h-9 w-full bg-transparent ring-default"
+          class="console-search-trigger h-9 w-full rounded-xl bg-default text-muted ring-default hover:bg-default hover:ring-accented focus-visible:ring-primary"
         />
       </div>
       <UDashboardSearchButton

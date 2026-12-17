@@ -70,5 +70,8 @@ describe('EndpointPopover', () => {
     expect(copyToClipboard).toHaveBeenCalledWith('https://default.example.com/v1', '已复制')
     expect(wrapper.get('[data-test="endpoint-popover-tooltip"]').text()).toContain('已复制到剪贴板')
     expect(wrapper.find('button[aria-label="已复制到剪贴板"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="endpoint-popover-tooltip"]').text()).toContain('https://default.example.com/v1')
+    await wrapper.get('[data-test="endpoint-trigger"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-test="endpoint-popover-tooltip"]').exists()).toBe(false)
   })
 })

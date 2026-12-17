@@ -3,22 +3,22 @@
     <div class="flex flex-wrap items-end justify-between gap-3">
       <div>
         <h3 class="text-base font-semibold text-highlighted">{{ t('accountOps.accountRules') }}</h3>
-        <p class="mt-1 text-sm text-muted">{{ t('accountOps.rulesOnceSummary') }}</p>
+        <p class="mt-1 text-sm text-muted max-sm:text-xs">{{ t('accountOps.rulesOnceSummary') }}</p>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <UInput v-model="search" icon="i-lucide-search" class="w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
-        <USelect v-model="type" :items="typeItems" class="min-w-36" :aria-label="t('accountOps.accountType')" />
-        <USelect v-model="state" :items="stateItems" class="min-w-32" :aria-label="t('accountOps.ruleState')" />
+      <div class="rule-filters grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-1.5">
+        <UInput v-model="search" icon="i-lucide-search" class="col-span-2 w-full sm:w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
+        <USelect v-model="type" :items="typeItems" class="min-w-0 sm:min-w-36" :aria-label="t('accountOps.accountType')" />
+        <USelect v-model="state" :items="stateItems" class="min-w-0 sm:min-w-32" :aria-label="t('accountOps.ruleState')" />
       </div>
     </div>
     <slot name="global-settings" />
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-3" :class="{ 'max-sm:hidden': !filtered.length && !selectedGroups.length }">
       <p class="text-sm text-muted" aria-live="polite">
         {{ t('accountOps.selectedGroups', { count: selectedGroups.length }) }}
         <span v-if="selectedTypes.length" class="ml-2 text-xs">{{ selectedTypes.join(' / ') }}</span>
-        <span class="ml-2 text-xs text-dimmed">{{ t('accountOps.batchSelectionHint') }}</span>
+        <span class="text-xs max-sm:mt-1 max-sm:block sm:ml-2 sm:text-dimmed">{{ t('accountOps.batchSelectionHint') }}</span>
       </p>
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
         <UButton v-if="selectedGroups.length" color="neutral" variant="ghost" :disabled="busy" :label="t('accountOps.clearSelection')" @click="clearSelection" />
         <UButton color="neutral" variant="outline" icon="i-lucide-list-checks" data-testid="batch-edit-rules" :disabled="selectionUnavailable || !selectedGroups.length || !selectedAccounts.length" @click="editBatch">
           {{ t('accountOps.batchEditRules') }}
@@ -29,9 +29,9 @@
       </div>
     </div>
     <!-- Rule rows: a quiet list in the template table style (elevated header row, hairline row borders). -->
-    <div class="overflow-x-auto">
-      <div class="min-w-[820px] text-sm">
-        <div class="rule-grid rounded-lg border border-default bg-elevated px-1 py-2 text-xs font-medium text-muted">
+    <div class="overflow-x-auto" :class="{ 'max-sm:hidden': !filtered.length }">
+      <div class="text-sm sm:min-w-[820px]">
+        <div class="rule-grid rule-grid-header rounded-lg border border-default bg-elevated px-1 py-2 text-xs font-medium text-muted">
           <div class="flex items-center pl-3">
             <UCheckbox
               data-testid="select-visible-groups"
@@ -41,7 +41,7 @@
               @update:model-value="selectVisible($event === true)"
             />
           </div>
-          <div class="px-3">{{ t('accountOps.accountGroup') }}</div>
+          <div class="px-3"><span class="sm:hidden">{{ t('accountOps.selectVisibleGroups') }}</span><span class="max-sm:hidden">{{ t('accountOps.accountGroup') }}</span></div>
           <div class="px-4">{{ t('accountOps.metric') }}</div>
           <div class="px-4">{{ t('accountOps.currentValue') }}</div>
           <div class="px-4">{{ t('accountOps.ruleSummary') }}</div>
@@ -50,7 +50,7 @@
         <div
           v-for="row in filtered"
           :key="row.group.id"
-          class="rule-grid border-b border-default px-1 py-3 last:border-b-0"
+          class="rule-grid rule-grid-row border-b border-default px-1 py-3 last:border-b-0"
           :data-testid="`rule-row-${row.group.id}`"
         >
           <div class="flex items-start pl-3 pt-0.5">
@@ -65,15 +65,17 @@
           <div class="min-w-0 px-3">
             <p class="font-medium text-highlighted">{{ row.group.name }}</p>
             <p class="mt-1 text-xs text-muted">{{ row.group.site || row.group.provider || '—' }} · {{ t('accountOps.groupMemberCount', { count: row.accounts.length }) }}</p>
-            <p class="mt-1 max-w-72 truncate text-xs text-muted" :title="row.memberNames">{{ row.memberNames || t('accountOps.noAccountGroups') }}</p>
+            <p class="mt-1 max-w-72 text-xs text-muted max-sm:line-clamp-2 sm:truncate" :title="row.memberNames">{{ row.memberNames || t('accountOps.noAccountGroups') }}</p>
           </div>
           <div class="px-4 text-xs text-muted">
+            <p class="mb-1 font-medium text-muted sm:hidden">{{ t('accountOps.metric') }}</p>
             <span v-if="row.balanceAccounts.length" class="block">{{ t('accountOps.balanceMetric') }}</span>
             <span v-if="row.quotaAccounts.length" class="mt-1 block">{{ t('accountOps.quotaMetric') }}</span>
             <span v-if="!row.balanceAccounts.length && !row.quotaAccounts.length">—</span>
             <span v-if="row.quotaWindow" class="mt-1 block">{{ row.quotaWindow }}</span>
           </div>
           <div class="px-4">
+            <p class="mb-1 text-xs font-medium text-muted sm:hidden">{{ t('accountOps.currentValue') }}</p>
             <p v-if="row.balanceValue" class="font-mono text-xs text-default">{{ row.balanceValue }}</p>
             <p v-if="row.balanceNote" class="mt-1 text-xs text-warning">{{ row.balanceNote }}</p>
             <p v-if="row.quotaValue" class="mt-1 font-mono text-xs text-default">{{ row.quotaValue }}</p>
@@ -82,6 +84,7 @@
             </UBadge>
           </div>
           <div class="px-4">
+            <p class="mb-1 text-xs font-medium text-muted sm:hidden">{{ t('accountOps.ruleSummary') }}</p>
             <template v-if="row.balanceRule || row.quotaRule">
               <p v-if="row.balanceRule" class="text-xs text-default">≤ {{ row.balanceRule.threshold.toFixed(2) }} {{ row.balanceRule.unit }}</p>
               <p v-if="row.quotaRule" class="mt-1 text-xs text-default">≥ {{ row.quotaRule.threshold_percent }}%</p>
@@ -107,7 +110,10 @@
       </div>
     </div>
     <p v-if="loading" role="status" class="p-8 text-center text-sm text-muted">{{ t('common.loading') }}</p>
-    <p v-else-if="!filtered.length && !error" class="p-8 text-center text-sm text-muted">{{ t('accountOps.noThresholdAccounts') }}</p>
+    <p v-else-if="!filtered.length && !error" role="status" class="p-8 text-center text-sm text-muted max-sm:rounded-xl max-sm:border max-sm:border-dashed max-sm:border-default">
+      <UIcon name="i-lucide-list-filter" class="mx-auto mb-2 block size-5 sm:hidden" aria-hidden="true" />
+      {{ t('accountOps.noThresholdAccounts') }}
+    </p>
   </section>
 </template>
 
@@ -242,5 +248,21 @@ defineExpose({ clearSelection })
   display: grid;
   grid-template-columns: 2.75rem minmax(12rem, 1.6fr) minmax(6rem, 0.7fr) minmax(8rem, 0.9fr) minmax(9rem, 1fr) minmax(9rem, auto);
   align-items: start;
+}
+@media (max-width: 639px) {
+  .rule-filters :deep([data-slot='base']) { min-height: 2.5rem; }
+  .rule-filters :deep([data-slot='value']) { white-space: normal; text-align: start; font-size: 0.875rem; }
+  .rule-grid-header { grid-template-columns: 2rem minmax(0, 1fr); align-items: center; }
+  .rule-grid-header > :nth-child(n+3) { display: none; }
+  .rule-grid-row {
+    grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .rule-grid-row > :nth-child(2) { grid-column: 2 / -1; }
+  .rule-grid-row > :is(:nth-child(3), :nth-child(5)) { grid-column: 2; }
+  .rule-grid-row > :nth-child(n+3) { min-width: 0; padding-inline: 0.75rem 0; }
+  .rule-grid-row > :last-child { align-self: center; }
+  .rule-grid-row > :last-child > div { flex-wrap: wrap; }
 }
 </style>

@@ -627,7 +627,10 @@ export default {
 
   // Global command palette & keyboard shortcuts (see components/layout/ConsoleNavigationSearch.vue)
   commandPalette: {
+    placeholder: 'Search pages, actions or paths…',
+    currentPage: 'Current page',
     groups: {
+      recent: 'Recently visited',
       navigation: 'Navigation',
       admin: 'Administration',
       quickActions: 'Quick Actions',

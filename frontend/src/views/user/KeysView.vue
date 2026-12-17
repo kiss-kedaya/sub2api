@@ -27,7 +27,7 @@
           <div class="grid grid-cols-12 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
             <div
               v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
-              class="col-span-4 min-w-0 sm:w-44"
+              class="col-span-4 min-w-0 sm:w-40"
               data-test="keys-team-scope-strip"
             >
               <Select
@@ -43,22 +43,38 @@
               control-size="lg"
               :placeholder="t('keys.searchPlaceholder')"
               :class="[
-                'min-w-0 sm:w-56',
+                'min-w-0 sm:w-56 sm:max-w-sm sm:flex-[1_0_13rem]',
                 teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 ? 'col-span-8' : 'col-span-12'
               ]"
-              @search="onFilterChange"
+              @search="onSearchChange"
             />
             <Select
               :model-value="filterGroupId"
-              class="col-span-6 w-full sm:w-36"
+              class="min-w-0 sm:w-36"
+              :class="canClearFilters ? 'col-span-5' : 'col-span-6'"
+              :aria-label="t('keys.groupLabel')"
               :options="groupFilterOptions"
               @update:model-value="onGroupFilterChange"
             />
             <Select
               :model-value="filterStatus"
-              class="col-span-6 w-full sm:w-36"
+              class="min-w-0 sm:w-36"
+              :class="canClearFilters ? 'col-span-5' : 'col-span-6'"
+              :aria-label="t('keys.statusLabel')"
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
+            />
+            <UButton
+              v-if="canClearFilters"
+              color="neutral"
+              variant="soft"
+              icon="i-lucide-list-filter-x"
+              class="col-span-2 h-10 justify-center rounded-xl sm:w-10"
+              square
+              data-test="keys-clear-filters"
+              :title="t('keys.clearFilters')"
+              :aria-label="t('keys.clearFilters')"
+              @click="clearFilters"
             />
             <div
               v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && keyScopeTeamId !== null"
@@ -83,13 +99,14 @@
                 {{ t('teams.adapters.openTeamKeys') }}
               </UButton>
             </div>
+            <EndpointPopover
+              v-if="effectiveApiBaseUrl || visibleCustomEndpoints.length > 0"
+              class="signal-key-endpoints col-span-12"
+              :class="{ 'sm:ml-auto': !isTeamScope && !visibleCustomEndpoints.length }"
+              :api-base-url="effectiveApiBaseUrl"
+              :custom-endpoints="visibleCustomEndpoints"
+            />
           </div>
-          <EndpointPopover
-            class="signal-key-endpoints"
-            v-if="effectiveApiBaseUrl || visibleCustomEndpoints.length > 0"
-            :api-base-url="effectiveApiBaseUrl"
-            :custom-endpoints="visibleCustomEndpoints"
-          />
           <div
             v-if="!isTeamScope && selectedKeyCount > 0"
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-default px-3.5 py-2 shadow-xs dark:shadow-none"
@@ -189,28 +206,47 @@
                 :title="t('keys.columnSettings')"
                 :aria-label="t('keys.columnSettings')"
                 :aria-expanded="showColumnDropdown"
+                :aria-controls="showColumnDropdown ? 'keys-column-controls' : undefined"
                 @click="toggleColumnDropdown"
               />
               <Teleport to="body">
                 <div
                   v-if="showColumnDropdown"
+                  id="keys-column-controls"
+                  role="group"
+                  :aria-label="t('keys.columnSettings')"
                   ref="columnDropdownMenuRef"
                   :style="columnDropdownStyle"
                   data-test="keys-column-dropdown"
+                  @keydown.esc.stop.prevent="closeColumnDropdown"
+                  @focusout="onColumnFocusOut"
                   :class="[
-                    'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 overflow-y-auto rounded-lg bg-default p-1 shadow-(--app-shadow-popover) ring ring-default',
+                    'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl bg-default p-1.5 shadow-(--app-shadow-popover) ring ring-default',
                     columnDropdownPlacement === 'top' ? 'origin-bottom' : 'origin-top'
                   ]"
                 >
+                  <div class="mb-1 flex items-center justify-between border-b border-default pb-1 pl-2 text-xs font-medium text-muted">
+                    {{ t('keys.columnSettings') }}
+                    <UButton
+                      data-test="keys-reset-columns"
+                      icon="i-lucide-rotate-ccw"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      class="max-sm:min-h-9"
+                      @click="resetColumns"
+                    >{{ t('common.reset') }}</UButton>
+                  </div>
                   <button
                     v-for="col in toggleableColumns"
                     :key="col.key"
                     type="button"
+                    :aria-pressed="isColumnVisible(col.key)"
                     @click="toggleColumn(col.key)"
-                    class="flex min-h-11 w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm text-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
+                    class="flex min-h-11 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm text-muted transition-colors aria-pressed:text-highlighted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
                   >
                     <span>{{ col.label }}</span>
-                    <UIcon v-if="isColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-highlighted" />
+                    <UIcon v-if="isColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-primary" />
                   </button>
                 </div>
               </Teleport>
@@ -252,7 +288,7 @@
           :data="tableRows"
           :loading="showTableLoading"
           :server-side-sort="true"
-          :sticky-actions-column="false"
+          :sticky-actions-column="pinKeyActions"
           :selectable="!isTeamScope"
           :row-key="keyRowId"
           v-model:selected-keys="selectedKeyIds"
@@ -361,14 +397,14 @@
                 >{{ keyDisplayValue(row) }}</code>
                 <UButton
                   v-if="!isTeamScope || ephemeralKeys.has(row.id)"
-                  color="neutral"
-                  variant="ghost"
+                  :color="copiedKeyId === row.id ? 'success' : 'neutral'"
+                  :variant="copiedKeyId === row.id ? 'soft' : 'ghost'"
                   size="xs"
                   square
                   :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
-                  :aria-label="t('keys.copyKey')"
-                  :title="t('keys.copyKey')"
-                  class="h-7 w-7 shrink-0 justify-center"
+                  :aria-label="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
+                  :title="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
+                  class="-my-1 -mr-1 size-10 shrink-0 justify-center rounded-lg"
                   data-test="key-copy"
                   @click.stop="copyRowKey(row)"
                 />
@@ -603,7 +639,7 @@
               </div>
 
               <!-- Footer actions: clean horizontal row -->
-              <div class="flex items-center justify-end gap-1 border-t border-default/70 pt-2">
+              <div class="flex items-center justify-end gap-1 border-t border-default/70 pt-2 [&>button]:min-h-10 [&>button]:justify-center [&>button]:rounded-lg [&>button]:px-3">
                 <UButton
                   v-if="isTeamScope"
                   :to="`/teams/${keyScopeTeamId}?tab=keys`"
@@ -666,13 +702,14 @@
               >{{ keyDisplayValue(row) }}</code>
               <UButton
                 v-if="!isTeamScope || ephemeralKeys.has(row.id)"
-                color="neutral"
-                variant="ghost"
+                :color="copiedKeyId === row.id ? 'success' : 'neutral'"
+                :variant="copiedKeyId === row.id ? 'soft' : 'ghost'"
                 size="xs"
+                square
                 :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
-                :aria-label="t('keys.copyKey')"
-                :title="t('keys.copyKey')"
-                class="shrink-0 max-md:min-h-9 max-md:min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                :aria-label="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
+                :title="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
+                class="size-8 shrink-0 justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 data-test="key-copy"
                 @click.stop="copyRowKey(row)"
               />
@@ -680,7 +717,7 @@
           </template>
 
           <template #cell-name="{ value, row }">
-            <div class="flex min-w-0 max-w-[220px] flex-col gap-1">
+            <div class="flex min-w-0 max-w-[clamp(8.5rem,10vw,13.75rem)] flex-col gap-1">
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
                 <Icon
@@ -1079,10 +1116,31 @@
           </template>
 
           <template #empty>
+            <div v-if="loading || rotationOnlyLoading" class="min-h-20" role="status">
+              <span class="sr-only">{{ t('common.loading') }}</span>
+            </div>
             <EmptyState
-              v-if="showRotationOnly && !isTeamScope"
+              v-else-if="showRotationOnly && !isTeamScope"
               :title="t('keys.rotationNoneTitle')"
               :description="t('keys.rotationNoneDescription')"
+            />
+            <EmptyState
+              v-else-if="keysLoadFailed"
+              icon="i-lucide-cloud-off"
+              :title="t('keys.failedToLoad')"
+              :action-text="t('common.refresh')"
+              :action-icon="false"
+              data-test="keys-load-error"
+              @action="() => loadApiKeys()"
+            />
+            <EmptyState
+              v-else-if="hasListFilters"
+              icon="i-lucide-search-x"
+              :title="t('keys.noMatchingKeys')"
+              :action-text="t('keys.clearFilters')"
+              :action-icon="false"
+              data-test="keys-no-matches"
+              @action="clearFilters"
             />
             <EmptyState
               v-else
@@ -1367,6 +1425,7 @@ import '@/styles/console-workspace.css'
 	import { routeLocationKey, routerKey } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
+import { useMediaQuery } from '@vueuse/core'
 import { useAppStore } from '@/stores/app'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useAuthStore } from '@/stores/auth'
@@ -1536,6 +1595,8 @@ const allColumns = computed<Column[]>(() => [
 ])
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(['name', 'actions'])
+// Keep common actions in reach on wide screens without covering tablet columns.
+const pinKeyActions = useMediaQuery('(min-width: 1280px)')
 const DEFAULT_HIDDEN_COLUMNS = ['id', 'rate_limit', 'last_used_at', 'last_used_ip']
 const HIDDEN_COLUMNS_KEY = 'api-key-hidden-columns'
 const COLUMN_SETTINGS_VERSION_KEY = 'api-key-column-settings-version'
@@ -1608,6 +1669,12 @@ const toggleColumn = (key: string) => {
 }
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
+
+const resetColumns = () => {
+  hiddenColumns.clear()
+  DEFAULT_HIDDEN_COLUMNS.forEach(key => hiddenColumns.add(key))
+  saveColumnsToStorage()
+}
 
 const columns = computed<Column[]>(() =>
   allColumns.value.filter((col) => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key))
@@ -1691,6 +1758,7 @@ const hasAvailableGroups = computed(() => groups.value.length > 0)
 const availableGroupsById = computed(() => new Map(groups.value.map((group) => [group.id, group])))
 const loading = ref(false)
 const hasLoadedKeysOnce = ref(Boolean(keysListMatched))
+const keysLoadFailed = ref(false)
 const submitting = ref(false)
 const now = ref(new Date())
 let resetTimer: ReturnType<typeof setInterval> | null = null
@@ -1726,6 +1794,8 @@ const sortState = ref({
 const filterSearch = ref('')
 const filterStatus = ref('')
 const filterGroupId = ref<string | number>('')
+const hasMenuFilters = computed(() => filterGroupId.value !== '' || filterStatus.value !== '')
+const hasListFilters = computed(() => hasMenuFilters.value || filterSearch.value !== '')
 
 // ---- 待整改（与充值/兑换门禁同源）----
 // 汇总优先用门禁状态接口（覆盖所有分页）；接口不可用时退化为当前页行数。
@@ -1740,6 +1810,7 @@ const pendingRotationCount = computed(() => {
 
 // 一键处理：一次拉回当前筛选下的密钥（后端单页上限 1000），只显示待整改的行。
 const showRotationOnly = ref(false)
+const canClearFilters = computed(() => hasMenuFilters.value && !showRotationOnly.value)
 const rotationOnlyRows = ref<ApiKey[]>([])
 const rotationOnlyLoading = ref(false)
 const showTableLoading = useDelayedLoading(
@@ -2079,6 +2150,19 @@ const toggleColumnDropdown = () => {
   showColumnDropdown.value = !showColumnDropdown.value
   if (showColumnDropdown.value) {
     updateColumnDropdownPosition()
+    void nextTick(() => columnDropdownMenuRef.value?.querySelector<HTMLButtonElement>('button[aria-pressed]')?.focus({ preventScroll: true }))
+  }
+}
+
+const closeColumnDropdown = () => {
+  showColumnDropdown.value = false
+  columnDropdownRef.value?.querySelector('button')?.focus({ preventScroll: true })
+}
+
+const onColumnFocusOut = (event: FocusEvent) => {
+  const next = event.relatedTarget as Node | null
+  if (next && !columnDropdownMenuRef.value?.contains(next) && !columnDropdownRef.value?.contains(next)) {
+    showColumnDropdown.value = false
   }
 }
 const groupButtonRefs = ref<Map<number, HTMLElement>>(new Map())
@@ -2178,6 +2262,18 @@ const statusFilterOptions = computed(() => [
 const onFilterChange = () => {
   pagination.value.page = 1
   loadApiKeys()
+}
+
+const onSearchChange = (query = filterSearch.value) => {
+  // Ignore a debounced search that was queued before a full filter reset.
+  if (query === filterSearch.value) onFilterChange()
+}
+
+const clearFilters = () => {
+  filterSearch.value = ''
+  filterStatus.value = ''
+  filterGroupId.value = ''
+  onFilterChange()
 }
 
 const onGroupFilterChange = (value: string | number | boolean | null) => {
@@ -2428,6 +2524,7 @@ const loadApiKeys = async (silent = false) => {
     sortState.value.sort_by === 'created_at' &&
     sortState.value.sort_order === 'desc'
   if (!isSilent) {
+    keysLoadFailed.value = false
     loading.value = true
   }
   try {
@@ -2439,6 +2536,7 @@ const loadApiKeys = async (silent = false) => {
       })
       if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
       apiKeys.value = response.items
+      keysLoadFailed.value = false
       hasLoadedKeysOnce.value = true
       pruneSelection()
       pagination.value.total = response.total
@@ -2454,6 +2552,7 @@ const loadApiKeys = async (silent = false) => {
     })
     if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
     apiKeys.value = response.items
+    keysLoadFailed.value = false
     hasLoadedKeysOnce.value = true
     pruneSelection()
     void loadQueueSnapshot(response.items.filter(key => (key.concurrency_limit ?? 0) > 0).map(key => key.id), signal)
@@ -2508,6 +2607,7 @@ const loadApiKeys = async (silent = false) => {
       return
     }
     if (!isSilent || !hasLoadedKeysOnce.value) {
+      keysLoadFailed.value = true
       appStore.showError(t('keys.failedToLoad'))
     }
   } finally {
@@ -3919,6 +4019,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  abortController?.abort()
   idleKeysModalsPrewarm.cancel()
   document.removeEventListener('click', closeGroupSelector)
   window.removeEventListener('resize', handleFloatingDropdownReposition)

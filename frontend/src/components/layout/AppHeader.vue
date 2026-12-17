@@ -28,6 +28,14 @@
     <template #right>
       <span :id="FRAME_TARGETS.actions" class="console-navbar-actions"></span>
 
+      <!-- The sidebar search is inside a drawer below lg. -->
+      <UDashboardSearchButton
+        collapsed
+        :kbds="[]"
+        :label="t('common.search')"
+        data-test="header-search"
+        class="header-search size-10 shrink-0 justify-center rounded-xl lg:hidden"
+      />
       <AnnouncementBell v-if="user" class="header-bell" />
 
       <!-- Light / dark (UColorModeButton): the icon shows the mode in force on <html>. -->
@@ -337,6 +345,13 @@ function formatHeaderMoney(value: number) {
 
   :is(.console-navbar.console-navbar, .console-toolbar.console-toolbar) .btn:has(> svg:only-child) {
     padding-inline: 6px;
+  }
+}
+
+/* Give teleported page actions priority on crowded mobile headers. */
+@media (max-width: 639px) {
+  .console-navbar-actions:not(:empty) + .header-search {
+    display: none;
   }
 }
 
