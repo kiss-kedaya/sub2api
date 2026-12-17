@@ -303,6 +303,7 @@ type subsiteUserDTO struct {
 	AllowedGroups         []int64                        `json:"allowed_groups"`
 	GroupRates            map[int64]float64              `json:"group_rates,omitempty"`
 	APIKeysCount          int64                          `json:"api_keys_count"`
+	Note                  string                         `json:"note"`
 	LastActiveAt          *time.Time                     `json:"last_active_at,omitempty"`
 	CreatedAt             time.Time                      `json:"created_at"`
 }
@@ -604,6 +605,7 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 		AllowedGroups: allowed,
 		GroupRates:    u.GroupRates,
 		APIKeysCount:  u.APIKeysCount,
+		Note:          u.Note,
 		LastActiveAt:  u.LastActiveAt,
 		CreatedAt:     u.CreatedAt,
 	}
@@ -1830,6 +1832,34 @@ func (h *SubsiteAdminHandler) UpdateUserAllowedGroups(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.allowed_groups.update", "user", strconv.FormatInt(userID, 10), map[string]any{
 		"restricted":     req.AllowedGroups != nil,
 		"allowed_groups": updated.AllowedGroups,
+	}, ip.GetClientIP(c))
+	response.Success(c, toSubsiteUserDTO(*updated))
+}
+
+// UpdateUserNote PUT /api/v1/subsite-admin/users/:id/note
+func (h *SubsiteAdminHandler) UpdateUserNote(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		Note *string `json:"note" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Note == nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	updated, err := h.consoleSvc.UpdateOwnerUserNote(c.Request.Context(), subsite, actorID, userID, *req.Note)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.note.update", "user", strconv.FormatInt(userID, 10), map[string]any{
+		"note": updated.Note,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteUserDTO(*updated))
 }

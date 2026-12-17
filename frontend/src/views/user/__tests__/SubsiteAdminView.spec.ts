@@ -42,6 +42,7 @@ const {
     getUser: vi.fn(),
     updateUserStatus: vi.fn(),
     updateUserAllowedGroups: vi.fn(),
+    updateUserNote: vi.fn(),
     setUserGroupRate: vi.fn(),
     deleteUserGroupRate: vi.fn(),
     resetUserPassword: vi.fn(),
@@ -1092,6 +1093,89 @@ describe('SubsiteAdminView', () => {
     })
     expect(wrapper.find('[data-testid="subsite-toggle-history-modal"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="toggle-history-row-7"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows user notes in the users table and saves note edits from the manage dialog', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 910001,
+          email: 'noted-user@example.test',
+          username: 'noted',
+          status: 'active',
+          balance: 20,
+          total_spent: 50,
+          total_recharged: 70,
+          allowed_groups: null,
+          group_rates: {},
+          note: 'VIP customer',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 910002,
+          email: 'plain-user@example.test',
+          username: 'plain',
+          status: 'active',
+          balance: 0,
+          total_spent: 0,
+          total_recharged: 0,
+          allowed_groups: null,
+          group_rates: {},
+          note: '',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.getUser.mockResolvedValue({
+      id: 910001,
+      email: 'noted-user@example.test',
+      username: 'noted',
+      status: 'active',
+      balance: 20,
+      total_spent: 50,
+      total_recharged: 70,
+      allowed_groups: null,
+      group_rates: {},
+      note: 'VIP customer',
+      created_at: '2026-10-01T00:00:00Z',
+    })
+    apiMock.updateUserNote.mockResolvedValue({
+      id: 910001,
+      email: 'noted-user@example.test',
+      username: 'noted',
+      status: 'active',
+      balance: 20,
+      total_spent: 50,
+      total_recharged: 70,
+      allowed_groups: null,
+      group_rates: {},
+      note: 'Updated note',
+      created_at: '2026-10-01T00:00:00Z',
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    expect(wrapper.get('[data-testid="subsite-user-note-910001"]').text()).toBe('VIP customer')
+    expect(wrapper.get('[data-testid="subsite-user-note-910002"]').text()).toBe('-')
+
+    await wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+    const noteInput = wrapper.get('[data-testid="manage-user-note-input"]')
+    expect((noteInput.element as HTMLTextAreaElement).value).toBe('VIP customer')
+    await noteInput.setValue('Updated note')
+    await wrapper.get('[data-testid="manage-user-note-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.updateUserNote).toHaveBeenCalledWith(910001, 'Updated note')
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.users.noteSaved')
+    expect(wrapper.get('[data-testid="subsite-user-note-910001"]').text()).toBe('Updated note')
     wrapper.unmount()
   })
 

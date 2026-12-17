@@ -449,6 +449,7 @@ export interface SubsiteDownstreamUser {
   allowed_groups: number[] | null
   group_rates?: Record<number, number>
   api_keys_count?: number
+  note?: string
   last_active_at?: string | null
   created_at: string
 }
@@ -1092,6 +1093,13 @@ export async function updateUserAllowedGroups(
 ): Promise<SubsiteDownstreamUser> {
   const { data } = await apiClient.put<SubsiteDownstreamUser>(`/subsite-admin/users/${id}/allowed-groups`, {
     allowed_groups: allowedGroups,
+  })
+  return data
+}
+
+export async function updateUserNote(id: number, note: string): Promise<SubsiteDownstreamUser> {
+  const { data } = await apiClient.put<SubsiteDownstreamUser>(`/subsite-admin/users/${id}/note`, {
+    note,
   })
   return data
 }
@@ -3489,6 +3497,7 @@ export const subsiteAdminAPI = {
   updateUserBalanceDisabled,
   disableUserAndReclaim,
   updateUserAllowedGroups,
+  updateUserNote,
   batchUpdateUsers,
   setUserGroupRate,
   deleteUserGroupRate,

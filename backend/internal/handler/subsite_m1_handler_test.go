@@ -107,6 +107,37 @@ type m1StubSubsiteRepo struct {
 	apiKeyOwner        map[int64]int64
 	bonusBalances      map[int64]float64
 	bonusBalanceLookup int
+	userNotes          map[int64]string
+	noteUpdatedBy      int64
+}
+
+func (r *m1StubSubsiteRepo) UpdateSubsiteUserNote(_ context.Context, subsiteID, userID int64, note string, updatedBy int64) error {
+	r.r1r2HandlerSubsiteRepo.mu.Lock()
+	defer r.r1r2HandlerSubsiteRepo.mu.Unlock()
+	users := r.subUsers[subsiteID]
+	for i := range users {
+		if users[i].ID == userID {
+			users[i].Note = note
+			r.subUsers[subsiteID] = users
+			r.mu.Lock()
+			r.noteUpdatedBy = updatedBy
+			r.mu.Unlock()
+			return nil
+		}
+	}
+	return service.ErrSubsiteUserNotMember
+}
+
+func (r *m1StubSubsiteRepo) ListSubsiteUserNotes(_ context.Context, _ int64, userIDs []int64) (map[int64]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[int64]string)
+	for _, uid := range userIDs {
+		if v, ok := r.userNotes[uid]; ok {
+			out[uid] = v
+		}
+	}
+	return out, nil
 }
 
 func (r *m1StubSubsiteRepo) ListSubsiteBonusBalances(_ context.Context, _ int64, userIDs []int64) (map[int64]float64, error) {

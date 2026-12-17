@@ -138,6 +138,7 @@ function mountPanel() {
             'showBillingModeFilter',
             'showExcelExport',
             'showUsageDetailFilters',
+            'columnMenuItems',
           ],
           methods: {
             setUserKeyword: (...args: unknown[]) => setUserKeywordSpy(...args),
@@ -177,6 +178,7 @@ function mountPanel() {
 describe('SubsiteUsagePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     listUsageMock.mockResolvedValue({
       items: [
         {
@@ -346,8 +348,25 @@ describe('SubsiteUsagePanel', () => {
     const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
     expect(columnKeys).toContain('user_balance')
     expect(columnKeys).toContain('account')
+    expect(columnKeys).not.toContain('note')
     expect(columnKeys).not.toContain('upstream_request_id')
+    const columnMenu = filters.props('columnMenuItems') as Array<{ label: string; checked?: boolean }>
+    const noteMenuItem = columnMenu.find((item) => item.label === 'subsiteAdmin.usage.columns.note')
+    expect(noteMenuItem).toBeTruthy()
+    expect(noteMenuItem?.checked).toBe(false)
 
+    wrapper.unmount()
+  })
+
+  it('shows the note column when it was explicitly enabled', async () => {
+    localStorage.setItem('subsite-usage-note-column-hidden-v1', '1')
+    localStorage.setItem('subsite-usage-hidden-columns', JSON.stringify(['reasoning_effort', 'request_id', 'user_agent']))
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'UsageTable' })
+    const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
+    expect(columnKeys).toContain('note')
     wrapper.unmount()
   })
 

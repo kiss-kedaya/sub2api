@@ -217,17 +217,17 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
 	}
-	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.created_at\s+FROM users u`).
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$1 AND n\.user_id = u\.id`).
 		WithArgs(subsiteID, 20, 0).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(int64(101), "transfer@sub.test", "TransferOnly", "active", false, 35.0, 0.0, false, subsiteID, now, now).
-			AddRow(int64(102), "self@sub.test", "SelfOnly", "active", false, 60.0, 100.0, false, subsiteID, now, now).
-			AddRow(int64(103), "redeem@sub.test", "RedeemOnly", "active", false, 20.0, 30.0, false, subsiteID, now, now).
-			AddRow(int64(104), "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now).
-			AddRow(int64(105), "zero@sub.test", "ZeroUser", "active", false, 0.0, 0.0, false, subsiteID, nil, now).
-			AddRow(int64(106), "debt-redeem@sub.test", "DebtRedeemUser", "active", false, 25.0, 125.0, false, subsiteID, now, now))
+			AddRow(int64(101), "transfer@sub.test", "TransferOnly", "active", false, 35.0, 0.0, false, subsiteID, now, now, "VIP").
+			AddRow(int64(102), "self@sub.test", "SelfOnly", "active", false, 60.0, 100.0, false, subsiteID, now, now, "").
+			AddRow(int64(103), "redeem@sub.test", "RedeemOnly", "active", false, 20.0, 30.0, false, subsiteID, now, now, "").
+			AddRow(int64(104), "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, "").
+			AddRow(int64(105), "zero@sub.test", "ZeroUser", "active", false, 0.0, 0.0, false, subsiteID, nil, now, "").
+			AddRow(int64(106), "debt-redeem@sub.test", "DebtRedeemUser", "active", false, 25.0, 125.0, false, subsiteID, now, now, ""))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array(ids)).
@@ -302,6 +302,7 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 
 	// 101: Pure owner transfer
 	u101 := byID[101]
+	require.Equal(t, "VIP", u101.Note)
 	require.InDelta(t, 15.0, u101.TotalSpent, 1e-9)
 	require.InDelta(t, 0.0, u101.TotalRecharged, 1e-9)
 	require.InDelta(t, 50.0, u101.OwnerNetFunded, 1e-9)
@@ -398,12 +399,12 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 
 	userCols := []string{
 		"id", "email", "username", "status", "balance_disabled",
-		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at",
+		"balance", "total_recharged", "restrict_public_groups", "subsite_id", "last_login_at", "created_at", "note",
 	}
-	mock.ExpectQuery(`(?s)SELECT id, email, COALESCE\(username, ''\), status, balance_disabled,\s+balance::double precision, total_recharged::double precision,\s+restrict_public_groups, subsite_id, last_login_at, created_at\s+FROM users\s+WHERE id = \$1 AND subsite_id = \$2 AND deleted_at IS NULL`).
+	mock.ExpectQuery(`(?s)SELECT u\.id, u\.email, COALESCE\(u\.username, ''\), u\.status, u\.balance_disabled,\s+u\.balance::double precision, u\.total_recharged::double precision,\s+u\.restrict_public_groups, u\.subsite_id, u\.last_login_at, u\.created_at,\s+COALESCE\(n\.note, ''\)\s+FROM users u\s+LEFT JOIN subsite_user_notes n ON n\.subsite_id = \$2 AND n\.user_id = u\.id\s+WHERE u\.id = \$1 AND u\.subsite_id = \$2 AND u\.deleted_at IS NULL`).
 		WithArgs(userID, subsiteID).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow(userID, "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now))
+			AddRow(userID, "mixed@sub.test", "MixedUser", "active", false, 45.0, 100.0, false, subsiteID, now, now, "Owner note"))
 
 	mock.ExpectQuery(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array(ids)).
@@ -458,6 +459,7 @@ func TestGetSubsiteUserByID_FundingBreakdown(t *testing.T) {
 	require.NotNil(t, got)
 	require.NoError(t, mock.ExpectationsWereMet())
 
+	require.Equal(t, "Owner note", got.Note)
 	require.InDelta(t, 25.0, got.TotalSpent, 1e-9)
 	require.InDelta(t, 100.0, got.TotalRecharged, 1e-9)
 	require.InDelta(t, 60.0, got.OwnerNetFunded, 1e-9)

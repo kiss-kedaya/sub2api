@@ -374,28 +374,48 @@ const sortState = reactive({
 })
 
 const ALWAYS_VISIBLE = ['user', 'created_at']
-const DEFAULT_HIDDEN_COLUMNS = ['reasoning_effort', 'request_id', 'user_agent']
+const DEFAULT_HIDDEN_COLUMNS = ['reasoning_effort', 'request_id', 'user_agent', 'note']
 const HIDDEN_COLUMNS_KEY = 'subsite-usage-hidden-columns'
+const NOTE_COLUMN_DEFAULT_MIGRATION_KEY = 'subsite-usage-note-column-hidden-v1'
 
 const loadInitialHiddenColumns = (): Set<string> => {
+  let hidden = new Set(DEFAULT_HIDDEN_COLUMNS)
   try {
     const raw = localStorage.getItem(HIDDEN_COLUMNS_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed)) {
-        return new Set(parsed.map(String))
+        hidden = new Set(parsed.map(String))
       }
     }
   } catch {
     // ignore storage errors
   }
-  return new Set(DEFAULT_HIDDEN_COLUMNS)
+  // The note column is new and defaults to hidden even for users with an older
+  // persisted column layout. Once migrated, keep the user's explicit choice.
+  let noteDefaultApplied = false
+  try {
+    noteDefaultApplied = localStorage.getItem(NOTE_COLUMN_DEFAULT_MIGRATION_KEY) === '1'
+  } catch {
+    // ignore storage errors
+  }
+  if (!noteDefaultApplied) {
+    hidden.add('note')
+    try {
+      localStorage.setItem(NOTE_COLUMN_DEFAULT_MIGRATION_KEY, '1')
+      localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hidden]))
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return hidden
 }
 
 const hiddenColumns = reactive<Set<string>>(loadInitialHiddenColumns())
 
 const allColumns = computed(() => [
   { key: 'user', label: t('subsiteAdmin.usage.columns.user'), sortable: false },
+  { key: 'note', label: t('subsiteAdmin.usage.columns.note'), sortable: false },
   { key: 'user_balance', label: t('subsiteAdmin.usage.columns.userBalance'), sortable: false },
   { key: 'api_key', label: t('subsiteAdmin.usage.columns.apiKey'), sortable: false },
   { key: 'account', label: t('subsiteAdmin.usage.columns.account'), sortable: false },

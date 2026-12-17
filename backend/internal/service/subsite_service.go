@@ -365,6 +365,7 @@ type SubsiteUserSummary struct {
 	AllowedGroups         []int64                     `json:"allowed_groups"`
 	GroupRates            map[int64]float64           `json:"group_rates,omitempty"`
 	APIKeysCount          int64                       `json:"api_keys_count"`
+	Note                  string                      `json:"note"`
 	SubsiteID             int64                       `json:"subsite_id"`
 	LastLoginAt           *time.Time                  `json:"last_login_at,omitempty"`
 	LastActiveAt          *time.Time                  `json:"last_active_at,omitempty"`

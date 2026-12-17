@@ -122,6 +122,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.PUT("/users/:id/balance-disabled", stepUp, h.SubsiteAdmin.UpdateUserBalanceDisabled)
 	group.POST("/users/:id/disable-and-reclaim", stepUp, h.SubsiteAdmin.DisableUserAndReclaim)
 	group.PUT("/users/:id/allowed-groups", h.SubsiteAdmin.UpdateUserAllowedGroups)
+	group.PUT("/users/:id/note", h.SubsiteAdmin.UpdateUserNote)
 	group.PUT("/users/:id/group-rates/:group_id", h.SubsiteAdmin.SetUserGroupRate)
 	group.DELETE("/users/:id/group-rates/:group_id", h.SubsiteAdmin.DeleteUserGroupRate)
 	group.PUT("/users/:id/affiliate-rate", stepUp, h.SubsiteAdmin.SetUserAffiliateRate)

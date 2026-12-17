@@ -2509,6 +2509,9 @@ export interface AdminUsageLog extends UsageLog {
 
   // 分站后台：分站自身成本（自营=自有上游成本，分销=批发价）；仅分站用量接口返回
   owner_cost?: number | null
+
+  // 分站后台：站主为该用户设置的备注；仅分站用量接口返回
+  user_note?: string | null
 }
 
 export interface UsageCleanupFilters {

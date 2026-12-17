@@ -41,6 +41,8 @@ func NewSubsiteRepository(db *sql.DB) service.SubsiteRepository {
 
 var _ service.SubsiteGroupAutoSyncRepository = (*subsiteRepository)(nil)
 var _ service.SubsiteGroupRateHistoryReader = (*subsiteRepository)(nil)
+var _ service.SubsiteUserNoteWriter = (*subsiteRepository)(nil)
+var _ service.SubsiteUserNoteReader = (*subsiteRepository)(nil)
 
 func isPGUniqueViolation(err error) bool {
 	var pqErr *pq.Error
@@ -4543,8 +4545,10 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	rows, err := r.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT u.id, u.email, COALESCE(u.username, ''), u.status, u.balance_disabled,
 		                    u.balance::double precision, u.total_recharged::double precision,
-		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at
-		               FROM users u%s
+		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at,
+		                    COALESCE(n.note, '')
+		               FROM users u
+		               LEFT JOIN subsite_user_notes n ON n.subsite_id = $1 AND n.user_id = u.id%s
 		              WHERE %s
 		              ORDER BY %s
 		              LIMIT $%d OFFSET $%d`, joinSQL, whereSQL, orderBy, len(args)-1, len(args)),
@@ -4560,7 +4564,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	for rows.Next() {
 		var u service.SubsiteUserSummary
 		var lastLogin sql.NullTime
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt, &u.Note); err != nil {
 			return nil, nil, err
 		}
 		if lastLogin.Valid {
@@ -4966,13 +4970,15 @@ func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, u
 	var u service.SubsiteUserSummary
 	var lastLogin sql.NullTime
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, email, COALESCE(username, ''), status, balance_disabled,
-		        balance::double precision, total_recharged::double precision,
-		        restrict_public_groups, subsite_id, last_login_at, created_at
-		   FROM users
-		  WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL`,
+		`SELECT u.id, u.email, COALESCE(u.username, ''), u.status, u.balance_disabled,
+		        u.balance::double precision, u.total_recharged::double precision,
+		        u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at,
+		        COALESCE(n.note, '')
+		   FROM users u
+		   LEFT JOIN subsite_user_notes n ON n.subsite_id = $2 AND n.user_id = u.id
+		  WHERE u.id = $1 AND u.subsite_id = $2 AND u.deleted_at IS NULL`,
 		userID, subsiteID,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.Status, &u.BalanceDisabled, &u.Balance, &u.TotalRecharged, &u.RestrictPublicGroups, &u.SubsiteID, &lastLogin, &u.CreatedAt, &u.Note)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteUserNotMember
@@ -4991,6 +4997,61 @@ func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, u
 	slice := []service.SubsiteUserSummary{u}
 	r.enrichSubsiteUserSummaries(ctx, subsiteID, slice, []int64{u.ID}, groupMap)
 	return &slice[0], nil
+}
+
+func (r *subsiteRepository) UpdateSubsiteUserNote(ctx context.Context, subsiteID, userID int64, note string, updatedBy int64) error {
+	res, err := r.db.ExecContext(ctx,
+		`INSERT INTO subsite_user_notes (subsite_id, user_id, note, updated_by)
+		 SELECT $1::bigint, u.id, $3::text, NULLIF($4::bigint, 0)
+		   FROM users u
+		  WHERE u.id = $2
+		    AND u.subsite_id = $1
+		    AND u.deleted_at IS NULL
+		    AND u.role <> 'admin'
+		 ON CONFLICT (subsite_id, user_id) DO UPDATE
+		 SET note = EXCLUDED.note,
+		     updated_by = EXCLUDED.updated_by,
+		     updated_at = NOW()`,
+		subsiteID, userID, note, updatedBy,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return service.ErrSubsiteUserNotMember
+	}
+	return nil
+}
+
+func (r *subsiteRepository) ListSubsiteUserNotes(ctx context.Context, subsiteID int64, userIDs []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT user_id, note
+		   FROM subsite_user_notes
+		  WHERE subsite_id = $1
+		    AND user_id = ANY($2)
+		    AND note <> ''`,
+		subsiteID, pq.Array(userIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid int64
+		var note string
+		if err := rows.Scan(&uid, &note); err != nil {
+			return nil, err
+		}
+		out[uid] = note
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *subsiteRepository) UpdateSubsiteUserStatus(ctx context.Context, subsiteID, userID int64, status string) error {
