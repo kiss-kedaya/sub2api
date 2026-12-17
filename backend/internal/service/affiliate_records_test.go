@@ -72,13 +72,17 @@ func TestAffiliateRecordFilterValidationAndEmailMasking(t *testing.T) {
 	require.Equal(t, 1, repo.lastUserFilt.Page)
 	require.Equal(t, 100, repo.lastUserFilt.PageSize)
 
-	// User records MUST mask invitee_email identically to GET /api/v1/user/aff.
+	// User records MUST mask invitee_email identically to GET /api/v1/user/aff,
+	// even when queried by an exact full email address.
 	repo.userItems = []UserAffiliateRecord{
 		{ID: 1, Action: AffiliateLedgerActionAccrue, InviteeEmail: "alice@example.com", InviteeUsername: "alice"},
 		{ID: 2, Action: AffiliateLedgerActionTransfer, InviteeEmail: "", InviteeUsername: ""},
 	}
-	maskedItems, _, _, err := svc.ListUserAffiliateRecords(ctx, 11, UserAffiliateRecordFilter{})
+	maskedItems, _, _, err := svc.ListUserAffiliateRecords(ctx, 11, UserAffiliateRecordFilter{
+		Search: "  Alice@Example.COM  ",
+	})
 	require.NoError(t, err)
+	require.Equal(t, "Alice@Example.COM", repo.lastUserFilt.Search)
 	require.Len(t, maskedItems, 2)
 	require.Equal(t, "a***@e***.com", maskedItems[0].InviteeEmail)
 	require.Equal(t, "", maskedItems[1].InviteeEmail)

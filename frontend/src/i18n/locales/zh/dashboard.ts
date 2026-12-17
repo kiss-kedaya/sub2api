@@ -1208,7 +1208,7 @@ export default {
         reversed: '已回扣'
       },
       filters: {
-        searchPlaceholder: '搜索被邀请人邮箱或用户名...',
+        searchPlaceholder: '搜索完整邮箱、脱敏邮箱或用户名...',
         statusAriaLabel: '按返利状态筛选',
         clearDateRange: '清除日期',
         filteredByInvitee: '仅看被邀请人：{target}',

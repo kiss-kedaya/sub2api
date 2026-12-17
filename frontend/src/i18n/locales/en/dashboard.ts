@@ -1205,7 +1205,7 @@ export default {
         reversed: 'Reversed'
       },
       filters: {
-        searchPlaceholder: 'Search invitee email or username...',
+        searchPlaceholder: 'Search full email, masked email, or username...',
         statusAriaLabel: 'Filter by rebate status',
         clearDateRange: 'Clear dates',
         filteredByInvitee: 'Filtered by invitee: {target}',

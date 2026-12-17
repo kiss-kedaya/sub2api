@@ -279,3 +279,288 @@ func TestUserAndSubsiteQueriesNeverSelectForbiddenColumns(t *testing.T) {
 		require.False(t, strings.Contains(userAffiliateRecordSummarySQL, col), "user summary must not reference %s", col)
 	}
 }
+
+func matchSQLLikeWithBackslashEscape(value, pattern string) bool {
+	v := []rune(value)
+	p := []rune(pattern)
+
+	type token struct {
+		kind byte // 'l' literal, '%' any, '_' single
+		ch   rune
+	}
+	tokens := make([]token, 0, len(p))
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '\\':
+			if i+1 < len(p) {
+				i++
+				tokens = append(tokens, token{kind: 'l', ch: p[i]})
+			} else {
+				tokens = append(tokens, token{kind: 'l', ch: '\\'})
+			}
+		case '%':
+			tokens = append(tokens, token{kind: '%'})
+		case '_':
+			tokens = append(tokens, token{kind: '_'})
+		default:
+			tokens = append(tokens, token{kind: 'l', ch: p[i]})
+		}
+	}
+
+	dp := make([]bool, len(v)+1)
+	dp[0] = true
+	for _, tok := range tokens {
+		next := make([]bool, len(v)+1)
+		switch tok.kind {
+		case '%':
+			seen := false
+			for j := 0; j <= len(v); j++ {
+				if dp[j] {
+					seen = true
+				}
+				next[j] = seen
+			}
+		case '_':
+			for j := 1; j <= len(v); j++ {
+				next[j] = dp[j-1]
+			}
+		default:
+			for j := 1; j <= len(v); j++ {
+				next[j] = dp[j-1] && v[j-1] == tok.ch
+			}
+		}
+		dp = next
+	}
+	return dp[len(v)]
+}
+
+func maskEmailForSQLSearchTest(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	at := strings.Index(trimmed, "@")
+	if at <= 0 || at >= len(trimmed)-1 {
+		return "***"
+	}
+	local := []rune(trimmed[:at])
+	domain := trimmed[at+1:]
+	dot := strings.LastIndex(domain, ".")
+	if dot <= 0 || dot >= len(domain)-1 {
+		d := []rune(domain)
+		return string(local[0]) + "***@" + string(d[0]) + "***"
+	}
+	d := []rune(domain[:dot])
+	return string(local[0]) + "***@" + string(d[0]) + "***" + domain[dot:]
+}
+
+func TestAppendAffiliateLedgerConditions_ExactEmailSearchAndAntiEnumeration(t *testing.T) {
+	evaluate := func(rawSearch, inviteeEmail, inviteeUsername string) (matched bool, whereClause string, searchArgs []any) {
+		t.Helper()
+		cutoff := time.Now().UTC()
+		clauses, args := appendAffiliateLedgerConditions(
+			[]string{"ual.user_id = $1"},
+			[]any{int64(7), cutoff},
+			affiliateLedgerWhereOpts{
+				Search:                  rawSearch,
+				SearchColumns:           []string{"invitee.username", affiliateMaskedInviteeEmailExpr},
+				ExactEmailSearchColumns: []string{"invitee.email"},
+			},
+		)
+		require.Len(t, clauses, 2)
+		require.Equal(t, "ual.user_id = $1", clauses[0])
+		whereClause = clauses[1]
+		searchArgs = args[2:]
+
+		// Outer parentheses preserve ual.user_id = $1 scoping across all OR branches.
+		require.True(t, strings.HasPrefix(whereClause, "(") && strings.HasSuffix(whereClause, ")"))
+		// Raw invitee.email must NEVER be matched with LIKE/ILIKE (prevents character-oracle leaks).
+		require.NotContains(t, whereClause, "LOWER(COALESCE(invitee.email, '')) LIKE")
+		require.NotContains(t, strings.ToUpper(whereClause), "INVITEE.EMAIL ILIKE")
+
+		likeArg, ok := searchArgs[0].(string)
+		require.True(t, ok)
+
+		masked := strings.ToLower(maskEmailForSQLSearchTest(inviteeEmail))
+		username := strings.ToLower(inviteeUsername)
+		matched = matchSQLLikeWithBackslashEscape(username, likeArg) ||
+			matchSQLLikeWithBackslashEscape(masked, likeArg)
+
+		if strings.Contains(strings.TrimSpace(rawSearch), "@") {
+			require.Len(t, searchArgs, 2)
+			require.Contains(t, whereClause, "OR LOWER(BTRIM(COALESCE(invitee.email, ''))) = $4")
+			exactArg, ok := searchArgs[1].(string)
+			require.True(t, ok)
+			if strings.ToLower(strings.TrimSpace(inviteeEmail)) == exactArg {
+				matched = true
+			}
+		} else {
+			require.Len(t, searchArgs, 1)
+			require.NotContains(t, whereClause, "LOWER(BTRIM(COALESCE(invitee.email, ''))) =")
+		}
+		return matched, whereClause, searchArgs
+	}
+
+	// 1. Full email (mixed case & surrounding whitespace) matches exact invitee email even when username is empty.
+	hit, _, args := evaluate("  User12345@Example.TEST  ", "user12345@example.test", "")
+	require.True(t, hit)
+	require.Equal(t, "user12345@example.test", args[1])
+
+	// Also matches when stored DB email has mixed case / stray whitespace.
+	hit, _, _ = evaluate("user12345@example.test", " USER12345@EXAMPLE.TEST ", "")
+	require.True(t, hit)
+
+	// Full email with underscore must keep exact arg unescaped while LIKE arg escapes '_'.
+	hit, _, args = evaluate("  Alice_Smith@Example.TEST ", "alice_smith@example.test", "nick99")
+	require.True(t, hit)
+	require.Equal(t, `%alice\_smith@example.test%`, args[0])
+	require.Equal(t, "alice_smith@example.test", args[1])
+
+	// 2. Anti-enumeration: partial plaintext email prefix (no '@') or incomplete/wildcarded email MUST NOT hit plaintext invitee.email.
+	nonMatchingProbes := []string{
+		"user12345",
+		"user12",
+		"12345",
+		"user12345@",
+		"user12345@example",
+		"@example.test",
+		"user1234@example.test",
+		"user1234%@example.test",
+		"user1234_@example.test",
+		"alice_smith",
+		"alice_smith@",
+		"alice_smith@example",
+	}
+	for _, probe := range nonMatchingProbes {
+		hit, _, _ = evaluate(probe, "user12345@example.test", "")
+		require.False(t, hit, "probe %q must not match plaintext invitee email", probe)
+
+		hit, _, _ = evaluate(probe, "alice_smith@example.test", "nick99")
+		require.False(t, hit, "probe %q must not match plaintext invitee email", probe)
+	}
+
+	// 3. Masked email and username search continue to work.
+	hit, _, _ = evaluate("u***@e***.test", "user12345@example.test", "")
+	require.True(t, hit)
+	hit, _, _ = evaluate("u***@e", "user12345@example.test", "")
+	require.True(t, hit)
+	hit, _, _ = evaluate("NICK", "alice_smith@example.test", "nick99")
+	require.True(t, hit)
+}
+
+func TestListUserAffiliateRecords_ExactEmailMaskedEmailAndUsernameSearch(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("full email with mixed case whitespace and underscore matches via strict equality", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.MatchExpectationsInOrder(false)
+		cutoffCapture := &sharedCutoffArg{}
+
+		countPattern := `(?s)^SELECT COUNT\(\*\).*WHERE ual\.user_id = \$1 AND \(LOWER\(COALESCE\(invitee\.username, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(COALESCE\(CASE.*'\*\*\*@'.*END, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(BTRIM\(COALESCE\(invitee\.email, ''\)\)\) = \$4\)$`
+		mock.ExpectQuery(countPattern).
+			WithArgs(int64(7), cutoffCapture, `%alice\_smith@example.test%`, "alice_smith@example.test").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+
+		listPattern := `(?s)^SELECT ual\.id,.*WHERE ual\.user_id = \$1 AND \(LOWER\(COALESCE\(invitee\.username, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(COALESCE\(CASE.*'\*\*\*@'.*END, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(BTRIM\(COALESCE\(invitee\.email, ''\)\)\) = \$4\).*LIMIT \$5 OFFSET \$6$`
+		mock.ExpectQuery(listPattern).
+			WithArgs(int64(7), cutoffCapture, `%alice\_smith@example.test%`, "alice_smith@example.test", 20, 0).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "action", "source_type", "status", "signed_amount", "order_amount",
+				"source_user_id", "invitee_email", "invitee_username", "frozen_until",
+				"balance_after", "aff_quota_after", "aff_frozen_quota_after", "aff_history_quota_after", "created_at",
+			}).AddRow(int64(501), "accrue", "payment_order", "available", 3.0, 100.0, int64(88), "alice_smith@example.test", "", nil, nil, nil, nil, nil, now))
+
+		mock.ExpectQuery(`(?s)FROM \(SELECT \$1::bigint AS user_id\) seed`).
+			WithArgs(int64(7), cutoffCapture).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"total_accrued", "total_transferred", "total_reversed", "frozen_amount", "available_amount",
+			}).AddRow(3.0, 0.0, 0.0, 0.0, 3.0))
+
+		items, total, summary, err := repo.ListUserAffiliateRecords(context.Background(), 7, service.UserAffiliateRecordFilter{
+			Search:   "  Alice_Smith@Example.TEST  ",
+			SortDesc: true,
+			Page:     1,
+			PageSize: 20,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), total)
+		require.Len(t, items, 1)
+		require.Equal(t, int64(501), items[0].ID)
+		require.Equal(t, "alice_smith@example.test", items[0].InviteeEmail)
+		require.NotNil(t, summary)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("partial email prefix without @ never adds raw invitee.email clause", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.MatchExpectationsInOrder(false)
+		cutoffCapture := &sharedCutoffArg{}
+
+		countPattern := `(?s)^SELECT COUNT\(\*\).*WHERE ual\.user_id = \$1 AND \(LOWER\(COALESCE\(invitee\.username, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(COALESCE\(CASE.*'\*\*\*@'.*END, ''\)\) LIKE \$3 ESCAPE '\\'\)$`
+		mock.ExpectQuery(countPattern).
+			WithArgs(int64(7), cutoffCapture, `%alice\_smith%`).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+
+		listPattern := `(?s)^SELECT ual\.id,.*WHERE ual\.user_id = \$1 AND \(LOWER\(COALESCE\(invitee\.username, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(COALESCE\(CASE.*'\*\*\*@'.*END, ''\)\) LIKE \$3 ESCAPE '\\'\).*LIMIT \$4 OFFSET \$5$`
+		mock.ExpectQuery(listPattern).
+			WithArgs(int64(7), cutoffCapture, `%alice\_smith%`, 20, 0).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "action", "source_type", "status", "signed_amount", "order_amount",
+				"source_user_id", "invitee_email", "invitee_username", "frozen_until",
+				"balance_after", "aff_quota_after", "aff_frozen_quota_after", "aff_history_quota_after", "created_at",
+			}))
+
+		mock.ExpectQuery(`(?s)FROM \(SELECT \$1::bigint AS user_id\) seed`).
+			WithArgs(int64(7), cutoffCapture).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"total_accrued", "total_transferred", "total_reversed", "frozen_amount", "available_amount",
+			}).AddRow(3.0, 0.0, 0.0, 0.0, 3.0))
+
+		items, total, _, err := repo.ListUserAffiliateRecords(context.Background(), 7, service.UserAffiliateRecordFilter{
+			Search:   "alice_smith",
+			SortDesc: true,
+			Page:     1,
+			PageSize: 20,
+		})
+		require.NoError(t, err)
+		require.Zero(t, total)
+		require.Empty(t, items)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("masked email search retains LIKE on masked expression", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.MatchExpectationsInOrder(false)
+		cutoffCapture := &sharedCutoffArg{}
+
+		mock.ExpectQuery(`(?s)^SELECT COUNT\(\*\).*LOWER\(COALESCE\(CASE.*'\*\*\*@'.*END, ''\)\) LIKE \$3 ESCAPE '\\' OR LOWER\(BTRIM\(COALESCE\(invitee\.email, ''\)\)\) = \$4\)$`).
+			WithArgs(int64(7), cutoffCapture, `%a***@e***.test%`, "a***@e***.test").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+
+		mock.ExpectQuery(`(?s)^SELECT ual\.id,.*LIMIT \$5 OFFSET \$6$`).
+			WithArgs(int64(7), cutoffCapture, `%a***@e***.test%`, "a***@e***.test", 20, 0).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "action", "source_type", "status", "signed_amount", "order_amount",
+				"source_user_id", "invitee_email", "invitee_username", "frozen_until",
+				"balance_after", "aff_quota_after", "aff_frozen_quota_after", "aff_history_quota_after", "created_at",
+			}).AddRow(int64(502), "accrue", "payment_order", "available", 4.0, 100.0, int64(88), "alice_smith@example.test", "", nil, nil, nil, nil, nil, now))
+
+		mock.ExpectQuery(`(?s)FROM \(SELECT \$1::bigint AS user_id\) seed`).
+			WithArgs(int64(7), cutoffCapture).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"total_accrued", "total_transferred", "total_reversed", "frozen_amount", "available_amount",
+			}).AddRow(4.0, 0.0, 0.0, 0.0, 4.0))
+
+		items, total, _, err := repo.ListUserAffiliateRecords(context.Background(), 7, service.UserAffiliateRecordFilter{
+			Search:   "A***@E***.TEST",
+			SortDesc: true,
+			Page:     1,
+			PageSize: 20,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), total)
+		require.Len(t, items, 1)
+		require.Equal(t, int64(502), items[0].ID)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

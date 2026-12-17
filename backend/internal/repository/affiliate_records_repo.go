@@ -236,15 +236,16 @@ LEFT JOIN (
 ) matured ON matured.user_id = seed.user_id`
 
 type affiliateLedgerWhereOpts struct {
-	Action        string
-	SourceType    string
-	Status        string
-	SourceUserID  *int64
-	StartAt       *time.Time
-	EndAt         *time.Time
-	EndExclusive  bool
-	Search        string
-	SearchColumns []string
+	Action                  string
+	SourceType              string
+	Status                  string
+	SourceUserID            *int64
+	StartAt                 *time.Time
+	EndAt                   *time.Time
+	EndExclusive            bool
+	Search                  string
+	SearchColumns           []string
+	ExactEmailSearchColumns []string
 }
 
 func appendAffiliateLedgerConditions(clauses []string, args []any, opts affiliateLedgerWhereOpts) ([]string, []any) {
@@ -277,14 +278,27 @@ func appendAffiliateLedgerConditions(clauses []string, args []any, opts affiliat
 		clauses = append(clauses, fmt.Sprintf("ual.created_at %s $%d", op, len(args)))
 	}
 	search := strings.TrimSpace(opts.Search)
-	if search != "" && len(opts.SearchColumns) > 0 {
-		args = append(args, "%"+escapeLikePattern(strings.ToLower(search))+"%")
-		argIdx := len(args)
-		parts := make([]string, 0, len(opts.SearchColumns))
-		for _, col := range opts.SearchColumns {
-			parts = append(parts, fmt.Sprintf(`LOWER(COALESCE(%s, '')) LIKE $%d ESCAPE '\'`, col, argIdx))
+	if search != "" {
+		normalizedSearch := strings.ToLower(search)
+		includeExactEmail := len(opts.ExactEmailSearchColumns) > 0 && strings.Contains(normalizedSearch, "@")
+		if len(opts.SearchColumns) > 0 || includeExactEmail {
+			parts := make([]string, 0, len(opts.SearchColumns)+len(opts.ExactEmailSearchColumns))
+			if len(opts.SearchColumns) > 0 {
+				args = append(args, "%"+escapeLikePattern(normalizedSearch)+"%")
+				argIdx := len(args)
+				for _, col := range opts.SearchColumns {
+					parts = append(parts, fmt.Sprintf(`LOWER(COALESCE(%s, '')) LIKE $%d ESCAPE '\'`, col, argIdx))
+				}
+			}
+			if includeExactEmail {
+				args = append(args, normalizedSearch)
+				exactArgIdx := len(args)
+				for _, col := range opts.ExactEmailSearchColumns {
+					parts = append(parts, fmt.Sprintf(`LOWER(BTRIM(COALESCE(%s, ''))) = $%d`, col, exactArgIdx))
+				}
+			}
+			clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 		}
-		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	return clauses, args
 }
@@ -343,9 +357,12 @@ func (r *affiliateRepository) ListUserAffiliateRecords(
 		EndAt:        filter.EndAt,
 		EndExclusive: filter.EndExclusive,
 		Search:       filter.Search,
-		// Match ONLY invitee.username and the masked email representation
-		// (NEVER raw invitee.email) to prevent email character-oracle leaks.
-		SearchColumns: []string{"invitee.username", affiliateMaskedInviteeEmailExpr},
+		// Match invitee.username and the masked email representation via LIKE,
+		// and allow strict case-insensitive exact equality on raw invitee.email
+		// ONLY when the normalized search contains '@' (NEVER LIKE/ILIKE on raw
+		// invitee.email) to prevent email character-oracle leaks.
+		SearchColumns:           []string{"invitee.username", affiliateMaskedInviteeEmailExpr},
+		ExactEmailSearchColumns: []string{"invitee.email"},
 	})
 
 	baseFrom := `
