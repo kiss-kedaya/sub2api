@@ -1681,11 +1681,40 @@ export function createMockApi(now = new Date()) {
       }),
       messages: [makeTicketMsg(2003, 1002, false, '问题已解决，感谢支持。', clock.daysAgo(2))],
     },
+    {
+      ticket: makeTicketRecord({
+        id: 1484, user_id: 13402, subsite_id: 12, subsite_name: '星辰中转站', subsite_domain: 'star.example.test',
+        user_name: 'sub_customer_13402', user_email: 'sub13402@example.test',
+        subject: '如何联系站长', category: 'api', status: 'resolved',
+        created_at: clock.hoursAgo(6), updated_at: clock.hoursAgo(4), last_message_at: clock.hoursAgo(4),
+        last_message_preview: '请联系分站客服邮箱 support@star.example.test。', last_message_id: 2485, unread_count: 1,
+      }),
+      messages: [
+        makeTicketMsg(2484, 1484, false, '咨询一下分站充值与大额采购怎么联系站长？', clock.hoursAgo(6)),
+        makeTicketMsg(2485, 1484, true, '您好，请联系分站专属客服邮箱 support@star.example.test 处理。', clock.hoursAgo(4)),
+      ],
+    },
   ]
   const TICKET_MIN_CREATE_BALANCE = 20
-  function ticketStatsSnapshot(admin = false) {
+  function filterDemoTicketsForScope(admin: boolean, query?: URLSearchParams) {
+    if (!admin) {
+      return demoTickets.filter(entry => !entry.ticket.subsite_id)
+    }
+    const rawScope = (query?.get('scope') || query?.get('source') || '').trim().toLowerCase()
+    const rawSubsiteID = Number(query?.get('subsite_id') || 0)
+    const effectiveScope = rawScope || (rawSubsiteID > 0 ? 'subsite' : 'main')
+    return demoTickets.filter((entry) => {
+      const sid = Number(entry.ticket.subsite_id || 0)
+      if (rawSubsiteID > 0) return sid === rawSubsiteID
+      if (effectiveScope === 'main') return sid <= 0
+      if (effectiveScope === 'subsite') return sid > 0
+      return true
+    })
+  }
+  function ticketStatsSnapshot(admin = false, query?: URLSearchParams) {
+    const scoped = filterDemoTicketsForScope(admin, query)
     const counts: Record<string, number> = {
-      total: demoTickets.length,
+      total: scoped.length,
       unread: 0,
       open: 0,
       in_progress: 0,
@@ -1693,7 +1722,7 @@ export function createMockApi(now = new Date()) {
       resolved: 0,
       closed: 0,
     }
-    for (const entry of demoTickets) {
+    for (const entry of scoped) {
       const st = String(entry.ticket.status)
       if (st in counts) counts[st] += 1
       if (Number(entry.ticket.unread_count || 0) > 0) counts.unread += 1
@@ -2315,14 +2344,15 @@ export function createMockApi(now = new Date()) {
           return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
         }
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {
-          return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'))
+          return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'), query)
         }
         if (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets') {
+          const isAdminTicketPath = path.startsWith('/api/v1/admin/')
           const status = query.get('status') || ''
           const search = (query.get('search') || '').trim().toLowerCase()
           const category = query.get('category') || ''
           const priority = query.get('priority') || ''
-          const rows = demoTickets
+          const rows = filterDemoTicketsForScope(isAdminTicketPath, query)
             .map(entry => entry.ticket)
             .filter((t) => {
               if (status === 'unread' && Number(t.unread_count || 0) <= 0) return false
@@ -2330,7 +2360,7 @@ export function createMockApi(now = new Date()) {
               if (status && status !== 'unread' && status !== 'active' && t.status !== status) return false
               if (category && t.category !== category) return false
               if (priority && t.priority !== priority) return false
-              if (search && !`${t.subject} ${t.last_message_preview} ${t.id}`.toLowerCase().includes(search)) return false
+              if (search && !`${t.subject} ${t.last_message_preview} ${t.id} ${t.user_name || ''} ${t.user_email || ''}`.toLowerCase().includes(search)) return false
               return true
             })
           return page(copy(rows), query)

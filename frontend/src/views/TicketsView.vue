@@ -10,9 +10,11 @@
           <span v-if="syncFailed" class="tickets-sync tickets-sync-error" role="status"><span></span>{{ t('tickets.syncFailed') }}</span>
           <button class="ticket-icon-button" type="button" :disabled="refreshing" :title="t('tickets.refresh')" :aria-label="t('tickets.refresh')" @click="refresh(true)"><Icon name="refresh" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': refreshing }" /></button>
           <button v-if="!admin" class="ticket-button ticket-button-primary" type="button" data-testid="tickets-new-button" :disabled="!canCreateTicket || loading" @click="openNewTicket"><Icon name="plus" size="sm" />{{ t('tickets.newTicket') }}</button>
-          <button v-if="admin" class="ticket-button ticket-button-primary" type="button" @click="openProactive"><Icon name="plus" size="sm" />{{ t('tickets.proactiveNew') }}</button>
+          <slot name="header-actions" />
         </div>
       </header>
+
+      <slot name="after-heading" />
 
       <div v-if="!admin && isBalanceInsufficient" class="tickets-quota tickets-quota-balance" data-testid="tickets-balance-notice" role="status">
         <div class="tickets-quota-balance-body">
@@ -44,6 +46,7 @@
             <label class="tickets-search"><Icon name="search" size="sm" /><input v-model="filters.search" type="search" maxlength="160" :aria-label="t('tickets.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" /></label>
             <div class="tickets-list-filters">
               <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-[42px]" />
+              <slot name="list-filters" />
             </div>
           </div>
 
@@ -51,10 +54,16 @@
             <div v-if="showListSkeleton" class="tickets-list-skeleton" role="status" :aria-label="t('tickets.loading')"><div v-for="i in 4" :key="i"><span></span><span></span><span></span></div></div>
             <div v-else-if="loading && !items.length && !hasLoadedTicketsOnce" class="min-h-40" />
             <div v-else-if="listError" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ listError }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
-            <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="resetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && canCreateTicket" type="button" class="ticket-text-button" @click="openNewTicket">{{ t('tickets.newTicket') }}</button><router-link v-else-if="!admin && isBalanceInsufficient && rechargeRoute" :to="rechargeRoute" class="ticket-text-button">{{ t('tickets.goRecharge') }}</router-link></div>
+            <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="handleResetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && canCreateTicket" type="button" class="ticket-text-button" @click="openNewTicket">{{ t('tickets.newTicket') }}</button><router-link v-else-if="!admin && isBalanceInsufficient && rechargeRoute" :to="rechargeRoute" class="ticket-text-button">{{ t('tickets.goRecharge') }}</router-link></div>
             <template v-else>
               <button v-for="item in items" :key="item.id" type="button" class="ticket-list-item" :class="{ selected: selectedID === item.id, unread: item.unread_count > 0 }" :aria-current="selectedID === item.id ? 'true' : undefined" @click="select(item.id)">
-                <span class="ticket-item-top"><span class="ticket-number">#{{ item.id }}</span><time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time></span>
+                <span class="ticket-item-top">
+                  <span class="ticket-item-id-group">
+                    <span class="ticket-number">#{{ item.id }}</span>
+                    <slot name="item-badge" :item="item" />
+                  </span>
+                  <time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time>
+                </span>
                 <span class="ticket-item-subject"><strong>{{ item.subject }}</strong><span v-if="item.unread_count" class="ticket-unread" :aria-label="t('tickets.unread')">{{ item.unread_count > 99 ? '99+' : item.unread_count }}</span></span>
                 <span class="ticket-item-preview">{{ formatMessagePreview(item.last_message_preview) }}</span>
                 <span class="ticket-item-bottom"><TicketStatusBadge :status="item.status" /><span class="ticket-item-category">{{ admin ? item.user_name || item.user_email : t(`tickets.categories.${item.category}`) }}</span></span>
@@ -77,8 +86,15 @@
             <header class="ticket-detail-header">
               <div class="ticket-detail-title-row">
                 <button type="button" class="ticket-icon-button tickets-mobile-back" :title="t('tickets.back')" :aria-label="t('tickets.back')" @click="back"><Icon name="arrowLeft" size="sm" /></button>
-                <div class="ticket-detail-title"><div><span class="ticket-number">#{{ detail.ticket.id }}</span><TicketStatusBadge :status="detail.ticket.status" /></div><h2>{{ detail.ticket.subject }}</h2></div>
-                <button v-if="detail.ticket.status !== 'closed'" type="button" class="ticket-icon-button" :disabled="mutating" :title="t('tickets.close')" :aria-label="t('tickets.close')" @click="closeDialogOpen = true"><Icon name="xCircle" size="md" /></button>
+                <div class="ticket-detail-title">
+                  <div>
+                    <span class="ticket-number">#{{ detail.ticket.id }}</span>
+                    <TicketStatusBadge :status="detail.ticket.status" />
+                    <slot name="detail-badge" :ticket="detail.ticket" />
+                  </div>
+                  <h2>{{ detail.ticket.subject }}</h2>
+                </div>
+                <button v-if="detail.ticket.status !== 'closed' && !mutationsLocked" type="button" class="ticket-icon-button" :disabled="mutating" :title="t('tickets.close')" :aria-label="t('tickets.close')" @click="closeDialogOpen = true"><Icon name="xCircle" size="md" /></button>
               </div>
               <div class="ticket-detail-meta"><span>{{ t(`tickets.categories.${detail.ticket.category}`) }}</span><time :datetime="detail.ticket.created_at">{{ formatDate(detail.ticket.created_at) }}</time></div>
               <template v-if="admin && detail.requester">
@@ -123,21 +139,24 @@
                 <div><dt>{{ t('tickets.accountStatus') }}</dt><dd>{{ detail.requester.status === 'active' ? t('tickets.active') : detail.requester.status === 'disabled' ? t('tickets.disabled') : detail.requester.status }}</dd></div>
                 <div class="ticket-requester-email"><dt>{{ t('common.email') }}</dt><dd>{{ detail.requester.email }}</dd></div>
                 <div class="ticket-requester-registered"><dt>{{ t('tickets.registered') }}</dt><dd>{{ shortDate(detail.requester.created_at) }}</dd></div>
+                <slot name="requester-extra" :ticket="detail.ticket" />
               </dl>
               </div>
               </template>
               <div v-else-if="!admin && detail.ticket.contact" class="ticket-user-contact"><Icon name="userCircle" size="sm" /><span>{{ t('tickets.contact') }}: {{ detail.ticket.contact }}</span></div>
             </header>
 
+            <slot name="detail-banner" :ticket="detail.ticket" />
             <div v-if="detailError" class="ticket-inline-error" role="alert">{{ detailError }}<button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
             <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" @older="loadOlder" @bottom="onBottom" />
             <div v-if="!atBottom && hasNewMessages" class="ticket-new-message-bar"><button type="button" class="ticket-button" @click="jumpToLatest"><Icon name="arrowDown" size="sm" />{{ t('tickets.newMessages') }}</button></div>
 
-            <footer v-if="detail.ticket.status === 'closed'" class="ticket-closed-bar"><span><Icon name="lock" size="sm" />{{ t('tickets.closed') }}</span><button type="button" class="ticket-button" :disabled="mutating" @click="reopenTicket"><Icon name="refresh" size="sm" />{{ t('tickets.reopen') }}</button></footer>
+            <slot v-if="mutationsLocked" name="locked-footer" :ticket="detail.ticket" :closed="detail.ticket.status === 'closed'" />
+            <footer v-else-if="detail.ticket.status === 'closed'" class="ticket-closed-bar"><span><Icon name="lock" size="sm" />{{ t('tickets.closed') }}</span><button type="button" class="ticket-button" :disabled="mutating" @click="reopenTicket"><Icon name="refresh" size="sm" />{{ t('tickets.reopen') }}</button></footer>
             <form
               v-else
               class="ticket-composer"
-              :class="{ 'drag-over': composerDrop.dragging.value }"
+              :class="{ 'drag-over': composerDrop.dragging.value, 'ticket-composer-guarded': composerGuarded }"
               @submit.prevent="sendReply"
               @keydown="handleComposeKey"
               @dragenter="composerDrop.onDragEnter"
@@ -145,6 +164,7 @@
               @dragleave="composerDrop.onDragLeave"
               @drop="composerDrop.onDrop"
             >
+              <slot name="composer-top" :ticket="detail.ticket" />
               <div v-if="composerDrop.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
               <TicketImagePicker
                 ref="replyImagePicker"
@@ -271,46 +291,14 @@
       </form>
       <template #footer><button class="btn btn-secondary" type="button" :disabled="mutating" @click="closeNewTicket">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="new-ticket-form" :disabled="mutating || !canSubmitNewTicket || !canCreateTicket"><Icon :name="mutating ? 'refresh' : 'plus'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': mutating }" />{{ t('tickets.create') }}</button></template>
     </BaseDialog>
-    <BaseDialog :show="proactiveOpen" :title="t('tickets.proactiveTitle')" width="normal" :close-on-escape="!proactiveSending" :show-close-button="!proactiveSending" @close="closeProactive">
-      <form
-        id="proactive-ticket-form"
-        class="ticket-create-form"
-        :class="{ 'drag-over': proactiveUpload.dragging.value }"
-        @submit.prevent="submitProactiveTicket"
-        @dragenter="proactiveUpload.onDragEnter"
-        @dragover="proactiveUpload.onDragOver"
-        @dragleave="proactiveUpload.onDragLeave"
-        @drop="proactiveUpload.onDrop"
-      >
-        <div v-if="proactiveUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
-        <div class="ticket-create-note"><Icon name="infoCircle" size="sm" />{{ t('tickets.proactiveHint') }}</div>
-        <label for="proactive-user">{{ t('tickets.proactiveUser') }}<input id="proactive-user" v-model="proactiveUserSearch" class="input" maxlength="120" :placeholder="t('tickets.proactiveUserPlaceholder')" :disabled="proactiveSending" autocomplete="off" @input="onProactiveSearchInput" /></label>
-        <div v-if="proactiveSearching" class="px-3 py-2 text-sm text-muted">{{ t('tickets.proactiveSearching') }}</div>
-        <div v-else-if="proactiveUsers.length" class="max-h-56 overflow-y-auto overscroll-contain rounded-lg border border-default bg-default divide-y divide-default shadow-(--app-shadow-popover)">
-          <button v-for="candidate in proactiveUsers" :key="candidate.id" type="button" class="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-elevated active:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary" @click="pickProactiveUser(candidate)">
-            <span class="min-w-0 flex-1"><strong class="block truncate text-highlighted">{{ candidate.username || '#' + candidate.id }}</strong><span class="block truncate text-xs text-muted">{{ candidate.email }}</span></span>
-            <span class="shrink-0 text-xs tabular-nums text-dimmed">#{{ candidate.id }}</span>
-          </button>
-        </div>
-        <p v-else-if="proactiveSearched && proactiveUserSearch.trim()" class="px-3 text-sm text-muted">{{ t('tickets.proactiveNoUsers') }}</p>
-        <p v-if="proactiveUser" class="text-sm text-success">{{ t('tickets.proactiveSelected', { user: proactiveUser.username || '#' + proactiveUser.id, email: proactiveUser.email }) }}</p>
-        <label for="proactive-subject">{{ t('tickets.proactiveSubject') }}<input id="proactive-subject" v-model="proactiveSubject" class="input" maxlength="160" :placeholder="t('tickets.proactiveSubjectPlaceholder')" :disabled="proactiveSending" /></label>
-        <label for="proactive-content">{{ t('tickets.proactiveContent') }}<textarea id="proactive-content" v-model="proactiveContent" class="input" rows="6" maxlength="10000" :required="proactiveUpload.images.length === 0" :placeholder="t('tickets.proactiveContentPlaceholder')" :disabled="proactiveSending" @paste="proactiveUpload.onPaste"></textarea></label>
-        <div class="ticket-modal-attachments">
-          <span class="ticket-modal-attachments-label">{{ t('tickets.imagesLabel', { max: TICKET_IMAGE_MAX_COUNT }) }}</span>
-          <TicketImagePicker :items="proactiveUpload.images" :disabled="proactiveSending" @select="proactiveUpload.uploadFiles" @remove="proactiveUpload.removeImage" />
-        </div>
-        <span class="ticket-character-count">{{ proactiveContent.length }} / 10000</span>
-      </form>
-      <template #footer><button class="btn btn-secondary" type="button" :disabled="proactiveSending" @click="closeProactive">{{ t('tickets.cancel') }}</button><button class="btn btn-primary" type="submit" form="proactive-ticket-form" :disabled="proactiveSending || !canSubmitProactive"><Icon :name="proactiveSending ? 'refresh' : 'arrowUp'" size="sm" :class="{ 'animate-spin motion-reduce:animate-none': proactiveSending }" />{{ t('tickets.proactiveSend') }}</button></template>
-    </BaseDialog>
+    <slot name="dialogs" />
     <ConfirmDialog :show="closeDialogOpen" :title="t('tickets.closeTitle')" :message="t('tickets.closeMessage')" :confirm-text="t('tickets.close')" @cancel="closeDialogOpen = false" @confirm="closeTicket" />
     <VendorStatusDrawer v-if="!admin && vendorStatusDrawerMounted" :open="vendorStatusDrawerOpen" @close="vendorStatusDrawerOpen = false" />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
+import { computed, nextTick, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -326,7 +314,7 @@ import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue
 import { useVendorStatus } from '@/composables/useVendorStatus'
 import { TICKET_IMAGE_MAX_COUNT } from '@/components/tickets/ticketImages'
 import { useTicketImageDropZone, useTicketImageUpload } from '@/composables/useTicketImageUpload'
-import { useTicketWorkspace } from '@/composables/useTicketWorkspace'
+import { useTicketWorkspace, type TicketWorkspaceOptions } from '@/composables/useTicketWorkspace'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import {
   getViewCache,
@@ -334,9 +322,7 @@ import {
   isViewCacheGenerationCurrent,
   setViewCache,
 } from '@/utils/viewCache'
-import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketStats } from '@/api/tickets'
-import { usersAPI } from '@/api/admin/users'
-import type { AdminUser } from '@/types'
+import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketDetail, type TicketStats } from '@/api/tickets'
 import {
   TICKET_MIN_BALANCE_REQUIRED,
   extractApiErrorCode,
@@ -349,7 +335,28 @@ import { isComposerSendKey } from '@/utils/ticketComposer'
 import { stripTicketMarkdownPreview } from '@/utils/ticketMarkdown'
 import '@/styles/tickets.css'
 
-const props = defineProps<{ admin: boolean }>()
+const props = withDefaults(
+  defineProps<{
+    admin: boolean
+    workspaceOptions?: TicketWorkspaceOptions
+    mutationsLocked?: boolean
+    composerGuarded?: boolean
+    hasExtraFilters?: boolean
+    emptyMessageKeyOverride?: string
+  }>(),
+  {
+    mutationsLocked: false,
+    composerGuarded: false,
+    hasExtraFilters: false,
+    emptyMessageKeyOverride: '',
+  },
+)
+const emit = defineEmits<{
+  'ticket-selected': [id: number]
+  'detail-change': [detail: TicketDetail | null]
+  'reset-extra-filters': []
+  'ticket-mutated': []
+}>()
 const { t, locale } = useI18n()
 const app = useAppStore()
 function tryUseAuthStore() {
@@ -362,8 +369,8 @@ function tryUseAuthStore() {
 const auth = tryUseAuthStore()
 const { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
   listError, lastLoadedListMeta, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
-  refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
-  syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'))
+  refresh, reloadList, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
+  syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'), props.workspaceOptions)
 
 const USER_TICKETS_CACHE_KEY = 'user:tickets:init'
 interface CachedTicketsInit {
@@ -496,11 +503,17 @@ const rechargeRoute = computed(() => {
   return ''
 })
 const statusTabs = ['', 'unread', 'active', 'closed'] as const
-const hasFilters = computed(() => !!(filters.search || filters.status || filters.category))
+const hasFilters = computed(() => !!(filters.search || filters.status || filters.category || props.hasExtraFilters))
 const emptyMessageKey = computed(() => {
-  if (filters.status === 'unread' && !filters.search && !filters.category) return 'tickets.emptyUnread'
-  return hasFilters.value ? 'tickets.emptyFiltered' : 'tickets.empty'
+  if (filters.status === 'unread' && !filters.search && !filters.category && !props.hasExtraFilters) return 'tickets.emptyUnread'
+  if (hasFilters.value) return 'tickets.emptyFiltered'
+  if (props.emptyMessageKeyOverride) return props.emptyMessageKeyOverride
+  return 'tickets.empty'
 })
+function handleResetFilters() {
+  resetFilters()
+  emit('reset-extra-filters')
+}
 function statusTabLabel(status: typeof statusTabs[number]) {
   if (status === 'unread') return 'tickets.unreadTab'
   if (status === 'active') return 'tickets.notClosed'
@@ -537,16 +550,6 @@ const vendorIncidentNamesText = computed(() => {
     .join(isZh ? '、' : ', ')
 })
 const ticketAPI = computed(() => ticketsAPI(props.admin))
-const proactiveOpen = ref(false)
-const proactiveUserSearch = ref('')
-const proactiveUsers = ref<AdminUser[]>([])
-const proactiveSearched = ref(false)
-const proactiveSearching = ref(false)
-const proactiveUser = ref<AdminUser | null>(null)
-const proactiveSubject = ref('')
-const proactiveContent = ref('')
-const proactiveSending = ref(false)
-let proactiveSearchTimer: number | undefined
 const closeDialogOpen = ref(false)
 const requesterExpanded = ref(false)
 const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
@@ -561,11 +564,11 @@ let lastMessageID = 0
 let createFingerprint = ''
 
 const composerDrop = useTicketImageDropZone({
-  isDisabled: () => mutating.value,
+  isDisabled: () => mutating.value || props.mutationsLocked,
   onFiles: (files) => addDraftImages(files),
 })
 
-const modalUploadAdapterBase = {
+const newTicketUpload = useTicketImageUpload({
   upload: (file: File, signal: AbortSignal) => ticketAPI.value.uploadAttachment(file, signal),
   deletePending: (id: number) => ticketAPI.value.deletePendingAttachment?.(id) ?? Promise.resolve(),
   t: (key: string, params?: Record<string, unknown>) => (params ? t(key, params) : t(key)),
@@ -583,10 +586,6 @@ const modalUploadAdapterBase = {
     }
     return false
   },
-}
-
-const newTicketUpload = useTicketImageUpload({
-  ...modalUploadAdapterBase,
   isDisabled: () => mutating.value || !canCreateTicket.value,
   beforeUpload: () => {
     if (!canCreateTicket.value) {
@@ -597,22 +596,11 @@ const newTicketUpload = useTicketImageUpload({
   },
 })
 
-const proactiveUpload = useTicketImageUpload({
-  ...modalUploadAdapterBase,
-  isDisabled: () => proactiveSending.value,
-})
-
 const canSubmitNewTicket = computed(() =>
   !newTicketUpload.hasUploading.value &&
   !newTicketUpload.hasErrored.value &&
   Boolean(newTicket.subject.trim()) &&
   (Boolean(newTicket.content.trim()) || newTicketUpload.readyIds.value.length > 0)
-)
-const canSubmitProactive = computed(() =>
-  !proactiveUpload.hasUploading.value &&
-  !proactiveUpload.hasErrored.value &&
-  Boolean(proactiveUser.value) &&
-  (Boolean(proactiveContent.value.trim()) || proactiveUpload.readyIds.value.length > 0)
 )
 
 const dateLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en-GB')
@@ -641,7 +629,23 @@ watch(revision, async () => {
   await nextTick()
   if (shouldScroll) { await timeline.value?.scrollToBottom(); void markRead() }
 })
-watch(selectedID, () => { closeDialogOpen.value = false; requesterExpanded.value = false; atBottom.value = true; hasNewMessages.value = false; composerDrop.resetDrag() })
+watch(selectedID, (id) => {
+  closeDialogOpen.value = false
+  requesterExpanded.value = false
+  atBottom.value = true
+  hasNewMessages.value = false
+  composerDrop.resetDrag()
+  emit('ticket-selected', id)
+})
+watch(detail, (next) => {
+  emit('detail-change', next)
+}, { immediate: true })
+watch(() => props.mutationsLocked, (locked) => {
+  if (locked) {
+    closeDialogOpen.value = false
+    composerDrop.resetDrag()
+  }
+})
 
 function onBottom(bottom: boolean) {
   atBottom.value = bottom
@@ -655,6 +659,7 @@ async function loadOlder() {
   if (id === selectedID.value && position) await timeline.value?.restorePosition(position)
 }
 async function sendReply() {
+  if (props.mutationsLocked) return
   const id = selectedID.value
   if (await send()) {
     if (!props.admin) invalidateViewCache('user:tickets')
@@ -664,7 +669,7 @@ async function sendReply() {
 function handleComposeKey(event: KeyboardEvent) {
   if (!isComposerSendKey(event)) return
   event.preventDefault()
-  if (!canSend.value) return
+  if (props.mutationsLocked || !canSend.value) return
   void sendReply()
 }
 function openNewTicket() {
@@ -677,97 +682,22 @@ function closeNewTicket() {
   newTicketOpen.value = false
   newTicketUpload.resetDrag()
 }
-function openProactive() {
-  proactiveOpen.value = true
-  proactiveUsers.value = []
-  proactiveSearched.value = false
-}
-function closeProactive() {
-  if (!proactiveSending.value) {
-    proactiveOpen.value = false
-    proactiveUpload.resetDrag()
-  }
-}
-function onProactiveSearchInput() {
-  proactiveUser.value = null
-  window.clearTimeout(proactiveSearchTimer)
-  proactiveSearchTimer = window.setTimeout(() => void searchProactiveUsers(), 300)
-}
-async function searchProactiveUsers() {
-  const query = proactiveUserSearch.value.trim()
-  proactiveSearched.value = false
-  if (!query) {
-    proactiveUsers.value = []
-    return
-  }
-  proactiveSearching.value = true
-  try {
-    const result = await usersAPI.list(1, 10, { search: query })
-    proactiveUsers.value = result.items || []
-    proactiveSearched.value = true
-  } catch {
-    proactiveUsers.value = []
-  } finally {
-    proactiveSearching.value = false
-  }
-}
-function pickProactiveUser(user: AdminUser) {
-  proactiveUser.value = user
-  proactiveUserSearch.value = `${user.username || '#' + user.id}${user.email ? ' · ' + user.email : ''}`
-  proactiveUsers.value = []
-  proactiveSearched.value = false
-}
-async function submitProactiveTicket() {
-  if (!proactiveUser.value) {
-    app.showError(t('tickets.proactiveSelectUser'))
-    return
-  }
-  if (proactiveUpload.hasUploading.value) {
-    app.showError(t('tickets.imageUploadingWait'))
-    return
-  }
-  if (proactiveUpload.hasErrored.value) {
-    app.showError(t('tickets.imageRemoveFailedFirst'))
-    return
-  }
-  const attachmentIDs = proactiveUpload.readyIds.value
-  if (!proactiveContent.value.trim() && attachmentIDs.length === 0) {
-    app.showError(t('tickets.proactiveContentRequired'))
-    return
-  }
-  proactiveSending.value = true
-  try {
-    const created = await ticketAPI.value.proactiveCreate({
-      user_id: proactiveUser.value.id,
-      subject: proactiveSubject.value.trim(),
-      content: proactiveContent.value.trim(),
-      ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {})
-    })
-    proactiveOpen.value = false
-    proactiveUser.value = null
-    proactiveUserSearch.value = ''
-    proactiveUsers.value = []
-    proactiveSubject.value = ''
-    proactiveContent.value = ''
-    proactiveUpload.discardAll(false)
-    await refresh(true)
-    if (created?.ticket?.id) select(created.ticket.id)
-    app.showSuccess(t('tickets.proactiveCreated'))
-  } catch (error) {
-    app.showError(extractI18nErrorMessage(error, t, 'tickets.errors', t('tickets.failed')))
-  } finally {
-    proactiveSending.value = false
-  }
-}
 async function closeTicket() {
+  if (props.mutationsLocked) {
+    closeDialogOpen.value = false
+    return
+  }
   closeDialogOpen.value = false
-  if (await update({ status: 'closed' }) && !props.admin) {
-    invalidateViewCache('user:tickets')
+  if (await update({ status: 'closed' })) {
+    if (!props.admin) invalidateViewCache('user:tickets')
+    emit('ticket-mutated')
   }
 }
 async function reopenTicket() {
-  if (await update({ status: 'open' }) && !props.admin) {
-    invalidateViewCache('user:tickets')
+  if (props.mutationsLocked) return
+  if (await update({ status: 'open' })) {
+    if (!props.admin) invalidateViewCache('user:tickets')
+    emit('ticket-mutated')
   }
 }
 async function submitTicket() {
@@ -807,8 +737,15 @@ async function submitTicket() {
     createFingerprint = ''
   }
 }
-onBeforeUnmount(() => {
-  window.clearTimeout(proactiveSearchTimer)
+
+defineExpose({
+  refresh,
+  reloadList,
+  select,
+  back,
+  detail,
+  selectedID,
+  focusReplyInput: () => replyInput.value?.focus(),
 })
 </script>
 

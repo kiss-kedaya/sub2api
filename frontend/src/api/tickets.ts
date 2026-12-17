@@ -29,6 +29,7 @@ export const TICKET_IMAGE_ACCEPT = TICKET_IMAGE_MIME_TYPES.join(',')
 export type TicketStatus = typeof ticketStatuses[number]
 export type TicketCategory = typeof ticketCategories[number]
 export type TicketPriority = typeof ticketPriorities[number]
+export type AdminTicketScope = 'main' | 'subsite' | 'all'
 
 export function isSupportedTicketImageType(type: string): boolean {
   const normalized = type.trim().toLowerCase()
@@ -50,6 +51,9 @@ export interface TicketAttachment {
 export interface Ticket {
   id: number
   user_id: number
+  subsite_id?: number | null
+  subsite_name?: string
+  subsite_domain?: string
   subject: string
   contact: string
   category: TicketCategory
@@ -117,6 +121,12 @@ export interface TicketFilters {
   category?: TicketCategory | ''
   priority?: TicketPriority | ''
   assigned_to?: 'all' | 'mine' | 'unassigned'
+  scope?: AdminTicketScope
+  subsite_id?: number
+}
+export interface TicketStatsParams {
+  scope?: AdminTicketScope
+  subsite_id?: number
 }
 export interface CreateTicket {
   subject: string
@@ -151,8 +161,8 @@ export function ticketsAPI(admin: boolean) {
     async list(params: TicketFilters, signal?: AbortSignal) {
       return (await apiClient.get<BasePaginationResponse<Ticket>>(base, { params, signal })).data
     },
-    async stats(signal?: AbortSignal) {
-      return (await apiClient.get<TicketStats>(`${base}/stats`, { signal })).data
+    async stats(signal?: AbortSignal, params?: TicketStatsParams) {
+      return (await apiClient.get<TicketStats>(`${base}/stats`, { params, signal })).data
     },
     async detail(id: number, signal?: AbortSignal, before_id?: number) {
       return (await apiClient.get<TicketDetail>(`${base}/${id}`, { params: { before_id }, signal })).data

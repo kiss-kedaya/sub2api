@@ -26,6 +26,10 @@ const (
 	// for non-admin users to create a new support ticket (anti-bot gate).
 	// Can be overridden via SettingKeyTicketMinBalance ("ticket_min_balance"); <=0 disables.
 	DefaultTicketMinCreateBalance = 20.0
+
+	TicketScopeMain    = "main"
+	TicketScopeSubsite = "subsite"
+	TicketScopeAll     = "all"
 )
 
 var (
@@ -41,6 +45,8 @@ type Ticket struct {
 	ID                 int64     `json:"id"`
 	UserID             int64     `json:"user_id"`
 	SubsiteID          *int64    `json:"subsite_id,omitempty"`
+	SubsiteName        string    `json:"subsite_name,omitempty"`
+	SubsiteDomain      string    `json:"subsite_domain,omitempty"`
 	Subject            string    `json:"subject"`
 	Contact            string    `json:"contact"`
 	Category           string    `json:"category"`
@@ -130,6 +136,21 @@ type TicketFilter struct {
 	Priority   string
 	Category   string
 	AssignedTo string
+	// Scope controls tenant isolation on admin routes: "main" (default), "subsite", or "all".
+	// Ignored/rejected on non-admin routes.
+	Scope     string
+	SubsiteID *int64
+}
+
+type TicketStatsFilter struct {
+	Scope     string
+	SubsiteID *int64
+}
+
+// ScopedTicketStatsRepository is an optional extension of TicketRepository that
+// applies admin main-site vs subsite scope filtering to stats queries.
+type ScopedTicketStatsRepository interface {
+	StatsWithFilter(context.Context, TicketActor, TicketStatsFilter) (*TicketStats, error)
 }
 
 type CreateTicketInput struct {
@@ -399,6 +420,37 @@ func ticketHash(v any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+func normalizeTicketScope(actor TicketActor, rawScope string, subsiteID *int64) (string, *int64, error) {
+	scope := strings.ToLower(strings.TrimSpace(rawScope))
+	if !actor.Admin {
+		if scope != "" || subsiteID != nil {
+			return "", nil, ticketInvalid("scope and subsite_id are only allowed on admin routes")
+		}
+		return "", nil, nil
+	}
+	if subsiteID != nil && *subsiteID <= 0 {
+		return "", nil, ticketInvalid("invalid subsite_id parameter")
+	}
+	switch scope {
+	case "":
+		if subsiteID != nil {
+			return TicketScopeSubsite, subsiteID, nil
+		}
+		return TicketScopeMain, nil, nil
+	case TicketScopeMain:
+		if subsiteID != nil {
+			return "", nil, ticketInvalid("subsite_id cannot be combined with scope=main")
+		}
+		return TicketScopeMain, nil, nil
+	case TicketScopeSubsite:
+		return TicketScopeSubsite, subsiteID, nil
+	case TicketScopeAll:
+		return TicketScopeAll, subsiteID, nil
+	default:
+		return "", nil, ticketInvalid("invalid scope parameter")
+	}
+}
+
 func (s *TicketService) List(ctx context.Context, actor TicketActor, filter TicketFilter) ([]Ticket, int64, error) {
 	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, 0, err
@@ -411,15 +463,36 @@ func (s *TicketService) List(ctx context.Context, actor TicketActor, filter Tick
 	if filter.AssignedTo != "" && (!actor.Admin || (filter.AssignedTo != "mine" && filter.AssignedTo != "unassigned" && filter.AssignedTo != "all")) {
 		return nil, 0, ticketInvalid("assigned_to must be mine, unassigned or all on admin routes")
 	}
+	scope, subsiteID, err := normalizeTicketScope(actor, filter.Scope, filter.SubsiteID)
+	if err != nil {
+		return nil, 0, err
+	}
+	filter.Scope = scope
+	filter.SubsiteID = subsiteID
 	return s.repo.List(ctx, actor, filter)
 }
 
 func (s *TicketService) Stats(ctx context.Context, actor TicketActor) (*TicketStats, error) {
+	return s.StatsWithFilter(ctx, actor, TicketStatsFilter{})
+}
+
+func (s *TicketService) StatsWithFilter(ctx context.Context, actor TicketActor, filter TicketStatsFilter) (*TicketStats, error) {
 	u, err := s.authorize(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
-	stats, err := s.repo.Stats(ctx, actor)
+	scope, subsiteID, err := normalizeTicketScope(actor, filter.Scope, filter.SubsiteID)
+	if err != nil {
+		return nil, err
+	}
+	filter.Scope = scope
+	filter.SubsiteID = subsiteID
+	var stats *TicketStats
+	if scopedRepo, ok := s.repo.(ScopedTicketStatsRepository); ok {
+		stats, err = scopedRepo.StatsWithFilter(ctx, actor, filter)
+	} else {
+		stats, err = s.repo.Stats(ctx, actor)
+	}
 	if err != nil || stats == nil {
 		return stats, err
 	}

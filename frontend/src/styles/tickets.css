@@ -42,6 +42,13 @@
 .tickets-quota-balance-text { min-width: 0; overflow-wrap: anywhere; }
 .tickets-quota-balance-meta { color: var(--signal-muted); font-variant-numeric: tabular-nums; }
 .tickets-quota-action { margin-left: auto; text-decoration: none; white-space: nowrap; flex-shrink: 0; }
+.ticket-item-id-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
 .tickets-status-tabs { display: flex; gap: 22px; overflow-x: auto; border-bottom: 1px solid var(--signal-line); }
 @media (max-width: 767px) {
   .tickets-status-tabs { scrollbar-width: none; }
@@ -216,7 +223,7 @@
   .ticket-detail-title h2 { font-size: 16px; }
   .ticket-item-category { max-width: 55%; }
 }
-/* Safe Markdown typography inside ticket message bubbles (User, Admin & Subsite). */
+/* Safe Markdown typography inside ticket message bubbles. */
 .ticket-markdown { font-size: 14px; line-height: 1.7; color: var(--signal-text); overflow-wrap: anywhere; word-break: break-word; }
 .ticket-markdown > :first-child { margin-top: 0; }
 .ticket-markdown > :last-child { margin-bottom: 0; }

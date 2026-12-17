@@ -951,3 +951,125 @@ func TestTicketSubsiteOverridesAndDailyLimit(t *testing.T) {
 		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))
 	})
 }
+
+type scopedStatsTicketRepoStub struct {
+	*ticketRepoStub
+	lastStatsFilter TicketStatsFilter
+}
+
+func (r *scopedStatsTicketRepoStub) StatsWithFilter(ctx context.Context, actor TicketActor, filter TicketStatsFilter) (*TicketStats, error) {
+	r.lastStatsFilter = filter
+	return r.Stats(ctx, actor)
+}
+
+func TestTicketServiceAdminScopeNormalizationAndValidation(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(42)
+	zeroID := int64(0)
+
+	t.Run("admin_list_and_stats_default_to_main_and_reject_invalid_combinations", func(t *testing.T) {
+		baseRepo := &ticketRepoStub{
+			ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"},
+			stats:  &TicketStats{Total: 3, Open: 2, Unread: 1},
+		}
+		repo := &scopedStatsTicketRepoStub{ticketRepoStub: baseRepo}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 1, Active: true, Admin: true},
+		})
+		adminActor := TicketActor{UserID: 1, Admin: true}
+
+		// Default List -> scope=main
+		_, _, err := svc.List(ctx, adminActor, TicketFilter{PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20}})
+		require.NoError(t, err)
+		require.Equal(t, TicketScopeMain, baseRepo.lastFilter.Scope)
+		require.Nil(t, baseRepo.lastFilter.SubsiteID)
+
+		// Default Stats -> scope=main
+		_, err = svc.Stats(ctx, adminActor)
+		require.NoError(t, err)
+		require.Equal(t, TicketScopeMain, repo.lastStatsFilter.Scope)
+		require.Nil(t, repo.lastStatsFilter.SubsiteID)
+
+		// Explicit subsite_id without scope infers scope=subsite
+		_, _, err = svc.List(ctx, adminActor, TicketFilter{PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20}, SubsiteID: &subID})
+		require.NoError(t, err)
+		require.Equal(t, TicketScopeSubsite, baseRepo.lastFilter.Scope)
+		require.Equal(t, &subID, baseRepo.lastFilter.SubsiteID)
+
+		// Explicit scope=subsite + subsite_id on StatsWithFilter
+		_, err = svc.StatsWithFilter(ctx, adminActor, TicketStatsFilter{Scope: TicketScopeSubsite, SubsiteID: &subID})
+		require.NoError(t, err)
+		require.Equal(t, TicketScopeSubsite, repo.lastStatsFilter.Scope)
+		require.Equal(t, &subID, repo.lastStatsFilter.SubsiteID)
+
+		// Conflicting scope=main + subsite_id -> 400
+		_, _, err = svc.List(ctx, adminActor, TicketFilter{PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20}, Scope: TicketScopeMain, SubsiteID: &subID})
+		require.Equal(t, 400, infraerrors.Code(err))
+
+		// Invalid scope -> 400
+		_, err = svc.StatsWithFilter(ctx, adminActor, TicketStatsFilter{Scope: "bogus"})
+		require.Equal(t, 400, infraerrors.Code(err))
+
+		// Non-positive subsite_id -> 400
+		_, err = svc.StatsWithFilter(ctx, adminActor, TicketStatsFilter{Scope: TicketScopeSubsite, SubsiteID: &zeroID})
+		require.Equal(t, 400, infraerrors.Code(err))
+	})
+
+	t.Run("non_admin_cannot_pass_scope_or_subsite_id", func(t *testing.T) {
+		svc, _, actor := supportTicketTestService(false)
+		_, _, err := svc.List(ctx, actor, TicketFilter{PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20}, Scope: TicketScopeSubsite})
+		require.Equal(t, 400, infraerrors.Code(err))
+		_, err = svc.StatsWithFilter(ctx, actor, TicketStatsFilter{SubsiteID: &subID})
+		require.Equal(t, 400, infraerrors.Code(err))
+	})
+
+	t.Run("send_admin_notify_email_skips_subsite_customers_but_notifies_for_subsite_owners", func(t *testing.T) {
+		// Subsite end-customer (requester.SubsiteID > 0): skipped BEFORE resolving admin recipient.
+		repo := &ticketRepoStub{ticket: Ticket{ID: 10, UserID: 7, SubsiteID: &subID, Status: "open"}}
+		sender := &ticketEmailSenderSpy{settings: &ticketSettingRepoStub{values: map[string]string{}}}
+		svc := NewTicketService(repo, &ticketUsersStub{
+			user:  &UserAccount{ID: 7, Active: true, Email: "subuser@example.test", SubsiteID: &subID},
+			admin: nil, // intentionally unset to verify skip precedes admin recipient lookup
+		})
+		svc.SetEmailSender(sender)
+		err := svc.SendAdminNotifyEmail(ctx, &TicketDetail{
+			Ticket:   &Ticket{ID: 10, UserID: 7, SubsiteID: &subID, Subject: "Subsite help"},
+			Messages: []TicketMessage{{ID: 1, AuthorRole: "user", Kind: "reply", Content: "hi"}},
+		}, 1)
+		require.NoError(t, err)
+		require.Equal(t, 0, sender.sendCount)
+
+		// Subsite owner (requester.SubsiteID == nil) submitting a platform ticket: still notifies main-site admin.
+		ownerSender := &ticketEmailSenderSpy{settings: &ticketSettingRepoStub{values: map[string]string{}}}
+		ownerSvc := NewTicketService(repo, &ticketUsersStub{
+			user:  &UserAccount{ID: 8, Active: true, Email: "owner@example.test", SubsiteID: nil},
+			admin: &UserAccount{ID: 1, Active: true, Admin: true, Email: "boss@example.test"},
+		})
+		ownerSvc.SetEmailSender(ownerSender)
+		err = ownerSvc.SendAdminNotifyEmail(ctx, &TicketDetail{
+			Ticket:   &Ticket{ID: 11, UserID: 8, SubsiteID: &subID, Subject: "Platform support"},
+			Messages: []TicketMessage{{ID: 2, AuthorRole: "user", Kind: "reply", Content: "need help"}},
+		}, 2)
+		require.NoError(t, err)
+		require.Equal(t, 1, ownerSender.sendCount)
+	})
+}
+
+type ticketEmailSenderSpy struct {
+	settings  SettingReader
+	sendCount int
+}
+
+func (s *ticketEmailSenderSpy) SettingReader() SettingReader { return s.settings }
+func (s *ticketEmailSenderSpy) ResolveRecipientLocale(context.Context, int64, string) string {
+	return EmailLocaleChinese
+}
+func (s *ticketEmailSenderSpy) HasSubsiteResolver() bool { return false }
+func (s *ticketEmailSenderSpy) ResolveSubsiteOriginByUserID(context.Context, int64) (string, bool) {
+	return "", false
+}
+func (s *ticketEmailSenderSpy) Send(context.Context, EmailSendInput) error {
+	s.sendCount++
+	return nil
+}
+func (s *ticketEmailSenderSpy) IsReceiptError(error) bool { return false }

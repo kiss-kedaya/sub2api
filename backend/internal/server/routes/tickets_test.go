@@ -43,17 +43,19 @@ func (r *ticketRouteUsers) UpdateUserLastActiveAt(context.Context, int64, time.T
 
 type ticketRouteRepo struct {
 	ticket.TicketRepository
-	filter    ticket.TicketFilter
-	created   *ticket.CreateTicketInput
-	lastRead  int64
-	uploaded  *ticket.TicketAttachmentRecord
-	deletedID int64
-	stats     *ticket.TicketStats
+	filter      ticket.TicketFilter
+	statsFilter ticket.TicketStatsFilter
+	subsiteID   *int64
+	created     *ticket.CreateTicketInput
+	lastRead    int64
+	uploaded    *ticket.TicketAttachmentRecord
+	deletedID   int64
+	stats       *ticket.TicketStats
 }
 
 func (r *ticketRouteRepo) List(_ context.Context, a ticket.TicketActor, f ticket.TicketFilter) ([]ticket.Ticket, int64, error) {
 	r.filter = f
-	return []ticket.Ticket{{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}}, 1, nil
+	return []ticket.Ticket{{ID: 10, UserID: 7, SubsiteID: r.subsiteID, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}}, 1, nil
 }
 func (r *ticketRouteRepo) Stats(context.Context, ticket.TicketActor) (*ticket.TicketStats, error) {
 	if r.stats != nil {
@@ -62,11 +64,15 @@ func (r *ticketRouteRepo) Stats(context.Context, ticket.TicketActor) (*ticket.Ti
 	}
 	return &ticket.TicketStats{Total: 1, Open: 1, Unread: 1, CanCreate: false}, nil
 }
+func (r *ticketRouteRepo) StatsWithFilter(ctx context.Context, actor ticket.TicketActor, filter ticket.TicketStatsFilter) (*ticket.TicketStats, error) {
+	r.statsFilter = filter
+	return r.Stats(ctx, actor)
+}
 func (r *ticketRouteRepo) Detail(_ context.Context, a ticket.TicketActor, id, before int64) (*ticket.TicketDetail, error) {
 	if id != 10 || (!a.Admin && a.UserID != 7) {
 		return nil, ticket.ErrTicketNotFound
 	}
-	return &ticket.TicketDetail{Ticket: &ticket.Ticket{ID: 10, UserID: 7, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}, Messages: []ticket.TicketMessage{}, Requester: &ticket.TicketRequester{ID: 7, Username: "requester", Email: "requester@example.test", Balance: 12.5}}, nil
+	return &ticket.TicketDetail{Ticket: &ticket.Ticket{ID: 10, UserID: 7, SubsiteID: r.subsiteID, Contact: "contact", UserName: "requester", UserEmail: "requester@example.test"}, Messages: []ticket.TicketMessage{}, Requester: &ticket.TicketRequester{ID: 7, Username: "requester", Email: "requester@example.test", Balance: 12.5}}, nil
 }
 func (r *ticketRouteRepo) Create(_ context.Context, _ ticket.TicketActor, in ticket.CreateTicketInput, _ string) (int64, error) {
 	r.created = &in
@@ -465,4 +471,105 @@ func TestTicketRoutesMinBalanceGateHTTPContract(t *testing.T) {
 	// 4. POST /api/v1/tickets/10/replies remains allowed for low-balance users with existing tickets.
 	w = ticketRouteRequest(r, "POST", "/api/v1/tickets/10/replies", token, `{"content":"reply","client_id":"6b7a9b04-1952-491c-ae6d-a2da990d8a8b"}`)
 	require.Equal(t, 200, w.Code, w.Body.String())
+}
+
+type stubTicketRouteSubsiteMetaResolver struct {
+	calls int
+	meta  map[int64]service.AdminSubsiteDisplayMeta
+}
+
+func (s *stubTicketRouteSubsiteMetaResolver) AdminResolveSubsiteDisplayMeta(_ context.Context, _ []int64) map[int64]service.AdminSubsiteDisplayMeta {
+	s.calls++
+	return s.meta
+}
+
+func TestTicketRoutesAdminScopeIsolationAndSubsiteMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	users := &ticketRouteUsers{users: map[int64]*service.User{
+		1: {ID: 1, Role: service.RoleAdmin, Status: service.StatusActive, TokenVersion: 1},
+		7: {ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 100, TokenVersion: 1},
+	}}
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "ticket-tests-only-local-signing-key"
+	cfg.JWT.AccessTokenExpireMinutes = 60
+	auth := service.NewAuthService(nil, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	userService := service.NewUserService(users, nil, nil, nil)
+	repo := &ticketRouteRepo{}
+	tkHandler := handler.NewTicketHandler(service.NewTicketService(repo, users))
+	metaResolver := &stubTicketRouteSubsiteMetaResolver{
+		meta: map[int64]service.AdminSubsiteDisplayMeta{
+			42: {Name: "Alpha Station", Domain: "alpha.example.test"},
+		},
+	}
+	tkHandler.SetSubsiteMetaResolver(metaResolver)
+	h := &handler.Handlers{Admin: &handler.AdminHandlers{}, Ticket: tkHandler}
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	audit := middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() })
+	RegisterUserRoutes(v1, h, middleware.NewJWTAuthMiddleware(auth, userService, nil, nil), audit, nil, nil, nil)
+	RegisterAdminRoutes(v1, h, middleware.NewAdminAuthMiddleware(auth, userService, nil, nil, cfg), audit, middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
+	adminToken, err := auth.GenerateToken(context.Background(), users.users[1])
+	require.NoError(t, err)
+	userToken, err := auth.GenerateToken(context.Background(), users.users[7])
+	require.NoError(t, err)
+
+	// 1. Default admin list & stats strictly default to scope=main and skip subsite meta lookup when no subsite_id is present.
+	w := ticketRouteRequest(r, "GET", "/api/v1/admin/tickets", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, ticket.TicketScopeMain, repo.filter.Scope)
+	require.Nil(t, repo.filter.SubsiteID)
+	require.Equal(t, 0, metaResolver.calls)
+
+	w = ticketRouteRequest(r, "GET", "/api/v1/admin/tickets/stats", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, ticket.TicketScopeMain, repo.statsFilter.Scope)
+	require.Nil(t, repo.statsFilter.SubsiteID)
+
+	// 2. scope=subsite + optional subsite_id enriches subsite_id/subsite_name/subsite_domain on list & detail.
+	subID := int64(42)
+	repo.subsiteID = &subID
+	w = ticketRouteRequest(r, "GET", "/api/v1/admin/tickets?scope=subsite&subsite_id=42", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, ticket.TicketScopeSubsite, repo.filter.Scope)
+	require.NotNil(t, repo.filter.SubsiteID)
+	require.Equal(t, int64(42), *repo.filter.SubsiteID)
+	require.Contains(t, w.Body.String(), `"subsite_id":42`)
+	require.Contains(t, w.Body.String(), `"subsite_name":"Alpha Station"`)
+	require.Contains(t, w.Body.String(), `"subsite_domain":"alpha.example.test"`)
+	require.Equal(t, 1, metaResolver.calls)
+
+	w = ticketRouteRequest(r, "GET", "/api/v1/admin/tickets/10", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"subsite_name":"Alpha Station"`)
+	require.Contains(t, w.Body.String(), `"subsite_domain":"alpha.example.test"`)
+
+	// 3. Stats with scope=subsite&subsite_id=42 and source=subsite alias.
+	w = ticketRouteRequest(r, "GET", "/api/v1/admin/tickets/stats?source=subsite&subsite_id=42", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, ticket.TicketScopeSubsite, repo.statsFilter.Scope)
+	require.NotNil(t, repo.statsFilter.SubsiteID)
+	require.Equal(t, int64(42), *repo.statsFilter.SubsiteID)
+
+	// 4. Invalid scope / subsite_id / conflicting scope=main&subsite_id=42 -> 400.
+	for _, badPath := range []string{
+		"/api/v1/admin/tickets?scope=bogus",
+		"/api/v1/admin/tickets?scope=main&subsite_id=42",
+		"/api/v1/admin/tickets?subsite_id=0",
+		"/api/v1/admin/tickets?subsite_id=abc",
+		"/api/v1/admin/tickets/stats?scope=main&subsite_id=42",
+		"/api/v1/admin/tickets/stats?scope=invalid",
+	} {
+		w = ticketRouteRequest(r, "GET", badPath, adminToken, "")
+		require.Equal(t, 400, w.Code, badPath+" -> "+w.Body.String())
+	}
+
+	// 5. End-user routes strictly strip subsite_id/subsite_name/subsite_domain (zero-trace white-label).
+	for _, userPath := range []string{"/api/v1/tickets", "/api/v1/tickets/10"} {
+		w = ticketRouteRequest(r, "GET", userPath, userToken, "")
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), "subsite_id")
+		require.NotContains(t, w.Body.String(), "subsite_name")
+		require.NotContains(t, w.Body.String(), "subsite_domain")
+		require.NotContains(t, w.Body.String(), "Alpha Station")
+	}
 }

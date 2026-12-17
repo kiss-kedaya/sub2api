@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/google/wire"
 )
 
@@ -232,6 +233,18 @@ func ProvideAdminAnnouncementHandler(
 ) *admin.AnnouncementHandler {
 	h := admin.NewAnnouncementHandler(announcementService)
 	h.SetStepUpDependencies(totpService, userService, settingService)
+	h.SetSubsiteMetaResolver(subsiteConsoleService)
+	return h
+}
+
+// ProvideTicketHandler creates TicketHandler and attaches subsite metadata
+// lookup for super-admin ticket isolation without changing NewTicketHandler's
+// 1-argument constructor used across unit tests.
+func ProvideTicketHandler(
+	ticketService *ticket.TicketService,
+	subsiteConsoleService *service.SubsiteConsoleService,
+) *TicketHandler {
+	h := NewTicketHandler(ticketService)
 	h.SetSubsiteMetaResolver(subsiteConsoleService)
 	return h
 }
@@ -575,7 +588,7 @@ var ProviderSet = wire.NewSet(
 	ProvideRedeemHandler,
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
-	NewTicketHandler,
+	ProvideTicketHandler,
 	NewChannelMonitorV2Handler,
 	NewVendorStatusHandler,
 	NewGroupWatchHandler,

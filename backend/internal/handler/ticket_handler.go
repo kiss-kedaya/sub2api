@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -15,10 +17,104 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type TicketHandler struct{ tickets *ticket.TicketService }
+// ticketSubsiteMetaResolver resolves subsite names & primary domains for super-admin ticket views.
+type ticketSubsiteMetaResolver interface {
+	AdminResolveSubsiteDisplayMeta(ctx context.Context, subsiteIDs []int64) map[int64]service.AdminSubsiteDisplayMeta
+}
+
+type TicketHandler struct {
+	tickets             *ticket.TicketService
+	subsiteMetaResolver ticketSubsiteMetaResolver
+}
 
 func NewTicketHandler(tickets *ticket.TicketService) *TicketHandler {
 	return &TicketHandler{tickets: tickets}
+}
+
+// SetSubsiteMetaResolver attaches an optional subsite metadata resolver for admin ticket views.
+func (h *TicketHandler) SetSubsiteMetaResolver(resolver ticketSubsiteMetaResolver) {
+	if h == nil {
+		return
+	}
+	h.subsiteMetaResolver = resolver
+}
+
+func (h *TicketHandler) enrichAdminTickets(ctx context.Context, items []ticket.Ticket) {
+	if h == nil || h.subsiteMetaResolver == nil || len(items) == 0 {
+		return
+	}
+	subsiteIDs := make([]int64, 0, len(items))
+	for i := range items {
+		if items[i].SubsiteID != nil && *items[i].SubsiteID > 0 {
+			subsiteIDs = append(subsiteIDs, *items[i].SubsiteID)
+		}
+	}
+	if len(subsiteIDs) == 0 {
+		return
+	}
+	meta := h.subsiteMetaResolver.AdminResolveSubsiteDisplayMeta(ctx, subsiteIDs)
+	if len(meta) == 0 {
+		return
+	}
+	for i := range items {
+		if items[i].SubsiteID == nil {
+			continue
+		}
+		if info, ok := meta[*items[i].SubsiteID]; ok {
+			items[i].SubsiteName = info.Name
+			items[i].SubsiteDomain = info.Domain
+		}
+	}
+}
+
+func (h *TicketHandler) enrichAdminTicketDetail(ctx context.Context, detail *ticket.TicketDetail) {
+	if h == nil || h.subsiteMetaResolver == nil || detail == nil || detail.Ticket == nil {
+		return
+	}
+	if detail.Ticket.SubsiteID == nil || *detail.Ticket.SubsiteID <= 0 {
+		return
+	}
+	meta := h.subsiteMetaResolver.AdminResolveSubsiteDisplayMeta(ctx, []int64{*detail.Ticket.SubsiteID})
+	if info, ok := meta[*detail.Ticket.SubsiteID]; ok {
+		detail.Ticket.SubsiteName = info.Name
+		detail.Ticket.SubsiteDomain = info.Domain
+	}
+}
+
+func parseAdminTicketScope(c *gin.Context) (string, *int64, bool) {
+	rawScope := strings.ToLower(strings.TrimSpace(c.Query("scope")))
+	if rawScope == "" {
+		rawScope = strings.ToLower(strings.TrimSpace(c.Query("source")))
+	}
+	var subsiteID *int64
+	if rawSubsiteID := strings.TrimSpace(c.Query("subsite_id")); rawSubsiteID != "" {
+		parsedID, err := strconv.ParseInt(rawSubsiteID, 10, 64)
+		if err != nil || parsedID <= 0 {
+			response.BadRequest(c, "invalid subsite_id parameter")
+			return "", nil, false
+		}
+		subsiteID = &parsedID
+	}
+	switch rawScope {
+	case "":
+		if subsiteID != nil {
+			return ticket.TicketScopeSubsite, subsiteID, true
+		}
+		return ticket.TicketScopeMain, nil, true
+	case ticket.TicketScopeMain:
+		if subsiteID != nil {
+			response.BadRequest(c, "subsite_id cannot be combined with scope=main")
+			return "", nil, false
+		}
+		return ticket.TicketScopeMain, nil, true
+	case ticket.TicketScopeSubsite:
+		return ticket.TicketScopeSubsite, subsiteID, true
+	case ticket.TicketScopeAll:
+		return ticket.TicketScopeAll, subsiteID, true
+	default:
+		response.BadRequest(c, "invalid scope parameter")
+		return "", nil, false
+	}
 }
 
 func ticketActor(c *gin.Context, admin bool) (ticket.TicketActor, bool) {
@@ -62,15 +158,19 @@ func ticketBody(c *gin.Context, body any) bool {
 	return true
 }
 
-func ticketDetailResponse(c *gin.Context, detail *ticket.TicketDetail, err error, admin bool) {
+func (h *TicketHandler) ticketDetailResponse(c *gin.Context, detail *ticket.TicketDetail, err error, admin bool) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	if !admin {
+	if admin {
+		h.enrichAdminTicketDetail(c.Request.Context(), detail)
+	} else {
 		if detail != nil && detail.Ticket != nil {
 			detail.Ticket.UserEmail = ""
 			detail.Ticket.UserName = ""
 			detail.Ticket.SubsiteID = nil
+			detail.Ticket.SubsiteName = ""
+			detail.Ticket.SubsiteDomain = ""
 		}
 		if detail != nil {
 			detail.Requester = nil
@@ -123,15 +223,27 @@ func (h *TicketHandler) list(c *gin.Context, admin bool) {
 	size = response.ClampPageSize(c, size)
 	filter := ticket.TicketFilter{PaginationParams: pagination.PaginationParams{Page: page, PageSize: size},
 		Search: c.Query("search"), Status: c.Query("status"), Priority: c.Query("priority"), Category: c.Query("category"), AssignedTo: c.Query("assigned_to")}
+	if admin {
+		scope, subsiteID, valid := parseAdminTicketScope(c)
+		if !valid {
+			return
+		}
+		filter.Scope = scope
+		filter.SubsiteID = subsiteID
+	}
 	items, total, err := h.tickets.List(c.Request.Context(), actor, filter)
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	if !admin {
+	if admin {
+		h.enrichAdminTickets(c.Request.Context(), items)
+	} else {
 		for i := range items {
 			items[i].UserEmail = ""
 			items[i].UserName = ""
 			items[i].SubsiteID = nil
+			items[i].SubsiteName = ""
+			items[i].SubsiteDomain = ""
 		}
 	}
 	response.Paginated(c, items, total, page, size)
@@ -142,7 +254,16 @@ func (h *TicketHandler) stats(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	stats, err := h.tickets.Stats(c.Request.Context(), actor)
+	var statsFilter ticket.TicketStatsFilter
+	if admin {
+		scope, subsiteID, valid := parseAdminTicketScope(c)
+		if !valid {
+			return
+		}
+		statsFilter.Scope = scope
+		statsFilter.SubsiteID = subsiteID
+	}
+	stats, err := h.tickets.StatsWithFilter(c.Request.Context(), actor, statsFilter)
 	if response.ErrorFrom(c, err) {
 		return
 	}
@@ -168,7 +289,7 @@ func (h *TicketHandler) detail(c *gin.Context, admin bool) {
 		}
 	}
 	detail, err := h.tickets.Detail(c.Request.Context(), actor, id, before)
-	ticketDetailResponse(c, detail, err, admin)
+	h.ticketDetailResponse(c, detail, err, admin)
 }
 
 func (h *TicketHandler) Create(c *gin.Context) {
@@ -181,7 +302,7 @@ func (h *TicketHandler) Create(c *gin.Context) {
 		return
 	}
 	detail, err := h.tickets.Create(c.Request.Context(), actor, in)
-	ticketDetailResponse(c, detail, err, false)
+	h.ticketDetailResponse(c, detail, err, false)
 }
 
 func (h *TicketHandler) AdminCreate(c *gin.Context) {
@@ -194,7 +315,7 @@ func (h *TicketHandler) AdminCreate(c *gin.Context) {
 		return
 	}
 	detail, err := h.tickets.CreateForUser(c.Request.Context(), actor, in)
-	ticketDetailResponse(c, detail, err, true)
+	h.ticketDetailResponse(c, detail, err, true)
 }
 
 func (h *TicketHandler) reply(c *gin.Context, admin bool) {
@@ -211,7 +332,7 @@ func (h *TicketHandler) reply(c *gin.Context, admin bool) {
 		return
 	}
 	detail, err := h.tickets.Reply(c.Request.Context(), actor, id, in)
-	ticketDetailResponse(c, detail, err, admin)
+	h.ticketDetailResponse(c, detail, err, admin)
 }
 
 func (h *TicketHandler) update(c *gin.Context, admin bool) {
@@ -228,7 +349,7 @@ func (h *TicketHandler) update(c *gin.Context, admin bool) {
 		return
 	}
 	detail, err := h.tickets.Update(c.Request.Context(), actor, id, in)
-	ticketDetailResponse(c, detail, err, admin)
+	h.ticketDetailResponse(c, detail, err, admin)
 }
 
 func (h *TicketHandler) markRead(c *gin.Context, admin bool) {

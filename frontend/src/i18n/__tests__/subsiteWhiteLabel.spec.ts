@@ -169,6 +169,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
       'views/user/PaymentView.vue',
       'views/user/UsageView.vue',
       'views/user/ChannelStatusV3View.vue',
+      'views/TicketsView.vue',
     ]
 
     const forbiddenTargets: Array<{ label: string; pattern: RegExp }> = [
@@ -242,6 +243,21 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
       }
     }
     expect(visited.size).toBeGreaterThan(10)
+  })
+
+  it('keeps end-user TicketsView, useTicketWorkspace, and tickets.css free of subsite/admin-scope strings', () => {
+    const srcDir = resolve(__dirname, '../..')
+    const userTicketFiles = [
+      'views/TicketsView.vue',
+      'composables/useTicketWorkspace.ts',
+      'styles/tickets.css',
+    ]
+    for (const rel of userTicketFiles) {
+      const content = readFileSync(join(srcDir, rel), 'utf8')
+      expect(content, `${rel} must not contain subsite or admin.tickets terms`).not.toMatch(
+        /subsite|admin\.tickets|分站|主站/i,
+      )
+    }
   })
 
   it('never writes sub2api* browser storage keys anywhere in frontend/src', () => {

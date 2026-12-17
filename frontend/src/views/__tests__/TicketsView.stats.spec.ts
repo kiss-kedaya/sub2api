@@ -191,16 +191,19 @@ describe('TicketsView requester statistics availability', () => {
 
   it('enforces semantic tokens on proactive picker, reduced-motion spinners, and 16px mobile inputs', () => {
     const source = readFileSync(resolve(__dirname, '../TicketsView.vue'), 'utf8')
+    const adminSource = readFileSync(resolve(__dirname, '../admin/AdminTicketsView.vue'), 'utf8')
+    const combined = `${source}\n${adminSource}`
     expect(source).not.toMatch(/\b(?:text|bg|border)-(?:gray|dark)-/)
-    expect(source).toContain('divide-default')
-    expect(source).toContain('hover:bg-elevated')
-    expect(source).toContain('text-success')
-    expect(source).toContain('overscroll-contain')
-    const spinMatches = source.match(/animate-spin/g) || []
+    expect(adminSource).not.toMatch(/\b(?:text|bg|border)-(?:gray|dark)-/)
+    expect(combined).toContain('divide-default')
+    expect(combined).toContain('hover:bg-elevated')
+    expect(combined).toContain('text-success')
+    expect(combined).toContain('overscroll-contain')
+    const spinMatches = combined.match(/animate-spin/g) || []
     expect(spinMatches).toHaveLength(5)
-    const guardedMatches = source.match(/animate-spin motion-reduce:animate-none/g) || []
+    const guardedMatches = combined.match(/animate-spin motion-reduce:animate-none/g) || []
     expect(guardedMatches).toHaveLength(5)
-    expect(source).toContain('@media (pointer: coarse), (max-width: 767px)')
-    expect(source).toContain('font-size: 16px;')
+    expect(combined).toContain('@media (pointer: coarse), (max-width: 767px)')
+    expect(combined).toContain('font-size: 16px;')
   })
 })
