@@ -26,6 +26,7 @@ import (
 //
 // The refund pipeline is organized into cohesive stage files:
 //   - payment_refund.go:          shared provider resolution, request/reject lifecycle, audit/meta helpers
+//   - payment_refund_hold.go:     atomic users.balance <-> users.frozen_balance hold/release/settle & unsettled settlement checks
 //   - payment_refund_prepare.go:  REPEATABLE READ snapshot, refund planning, settled history & subscription-day math
 //   - payment_refund_execute.go:  CAS order claiming, REFUND_ATTEMPT idempotency, LedgerService debit, gateway dispatch
 //   - payment_refund_rollback.go: rollback markers, audited AdjustBalance restore via LedgerService, status recovery
@@ -334,20 +335,25 @@ func roundOrderAmountForCurrency(amount float64, currency string) float64 {
 // --- Refund Request / Reject Lifecycle & Metadata Hydration ---
 
 func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reason string) error {
+	if s == nil || s.entClient == nil {
+		return ErrServiceUnavailable
+	}
 	o, err := s.validateRefundRequest(ctx, oid, uid)
 	if err != nil {
 		return err
 	}
-	u, err := s.userRepo.GetByID(ctx, o.UserID)
-	if err != nil {
-		return fmt.Errorf("get user: %w", err)
-	}
-	if u.Balance < o.Amount {
-		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
-	}
 	nr := strings.TrimSpace(reason)
 	now := time.Now().UTC()
 	by := fmt.Sprintf("%d", uid)
+
+	// Dekker in-flight balance fence: install fence and verify zero active gateway
+	// concurrency slots before freezing balance; defer releases strictly AFTER
+	// tx.Commit() and post-commit Redis balance sync.
+	releaseFence, err := s.acquireRefundInflightBalanceFence(ctx, o.UserID)
+	if err != nil {
+		return err
+	}
+	defer releaseFence()
 
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -361,21 +367,38 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	c, err := paymentExecRowsAffected(
-		txCtx, tx,
-		`UPDATE payment_orders
-		 SET status = $1, refund_requested_at = $2, refund_request_reason = $3,
-		     refund_requested_by = $4, refund_amount = $5, updated_at = $6
-		 WHERE id = $7 AND user_id = $8 AND status = $9 AND order_type = $10`,
-		OrderStatusRefundRequested, now, nr, by, o.Amount, now,
-		oid, uid, OrderStatusCompleted, payment.OrderTypeBalance,
-	)
+	// Lock 1: users(id) FOR UPDATE BEFORE payment_orders to preserve the global
+	// users -> payment_orders lock order shared with CreateInvoiceRequestAtomic
+	// and refund finalizers (preventing AB-BA deadlocks on PostgreSQL).
+	userState, err := lockUserBalanceForRefundHoldTx(txCtx, tx.Client(), o.UserID)
 	if err != nil {
-		return fmt.Errorf("update: %w", err)
+		return fmt.Errorf("lock user for refund request: %w", err)
 	}
-	if c == 0 {
+	if !userState.Found || userState.Deleted {
+		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+	}
+	if userState.BalanceDisabled {
+		return ErrBalanceDisabled
+	}
+
+	// Lock 2: payment_orders(id) FOR UPDATE.
+	lockedOrder, err := getPaymentOrderForUpdate(txCtx, tx, oid)
+	if err != nil {
+		if IsPaymentSQLNotFound(err) {
+			return infraerrors.NotFound("NOT_FOUND", "order not found")
+		}
+		return fmt.Errorf("lock order for refund request: %w", err)
+	}
+	if lockedOrder.UserID != uid {
+		return infraerrors.Forbidden("FORBIDDEN", "no permission")
+	}
+	if lockedOrder.OrderType != payment.OrderTypeBalance {
+		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance orders can request refund")
+	}
+	if lockedOrder.Status != OrderStatusCompleted {
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
+
 	// Post-lock re-check closes the TOCTOU window between RequestRefund and CreateInvoiceRequestAtomic,
 	// reusing the current transaction connection to avoid borrowing a second DB pool slot.
 	if s.invoiceChecker != nil {
@@ -388,13 +411,75 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		}
 	}
 
+	unresolvedAttempt, hasUnresolvedAttempt, unresolvedErr := findUnresolvedRefundAttemptWithClient(txCtx, tx.Client(), oid)
+	if unresolvedErr != nil {
+		return infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund attempt history").WithCause(unresolvedErr)
+	}
+	if hasUnresolvedAttempt {
+		msg := "an unresolved gateway refund attempt exists for this order; reconcile with the payment provider before submitting a new refund request"
+		if unresolvedAttempt.RefundAmount > 0 {
+			msg = fmt.Sprintf("an unresolved gateway refund attempt for %.2f exists for this order; reconcile with the payment provider before submitting a new refund request", unresolvedAttempt.RefundAmount)
+		}
+		return infraerrors.Conflict("REFUND_UNRESOLVED_GATEWAY_ATTEMPT", msg)
+	}
+	if _, hasRollbackMarker, markerErr := s.activeRefundRollbackMarkerWithClient(txCtx, tx.Client(), oid); markerErr != nil {
+		return infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund rollback state").WithCause(markerErr)
+	} else if hasRollbackMarker {
+		return infraerrors.Conflict(
+			"REFUND_UNRESOLVED_GATEWAY_ATTEMPT",
+			"a previous refund attempt still holds an unconsumed deduction rollback marker; reconcile with the payment provider before submitting a new refund request",
+		)
+	}
+
+	holdDec := normalizeRefundHoldDecimal(lockedOrder.Amount)
+	if !holdDec.IsPositive() {
+		return infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
+	}
+	if err := ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(txCtx, tx.Client(), uid); err != nil {
+		return err
+	}
+	unsettledDec, err := sumUnsettledPersonalSettlementsForRefundTx(txCtx, tx.Client(), uid)
+	if err != nil {
+		return fmt.Errorf("check unsettled personal settlements for refund: %w", err)
+	}
+	availableDec := userState.Balance.Sub(unsettledDec).Truncate(8)
+	if availableDec.LessThan(holdDec) || userState.Balance.LessThan(holdDec) {
+		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+	}
+
+	frozen, err := freezeUserBalanceForRefundTx(txCtx, tx.Client(), uid, holdDec, true)
+	if err != nil {
+		return err
+	}
+	if !frozen {
+		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+	}
+	holdAmt, _ := holdDec.Float64()
+
+	c, err := paymentExecRowsAffected(
+		txCtx, tx,
+		`UPDATE payment_orders
+		 SET status = $1, refund_requested_at = $2, refund_request_reason = $3,
+		     refund_requested_by = $4, refund_amount = $5, updated_at = $6
+		 WHERE id = $7 AND user_id = $8 AND status = $9 AND order_type = $10`,
+		OrderStatusRefundRequested, now, nr, by, lockedOrder.Amount, now,
+		oid, uid, OrderStatusCompleted, payment.OrderTypeBalance,
+	)
+	if err != nil {
+		return fmt.Errorf("update: %w", err)
+	}
+	if c == 0 {
+		return infraerrors.Conflict("CONFLICT", "order status changed")
+	}
+
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d:%d", uid, now.UnixNano()))
 	if err != nil {
 		return fmt.Errorf("resolve refund request audit action: %w", err)
 	}
 	auditPayload, err := json.Marshal(map[string]any{
-		"amount":              o.Amount,
-		"requestedAmount":     o.Amount,
+		"amount":              lockedOrder.Amount,
+		"requestedAmount":     lockedOrder.Amount,
+		"heldBalanceAmount":   holdAmt,
 		"priorRefundedAmount": 0.0,
 		"priorStatus":         OrderStatusCompleted,
 		"reason":              nr,
@@ -415,6 +500,10 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		return fmt.Errorf("commit refund request: %w", err)
 	}
 	committed = true
+	if holdAmt > 0 {
+		s.ledger().SyncCommittedBalance(ctx, uid, newLiveBalanceAdjustmentEventID("payment-refund-request-hold"), -holdAmt)
+		s.notifyUserBalanceChanged(uid)
+	}
 	return nil
 }
 
@@ -425,6 +514,9 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 	}
 	if o.UserID != uid {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission")
+	}
+	if o.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("USER_REFUND_DISABLED", "refund is not available for this order")
 	}
 	if o.OrderType != payment.OrderTypeBalance {
 		return nil, infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance orders can request refund")
@@ -457,6 +549,7 @@ type activeRefundRequestAudit struct {
 	Action              string
 	IdempotencyKey      string
 	RequestedAmount     float64
+	HeldBalanceAmount   float64
 	PriorRefundedAmount float64
 	PriorStatus         string
 	SubsiteID           int64
@@ -491,6 +584,7 @@ func latestActiveRefundRequestAuditWithClient(ctx context.Context, client *dbent
 	var detail struct {
 		Amount              float64 `json:"amount"`
 		RequestedAmount     float64 `json:"requestedAmount"`
+		HeldBalanceAmount   float64 `json:"heldBalanceAmount"`
 		PriorRefundedAmount float64 `json:"priorRefundedAmount"`
 		PriorStatus         string  `json:"priorStatus"`
 		Reason              string  `json:"reason"`
@@ -511,6 +605,7 @@ func latestActiveRefundRequestAuditWithClient(ctx context.Context, client *dbent
 		Action:              entry.Action,
 		IdempotencyKey:      strings.TrimSpace(detail.IdempotencyKey),
 		RequestedAmount:     reqAmt,
+		HeldBalanceAmount:   normalizeRefundHoldAmount(detail.HeldBalanceAmount),
 		PriorRefundedAmount: prior,
 		PriorStatus:         strings.TrimSpace(detail.PriorStatus),
 		SubsiteID:           detail.SubsiteID,
@@ -551,6 +646,44 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
 	}
 
+	// Pre-transaction read verifies tenant scoping and resolves immutable user_id
+	// so the transaction can acquire locks in the canonical users -> payment_orders
+	// order without ever locking a foreign tenant's user row.
+	preOrder, err := GetPaymentOrderByID(ctx, s.entClient, orderID)
+	if err != nil {
+		if IsPaymentSQLNotFound(err) {
+			return nil, ErrSubsiteOrderNotFound
+		}
+		return nil, fmt.Errorf("load order for refund request: %w", err)
+	}
+	if preOrder.SubsiteID == nil || *preOrder.SubsiteID != subsiteID || preOrder.UserID == ownerUserID {
+		return nil, ErrSubsiteOrderNotFound
+	}
+	if preOrder.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+	}
+	if preOrder.Status != OrderStatusRefundRequested {
+		inst, instErr := s.getRefundOrderProviderInstance(ctx, preOrder)
+		if instErr != nil {
+			slog.Warn("subsite refund request: provider instance lookup failed", "orderID", orderID, "error", instErr)
+			return nil, infraerrors.InternalServer("PROVIDER_LOOKUP_FAILED", "failed to look up payment provider for this order")
+		}
+		if inst == nil || !inst.RefundEnabled {
+			return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+		}
+	}
+
+	if preOrder.OrderType == payment.OrderTypeBalance {
+		// Dekker in-flight balance fence: block concurrent gateway admissions
+		// and verify zero active concurrency slots before freezing balance;
+		// defer releases strictly AFTER tx.Commit() and Redis balance sync.
+		releaseFence, fenceErr := s.acquireRefundInflightBalanceFence(ctx, preOrder.UserID)
+		if fenceErr != nil {
+			return nil, fenceErr
+		}
+		defer releaseFence()
+	}
+
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin subsite refund request: %w", err)
@@ -563,6 +696,13 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
+	// Lock 1: users(id) FOR UPDATE BEFORE payment_orders (global lock order).
+	userState, err := lockUserBalanceForRefundHoldTx(txCtx, tx.Client(), preOrder.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("lock user for subsite refund request: %w", err)
+	}
+
+	// Lock 2: payment_orders(id) FOR UPDATE.
 	o, err := getPaymentOrderForUpdate(txCtx, tx, orderID)
 	if err != nil {
 		if IsPaymentSQLNotFound(err) {
@@ -570,8 +710,11 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		}
 		return nil, fmt.Errorf("load order for refund request: %w", err)
 	}
-	if o.SubsiteID == nil || *o.SubsiteID != subsiteID || o.UserID == ownerUserID {
+	if o.SubsiteID == nil || *o.SubsiteID != subsiteID || o.UserID == ownerUserID || o.UserID != preOrder.UserID {
 		return nil, ErrSubsiteOrderNotFound
+	}
+	if o.PaymentType == payment.TypeCrypto {
+		return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
 	}
 
 	currency := PaymentOrderCurrency(o)
@@ -636,6 +779,15 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if o.Status != OrderStatusCompleted && o.Status != OrderStatusPartiallyRefunded {
 		return nil, infraerrors.Conflict("REFUND_STATUS_NOT_ELIGIBLE", "order status is not eligible for refund request")
 	}
+	if s.invoiceChecker != nil {
+		hasInv, invErr := hasActiveInvoiceForOrderInTx(txCtx, tx, orderID)
+		if invErr != nil {
+			return nil, fmt.Errorf("check active invoice for subsite refund: %w", invErr)
+		}
+		if hasInv {
+			return nil, invoice.ErrInvoiceOrderHasActive
+		}
+	}
 
 	// Reject new refund requests while an earlier gateway attempt has an
 	// unresolved/ambiguous outcome or an unconsumed deduction rollback marker,
@@ -680,6 +832,39 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		}
 	}
 
+	var holdAmt float64
+	if o.OrderType == payment.OrderTypeBalance {
+		holdDec := normalizeRefundHoldDecimal(requestedAmount)
+		if !holdDec.IsPositive() {
+			return nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
+		}
+		if !userState.Found || userState.Deleted {
+			return nil, infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		}
+		if asyncErr := ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(txCtx, tx.Client(), o.UserID); asyncErr != nil {
+			return nil, asyncErr
+		}
+		unsettledDec, unsettledErr := sumUnsettledPersonalSettlementsForRefundTx(txCtx, tx.Client(), o.UserID)
+		if unsettledErr != nil {
+			return nil, fmt.Errorf("check unsettled personal settlements for subsite refund: %w", unsettledErr)
+		}
+		availableDec := userState.Balance.Sub(unsettledDec).Truncate(8)
+		if availableDec.LessThan(holdDec) || userState.Balance.LessThan(holdDec) {
+			return nil, infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		}
+		// Subsite owners may intentionally disable customer balance before
+		// submitting a refund request on the customer's behalf, so allow
+		// freezing even when users.balance_disabled is true.
+		frozen, freezeErr := freezeUserBalanceForRefundTx(txCtx, tx.Client(), o.UserID, holdDec, false)
+		if freezeErr != nil {
+			return nil, freezeErr
+		}
+		if !frozen {
+			return nil, infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		}
+		holdAmt, _ = holdDec.Float64()
+	}
+
 	now := time.Now().UTC()
 	affected, err := paymentExecRowsAffected(
 		txCtx, tx,
@@ -701,7 +886,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if err != nil {
 		return nil, fmt.Errorf("resolve refund request audit action: %w", err)
 	}
-	auditPayload, err := json.Marshal(map[string]any{
+	auditMap := map[string]any{
 		"amount":              requestedAmount,
 		"requestedAmount":     requestedAmount,
 		"priorRefundedAmount": priorRefunded,
@@ -709,7 +894,11 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		"reason":              cleanReason,
 		"idempotencyKey":      cleanKey,
 		"subsiteId":           subsiteID,
-	})
+	}
+	if holdAmt > 0 {
+		auditMap["heldBalanceAmount"] = holdAmt
+	}
+	auditPayload, err := json.Marshal(auditMap)
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund request audit: %w", err)
 	}
@@ -732,6 +921,10 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		return nil, fmt.Errorf("commit subsite refund request: %w", err)
 	}
 	committed = true
+	if holdAmt > 0 {
+		s.ledger().SyncCommittedBalance(ctx, o.UserID, newLiveBalanceAdjustmentEventID("payment-subsite-refund-request-hold"), -holdAmt)
+		s.notifyUserBalanceChanged(o.UserID)
+	}
 	return &SubsiteRefundRequestOutcome{
 		Order:            updatedOrder,
 		IdempotentReplay: false,
@@ -741,9 +934,11 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 
 // RejectRefundResult is returned by PaymentService.RejectRefundRequest.
 type RejectRefundResult struct {
+	UserID               int64     `json:"-"`
 	OrderID              int64     `json:"order_id"`
 	RestoredStatus       string    `json:"restored_status"`
 	RestoredRefundAmount float64   `json:"restored_refund_amount"`
+	ReleasedHeldBalance  float64   `json:"released_held_balance,omitempty"`
 	RejectedAt           time.Time `json:"rejected_at"`
 	Reason               string    `json:"reason"`
 }
@@ -769,6 +964,16 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "reject reason is required")
 	}
 
+	// Pre-transaction lookup resolves immutable user_id so the transaction locks
+	// users -> payment_orders in canonical global lock order.
+	preOrder, err := GetPaymentOrderByID(ctx, s.entClient, oid)
+	if err != nil {
+		if IsPaymentSQLNotFound(err) {
+			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+		}
+		return nil, fmt.Errorf("load order for reject: %w", err)
+	}
+
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin reject refund request: %w", err)
@@ -781,6 +986,12 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
+	// Lock 1: users(id) FOR UPDATE BEFORE payment_orders.
+	if _, err := lockUserBalanceForRefundHoldTx(txCtx, tx.Client(), preOrder.UserID); err != nil {
+		return nil, fmt.Errorf("lock user for reject refund: %w", err)
+	}
+
+	// Lock 2: payment_orders(id) FOR UPDATE.
 	o, err := getPaymentOrderForUpdate(txCtx, tx, oid)
 	if err != nil {
 		if IsPaymentSQLNotFound(err) {
@@ -826,12 +1037,18 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		)
 	}
 
-	var expectedActiveAuditID int64
+	var (
+		expectedActiveAuditID int64
+		heldDec               decimal.Decimal
+	)
 	rawPrior := settled.SettledAmount
 	if activeReq != nil {
 		expectedActiveAuditID = activeReq.AuditID
 		if activeReq.PriorRefundedAmount > rawPrior {
 			rawPrior = activeReq.PriorRefundedAmount
+		}
+		if o.OrderType == payment.OrderTypeBalance && activeReq.HeldBalanceAmount > 0 {
+			heldDec = normalizeRefundHoldDecimal(activeReq.HeldBalanceAmount)
 		}
 	}
 	currency := PaymentOrderCurrency(o)
@@ -888,6 +1105,14 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, infraerrors.Conflict("CONFLICT", "refund request changed")
 	}
 
+	var releasedHeld float64
+	if heldDec.IsPositive() {
+		if err := releaseUserHeldBalanceForRefundTx(txCtx, tx.Client(), o.UserID, heldDec); err != nil {
+			return nil, fmt.Errorf("release held balance on reject: %w", err)
+		}
+		releasedHeld, _ = heldDec.Float64()
+	}
+
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REJECTED", fmt.Sprintf("reject:%d:%d", adminID, now.UnixNano()))
 	if err != nil {
 		return nil, fmt.Errorf("resolve reject audit action: %w", err)
@@ -898,6 +1123,9 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		"restoredStatus":      restoredStatus,
 		"reason":              cleanReason,
 		"adminId":             adminID,
+	}
+	if releasedHeld > 0 {
+		auditDetail["releasedHeldBalance"] = releasedHeld
 	}
 	if expectedActiveAuditID > 0 {
 		auditDetail["rejectedRequestAuditId"] = expectedActiveAuditID
@@ -920,10 +1148,16 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, fmt.Errorf("commit reject refund request: %w", err)
 	}
 	committed = true
+	if releasedHeld > 0 {
+		s.ledger().SyncCommittedBalance(ctx, o.UserID, newLiveBalanceAdjustmentEventID("payment-refund-reject-release"), releasedHeld)
+		s.notifyUserBalanceChanged(o.UserID)
+	}
 	return &RejectRefundResult{
+		UserID:               o.UserID,
 		OrderID:              oid,
 		RestoredStatus:       restoredStatus,
 		RestoredRefundAmount: priorRefunded,
+		ReleasedHeldBalance:  releasedHeld,
 		RejectedAt:           now,
 		Reason:               cleanReason,
 	}, nil
@@ -937,6 +1171,7 @@ type PaymentOrderRefundMeta struct {
 	RefundRejectedAt     *time.Time `json:"refund_rejected_at,omitempty"`
 	RefundRejectReason   *string    `json:"refund_reject_reason,omitempty"`
 	ActiveRequestAuditID int64      `json:"active_refund_request_audit_id,omitempty"`
+	HeldBalanceAmount    float64    `json:"held_balance_amount,omitempty"`
 }
 
 // BuildOrderRefundMetaFromAuditLogs computes PaymentOrderRefundMeta for a single order.
@@ -958,20 +1193,27 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 	})
 
 	var (
-		sumSettled           float64
-		maxCumulative        float64
-		activeRequestPrior   float64
-		activeRequestAuditID int64
-		decision             string
-		rejectedAt           *time.Time
-		rejectReason         *string
+		sumSettled            float64
+		maxCumulative         float64
+		activeRequestPrior    float64
+		activeRequestAuditID  int64
+		heldBalanceAmount     float64
+		decision              string
+		rejectedAt            *time.Time
+		rejectReason          *string
+		latestMarkerEntry     *PaymentAuditLog
+		maxSettledOrPendingID int64
 	)
+	consumedMarkers := make(map[string]struct{})
+	settledAttempts := make(map[string]struct{})
 	for _, entry := range ordered {
 		switch {
 		case isRefundActionFamily(entry.Action, "REFUND_SUCCESS"):
 			var detail struct {
 				RefundAmount           float64 `json:"refundAmount"`
 				CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+				AttemptID              string  `json:"attemptID"`
+				ConsumedRollbackMarker string  `json:"consumedRollbackMarker"`
 			}
 			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
 				if detail.RefundAmount > 0 {
@@ -980,9 +1222,47 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 				if detail.CumulativeRefundAmount > maxCumulative {
 					maxCumulative = detail.CumulativeRefundAmount
 				}
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+				if aid := strings.TrimSpace(detail.AttemptID); aid != "" {
+					settledAttempts[aid] = struct{}{}
+				}
+			}
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
 			}
 			if decision == "" {
 				decision = "approved"
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_PENDING"):
+			var detail struct {
+				AttemptID              string `json:"attemptID"`
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+				if aid := strings.TrimSpace(detail.AttemptID); aid != "" {
+					settledAttempts[aid] = struct{}{}
+				}
+			}
+			if entry.ID > maxSettledOrPendingID {
+				maxSettledOrPendingID = entry.ID
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_GATEWAY_FAILED"), isRefundActionFamily(entry.Action, "REFUND_FAILED"):
+			var detail struct {
+				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+			}
+			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
+					consumedMarkers[cm] = struct{}{}
+				}
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_ROLLBACK_FAILED"):
+			if latestMarkerEntry == nil {
+				latestMarkerEntry = entry
 			}
 		case isRefundActionFamily(entry.Action, "REFUND_REQUESTED"):
 			if decision == "" {
@@ -990,12 +1270,17 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 				activeRequestAuditID = entry.ID
 				var detail struct {
 					PriorRefundedAmount float64 `json:"priorRefundedAmount"`
+					HeldBalanceAmount   float64 `json:"heldBalanceAmount"`
 				}
-				if json.Unmarshal([]byte(entry.Detail), &detail) == nil &&
-					!math.IsNaN(detail.PriorRefundedAmount) &&
-					!math.IsInf(detail.PriorRefundedAmount, 0) &&
-					detail.PriorRefundedAmount > activeRequestPrior {
-					activeRequestPrior = detail.PriorRefundedAmount
+				if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+					if !math.IsNaN(detail.PriorRefundedAmount) &&
+						!math.IsInf(detail.PriorRefundedAmount, 0) &&
+						detail.PriorRefundedAmount > activeRequestPrior {
+						activeRequestPrior = detail.PriorRefundedAmount
+					}
+					if order.OrderType == payment.OrderTypeBalance {
+						heldBalanceAmount = normalizeRefundHoldAmount(detail.HeldBalanceAmount)
+					}
 				}
 			}
 		case isRefundActionFamily(entry.Action, "REFUND_REJECTED"):
@@ -1029,6 +1314,26 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 		rejectReason = nil
 	} else {
 		activeRequestAuditID = 0
+		heldBalanceAmount = 0
+		if order.Status == OrderStatusRefundFailed &&
+			order.OrderType == payment.OrderTypeBalance &&
+			latestMarkerEntry != nil {
+			if _, consumed := consumedMarkers[latestMarkerEntry.Action]; !consumed {
+				var marker refundRollbackMarker
+				if json.Unmarshal([]byte(latestMarkerEntry.Detail), &marker) == nil {
+					marker.AttemptID = strings.TrimSpace(marker.AttemptID)
+					settledAlready := false
+					if marker.AttemptID != "" {
+						_, settledAlready = settledAttempts[marker.AttemptID]
+					} else if maxSettledOrPendingID > latestMarkerEntry.ID {
+						settledAlready = true
+					}
+					if !settledAlready && marker.HeldBalanceAmount > 0 {
+						heldBalanceAmount = normalizeRefundHoldAmount(marker.HeldBalanceAmount)
+					}
+				}
+			}
+		}
 		if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
 			decision = "approved"
 		}
@@ -1043,6 +1348,7 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 		RefundRejectedAt:     rejectedAt,
 		RefundRejectReason:   rejectReason,
 		ActiveRequestAuditID: activeRequestAuditID,
+		HeldBalanceAmount:    heldBalanceAmount,
 	}
 }
 
@@ -1065,7 +1371,16 @@ func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*Paym
 	for _, idStr := range orderIDStrs {
 		args = append(args, idStr)
 	}
-	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(len(args)+1, "REFUND_REQUESTED", "REFUND_REJECTED", "REFUND_SUCCESS")
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(
+		len(args)+1,
+		"REFUND_REQUESTED",
+		"REFUND_REJECTED",
+		"REFUND_SUCCESS",
+		"REFUND_ROLLBACK_FAILED",
+		"REFUND_PENDING",
+		"REFUND_GATEWAY_FAILED",
+		"REFUND_FAILED",
+	)
 	args = append(args, actionArgs...)
 	entries, err := queryPaymentAuditLogRows(
 		ctx, s.entClient,

@@ -157,6 +157,20 @@
           </UInput>
         </UFormField>
 
+        <UAlert
+          v-if="requestBalanceInsufficient"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-ban"
+          :description="
+            t('subsiteAdmin.finance.ordersRefundRequestBalanceInsufficient', {
+              required: formatSubsiteUsd(requestForm.amount),
+              available: formatSubsiteUsd(requestUserBalance ?? 0),
+            })
+          "
+          data-testid="refund-request-insufficient-balance-alert"
+        />
+
         <UFormField :label="t('subsiteAdmin.finance.ordersRefundRequestReason')" required>
           <UTextarea
             v-model="requestForm.reason"
@@ -282,8 +296,16 @@ function generateIdempotencyKey(): string {
 
 const requestAlreadySettled = computed(() => settledRefundAmount(requestTargetOrder.value))
 const requestMaxRefundable = computed(() => remainingRefundable(requestTargetOrder.value))
+const requestBalanceInsufficient = computed(() => {
+  const order = requestTargetOrder.value
+  if (!order || order.order_type !== 'balance' || requestUserBalance.value == null) return false
+  const amt = Number(requestForm.amount)
+  if (!Number.isFinite(amt) || amt <= 0) return false
+  return amt > requestUserBalance.value + 1e-6
+})
 const requestSubmitDisabled = computed(() => {
   if (props.readOnly || requestSubmitting.value || requestMaxRefundable.value <= 0) return true
+  if (requestBalanceInsufficient.value) return true
   const amt = Number(requestForm.amount)
   if (!Number.isFinite(amt) || amt <= 0 || amt > requestMaxRefundable.value + 1e-6) return true
   return !requestForm.reason.trim()

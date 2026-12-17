@@ -1842,6 +1842,8 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	})
 
 	t.Run("Finding 1: stale rejected key A cannot replay active request B", func(t *testing.T) {
+		_, err = client.ExecContext(ctx, `UPDATE users SET balance = $1, frozen_balance = 0, updated_at = $2 WHERE id = $3`, 100, time.Now().UTC(), user.ID)
+		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             user.ID,
 			UserEmail:          user.Email,
@@ -1890,6 +1892,8 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 	})
 
 	t.Run("Finding 2: preserve legacy PARTIALLY_REFUNDED baseline across reject and approve without REFUND_SUCCESS audit", func(t *testing.T) {
+		_, err = client.ExecContext(ctx, `UPDATE users SET balance = $1, frozen_balance = 0, updated_at = $2 WHERE id = $3`, 100, time.Now().UTC(), user.ID)
+		require.NoError(t, err)
 		order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
 			UserID:             user.ID,
 			UserEmail:          user.Email,
@@ -2295,26 +2299,176 @@ func (t *postgresLockSpyTx) Rollback() error { return nil }
 func TestPaymentRefund_RejectAndSubsiteRequestLockOrderForUpdateOnPostgres(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("SubmitSubsiteRefundRequest locks payment_orders FOR UPDATE", func(t *testing.T) {
-		drv := &postgresLockSpyDriver{}
-		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
-		_, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, 42, 20, "reason", "key-lock-1")
+	newPostgresLockOrderClient := func(t *testing.T, orderID, userID, subsiteID int64, status string) (*dbent.Client, *[]string) {
+		t.Helper()
+		var (
+			mu        sync.Mutex
+			txQueries []string
+		)
+		// Use a real in-memory SQLite DB to answer the pre-transaction read-only
+		// order lookup while presenting a PostgreSQL dialect and intercepting
+		// transaction-scoped queries to verify exact users -> payment_orders lock order.
+		dbName := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()), time.Now().UnixNano())
+		sqlDB, err := stdsql.Open("sqlite", dbName)
+		require.NoError(t, err)
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		sqliteClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, sqlDB))))
+		t.Cleanup(func() { _ = sqliteClient.Close() })
+		require.NoError(t, EnsurePaymentSQLiteTables(ctx, sqlDB))
+
+		_, err = CreateUserSQL(ctx, sqliteClient, &User{
+			Email:        fmt.Sprintf("pg-lock-%d@example.com", orderID),
+			PasswordHash: "hash",
+			Username:     "pg-lock",
+			SubsiteID:    UserPtr[int64](subsiteID),
+			Balance:      100,
+		})
+		require.NoError(t, err)
+		var actualUID int64
+		rows, err := sqlDB.QueryContext(ctx, `SELECT id FROM users ORDER BY id DESC LIMIT 1`)
+		require.NoError(t, err)
+		require.True(t, rows.Next())
+		require.NoError(t, rows.Scan(&actualUID))
+		require.NoError(t, rows.Close())
+		_ = userID
+
+		inst, err := CreatePaymentProviderInstance(ctx, sqliteClient, &PaymentProviderInstance{
+			ProviderKey:     payment.TypeStripe,
+			Name:            "stripe-pg-lock",
+			Config:          "{}",
+			SupportedTypes:  "stripe",
+			Enabled:         true,
+			AllowUserRefund: true,
+			RefundEnabled:   true,
+		})
+		require.NoError(t, err)
+		now := time.Now().UTC()
+		createdOrder, err := CreatePaymentOrder(ctx, sqliteClient, &PaymentOrder{
+			UserID:             actualUID,
+			UserEmail:          fmt.Sprintf("pg-lock-%d@example.com", orderID),
+			UserName:           "pg-lock",
+			SubsiteID:          testPtr(subsiteID),
+			Amount:             50,
+			PayAmount:          50,
+			FeeRate:            0,
+			RechargeCode:       fmt.Sprintf("PG-LOCK-%d", orderID),
+			OutTradeNo:         fmt.Sprintf("sub2_pg_lock_%d", orderID),
+			PaymentType:        payment.TypeStripe,
+			PaymentTradeNo:     fmt.Sprintf("pi_pg_lock_%d", orderID),
+			OrderType:          payment.OrderTypeBalance,
+			Status:             status,
+			RefundAmount:       0,
+			ExpiresAt:          now.Add(time.Hour),
+			PaidAt:             &now,
+			ClientIP:           "127.0.0.1",
+			SrcHost:            "sub7.example.com",
+			ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+		})
+		require.NoError(t, err)
+		require.Equal(t, orderID, createdOrder.ID)
+
+		drv := &postgresTxOrderSpyDriver{
+			readDriver: dbent.OpenDB(dbent.DialectSQLite, sqlDB),
+			onTxQuery: func(q string) error {
+				mu.Lock()
+				txQueries = append(txQueries, q)
+				n := len(txQueries)
+				mu.Unlock()
+				// Allow Lock 1 (users FOR UPDATE) to return a synthetic row from SQLite
+				// and stop right after capturing Lock 2 (payment_orders FOR UPDATE).
+				if n >= 2 {
+					return errStopAfterLockProbe
+				}
+				return nil
+			},
+		}
+		return dbent.NewClient(dbent.Driver(drv)), &txQueries
+	}
+
+	t.Run("RequestRefund locks users FOR UPDATE then payment_orders FOR UPDATE", func(t *testing.T) {
+		client, txQueries := newPostgresLockOrderClient(t, 1, 1, 7, OrderStatusCompleted)
+		svc := &PaymentService{entClient: client}
+		err := svc.RequestRefund(ctx, 1, 1, "reason")
 		require.ErrorIs(t, err, errStopAfterLockProbe)
-		require.Len(t, drv.queries, 1)
-		require.Contains(t, drv.queries[0], "payment_orders")
-		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
+		require.Len(t, *txQueries, 2)
+		require.Contains(t, (*txQueries)[0], "FROM users")
+		require.Contains(t, strings.ToUpper((*txQueries)[0]), "FOR UPDATE")
+		require.Contains(t, (*txQueries)[1], "payment_orders")
+		require.Contains(t, strings.ToUpper((*txQueries)[1]), "FOR UPDATE")
 	})
 
-	t.Run("RejectRefundRequest locks payment_orders FOR UPDATE", func(t *testing.T) {
-		drv := &postgresLockSpyDriver{}
-		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
-		_, err := svc.RejectRefundRequest(ctx, 42, "reject reason", 1)
+	t.Run("SubmitSubsiteRefundRequest locks users FOR UPDATE then payment_orders FOR UPDATE", func(t *testing.T) {
+		client, txQueries := newPostgresLockOrderClient(t, 1, 1, 7, OrderStatusCompleted)
+		svc := &PaymentService{entClient: client}
+		_, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, 1, 20, "reason", "key-lock-1")
 		require.ErrorIs(t, err, errStopAfterLockProbe)
-		require.Len(t, drv.queries, 1)
-		require.Contains(t, drv.queries[0], "payment_orders")
-		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
+		require.Len(t, *txQueries, 2)
+		require.Contains(t, (*txQueries)[0], "FROM users")
+		require.Contains(t, strings.ToUpper((*txQueries)[0]), "FOR UPDATE")
+		require.Contains(t, (*txQueries)[1], "payment_orders")
+		require.Contains(t, strings.ToUpper((*txQueries)[1]), "FOR UPDATE")
+	})
+
+	t.Run("RejectRefundRequest locks users FOR UPDATE then payment_orders FOR UPDATE", func(t *testing.T) {
+		client, txQueries := newPostgresLockOrderClient(t, 1, 1, 7, OrderStatusRefundRequested)
+		svc := &PaymentService{entClient: client}
+		_, err := svc.RejectRefundRequest(ctx, 1, "reject reason", 1)
+		require.ErrorIs(t, err, errStopAfterLockProbe)
+		require.Len(t, *txQueries, 2)
+		require.Contains(t, (*txQueries)[0], "FROM users")
+		require.Contains(t, strings.ToUpper((*txQueries)[0]), "FOR UPDATE")
+		require.Contains(t, (*txQueries)[1], "payment_orders")
+		require.Contains(t, strings.ToUpper((*txQueries)[1]), "FOR UPDATE")
 	})
 }
+
+type postgresTxOrderSpyDriver struct {
+	readDriver dbent.SQLDriver
+	onTxQuery  func(query string) error
+}
+
+func (d *postgresTxOrderSpyDriver) ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error) {
+	return d.readDriver.ExecContext(ctx, query, args...)
+}
+
+func (d *postgresTxOrderSpyDriver) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
+	return d.readDriver.QueryContext(ctx, query, args...)
+}
+
+func (d *postgresTxOrderSpyDriver) Tx(ctx context.Context) (dbent.SQLTx, error) {
+	return &postgresTxOrderSpyTx{drv: d}, nil
+}
+
+func (d *postgresTxOrderSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) (dbent.SQLTx, error) {
+	return &postgresTxOrderSpyTx{drv: d}, nil
+}
+
+func (d *postgresTxOrderSpyDriver) Close() error    { return nil }
+func (d *postgresTxOrderSpyDriver) Dialect() string { return dbent.DialectPostgres }
+
+type postgresTxOrderSpyTx struct {
+	drv *postgresTxOrderSpyDriver
+}
+
+func (t *postgresTxOrderSpyTx) ExecContext(context.Context, string, ...any) (stdsql.Result, error) {
+	return nil, errStopAfterLockProbe
+}
+
+func (t *postgresTxOrderSpyTx) QueryContext(ctx context.Context, query string, args ...any) (*stdsql.Rows, error) {
+	if err := t.drv.onTxQuery(query); err != nil {
+		return nil, err
+	}
+	// Rewrite Postgres-specific cast/lock syntax on the intercepted Lock 1 query so
+	// SQLite returns the real row and execution proceeds to Lock 2.
+	sqliteQ := strings.ReplaceAll(query, "::text", "")
+	sqliteQ = strings.ReplaceAll(sqliteQ, " FOR UPDATE", "")
+	sqliteQ = strings.ReplaceAll(sqliteQ, " FOR NO KEY UPDATE", "")
+	return t.drv.readDriver.QueryContext(ctx, sqliteQ, args...)
+}
+
+func (t *postgresTxOrderSpyTx) Commit() error   { return nil }
+func (t *postgresTxOrderSpyTx) Rollback() error { return nil }
 
 func TestPaymentRefund_RejectRefundRequestBindsToActiveRequestAudit(t *testing.T) {
 	ctx := context.Background()

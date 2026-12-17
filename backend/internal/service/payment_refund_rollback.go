@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ type refundRollbackMarker struct {
 	RefundAmount        float64 `json:"refundAmount"`
 	GatewayAmount       float64 `json:"gatewayAmount"`
 	BalanceDeducted     float64 `json:"balanceDeducted"`
+	HeldBalanceAmount   float64 `json:"heldBalanceAmount"`
 	SubDaysDeducted     int     `json:"subDaysDeducted"`
 	SubscriptionID      int64   `json:"subscriptionID"`
 	SubscriptionRevoked bool    `json:"subscriptionRevoked"`
@@ -48,6 +50,9 @@ func refundRollbackMarkerMatchesPlan(marker refundRollbackMarker, p *RefundPlan)
 		return true
 	}
 	if marker.BalanceDeducted > 0 && math.Abs(marker.BalanceDeducted-p.BalanceToDeduct) > 1e-8 {
+		return false
+	}
+	if marker.HeldBalanceAmount > 0 && math.Abs(marker.HeldBalanceAmount-p.HeldBalanceAmount) > 1e-8 {
 		return false
 	}
 	if marker.SubDaysDeducted > 0 && marker.SubDaysDeducted != p.SubDaysToDeduct {
@@ -156,14 +161,25 @@ func (s *PaymentService) restoreRevokedSubscriptionForRefund(ctx context.Context
 }
 
 func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr error) bool {
+	return s.rollbackRefundWithOptions(ctx, p, gErr, refundCleanRollbackTargetStatus(p) != OrderStatusRefundRequested)
+}
+
+func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *RefundPlan, gErr error, releaseHeld bool) bool {
 	balToRestore, subDaysToRestore := effectiveRefundDeductions(p)
-	if p.DeductionType == payment.DeductionTypeBalance && balToRestore > 0 {
+	if p.DeductionType != payment.DeductionTypeBalance {
+		balToRestore = 0
+	}
+	var heldToRelease float64
+	if releaseHeld && p != nil && p.Order != nil && p.Order.OrderType == payment.OrderTypeBalance {
+		heldToRelease = normalizeRefundHoldAmount(p.HeldBalanceAmount)
+	}
+	if balToRestore > 0 || heldToRelease > 0 {
 		rbPlan := *p
 		rbPlan.BalanceToDeduct = balToRestore
-		balRes, err := s.restoreRefundBalanceWithAudit(ctx, &rbPlan)
+		balRes, err := s.restoreRefundBalanceAndHoldWithAudit(ctx, &rbPlan, balToRestore, heldToRelease)
 		if err != nil {
-			slog.Error("[CRITICAL] rollback failed", "orderID", p.OrderID, "amount", balToRestore, "error", err)
-			if strings.TrimSpace(p.ConsumedRollbackMarker) == "" {
+			slog.Error("[CRITICAL] rollback failed", "orderID", p.OrderID, "amount", balToRestore, "held", heldToRelease, "error", err)
+			if strings.TrimSpace(p.ConsumedRollbackMarker) == "" || p.BalanceToDeduct > 0 {
 				markerDetail := map[string]any{
 					"gatewayError":        psErrMsg(gErr),
 					"rollbackError":       psErrMsg(err),
@@ -171,6 +187,9 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 					"priorRefundedAmount": refundPlanPriorRefunded(p),
 					"refundAmount":        p.RefundAmount,
 					"gatewayAmount":       p.GatewayAmount,
+				}
+				if heldAmt := normalizeRefundHoldAmount(p.HeldBalanceAmount); heldAmt > 0 {
+					markerDetail["heldBalanceAmount"] = heldAmt
 				}
 				if aid := strings.TrimSpace(p.InstallmentID); aid != "" {
 					markerDetail["attemptID"] = aid
@@ -180,6 +199,9 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 			return false
 		}
 		s.ledger().RunPostCommitSettlement(ctx, balRes.PostCommitSyncStep(s.ledger(), "refund-rollback-balance-sync"))
+		if p != nil && p.Order != nil {
+			s.notifyUserBalanceChanged(p.Order.UserID)
+		}
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubscriptionID > 0 && (p.SubscriptionRevoked || subDaysToRestore > 0) {
 		var rollbackErr error
@@ -217,6 +239,10 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 }
 
 func refundBalanceRollbackAction(p *RefundPlan) string {
+	return refundBalanceAndHoldRollbackAction(p, 0)
+}
+
+func refundBalanceAndHoldRollbackAction(p *RefundPlan, heldToRelease float64) string {
 	updatedAt := ""
 	if p != nil && p.Order != nil {
 		updatedAt = p.Order.UpdatedAt.UTC().Format(time.RFC3339Nano)
@@ -230,30 +256,46 @@ func refundBalanceRollbackAction(p *RefundPlan) string {
 		p.Force,
 		p.Reason,
 	)
+	if heldToRelease > 0 {
+		identity += "|" + strconv.FormatFloat(heldToRelease, 'f', -1, 64)
+	}
 	digest := sha256.Sum256([]byte(identity))
 	return "REFUND_BALANCE_ROLLBACK_" + hex.EncodeToString(digest[:8])
 }
 
-func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *RefundPlan) (LedgerBalanceResult, error) {
-	if s == nil || s.entClient == nil || s.ledger().resolveUserRepo() == nil || p == nil || p.Order == nil {
+func (s *PaymentService) restoreRefundBalanceAndHoldWithAudit(ctx context.Context, p *RefundPlan, balToRestore, heldToRelease float64) (LedgerBalanceResult, error) {
+	if s == nil || s.entClient == nil || p == nil || p.Order == nil {
 		return LedgerBalanceResult{}, errors.New("refund balance rollback transaction is unavailable")
 	}
-	if p.BalanceToDeduct <= 0 || math.IsNaN(p.BalanceToDeduct) || math.IsInf(p.BalanceToDeduct, 0) {
+	if balToRestore > 0 && s.ledger().resolveUserRepo() == nil {
+		return LedgerBalanceResult{}, errors.New("refund balance rollback transaction is unavailable")
+	}
+	if math.IsNaN(balToRestore) || math.IsInf(balToRestore, 0) || balToRestore < 0 {
 		return LedgerBalanceResult{}, errors.New("refund balance rollback amount is invalid")
 	}
+	heldDec := normalizeRefundHoldDecimal(heldToRelease)
+	heldAmt, _ := heldDec.Float64()
+	if balToRestore <= 0 && !heldDec.IsPositive() {
+		return LedgerBalanceResult{}, errors.New("refund balance rollback amount is invalid")
+	}
+	totalRestore := normalizeRefundHoldAmount(balToRestore + heldAmt)
 	replayResult := LedgerBalanceResult{
 		UserID:       p.Order.UserID,
-		AppliedDelta: p.BalanceToDeduct,
+		AppliedDelta: totalRestore,
 		EventID:      newLiveBalanceAdjustmentEventID("payment-refund-rollback"),
 	}
-	action := refundBalanceRollbackAction(p)
-	detail, err := json.Marshal(map[string]any{
+	action := refundBalanceAndHoldRollbackAction(p, heldAmt)
+	detailMap := map[string]any{
 		"source":          "refund_gateway_failure",
 		"refundAmount":    p.RefundAmount,
-		"balanceReturned": p.BalanceToDeduct,
+		"balanceReturned": balToRestore,
 		"reason":          p.Reason,
 		"force":           p.Force,
-	})
+	}
+	if heldAmt > 0 {
+		detailMap["heldBalanceReleased"] = heldAmt
+	}
+	detail, err := json.Marshal(detailMap)
 	if err != nil {
 		return LedgerBalanceResult{}, fmt.Errorf("marshal refund balance rollback source: %w", err)
 	}
@@ -275,6 +317,9 @@ func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *R
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
+	if err := lockUserRowForRefundTx(txCtx, s.entClient, tx, p.Order.UserID); err != nil {
+		return LedgerBalanceResult{}, err
+	}
 	if applied, err := s.refundBalanceRollbackRecorded(txCtx, orderID, action, string(detail)); err != nil {
 		return LedgerBalanceResult{}, err
 	} else if applied {
@@ -297,18 +342,48 @@ func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *R
 		}
 		return LedgerBalanceResult{}, errors.Join(fmt.Errorf("write refund balance rollback source: %w", err), rollbackErr)
 	}
-	balRes, err := s.ledger().CreditBalanceAdjustment(txCtx, p.Order.UserID, p.BalanceToDeduct, "payment-refund-rollback")
-	if err != nil {
-		return LedgerBalanceResult{}, fmt.Errorf("restore refund balance: %w", err)
+	var appliedDelta float64
+	eventID := replayResult.EventID
+	if balToRestore > 0 {
+		balRes, err := s.ledger().CreditBalanceAdjustment(txCtx, p.Order.UserID, balToRestore, "payment-refund-rollback")
+		if err != nil {
+			if !errors.Is(err, ErrUserNotFound) && !errors.Is(err, stdsql.ErrNoRows) {
+				return LedgerBalanceResult{}, fmt.Errorf("restore refund balance: %w", err)
+			}
+			credited, fallbackErr := creditSoftDeletedUserBalanceForRefundTx(txCtx, tx.Client(), p.Order.UserID, normalizeRefundHoldDecimal(balToRestore))
+			if fallbackErr != nil {
+				return LedgerBalanceResult{}, fmt.Errorf("restore refund balance for soft-deleted user: %w", fallbackErr)
+			}
+			appliedDelta += credited
+		} else {
+			appliedDelta += balRes.AppliedDelta
+			if balRes.EventID != "" {
+				eventID = balRes.EventID
+			}
+		}
+	}
+	if heldDec.IsPositive() {
+		if err := releaseUserHeldBalanceForRefundTx(txCtx, tx.Client(), p.Order.UserID, heldDec); err != nil {
+			return LedgerBalanceResult{}, fmt.Errorf("release refund held balance: %w", err)
+		}
+		appliedDelta += heldAmt
 	}
 	if err := tx.Commit(); err != nil {
 		if applied, checkErr := s.refundBalanceRollbackRecorded(ctx, orderID, action, string(detail)); checkErr == nil && applied {
-			return balRes, nil
+			return LedgerBalanceResult{
+				UserID:       p.Order.UserID,
+				AppliedDelta: normalizeRefundHoldAmount(appliedDelta),
+				EventID:      eventID,
+			}, nil
 		}
 		return LedgerBalanceResult{}, fmt.Errorf("commit refund balance rollback: %w", err)
 	}
 	committed = true
-	return balRes, nil
+	return LedgerBalanceResult{
+		UserID:       p.Order.UserID,
+		AppliedDelta: normalizeRefundHoldAmount(appliedDelta),
+		EventID:      eventID,
+	}, nil
 }
 
 func clientFromContext(ctx context.Context, defaultClient *dbent.Client) *dbent.Client {
@@ -360,6 +435,19 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	)
 }
 
+func refundCleanRollbackTargetStatus(p *RefundPlan) string {
+	if refundPlanPriorRefunded(p) > 0 {
+		return OrderStatusPartiallyRefunded
+	}
+	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested {
+		return OrderStatusRefundRequested
+	}
+	if p != nil && isSubsiteDriftUndeliveredOrder(p.Order) {
+		return OrderStatusFailed
+	}
+	return OrderStatusCompleted
+}
+
 func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p *RefundPlan) {
 	now := time.Now().UTC()
 	if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
@@ -370,14 +458,7 @@ func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p 
 		)
 		return
 	}
-	rs := OrderStatusCompleted
-	if p.Order != nil && p.Order.Status == OrderStatusRefundRequested {
-		rs = OrderStatusRefundRequested
-	} else if isSubsiteDriftUndeliveredOrder(p.Order) {
-		// Undelivered drift-blocked orders must never be promoted to COMPLETED on clean
-		// gateway rollback; keep FAILED with its original failed_reason intact.
-		rs = OrderStatusFailed
-	}
+	rs := refundCleanRollbackTargetStatus(p)
 	if p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
 		_, _ = s.entClient.ExecContext(
 			ctx,

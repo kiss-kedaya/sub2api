@@ -162,4 +162,36 @@ describe('refund balance warning', () => {
     await input.setValue('20')
     expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it('credits held_balance_amount toward available deduction balance so approval is not blocked when userBalance is 0', async () => {
+    const order: PaymentOrder = {
+      id: 4, user_id: 13, amount: 100, pay_amount: 100, fee_rate: 0,
+      payment_type: 'stripe', out_trade_no: 'order-4', status: 'REFUND_REQUESTED',
+      order_type: 'balance', created_at: '2026-09-01', expires_at: '2026-09-02',
+      refund_amount: 100, held_balance_amount: 100,
+    }
+    const wrapper = mount(AdminRefundDialog, {
+      props: {
+        show: false,
+        order,
+        userBalance: 0,
+        allowSkipDeduct: false,
+        allowForce: false,
+      },
+      global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' } } },
+    })
+    await wrapper.setProps({ show: true })
+    expect(wrapper.find('[data-testid="refund-held-balance-alert"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain(warning)
+    expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Partial held ($40) + userBalance ($20) covers up to $60 without warning, warns at $65
+    await wrapper.setProps({ order: { ...order, held_balance_amount: 40 }, userBalance: 20 })
+    await wrapper.get('input[type="number"]').setValue('60')
+    expect(wrapper.text()).not.toContain(warning)
+    expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.get('input[type="number"]').setValue('65')
+    expect(wrapper.text()).toContain(warning)
+    expect((wrapper.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
 })

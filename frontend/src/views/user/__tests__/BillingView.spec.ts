@@ -175,6 +175,7 @@ beforeEach(() => {
   authState.user = { id: 7, email: 'user@example.test', balance: 0, frozen_balance: 0 }
   authState.isSimpleMode = false
   authState.isSubsiteUser = false
+  authState.refreshUser.mockReset().mockResolvedValue(undefined)
   appState.showError.mockReset()
   appState.showSuccess.mockReset()
   if (keyRotationGateMock.requiredRef) keyRotationGateMock.requiredRef.value = false
@@ -1068,5 +1069,86 @@ describe('BillingView', () => {
     }
     // Pagination for Section 2 sits inside the recharge records card
     expect(wrapper.get('[data-testid="billing-recharges-card"]').findComponent({ name: 'Pagination' }).exists()).toBe(true)
+  })
+
+  describe('refund request balance freeze UX', () => {
+    const refundableBalanceOrder = {
+      id: 72001,
+      out_trade_no: 'ORD-REFUND-72001',
+      order_type: 'balance',
+      amount: 80,
+      pay_amount: 80,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      provider_instance_id: 'inst-refund-1',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-17T08:00:00Z',
+    }
+
+    it('renders frozen balance indicator and blocks refund submit when available balance is insufficient', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 40, frozen_balance: 35 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+
+      const { wrapper } = await mountBilling()
+
+      expect(wrapper.get('[data-testid="billing-frozen-balance"]').text()).toContain('$35.00')
+
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      expect(refundBtn).toBeDefined()
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="user-refund-available-balance"]').text()).toContain('$40.00')
+      expect(wrapper.find('[data-testid="user-refund-insufficient-balance-alert"]').exists()).toBe(true)
+
+      const textarea = wrapper.get('[data-testid="user-refund-request-dialog"] textarea')
+      await textarea.setValue('need refund')
+      await flushPromises()
+
+      const submitBtn = wrapper.get('[data-testid="user-refund-submit-btn"]')
+      expect(submitBtn.attributes('disabled')).toBeDefined()
+      await submitBtn.trigger('click')
+      await flushPromises()
+      expect(requestRefundMock).not.toHaveBeenCalled()
+    })
+
+    it('submits refund request and refreshes user balance when available balance covers order amount', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+
+      const { wrapper } = await mountBilling()
+
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      expect(refundBtn).toBeDefined()
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="user-refund-insufficient-balance-alert"]').exists()).toBe(false)
+
+      const textarea = wrapper.get('[data-testid="user-refund-request-dialog"] textarea')
+      await textarea.setValue('duplicate recharge')
+      await flushPromises()
+
+      const submitBtn = wrapper.get('[data-testid="user-refund-submit-btn"]')
+      expect(submitBtn.attributes('disabled')).toBeUndefined()
+      await submitBtn.trigger('click')
+      await flushPromises()
+
+      expect(requestRefundMock).toHaveBeenCalledWith(72001, { reason: 'duplicate recharge' })
+      expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    })
   })
 })

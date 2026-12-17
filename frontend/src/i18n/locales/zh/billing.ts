@@ -22,6 +22,7 @@ export default {
   },
   todaySpent: '今日已用',
   frozenAmount: '冻结',
+  frozenAmountHint: '包含退款申请中或进行中的异步任务所冻结的余额；若退款被驳回或任务取消，将自动解冻返还。',
   bonusAmount: '赠金',
   balanceExhausted: '你的余额已用完。',
   balanceHealthy: '余额状态正常，可正常调用所有已授权模型。',

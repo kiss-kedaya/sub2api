@@ -17,9 +17,10 @@ import (
 
 // PaymentHandler handles admin payment management.
 type PaymentHandler struct {
-	paymentService *service.PaymentService
-	configService  *service.PaymentConfigService
-	invoiceService *invoice.InvoiceService
+	paymentService       *service.PaymentService
+	configService        *service.PaymentConfigService
+	invoiceService       *invoice.InvoiceService
+	onUserBalanceChanged func(userID int64)
 }
 
 // NewPaymentHandler creates a new admin PaymentHandler.
@@ -27,6 +28,20 @@ func NewPaymentHandler(paymentService *service.PaymentService, configService *se
 	return &PaymentHandler{
 		paymentService: paymentService,
 		configService:  configService,
+	}
+}
+
+// SetOnUserBalanceChanged registers a callback invoked after admin refund
+// mutations so process-local /api/v1/auth/me caches drop stale balances.
+func (h *PaymentHandler) SetOnUserBalanceChanged(fn func(userID int64)) {
+	if h != nil {
+		h.onUserBalanceChanged = fn
+	}
+}
+
+func (h *PaymentHandler) notifyUserBalanceChanged(userID int64) {
+	if h != nil && h.onUserBalanceChanged != nil && userID > 0 {
+		h.onUserBalanceChanged(userID)
 	}
 }
 
@@ -208,6 +223,7 @@ type AdminPaymentOrderResult struct {
 	RefundRejectedAt     *time.Time `json:"refund_rejected_at,omitempty"`
 	RefundRejectReason   *string    `json:"refund_reject_reason,omitempty"`
 	ActiveRequestAuditID int64      `json:"active_refund_request_audit_id,omitempty"`
+	HeldBalanceAmount    float64    `json:"held_balance_amount,omitempty"`
 	RefundReason         *string    `json:"refund_reason,omitempty"`
 	RefundAt             *time.Time `json:"refund_at,omitempty"`
 	ForceRefund          bool       `json:"force_refund,omitempty"`
@@ -299,6 +315,7 @@ func sanitizeAdminPaymentOrderForResponseWithMeta(order *service.PaymentOrder, m
 		res.RefundRejectedAt = meta.RefundRejectedAt
 		res.RefundRejectReason = meta.RefundRejectReason
 		res.ActiveRequestAuditID = meta.ActiveRequestAuditID
+		res.HeldBalanceAmount = meta.HeldBalanceAmount
 	} else if (order.Status == service.OrderStatusPartiallyRefunded || order.Status == service.OrderStatusRefunded) && order.RefundAmount > 0 {
 		res.SettledRefundAmount = order.RefundAmount
 		res.RefundDecision = "approved"
@@ -354,6 +371,11 @@ func (h *PaymentHandler) ProcessRefund(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if plan != nil && plan.Order != nil {
+		h.notifyUserBalanceChanged(plan.Order.UserID)
+	} else if result != nil {
+		h.notifyUserBalanceChanged(result.UserID)
+	}
 	response.Success(c, result)
 }
 
@@ -369,6 +391,9 @@ func (h *PaymentHandler) QueryAndFinalizeRefund(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if result != nil && result.UserID > 0 {
+		h.notifyUserBalanceChanged(result.UserID)
 	}
 	response.Success(c, result)
 }
@@ -404,6 +429,9 @@ func (h *PaymentHandler) RejectRefund(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if res != nil && res.UserID > 0 {
+		h.notifyUserBalanceChanged(res.UserID)
 	}
 	response.Success(c, res)
 }

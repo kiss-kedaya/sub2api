@@ -71,7 +71,19 @@
             <dt class="text-muted">{{ t('payment.admin.orderAmount') }}</dt>
             <dd class="mt-0.5 font-semibold tabular-nums text-highlighted">{{ creditedAmountSymbol }}{{ order?.amount?.toFixed(2) }}</dd>
           </div>
+          <div v-if="heldBalanceAmount > 0" class="col-span-2">
+            <dt class="text-muted">{{ t('payment.admin.heldRefundBalance') }}</dt>
+            <dd class="mt-0.5 font-semibold tabular-nums text-warning" data-testid="refund-held-balance-value">{{ creditedAmountSymbol }}{{ heldBalanceAmount.toFixed(2) }}</dd>
+          </div>
         </dl>
+        <UAlert
+          v-if="form.deduct_balance && heldBalanceAmount > 0"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-lock"
+          :description="t('payment.admin.heldRefundBalanceHint', { amount: `${creditedAmountSymbol}${heldBalanceAmount.toFixed(2)}` })"
+          data-testid="refund-held-balance-alert"
+        />
         <UAlert
           v-if="form.deduct_balance && balanceInsufficient"
           :color="allowForce ? 'warning' : 'error'"
@@ -186,9 +198,15 @@ const maxRefundable = computed(() => {
   return Math.max(0, Number((props.order.amount - actuallyRefunded.value).toFixed(2)))
 })
 
+const heldBalanceAmount = computed(() => {
+  if (!props.order || props.order.order_type !== 'balance') return 0
+  const held = Number(props.order.held_balance_amount ?? 0)
+  return Number.isFinite(held) && held > 0 ? held : 0
+})
+
 const balanceInsufficient = computed(() => {
   if (props.userBalance == null || !props.order) return false
-  return props.userBalance < form.amount
+  return props.userBalance + heldBalanceAmount.value + 1e-6 < form.amount
 })
 
 const submitDisabled = computed(() => {
