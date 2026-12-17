@@ -863,7 +863,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, false)
 				s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
 			}
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
+			missingTerminalErr := fmt.Errorf("stream usage incomplete: missing terminal event")
+			if clientDisconnected {
+				return resultWithUsage(), markClientStreamDisconnectedError(missingTerminalErr)
+			}
+			return resultWithUsage(), missingTerminalErr
 		}
 		if sawFailedEvent {
 			if failedRequestScoped {
@@ -886,7 +890,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				result, err := finalizeStream()
 				return result, err, true
 			}
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
+			disconnectErr := fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr)
+			if isClientCloseInducedReadError(scanErr) {
+				return resultWithUsage(), markClientStreamDisconnectedError(disconnectErr), true
+			}
+			return resultWithUsage(), disconnectErr, true
 		}
 		if errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) && !firstOutputProgressObserved {
 			logger.LegacyPrintf("service.openai_gateway", "SSE token exceeded guarded first-output limit: account=%d limit=%d error=%v", streamAccountID, openAIFirstOutputStageMaxBytes+openAIFirstOutputScannerFramingAllowance, scanErr)
@@ -1731,7 +1739,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if sawTerminalEvent || invalidDelta {
 				return finalizeStream()
 			}
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect timeout")
+			return resultWithUsage(), markClientStreamDisconnectedError(fmt.Errorf("stream usage incomplete after disconnect timeout"))
 
 		case ev, ok := <-pump.Events():
 			// An upstream event and cancellation can become ready together.

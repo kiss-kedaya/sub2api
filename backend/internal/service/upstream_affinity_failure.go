@@ -522,12 +522,13 @@ func invalidateUpstreamAffinityWithHealthForContext(ctx context.Context, c *gin.
 	}
 	var upstreamErr *UpstreamFailoverError
 	hasUpstreamErr := errors.As(err, &upstreamErr)
-	// Local policy, client balance hold abort, request-scoped client 4xx, DeepSeek input moderation 400, and a canceled client are not an upstream failure.
+	// Local policy, client balance hold abort, request-scoped client 4xx, DeepSeek input moderation 400, a canceled client, and a downstream-canceled stream close are not an upstream failure.
 	var policyErr *BetaBlockedError
 	if errors.As(err, &policyErr) ||
 		isBalanceHoldTopUpError(err) ||
 		IsDeepSeekContentExistsRiskError(err) ||
 		(!hasUpstreamErr && isOpsRequestScopedErrorForCurrentTurn(c)) ||
+		IsClientStreamDisconnectError(err) ||
 		(errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 		releaseActiveRouteProbe(ctx)
 		return
