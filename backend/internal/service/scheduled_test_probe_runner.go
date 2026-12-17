@@ -260,7 +260,7 @@ func extractProbeContentParts(value any) string {
 	for _, part := range parts {
 		o := chanshui.Object(part)
 		if text, _ := o["text"].(string); text != "" {
-			b.WriteString(text)
+			_, _ = b.WriteString(text)
 		}
 	}
 	return b.String()
@@ -280,13 +280,13 @@ func extractProbeResponsesOutput(value any) string {
 					text, _ = p["output_text"].(string)
 				}
 				if text != "" {
-					b.WriteString(text)
+					_, _ = b.WriteString(text)
 				}
 			}
 			continue
 		}
 		if text, _ := o["text"].(string); text != "" {
-			b.WriteString(text)
+			_, _ = b.WriteString(text)
 		}
 	}
 	return b.String()
