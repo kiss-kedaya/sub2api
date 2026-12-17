@@ -32,22 +32,14 @@ func cloneAccountOpsGroups(groups []AccountOpsGroup) []AccountOpsGroup {
 	return cloned
 }
 
-func hasAccountOpsGroupMember(groups []AccountOpsGroup, accountID int64) bool {
-	for _, group := range groups {
-		if slices.Contains(group.AccountIDs, accountID) {
-			return true
-		}
-	}
-	return false
-}
-
-func accountOpsGroupMemberIndex(groups []AccountOpsGroup, id string) int {
+func indexAccountOpsGroups(groups []AccountOpsGroup) map[string]int {
+	index := make(map[string]int, len(groups))
 	for i := range groups {
-		if groups[i].ID == id {
-			return i
+		if _, ok := index[groups[i].ID]; !ok {
+			index[groups[i].ID] = i
 		}
 	}
-	return -1
+	return index
 }
 
 func accountOpsGroupSite(group AccountOpsGroup, accounts map[int64]*Account) (provider, site string) {
@@ -193,8 +185,6 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 		}
 	}
 	groups := make([]AccountOpsGroup, 0, len(original)+len(accounts))
-	legacyTargets := make(map[string]int)
-	discoveredTargets := make(map[string]int)
 	ungrouped := make(map[int64]bool, len(c.UngroupedAccountIDs))
 	for _, id := range c.UngroupedAccountIDs {
 		ungrouped[id] = true
@@ -205,11 +195,7 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 			knownAccounts[id] = true
 		}
 		if legacyAccountOpsGroupID(group.ID) {
-			converted := group
-			converted.ID = manualAccountOpsGroupID(group.ID)
-			legacyTargets[group.ID] = len(groups)
-			groups = append(groups, converted)
-			continue
+			group.ID = manualAccountOpsGroupID(group.ID)
 		}
 		groups = append(groups, group)
 	}
@@ -239,11 +225,12 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 	// This also removes the now-empty legacy account groups, while retaining
 	// user-created empty groups with other IDs.
 	legacyGroupsToRemove := make(map[string]bool)
+	groupByID := indexAccountOpsGroups(groups)
 	for i := range accounts {
 		account := &accounts[i]
 		legacyID := legacyManualAccountOpsAccountGroupID(account.ID)
-		legacyIndex := accountOpsGroupMemberIndex(groups, legacyID)
-		if legacyIndex < 0 {
+		legacyIndex, ok := groupByID[legacyID]
+		if !ok {
 			continue
 		}
 		desired := s.legacyAccountOpsGroupAssignment(ctx, account, AccountOpsConfig{})
@@ -263,10 +250,11 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 		legacyGroupsToRemove[legacyID] = true
 
 		targetID := manualAccountOpsGroupID(desired.ID)
-		targetIndex := accountOpsGroupMemberIndex(groups, targetID)
-		if targetIndex < 0 {
+		targetIndex, ok := groupByID[targetID]
+		if !ok {
 			groups = append(groups, AccountOpsGroup{ID: targetID, Name: desired.Name, Provider: desired.Provider, Site: desired.Site})
 			targetIndex = len(groups) - 1
+			groupByID[targetID] = targetIndex
 			changed = true
 		}
 		target := &groups[targetIndex]
@@ -293,11 +281,20 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 			kept = append(kept, group)
 		}
 		groups = kept
+		// Compaction invalidates every saved position after a removed group.
+		// Include any new migration targets so later accounts reuse them.
+		groupByID = indexAccountOpsGroups(groups)
 	}
 
+	grouped := make(map[int64]bool, len(accounts))
+	for _, group := range groups {
+		for _, id := range group.AccountIDs {
+			grouped[id] = true
+		}
+	}
 	for i := range accounts {
 		account := &accounts[i]
-		if hasAccountOpsGroupMember(groups, account.ID) {
+		if grouped[account.ID] {
 			delete(ungrouped, account.ID)
 			continue
 		}
@@ -315,38 +312,34 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 			}
 			for groupIndex := range groups {
 				if canonicalAccountOpsSite(groups[groupIndex].Site) == canonicalAccountOpsSite(site) && site != "" {
-					if appendUniqueAccountOpsGroupMember(&groups[groupIndex], account.ID) {
-						changed = true
-					}
+					groups[groupIndex].AccountIDs = append(groups[groupIndex].AccountIDs, account.ID)
+					grouped[account.ID] = true
+					changed = true
 					break
 				}
 			}
-			if hasAccountOpsGroupMember(groups, account.ID) {
+			if grouped[account.ID] {
 				continue
 			}
 		}
 		if assignment.ID == "" {
 			continue
 		}
-		var groupIndex int
-		if index, ok := legacyTargets[assignment.ID]; ok {
-			groupIndex = index
-		} else if index, ok := discoveredTargets[assignment.ID]; ok {
-			groupIndex = index
-		} else {
-			groupIndex = accountOpsGroupMemberIndex(groups, assignment.ID)
+		targetID := assignment.ID
+		if legacyAccountOpsGroupID(targetID) {
+			targetID = manualAccountOpsGroupID(targetID)
 		}
-		if groupIndex < 0 {
-			group := AccountOpsGroup{ID: manualAccountOpsGroupID(assignment.ID), Name: assignment.Name, Provider: assignment.Provider, Site: assignment.Site}
+		groupIndex, ok := groupByID[targetID]
+		if !ok {
+			group := AccountOpsGroup{ID: targetID, Name: assignment.Name, Provider: assignment.Provider, Site: assignment.Site}
 			groups = append(groups, group)
 			groupIndex = len(groups) - 1
-			discoveredTargets[assignment.ID] = groupIndex
-			changed = true
+			groupByID[targetID] = groupIndex
 		}
-		if appendUniqueAccountOpsGroupMember(&groups[groupIndex], account.ID) {
-			delete(ungrouped, account.ID)
-			changed = true
-		}
+		groups[groupIndex].AccountIDs = append(groups[groupIndex].AccountIDs, account.ID)
+		grouped[account.ID] = true
+		delete(ungrouped, account.ID)
+		changed = true
 	}
 
 	for i := range groups {

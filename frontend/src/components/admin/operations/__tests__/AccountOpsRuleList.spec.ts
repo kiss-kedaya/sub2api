@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
 import RuleList from '../AccountOpsRuleList.vue'
 import type { AccountOpsConfig, AccountOpsGroup, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 
@@ -25,6 +26,29 @@ function create() {
 }
 
 describe('group account rule selection', () => {
+  it('uses member order, the first rule per ID and live updates without matching missing OAuth members', async () => {
+    const live = reactive({
+      ...config,
+      balance_thresholds: [3, 1, 1].map((account_id, index) => ({ account_id, enabled: true, threshold: index + 1, unit: 'USD' })),
+      quota_thresholds: [99, 1, 2].map((account_id, index) => ({ account_id, enabled: true, threshold_percent: 70 + index, window: 'weekly' }))
+    })
+    const group = { ...groups[0], account_ids: [99, 1, 2, 3] }
+    const wrapper = mount(RuleList, { props: { accounts, groups: [group], config: live, loading: false, ready: true, error: '' } })
+    expect(wrapper.text()).toContain('≤ 2.00 USD')
+    expect(wrapper.text()).toContain('≥ 72%')
+    await wrapper.setProps({ groups: [{ ...group, account_ids: [3, 1, 2] }] })
+    expect(wrapper.text()).toContain('≤ 1.00 USD')
+    live.balance_thresholds[0].account_id = 4
+    live.quota_thresholds = []
+    await nextTick()
+    expect(wrapper.text()).toContain('≤ 2.00 USD')
+    expect(wrapper.text()).not.toContain('≥')
+    await wrapper.setProps({ config: { ...config, balance_thresholds: undefined, quota_thresholds: undefined } })
+    expect(wrapper.text()).toContain('accountOps.ruleStates.unconfigured')
+    expect(wrapper.text()).not.toContain('≤')
+    wrapper.unmount()
+  })
+
   it('selects visible groups and emits all of their members for bulk editing', async () => {
     const wrapper = create()
     expect(wrapper.get('[data-testid="select-visible-groups"]').attributes('disabled')).toBeUndefined()

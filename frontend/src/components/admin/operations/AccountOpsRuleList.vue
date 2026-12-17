@@ -115,6 +115,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
+import { accountOpsRuleLookup } from './accountOpsRuleLookup'
 import type { AccountOpsConfig, AccountOpsGroup, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 
 interface GroupRow {
@@ -145,6 +146,8 @@ const typeItems = computed(() => [
 ])
 const stateItems = computed(() => [{ value: 'all', label: t('accountOps.allStates') }, ...states.map(value => ({ value, label: t(`accountOps.ruleStates.${value}`) }))])
 const accountByID = computed(() => new Map(props.accounts.map(account => [account.account_id, account])))
+const findBalanceRule = computed(() => accountOpsRuleLookup(props.config.balance_thresholds))
+const findQuotaRule = computed(() => accountOpsRuleLookup(props.config.quota_thresholds))
 const groups = computed(() => {
   const result = props.groups.filter(group => group.mode === 'manual').map(group => ({ ...group, account_ids: Array.isArray(group.account_ids) ? [...group.account_ids] : [] }))
   const known = new Set(result.map(group => group.id))
@@ -185,8 +188,8 @@ const rows = computed<GroupRow[]>(() => groups.value.map(group => {
   const accounts = group.account_ids.map(id => accountByID.value.get(id)).filter((account): account is AccountOpsThresholdAccount => !!account)
   const balanceAccounts = accounts.filter(account => account.type === 'apikey')
   const quotaAccounts = accounts.filter(account => account.type === 'oauth')
-  const balanceRule = group.account_ids.map(id => props.config.balance_thresholds?.find(rule => rule.account_id === id)).find((rule): rule is NonNullable<GroupRow['balanceRule']> => !!rule)
-  const quotaRule = quotaAccounts.map(account => props.config.quota_thresholds?.find(rule => rule.account_id === account.account_id)).find((rule): rule is NonNullable<GroupRow['quotaRule']> => !!rule)
+  const balanceRule = findBalanceRule.value(group.account_ids)
+  const quotaRule = findQuotaRule.value(quotaAccounts)
   // Site-scoped manual groups may contain different wallets; only proven peers can substitute.
   const anchor = balanceRule ? accountByID.value.get(balanceRule.account_id) : balanceAccounts[0]
   const representative = balanceAccounts.find(account => (account === anchor || (!!anchor?.wallet_identity && account.wallet_identity === anchor.wallet_identity)) && account.balance_status === 'ok' && account.balance != null) ?? anchor
