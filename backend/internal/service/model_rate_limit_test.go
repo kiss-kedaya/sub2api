@@ -257,6 +257,46 @@ func TestIsModelRateLimited_OpenAIImageGenerationIntentBlocksTextModelImageTool(
 	require.True(t, account.isModelRateLimitedWithContext(WithOpenAIImageGenerationIntent(context.Background()), "gpt-5.4"))
 }
 
+func TestIsModelRateLimited_AntigravityImageDoesNotInheritGeminiFamilyLimit(t *testing.T) {
+	require.Equal(t, []string{"gemini-nano-banana-3"}, antigravityModelRateLimitKeys("gemini-nano-banana-3"))
+	require.Equal(t, []string{"gemini-3-pro-image"}, antigravityModelRateLimitKeys("gemini-3-pro-image"))
+	require.Equal(t, []string{"gemini-2.5-pro", antigravityGeminiModelRateLimitKey}, antigravityModelRateLimitKeys("gemini-2.5-pro"))
+
+	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+	account := &Account{
+		Platform: PlatformAntigravity,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{
+				"gemini-2.5-pro":       "gemini-2.5-pro",
+				"gemini-3-pro-image":   "gemini-3-pro-image",
+				"gemini-nano-banana-3": "gemini-nano-banana-3",
+			},
+		},
+		Extra: map[string]any{
+			modelRateLimitsKey: map[string]any{
+				antigravityGeminiModelRateLimitKey: map[string]any{
+					"rate_limit_reset_at": future,
+				},
+			},
+		},
+	}
+
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-2.5-pro"))
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-3-pro-image"))
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-nano-banana-3"))
+
+	account.Extra = map[string]any{
+		modelRateLimitsKey: map[string]any{
+			"gemini-3-pro-image": map[string]any{
+				"rate_limit_reset_at": future,
+			},
+		},
+	}
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-3-pro-image"))
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-2.5-pro"))
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gemini-nano-banana-3"))
+}
+
 func TestOpenAIModelCooldownSelectionReason(t *testing.T) {
 	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
 	account := &Account{

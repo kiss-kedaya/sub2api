@@ -42,6 +42,7 @@ func TestConflictingFieldJSONReportsDuplicates(t *testing.T) {
 		{name: "output_config 大小写变体", body: `{"model":"m","output_config":{"effort":"low","EFFORT":"max"}}`, want: "output_config.EFFORT"},
 		{name: "嵌套 thinking.type", body: `{"model":"m","thinking":{"type":"disabled","budget_tokens":1024,"type":"enabled"}}`, want: "thinking.type"},
 		{name: "嵌套对象里的重复键", body: `{"model":"a","metadata":{"user_id":"1","user_id":"2"}}`, want: "metadata.user_id"},
+		{name: "metadata custom key duplicate", body: `{"metadata":{"batch":"one","batch":"two"}}`, want: "metadata.batch"},
 		{name: "数组元素里的重复键", body: `{"messages":[{"role":"user","content":"a"},{"role":"user","role":"assistant"}]}`, want: "messages[1].role"},
 		{name: "嵌套转义写法", body: `{"reasoning":{"effort":"low","\u0065ffort":"xhigh"}}`, want: "reasoning.effort"},
 		{name: "深层嵌套", body: `{"a":[[{"b":{"c":1,"c":2}}]]}`, want: "a[0][0].b.c"},
@@ -72,6 +73,7 @@ func TestConflictingFieldJSONAcceptsUnambiguousBodies(t *testing.T) {
 		{name: "相近但不同的字段名", body: `{"model":"a","models":"b","model_id":"c"}`},
 		{name: "兄弟对象里的同名键", body: `{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}]}`},
 		{name: "父子对象同名键", body: `{"model":"m","metadata":{"model":"other"}}`},
+		{name: "metadata custom key case", body: `{"model":"m","metadata":{"Batch":"one","batch":"two"}}`},
 		{name: "schema 属性大小写不同", body: `{"tools":[{"input_schema":{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"integer"}}}}]}`},
 		{name: "tool_use 参数大小写不同", body: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{"path":"a","Path":"b"}}]}]}`},
 		{name: "Gemini 函数参数与返回大小写不同", body: `{"contents":[{"parts":[{"functionCall":{"name":"f","args":{"k":1,"K":2}}},{"functionResponse":{"name":"f","response":{"v":1,"V":2}}}]}]}`},
@@ -352,6 +354,9 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 		{name: "RFC 2231 扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
 			return rawMultipart("", "Content-Disposition: form-data; name=\"model\"; name*=UTF-8''prompt\r\n\r\ngpt-image-2")
 		}},
+		{name: "Unicode NBSP 前导的 RFC 2231 扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
+			return rawMultipart("", "Content-Disposition: form-data; name=\"model\";\xc2\xa0name*=UTF-8''ignored\r\n\r\ngpt-image-2")
+		}},
 		{name: "分段的扩展字段名", want: "Content-Disposition", build: func() (string, []byte) {
 			return rawMultipart("", "Content-Disposition: form-data; name=\"model\";name*0=\"pro\"; name*1=\"mpt\"\r\n\r\ngpt-image-2")
 		}},
@@ -376,4 +381,17 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 	contentType, body = rawMultipart("", textPart("model", "gpt-image-2"), "Content-Disposition: form-data; name=\"image\"; filename=\"a.png\"; filename*=UTF-8''%E5%9B%BE.png\r\nContent-Type: image/png\r\n\r\nPNG")
 	_, conflict = ConflictingField(contentType, body)
 	require.False(t, conflict, "filename* must not be treated as an extended field name")
+}
+
+func TestConflictingFieldAllowsQuotedFilename(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	file, err := writer.CreateFormFile("image", "illustration; name* notes.png")
+	require.NoError(t, err)
+	_, err = file.Write([]byte("synthetic image bytes"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	field, conflict := ConflictingField(writer.FormDataContentType(), body.Bytes())
+	require.False(t, conflict, field)
 }

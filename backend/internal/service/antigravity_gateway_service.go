@@ -659,20 +659,46 @@ func injectIdentityPatchToGeminiRequest(body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("解析 Gemini 请求失败: %w", err)
 	}
 
-	// 检查现有 systemInstruction 是否已包含身份提示词
+	// 检查现有 systemInstruction 是否已包含身份提示词，并中和第三方 CLI 开场白
+	hasAntigravityIdentity := false
+	modified := false
 	if sysInst, ok := request["systemInstruction"].(map[string]any); ok {
 		if parts, ok := sysInst["parts"].([]any); ok {
+			filtered := make([]any, 0, len(parts))
 			for _, part := range parts {
-				if partMap, ok := part.(map[string]any); ok {
-					if text, ok := partMap["text"].(string); ok {
-						if strings.Contains(text, "You are Antigravity") {
-							// 已包含身份提示词，直接返回原始请求
-							return body, nil
-						}
-					}
+				partMap, ok := part.(map[string]any)
+				if !ok {
+					filtered = append(filtered, part)
+					continue
 				}
+				text, hasText := partMap["text"].(string)
+				if !hasText {
+					filtered = append(filtered, part)
+					continue
+				}
+				if strings.Contains(text, "You are Antigravity") {
+					hasAntigravityIdentity = true
+				}
+				neutralized := antigravity.NeutralizeSystemIdentity(text)
+				if neutralized != text {
+					modified = true
+					if strings.TrimSpace(neutralized) == "" {
+						continue
+					}
+					partMap["text"] = neutralized
+				}
+				filtered = append(filtered, partMap)
+			}
+			if modified {
+				sysInst["parts"] = filtered
 			}
 		}
+	}
+	if hasAntigravityIdentity {
+		if !modified {
+			return body, nil
+		}
+		return json.Marshal(request)
 	}
 
 	// 获取默认身份提示词

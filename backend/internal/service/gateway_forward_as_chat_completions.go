@@ -74,6 +74,13 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("marshal anthropic request: %w", err)
 	}
+	if !account.IsOAuth() && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		// OAuth accounts get their id from mimicry; anthropic_passthrough keeps zero mutation.
+		anthropicBody = withChatCompletionsMetadataUserID(body, anthropicBody)
+		if account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey && isClaudeModel(mappedModel) {
+			anthropicBody = withClaudeChatSessionFallback(c, anthropicBody)
+		}
+	}
 
 	// Extract reasoning effort from CC request body. It is a pure function of the
 	// request, computed before the upstream call because the result of a request the
