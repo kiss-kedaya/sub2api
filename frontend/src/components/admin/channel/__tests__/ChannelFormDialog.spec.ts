@@ -1386,4 +1386,103 @@ describe('ChannelFormDialog regressions', () => {
     expect((updateChannel.mock.calls[0][1] as UpdateChannelRequest).domestic_cny_exchange_rate).toBeNull()
     legacyWrapper.unmount()
   })
+
+  it('keeps batch-imported CNY rule cny_exchange_rate null so changing channel rate from 1 to 7.14 does not leave stale per-rule 1 override', async () => {
+    const createChannel = vi.fn().mockResolvedValue(makeChannel({ id: 102 }))
+    const getDomesticPricingBatch = vi.fn().mockResolvedValue({
+      exchange_rate: 1,
+      matched_count: 1,
+      unmatched_models: [],
+      entries: [
+        {
+          platform: 'deepseek',
+          models: ['deepseek-v4.1-flash'],
+          source_model: 'deepseek-v4.1-flash',
+          matched_provider: 'deepseek',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: 1,
+          input_price: 2e-6,
+          output_price: 8e-6,
+          cache_write_price: null,
+          cache_read_price: 4e-8,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+      ],
+    })
+    const dsGroups: ChannelGroupOption[] = [
+      { id: 62, name: 'DeepSeek Batch', platform: 'deepseek', rate_multiplier: 1, account_count: 1 },
+    ]
+    const { wrapper } = mountDialog({
+      channel: null,
+      groups: dsGroups,
+      adapter: createAdapter({ createChannel, getDomesticPricingBatch }),
+      realPricingCard: true,
+    })
+    await flushPromises()
+
+    await wrapper.get('input[placeholder="Enter channel name"]').setValue('New DS Batch Re-rate')
+    const dsCheckbox = wrapper
+      .findAll('button[role="checkbox"]')
+      .find((btn) => btn.element.closest('[data-slot="root"]')?.textContent?.includes('deepseek'))
+    expect(dsCheckbox).toBeTruthy()
+    await dsCheckbox!.trigger('click')
+    await flushPromises()
+
+    const channelRateInput = wrapper.get('[data-testid="channel-domestic-cny-rate-input"]')
+    expect((channelRateInput.element as HTMLInputElement).value).toBe('1')
+
+    // Select group 62 inside the deepseek platform section
+    const groupCheckbox = wrapper
+      .findAll('button[role="checkbox"]')
+      .find((btn) => btn.element.closest('[data-slot="root"]')?.textContent?.includes('DeepSeek Batch'))
+    expect(groupCheckbox).toBeTruthy()
+    await groupCheckbox!.trigger('click')
+    await flushPromises()
+
+    // Click one-click official pricing fill while channel rate is 1
+    await wrapper.get('[data-testid="fill-domestic-cny-pricing-btn"]').trigger('click')
+    await flushPromises()
+    expect(getDomesticPricingBatch).toHaveBeenCalledWith({ group_ids: [62], cny_exchange_rate: 1 })
+
+    const cardRateInput = wrapper.get('[data-testid="pricing-entry-cny-rate"]')
+    expect((cardRateInput.element as HTMLInputElement).value).toBe('')
+    expect(cardRateInput.attributes('placeholder')).toBe('1')
+
+    // Operator then changes channel-level rate from 1 back to 7.14 before saving
+    await channelRateInput.setValue('7.14')
+    await flushPromises()
+    expect(cardRateInput.attributes('placeholder')).toBe('7.14')
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(createChannel).toHaveBeenCalledTimes(1)
+    const payload = createChannel.mock.calls[0][0] as CreateChannelRequest
+    expect(payload.domestic_cny_exchange_rate).toBe(7.14)
+    expect(payload.model_pricing).toHaveLength(1)
+    expect(payload.model_pricing?.[0]).toMatchObject({
+      platform: 'deepseek',
+      models: ['deepseek-v4.1-flash'],
+      pricing_currency: 'CNY',
+      cny_exchange_rate: null,
+    })
+
+    // Manual per-card override still persists when explicitly entered on the card
+    createChannel.mockClear()
+    await cardRateInput.setValue('6.8')
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(createChannel).toHaveBeenCalledTimes(1)
+    const overriddenPayload = createChannel.mock.calls[0][0] as CreateChannelRequest
+    expect(overriddenPayload.domestic_cny_exchange_rate).toBe(7.14)
+    expect(overriddenPayload.model_pricing?.[0].cny_exchange_rate).toBe(6.8)
+    wrapper.unmount()
+  })
 })

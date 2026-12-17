@@ -1505,6 +1505,27 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 			DomesticDefaultPricingEnabled: true,
 			DomesticCNYExchangeRate:       &rateOne,
 		},
+		// Group 70: legacy 7.14 DeepSeek channel with only one per-rule cny_exchange_rate=1 override;
+		// the 5 DeepSeek tool models must stay USD (not flipped to CNY by the single model override).
+		{
+			ID:                            7,
+			Name:                          "ch-ds-fx-single-rule-cny",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{70},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rateFX,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformDeepseek,
+					Models:          []string{"deepseek-v4.1-flash"},
+					BillingMode:     BillingModeToken,
+					PricingCurrency: PricingCurrencyCNY,
+					CNYExchangeRate: &rateOne,
+					InputPrice:      testPtrFloat64(2e-6),
+					OutputPrice:     testPtrFloat64(8e-6),
+				},
+			},
+		},
 	}
 
 	groups := []Group{
@@ -1514,6 +1535,7 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 		{ID: 40, Name: "Media-Mixed", Platform: PlatformOpenAI, RateMultiplier: 1, LongContextPricingEnabled: true},
 		{ID: 50, Name: "Composite-Mixed", Platform: PlatformComposite, RateMultiplier: 1, LongContextPricingEnabled: true},
 		{ID: 60, Name: "Subsite-DS-CNY", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true, SubsiteID: &subID},
+		{ID: 70, Name: "DS-FX-SingleRule", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true},
 	}
 
 	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{
@@ -1523,6 +1545,7 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 		40: PlatformOpenAI,
 		50: PlatformComposite,
 		60: PlatformDeepseek,
+		70: PlatformDeepseek,
 	}, catalog)
 	svc.SetListedModelCatalog(&stubPlazaAccountListedCatalog{
 		modelsByGroup: map[string][]string{
@@ -1530,6 +1553,7 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 			"20:deepseek": {"deepseek-v4.1-flash"},
 			"30:deepseek": {"deepseek-v4.1-flash"},
 			"60:deepseek": {"deepseek-v4.1-flash"},
+			"70:deepseek": {"deepseek-v4.1-flash"},
 		},
 	})
 
@@ -1590,4 +1614,18 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 	subModels := plazaModelsByName(gSub.Models)
 	require.Equal(t, PricingCurrencyCNY, subModels["deepseek-v4.1-flash"].PricingCurrency)
 	require.InDelta(t, 2.0e-6, *subModels["deepseek-v4.1-flash"].Pricing.InputPrice, 1e-12)
+
+	// 6. Legacy 7.14 DeepSeek channel with single per-rule cny_exchange_rate=1 override:
+	// only that model is CNY; all 5 DeepSeek tool entries and group currency remain USD.
+	gSingleRule := byID[70]
+	require.Equal(t, PricingCurrencyUSD, gSingleRule.PricingCurrency)
+	singleRuleModels := plazaModelsByName(gSingleRule.Models)
+	require.Equal(t, PricingCurrencyCNY, singleRuleModels["deepseek-v4.1-flash"].PricingCurrency)
+	for _, toolLabel := range DeepSeekToolCatalogOrder {
+		toolModel, ok := singleRuleModels[toolLabel]
+		require.True(t, ok, "expected DeepSeek tool %q", toolLabel)
+		require.Equal(t, PricingCurrencyUSD, toolModel.PricingCurrency, "tool %q must stay USD on 7.14 channel", toolLabel)
+		require.NotNil(t, toolModel.OfficialPricing)
+		require.Equal(t, PricingCurrencyUSD, toolModel.OfficialPricing.PricingCurrency, "tool %q official ref must stay USD", toolLabel)
+	}
 }

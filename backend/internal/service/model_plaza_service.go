@@ -617,9 +617,6 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 				pg.Models[j].Pricing = one[0].Pricing
 			}
 			sched := s.fillDisplayPricing(ctx, &pg.Models[j], g, groupDirectCNY)
-			if pg.Models[j].PricingCurrency == PricingCurrencyCNY {
-				groupDirectCNY = true
-			}
 			if pg.Models[j].Pricing != nil && isNonTokenBillingMode(pg.Models[j].Pricing.BillingMode) {
 				// Non-token models (per_request / image / video) must not display
 				// per-million-token catalog prices in the official reference column.

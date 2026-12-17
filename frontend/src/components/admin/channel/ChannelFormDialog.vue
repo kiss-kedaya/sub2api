@@ -1528,6 +1528,7 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
 
     const addedNormalized = new Set<string>()
     let addedCount = 0
+    let addedCnyEntry = false
     let skippedCount = 0
     const batchEntries = Array.isArray(result.entries) ? result.entries : []
     const currentPlatform = currentSection.platform.trim().toLowerCase()
@@ -1558,13 +1559,25 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
       if (modelsToAdd.length === 0) continue
 
       const entryCurrency: PricingCurrency = entry.pricing_currency === 'CNY' ? 'CNY' : 'USD'
-      const entryRate =
+      const rawEntryRate =
         entryCurrency === 'CNY' &&
         typeof entry.cny_exchange_rate === 'number' &&
         Number.isFinite(entry.cny_exchange_rate) &&
         entry.cny_exchange_rate > 0
           ? entry.cny_exchange_rate
           : null
+      // Batch-imported drafts matching the channel-level rate inherit dynamically via null
+      // so later editing channel-level domestic_cny_exchange_rate (e.g. 1 -> 7.14) does not
+      // leave stale per-rule overrides behind.
+      const entryRate =
+        rawEntryRate !== null &&
+        customRate !== undefined &&
+        Math.abs(rawEntryRate - customRate) <= 1e-9
+          ? null
+          : rawEntryRate
+      if (entryCurrency === 'CNY') {
+        addedCnyEntry = true
+      }
 
       currentSection.model_pricing.push({
         _uid: createDraftUid('pricing'),
@@ -1590,6 +1603,10 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
         video_pricing: apiVideoPricingToForm(entry.video_pricing),
       })
       addedCount += modelsToAdd.length
+    }
+
+    if (addedCnyEntry) {
+      applyNewChannelDefaultDomesticRate()
     }
 
     const unmatchedCount = Array.isArray(result.unmatched_models) ? result.unmatched_models.length : 0
