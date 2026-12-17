@@ -1926,6 +1926,70 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.Equal(t, int32(1), plainHits.Load())
 	})
 
+	t.Run("gzip_400_plaintext_422_same_invalid_json_body_does_not_poison_origin", func(t *testing.T) {
+		var seq atomic.Int32
+		var gzipHits, plainHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := seq.Add(1)
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+			} else {
+				plainHits.Add(1)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+			}
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"invalid JSON request body","request_id":"req-%d"}}`, id)
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		// Gzip returns 400 and the plaintext replay returns 422 with the same parse
+		// error (distinct request_id) -> must NOT mark the origin unsupported.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/images/edits", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusUnprocessableEntity, resp1.StatusCode)
+		require.Equal(t, `{"error":{"message":"invalid JSON request body","request_id":"req-2"}}`, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+		require.Nil(t, svc.getRequestGzipState().cacheSnap.Load())
+
+		// Direct boundary checks for the 400/422 cross-status decision.
+		require.False(t, confirmPlaintextFallbackProvesGzipUnsupported(
+			http.StatusBadRequest,
+			[]byte(`{"error":"invalid JSON request body","request_id":"a"}`),
+			&http.Response{
+				StatusCode: http.StatusUnprocessableEntity,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":"invalid JSON request body","request_id":"b"}`)),
+			},
+			nil,
+		))
+		require.True(t, confirmPlaintextFallbackProvesGzipUnsupported(
+			http.StatusBadRequest,
+			[]byte(`{"error":"invalid JSON request body"}`),
+			&http.Response{
+				StatusCode: http.StatusUnprocessableEntity,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":"missing field: messages"}`)),
+			},
+			nil,
+		))
+	})
+
 	t.Run("inconclusive_401_429_502_releases_probe_without_marking_supported", func(t *testing.T) {
 		var status atomic.Int32
 		status.Store(http.StatusTooManyRequests)

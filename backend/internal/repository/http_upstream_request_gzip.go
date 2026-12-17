@@ -1475,7 +1475,10 @@ func confirmPlaintextFallbackProvesGzipUnsupported(
 		// rejected the request rather than gzip encoding.
 		return plainResp.StatusCode != gzipStatus
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		if plainResp.StatusCode != gzipStatus {
+		// A 400/422 difference alone does not prove gzip is unsupported: the
+		// plaintext replay may still report the same request-body parse error.
+		if plainResp.StatusCode != http.StatusBadRequest &&
+			plainResp.StatusCode != http.StatusUnprocessableEntity {
 			return true
 		}
 		plainBody, tooLarge, ok := peekGzipStatusBodyLosslessly(plainResp)
@@ -1483,7 +1486,7 @@ func confirmPlaintextFallbackProvesGzipUnsupported(
 			return true
 		}
 		if !ok {
-			return false
+			return plainResp.StatusCode != gzipStatus
 		}
 		if len(gzipErrBody) > 0 && bytes.Equal(bytes.TrimSpace(plainBody), bytes.TrimSpace(gzipErrBody)) {
 			return false
