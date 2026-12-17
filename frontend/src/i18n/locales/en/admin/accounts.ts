@@ -1248,7 +1248,7 @@ export default {
       },
       upstreamBalanceAlert: {
         title: 'Low upstream balance alert',
-        hint: 'Automatically send email or Bark alerts when probed upstream balance falls below a custom threshold, plus a recovery notice once topped up. Disabled by default.',
+        hint: 'Automatically send email or Bark alerts when probed upstream balance falls below a custom threshold, plus a recovery notice once topped up. Enabled by default for new API-key accounts (default threshold 10); can be turned off manually.',
         thresholdLabel: 'Alert threshold',
         thresholdPlaceholder: 'e.g. 10',
         thresholdHint: 'Alerts fire when balance falls below this value (or <= 0), using the upstream probe balance unit (typically USD).',

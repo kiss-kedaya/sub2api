@@ -18,6 +18,7 @@ func setupAccountMixedChannelRouter(adminSvc *stubAdminService) *gin.Engine {
 	accountHandler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router.POST("/api/v1/admin/accounts/check-mixed-channel", accountHandler.CheckMixedChannel)
 	router.POST("/api/v1/admin/accounts", accountHandler.Create)
+	router.POST("/api/v1/admin/accounts/batch", accountHandler.BatchCreate)
 	router.PUT("/api/v1/admin/accounts/:id", accountHandler.Update)
 	router.POST("/api/v1/admin/accounts/bulk-update", accountHandler.BulkUpdate)
 	return router
@@ -262,4 +263,43 @@ func TestBulkUpdateAcceptsDedicatedUpstreamBillingProbeSetting(t *testing.T) {
 	require.NotNil(t, adminSvc.lastBulkUpdateAccountInput)
 	require.NotNil(t, adminSvc.lastBulkUpdateAccountInput.ProbeEnabled)
 	require.False(t, *adminSvc.lastBulkUpdateAccountInput.ProbeEnabled)
+}
+
+func TestBatchCreateForwardsUpstreamBillingProbeAndRateSyncSettings(t *testing.T) {
+	adminSvc := newStubAdminService()
+	router := setupAccountMixedChannelRouter(adminSvc)
+
+	body, _ := json.Marshal(map[string]any{
+		"accounts": []map[string]any{
+			{
+				"name":                               "batch-opt-out",
+				"platform":                           "openai",
+				"type":                               "apikey",
+				"credentials":                        map[string]any{"api_key": "local-test-val", "pool_mode": false},
+				"upstream_billing_probe_enabled":     false,
+				"upstream_billing_rate_sync_enabled": false,
+				"upstream_billing_probe_interval_minutes":         15,
+				"upstream_billing_probe_balance_interval_minutes": 30,
+				"load_factor": 20,
+			},
+		},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/batch", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, adminSvc.createdAccounts, 1)
+	created := adminSvc.createdAccounts[0]
+	require.NotNil(t, created.ProbeEnabled)
+	require.False(t, *created.ProbeEnabled)
+	require.NotNil(t, created.RateSyncEnabled)
+	require.False(t, *created.RateSyncEnabled)
+	require.NotNil(t, created.ProbeIntervalMinutes)
+	require.Equal(t, 15, *created.ProbeIntervalMinutes)
+	require.NotNil(t, created.ProbeBalanceIntervalMinutes)
+	require.Equal(t, 30, *created.ProbeBalanceIntervalMinutes)
+	require.NotNil(t, created.LoadFactor)
+	require.Equal(t, 20, *created.LoadFactor)
 }

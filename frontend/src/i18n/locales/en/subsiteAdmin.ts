@@ -2286,7 +2286,7 @@ export default {
       rateSyncOverrideSuccess: 'Confirmed override and synced rate for "{name}"',
       balanceAlert: {
         title: 'Low upstream balance alert',
-        hint: 'Send email or Bark notifications when probed upstream balance drops below your custom threshold, plus a recovery notice once replenished. Disabled by default.',
+        hint: 'Send email or Bark notifications when probed upstream balance drops below your custom threshold, plus a recovery notice once replenished. Enabled by default for new API-key accounts (default threshold 10); can be turned off manually.',
         thresholdLabel: 'Alert threshold',
         thresholdPlaceholder: 'e.g. 10',
         thresholdHint: 'Triggers when balance drops below this value (or <= 0), matching the upstream probe unit (typically USD).',

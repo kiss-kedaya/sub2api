@@ -842,8 +842,8 @@ func TestSubsiteCreateUpdateSelfOperatedAccount_ProbeFlagsAndManagedExtraProtect
 		RateSyncEnabled: &disabled,
 	})
 	require.NoError(t, err)
-	_, hasProbeKey := optOutRateSyncOnly.Extra[UpstreamBillingProbeEnabledExtraKey]
-	require.False(t, hasProbeKey)
+	// Under #1257, omitted ProbeEnabled defaults to true for API-key accounts while explicit RateSyncEnabled=false is respected.
+	require.Equal(t, true, optOutRateSyncOnly.Extra[UpstreamBillingProbeEnabledExtraKey])
 	require.Equal(t, false, optOutRateSyncOnly.Extra[UpstreamBillingRateSyncEnabledExtraKey])
 
 	optOutOAuth, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 101, SubsiteSelfOperatedAccountCreateInput{

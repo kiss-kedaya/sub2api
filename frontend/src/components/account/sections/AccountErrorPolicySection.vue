@@ -7,7 +7,11 @@
       :summary="poolModeEnabled ? `${t('admin.accounts.poolModeRetryCount')} ${poolModeRetryCount}` : ''"
     >
       <template #control>
-        <Toggle v-model="poolModeEnabled" />
+        <Toggle
+          v-model="poolModeEnabled"
+          data-testid="account-pool-mode-toggle"
+          :aria-label="t('admin.accounts.poolMode')"
+        />
       </template>
       <template #fields>
         <UAlert
