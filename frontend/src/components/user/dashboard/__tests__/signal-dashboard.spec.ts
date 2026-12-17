@@ -118,12 +118,27 @@ describe('SIGNAL dashboard accounting and access contracts', () => {
     for (const value of ['$1.2345', '$2.3456']) expect(cost).toContain(value)
     expect(wrapper.get('.signal-metric--balance').text()).toContain('$5.0000')
     expect(wrapper.get('.signal-metric--balance').text()).toContain('$10.0000')
-    expect(wrapper.get('.signal-metric--tokens').text()).toContain('dashboard.cache 50')
-    expect(wrapper.get('.signal-token-split').text()).toContain('330')
+    const split = (key: string) => wrapper.get(key).findAll('dd').map(value => value.text())
+    expect(split('.signal-token-today')).toEqual(['20', '30', '50'])
+    expect(split('.signal-token-split')).toEqual(['80', '90', '330'])
     const readings = wrapper.findAll('.signal-reading')
     expect(readings[0].text()).toContain('7 RPM')
     expect(readings[0].text()).toContain('1.5K TPM')
     expect(readings[1].text()).toContain('1.23s')
+    wrapper.unmount()
+  })
+
+  it('retains complete amounts and the request count on the user summary', () => {
+    const wrapper = mount(Stats, { props: {
+      section: 'summary', isSimple: false, balance: -123456.78,
+      stats: { ...stats, total_actual_cost: 987654.321, today_requests: 123456789 },
+    } })
+    const grid = wrapper.get('.signal-summary-grid')
+    expect(grid.findAll('.signal-metric, .signal-reading')).toHaveLength(8)
+    expect(grid.get('.signal-metric--balance').text()).toContain('$-123,456.78')
+    expect(grid.get('.signal-costs').text()).toContain('$987654.3210')
+    expect(grid.text()).toContain('123456789')
+    expect(wrapper.find('.signal-platforms').exists()).toBe(false)
     wrapper.unmount()
   })
 

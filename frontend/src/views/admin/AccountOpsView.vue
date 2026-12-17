@@ -9,7 +9,9 @@
       <!-- Sub-pages (overview / channels / rules / records) as child routes; the global switch and refresh stay on every sub-page. -->
       <PageToolbar>
         <template #left>
-          <UNavigationMenu :items="navItems" highlight class="-mx-1 min-w-0 flex-1" :aria-label="t('accountOps.pageSections')" data-testid="account-ops-subnav" />
+          <div class="ops-subnav -mx-1 min-w-0 flex-1 max-sm:mx-0">
+            <UNavigationMenu :items="navItems" highlight :aria-label="t('accountOps.pageSections')" data-testid="account-ops-subnav" />
+          </div>
         </template>
         <template #right>
           <div class="flex items-center gap-2 text-sm font-medium text-default"><span id="account-ops-enabled-label">{{ t('accountOps.enabled') }}</span>
@@ -162,13 +164,13 @@
       </section>
 
       <!-- Rules sub-page: account groups, per-group rules and the global rule settings -->
-      <section v-if="activeTab === 'rules' && remote" id="ops-panel-rules" class="space-y-8">
-        <div class="flex flex-wrap items-center justify-between gap-3" data-testid="account-ops-groups">
-          <div>
+      <section v-if="activeTab === 'rules' && remote" id="ops-panel-rules" class="space-y-5 sm:space-y-8">
+        <div class="flex flex-wrap items-center justify-between gap-3 max-sm:flex-nowrap max-sm:items-start" data-testid="account-ops-groups">
+          <div class="min-w-0">
             <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.accountGroups') }}</h2>
-            <p class="mt-1 text-sm text-muted">{{ t('accountOps.accountGroupsSummary', { count: accountGroups.length }) }}</p>
+            <p class="mt-1 text-sm text-muted max-sm:text-xs/5">{{ t('accountOps.accountGroupsSummary', { count: accountGroups.length }) }}</p>
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-pencil" :disabled="thresholdLoading || mutating" data-testid="edit-account-groups" :label="t('common.edit')" @click="showGroupDialog = true" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-pencil" class="shrink-0 max-sm:min-h-10" :disabled="thresholdLoading || mutating" data-testid="edit-account-groups" :label="t('common.edit')" @click="showGroupDialog = true" />
         </div>
 
         <AccountOpsRuleList ref="ruleList" :accounts="thresholdAccounts" :groups="accountGroups" :config="remote.config" :loading="thresholdLoading"
@@ -176,7 +178,7 @@
           @batch-edit="batchAccounts = $event" @edit-group="showGroupDialog = true" @toggle="toggleGroup">
           <template #global-settings>
             <UCollapsible :unmount-on-hide="false" class="border-y border-default">
-              <UButton color="neutral" variant="link" class="px-0 py-3 font-medium" trailing-icon="i-lucide-chevron-down" :label="t('accountOps.advancedSettings')" />
+              <UButton color="neutral" variant="link" class="px-0 py-3 font-medium max-sm:w-full max-sm:justify-between max-sm:whitespace-normal max-sm:text-left" trailing-icon="i-lucide-chevron-down" :label="t('accountOps.advancedSettings')" />
               <template #content>
                 <AccountOpsGlobalSettings :config="remote.config" :disabled="mutating" @saving="globalSaving = $event" @saved="acceptConfig"
                   @error="app.showError" />
@@ -431,3 +433,27 @@ watch(()=>auth.user?`${auth.user.id}:${auth.user.role}`:'',()=>{version++;accoun
 onMounted(()=>{void load(false);void loadAccounts(false);timer=setInterval(()=>{if(document.visibilityState==='visible'&&!loadingMore.value&&!mutating.value&&!globalSaving.value){void load(true);if(activeTab.value==='rules')void loadAccounts(true)}},30000)})
 onBeforeUnmount(()=>{alive=false;pollingOverview=pollingAccounts=false;version++;accountsVersion++;testSequence++;mutationSequence++;paginationSequence++;stepUp.onCancel();if(timer)clearInterval(timer)})
 </script>
+
+<style scoped>
+/* The subnav is teleported into the toolbar. Keep all four routes visible. */
+@media (max-width: 639px) {
+  .ops-subnav :deep(nav > div) { width: 100%; }
+  .ops-subnav :deep([data-slot='list']) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: stretch;
+  }
+  .ops-subnav :deep([data-slot='item']) { padding-block: 0; }
+  .ops-subnav :deep([data-slot='link']) {
+    justify-content: center;
+    height: 100%;
+    min-height: 44px;
+    padding-inline: 0.25rem;
+    font-size: 0.8125rem;
+  }
+  .ops-subnav :deep([data-slot='link']::after) { bottom: 0; }
+  .ops-subnav :deep([data-slot='linkLeadingIcon']) { display: none; }
+  .ops-subnav :deep([data-slot='linkLabel']) { white-space: normal; text-align: center; }
+  .ops-subnav:lang(en) :deep([data-slot='list']) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

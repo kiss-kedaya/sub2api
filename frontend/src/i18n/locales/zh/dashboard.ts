@@ -202,6 +202,8 @@ export default {
     statusLabel: '状态',
     selectStatus: '选择状态',
     saving: '保存中...',
+    noMatchingKeys: '没有符合筛选条件的密钥',
+    clearFilters: '清除筛选',
     noKeysYet: '暂无 API 密钥',
     createFirstKey: '创建您的第一个 API 密钥以开始使用 API。',
     keyCreatedSuccess: 'API 密钥创建成功',

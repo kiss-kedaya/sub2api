@@ -624,7 +624,10 @@ export default {
 
   // 全局命令面板与快捷键提示（见 components/layout/ConsoleNavigationSearch.vue）
   commandPalette: {
+    placeholder: '搜索页面、功能或路径…',
+    currentPage: '当前页',
     groups: {
+      recent: '最近访问',
       navigation: '页面导航',
       admin: '管理控制台',
       quickActions: '快捷操作',

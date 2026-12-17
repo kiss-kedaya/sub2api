@@ -80,6 +80,7 @@ const messages: Record<string, string> = {
   'common.actions': 'Actions',
   'common.name': 'Name',
   'common.refresh': 'Refresh',
+  'common.copied': 'Copied',
   'common.status': 'Status',
   'keys.apiKey': 'API Key',
   'keys.title': 'API Keys',
@@ -1144,6 +1145,57 @@ describe('user KeysView column settings', () => {
       JSON.stringify(['id', 'last_used_at', 'last_used_ip'])
     )
     expect(localStorage.getItem('api-key-column-settings-version')).toBe('3')
+  })
+
+  it('restores the default column set and dismisses the controls with Escape', async () => {
+    const wrapper = await mountView()
+    const defaults = visibleColumnKeys(wrapper)
+    const trigger = wrapper.get('button[title="Column Settings"]')
+    await trigger.trigger('click')
+    const rate = () => getButtonByText(wrapper, 'Rate Limit')
+    expect(rate().attributes('aria-pressed')).toBe('false')
+    await rate().trigger('click')
+    await nextTick()
+    expect(rate().attributes('aria-pressed')).toBe('true')
+    await wrapper.get('[data-test="keys-reset-columns"]').trigger('click')
+    expect(visibleColumnKeys(wrapper)).toEqual(defaults)
+    expect(JSON.parse(localStorage.getItem('api-key-hidden-columns')!)).toEqual(['id', 'rate_limit', 'last_used_at', 'last_used_ip'])
+    await rate().trigger('keydown', { key: 'Escape' })
+    expect(wrapper.get('button[title="Column Settings"]').attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('clears an empty filtered list including group zero in one request and ignores the stale search timer', async () => {
+    listKeys.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    const wrapper = await mountView()
+    const search = wrapper.getComponent({ name: 'SearchInput' })
+    expect(wrapper.find('[data-test="keys-no-matches"]').exists()).toBe(false)
+    wrapper.getComponent({ name: 'Select' }).vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.get('[data-test="keys-no-matches"]').exists()).toBe(true)
+    search.vm.$emit('update:modelValue', 'target')
+    await nextTick()
+    listKeys.mockClear()
+    await wrapper.get('[data-test="keys-clear-filters"]').trigger('click')
+    search.vm.$emit('search', 'target')
+    await flushPromises()
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(listKeys.mock.calls[0][0]).toBe(1)
+    expect(listKeys.mock.calls[0][2]).toEqual({ sort_by: 'created_at', sort_order: 'desc' })
+    expect(search.props('modelValue')).toBe('')
+    expect(wrapper.find('[data-test="keys-clear-filters"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers refresh instead of first-key onboarding on a failed empty list', async () => {
+    listKeys.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await mountView()
+    wrapper.getComponent('[data-test="keys-load-error"]').vm.$emit('action')
+    await flushPromises()
+    expect(listKeys).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="keys-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="key-value"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('shows the API key ID column when toggled', async () => {
@@ -2467,6 +2519,7 @@ describe('user KeysView ephemeral and sealed keys', () => {
     await flushPromises()
     expect(copyToClipboard).toHaveBeenCalledWith('sk-fixture-full')
     expect(wrapper.get('[data-test="key-copy"]').html()).toContain('i-lucide-check')
+    expect(wrapper.get('[data-test="key-copy"]').attributes('aria-label')).toBe('Copied')
     wrapper.unmount()
   })
 

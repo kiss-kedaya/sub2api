@@ -39,7 +39,7 @@ async function render(role: 'user' | 'admin', simpleMode = false, userId = role 
   })
   // The trigger is the sidebar's UDashboardSearchButton; the palette also opens with Ctrl/⌘ K.
   await pressCtrlK()
-  return { wrapper, push }
+  return { wrapper, push, router }
 }
 
 async function pressCtrlK() {
@@ -101,6 +101,67 @@ describe('console navigation search', () => {
     await flushPromises()
     expect(push).toHaveBeenCalledWith('/admin/accounts')
     expect(wrapper.find('input').exists()).toBe(false)
+  })
+
+  it('matches terms in any order and restores typing focus when cleared', async () => {
+    const { wrapper } = await render('user')
+    expect(wrapper.get('.console-search-result').text()).toContain('commandPalette.currentPage')
+    await search('  KEY    api ')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+    expect(wrapper.get('.console-search-result').text()).toContain('nav.apiKeys')
+    const clear = wrapper.get('[data-test="palette-clear-input"]')
+    ;(clear.element as HTMLButtonElement).focus()
+    await clear.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('input').element)
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('[data-test="palette-clear-input"]').exists()).toBe(false)
+  })
+
+  it('keeps recents local to the shell, excludes the current page and rechecks visibility', async () => {
+    const { wrapper, router } = await render('user')
+    await router.push('/teams?view=members')
+    await router.push('/keys')
+    await flushPromises()
+    expect(wrapper.text()).toContain('commandPalette.groups.recent')
+    const destinations = () => wrapper.findAll('.console-search-result').map(el => el.text())
+    expect(destinations()[0]).toContain('nav.teams')
+    expect(destinations().filter(label => label.includes('nav.teams'))).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('view=members')
+    await search('/keys')
+    expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
+    await search('')
+    useAppStore().cachedPublicSettings!.teams_enabled = false
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('nav.teams')
+    useAuthStore().user!.id = 900099
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
+  })
+
+  it('resets search history on a tenant change without carrying over the previous route', async () => {
+    const { wrapper, router } = await render('user')
+    await router.push('/usage')
+    await search('tokens')
+    useAuthStore().user!.tenant_isolated = true
+    await router.push('/keys')
+    await flushPromises()
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
+  })
+
+  it('tracks the embedded plaza by path but never replays arbitrary query fields', async () => {
+    const { wrapper, router, push } = await render('user')
+    useAppStore().cachedPublicSettings!.model_plaza_enabled = true
+    await router.push('/model-plaza?embedded=1&filter=private')
+    await search('plaza')
+    expect(wrapper.get('.console-search-result').text()).toContain('commandPalette.currentPage')
+    await search('')
+    await router.push('/keys')
+    await flushPromises()
+    const first = wrapper.get('.console-search-result')
+    expect(first.text()).toContain('nav.modelPlaza')
+    await first.trigger('click')
+    expect(push).toHaveBeenLastCalledWith('/model-plaza?embedded=1')
   })
 
   it('keeps an empty query result open and ignores Enter', async () => {
@@ -470,6 +531,12 @@ describe('console navigation search', () => {
     document.body.appendChild(otherInput)
     try {
       // Pressing "/" outside inputs focuses pageSearch
+      pageSearch.readOnly = true
+      const locked = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+      document.dispatchEvent(locked)
+      expect(locked.defaultPrevented).toBe(false)
+      pageSearch.setAttribute('data-page-search', '')
+      pageSearch.addEventListener('focus', () => { pageSearch.readOnly = false }, { once: true })
       const focusEvent = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
       document.dispatchEvent(focusEvent)
       expect(focusEvent.defaultPrevented).toBe(true)

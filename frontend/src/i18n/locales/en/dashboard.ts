@@ -202,6 +202,8 @@ export default {
     statusLabel: 'Status',
     selectStatus: 'Select status',
     saving: 'Saving...',
+    noMatchingKeys: 'No keys match your filters',
+    clearFilters: 'Clear filters',
     noKeysYet: 'No API keys yet',
     createFirstKey: 'Create your first API key to get started with the API.',
     keyCreatedSuccess: 'API key created successfully',

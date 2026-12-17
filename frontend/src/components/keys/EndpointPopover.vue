@@ -150,28 +150,29 @@ onBeforeUnmount(() => {
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex w-full min-w-0 max-w-full flex-col gap-1 rounded-xl border border-default bg-default px-3 py-2 text-xs shadow-xs transition-colors sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 sm:rounded-md sm:px-2.5 sm:py-1.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
+      class="flex min-h-10 w-full min-w-0 max-w-full items-center gap-2 rounded-xl border border-default bg-default pl-3 pr-1 text-xs shadow-xs transition-colors sm:w-auto [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
     >
-      <div class="flex items-center gap-1.5">
-        <span class="font-medium text-toned">{{ item.name }}</span>
+      <div class="flex min-w-0 max-w-[35%] shrink-0 items-center gap-1.5">
+        <span class="truncate font-medium text-toned" :title="item.name">{{ item.name }}</span>
         <span
           v-if="item.isDefault"
-          class="rounded-sm bg-elevated px-1 py-px text-[10px] font-medium leading-tight text-primary"
+          class="hidden shrink-0 rounded-sm bg-primary/10 px-1 py-px text-[10px] font-medium leading-tight text-primary sm:inline"
         >{{ t('keys.endpoints.default') }}</span>
       </div>
 
-      <span class="hidden text-dimmed sm:inline" aria-hidden="true">|</span>
+      <span class="h-3.5 w-px bg-accented" aria-hidden="true" />
 
       <div
-        class="relative flex w-full min-w-0 max-w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-1.5"
+        class="relative flex min-w-0 flex-1 items-center gap-1 sm:max-w-sm"
         data-test="endpoint-trigger"
+        @keydown.esc.stop="closeTooltip(index)"
         @mouseenter="onTriggerMouseEnter(index, $event)"
         @mouseleave="closeTooltip(index)"
         @focusin="openTooltip(index, $event.currentTarget as HTMLElement | null)"
         @focusout="onTriggerFocusOut(index, $event)"
       >
         <code
-          class="min-w-0 flex-1 cursor-pointer truncate rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-initial sm:wrap-anywhere [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+          class="min-w-0 flex-1 cursor-pointer truncate rounded-xs py-2 font-mono text-default decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-initial [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
           role="button"
           tabindex="0"
           @click="copy(item.endpoint)"
@@ -179,12 +180,12 @@ onBeforeUnmount(() => {
           @keydown.space.prevent="copy(item.endpoint)"
         >{{ item.endpoint }}</code>
 
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="ml-auto flex shrink-0 items-center">
           <button
             type="button"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-5 sm:w-5 sm:rounded-sm"
+            class="inline-flex size-10 items-center justify-center rounded-lg transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-primary sm:size-8"
             :class="copiedEndpoint === item.endpoint
-              ? 'text-success'
+              ? 'bg-success/10 text-success'
               : 'text-dimmed [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
             :aria-label="tooltipHint(item.endpoint)"
             @click="copy(item.endpoint)"
@@ -201,7 +202,8 @@ onBeforeUnmount(() => {
             :href="speedTestUrl(item.endpoint)"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-5 sm:w-5 sm:rounded-sm [@media(hover:hover)_and_(pointer:fine)]:hover:text-warning"
+            class="inline-flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-primary sm:size-8 [@media(hover:hover)_and_(pointer:fine)]:hover:text-warning"
+            :aria-label="t('keys.endpoints.speedTest')"
             :title="t('keys.endpoints.speedTest')"
           >
             <svg class="h-3.5 w-3.5 sm:h-3 sm:w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -221,6 +223,7 @@ onBeforeUnmount(() => {
         data-test="endpoint-popover-tooltip"
         class="pointer-events-none fixed z-50 w-max max-w-[min(24rem,calc(100vw-24px))] origin-(--transform-origin) rounded-lg border border-default bg-default px-3 py-2.5 text-left shadow-(--app-shadow-popover) ring-1 ring-default transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
       >
+        <p class="max-w-[24rem] wrap-anywhere font-mono text-xs leading-5 text-highlighted">{{ activeItem.endpoint }}</p>
         <p
           v-if="activeItem.description"
           class="max-w-[24rem] wrap-anywhere text-xs leading-5 text-toned"

@@ -12,6 +12,7 @@
       type="search"
       enterkeyhint="search"
       name="list-search"
+      data-page-search
       autocomplete="off"
       autocorrect="off"
       autocapitalize="off"
