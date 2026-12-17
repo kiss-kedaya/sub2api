@@ -32,6 +32,7 @@ const {
     listGroupModels: vi.fn(),
     updateGroup: vi.fn(),
     batchUpdateGroups: vi.fn(),
+    listGroupToggleHistory: vi.fn(),
     listAnnouncements: vi.fn(),
     createAnnouncement: vi.fn(),
     updateAnnouncement: vi.fn(),
@@ -1054,6 +1055,43 @@ describe('SubsiteAdminView', () => {
     await wrapper.get('#subsite-group-form').trigger('submit')
     await flushPromises()
     expect(apiMock.updateGroup).toHaveBeenCalledWith(1, expect.objectContaining({ rate_multiplier: 1.8 }))
+    wrapper.unmount()
+  })
+
+  it('opens the group publish/hide history modal from the pricing panel', async () => {
+    apiMock.listGroupToggleHistory.mockResolvedValue({
+      items: [
+        {
+          id: 7,
+          subsite_id: 101,
+          group_id: 1,
+          group_name: 'Claude Core',
+          display_name: 'Claude Subsite',
+          old_enabled: false,
+          new_enabled: true,
+          changed_at: '2026-12-16T08:30:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+    await wrapper.get('[data-testid="open-subsite-group-toggle-history-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.listGroupToggleHistory).toHaveBeenCalledWith({
+      page: 1,
+      page_size: 20,
+      action: undefined,
+      search: undefined,
+    })
+    expect(wrapper.find('[data-testid="subsite-toggle-history-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="toggle-history-row-7"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

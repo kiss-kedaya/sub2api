@@ -378,6 +378,26 @@ export interface UpdateSubsiteGroupSortOrdersResponse {
   updated_count: number
 }
 
+export type SubsiteGroupToggleHistoryAction = 'listed' | 'unlisted'
+
+export interface SubsiteGroupToggleHistoryEntry {
+  id: number
+  subsite_id: number
+  group_id: number
+  group_name: string
+  display_name?: string
+  old_enabled: boolean
+  new_enabled: boolean
+  changed_at: string
+}
+
+export interface SubsiteGroupToggleHistoryQuery {
+  page?: number
+  page_size?: number
+  action?: SubsiteGroupToggleHistoryAction
+  search?: string
+}
+
 export interface SubsiteAnnouncement {
   id: number
   subsite_id?: number
@@ -948,6 +968,16 @@ export async function updateGroupSortOrders(
   return {
     updated_count: Number(data?.updated_count ?? updates.length),
   }
+}
+
+export async function listGroupToggleHistory(
+  params?: SubsiteGroupToggleHistoryQuery,
+): Promise<PaginatedResponse<SubsiteGroupToggleHistoryEntry>> {
+  const { data } = await apiClient.get<PaginatedResponse<SubsiteGroupToggleHistoryEntry>>(
+    '/subsite-admin/groups/toggle-history',
+    { params },
+  )
+  return data
 }
 
 export async function listAnnouncements(
@@ -3446,6 +3476,7 @@ export const subsiteAdminAPI = {
   updateGroup,
   batchUpdateGroups,
   updateGroupSortOrders,
+  listGroupToggleHistory,
   listAnnouncements,
   createAnnouncement,
   updateAnnouncement,

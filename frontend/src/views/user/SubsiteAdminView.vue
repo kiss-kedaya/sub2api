@@ -2118,15 +2118,29 @@
 
         <!-- ==================== TAB 4: GROUP PRICING ==================== -->
         <section v-show="activeTab === 'pricing'" class="space-y-5" data-testid="subsite-panel-pricing">
-          <UAlert
-            color="primary"
-            variant="subtle"
-            icon="i-lucide-shield-check"
-            :title="t('subsiteAdmin.pricing.guardrailTitle')"
-            :description="t('subsiteAdmin.pricing.guardrailDescription', {
-              freezeDays: overview.subsite.commission_freeze_days
-            })"
-          />
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <UAlert
+              class="min-w-0 flex-1"
+              color="primary"
+              variant="subtle"
+              icon="i-lucide-shield-check"
+              :title="t('subsiteAdmin.pricing.guardrailTitle')"
+              :description="t('subsiteAdmin.pricing.guardrailDescription', {
+                freezeDays: overview.subsite.commission_freeze_days
+              })"
+            />
+            <UButton
+              type="button"
+              size="sm"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-history"
+              class="w-full justify-center sm:w-auto"
+              :label="t('subsiteAdmin.pricing.toggleHistory.button')"
+              data-testid="open-subsite-group-toggle-history-btn"
+              @click="toggleHistoryModalOpen = true"
+            />
+          </div>
 
           <div class="surface-card overflow-hidden">
             <div
@@ -4098,6 +4112,11 @@
       @saved="handleGroupSortSaved"
     />
 
+    <SubsiteGroupToggleHistoryModal
+      :show="toggleHistoryModalOpen"
+      @close="toggleHistoryModalOpen = false"
+    />
+
     <!-- Manage Downstream User Dialog (Status, Groups, Per-User Discounts, 2FA Password Reset & API Keys) -->
     <BaseDialog
       :show="Boolean(managingUser)"
@@ -4673,6 +4692,7 @@ import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
+import SubsiteGroupToggleHistoryModal from '@/components/user/subsite/SubsiteGroupToggleHistoryModal.vue'
 import SubsiteOverviewSelfOperatedCard, {
   type SubsiteSelfOperatedAccountJumpPreset,
 } from '@/components/user/subsite/SubsiteOverviewSelfOperatedCard.vue'
@@ -6098,6 +6118,7 @@ const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const groupSortModalOpen = ref(false)
+const toggleHistoryModalOpen = ref(false)
 const savingGroup = ref(false)
 const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)

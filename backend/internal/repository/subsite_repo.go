@@ -1882,6 +1882,73 @@ func (r *subsiteRepository) DeleteGroupConfig(ctx context.Context, subsiteID, gr
 	return err
 }
 
+// ListSubsiteGroupToggleHistory returns recorded publish/hide transitions for one
+// subsite, newest first. It reads strictly from subsite_group_toggle_history filtered
+// by subsite_id and joins group/display metadata for labels.
+func (r *subsiteRepository) ListSubsiteGroupToggleHistory(
+	ctx context.Context,
+	subsiteID int64,
+	filter service.SubsiteGroupToggleHistoryFilter,
+) ([]service.SubsiteGroupToggleHistoryEntry, *pagination.PaginationResult, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return []service.SubsiteGroupToggleHistoryEntry{}, &pagination.PaginationResult{}, nil
+	}
+	if filter.Page < 1 {
+		filter.Page = 1
+	}
+	where := []string{"h.subsite_id = $1"}
+	args := []any{subsiteID}
+	switch strings.ToLower(strings.TrimSpace(filter.Action)) {
+	case service.SubsiteGroupToggleActionListed:
+		where = append(where, "h.new_enabled = TRUE")
+	case service.SubsiteGroupToggleActionUnlisted:
+		where = append(where, "h.new_enabled = FALSE")
+	}
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		pattern := "%" + escapeSQLLike(search) + "%"
+		args = append(args, pattern, search)
+		patternArg := len(args) - 1
+		searchArg := len(args)
+		where = append(where, fmt.Sprintf(
+			`(h.group_id::text = $%d OR COALESCE(g.name, '') ILIKE $%d ESCAPE '\' OR COALESCE(c.display_name, '') ILIKE $%d ESCAPE '\')`,
+			searchArg, patternArg, patternArg,
+		))
+	}
+	whereSQL := strings.Join(where, " AND ")
+	fromJoin := `FROM subsite_group_toggle_history h
+		LEFT JOIN groups g ON g.id = h.group_id
+		LEFT JOIN subsite_group_configs c ON c.subsite_id = h.subsite_id AND c.group_id = h.group_id`
+
+	var total int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) `+fromJoin+` WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, nil, err
+	}
+	args = append(args, filter.Limit(), filter.Offset())
+	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(
+		`SELECT h.id, h.subsite_id, h.group_id, COALESCE(g.name, ''), COALESCE(c.display_name, ''),
+		        h.old_enabled, h.new_enabled, h.changed_at
+		   %s WHERE %s ORDER BY h.changed_at DESC, h.id DESC LIMIT $%d OFFSET $%d`,
+		fromJoin, whereSQL, len(args)-1, len(args),
+	), args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.SubsiteGroupToggleHistoryEntry, 0)
+	for rows.Next() {
+		var entry service.SubsiteGroupToggleHistoryEntry
+		if err := rows.Scan(
+			&entry.ID, &entry.SubsiteID, &entry.GroupID, &entry.GroupName, &entry.DisplayName,
+			&entry.OldEnabled, &entry.NewEnabled, &entry.ChangedAt,
+		); err != nil {
+			return nil, nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, paginationResultFromTotal(total, filter.PaginationParams), rows.Err()
+}
+
 // ListSubsiteGroupRateChangesSince returns recorded retail rate changes for one
 // subsite's distributed groups with changed_at >= since, ordered by group, time
 // and id. Reads strictly from subsite_group_rate_history filtered by subsite_id.

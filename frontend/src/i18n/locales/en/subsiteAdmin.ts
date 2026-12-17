@@ -674,6 +674,27 @@ export default {
       moveUpAria: 'Move {name} up',
       moveDownAria: 'Move {name} down',
       saveSuccess: 'Group sort order saved'
+    },
+    toggleHistory: {
+      button: 'Publish/Hide History',
+      modalTitle: 'Group Publish/Hide History',
+      modalHint: 'Lists when groups in this subsite were published or hidden, newest first.',
+      searchPlaceholder: 'Search group name or ID...',
+      clearSearch: 'Clear search',
+      filters: {
+        all: 'All',
+        listed: 'Published',
+        unlisted: 'Hidden'
+      },
+      actions: {
+        listed: 'Published',
+        unlisted: 'Hidden'
+      },
+      noGroup: 'Unknown group',
+      empty: 'No publish/hide records yet',
+      emptyFiltered: 'No records match the current filters',
+      loadError: 'Failed to load group publish/hide history',
+      retry: 'Retry'
     }
   },
   users: {

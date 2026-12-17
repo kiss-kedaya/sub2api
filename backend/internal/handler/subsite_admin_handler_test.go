@@ -27,20 +27,39 @@ import (
 
 type fakeConsoleSubsiteRepo struct {
 	service.SubsiteRepository
-	mu           sync.Mutex
-	subsites     map[int64]*service.Subsite
-	domains      map[int64]*service.SubsiteDomain
-	distGroups   []service.SubsiteDistributableGroup
-	groupConfigs map[int64]service.SubsiteGroupConfig
-	subUsers     map[int64]*service.SubsiteUserSummary
-	wallets      map[int64]*service.SubsiteWallet
-	redeemCodes  []service.SubsiteRedeemCodeSummary
-	auditLogs    []service.SubsiteAuditLog
-	issuedCodes  []service.RedeemCode
-	summary      *service.SubsiteDashboardSummary
-	dailyTrend   []service.SubsiteUsageDaily
-	openTickets  int64
-	ownerRates   map[int64]map[int64]float64
+	mu                     sync.Mutex
+	subsites               map[int64]*service.Subsite
+	domains                map[int64]*service.SubsiteDomain
+	distGroups             []service.SubsiteDistributableGroup
+	groupConfigs           map[int64]service.SubsiteGroupConfig
+	subUsers               map[int64]*service.SubsiteUserSummary
+	wallets                map[int64]*service.SubsiteWallet
+	redeemCodes            []service.SubsiteRedeemCodeSummary
+	auditLogs              []service.SubsiteAuditLog
+	issuedCodes            []service.RedeemCode
+	summary                *service.SubsiteDashboardSummary
+	dailyTrend             []service.SubsiteUsageDaily
+	openTickets            int64
+	ownerRates             map[int64]map[int64]float64
+	toggleHistory          []service.SubsiteGroupToggleHistoryEntry
+	toggleHistorySubsiteID int64
+	toggleHistoryFilter    service.SubsiteGroupToggleHistoryFilter
+}
+
+func (r *fakeConsoleSubsiteRepo) ListSubsiteGroupToggleHistory(
+	_ context.Context,
+	subsiteID int64,
+	filter service.SubsiteGroupToggleHistoryFilter,
+) ([]service.SubsiteGroupToggleHistoryEntry, *pagination.PaginationResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.toggleHistorySubsiteID = subsiteID
+	r.toggleHistoryFilter = filter
+	return append([]service.SubsiteGroupToggleHistoryEntry(nil), r.toggleHistory...), &pagination.PaginationResult{
+		Total:    int64(len(r.toggleHistory)),
+		Page:     filter.Page,
+		PageSize: filter.PageSize,
+	}, nil
 }
 
 func (r *fakeConsoleSubsiteRepo) GetUserGroupRateMultipliers(_ context.Context, userID int64) (map[int64]float64, error) {
@@ -470,6 +489,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	g.POST("/domains/:id/check-cname", h.CheckDomainCNAME)
 	g.POST("/domains/:id/check-https", h.CheckDomainHTTPS)
 	g.GET("/groups", h.ListGroups)
+	g.GET("/groups/toggle-history", h.ListGroupToggleHistory)
 	g.PUT("/groups/batch", h.BatchUpdateGroups)
 	g.PUT("/groups/:group_id", h.UpdateGroup)
 	g.GET("/users/:id/api-keys", h.ListUserAPIKeys)
