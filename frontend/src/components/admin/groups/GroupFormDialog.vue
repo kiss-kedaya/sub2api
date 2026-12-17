@@ -1373,6 +1373,33 @@
                   />
                 </UFormField>
               </div>
+              <div v-if="formState.platform !== 'composite'" class="space-y-2">
+                <UFormField
+                  :label="t('admin.groups.autoPriorityByRate.label')"
+                  class="flex items-center justify-between gap-4"
+                  :ui="{ container: 'mt-0 shrink-0' }"
+                >
+                  <template #description>
+                    <span :id="`${mode}-auto-priority-by-rate-hint`">{{
+                      t("admin.groups.autoPriorityByRate.hint")
+                    }}</span>
+                  </template>
+                  <Toggle
+                    :data-testid="`${mode}-auto-priority-by-rate`"
+                    :aria-label="t('admin.groups.autoPriorityByRate.label')"
+                    :aria-describedby="`${mode}-auto-priority-by-rate-hint`"
+                    v-model="formState.auto_priority_by_rate_enabled"
+                  />
+                </UFormField>
+                <UAlert
+                  v-if="formState.auto_priority_by_rate_enabled"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-triangle-alert"
+                  :data-testid="`${mode}-auto-priority-by-rate-warning`"
+                  :description="t('admin.groups.autoPriorityByRate.sharedWarning')"
+                />
+              </div>
               <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
               <div v-if="supportsLivePlatform(formState.platform)">
                 <h4 class="text-sm font-medium text-default mb-3">

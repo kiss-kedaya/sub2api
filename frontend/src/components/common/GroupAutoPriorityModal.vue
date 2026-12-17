@@ -13,6 +13,45 @@
         :description="t('admin.accounts.groupAutoPriority.description')"
       />
 
+      <div
+        v-if="updateAutoSyncFn"
+        class="space-y-2.5 rounded-xl border border-default bg-elevated/40 px-3.5 py-3"
+        data-testid="auto-priority-auto-sync-card"
+      >
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0 flex-1 space-y-1">
+            <p class="text-sm font-medium text-highlighted">
+              {{ t('admin.accounts.groupAutoPriority.autoSyncLabel') }}
+            </p>
+            <p class="text-xs leading-relaxed text-muted">
+              {{ t('admin.accounts.groupAutoPriority.autoSyncHint') }}
+            </p>
+          </div>
+          <USwitch
+            :model-value="autoSyncState"
+            :loading="savingAutoSync"
+            :disabled="loading || applying || savingAutoSync"
+            class="mt-0.5 shrink-0"
+            data-testid="auto-priority-auto-sync-switch"
+            @update:model-value="(val: boolean) => handleToggleAutoSync(val)"
+          />
+        </div>
+        <p
+          v-if="autoSyncState || sharedAccountCount > 0"
+          class="flex items-start gap-1.5 text-xs leading-relaxed text-warning"
+          data-testid="auto-priority-auto-sync-shared-note"
+        >
+          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            {{
+              sharedAccountCount > 0
+                ? t('admin.accounts.groupAutoPriority.autoSyncSharedWarning', { count: sharedAccountCount })
+                : t('admin.accounts.groupAutoPriority.autoSyncSharedGenericWarning')
+            }}
+          </span>
+        </p>
+      </div>
+
       <div v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-muted">
         <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-primary" />
         <span>{{ t('common.loading') }}</span>
@@ -172,14 +211,17 @@ const props = defineProps<{
   show: boolean
   groupId: number | null
   groupName?: string
+  autoSyncEnabled?: boolean
   previewFn: (groupId: number) => Promise<GroupAutoPriorityResult>
   applyFn: (groupId: number) => Promise<GroupAutoPriorityResult>
+  updateAutoSyncFn?: (groupId: number, enabled: boolean) => Promise<boolean | void>
   extractError?: (error: unknown, fallback: string) => string
 }>()
 
 const emit = defineEmits<{
   close: []
   applied: [result: GroupAutoPriorityResult]
+  'auto-sync-changed': [enabled: boolean]
 }>()
 
 const { t } = useI18n()
@@ -187,6 +229,8 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const applying = ref(false)
+const savingAutoSync = ref(false)
+const autoSyncState = ref(Boolean(props.autoSyncEnabled))
 const loadError = ref<string | null>(null)
 const plan = ref<GroupAutoPriorityResult | null>(null)
 let previewToken = 0
@@ -242,6 +286,11 @@ async function loadPreview() {
     const res = await props.previewFn(props.groupId)
     if (token !== previewToken) return
     plan.value = res
+    if (typeof res.auto_priority_by_rate_enabled === 'boolean') {
+      autoSyncState.value = res.auto_priority_by_rate_enabled
+    } else {
+      autoSyncState.value = Boolean(props.autoSyncEnabled)
+    }
   } catch (error) {
     if (token !== previewToken) return
     loadError.value = formatError(error, t('admin.accounts.groupAutoPriority.previewFailed'))
@@ -253,9 +302,19 @@ async function loadPreview() {
 }
 
 watch(
+  () => props.autoSyncEnabled,
+  (next) => {
+    if (!savingAutoSync.value) {
+      autoSyncState.value = Boolean(next)
+    }
+  },
+)
+
+watch(
   [() => props.show, () => props.groupId],
   ([show, groupId]) => {
     if (show && groupId) {
+      autoSyncState.value = Boolean(props.autoSyncEnabled)
       void loadPreview()
     } else if (!show) {
       previewToken++
@@ -263,14 +322,42 @@ watch(
       loadError.value = null
       loading.value = false
       applying.value = false
+      savingAutoSync.value = false
     }
   },
   { immediate: true },
 )
 
 function handleClose() {
-  if (applying.value) return
+  if (applying.value || savingAutoSync.value) return
   emit('close')
+}
+
+async function handleToggleAutoSync(nextValue: boolean) {
+  if (!props.groupId || !props.updateAutoSyncFn || savingAutoSync.value) return
+  const prev = autoSyncState.value
+  autoSyncState.value = nextValue
+  savingAutoSync.value = true
+  try {
+    const resolved = await props.updateAutoSyncFn(props.groupId, nextValue)
+    const finalValue = typeof resolved === 'boolean' ? resolved : nextValue
+    autoSyncState.value = finalValue
+    if (plan.value) {
+      plan.value = { ...plan.value, auto_priority_by_rate_enabled: finalValue }
+    }
+    emit('auto-sync-changed', finalValue)
+    appStore.showSuccess(
+      finalValue
+        ? t('admin.accounts.groupAutoPriority.autoSyncEnabledSuccess')
+        : t('admin.accounts.groupAutoPriority.autoSyncDisabledSuccess'),
+    )
+  } catch (error) {
+    autoSyncState.value = prev
+    if (isStepUpCancelled(error)) return
+    appStore.showError(formatError(error, t('admin.accounts.groupAutoPriority.autoSyncUpdateFailed')))
+  } finally {
+    savingAutoSync.value = false
+  }
 }
 
 async function handleApply() {

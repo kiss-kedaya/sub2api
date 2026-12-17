@@ -323,6 +323,7 @@ type CreateGroupInput struct {
 	ReturnRequestedModel           bool
 	SaveResponseMsgID              bool
 	RedactUpstreamErrors           *bool
+	AutoPriorityByRateEnabled      bool
 	AllowLive                      bool
 	ForceOpenAIFast                bool
 	FreeOpenAIFast                 bool
@@ -430,6 +431,7 @@ type UpdateGroupInput struct {
 	ReturnRequestedModel           *bool
 	SaveResponseMsgID              *bool
 	RedactUpstreamErrors           *bool
+	AutoPriorityByRateEnabled      *bool
 	AllowLive                      *bool
 	ForceOpenAIFast                *bool
 	FreeOpenAIFast                 *bool

@@ -542,6 +542,7 @@ export interface GroupAccountPriorityPlanItem {
 export interface GroupAutoPriorityResult {
   group_id: number
   group_name: string
+  auto_priority_by_rate_enabled?: boolean
   applied: boolean
   total_accounts: number
   changed_count: number

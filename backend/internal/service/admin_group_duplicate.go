@@ -161,6 +161,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		ReturnRequestedModel:            source.ReturnRequestedModel,
 		SaveResponseMsgID:               source.Platform == PlatformAnthropic && source.SaveResponseMsgID,
 		RedactUpstreamErrors:            source.RedactUpstreamErrors,
+		AutoPriorityByRateEnabled:       source.Platform != PlatformComposite && source.AutoPriorityByRateEnabled,
 		AllowLive:                       source.AllowLive,
 		ForceOpenAIFast:                 source.ForceOpenAIFast,
 		FreeOpenAIFast:                  source.FreeOpenAIFast,
@@ -234,6 +235,11 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 	}
 
 	duplicate := cloneGroupForDuplicate(source, duplicateGroupOperationID(id, actorScope, operationKey))
+	if duplicate.AutoPriorityByRateEnabled {
+		if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+			duplicate.AutoPriorityByRateEnabled = false
+		}
+	}
 	sanitizeGroupReasoningEffortPolicy(duplicate)
 	for copyNumber := 1; ; copyNumber++ {
 		duplicate.Name = duplicateGroupName(source.Name, copyNumber)

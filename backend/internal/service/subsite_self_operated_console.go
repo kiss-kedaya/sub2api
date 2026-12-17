@@ -107,6 +107,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      []string
 	LongContextPricingEnabled *bool
+	AutoPriorityByRateEnabled bool
 	SortOrder                 *int
 	AccountIDs                []int64
 }
@@ -141,6 +142,7 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      *[]string
 	LongContextPricingEnabled *bool
+	AutoPriorityByRateEnabled *bool
 	SortOrder                 *int
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
@@ -974,6 +976,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		return nil, err
 	}
 	prevGroupIDs := append([]int64(nil), account.GroupIDs...)
+	previousRate := account.BillingRateMultiplier()
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
 	previousProbeEnabled := upstreamBillingProbeEnabled(account)
 	previousRateSyncEnabled := upstreamBillingRateSyncEnabled(account)
@@ -1342,6 +1345,20 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
+	if !equalBillingMultiplier(previousRate, account.BillingRateMultiplier()) {
+		effectiveGroupIDs := prevGroupIDs
+		if input.GroupIDs != nil {
+			effectiveGroupIDs = nextGroupIDs
+		}
+		ReconcileAutoPriorityGroupsForRateChangedAccounts(
+			ctx,
+			s.accountRepo,
+			s.groupRepo,
+			[]autoPriorityRateChangeTarget{autoPriorityTargetFromAccount(account, effectiveGroupIDs...)},
+			"subsite_account_update",
+			s.notifySelfOperatedGroupChanged,
+		)
+	}
 	if s.upstreamBillingProbeSvc != nil {
 		skipAutoProbe := input.SkipAutoProbe != nil && *input.SkipAutoProbe
 		shouldAutoProbe := !skipAutoProbe && ShouldAutoProbeAccountAfterUpdate(account) && (probeIdentityChanged || originsChanged ||
@@ -1898,6 +1915,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		Results:    make([]SubsiteBatchItemResult, 0, len(ids)),
 	}
 	subID := subsite.ID
+	var rateChangedTargets []autoPriorityRateChangeTarget
 	for _, aid := range ids {
 		acc, gErr := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid)
 		if gErr != nil {
@@ -1944,6 +1962,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		}
 
 		prevGroupIDs := append([]int64(nil), acc.GroupIDs...)
+		prevRate := acc.BillingRateMultiplier()
 		if fields.GroupIDs != nil {
 			if err := s.accountRepo.BindGroups(ctx, acc.ID, validatedGroupIDs); err != nil {
 				res.FailedCount++
@@ -2069,6 +2088,19 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		res.SuccessCount++
 		res.SuccessIDs = append(res.SuccessIDs, aid)
 		res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: true})
+		if fields.RateMultiplier != nil && !equalBillingMultiplier(prevRate, acc.BillingRateMultiplier()) {
+			rateChangedTargets = append(rateChangedTargets, autoPriorityTargetFromAccount(acc))
+		}
+	}
+	if len(rateChangedTargets) > 0 {
+		ReconcileAutoPriorityGroupsForRateChangedAccounts(
+			ctx,
+			s.accountRepo,
+			s.groupRepo,
+			rateChangedTargets,
+			"subsite_account_batch_update",
+			s.notifySelfOperatedGroupChanged,
+		)
 	}
 	return res, nil
 }
@@ -2216,32 +2248,9 @@ func (s *SubsiteConsoleService) loadOwnerSelfOperatedGroupAccountsForAutoPriorit
 	if err != nil {
 		return nil, nil, err
 	}
-	const pageSize = 200
-	page := 1
-	collected := make([]Account, 0)
-	for {
-		items, pageRes, err := s.ListOwnerSelfOperatedAccountsWithFilters(
-			ctx,
-			subsite,
-			pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: "id", SortOrder: "asc"},
-			SubsiteAccountListFilter{GroupID: grp.ID},
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-		for i := range items {
-			if items[i].SubsiteID == nil || *items[i].SubsiteID != subsite.ID {
-				continue
-			}
-			collected = append(collected, items[i])
-		}
-		if len(items) == 0 || pageRes == nil || int64(len(collected)) >= pageRes.Total || len(items) < pageSize {
-			break
-		}
-		page++
-		if page > 50 {
-			break
-		}
+	collected, err := loadSubsiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, subsite.ID, grp.ID)
+	if err != nil {
+		return nil, nil, err
 	}
 	return grp, collected, nil
 }
@@ -2258,7 +2267,9 @@ func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedGroupAutoPriorityByRate(
 	if err != nil {
 		return nil, err
 	}
-	return PlanGroupAccountPrioritiesByRate(grp.ID, grp.Name, accounts), nil
+	plan := PlanGroupAccountPrioritiesByRate(grp.ID, grp.Name, accounts)
+	plan.AutoPriorityByRateEnabled = grp.AutoPriorityByRateEnabled
+	return plan, nil
 }
 
 // AutoConfigureOwnerSelfOperatedGroupPriorityByRate atomically sets
@@ -2270,48 +2281,30 @@ func (s *SubsiteConsoleService) AutoConfigureOwnerSelfOperatedGroupPriorityByRat
 	subsite *Subsite,
 	groupID int64,
 ) (*GroupAutoPriorityResult, error) {
-	grp, accounts, err := s.loadOwnerSelfOperatedGroupAccountsForAutoPriority(ctx, subsite, groupID)
+	if s == nil || s.groupRepo == nil || s.accountRepo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	grp, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID)
 	if err != nil {
 		return nil, err
 	}
-	plan := PlanGroupAccountPrioritiesByRate(grp.ID, grp.Name, accounts)
-	updates := buildAccountPriorityUpdates(plan)
-	if len(updates) == 0 {
-		plan.Applied = true
-		plan.UpdatedCount = 0
-		return plan, nil
-	}
 	subID := subsite.ID
-	if updater, ok := s.accountRepo.(GroupAccountPriorityUpdater); ok && updater != nil {
-		updatedCount, err := updater.ApplyGroupAccountPriorities(ctx, grp.ID, &subID, updates)
-		if err != nil {
-			return nil, fmt.Errorf("apply self-operated group account priorities: %w", err)
+	plan, err := func() (*GroupAutoPriorityResult, error) {
+		unlock := lockGroupAutoPriority(grp.ID)
+		defer unlock()
+
+		accounts, loadErr := loadSubsiteGroupAccountsForAutoPriorityFromRepo(ctx, s.accountRepo, subID, grp.ID)
+		if loadErr != nil {
+			return nil, loadErr
 		}
+		return applyGroupAutoPriorityByRate(ctx, s.accountRepo, grp, accounts, &subID)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if plan != nil && plan.UpdatedCount > 0 {
 		s.notifySelfOperatedGroupChanged(ctx, grp.ID)
-		plan.Applied = true
-		plan.UpdatedCount = updatedCount
-		return plan, nil
 	}
-	byID := make(map[int64]*Account, len(accounts))
-	for i := range accounts {
-		byID[accounts[i].ID] = &accounts[i]
-	}
-	updatedCount := 0
-	for _, u := range updates {
-		acc := byID[u.AccountID]
-		if acc == nil {
-			continue
-		}
-		cp := *acc
-		cp.Priority = u.NewPriority
-		if err := s.accountRepo.Update(ctx, &cp); err != nil {
-			return nil, fmt.Errorf("update self-operated account %d priority: %w", u.AccountID, err)
-		}
-		updatedCount++
-	}
-	s.notifySelfOperatedGroupChanged(ctx, grp.ID)
-	plan.Applied = true
-	plan.UpdatedCount = updatedCount
 	return plan, nil
 }
 
@@ -2476,6 +2469,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		VideoModelPrices:             videoModelPrices,
 		SupportedModelScopes:         input.SupportedModelScopes,
 		LongContextPricingEnabled:    longContextPricingEnabled,
+		AutoPriorityByRateEnabled:    input.AutoPriorityByRateEnabled,
 		SortOrder:                    sortOrder,
 		SubsiteDistributable:         false,
 		SubsiteID:                    &subID,
@@ -2646,6 +2640,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.LongContextPricingEnabled != nil {
 		group.LongContextPricingEnabled = *input.LongContextPricingEnabled
+	}
+	if input.AutoPriorityByRateEnabled != nil {
+		group.AutoPriorityByRateEnabled = *input.AutoPriorityByRateEnabled
 	}
 	if input.SortOrder != nil {
 		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {

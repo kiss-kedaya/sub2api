@@ -1318,6 +1318,11 @@ export default {
         filterEnabled: '已开启脱敏',
         filterDisabled: '未开启脱敏'
       },
+      autoPriorityByRate: {
+        label: '上游倍率变动自动重排优先级',
+        hint: '默认关闭。开启后，当组内绑定账号的有效成本倍率发生变化（含上游倍率同步、换 Key 刷新或手动改倍率）时，自动按倍率从低到高重排优先级（1..N）。',
+        sharedWarning: '注意：若账号同时绑定在多个分组中，开启自动重排后其倍率变动也会同步影响该账号在其他分组的调度优先级。'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: '允许访问 Live',

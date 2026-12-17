@@ -1319,6 +1319,11 @@ export default {
         filterEnabled: 'Redaction on',
         filterDisabled: 'Redaction off'
       },
+      autoPriorityByRate: {
+        label: 'Auto-reorder priority on rate changes',
+        hint: 'Disabled by default. When enabled, automatically reorders bound account priorities (1..N, lowest rate first) whenever an account cost multiplier changes (including upstream sync, key rotation refresh, or manual edits).',
+        sharedWarning: 'Note: If an account is shared across multiple groups, automatic reordering will also change its scheduling priority in other groups.'
+      },
       openaiLive: {
         title: 'OpenAI Live',
         allow: 'Allow Live access',

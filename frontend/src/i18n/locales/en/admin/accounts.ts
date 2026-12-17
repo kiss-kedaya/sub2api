@@ -78,6 +78,13 @@ export default {
         applySuccess: 'Updated priorities for {updated} of {total} account(s)',
         applyFailed: 'Failed to apply auto priorities',
         previewFailed: 'Failed to load auto-priority preview',
+        autoSyncLabel: 'Auto-reorder priority on rate changes',
+        autoSyncHint: 'Disabled by default. When enabled, priorities automatically reorder from lowest to highest rate whenever bound account multipliers change.',
+        autoSyncSharedWarning: 'Note: {count} account(s) in this group are shared across other groups. Automatic reordering will also affect their priority in those groups.',
+        autoSyncSharedGenericWarning: 'Note: If any account is shared across multiple groups, automatic reordering will also affect its priority in other groups.',
+        autoSyncEnabledSuccess: 'Enabled automatic priority reordering on rate changes',
+        autoSyncDisabledSuccess: 'Disabled automatic priority reordering on rate changes',
+        autoSyncUpdateFailed: 'Failed to update auto-reorder setting',
         columns: {
           order: 'Rank',
           account: 'Account',

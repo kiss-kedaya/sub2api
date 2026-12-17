@@ -133,9 +133,13 @@ type Group struct {
 	// are scrubbed with clientprivacy before being returned to clients.
 	// Defaults to true only for OpenAI groups.
 	RedactUpstreamErrors bool `json:"redact_upstream_errors"`
-	AllowLive            bool
-	ForceOpenAIFast      bool // 强制 OpenAI 网关请求使用 service_tier=priority
-	FreeOpenAIFast       bool // OpenAI Fast 请求按 Standard 价格向用户计费
+	// AutoPriorityByRateEnabled controls whether bound account priorities are
+	// automatically reordered (1..N by lowest effective cost rate multiplier)
+	// whenever a bound account's effective rate multiplier changes. Default false.
+	AutoPriorityByRateEnabled bool `json:"auto_priority_by_rate_enabled"`
+	AllowLive                 bool
+	ForceOpenAIFast           bool // 强制 OpenAI 网关请求使用 service_tier=priority
+	FreeOpenAIFast            bool // OpenAI Fast 请求按 Standard 价格向用户计费
 	// OpenAIFastMultiplier / OpenAIUltrafastMultiplier 是叠加在分组倍率上的服务档位倍率：
 	// nil 沿用官方档位价（Fast 通常 2x，GPT-5.5 为 2.5x，UltraFast 6x）；1 表示不加价。
 	OpenAIFastMultiplier        *float64

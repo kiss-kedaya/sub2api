@@ -267,6 +267,7 @@ type CreateGroupRequest struct {
 	ReturnRequestedModel           bool                                      `json:"return_requested_model"`
 	SaveResponseMsgID              bool                                      `json:"save_response_msg_id"`
 	RedactUpstreamErrors           *bool                                     `json:"redact_upstream_errors"`
+	AutoPriorityByRateEnabled      bool                                      `json:"auto_priority_by_rate_enabled"`
 	AllowLive                      bool                                      `json:"allow_live"`
 	ForceOpenAIFast                bool                                      `json:"force_openai_fast"`
 	FreeOpenAIFast                 bool                                      `json:"free_openai_fast"`
@@ -357,6 +358,7 @@ type UpdateGroupRequest struct {
 	ReturnRequestedModel           *bool                                      `json:"return_requested_model"`
 	SaveResponseMsgID              *bool                                      `json:"save_response_msg_id"`
 	RedactUpstreamErrors           *bool                                      `json:"redact_upstream_errors"`
+	AutoPriorityByRateEnabled      *bool                                      `json:"auto_priority_by_rate_enabled"`
 	AllowLive                      *bool                                      `json:"allow_live"`
 	ForceOpenAIFast                *bool                                      `json:"force_openai_fast"`
 	FreeOpenAIFast                 *bool                                      `json:"free_openai_fast"`
@@ -800,6 +802,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		ReturnRequestedModel:            req.ReturnRequestedModel,
 		SaveResponseMsgID:               req.SaveResponseMsgID,
 		RedactUpstreamErrors:            req.RedactUpstreamErrors,
+		AutoPriorityByRateEnabled:       req.AutoPriorityByRateEnabled,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
 		FreeOpenAIFast:                  req.FreeOpenAIFast,
@@ -974,6 +977,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		ReturnRequestedModel:            req.ReturnRequestedModel,
 		SaveResponseMsgID:               req.SaveResponseMsgID,
 		RedactUpstreamErrors:            req.RedactUpstreamErrors,
+		AutoPriorityByRateEnabled:       req.AutoPriorityByRateEnabled,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
 		FreeOpenAIFast:                  req.FreeOpenAIFast,

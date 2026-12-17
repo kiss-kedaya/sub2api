@@ -88,6 +88,7 @@ func mustCreateGroup(t *testing.T, client *dbent.Client, g *service.Group) *serv
 		{"force_openai_fast", g.ForceOpenAIFast},
 		{"return_requested_model", g.ReturnRequestedModel},
 		{"redact_upstream_errors", g.RedactUpstreamErrors},
+		{"auto_priority_by_rate_enabled", g.AutoPriorityByRateEnabled},
 		{"free_openai_fast", g.FreeOpenAIFast},
 		{"model_allowlist", modelAllowlistJSON},
 		{"codex_models_manifest_config", codexManifestJSON},

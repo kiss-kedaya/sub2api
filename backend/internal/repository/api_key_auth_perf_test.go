@@ -89,7 +89,7 @@ func makeAuthPostgresMockRow(
 		nil, false,
 		200.0, "email", nil, nil,
 		60, nil, false,
-		// has_group + 85 group columns
+		// has_group + 86 group columns
 		hasGroup,
 		int64(9), now, now,
 		"g-main", nil, 1.5,
@@ -113,7 +113,7 @@ func makeAuthPostgresMockRow(
 		false, nil, nil,
 		nil, false, false, nil,
 		0, false, true,
-		false, false, true,
+		false, false, true, false,
 		false, false, false,
 		nil, nil,
 		false, false, "",

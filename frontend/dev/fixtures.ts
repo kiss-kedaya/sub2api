@@ -225,6 +225,7 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
     model_routing_enabled: false,
     save_response_msg_id: group.platform === 'anthropic',
     redact_upstream_errors: group.platform === 'openai',
+    auto_priority_by_rate_enabled: false,
     mcp_xml_inject: false,
     account_count: 3,
     active_account_count: index === 3 ? 2 : 3,

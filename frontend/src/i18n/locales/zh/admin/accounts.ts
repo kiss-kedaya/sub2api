@@ -78,6 +78,13 @@ export default {
         applySuccess: '已按倍率更新 {updated} / {total} 个账号的优先级',
         applyFailed: '自动配置优先级失败',
         previewFailed: '加载优先级预览失败',
+        autoSyncLabel: '上游倍率变动自动重排优先级',
+        autoSyncHint: '默认关闭。开启后，当组内账号有效成本倍率变动时，自动按倍率从低到高重排优先级，无需再次手动确认。',
+        autoSyncSharedWarning: '注意：当前分组有 {count} 个跨分组共享账号，开启后自动重排会同步影响共享账号在其他分组的优先级。',
+        autoSyncSharedGenericWarning: '提示：若存在多分组共享账号，开启后自动重排会同步影响共享账号在其他分组的优先级。',
+        autoSyncEnabledSuccess: '已开启上游倍率变动自动重排优先级',
+        autoSyncDisabledSuccess: '已关闭上游倍率变动自动重排优先级',
+        autoSyncUpdateFailed: '更新自动重排开关失败',
         columns: {
           order: '顺序',
           account: '账号',
