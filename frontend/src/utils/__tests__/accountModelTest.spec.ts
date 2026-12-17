@@ -49,6 +49,7 @@ describe('accountModelTest helpers', () => {
 
   it('flags media-heavy model ids', () => {
     expect(isMediaHeavyModel('gemini-2.5-flash-image')).toBe(true)
+    expect(isMediaHeavyModel('gemini-nano-banana-2.1')).toBe(true)
     expect(isMediaHeavyModel('grok-imagine-video')).toBe(true)
     expect(isMediaHeavyModel('whisper-large-v3')).toBe(true)
     expect(isMediaHeavyModel('gpt-5.4')).toBe(false)

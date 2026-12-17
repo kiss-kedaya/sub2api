@@ -652,6 +652,13 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 	}
 
+	// Custom Gemini relays without an explicit OpenAI-compatible api_protocol
+	// keep native /v1beta forwarding on the gateway (UsesNativeGeminiUpstream).
+	// Test them through the native Gemini path instead of the OpenAI probe.
+	if account.IsGemini() && account.UsesNativeGeminiUpstream() {
+		return s.testGeminiAccountConnection(c, account, modelID, prompt)
+	}
+
 	if account.IsOpenAI() || account.IsGeminiOpenAIProtocol() {
 		return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode))
 	}
@@ -2984,10 +2991,26 @@ func (s *AccountTestService) buildCodeAssistRequest(ctx context.Context, accessT
 	return req, nil
 }
 
+// isGeminiImageTestModel reports whether a Gemini model should use the
+// image-generation test payload. Besides the built-in Gemini image models it
+// recognizes common custom relay aliases (for example gemini-nano-banana-2.1)
+// that the allowlist-based billing helper intentionally does not match.
+func isGeminiImageTestModel(modelID string) bool {
+	if isGeminiImageModelOrAction(modelID) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	lower = strings.TrimPrefix(lower, "models/")
+	return strings.Contains(lower, "image") ||
+		strings.Contains(lower, "banana") ||
+		strings.Contains(lower, "flux") ||
+		strings.Contains(lower, "diffusion")
+}
+
 // createGeminiTestPayload creates a minimal test payload for Gemini API.
 // Image models use the image-generation path so the frontend can preview the returned image.
 func createGeminiTestPayload(modelID string, prompt string) []byte {
-	if isImageGenerationModel(modelID) {
+	if isGeminiImageTestModel(modelID) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
 			imagePrompt = defaultGeminiImageTestPrompt
