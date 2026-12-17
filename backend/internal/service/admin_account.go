@@ -572,22 +572,28 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		requestedRateSyncEnabled = &disabled
 	}
 	if requestedProbeEnabled != nil {
-		if *requestedProbeEnabled && !isUpstreamBillingProbeAccount(account) {
-			return nil, ErrUpstreamBillingProbeAccountInvalid
+		if !isUpstreamBillingProbeAccount(account) {
+			if *requestedProbeEnabled {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+		} else {
+			if account.Extra == nil {
+				account.Extra = make(map[string]any)
+			}
+			account.Extra[UpstreamBillingProbeEnabledExtraKey] = *requestedProbeEnabled
 		}
-		if account.Extra == nil {
-			account.Extra = make(map[string]any)
-		}
-		account.Extra[UpstreamBillingProbeEnabledExtraKey] = *requestedProbeEnabled
 	}
 	if requestedRateSyncEnabled != nil {
-		if *requestedRateSyncEnabled && !isUpstreamBillingProbeAccount(account) {
-			return nil, ErrUpstreamBillingProbeAccountInvalid
+		if !isUpstreamBillingProbeAccount(account) {
+			if *requestedRateSyncEnabled {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+		} else {
+			if account.Extra == nil {
+				account.Extra = make(map[string]any)
+			}
+			account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *requestedRateSyncEnabled
 		}
-		if account.Extra == nil {
-			account.Extra = make(map[string]any)
-		}
-		account.Extra[UpstreamBillingRateSyncEnabledExtraKey] = *requestedRateSyncEnabled
 	}
 	if input.ProbeIntervalMinutes != nil {
 		if *input.ProbeIntervalMinutes > 0 {
@@ -694,14 +700,16 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	delete(accountExtra, UpstreamBalancePauseExtraKey)
 	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
 	createInput := *input
-	createInput.Credentials, accountExtra, createInput.ProbeEnabled, createInput.RateSyncEnabled = applyAPIKeyAccountCreateDefaults(
-		createInput.Platform,
-		createInput.Type,
-		createInput.Credentials,
-		accountExtra,
-		createInput.ProbeEnabled,
-		createInput.RateSyncEnabled,
-	)
+	if !createInput.SkipCreateDefaults {
+		createInput.Credentials, accountExtra, createInput.ProbeEnabled, createInput.RateSyncEnabled = applyAPIKeyAccountCreateDefaults(
+			createInput.Platform,
+			createInput.Type,
+			createInput.Credentials,
+			accountExtra,
+			createInput.ProbeEnabled,
+			createInput.RateSyncEnabled,
+		)
+	}
 	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
 		return nil, err
 	}

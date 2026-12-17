@@ -230,6 +230,64 @@ func TestCreateAccount_APIKeyDefaultsMatrixAndOptOuts(t *testing.T) {
 		require.NotContains(t, created.Extra, UpstreamBalanceAlertExtraKey)
 		require.NotContains(t, created.Extra, UpstreamRateGuardExtraKey)
 	})
+
+	t.Run("non-probe account with explicit false probe flags does not pollute extra", func(t *testing.T) {
+		repo := &upstreamBillingProbeAccountRepo{}
+		svc := &adminServiceImpl{accountRepo: repo}
+		disabled := false
+
+		created, err := svc.CreateAccount(context.Background(), &CreateAccountInput{
+			Name:                 "cloudflare-no-probe-extra",
+			Platform:             PlatformOpenAI,
+			Type:                 AccountTypeCloudflare,
+			Credentials:          map[string]any{"api_key": "cf-tok", "account_id": "acct_12345678"},
+			ProbeEnabled:         &disabled,
+			RateSyncEnabled:      &disabled,
+			SkipDefaultGroupBind: true,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, created.Extra, UpstreamBillingProbeEnabledExtraKey)
+		require.NotContains(t, created.Extra, UpstreamBillingRateSyncEnabledExtraKey)
+
+		enabled := true
+		_, err = svc.CreateAccount(context.Background(), &CreateAccountInput{
+			Name:                 "cloudflare-probe-rejected",
+			Platform:             PlatformOpenAI,
+			Type:                 AccountTypeCloudflare,
+			Credentials:          map[string]any{"api_key": "cf-tok", "account_id": "acct_12345678"},
+			ProbeEnabled:         &enabled,
+			SkipDefaultGroupBind: true,
+		})
+		require.ErrorIs(t, err, ErrUpstreamBillingProbeAccountInvalid)
+	})
+
+	t.Run("SkipCreateDefaults preserves backup state without silently enabling switches", func(t *testing.T) {
+		repo := &upstreamBillingProbeAccountRepo{}
+		svc := &adminServiceImpl{accountRepo: repo}
+		disabled := false
+		manualRate := 1.75
+
+		restored, err := svc.CreateAccount(context.Background(), &CreateAccountInput{
+			Name:                 "restored-legacy-key",
+			Platform:             PlatformOpenAI,
+			Type:                 AccountTypeAPIKey,
+			Credentials:          map[string]any{"api_key": "local-test-val"},
+			RateMultiplier:       &manualRate,
+			ProbeEnabled:         &disabled,
+			RateSyncEnabled:      &disabled,
+			SkipDefaultGroupBind: true,
+			SkipCreateDefaults:   true,
+		})
+		require.NoError(t, err)
+		require.False(t, restored.IsPoolMode())
+		require.NotContains(t, restored.Credentials, "pool_mode")
+		require.Equal(t, false, restored.Extra[UpstreamBillingProbeEnabledExtraKey])
+		require.Equal(t, false, restored.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+		require.NotContains(t, restored.Extra, UpstreamBalanceAlertExtraKey)
+		require.NotContains(t, restored.Extra, UpstreamRateGuardExtraKey)
+		require.NotNil(t, restored.RateMultiplier)
+		require.Equal(t, 1.75, *restored.RateMultiplier)
+	})
 }
 
 func TestCreateOwnerSelfOperatedAccount_APIKeyDefaultsMatrixAndOptOuts(t *testing.T) {

@@ -4004,9 +4004,7 @@ const handleSubmit = async () => {
             ? { upstream_billing_probe_balance_interval_minutes: parsedBalInterval.value }
             : {}),
         }
-      : form.type === 'cloudflare'
-        ? { upstream_billing_probe_enabled: false }
-        : {}),
+      : {}),
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }

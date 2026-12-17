@@ -485,6 +485,9 @@ type CreateAccountInput struct {
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
 	// This should only be set when the caller has explicitly confirmed the risk.
 	SkipMixedChannelCheck bool
+	// SkipCreateDefaults skips applying new-account API-key creation defaults (#1257)
+	// when restoring exported backup records via ImportData.
+	SkipCreateDefaults bool
 }
 
 // ShadowOptions is the input for CreateShadow.

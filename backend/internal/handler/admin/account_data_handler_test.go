@@ -339,3 +339,117 @@ func TestExportDataExcludesCodexTicketMaterial(t *testing.T) {
 	require.Contains(t, extra, "codex_turn_ticket:gpt-6-astra")
 	require.Contains(t, extra, "codex_harvest_proxy_url")
 }
+
+func TestImportDataPreservesBackupFlagsWithoutEnablingCreateDefaults(t *testing.T) {
+	router, adminSvc := setupAccountDataRouter()
+
+	dataPayload := map[string]any{
+		"data": map[string]any{
+			"type":    dataType,
+			"version": dataVersion,
+			"proxies": []map[string]any{},
+			"accounts": []map[string]any{
+				{
+					// Pre-#1257 backup without pool_mode / probe / rate_sync / balance_alert
+					"name":        "legacy-off-key",
+					"platform":    service.PlatformOpenAI,
+					"type":        service.AccountTypeAPIKey,
+					"credentials": map[string]any{"api_key": "local-test-val"},
+					"concurrency": 5,
+					"priority":    10,
+				},
+				{
+					// Backup with probe=true and rate_sync=true
+					"name":        "backup-both-on",
+					"platform":    service.PlatformAnthropic,
+					"type":        service.AccountTypeAPIKey,
+					"credentials": map[string]any{"api_key": "local-test-val", "pool_mode": true},
+					"extra": map[string]any{
+						service.UpstreamBillingProbeEnabledExtraKey:    true,
+						service.UpstreamBillingRateSyncEnabledExtraKey: true,
+					},
+					"concurrency": 5,
+					"priority":    10,
+				},
+				{
+					// Backup with probe=true and rate_sync absent -> rate_sync stays false
+					"name":        "backup-probe-only",
+					"platform":    service.PlatformOpenAI,
+					"type":        service.AccountTypeAPIKey,
+					"credentials": map[string]any{"api_key": "local-test-val"},
+					"extra": map[string]any{
+						service.UpstreamBillingProbeEnabledExtraKey: true,
+					},
+					"concurrency": 5,
+					"priority":    10,
+				},
+				{
+					// Legacy inconsistent backup (probe=false, rate_sync=true) -> degrades safely to false/false
+					"name":        "backup-inconsistent",
+					"platform":    service.PlatformOpenAI,
+					"type":        service.AccountTypeAPIKey,
+					"credentials": map[string]any{"api_key": "local-test-val"},
+					"extra": map[string]any{
+						service.UpstreamBillingProbeEnabledExtraKey:    false,
+						service.UpstreamBillingRateSyncEnabledExtraKey: true,
+					},
+					"concurrency": 5,
+					"priority":    10,
+				},
+				{
+					// Non-probe account (cloudflare) -> nil probe/rate_sync
+					"name":        "backup-cloudflare",
+					"platform":    service.PlatformOpenAI,
+					"type":        service.AccountTypeCloudflare,
+					"credentials": map[string]any{"api_key": "cf-val", "account_id": "acct_12345678"},
+					"concurrency": 5,
+					"priority":    10,
+				},
+			},
+		},
+		"skip_default_group_bind": true,
+	}
+
+	body, _ := json.Marshal(dataPayload)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/data", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	require.Len(t, adminSvc.createdAccounts, 5)
+
+	legacyOff := adminSvc.createdAccounts[0]
+	require.True(t, legacyOff.SkipCreateDefaults)
+	require.NotNil(t, legacyOff.ProbeEnabled)
+	require.False(t, *legacyOff.ProbeEnabled)
+	require.NotNil(t, legacyOff.RateSyncEnabled)
+	require.False(t, *legacyOff.RateSyncEnabled)
+	require.NotContains(t, legacyOff.Credentials, "pool_mode")
+
+	bothOn := adminSvc.createdAccounts[1]
+	require.True(t, bothOn.SkipCreateDefaults)
+	require.NotNil(t, bothOn.ProbeEnabled)
+	require.True(t, *bothOn.ProbeEnabled)
+	require.NotNil(t, bothOn.RateSyncEnabled)
+	require.True(t, *bothOn.RateSyncEnabled)
+
+	probeOnly := adminSvc.createdAccounts[2]
+	require.True(t, probeOnly.SkipCreateDefaults)
+	require.NotNil(t, probeOnly.ProbeEnabled)
+	require.True(t, *probeOnly.ProbeEnabled)
+	require.NotNil(t, probeOnly.RateSyncEnabled)
+	require.False(t, *probeOnly.RateSyncEnabled)
+
+	inconsistent := adminSvc.createdAccounts[3]
+	require.True(t, inconsistent.SkipCreateDefaults)
+	require.NotNil(t, inconsistent.ProbeEnabled)
+	require.False(t, *inconsistent.ProbeEnabled)
+	require.NotNil(t, inconsistent.RateSyncEnabled)
+	require.False(t, *inconsistent.RateSyncEnabled)
+
+	cf := adminSvc.createdAccounts[4]
+	require.True(t, cf.SkipCreateDefaults)
+	require.Nil(t, cf.ProbeEnabled)
+	require.Nil(t, cf.RateSyncEnabled)
+}

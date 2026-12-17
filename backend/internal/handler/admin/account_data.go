@@ -433,6 +433,8 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 
 		enrichCredentialsFromIDToken(&item)
 
+		probeEnabled, rateSyncEnabled := extractImportedUpstreamBillingFlags(item.Platform, item.Type, item.Extra)
+
 		accountInput := &service.CreateAccountInput{
 			Name:                 item.Name,
 			Notes:                item.Notes,
@@ -447,7 +449,10 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 			GroupIDs:             nil,
 			ExpiresAt:            item.ExpiresAt,
 			AutoPauseOnExpired:   item.AutoPauseOnExpired,
+			ProbeEnabled:         probeEnabled,
+			RateSyncEnabled:      rateSyncEnabled,
 			SkipDefaultGroupBind: skipDefaultGroupBind,
+			SkipCreateDefaults:   true,
 		}
 
 		created, err := h.adminService.CreateAccount(ctx, accountInput)
@@ -765,6 +770,29 @@ func enrichCredentialsFromIDToken(item *DataAccount) {
 	setIfMissing("chatgpt_account_id", userInfo.ChatGPTAccountID)
 	setIfMissing("chatgpt_user_id", userInfo.ChatGPTUserID)
 	setIfMissing("organization_id", userInfo.OrganizationID)
+}
+
+// extractImportedUpstreamBillingFlags restores exported probe/rate-sync flags
+// for probe-eligible API-key accounts during backup ImportData.
+// Missing keys default to false so restoring a pre-#1257 backup never silently
+// enables probing or rate sync (which could overwrite a manual rate_multiplier).
+func extractImportedUpstreamBillingFlags(platform, accountType string, extra map[string]any) (*bool, *bool) {
+	if !service.IsUpstreamBillingProbeIdentity(strings.TrimSpace(platform), strings.TrimSpace(accountType)) {
+		return nil, nil
+	}
+	probeVal := false
+	if extra != nil {
+		if raw, ok := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool); ok {
+			probeVal = raw
+		}
+	}
+	rateSyncVal := false
+	if probeVal && extra != nil {
+		if raw, ok := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool); ok {
+			rateSyncVal = raw
+		}
+	}
+	return &probeVal, &rateSyncVal
 }
 
 func normalizeProxyStatus(status string) string {
