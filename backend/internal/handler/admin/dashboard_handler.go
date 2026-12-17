@@ -451,6 +451,10 @@ type BatchUsersUsageRequest struct {
 	// list sends false when no platform usage column is visible, which lets the
 	// repository skip two joins and the platform GROUP BY key.
 	IncludePlatformBreakdown *bool `json:"include_platform_breakdown"`
+	// IncludeCumulativeSpend adds all retained hourly-rollup actual_cost per user.
+	// Defaults to false so callers only pay for the rollup aggregation when the
+	// cumulative spend column is visible.
+	IncludeCumulativeSpend *bool `json:"include_cumulative_spend"`
 }
 
 var dashboardUsersRankingCache = newNamedSnapshotCache("dashboard-users-ranking", reportCacheTTL)
@@ -527,6 +531,7 @@ func (h *DashboardHandler) GetBatchUsersUsage(c *gin.Context) {
 
 	userIDs := normalizeInt64IDList(req.UserIDs)
 	includePlatformBreakdown := req.IncludePlatformBreakdown == nil || *req.IncludePlatformBreakdown
+	includeCumulativeSpend := req.IncludeCumulativeSpend != nil && *req.IncludeCumulativeSpend
 	if len(userIDs) == 0 {
 		response.Success(c, gin.H{"stats": map[string]any{}})
 		return
@@ -534,21 +539,23 @@ func (h *DashboardHandler) GetBatchUsersUsage(c *gin.Context) {
 
 	// cacheKey 必须包含当日日期，否则跨午夜后 30s 内会复用昨天的 "today_*" 结果。
 	keyRaw, _ := json.Marshal(struct {
-		V        int     `json:"v"`
-		Day      string  `json:"day"`
-		UserIDs  []int64 `json:"user_ids"`
-		Platform bool    `json:"platform_breakdown"`
+		V          int     `json:"v"`
+		Day        string  `json:"day"`
+		UserIDs    []int64 `json:"user_ids"`
+		Platform   bool    `json:"platform_breakdown"`
+		Cumulative bool    `json:"cumulative_spend"`
 	}{
-		V:        3, // bump 当响应结构或查询口径变化时
-		Day:      timezone.Today().Format("2006-01-02"),
-		UserIDs:  userIDs,
-		Platform: includePlatformBreakdown,
+		V:          4, // bump 当响应结构或查询口径变化时
+		Day:        timezone.Today().Format("2006-01-02"),
+		UserIDs:    userIDs,
+		Platform:   includePlatformBreakdown,
+		Cumulative: includeCumulativeSpend,
 	})
 	cacheKey := string(keyRaw)
 	cached, hit, err := dashboardBatchUsersUsageCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
 		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
 		defer cancel()
-		stats, loadErr := h.dashboardService.GetBatchUserUsageStats(loadCtx, userIDs, time.Time{}, time.Time{}, includePlatformBreakdown)
+		stats, loadErr := h.dashboardService.GetBatchUserUsageStats(loadCtx, userIDs, time.Time{}, time.Time{}, includePlatformBreakdown, includeCumulativeSpend)
 		if loadErr != nil {
 			return nil, loadErr
 		}

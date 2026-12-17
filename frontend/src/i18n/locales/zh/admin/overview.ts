@@ -520,6 +520,7 @@ export default {
         subscriptions: '订阅分组',
         balance: '余额',
         balancePlatformQuota: '余额(平台配额)',
+        totalSpent: '累计消费',
         usage: '用量',
         usageAnthropic: '用量 (Claude)',
         usageOpenAI: '用量 (OpenAI)',
