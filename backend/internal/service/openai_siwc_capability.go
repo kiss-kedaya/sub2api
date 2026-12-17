@@ -786,6 +786,10 @@ func openAISIWCCapabilityGateVetoedAny(ctx context.Context) bool {
 	return ok && gate.vetoedAny != nil && gate.vetoedAny.Load()
 }
 
+// openAISIWCCapabilityGateAllVetoedByFreshVideoRead reports whether every
+// candidate observed by the gate was rejected because of a fresh video_read
+// capability record, with no candidate excluded or left selectable for any
+// other reason.
 func openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -1110,18 +1114,17 @@ func (c *openAISIWCCapabilityCache) storeLookup(accountID int64, mask OpenAISIWC
 			isMiss:      true,
 		}
 	} else {
-		var nativeExp, videoReadRecordedAt time.Time
+		var nativeExp time.Time
 		if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
 			nativeExp = now.Add(c.ttl)
 		}
-		if mask&OpenAISIWCCapabilityVideoRead != 0 {
-			videoReadRecordedAt = now
-		}
+		// Redis stores only the mask, so the age of a reloaded video_read
+		// rejection is unknown. Treat it as stale so the fail-open probe still
+		// runs; a locally observed rejection records its own fresh timestamp.
 		c.entries[accountID] = openAISIWCCapabilityEntry{
 			mask:                      mask,
 			expiresAt:                 now.Add(c.ttl),
 			nativeCompactionExpiresAt: nativeExp,
-			videoReadRecordedAt:       videoReadRecordedAt,
 			lastTouched:               now,
 			isMiss:                    false,
 		}
@@ -1549,7 +1552,41 @@ func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithVideoReadFres
 	}
 	mask := OpenAISIWCCapabilityMask(rawMask)
 	cache.storeLookup(accountID, mask, found, now)
-	return mask, found && mask&OpenAISIWCCapabilityVideoRead != 0
+	// A Redis-only mask carries no rejection timestamp, so it is never treated
+	// as a fresh video_read rejection on this replica.
+	return mask, false
+}
+
+// allOpenAISchedulableAccountsFreshVideoReadUnsupported reports whether every
+// schedulable account in the group supports the requested model and has a fresh
+// local video_read-unsupported record. Missing local records fail closed so a
+// candidate filtered for another reason can never trigger the fast-fail path.
+func (s *OpenAIGatewayService) allOpenAISchedulableAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string) bool {
+	if s == nil {
+		return false
+	}
+	accounts, err := s.listSchedulableAccountPtrs(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	if cache == nil {
+		return false
+	}
+	now := time.Now()
+	for _, account := range accounts {
+		if account == nil || account.Platform != PlatformOpenAI {
+			return false
+		}
+		if requestedModel != "" && !account.IsModelSupported(requestedModel) {
+			return false
+		}
+		mask, hit, fresh := cache.getWithVideoReadFreshness(account.ID, now)
+		if !hit || mask&OpenAISIWCCapabilityVideoRead == 0 || !fresh {
+			return false
+		}
+	}
+	return true
 }
 
 // openAISIWCCapabilityVetoReason reports whether account should be skipped on
