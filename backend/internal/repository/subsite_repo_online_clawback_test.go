@@ -991,11 +991,12 @@ func TestSubsiteRepoOnlineClawback_Minor10_CollectsAllMissingInvitersAndExhausts
 			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"debt"}).AddRow("0.00000000"))
 		uRows := sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role", "pre_mig", "deleted_at"})
 		for _, uid := range expectedUserIDs {
-			if uid == 10 {
+			switch uid {
+			case 10:
 				uRows.AddRow(uid, "10.00000000", nil, "user", "0.00000000", nil)
-			} else if uid == 101 {
+			case 101:
 				uRows.AddRow(uid, "40.00000000", int64(7), "user", "0.00000000", nil)
-			} else {
+			default:
 				uRows.AddRow(uid, "5.00000000", int64(7), "user", "0.00000000", nil)
 			}
 		}
