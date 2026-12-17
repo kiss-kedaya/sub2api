@@ -103,24 +103,25 @@ func (h *SubsiteAdminHandler) SettingService() *service.SettingService {
 // --- DTOs matching frontend/src/api/subsiteAdmin.ts 100% ---
 
 type subsiteProfileDTO struct {
-	ID                        int64     `json:"id"`
-	OwnerUserID               int64     `json:"owner_user_id"`
-	Status                    string    `json:"status"`
-	SiteName                  string    `json:"site_name"`
-	SiteSubtitle              string    `json:"site_subtitle"`
-	LogoURL                   string    `json:"logo_url"`
-	ContactURL                string    `json:"contact_url"`
-	FooterText                string    `json:"footer_text"`
-	ModelPlazaDescription     string    `json:"model_plaza_description"`
-	ShowMainAnnouncements     bool      `json:"show_main_announcements"`
-	ShowSelfOperatedMonitor   bool      `json:"show_self_operated_monitor"`
-	UsageRankingPublicEnabled bool      `json:"usage_ranking_public_enabled"`
-	RebateMode                string    `json:"rebate_mode"`
-	MaxMarkupRatio            float64   `json:"max_markup_ratio"`
-	CommissionFreezeDays      int       `json:"commission_freeze_days"`
-	DailyTransferLimit        float64   `json:"daily_transfer_limit"`
-	CreatedAt                 time.Time `json:"created_at"`
-	UpdatedAt                 time.Time `json:"updated_at"`
+	ID                         int64     `json:"id"`
+	OwnerUserID                int64     `json:"owner_user_id"`
+	Status                     string    `json:"status"`
+	SiteName                   string    `json:"site_name"`
+	SiteSubtitle               string    `json:"site_subtitle"`
+	LogoURL                    string    `json:"logo_url"`
+	ContactURL                 string    `json:"contact_url"`
+	FooterText                 string    `json:"footer_text"`
+	ModelPlazaDescription      string    `json:"model_plaza_description"`
+	ShowMainAnnouncements      bool      `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor    bool      `json:"show_self_operated_monitor"`
+	UsageRankingPublicEnabled  bool      `json:"usage_ranking_public_enabled"`
+	RebateMode                 string    `json:"rebate_mode"`
+	MaxMarkupRatio             float64   `json:"max_markup_ratio"`
+	CommissionFreezeDays       int       `json:"commission_freeze_days"`
+	DailyTransferLimit         float64   `json:"daily_transfer_limit"`
+	AllowOnlineBalanceClawback bool      `json:"allow_online_balance_clawback"`
+	CreatedAt                  time.Time `json:"created_at"`
+	UpdatedAt                  time.Time `json:"updated_at"`
 }
 
 type subsiteWalletDTO struct {
@@ -494,24 +495,25 @@ func toSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) subsiteDoma
 
 func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 	return subsiteProfileDTO{
-		ID:                        s.ID,
-		OwnerUserID:               s.OwnerUserID,
-		Status:                    s.Status,
-		SiteName:                  s.SiteName,
-		SiteSubtitle:              s.SiteSubtitle,
-		LogoURL:                   s.LogoURL,
-		ContactURL:                s.ContactURL,
-		FooterText:                s.FooterText,
-		ModelPlazaDescription:     s.ModelPlazaDescription,
-		ShowMainAnnouncements:     s.ShowMainAnnouncements,
-		ShowSelfOperatedMonitor:   s.ShowSelfOperatedMonitor,
-		UsageRankingPublicEnabled: s.UsageRankingPublicEnabled,
-		RebateMode:                s.RebateMode,
-		MaxMarkupRatio:            s.MaxMarkupRatio,
-		CommissionFreezeDays:      s.CommissionFreezeDays,
-		DailyTransferLimit:        s.DailyTransferLimit,
-		CreatedAt:                 s.CreatedAt,
-		UpdatedAt:                 s.UpdatedAt,
+		ID:                         s.ID,
+		OwnerUserID:                s.OwnerUserID,
+		Status:                     s.Status,
+		SiteName:                   s.SiteName,
+		SiteSubtitle:               s.SiteSubtitle,
+		LogoURL:                    s.LogoURL,
+		ContactURL:                 s.ContactURL,
+		FooterText:                 s.FooterText,
+		ModelPlazaDescription:      s.ModelPlazaDescription,
+		ShowMainAnnouncements:      s.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:    s.ShowSelfOperatedMonitor,
+		UsageRankingPublicEnabled:  s.UsageRankingPublicEnabled,
+		RebateMode:                 s.RebateMode,
+		MaxMarkupRatio:             s.MaxMarkupRatio,
+		CommissionFreezeDays:       s.CommissionFreezeDays,
+		DailyTransferLimit:         s.DailyTransferLimit,
+		AllowOnlineBalanceClawback: s.AllowOnlineBalanceClawback,
+		CreatedAt:                  s.CreatedAt,
+		UpdatedAt:                  s.UpdatedAt,
 	}
 }
 

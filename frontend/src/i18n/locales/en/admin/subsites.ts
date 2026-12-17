@@ -134,6 +134,9 @@ export default {
         auto_bind_subsite: 'Auto-Bind to Subsite'
       },
       autoBindBadge: 'Auto-Bind Aff',
+      allowOnlineClawbackLabel: 'Allow Reclaiming Customer Online Top-Up Balance',
+      allowOnlineClawbackHint: 'Disabled by default (super-admin only). When enabled, the subsite owner may reclaim uninvoiced, confirmed self-paid online orders and confirmed USDT deposits on this subsite (offsetting owner debt first) under 2FA. Reclaimed amounts automatically reduce original order refund caps and proportionally reverse linked invite rebates; bonuses, coupons, pre-migration balances, main-site top-ups, and invoiced orders remain excluded.',
+      allowOnlineClawbackBadge: 'Online Clawback',
       maxMarkupLabel: 'Max Markup Ratio',
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',

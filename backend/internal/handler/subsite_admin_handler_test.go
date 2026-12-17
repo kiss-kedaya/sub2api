@@ -364,6 +364,20 @@ func (r *fakeConsoleSubsiteRepo) CreateAuditLog(_ context.Context, entry *servic
 	return nil
 }
 
+func (r *fakeConsoleSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input service.SubsiteBrandUpdateInput) (*service.Subsite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.subsites[id]
+	if !ok {
+		return nil, service.ErrSubsiteNotFound
+	}
+	if input.SiteName != nil {
+		s.SiteName = *input.SiteName
+	}
+	cp := *s
+	return &cp, nil
+}
+
 func (r *fakeConsoleSubsiteRepo) IssueSubsiteRedeemCodesAtomic(_ context.Context, input service.SubsiteIssueRedeemCodesInput) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -481,6 +495,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 		c.Next()
 	})
 	g.GET("/overview", h.GetOverview)
+	g.PUT("/brand", h.UpdateBrand)
 	g.GET("/domains", h.ListDomains)
 	g.POST("/domains", h.AddDomain)
 	g.POST("/domains/wildcard", h.ClaimWildcardDomain)
@@ -1485,4 +1500,43 @@ func TestSubsiteAdminHandler_TicketSettingsGetUpdateAndReset(t *testing.T) {
 	require.Nil(t, resp.Data.DailyLimit)
 	require.Equal(t, float64(25), resp.Data.EffectiveMinBalance)
 	require.Equal(t, 2, resp.Data.EffectiveDailyLimit)
+}
+
+func TestSubsiteAdminHandler_AllowOnlineBalanceClawbackIsReadOnlyForOwner(t *testing.T) {
+	subID := int64(32)
+	sub := &service.Subsite{
+		ID:                         subID,
+		OwnerUserID:                302,
+		Status:                     service.SubsiteStatusActive,
+		SiteName:                   "Owner ReadOnly Site",
+		AllowOnlineBalanceClawback: false,
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+		wallets:  map[int64]*service.SubsiteWallet{subID: {SubsiteID: subID}},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// 1. Subsite owner attempting to self-enable via PUT /brand MUST have allow_online_balance_clawback ignored.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/brand", bytes.NewBufferString(`{"site_name":"Renamed Site","allow_online_balance_clawback":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.False(t, repo.subsites[subID].AllowOnlineBalanceClawback, "subsite owner must NEVER be able to enable allow_online_balance_clawback")
+
+	// 2. GET /overview exposes allow_online_balance_clawback read-only.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":false`)
+
+	repo.subsites[subID].AllowOnlineBalanceClawback = true
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":true`)
 }

@@ -87,6 +87,8 @@ func TestP02_SubsiteRepo_AsyncBillingAndProvisionalDepositGuards(t *testing.T) {
 			repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+				WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 			mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 				WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -372,6 +374,8 @@ func TestP05a_SubsiteRepoClawback_ProtectsInvoicedSubsiteRedeemPrincipal(t *test
 			WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
 		mock.ExpectQuery(`SELECT debt_balance::text\s+FROM subsite_wallets`).
 			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"debt"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 
 		prev, err := repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 101)
 		require.NoError(t, err)
@@ -383,6 +387,8 @@ func TestP05a_SubsiteRepoClawback_ProtectsInvoicedSubsiteRedeemPrincipal(t *test
 
 		// Clawback requesting 50 (> 20 uninvoiced deductible) MUST fail closed!
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).

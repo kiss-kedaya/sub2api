@@ -62,11 +62,21 @@ type SubsiteUserClawbackPreview struct {
 	UnsettledBalance             float64 `json:"unsettled_balance"`
 	AvailableBalance             float64 `json:"available_balance"`
 	OwnerNetFunded               float64 `json:"owner_net_funded"`
+	AllowOnlineBalanceClawback   bool    `json:"allow_online_balance_clawback"`
+	OnlineReclaimableBalance     float64 `json:"online_reclaimable_balance"`
 	ProtectedPreMigrationBalance float64 `json:"protected_pre_migration_balance,omitempty"`
 	MaxRefundableClawback        float64 `json:"max_refundable_clawback"`
 	ForfeitableBalance           float64 `json:"forfeitable_balance"`
 	MaxBalanceClawback           float64 `json:"max_balance_clawback"`
 	OwnerDebtBalance             float64 `json:"owner_debt_balance"`
+}
+
+// SubsiteClawbackBalanceDelta records a post-commit live balance-cache delta
+// for an additional user affected inside an atomic clawback transaction
+// (e.g., an inviter whose balance was debited or owner excess rebate refund).
+type SubsiteClawbackBalanceDelta struct {
+	UserID int64
+	Delta  float64
 }
 
 // SubsiteBonusClawbackInput defines Channel A bonus clawback request parameters.
@@ -126,21 +136,24 @@ type SubsiteBalanceClawbackAtomicInput struct {
 
 // SubsiteBalanceClawbackResult is returned by POST /api/v1/subsite-admin/users/:id/balance-clawback.
 type SubsiteBalanceClawbackResult struct {
-	UserID                  int64   `json:"user_id"`
-	DeductedAmount          float64 `json:"deducted_amount"`
-	BeforeBalance           float64 `json:"before_balance"`
-	AfterBalance            float64 `json:"after_balance"`
-	TargetSpendableBalance  float64 `json:"-"`
-	ZeroOut                 bool    `json:"zero_out"`
-	DebtOffset              float64 `json:"debt_offset"`
-	OwnerRefunded           float64 `json:"owner_refunded"`
-	ForfeitedAmount         float64 `json:"forfeited_amount"`
-	OwnerNetFundedRemaining float64 `json:"owner_net_funded_remaining"`
-	MaxRefundableRemaining  float64 `json:"max_refundable_remaining"`
-	MaxDeductibleRemaining  float64 `json:"max_deductible_remaining"`
-	RebateReversed          float64 `json:"rebate_reversed,omitempty"`
-	RebateBalanceDeducted   float64 `json:"-"`
-	IdempotentReplay        bool    `json:"idempotent_replay"`
+	UserID                     int64                         `json:"user_id"`
+	DeductedAmount             float64                       `json:"deducted_amount"`
+	BeforeBalance              float64                       `json:"before_balance"`
+	AfterBalance               float64                       `json:"after_balance"`
+	TargetSpendableBalance     float64                       `json:"-"`
+	ZeroOut                    bool                          `json:"zero_out"`
+	DebtOffset                 float64                       `json:"debt_offset"`
+	OwnerRefunded              float64                       `json:"owner_refunded"`
+	OnlineClawedBack           float64                       `json:"online_clawed_back,omitempty"`
+	ForfeitedAmount            float64                       `json:"forfeited_amount"`
+	OwnerNetFundedRemaining    float64                       `json:"owner_net_funded_remaining"`
+	OnlineReclaimableRemaining float64                       `json:"online_reclaimable_remaining,omitempty"`
+	MaxRefundableRemaining     float64                       `json:"max_refundable_remaining"`
+	MaxDeductibleRemaining     float64                       `json:"max_deductible_remaining"`
+	RebateReversed             float64                       `json:"rebate_reversed,omitempty"`
+	RebateBalanceDeducted      float64                       `json:"-"`
+	OnlineRebateBalanceDeltas  []SubsiteClawbackBalanceDelta `json:"-"`
+	IdempotentReplay           bool                          `json:"idempotent_replay"`
 }
 
 // SubsiteDisableAndReclaimInput defines POST /api/v1/subsite-admin/users/:id/disable-and-reclaim input.
@@ -168,23 +181,25 @@ type SubsiteDisableAndReclaimAtomicInput struct {
 
 // SubsiteDisableAndReclaimResult is returned by POST /api/v1/subsite-admin/users/:id/disable-and-reclaim.
 type SubsiteDisableAndReclaimResult struct {
-	UserID                 int64               `json:"user_id"`
-	Status                 string              `json:"status"`
-	ReclaimMode            string              `json:"reclaim_mode"`
-	BalanceDeducted        float64             `json:"balance_deducted"`
-	BeforeBalance          float64             `json:"before_balance"`
-	AfterBalance           float64             `json:"after_balance"`
-	TargetSpendableBalance float64             `json:"-"`
-	BonusDeducted          float64             `json:"bonus_deducted"`
-	BeforeBonusBalance     float64             `json:"before_bonus_balance"`
-	AfterBonusBalance      float64             `json:"after_bonus_balance"`
-	DebtOffset             float64             `json:"debt_offset"`
-	OwnerRefunded          float64             `json:"owner_refunded"`
-	ForfeitedAmount        float64             `json:"forfeited_amount"`
-	RebateReversed         float64             `json:"rebate_reversed,omitempty"`
-	RebateBalanceDeducted  float64             `json:"-"`
-	IdempotentReplay       bool                `json:"idempotent_replay"`
-	User                   *SubsiteUserSummary `json:"-"`
+	UserID                    int64                         `json:"user_id"`
+	Status                    string                        `json:"status"`
+	ReclaimMode               string                        `json:"reclaim_mode"`
+	BalanceDeducted           float64                       `json:"balance_deducted"`
+	BeforeBalance             float64                       `json:"before_balance"`
+	AfterBalance              float64                       `json:"after_balance"`
+	TargetSpendableBalance    float64                       `json:"-"`
+	BonusDeducted             float64                       `json:"bonus_deducted"`
+	BeforeBonusBalance        float64                       `json:"before_bonus_balance"`
+	AfterBonusBalance         float64                       `json:"after_bonus_balance"`
+	DebtOffset                float64                       `json:"debt_offset"`
+	OwnerRefunded             float64                       `json:"owner_refunded"`
+	OnlineClawedBack          float64                       `json:"online_clawed_back,omitempty"`
+	ForfeitedAmount           float64                       `json:"forfeited_amount"`
+	RebateReversed            float64                       `json:"rebate_reversed,omitempty"`
+	RebateBalanceDeducted     float64                       `json:"-"`
+	OnlineRebateBalanceDeltas []SubsiteClawbackBalanceDelta `json:"-"`
+	IdempotentReplay          bool                          `json:"idempotent_replay"`
+	User                      *SubsiteUserSummary           `json:"-"`
 }
 
 // SubsiteOfflineClawbackRepository is an optional SubsiteRepository extension for
@@ -450,10 +465,12 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 	}
 
 	rebateBalDeducted := 0.0
+	var extraBalanceDeltas []SubsiteClawbackBalanceDelta
 	if !res.IdempotentReplay {
 		rebateBalDeducted = res.RebateBalanceDeducted
+		extraBalanceDeltas = res.OnlineRebateBalanceDeltas
 	}
-	s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded, rebateBalDeducted)
+	s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded, rebateBalDeducted, extraBalanceDeltas...)
 	if res.IdempotentReplay && res.DebtOffset > 0 {
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
 	}
@@ -469,6 +486,9 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 			"forfeited_amount": res.ForfeitedAmount,
 			"reason":           reason,
 			"idempotency_key":  idempKey,
+		}
+		if res.OnlineClawedBack > 0 {
+			auditDetail["online_clawed_back"] = res.OnlineClawedBack
 		}
 		if res.RebateReversed > 0 {
 			auditDetail["rebate_reversed"] = res.RebateReversed
@@ -616,11 +636,13 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	}
 
 	rebateBalDeducted := 0.0
+	var extraBalanceDeltas []SubsiteClawbackBalanceDelta
 	if !res.IdempotentReplay {
 		rebateBalDeducted = res.RebateBalanceDeducted
+		extraBalanceDeltas = res.OnlineRebateBalanceDeltas
 	}
-	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 || rebateBalDeducted > 0 {
-		s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded, rebateBalDeducted)
+	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 || rebateBalDeducted > 0 || len(extraBalanceDeltas) > 0 {
+		s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded, rebateBalDeducted, extraBalanceDeltas...)
 	}
 	// On delayed replay, never revoke sessions if the owner has already re-enabled
 	// the account; still revoke when the account remains disabled so a partial
@@ -648,6 +670,9 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 			"forfeited_amount": res.ForfeitedAmount,
 			"reason":           reason,
 			"idempotency_key":  idempKey,
+		}
+		if res.OnlineClawedBack > 0 {
+			auditDetail["online_clawed_back"] = res.OnlineClawedBack
 		}
 		if res.RebateReversed > 0 {
 			auditDetail["rebate_reversed"] = res.RebateReversed
@@ -690,6 +715,7 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 	subsiteID, ownerUserID, targetUserID int64,
 	idempKey string,
 	deductedAmount, targetSpendableBalance, ownerRefunded, rebateBalanceDeducted float64,
+	extraDeltas ...SubsiteClawbackBalanceDelta,
 ) {
 	if s.billingCache != nil && deductedAmount > 0 {
 		targetEventID := subsiteClawbackLiveEventID(eventNamespace, subsiteID, "target", idempKey)
@@ -715,10 +741,28 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 			)
 		}
 	}
-	// Combine ownerRefunded and rebateBalanceDeducted into a single net delta so
-	// merge-settlement mode never executes a DEL followed by a relative DECRBYFLOAT
-	// (which could double-deduct rebateBalanceDeducted if a concurrent read reloads PG).
+	// Combine ownerRefunded, offline rebateBalanceDeducted, and any online-rebate
+	// owner deltas into a single net delta so merge-settlement mode never executes
+	// a DEL followed by a relative DECRBYFLOAT.
 	ownerNetDelta := decimal.NewFromFloat(ownerRefunded).Sub(decimal.NewFromFloat(rebateBalanceDeducted)).Truncate(8)
+	extraByUser := make(map[int64]decimal.Decimal)
+	for _, d := range extraDeltas {
+		if d.UserID <= 0 || math.IsNaN(d.Delta) || math.IsInf(d.Delta, 0) || d.Delta == 0 {
+			continue
+		}
+		dec := decimal.NewFromFloat(d.Delta).Truncate(8)
+		if dec.IsZero() {
+			continue
+		}
+		if d.UserID == ownerUserID {
+			ownerNetDelta = ownerNetDelta.Add(dec).Truncate(8)
+			continue
+		}
+		if d.UserID == targetUserID {
+			continue
+		}
+		extraByUser[d.UserID] = extraByUser[d.UserID].Add(dec).Truncate(8)
+	}
 	if !ownerNetDelta.IsZero() {
 		netFloat, _ := ownerNetDelta.Float64()
 		syncCommittedLiveBalanceAdjustment(
@@ -728,8 +772,21 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 			netFloat,
 		)
 	}
+	for uid, deltaDec := range extraByUser {
+		if deltaDec.IsZero() {
+			continue
+		}
+		deltaFloat, _ := deltaDec.Float64()
+		syncCommittedLiveBalanceAdjustment(
+			s.billingCache,
+			uid,
+			subsiteClawbackLiveEventID(eventNamespace, subsiteID, fmt.Sprintf("aff:%d", uid), idempKey),
+			deltaFloat,
+		)
+		s.invalidateAuthCache(ctx, uid)
+	}
 	s.invalidateAuthCache(ctx, targetUserID)
-	if ownerRefunded > 0 || rebateBalanceDeducted > 0 {
+	if ownerRefunded > 0 || rebateBalanceDeducted > 0 || !ownerNetDelta.IsZero() {
 		s.invalidateAuthCache(ctx, ownerUserID)
 	}
 }

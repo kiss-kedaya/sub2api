@@ -100,6 +100,9 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 
 		preview, err := repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 101)
 		require.NoError(t, err)
@@ -117,6 +120,8 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -166,6 +171,8 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 
 		// bal=260, pre_migration=200, ownerNetFunded=20 -> maxRefundable=20, maxForfeitable=40, deduct=60, afterBal=200!
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow_online_balance_clawback"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).

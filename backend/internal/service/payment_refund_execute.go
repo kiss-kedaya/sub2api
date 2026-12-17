@@ -234,6 +234,9 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 				return invoice.ErrInvoiceOrderHasActive
 			}
 		}
+		if capErr := checkRefundPlanOnlineClawbackCapInTx(txCtx, tx, p); capErr != nil {
+			return capErr
+		}
 		if p.RequireRequestAuditMatch {
 			activeReq, checkErr := latestActiveRefundRequestAuditWithClient(txCtx, tx.Client(), p.OrderID)
 			if checkErr != nil {
@@ -290,6 +293,9 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 		if hasInv {
 			return invoice.ErrInvoiceOrderHasActive
 		}
+	}
+	if capErr := checkRefundPlanOnlineClawbackCapInTx(txCtx, tx, p); capErr != nil {
+		return capErr
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit refund claim: %w", err)

@@ -175,19 +175,20 @@ type OrderInvoiceSummary struct {
 
 // InvoiceEligibleOrder holds the authoritative payment_orders columns used for fee math and locking.
 type InvoiceEligibleOrder struct {
-	ID              int64
-	UserID          int64
-	OutTradeNo      string
-	OrderType       string
-	PaymentType     string
-	ProviderKey     string
-	Status          string
-	Amount          decimal.Decimal
-	PayAmount       decimal.Decimal
-	RefundAmount    decimal.Decimal
-	Currency        string
-	SubsiteID       int64
-	ActiveInvoiceID int64
+	ID               int64
+	UserID           int64
+	OutTradeNo       string
+	OrderType        string
+	PaymentType      string
+	ProviderKey      string
+	Status           string
+	Amount           decimal.Decimal
+	PayAmount        decimal.Decimal
+	RefundAmount     decimal.Decimal
+	OnlineClawedBack decimal.Decimal
+	Currency         string
+	SubsiteID        int64
+	ActiveInvoiceID  int64
 }
 
 // InvoiceEligibleRedeemCode holds the authoritative redeem_codes columns used for fee math and locking.

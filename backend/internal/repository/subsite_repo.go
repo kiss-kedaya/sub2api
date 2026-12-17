@@ -531,7 +531,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	err := scanner.Scan(
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
-		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains,
+		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains, &s.AllowOnlineBalanceClawback,
 		&s.RebateMode, &s.MainSiteAffPolicy, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
 		&groupAutoSyncRuleRaw,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
@@ -576,7 +576,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 const subsiteSelectCols = `
 	SELECT s.id, s.owner_user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), s.status,
 	       s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
+	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 	       s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
 	       s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -669,7 +669,7 @@ func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, 
 		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -823,6 +823,9 @@ func (r *subsiteRepository) UpdateSubsiteAdminConfig(ctx context.Context, id int
 	}
 	if input.AutoApproveDomains != nil {
 		add("auto_approve_domains", *input.AutoApproveDomains)
+	}
+	if input.AllowOnlineBalanceClawback != nil {
+		add("allow_online_balance_clawback", *input.AllowOnlineBalanceClawback)
 	}
 	args = append(args, id)
 	res, err := r.db.ExecContext(ctx,
@@ -4722,12 +4725,20 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		subsiteID, pq.Array(ids),
 	)
 	clawbackMap := r.queryDecimalMapByUserID(ctx,
-		`SELECT user_id, COALESCE(SUM(debt_offset + owner_refunded), 0)::text
-		   FROM subsite_offline_clawbacks
-		  WHERE subsite_id = $1
-		    AND user_id = ANY($2)
-		    AND channel = 'balance'
-		  GROUP BY user_id`,
+		`SELECT c.user_id,
+		        COALESCE(SUM(GREATEST(
+		            c.debt_offset + c.owner_refunded - COALESCE((
+		                SELECT SUM(o.amount)
+		                  FROM subsite_online_order_clawbacks o
+		                 WHERE o.clawback_id = c.id
+		            ), 0),
+		            0
+		        )), 0)::text
+		   FROM subsite_offline_clawbacks c
+		  WHERE c.subsite_id = $1
+		    AND c.user_id = ANY($2)
+		    AND c.channel = 'balance'
+		  GROUP BY c.user_id`,
 		subsiteID, pq.Array(ids),
 	)
 	unsettledMap := r.queryDecimalMapByUserID(ctx,
@@ -7141,7 +7152,7 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),

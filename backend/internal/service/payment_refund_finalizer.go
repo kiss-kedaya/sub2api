@@ -525,6 +525,7 @@ func (s *PaymentService) affiliateRebateReversalStep(p *RefundPlan) LedgerPostCo
 		Timeout:     paymentMoneyContextTimeout,
 		MaxAttempts: 1,
 		Run: func(rebateCtx context.Context) error {
+			ratio := cumulativeOrderRebateReversalRatio(rebateCtx, s.entClient, p.OrderID, p.Order.Amount, cumulativeRefunded)
 			detail, err := s.affiliateService.ReverseInviteRebateForOrderDetailed(rebateCtx, p.OrderID, ratio)
 			if err != nil {
 				return err

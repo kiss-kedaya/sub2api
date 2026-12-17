@@ -80,6 +80,7 @@ export interface SubsiteProfile {
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number
+  allow_online_balance_clawback?: boolean
   created_at: string
   updated_at: string
 }
@@ -572,6 +573,9 @@ export interface SubsiteUserClawbackPreview {
   unsettled_balance: number
   available_balance: number
   owner_net_funded: number
+  allow_online_balance_clawback?: boolean
+  online_reclaimable_balance?: number
+  protected_pre_migration_balance?: number
   max_refundable_clawback?: number
   forfeitable_balance?: number
   max_balance_clawback: number
@@ -609,8 +613,10 @@ export interface SubsiteUserBalanceClawbackResult {
   zero_out?: boolean
   debt_offset: number
   owner_refunded: number
+  online_clawed_back?: number
   forfeited_amount?: number
   owner_net_funded_remaining: number
+  online_reclaimable_remaining?: number
   max_refundable_remaining?: number
   max_deductible_remaining: number
   idempotent_replay?: boolean
@@ -636,6 +642,7 @@ export interface SubsiteDisableAndReclaimResult {
   after_bonus_balance: number
   debt_offset: number
   owner_refunded: number
+  online_clawed_back?: number
   forfeited_amount: number
   idempotent_replay?: boolean
   user?: SubsiteDownstreamUser

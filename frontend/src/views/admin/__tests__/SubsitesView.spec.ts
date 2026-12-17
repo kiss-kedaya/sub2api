@@ -748,9 +748,88 @@ describe('Admin SubsitesView', () => {
       main_site_aff_policy: 'keep_main_site',
       max_markup_ratio: 3,
       commission_freeze_days: 7,
+      allow_online_balance_clawback: false,
     })
     // Redundant auto_approve_domains toggle is removed from policy dialog
     expect(wrapper.text()).not.toContain('admin.subsites.policyDialog.autoApproveDomainsLabel')
+    wrapper.unmount()
+  })
+
+  it('toggles allow_online_balance_clawback in policyDialog (default false) and renders policy badge when enabled', async () => {
+    apiMock.list.mockResolvedValueOnce({
+      items: [
+        {
+          id: 101,
+          owner_user_id: 900001,
+          owner_email: 'owner1@example.test',
+          owner_username: 'Owner 1',
+          status: 'active',
+          site_name: 'Partner Alpha',
+          rebate_mode: 'spread_only',
+          max_markup_ratio: 3,
+          commission_freeze_days: 7,
+          allow_online_balance_clawback: true,
+          domains: [],
+          downstream_users_count: 5,
+          available_commission: 12,
+          frozen_commission: 4,
+          total_earned: 40,
+          debt_balance: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 102,
+          owner_user_id: 900002,
+          owner_email: 'owner2@example.test',
+          owner_username: 'Owner 2',
+          status: 'active',
+          site_name: 'Partner Beta',
+          rebate_mode: 'hybrid',
+          max_markup_ratio: 2.5,
+          commission_freeze_days: 7,
+          allow_online_balance_clawback: false,
+          domains: [],
+          downstream_users_count: 0,
+          available_commission: 0,
+          frozen_commission: 0,
+          total_earned: 0,
+          debt_balance: 0,
+          created_at: '2026-10-02T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.updatePolicy.mockResolvedValue({ id: 102, allow_online_balance_clawback: true })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-online-clawback-badge-101"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-online-clawback-badge-102"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="policy-subsite-102"]').trigger('click')
+    await flushPromises()
+
+    const switchEl = wrapper.get('[data-testid="policy-allow-online-clawback-switch"]')
+    await switchEl.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#admin-subsite-policy-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updatePolicy).toHaveBeenCalledWith(102, {
+      site_name: 'Partner Beta',
+      rebate_mode: 'hybrid',
+      main_site_aff_policy: 'keep_main_site',
+      max_markup_ratio: 2.5,
+      commission_freeze_days: 7,
+      allow_online_balance_clawback: true,
+    })
     wrapper.unmount()
   })
 

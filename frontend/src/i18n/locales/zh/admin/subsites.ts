@@ -134,6 +134,9 @@ export default {
         auto_bind_subsite: '自动归属分站'
       },
       autoBindBadge: '主站邀新自动归属',
+      allowOnlineClawbackLabel: '允许划回客户在线自充余额',
+      allowOnlineClawbackHint: '默认关闭（仅限主站超管开启）。开启后，站长可在 2FA 验证下将客户本分站实付且未开票的在线支付与已确认 USDT 余额划回站长钱包（先抵欠款）；划回时将自动锁减原单主站可退额度并按比例冲回关联邀请返利，严禁划回赠金、优惠码、迁移前老余额、主站充值及已开票订单。',
+      allowOnlineClawbackBadge: '可划回在线自充',
       maxMarkupLabel: '加价上限倍数',
       freezeDaysLabel: '冻结周期（天）',
       save: '保存',

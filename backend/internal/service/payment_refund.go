@@ -387,6 +387,9 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 			return invoice.ErrInvoiceOrderHasActive
 		}
 	}
+	if err := checkOrderOnlineClawbackRefundCap(txCtx, tx, o, 0, o.Amount); err != nil {
+		return err
+	}
 
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d:%d", uid, now.UnixNano()))
 	if err != nil {
@@ -669,6 +672,10 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		priorRefunded = o.RefundAmount
 	}
 	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
+	remainingRefundable, err = deductOnlineClawbackFromRefundCap(txCtx, tx, orderID, remainingRefundable)
+	if err != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect balance clawback history").WithCause(err)
+	}
 	tol := paymentAmountToleranceForCurrency(currency)
 	if requestedAmount-remainingRefundable > tol {
 		return nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund request amount exceeds remaining refundable order amount")
