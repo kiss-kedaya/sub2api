@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -302,7 +303,18 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *PaymentOrd
 		if plan.DeductionType == payment.DeductionTypeBalance && plan.BalanceToDeduct > 0 {
 			releasedBalance, err = s.ledger().CreditBalanceAdjustment(txCtx, o.UserID, plan.BalanceToDeduct, "payment-refund-failed-release")
 			if err != nil {
-				return nil, fmt.Errorf("release retained refund balance: %w", err)
+				if !errors.Is(err, ErrUserNotFound) && !errors.Is(err, stdsql.ErrNoRows) {
+					return nil, fmt.Errorf("release retained refund balance: %w", err)
+				}
+				credited, fallbackErr := creditSoftDeletedUserBalanceForRefundTx(txCtx, tx.Client(), o.UserID, normalizeRefundHoldDecimal(plan.BalanceToDeduct))
+				if fallbackErr != nil {
+					return nil, fmt.Errorf("release retained refund balance for soft-deleted user: %w", fallbackErr)
+				}
+				releasedBalance = LedgerBalanceResult{
+					UserID:       o.UserID,
+					AppliedDelta: credited,
+					EventID:      newLiveBalanceAdjustmentEventID("payment-refund-failed-release"),
+				}
 			}
 		}
 		if plan.DeductionType == payment.DeductionTypeSubscription && plan.SubscriptionID > 0 && (plan.SubscriptionRevoked || plan.SubDaysToDeduct > 0) {

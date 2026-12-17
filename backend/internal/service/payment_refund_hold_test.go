@@ -789,11 +789,11 @@ func TestRefundHold_SubsiteSubscriptionLegacyAndInvoiceTOCTOU(t *testing.T) {
 
 type refundHoldFenceCacheStub struct {
 	*liveBalanceAdjustmentCacheStub
-	mu            sync.Mutex
-	acquireOK     bool
-	acquireErr    error
-	events        []string
-	activeByUser  map[int64]bool
+	mu           sync.Mutex
+	acquireOK    bool
+	acquireErr   error
+	events       []string
+	activeByUser map[int64]bool
 }
 
 func (c *refundHoldFenceCacheStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
@@ -1233,6 +1233,43 @@ func TestRefundHold_SoftDeletedUserLifecycle(t *testing.T) {
 
 		balance, frozen := readBalances(t, h.client, user.ID)
 		require.InDelta(t, 40.0, balance, 1e-9)
+		require.InDelta(t, 0.0, frozen, 1e-9)
+	})
+
+	t.Run("async pending failure releases retained debit and hold for soft-deleted user", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		subID := int64(7)
+		user := h.createUser(t, "hold-deleted-pending-fail@example.com", 100, &subID)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_hold_deleted_pending_fail", 100, &subID)
+
+		_, err := h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "req 40", "key-deleted-pending-fail")
+		require.NoError(t, err)
+
+		restorePend := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
+			responses: []*payment.RefundResponse{{Status: payment.ProviderStatusPending, RefundID: "rf_deleted_pending_fail"}},
+		})
+		plan, early, err := h.svc.PrepareRefund(ctx, order.ID, 70, "approve 70 async fail", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		pendRes, err := h.svc.ExecuteRefund(ctx, plan)
+		restorePend()
+		require.NoError(t, err)
+		require.False(t, pendRes.Success)
+
+		_, err = h.client.ExecContext(ctx, `UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		restoreFail := replacePaymentProviderFactoryForTest(t, &refundQueryProviderTestDouble{
+			refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusFailed, RefundID: "rf_deleted_pending_fail"},
+		})
+		defer restoreFail()
+
+		failRes, err := h.svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.NoError(t, err)
+		require.False(t, failRes.Success)
+
+		balance, frozen := readBalances(t, h.client, user.ID)
+		require.InDelta(t, 100.0, balance, 1e-9)
 		require.InDelta(t, 0.0, frozen, 1e-9)
 	})
 
