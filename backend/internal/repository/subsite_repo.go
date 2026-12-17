@@ -43,6 +43,7 @@ var _ service.SubsiteGroupAutoSyncRepository = (*subsiteRepository)(nil)
 var _ service.SubsiteGroupRateHistoryReader = (*subsiteRepository)(nil)
 var _ service.SubsiteUserNoteWriter = (*subsiteRepository)(nil)
 var _ service.SubsiteUserNoteReader = (*subsiteRepository)(nil)
+var _ service.SubsiteUserEmailResolver = (*subsiteRepository)(nil)
 
 func isPGUniqueViolation(err error) bool {
 	var pqErr *pq.Error
@@ -5008,6 +5009,30 @@ func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, u
 	slice := []service.SubsiteUserSummary{u}
 	r.enrichSubsiteUserSummaries(ctx, subsiteID, slice, []int64{u.ID}, groupMap)
 	return &slice[0], nil
+}
+
+func (r *subsiteRepository) GetSubsiteUserByEmail(ctx context.Context, subsiteID int64, email string) (*service.SubsiteUserSummary, error) {
+	normalized := strings.TrimSpace(email)
+	if normalized == "" {
+		return nil, service.ErrSubsiteUserNotMember
+	}
+	var userID int64
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id
+		   FROM users
+		  WHERE subsite_id = $1
+		    AND LOWER(email) = LOWER($2)
+		    AND deleted_at IS NULL
+		  LIMIT 1`,
+		subsiteID, normalized,
+	).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteUserNotMember
+		}
+		return nil, err
+	}
+	return r.GetSubsiteUserByID(ctx, subsiteID, userID)
 }
 
 func (r *subsiteRepository) UpdateSubsiteUserNote(ctx context.Context, subsiteID, userID int64, note string, updatedBy int64) error {

@@ -70,6 +70,9 @@
               {{ t('common.contactSupport') }}
             </a>
           </p>
+          <p v-else-if="subsiteContactText" data-testid="auth-subsite-contact-text" class="wrap-anywhere">
+            {{ t('common.contactSupport') }}: <span class="font-medium text-default select-all">{{ subsiteContactText }}</span>
+          </p>
           <p>&copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}</p>
         </div>
       </div>
@@ -84,7 +87,7 @@ import { useAppStore, useAuthStore } from '@/stores'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
 import '@/styles/console-elevation.css'
 import '@/styles/auth-quiet.css'
-import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import { sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 
 const { t } = useI18n()
@@ -138,6 +141,13 @@ const subsiteContactUrl = computed(() => {
     return sanitizeHttpsUrl(authStore?.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
   }
   return sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '')
+})
+const subsiteContactText = computed(() => {
+  if (subsiteContactUrl.value) return ''
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return sanitizeSupportContactText(authStore?.user?.tenant_profile?.contact_url ?? appStore.effectiveContactText ?? '')
+  }
+  return sanitizeSupportContactText(appStore.effectiveContactText ?? appStore.subsiteContactUrl ?? '')
 })
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 

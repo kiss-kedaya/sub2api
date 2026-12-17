@@ -302,6 +302,22 @@ describe('KeyUsageView daily detail', () => {
       expect(wrapper.get('[data-testid="key-usage-subsite-footer"]').text()).toBe('Subsite Legal Footer')
       expect(wrapper.get('[data-testid="key-usage-subsite-contact"]').attributes('href')).toBe('https://help.partner.test/')
       wrapper.unmount()
+
+      // Plain-text contact renders as non-link text.
+      appStoreState.subsiteContactUrl = '微信：partner_support'
+      const plainWrapper = mount(KeyUsageView, {
+        global: {
+          stubs: {
+            RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : \'\'"><slot /></a>' },
+            LocaleSwitcher: true,
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+      expect(plainWrapper.find('[data-testid="key-usage-subsite-contact"]').exists()).toBe(false)
+      expect(plainWrapper.get('[data-testid="key-usage-subsite-contact-text"]').text()).toContain('微信：partner_support')
+      plainWrapper.unmount()
     } finally {
       appStoreState.subsiteId = 0
       appStoreState.subsiteDomain = ''

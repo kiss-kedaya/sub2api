@@ -18,6 +18,7 @@ import {
   resolveEffectiveAffiliateEnabled,
   resolveEffectiveAvailableChannelsEnabled,
   resolveEffectiveContactInfo,
+  resolveEffectiveContactText,
   resolveEffectiveContactUrl,
   resolveEffectiveCustomMenuItems,
   resolveEffectiveDocUrl,
@@ -153,6 +154,7 @@ export const useAppStore = defineStore('app', () => {
   const effectiveSiteSubtitle = computed(() => resolveEffectiveSiteSubtitle(effectiveBrandContext.value))
   const effectiveSiteLogo = computed(() => resolveEffectiveSiteLogo(effectiveBrandContext.value))
   const effectiveContactUrl = computed(() => resolveEffectiveContactUrl(effectiveBrandContext.value))
+  const effectiveContactText = computed(() => resolveEffectiveContactText(effectiveBrandContext.value))
   const effectiveFooterText = computed(() => resolveEffectiveFooterText(effectiveBrandContext.value))
   const effectiveDocUrl = computed(() => resolveEffectiveDocUrl(effectiveBrandContext.value))
   const effectiveCustomMenuItems = computed(() => resolveEffectiveCustomMenuItems(effectiveBrandContext.value))
@@ -799,6 +801,7 @@ export const useAppStore = defineStore('app', () => {
     effectiveSiteSubtitle,
     effectiveSiteLogo,
     effectiveContactUrl,
+    effectiveContactText,
     effectiveFooterText,
     effectiveDocUrl,
     effectiveCustomMenuItems,

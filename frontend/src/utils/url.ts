@@ -246,6 +246,40 @@ export function sanitizeHttpsUrl(value: unknown, options: { allowLocalHttp?: boo
   }
 }
 
+const FORBIDDEN_SUPPORT_CONTACT_PREFIX_RE =
+  /^(?:http:\/\/|ftp:\/\/|file:\/\/|ws:\/\/|wss:\/\/|\/\/|javascript:|vbscript:|data:|blob:|about:)/i
+const FORBIDDEN_SUPPORT_CONTACT_SUBSTR_RE = /(?:javascript:|vbscript:|data:text\/)/i
+
+/**
+ * 校验客服联系方式：支持空字符串、合法 https:// 链接，或不超过 300 字符的普通文本（微信号、QQ 群、邮箱等）；
+ * 明确拒绝不安全/可执行协议、HTML 标签、反斜杠与控制字符。
+ */
+export function validateSupportContactInput(value: unknown): boolean {
+  if (typeof value !== 'string' || hasUnsafeControlOrBackslash(value)) return false
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  if (/[<>]/.test(trimmed)) return false
+  if (/^https:\/\//i.test(trimmed)) {
+    return trimmed.length <= 512 && Boolean(sanitizeHttpsUrl(trimmed))
+  }
+  if ([...trimmed].length > 300) return false
+  const compact = trimmed.replace(/\s+/g, '')
+  if (FORBIDDEN_SUPPORT_CONTACT_PREFIX_RE.test(compact) || FORBIDDEN_SUPPORT_CONTACT_SUBSTR_RE.test(compact)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * 提取非 https:// 链接的纯文本客服联系方式；若为合法 https:// 链接或不安全内容则返回空字符串。
+ */
+export function sanitizeSupportContactText(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed || sanitizeHttpsUrl(trimmed)) return ''
+  return validateSupportContactInput(trimmed) ? trimmed : ''
+}
+
 /**
  * 校验后端下发的 OAuth authorize_url（允许安全 https://、本地开发 http://localhost，
  * 或站内相对路径 /...；拒绝 javascript:、data:、协议相对路径、控制字符、反斜杠与内嵌凭证）。

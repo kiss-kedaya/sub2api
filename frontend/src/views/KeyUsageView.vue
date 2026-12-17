@@ -429,6 +429,11 @@
             data-testid="key-usage-subsite-contact"
             class="inline-flex min-h-11 items-center rounded-md px-1 text-sm text-muted transition-colors hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0"
           >{{ t('common.contactSupport') }}</a>
+          <span
+            v-else-if="subsiteContactText"
+            data-testid="key-usage-subsite-contact-text"
+            class="inline-flex min-h-11 items-center px-1 text-sm text-muted wrap-anywhere sm:min-h-0"
+          >{{ t('common.contactSupport') }}: <span class="ml-1 font-medium text-default select-all">{{ subsiteContactText }}</span></span>
           <a
             v-if="docUrl && docUrlExternal"
             :href="docUrl"
@@ -463,7 +468,7 @@ import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
-import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import { sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { INTERNAL_DOCS_URL, isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 
@@ -520,6 +525,13 @@ const subsiteContactUrl = computed(() => {
     return sanitizeHttpsUrl(authStore?.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
   }
   return sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '')
+})
+const subsiteContactText = computed(() => {
+  if (subsiteContactUrl.value) return ''
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return sanitizeSupportContactText(authStore?.user?.tenant_profile?.contact_url ?? appStore.effectiveContactText ?? '')
+  }
+  return sanitizeSupportContactText(appStore.effectiveContactText ?? appStore.subsiteContactUrl ?? '')
 })
 const githubUrl = ref('')
 watch(

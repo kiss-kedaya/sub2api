@@ -25,10 +25,9 @@
         <form class="space-y-3" @submit.prevent="handleBalanceTransfer">
           <UFormField :label="t('subsiteAdmin.finance.transferTargetUserLabel')" required>
             <UInput
-              v-model.number="balanceTransferForm.user_id"
-              type="number"
-              inputmode="numeric"
-              min="1"
+              v-model.trim="balanceTransferForm.target"
+              type="text"
+              autocomplete="off"
               class="w-full"
               :placeholder="t('subsiteAdmin.finance.transferTargetUserPlaceholder')"
               data-testid="balance-transfer-user-id"
@@ -306,6 +305,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore, useAuthStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { isRegistrationEmailFormatValid } from '@/utils/registrationEmailPolicy'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteUsd } from '@/utils/subsiteFormat'
 import {
@@ -385,7 +385,7 @@ const transferringBalance = ref(false)
 const pendingBalanceTransfer = ref<CreateSubsiteBalanceTransferRequest | null>(null)
 const pendingBalanceTransferMessage = ref('')
 const balanceTransferForm = reactive({
-  user_id: undefined as number | undefined,
+  target: '',
   amount: 10,
   funding_source: 'balance' as 'balance' | 'commission',
   notes: '',
@@ -496,10 +496,25 @@ async function confirmRevokeRedeemCode() {
   }
 }
 
+const TRANSFER_USER_ID_RE = /^[1-9]\d*$/
+
 function handleBalanceTransfer() {
-  const userId = Number(balanceTransferForm.user_id)
+  const rawTarget = String(balanceTransferForm.target ?? '').trim()
   const amount = Number(balanceTransferForm.amount)
-  if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isFinite(amount) || amount <= 0) {
+  let userId: number | undefined
+  let email: string | undefined
+  let targetDisplay = ''
+  if (TRANSFER_USER_ID_RE.test(rawTarget)) {
+    const parsedId = Number(rawTarget)
+    if (Number.isSafeInteger(parsedId) && parsedId > 0) {
+      userId = parsedId
+      targetDisplay = `#${parsedId}`
+    }
+  } else if (isRegistrationEmailFormatValid(rawTarget)) {
+    email = rawTarget.toLowerCase()
+    targetDisplay = email
+  }
+  if ((!userId && !email) || !Number.isFinite(amount) || amount <= 0) {
     appStore.showError(t('subsiteAdmin.finance.invalidTransferInput'))
     return
   }
@@ -521,11 +536,11 @@ function handleBalanceTransfer() {
   const sourceLabel = t(`subsiteAdmin.finance.fundingSources.${balanceTransferForm.funding_source}`)
   pendingBalanceTransferMessage.value = t('subsiteAdmin.finance.transferConfirmMessage', {
     source: sourceLabel,
-    userId,
+    target: targetDisplay,
     amount: formatSubsiteUsd(amount),
   })
   pendingBalanceTransfer.value = {
-    user_id: userId,
+    ...(userId ? { user_id: userId } : { email }),
     amount,
     funding_source: balanceTransferForm.funding_source,
     ...(balanceTransferForm.notes.trim() ? { notes: balanceTransferForm.notes.trim() } : {}),
@@ -539,14 +554,21 @@ async function confirmBalanceTransfer() {
 
   transferringBalance.value = true
   try {
-    await subsiteAdminAPI.createBalanceTransfer(payload)
+    const res = await subsiteAdminAPI.createBalanceTransfer(payload)
+    const resolvedId = res?.user_id ?? payload.user_id
+    const resolvedEmail = res?.user_email?.trim() || payload.email
+    const targetDisplay = resolvedEmail
+      ? resolvedId
+        ? `${resolvedEmail} (#${resolvedId})`
+        : resolvedEmail
+      : `#${resolvedId ?? ''}`
     appStore.showSuccess(
       t('subsiteAdmin.finance.transferSuccess', {
-        userId: payload.user_id,
+        target: targetDisplay,
         amount: formatSubsiteUsd(payload.amount),
       }),
     )
-    balanceTransferForm.user_id = undefined
+    balanceTransferForm.target = ''
     balanceTransferForm.amount = 10
     balanceTransferForm.notes = ''
     emit('users-invalidated')

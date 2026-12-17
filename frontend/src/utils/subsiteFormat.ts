@@ -336,6 +336,11 @@ export function sanitizeSubsiteContactUrl(raw: string): string {
   return sanitizeHttpsUrl(raw)
 }
 
+export {
+  validateSupportContactInput as validateSubsiteContactInput,
+  sanitizeSupportContactText as sanitizeSubsiteContactText,
+} from './url'
+
 const KNOWN_DOMAIN_ERROR_CODES = new Set<SubsiteDomainErrorCode>([
   'dns_not_resolved',
   'disallowed_address',

@@ -363,6 +363,30 @@ func (r *rtSubsiteRepo) GetSubsiteUserByID(_ context.Context, subsiteID, userID 
 	}, nil
 }
 
+func (r *rtSubsiteRepo) GetSubsiteUserByEmail(_ context.Context, subsiteID int64, email string) (*service.SubsiteUserSummary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trimmed := strings.TrimSpace(email)
+	for _, u := range r.users {
+		if u == nil || u.SubsiteID == nil || *u.SubsiteID != subsiteID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(u.Email), trimmed) {
+			return &service.SubsiteUserSummary{
+				ID:                   u.ID,
+				Email:                u.Email,
+				Username:             u.Username,
+				Status:               u.Status,
+				Balance:              u.Balance,
+				SubsiteID:            *u.SubsiteID,
+				RestrictPublicGroups: u.RestrictPublicGroups,
+				AllowedGroups:        append([]int64(nil), u.AllowedGroups...),
+			}, nil
+		}
+	}
+	return nil, service.ErrSubsiteUserNotMember
+}
+
 // Mirrors SQL in repository/subsite_repo.go:2127-2140 verbatim:
 // UPDATE users SET status = $1, updated_at = NOW() WHERE id = $2 AND subsite_id = $3 AND deleted_at IS NULL
 func (r *rtSubsiteRepo) UpdateSubsiteUserStatus(_ context.Context, subsiteID, userID int64, status string) error {

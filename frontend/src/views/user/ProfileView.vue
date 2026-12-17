@@ -190,7 +190,7 @@ function scrollActiveTabIntoView(): void {
 const rawContactInfo = ref('')
 const contactInfo = computed(() => {
   if (isSubsiteUserOnMainHost.value) {
-    return ''
+    return (appStore.effectiveContactInfo || '').trim()
   }
   return (appStore.effectiveContactInfo || rawContactInfo.value || '').trim()
 })

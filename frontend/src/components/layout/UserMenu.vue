@@ -67,7 +67,7 @@
         >
           {{ contactDisplayLabel }}
         </a>
-        <span v-else class="truncate font-medium text-default">{{ contactInfo }}</span>
+        <span v-else class="truncate font-medium text-default select-all" :title="contactInfo">{{ contactInfo }}</span>
       </span>
     </template>
   </UDropdownMenu>
@@ -84,7 +84,7 @@ import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { THEME_MODE_OPTIONS, useSiteColorMode, type ThemeMode } from '@/composables/useSiteTheme'
 import { availableLocales, setLocale } from '@/i18n'
-import { sanitizeHttpsUrl } from '@/utils/url'
+import { sanitizeHttpsUrl, sanitizeSupportContactText } from '@/utils/url'
 
 // One menu for the signed-in user: the sidebar footer on desktop, the navbar on phones.
 const props = withDefaults(defineProps<{ variant?: 'sidebar' | 'header'; collapsed?: boolean }>(), {
@@ -121,7 +121,9 @@ const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
 const isHostSubsite = computed(() => appStore.isSubsite)
 const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
 const contactInfo = computed(() => {
-  if (!isHostSubsite.value && authStore.isSubsiteUser) return ''
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return sanitizeSupportContactText(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactInfo ?? '')
+  }
   return (appStore.effectiveContactInfo ?? appStore.contactInfo ?? '').trim()
 })
 const contactUrl = computed(() => {

@@ -2594,13 +2594,88 @@ func (s *SubsiteConsoleService) TransferCommissionToOwnerBalance(ctx context.Con
 	}, nil
 }
 
+// SubsiteUserEmailResolver looks up a downstream user belonging to a subsite by email.
+type SubsiteUserEmailResolver interface {
+	GetSubsiteUserByEmail(ctx context.Context, subsiteID int64, email string) (*SubsiteUserSummary, error)
+}
+
 type SubsiteBalanceTransferResult struct {
 	TransferID               int64
 	UserID                   int64
+	UserEmail                string
 	Amount                   float64
 	UserBalanceAfter         float64
 	OwnerBalanceAfter        *float64
 	AvailableCommissionAfter *float64
+}
+
+func isValidSubsiteTransferEmail(email string) bool {
+	if email == "" || len(email) > 255 || hasUnsafeSubsiteChars(email) {
+		return false
+	}
+	return ValidateRegistrationEmailFormat(strings.ToLower(email)) == nil
+}
+
+// ResolveOwnerTransferTargetUser resolves a downstream transfer recipient from user_id and/or email.
+// Strictly scoped to the owner's subsite and returns ErrSubsiteUserNotMember when not found (no cross-tenant oracle).
+func (s *SubsiteConsoleService) ResolveOwnerTransferTargetUser(
+	ctx context.Context,
+	subsite *Subsite,
+	userID int64,
+	rawEmail string,
+) (int64, string, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return 0, "", ErrServiceUnavailable
+	}
+	email := strings.TrimSpace(rawEmail)
+	if userID < 0 {
+		return 0, "", infraerrors.BadRequest("INVALID_REQUEST", "invalid user_id")
+	}
+	if userID == 0 && email == "" {
+		return 0, "", infraerrors.BadRequest("INVALID_REQUEST", "user_id or email is required")
+	}
+	if email != "" && !isValidSubsiteTransferEmail(email) {
+		return 0, "", infraerrors.BadRequest("INVALID_REQUEST", "invalid email address")
+	}
+	if userID > 0 {
+		if email == "" {
+			return userID, "", nil
+		}
+		u, err := repo.GetSubsiteUserByID(ctx, subsite.ID, userID)
+		if err != nil {
+			return 0, "", err
+		}
+		if !strings.EqualFold(strings.TrimSpace(u.Email), email) {
+			return 0, "", infraerrors.BadRequest("INVALID_REQUEST", "user_id and email do not match")
+		}
+		return u.ID, strings.TrimSpace(u.Email), nil
+	}
+
+	if resolver, ok := repo.(SubsiteUserEmailResolver); ok && resolver != nil {
+		u, err := resolver.GetSubsiteUserByEmail(ctx, subsite.ID, email)
+		if err != nil {
+			return 0, "", err
+		}
+		if u == nil || u.ID <= 0 {
+			return 0, "", ErrSubsiteUserNotMember
+		}
+		return u.ID, strings.TrimSpace(u.Email), nil
+	}
+
+	items, _, err := repo.ListSubsiteUsers(ctx, subsite.ID, SubsiteUserFilter{
+		Search:           email,
+		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	for i := range items {
+		if strings.EqualFold(strings.TrimSpace(items[i].Email), email) {
+			return items[i].ID, strings.TrimSpace(items[i].Email), nil
+		}
+	}
+	return 0, "", ErrSubsiteUserNotMember
 }
 
 func (s *SubsiteConsoleService) TransferOwnerToSubUser(
@@ -2621,7 +2696,8 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
 		return nil, err
 	}
-	if _, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID); err != nil {
+	subUser, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID)
+	if err != nil {
 		return nil, err
 	}
 	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 || amount > SubsiteMaxMonetaryAmount {
@@ -2678,9 +2754,15 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 		UserID:     targetUserID,
 		Amount:     amtFloat,
 	}
+	if subUser != nil {
+		res.UserEmail = strings.TrimSpace(subUser.Email)
+	}
 	if s.userRepo != nil {
 		if target, tErr := s.userRepo.GetByID(ctx, targetUserID); tErr == nil && target != nil {
 			res.UserBalanceAfter = target.Balance
+			if res.UserEmail == "" {
+				res.UserEmail = strings.TrimSpace(target.Email)
+			}
 		}
 		if owner, oErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); oErr == nil && owner != nil {
 			bal := owner.Balance
