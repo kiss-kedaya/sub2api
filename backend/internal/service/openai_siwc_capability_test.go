@@ -806,6 +806,68 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	selHostedFallback, _, err := svcHostedOnly.SelectAccountWithScheduler(videoCtx, &groupID, "", "hosted-only", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.Equal(t, accSIWC.ID, selHostedFallback.Account.ID)
+
+	// When another account in the group is only transiently model-blocked, not
+	// every candidate has confirmed video_read is unsupported, so the fast-fail
+	// shortcut must not trigger and the existing fail-open behavior stays.
+	accVideoPaused := accVideoCapable
+	accVideoPaused.ID = 606
+	svcMixedPaused := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accVideoPaused}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accNoVideo, accVideoPaused),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	for range 3 {
+		svcMixedPaused.recordOpenAIAccountModelTransientFailure(&accVideoPaused, "gpt-6.3-astra", time.Now())
+	}
+	require.True(t, svcMixedPaused.isOpenAIAccountModelRuntimeBlocked(&accVideoPaused, "gpt-6.3-astra"))
+	require.False(t, svcMixedPaused.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	selMixedPaused, _, err := svcMixedPaused.SelectAccountWithScheduler(videoCtx, &groupID, "", "mixed-paused-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selMixedPaused)
+	require.Equal(t, accNoVideo.ID, selMixedPaused.Account.ID)
+
+	// A video_read mask reloaded from Redis has unknown age and must stay stale,
+	// so a cold replica still runs the fail-open probe instead of fast-failing.
+	cacheReloaded := newStubSIWCRedisGatewayCache(nil)
+	cacheReloaded.siwcMap[accNoVideo.ID] = uint32(OpenAISIWCCapabilityVideoRead)
+	cacheReloaded.siwcMap[accNoVideo2.ID] = uint32(OpenAISIWCCapabilityVideoRead)
+	svcReloaded := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accNoVideo2}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accNoVideo, accNoVideo2),
+		},
+		cache:            cacheReloaded,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	selReloaded, _, err := svcReloaded.SelectAccountWithScheduler(videoCtx, &groupID, "", "reloaded-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selReloaded)
+	require.Equal(t, accNoVideo.ID, selReloaded.Account.ID)
+
+	// An account that cannot serve the requested model is not a video_read
+	// candidate; when every model-eligible account has a fresh rejection, the
+	// group still fast-fails instead of probing a known rejecter.
+	accOtherModel := accVideoCapable
+	accOtherModel.ID = 607
+	accOtherModel.Credentials = map[string]any{
+		"model_mapping": map[string]any{"gpt-only-other": "gpt-only-other"},
+	}
+	require.False(t, accOtherModel.IsModelSupported("gpt-6.3-astra"))
+	svcModelMix := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accOtherModel}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accNoVideo, accOtherModel),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	require.False(t, svcModelMix.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	_, _, err = svcModelMix.SelectAccountWithScheduler(videoCtx, &groupID, "", "model-mix-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
 }
 
 func TestOpenAIUnsupportedAudioInputCapabilityFailover(t *testing.T) {

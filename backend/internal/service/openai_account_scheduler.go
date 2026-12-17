@@ -2734,7 +2734,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	// instead of failing open into slow upstream rejection loops behind SSE
 	// keepalive headers. After openAIVideoReadFastRejectWindow elapses, one
 	// fail-open probe runs automatically so upgraded upstreams self-heal.
-	if reqMask&OpenAISIWCCapabilityVideoRead != 0 && openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx) {
+	if reqMask&OpenAISIWCCapabilityVideoRead != 0 &&
+		openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx) &&
+		s.allOpenAISchedulableAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel) {
 		return nil, decision, ErrOpenAIVideoReadUnsupported
 	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)
