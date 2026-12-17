@@ -170,7 +170,7 @@ func TestListPlazaGroups_CompositeAndOrdinaryGroupsDoNotLeakPlatforms(t *testing
 	}
 	require.Len(t, byName["anthropic-only"].Models, 1)
 	require.Equal(t, []PlazaModel{{
-		Name: "claude-sonnet", Platform: PlatformAnthropic, Pricing: byName["anthropic-only"].Models[0].Pricing,
+		Name: "claude-sonnet", Platform: PlatformAnthropic, Pricing: byName["anthropic-only"].Models[0].Pricing, PricingCurrency: PricingCurrencyUSD,
 	}}, byName["anthropic-only"].Models)
 	require.Len(t, byName["composite"].Models, 2)
 	require.Equal(t, []string{"claude-sonnet", "gpt-5"}, []string{
@@ -1391,4 +1391,241 @@ func TestModelPlazaService_ListGroupsReadOnly_ZeroCopyAndVersionInvalidation(t *
 	require.NoError(t, err)
 	require.Equal(t, 2, listCalls)
 	require.NotSame(t, &ro1[0], &ro3[0])
+}
+
+type stubPlazaAccountListedCatalog struct {
+	modelsByGroup map[string][]string
+}
+
+func (c *stubPlazaAccountListedCatalog) GetAvailableModels(_ context.Context, groupID *int64, platform string) []string {
+	if groupID == nil {
+		return nil
+	}
+	return c.modelsByGroup[fmt.Sprintf("%d:%s", *groupID, platform)]
+}
+
+func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
+	catalog := newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		"deepseek-v4.1-flash": {Mode: "chat", LiteLLMProvider: "deepseek", InputCostPerToken: 0.22e-6, OutputCostPerToken: 0.66e-6, CacheReadInputTokenCost: 0.007e-6},
+		"claude-sonnet-4-6":   {Mode: "chat", LiteLLMProvider: "anthropic", InputCostPerToken: 3e-6, OutputCostPerToken: 15e-6, CacheReadInputTokenCost: 0.3e-6},
+	})
+	rateOne := 1.0
+	rateFX := 7.14
+	subID := int64(501)
+
+	channels := []Channel{
+		// Group 10: brand-new domestic default DeepSeek channel with 1:1 RMB rate (no explicit rules)
+		{
+			ID:                            1,
+			Name:                          "ch-ds-cny-1to1",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{10},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rateOne,
+			DomesticOfficialPeakEnabled:   true,
+		},
+		// Group 20: legacy DeepSeek channel with NULL exchange rate -> resolves at 7.14 USD
+		{
+			ID:                            2,
+			Name:                          "ch-ds-legacy-null",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{20},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       nil,
+		},
+		// Group 30: explicit 7.14 FX DeepSeek channel -> USD
+		{
+			ID:                            3,
+			Name:                          "ch-ds-fx-714",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{30},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rateFX,
+		},
+		// Group 40: domestic video/image CNY 1:1 vs allowlist-only CNY entry (nil prices -> LiteLLM USD fallback)
+		{
+			ID:                      4,
+			Name:                    "ch-media-cny",
+			Status:                  StatusActive,
+			GroupIDs:                []int64{40},
+			DomesticCNYExchangeRate: &rateOne,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformOpenAI,
+					Models:          []string{"kling-v2"},
+					BillingMode:     BillingModeVideo,
+					PricingCurrency: PricingCurrencyCNY,
+					PerRequestPrice: testPtrFloat64(0.40),
+					Intervals: []PricingInterval{
+						{TierLabel: "720p", PerRequestPrice: testPtrFloat64(0.40), SortOrder: 0},
+						{TierLabel: "1080p", PerRequestPrice: testPtrFloat64(0.70), SortOrder: 1},
+					},
+				},
+				{
+					Platform:        PlatformOpenAI,
+					Models:          []string{"claude-sonnet-4-6"},
+					BillingMode:     BillingModeToken,
+					PricingCurrency: PricingCurrencyCNY, // allowlist-only: all price fields nil -> falls back to USD catalog
+				},
+			},
+		},
+		// Group 50: composite group mixing USD Claude + CNY 1:1 DeepSeek
+		{
+			ID:                      5,
+			Name:                    "ch-composite-mixed",
+			Status:                  StatusActive,
+			GroupIDs:                []int64{50},
+			DomesticCNYExchangeRate: &rateOne,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformAnthropic,
+					Models:          []string{"claude-sonnet-4-6"},
+					BillingMode:     BillingModeToken,
+					PricingCurrency: PricingCurrencyUSD,
+					InputPrice:      testPtrFloat64(3e-6),
+					OutputPrice:     testPtrFloat64(15e-6),
+				},
+				{
+					Platform:        PlatformDeepseek,
+					Models:          []string{"deepseek-v4.1-flash"},
+					BillingMode:     BillingModeToken,
+					PricingCurrency: PricingCurrencyCNY,
+					InputPrice:      testPtrFloat64(2e-6),
+					OutputPrice:     testPtrFloat64(8e-6),
+				},
+			},
+		},
+		// Group 60: subsite self-operated domestic channel at 1:1 RMB
+		{
+			ID:                            6,
+			SubsiteID:                     &subID,
+			Name:                          "ch-subsite-ds-cny",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{60},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rateOne,
+		},
+		// Group 70: legacy 7.14 DeepSeek channel with only one per-rule cny_exchange_rate=1 override;
+		// the 5 DeepSeek tool models must stay USD (not flipped to CNY by the single model override).
+		{
+			ID:                            7,
+			Name:                          "ch-ds-fx-single-rule-cny",
+			Status:                        StatusActive,
+			GroupIDs:                      []int64{70},
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rateFX,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformDeepseek,
+					Models:          []string{"deepseek-v4.1-flash"},
+					BillingMode:     BillingModeToken,
+					PricingCurrency: PricingCurrencyCNY,
+					CNYExchangeRate: &rateOne,
+					InputPrice:      testPtrFloat64(2e-6),
+					OutputPrice:     testPtrFloat64(8e-6),
+				},
+			},
+		},
+	}
+
+	groups := []Group{
+		{ID: 10, Name: "DS-CNY", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true},
+		{ID: 20, Name: "DS-Legacy", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true},
+		{ID: 30, Name: "DS-FX", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true},
+		{ID: 40, Name: "Media-Mixed", Platform: PlatformOpenAI, RateMultiplier: 1, LongContextPricingEnabled: true},
+		{ID: 50, Name: "Composite-Mixed", Platform: PlatformComposite, RateMultiplier: 1, LongContextPricingEnabled: true},
+		{ID: 60, Name: "Subsite-DS-CNY", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true, SubsiteID: &subID},
+		{ID: 70, Name: "DS-FX-SingleRule", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true},
+	}
+
+	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{
+		10: PlatformDeepseek,
+		20: PlatformDeepseek,
+		30: PlatformDeepseek,
+		40: PlatformOpenAI,
+		50: PlatformComposite,
+		60: PlatformDeepseek,
+		70: PlatformDeepseek,
+	}, catalog)
+	svc.SetListedModelCatalog(&stubPlazaAccountListedCatalog{
+		modelsByGroup: map[string][]string{
+			"10:deepseek": {"deepseek-v4.1-flash"},
+			"20:deepseek": {"deepseek-v4.1-flash"},
+			"30:deepseek": {"deepseek-v4.1-flash"},
+			"60:deepseek": {"deepseek-v4.1-flash"},
+			"70:deepseek": {"deepseek-v4.1-flash"},
+		},
+	})
+
+	byID := plazaGroupsByID(t, svc)
+
+	// 1. New 1:1 RMB DeepSeek group: token models + tools + group all marked CNY with exact RMB prices.
+	gCNY := byID[10]
+	require.Equal(t, PricingCurrencyCNY, gCNY.PricingCurrency)
+	dsCNYModels := plazaModelsByName(gCNY.Models)
+	flashCNY := dsCNYModels["deepseek-v4.1-flash"]
+	require.Equal(t, PricingCurrencyCNY, flashCNY.PricingCurrency)
+	require.InDelta(t, 2.0e-6, *flashCNY.Pricing.InputPrice, 1e-12)
+	require.InDelta(t, 8.0e-6, *flashCNY.Pricing.OutputPrice, 1e-12)
+	require.NotNil(t, flashCNY.OfficialPricing)
+	require.Equal(t, PricingCurrencyCNY, flashCNY.OfficialPricing.PricingCurrency)
+	require.InDelta(t, 2.0e-6, *flashCNY.OfficialPricing.InputPrice, 1e-12)
+	// DeepSeek tools in a 1:1 CNY DeepSeek group also display CNY.
+	ttsCNY := dsCNYModels[DeepSeekToolsLabelTTS]
+	require.Equal(t, PricingCurrencyCNY, ttsCNY.PricingCurrency)
+	require.NotNil(t, ttsCNY.OfficialPricing)
+	require.Equal(t, PricingCurrencyCNY, ttsCNY.OfficialPricing.PricingCurrency)
+
+	// 2. Legacy NULL & explicit 7.14 groups remain USD with converted prices.
+	for _, gid := range []int64{20, 30} {
+		gUSD := byID[gid]
+		require.Equal(t, PricingCurrencyUSD, gUSD.PricingCurrency, "group %d must stay USD", gid)
+		models := plazaModelsByName(gUSD.Models)
+		flashUSD := models["deepseek-v4.1-flash"]
+		require.Equal(t, PricingCurrencyUSD, flashUSD.PricingCurrency)
+		require.InDelta(t, ConvertCNYAmountToBalance(2.0e-6, 7.14), *flashUSD.Pricing.InputPrice, 1e-12)
+		require.NotNil(t, flashUSD.OfficialPricing)
+		require.Equal(t, PricingCurrencyUSD, flashUSD.OfficialPricing.PricingCurrency)
+		require.Equal(t, PricingCurrencyUSD, models[DeepSeekToolsLabelTTS].PricingCurrency)
+	}
+
+	// 3. Video CNY 1:1 is CNY, while allowlist-only CNY entry falling back to LiteLLM USD stays USD.
+	gMedia := byID[40]
+	require.Equal(t, PricingCurrencyUSD, gMedia.PricingCurrency, "mixed CNY video + USD fallback group must not mark whole group CNY")
+	mediaModels := plazaModelsByName(gMedia.Models)
+	kling := mediaModels["kling-v2"]
+	require.Equal(t, PricingCurrencyCNY, kling.PricingCurrency)
+	require.InDelta(t, 0.40, *kling.Pricing.PerRequestPrice, 1e-12)
+	allowlistFallback := mediaModels["claude-sonnet-4-6"]
+	require.Equal(t, PricingCurrencyUSD, allowlistFallback.PricingCurrency)
+	require.InDelta(t, 3e-6, *allowlistFallback.Pricing.InputPrice, 1e-12)
+
+	// 4. Composite mixed group: Claude stays USD, DeepSeek is CNY, group is USD.
+	gComp := byID[50]
+	require.Equal(t, PricingCurrencyUSD, gComp.PricingCurrency)
+	compModels := plazaModelsByName(gComp.Models)
+	require.Equal(t, PricingCurrencyUSD, compModels["claude-sonnet-4-6"].PricingCurrency)
+	require.Equal(t, PricingCurrencyCNY, compModels["deepseek-v4.1-flash"].PricingCurrency)
+	require.Equal(t, PricingCurrencyCNY, compModels["deepseek-v4.1-flash"].OfficialPricing.PricingCurrency)
+
+	// 5. Subsite self-operated domestic group is CNY.
+	gSub := byID[60]
+	require.Equal(t, PricingCurrencyCNY, gSub.PricingCurrency)
+	subModels := plazaModelsByName(gSub.Models)
+	require.Equal(t, PricingCurrencyCNY, subModels["deepseek-v4.1-flash"].PricingCurrency)
+	require.InDelta(t, 2.0e-6, *subModels["deepseek-v4.1-flash"].Pricing.InputPrice, 1e-12)
+
+	// 6. Legacy 7.14 DeepSeek channel with single per-rule cny_exchange_rate=1 override:
+	// only that model is CNY; all 5 DeepSeek tool entries and group currency remain USD.
+	gSingleRule := byID[70]
+	require.Equal(t, PricingCurrencyUSD, gSingleRule.PricingCurrency)
+	singleRuleModels := plazaModelsByName(gSingleRule.Models)
+	require.Equal(t, PricingCurrencyCNY, singleRuleModels["deepseek-v4.1-flash"].PricingCurrency)
+	for _, toolLabel := range DeepSeekToolCatalogOrder {
+		toolModel, ok := singleRuleModels[toolLabel]
+		require.True(t, ok, "expected DeepSeek tool %q", toolLabel)
+		require.Equal(t, PricingCurrencyUSD, toolModel.PricingCurrency, "tool %q must stay USD on 7.14 channel", toolLabel)
+		require.NotNil(t, toolModel.OfficialPricing)
+		require.Equal(t, PricingCurrencyUSD, toolModel.OfficialPricing.PricingCurrency, "tool %q official ref must stay USD", toolLabel)
+	}
 }

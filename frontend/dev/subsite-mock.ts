@@ -4503,18 +4503,23 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           const reqGroupIds = Array.isArray(body.group_ids) ? body.group_ids.map(Number) : []
           assertChannelGroupsOwned(reqGroupIds)
           const nowIso = new Date().toISOString()
+          const domesticDefaultEnabled = Boolean(body.domestic_default_pricing_enabled)
+          const domesticPeakEnabled = Boolean(body.domestic_official_peak_enabled)
+          const reqModelPricing = Array.isArray(body.model_pricing) ? (clone(body.model_pricing) as Channel['model_pricing']) : []
+          const hasDomesticPricing = reqModelPricing.some(p => p?.pricing_currency === 'CNY')
+          const defaultDomesticRate = domesticDefaultEnabled || domesticPeakEnabled || hasDomesticPricing ? 1 : null
           const ch: Channel = {
             id: nextId++, name: bodyTrim(body, 'name') || `Self Channel #${nextId}`,
             description: String(body.description || ''), status: 'active',
             billing_model_source: String(body.billing_model_source || 'channel_mapped') as Channel['billing_model_source'],
             restrict_models: Boolean(body.restrict_models), group_ids: reqGroupIds,
-            model_pricing: Array.isArray(body.model_pricing) ? (clone(body.model_pricing) as Channel['model_pricing']) : [],
+            model_pricing: reqModelPricing,
             model_mapping: (body.model_mapping as Channel['model_mapping']) || {},
             apply_pricing_to_account_stats: Boolean(body.apply_pricing_to_account_stats),
             account_stats_pricing_rules: Array.isArray(body.account_stats_pricing_rules) ? (clone(body.account_stats_pricing_rules) as Channel['account_stats_pricing_rules']) : [],
-            domestic_default_pricing_enabled: Boolean(body.domestic_default_pricing_enabled),
-            domestic_cny_exchange_rate: typeof body.domestic_cny_exchange_rate === 'number' ? body.domestic_cny_exchange_rate : null,
-            domestic_official_peak_enabled: Boolean(body.domestic_official_peak_enabled),
+            domestic_default_pricing_enabled: domesticDefaultEnabled,
+            domestic_cny_exchange_rate: typeof body.domestic_cny_exchange_rate === 'number' ? body.domestic_cny_exchange_rate : defaultDomesticRate,
+            domestic_official_peak_enabled: domesticPeakEnabled,
             created_at: nowIso, updated_at: nowIso,
           }
           selfOperatedChannels.unshift(ch)

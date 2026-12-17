@@ -146,6 +146,38 @@ describe('buildModelOffers', () => {
     expect(offers[1].groupRate).toBeCloseTo(1)
     expect(offers[1].requestPrice).toBeCloseTo(0.00045)
   })
+
+  it('preserves pricingCurrency (CNY vs USD) on built model offers', () => {
+    const offers = buildModelOffers([
+      group({
+        id: 30,
+        name: 'ds-cny',
+        platform: 'deepseek',
+        pricing_currency: 'CNY',
+        models: [{
+          name: 'deepseek-v4.1-flash',
+          platform: 'deepseek',
+          pricing_currency: 'CNY',
+          pricing: { ...tokenPricing(2e-6, 8e-6), pricing_currency: 'CNY' },
+          official_pricing: null,
+        }],
+      }),
+      group({
+        id: 31,
+        name: 'openai-usd',
+        platform: 'openai',
+        models: [{
+          name: 'gpt-5.4',
+          platform: 'openai',
+          pricing: tokenPricing(2.5e-6, 15e-6),
+          official_pricing: null,
+        }],
+      }),
+    ])
+    expect(offers).toHaveLength(2)
+    expect(offers[0].pricingCurrency).toBe('CNY')
+    expect(offers[1].pricingCurrency).toBe('USD')
+  })
 })
 
 describe('compareModels', () => {

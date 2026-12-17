@@ -255,17 +255,15 @@ func (r *ModelPricingResolver) lookupChannelPricingNormalized(ctx context.Contex
 	return r.channelService.GetChannelModelPricing(ctx, groupID, normalized)
 }
 
-// resolveChannelPerRequestPrice returns an explicit non-negative channel-level
-// per_request price for the model (0 = explicit free), or nil when none exists.
-// Only exact model name matches are accepted so wildcard patterns like
-// "deepseek-*" cannot accidentally apply across heterogeneous tool units.
-func (r *ModelPricingResolver) resolveChannelPerRequestPrice(ctx context.Context, group *Group, model string) *float64 {
+// resolveChannelPerRequestPricingEntry returns the exact-matching channel per_request pricing
+// entry and its validated non-negative unit price (0 = explicit free), or (nil, nil) when none exists.
+func (r *ModelPricingResolver) resolveChannelPerRequestPricingEntry(ctx context.Context, group *Group, model string) (*ChannelModelPricing, *float64) {
 	if r == nil || group == nil || group.ID <= 0 {
-		return nil
+		return nil, nil
 	}
 	chPricing := r.lookupChannelPricingNormalized(ctx, group.ID, model)
 	if chPricing == nil || chPricing.BillingMode != BillingModePerRequest || chPricing.PerRequestPrice == nil {
-		return nil
+		return nil, nil
 	}
 	target := normalizeChannelPricingModelName(model)
 	exactMatch := false
@@ -276,13 +274,13 @@ func (r *ModelPricingResolver) resolveChannelPerRequestPrice(ctx context.Context
 		}
 	}
 	if !exactMatch {
-		return nil
+		return nil, nil
 	}
 	p := *chPricing.PerRequestPrice
 	if math.IsNaN(p) || math.IsInf(p, 0) || p < 0 {
-		return nil
+		return nil, nil
 	}
-	return &p
+	return chPricing, &p
 }
 
 // applyChannelOverrides 应用渠道定价覆盖

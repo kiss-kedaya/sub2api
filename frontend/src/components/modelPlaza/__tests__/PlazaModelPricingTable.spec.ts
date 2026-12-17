@@ -1276,4 +1276,93 @@ describe('PlazaModelPricingTable 移动端卡片视图 (< 768px)', () => {
       vp.restore()
     }
   })
+
+  it('CNY 1:1 国产模型在桌面端与移动端全部展示 ¥ 符号并切换表头单位，混合分组按模型分别展示 ¥ 与 $', () => {
+    const cnyToken = tokenModel({
+      name: 'deepseek-v4.1-flash',
+      platform: 'deepseek',
+      pricing_currency: 'CNY',
+      pricing: {
+        billing_mode: 'token',
+        pricing_currency: 'CNY',
+        input_price: 2e-6,
+        output_price: 8e-6,
+        cache_write_price: 2.5e-6,
+        cache_read_price: 0.04e-6,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: []
+      },
+      official_pricing: {
+        input_price: 2e-6,
+        output_price: 8e-6,
+        cache_write_price: 2.5e-6,
+        cache_read_price: 0.04e-6,
+        pricing_currency: 'CNY'
+      }
+    })
+    const cnyTool = tokenModel({
+      name: 'deepseek-tools-tts',
+      platform: 'deepseek',
+      pricing_currency: 'CNY',
+      pricing: {
+        billing_mode: 'per_request',
+        pricing_currency: 'CNY',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: 300,
+        intervals: []
+      },
+      official_pricing: {
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        per_request_price: 300,
+        pricing_currency: 'CNY'
+      }
+    })
+
+    // 1. 纯 CNY 组（桌面端）：价格全用 ¥，表头单位用 unitPerMillionCny，不含 $
+    const cnyDesktop = mountTable([cnyToken, cnyTool], 1)
+    const cnyText = cnyDesktop.text()
+    expect(cnyText).toContain('¥2.00')
+    expect(cnyText).toContain('¥8.00')
+    expect(cnyText).toContain('¥2.50')
+    expect(cnyText).toContain('¥0.04')
+    expect(cnyText).toContain('¥300.00')
+    expect(cnyText).toContain('modelPlaza.table.unitPerMillionCny')
+    expect(cnyText).not.toContain('$')
+
+    // 2. 混合分组（USD Claude + CNY DeepSeek）：各行独立符号，表头单位用中性 unitPerMillionNeutral
+    const usdToken = tokenModel({ name: 'claude-sonnet-4-6', platform: 'anthropic', pricing_currency: 'USD' })
+    const mixedDesktop = mountTable([usdToken, cnyToken], 1)
+    const mixedText = mixedDesktop.text()
+    expect(mixedText).toContain('$3.00')
+    expect(mixedText).toContain('$15.00')
+    expect(mixedText).toContain('¥2.00')
+    expect(mixedText).toContain('¥8.00')
+    expect(mixedText).toContain('modelPlaza.table.unitPerMillionNeutral')
+
+    // 3. 移动端卡片：CNY 卡片全用 ¥ 且单位用 unitPerMillionCny
+    const vp = mockMobileViewport()
+    try {
+      const cnyMobile = mountTable([cnyToken, cnyTool], 0.5)
+      const mobileText = cnyMobile.text()
+      expect(mobileText).toContain('¥1.00')
+      expect(mobileText).toContain('¥4.00')
+      expect(mobileText).toContain('¥2.00')
+      expect(mobileText).toContain('¥150.00')
+      expect(mobileText).toContain('¥300.00')
+      expect(mobileText).toContain('modelPlaza.table.unitPerMillionCny')
+      expect(mobileText).not.toContain('$')
+    } finally {
+      vp.restore()
+    }
+  })
 })

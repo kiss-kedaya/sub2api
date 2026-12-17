@@ -99,12 +99,12 @@ func validNonNegativeFinitePrice(ptr *float64) (float64, bool) {
 	return v, true
 }
 
-// matchGroupPerRequestPrice matches only an exact tool model name on a group's
+// matchGroupPerRequestPricingEntry matches only an exact tool model name on a group's
 // per_request pricing cards. DeepSeek tools span heterogeneous units (call,
 // page, 1M chars, hour), so wildcard patterns like "deepseek-*" must not match.
-func matchGroupPerRequestPrice(group *Group, model string) *float64 {
+func matchGroupPerRequestPricingEntry(group *Group, model string) (*ChannelModelPricing, *float64) {
 	if group == nil {
-		return nil
+		return nil, nil
 	}
 	target := normalizeChannelPricingModelName(model)
 	for i := range group.ModelPricing {
@@ -115,13 +115,14 @@ func matchGroupPerRequestPrice(group *Group, model string) *float64 {
 		for _, pattern := range entry.Models {
 			if normalizeChannelPricingModelName(pattern) == target {
 				if v, ok := validNonNegativeFinitePrice(entry.PerRequestPrice); ok {
-					return &v
+					cp := entry.Clone()
+					return &cp, &v
 				}
-				return nil
+				return nil, nil
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // ResolveDeepSeekToolUnitPrice resolves the base unit price (before customer
@@ -143,20 +144,37 @@ func ResolveDeepSeekToolUnitPrice(
 	group *Group,
 	model string,
 ) (float64, bool) {
+	price, _, ok := ResolveDeepSeekToolUnitPriceWithCurrency(ctx, resolver, group, model, false)
+	return price, ok
+}
+
+// ResolveDeepSeekToolUnitPriceWithCurrency resolves both the base unit price and the display
+// pricing currency ("CNY" or "USD") for a DeepSeek standalone tool endpoint.
+func ResolveDeepSeekToolUnitPriceWithCurrency(
+	ctx context.Context,
+	resolver *ModelPricingResolver,
+	group *Group,
+	model string,
+	groupDefaultCNY bool,
+) (float64, string, bool) {
+	defaultCurrency := PricingCurrencyUSD
+	if groupDefaultCNY {
+		defaultCurrency = PricingCurrencyCNY
+	}
 	canonical := strings.ToLower(strings.TrimSpace(model))
-	resolveDirect := func(target string, groupDedicated *float64, scale float64) (float64, bool) {
-		if p := matchGroupPerRequestPrice(group, target); p != nil {
-			return *p, true
+	resolveDirect := func(target string, groupDedicated *float64, scale float64) (float64, string, bool) {
+		if entry, p := matchGroupPerRequestPricingEntry(group, target); p != nil {
+			return *p, entry.DisplayPricingCurrency(), true
 		}
 		if v, ok := validNonNegativeFinitePrice(groupDedicated); ok {
-			return v / scale, true
+			return v / scale, defaultCurrency, true
 		}
 		if resolver != nil {
-			if p := resolver.resolveChannelPerRequestPrice(ctx, group, target); p != nil {
-				return *p, true
+			if entry, p := resolver.resolveChannelPerRequestPricingEntry(ctx, group, target); p != nil {
+				return *p, entry.DisplayPricingCurrency(), true
 			}
 		}
-		return 0, false
+		return 0, PricingCurrencyUSD, false
 	}
 
 	var searchPer1k, fetchPer1k, ocrPer1k, ttsPerM, asrPerHour *float64
@@ -170,35 +188,35 @@ func ResolveDeepSeekToolUnitPrice(
 
 	switch canonical {
 	case DeepSeekToolsLabelSearch:
-		if p, ok := resolveDirect(DeepSeekToolsLabelSearch, searchPer1k, 1000.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelSearch, searchPer1k, 1000.0); ok {
+			return p, cur, true
 		}
-		return defaultSearchPricePer1k / 1000.0, true
+		return defaultSearchPricePer1k / 1000.0, defaultCurrency, true
 	case DeepSeekToolsLabelFetch:
-		if p, ok := resolveDirect(DeepSeekToolsLabelFetch, fetchPer1k, 1000.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelFetch, fetchPer1k, 1000.0); ok {
+			return p, cur, true
 		}
-		if p, ok := resolveDirect(DeepSeekToolsLabelSearch, searchPer1k, 1000.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelSearch, searchPer1k, 1000.0); ok {
+			return p, cur, true
 		}
-		return defaultSearchPricePer1k / 1000.0, true
+		return defaultSearchPricePer1k / 1000.0, defaultCurrency, true
 	case DeepSeekToolsLabelOCR:
-		if p, ok := resolveDirect(DeepSeekToolsLabelOCR, ocrPer1k, 1000.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelOCR, ocrPer1k, 1000.0); ok {
+			return p, cur, true
 		}
-		return defaultOCRPricePer1kPages / 1000.0, true
+		return defaultOCRPricePer1kPages / 1000.0, defaultCurrency, true
 	case DeepSeekToolsLabelTTS:
-		if p, ok := resolveDirect(DeepSeekToolsLabelTTS, ttsPerM, 1.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelTTS, ttsPerM, 1.0); ok {
+			return p, cur, true
 		}
-		return defaultDeepSeekTTSPricePerMillionChars, true
+		return defaultDeepSeekTTSPricePerMillionChars, defaultCurrency, true
 	case DeepSeekToolsLabelASR:
-		if p, ok := resolveDirect(DeepSeekToolsLabelASR, asrPerHour, 1.0); ok {
-			return p, true
+		if p, cur, ok := resolveDirect(DeepSeekToolsLabelASR, asrPerHour, 1.0); ok {
+			return p, cur, true
 		}
-		return defaultDeepSeekASRPricePerHour, true
+		return defaultDeepSeekASRPricePerHour, defaultCurrency, true
 	default:
-		return 0, false
+		return 0, PricingCurrencyUSD, false
 	}
 }
 

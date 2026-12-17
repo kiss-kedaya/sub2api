@@ -163,7 +163,7 @@
               <USwitch
                 v-model="form.domestic_default_pricing_enabled"
                 data-testid="channel-domestic-default-pricing-toggle"
-                @update:model-value="domesticDefaultsTouched = true"
+                @update:model-value="onDomesticDefaultPricingToggle"
               />
             </UFormField>
 
@@ -176,14 +176,14 @@
               <USwitch
                 v-model="form.domestic_official_peak_enabled"
                 data-testid="channel-domestic-official-peak-toggle"
-                @update:model-value="domesticDefaultsTouched = true"
+                @update:model-value="onDomesticOfficialPeakToggle"
               />
             </UFormField>
 
             <UFormField
               v-if="showDomesticExchangeRateInput"
               :label="t('admin.channels.form.domesticCnyExchangeRate')"
-              :description="t('admin.channels.form.domesticCnyExchangeRateHint')"
+              :description="domesticCnyExchangeRateHint"
               :ui="{ description: 'text-xs' }"
               class="max-w-sm"
             >
@@ -194,7 +194,9 @@
                 min="0.0001"
                 class="w-full"
                 data-testid="channel-domestic-cny-rate-input"
-                :placeholder="t('admin.channels.form.domesticCnyExchangeRatePlaceholder')"
+                :placeholder="domesticCnyExchangeRatePlaceholder"
+                @update:model-value="domesticRateTouched = true"
+                @input="domesticRateTouched = true"
               />
             </UFormField>
           </div>
@@ -422,7 +424,7 @@
                       {{ t('admin.channels.form.domesticDefaultPricingActiveTitle') }}
                     </p>
                     <p class="leading-relaxed text-muted">
-                      {{ t('admin.channels.form.domesticDefaultPricingActiveDesc') }}
+                      {{ domesticDefaultPricingActiveDesc }}
                     </p>
                   </div>
                 </div>
@@ -540,7 +542,7 @@
                 :key="entry._uid"
                 :entry="entry"
                 :platform="section.platform"
-                :channel-cny-exchange-rate="form.domestic_cny_exchange_rate"
+                :channel-cny-exchange-rate="effectivePricingCardChannelRate"
                 :fetch-model-default-pricing="adapter.getModelDefaultPricing"
                 enable-time-pricing
                 :enable-official-peak-auto-fill="form.domestic_official_peak_enabled"
@@ -763,6 +765,7 @@ import {
   apiVideoPricingToForm,
   createDefaultTimePricingForm,
   createDefaultVideoPricingForm,
+  DEFAULT_DOMESTIC_CNY_EXCHANGE_RATE,
   findModelConflict,
   formIntervalsToAPI,
   formTimePricingToAPI,
@@ -770,6 +773,7 @@ import {
   isDomesticChannelPlatform,
   isValidPositiveMultiplier,
   mTokToPerToken,
+  NEW_DOMESTIC_CHANNEL_CNY_EXCHANGE_RATE,
   perTokenToMTok,
   toNullableNumber,
   validateIntervals,
@@ -893,6 +897,28 @@ const form = reactive({
 })
 
 const domesticDefaultsTouched = ref(false)
+const domesticRateTouched = ref(false)
+
+function applyNewChannelDefaultDomesticRate() {
+  if (!props.channel && !domesticRateTouched.value && form.domestic_cny_exchange_rate === '') {
+    form.domestic_cny_exchange_rate = String(NEW_DOMESTIC_CHANNEL_CNY_EXCHANGE_RATE)
+  }
+}
+
+function onDomesticDefaultPricingToggle(enabled: boolean) {
+  domesticDefaultsTouched.value = true
+  if (enabled) {
+    applyNewChannelDefaultDomesticRate()
+  }
+}
+
+function onDomesticOfficialPeakToggle(enabled: boolean) {
+  domesticDefaultsTouched.value = true
+  if (enabled) {
+    applyNewChannelDefaultDomesticRate()
+  }
+}
+
 const showDomesticExchangeRateInput = computed(() =>
   form.domestic_default_pricing_enabled ||
   form.domestic_official_peak_enabled ||
@@ -903,6 +929,39 @@ const showDomesticExchangeRateInput = computed(() =>
       section.model_pricing.some(entry => entry.pricing_currency === 'CNY')
     ),
   ),
+)
+
+const domesticCnyExchangeRateHint = computed(() =>
+  props.channel
+    ? t('admin.channels.form.domesticCnyExchangeRateHint')
+    : t('admin.channels.form.domesticCnyExchangeRateHintNew'),
+)
+
+const domesticCnyExchangeRatePlaceholder = computed(() =>
+  props.channel
+    ? t('admin.channels.form.domesticCnyExchangeRatePlaceholder')
+    : t('admin.channels.form.domesticCnyExchangeRatePlaceholderNew'),
+)
+
+const effectiveDomesticChannelRate = computed<number>(() => {
+  if (form.domestic_cny_exchange_rate !== '' && form.domestic_cny_exchange_rate !== null) {
+    const parsed = Number(form.domestic_cny_exchange_rate)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return props.channel ? DEFAULT_DOMESTIC_CNY_EXCHANGE_RATE : NEW_DOMESTIC_CHANNEL_CNY_EXCHANGE_RATE
+})
+
+const effectivePricingCardChannelRate = computed(() => {
+  if (form.domestic_cny_exchange_rate !== '' && form.domestic_cny_exchange_rate !== null) {
+    return form.domestic_cny_exchange_rate
+  }
+  return props.channel ? '' : String(NEW_DOMESTIC_CHANNEL_CNY_EXCHANGE_RATE)
+})
+
+const domesticDefaultPricingActiveDesc = computed(() =>
+  Math.abs(effectiveDomesticChannelRate.value - 1) <= 1e-9
+    ? t('admin.channels.form.domesticDefaultPricingActiveDescDirect')
+    : t('admin.channels.form.domesticDefaultPricingActiveDesc', { rate: effectiveDomesticChannelRate.value }),
 )
 
 const activePlatforms = computed(() => form.platforms.filter(s => s.enabled).map(s => s.platform))
@@ -995,12 +1054,14 @@ function togglePlatform(platform: GroupPlatform) {
     addPlatformSection(platform)
   }
   // For brand-new channels only (never mutating existing channels), default domestic
-  // CNY + official peak toggles ON once the operator picks a domestic provider.
+  // CNY + official peak toggles ON and rate to 1 (1:1 RMB, no USD conversion) once the
+  // operator picks a domestic provider.
   if (!props.channel && !domesticDefaultsTouched.value && isDomesticChannelPlatform(platform)) {
     const enabledSection = form.platforms.find(s => s.platform === platform && s.enabled)
     if (enabledSection) {
       form.domestic_default_pricing_enabled = true
       form.domestic_official_peak_enabled = true
+      applyNewChannelDefaultDomesticRate()
     }
   }
 }
@@ -1049,6 +1110,9 @@ function addPricingEntry(sectionIdx: number) {
     isDomesticChannelPlatform(section.platform) || form.domestic_default_pricing_enabled
       ? 'CNY'
       : 'USD'
+  if (defaultCurrency === 'CNY') {
+    applyNewChannelDefaultDomesticRate()
+  }
   section.model_pricing.push({
     _uid: createDraftUid('pricing'),
     models: [],
@@ -1464,6 +1528,7 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
 
     const addedNormalized = new Set<string>()
     let addedCount = 0
+    let addedCnyEntry = false
     let skippedCount = 0
     const batchEntries = Array.isArray(result.entries) ? result.entries : []
     const currentPlatform = currentSection.platform.trim().toLowerCase()
@@ -1494,13 +1559,25 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
       if (modelsToAdd.length === 0) continue
 
       const entryCurrency: PricingCurrency = entry.pricing_currency === 'CNY' ? 'CNY' : 'USD'
-      const entryRate =
+      const rawEntryRate =
         entryCurrency === 'CNY' &&
         typeof entry.cny_exchange_rate === 'number' &&
         Number.isFinite(entry.cny_exchange_rate) &&
         entry.cny_exchange_rate > 0
           ? entry.cny_exchange_rate
           : null
+      // Batch-imported drafts matching the channel-level rate inherit dynamically via null
+      // so later editing channel-level domestic_cny_exchange_rate (e.g. 1 -> 7.14) does not
+      // leave stale per-rule overrides behind.
+      const entryRate =
+        rawEntryRate !== null &&
+        customRate !== undefined &&
+        Math.abs(rawEntryRate - customRate) <= 1e-9
+          ? null
+          : rawEntryRate
+      if (entryCurrency === 'CNY') {
+        addedCnyEntry = true
+      }
 
       currentSection.model_pricing.push({
         _uid: createDraftUid('pricing'),
@@ -1526,6 +1603,10 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
         video_pricing: apiVideoPricingToForm(entry.video_pricing),
       })
       addedCount += modelsToAdd.length
+    }
+
+    if (addedCnyEntry) {
+      applyNewChannelDefaultDomesticRate()
     }
 
     const unmatchedCount = Array.isArray(result.unmatched_models) ? result.unmatched_models.length : 0
@@ -2220,6 +2301,7 @@ function resetForm() {
   form.domestic_official_peak_enabled = false
   form.auto_sync_group_models_pricing = false
   domesticDefaultsTouched.value = false
+  domesticRateTouched.value = false
   activeTab.value = 'basic'
   ruleAccountSearchRunner.clearAll()
   clearAllRuleAccountSearchState()
@@ -2242,6 +2324,7 @@ async function initFormFromChannel(channel: Channel | null) {
   form.domestic_official_peak_enabled = channel.domestic_official_peak_enabled === true
   form.auto_sync_group_models_pricing = Boolean(channel.features_config?.auto_sync_group_models_pricing)
   domesticDefaultsTouched.value = true
+  domesticRateTouched.value = true
   form.platforms = apiToForm(channel)
   if (allowAccountStatsRules.value) {
     distributeRulesToPlatforms(channel.account_stats_pricing_rules || [])

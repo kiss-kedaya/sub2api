@@ -38,6 +38,8 @@ type PlazaOfficialPricing struct {
 	Intervals []PricingInterval
 	// Custom 为 true 表示上述起步价来自分组自定义价卡，而不是官方目录价。
 	Custom bool
+	// PricingCurrency 展示币种（"CNY" 表示人民币 1:1 直扣，其余为 "USD"）。
+	PricingCurrency string
 }
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
@@ -46,6 +48,8 @@ type PlazaModel struct {
 	Platform        string
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
+	// PricingCurrency 该模型展示定价的币种（"CNY" 表示人民币 1:1 直扣，其余为 "USD"）。
+	PricingCurrency string
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -93,6 +97,7 @@ type PlazaGroup struct {
 	SubsiteOnly               bool
 	SortOrder                 int
 	HasCustomSortOrder        bool
+	PricingCurrency           string
 	Models                    []PlazaModel
 }
 
@@ -504,6 +509,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 	}
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
+	groupChannel := make(map[int64]*Channel, len(groups))
 	for i := range channels {
 		ch := &channels[i]
 		if ch.Status != StatusActive {
@@ -520,6 +526,9 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			}
 			if !sameChannelSubsiteScope(ch.SubsiteID, pg.SubsiteID) {
 				continue
+			}
+			if groupChannel[gid] == nil {
+				groupChannel[gid] = ch
 			}
 			g := groupEnt[gid]
 			idx := modelIdx[gid]
@@ -589,21 +598,26 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
+		boundCh := groupChannel[gid]
+		groupDirectCNY := boundCh != nil && boundCh.DomesticDefaultPricingEnabled &&
+			boundCh.DomesticCNYExchangeRate != nil && isCNYDirectExchangeRate(*boundCh.DomesticCNYExchangeRate)
+
 		for j := range pg.Models {
 			isDeepSeekTool := g != nil && g.Platform == PlatformDeepseek && IsDeepSeekToolLabel(pg.Models[j].Name)
-			if !isDeepSeekTool && pricingNeedsFallback(pg.Models[j].Pricing) {
+			if isDeepSeekTool {
+				continue
+			}
+			if pricingNeedsFallback(pg.Models[j].Pricing) {
 				one := []SupportedModel{{
 					Name:     pg.Models[j].Name,
 					Platform: pg.Models[j].Platform,
 					Pricing:  pg.Models[j].Pricing,
 				}}
-				fillGlobalPricingFallback(s.pricingService, one)
+				fillChannelGlobalPricingFallback(boundCh, s.pricingService, one)
 				pg.Models[j].Pricing = one[0].Pricing
 			}
-			sched := s.fillDisplayPricing(ctx, &pg.Models[j], g)
-			if isDeepSeekTool {
-				pg.Models[j].OfficialPricing = deepSeekToolOfficialPricing(pg.Models[j].Name)
-			} else if pg.Models[j].Pricing != nil && isNonTokenBillingMode(pg.Models[j].Pricing.BillingMode) {
+			sched := s.fillDisplayPricing(ctx, &pg.Models[j], g, groupDirectCNY)
+			if pg.Models[j].Pricing != nil && isNonTokenBillingMode(pg.Models[j].Pricing.BillingMode) {
 				// Non-token models (per_request / image / video) must not display
 				// per-million-token catalog prices in the official reference column.
 				pg.Models[j].OfficialPricing = nil
@@ -612,6 +626,32 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 				pg.Models[j].OfficialPricing = configuredReferencePricing(official, sched)
 			}
 			pg.Models[j].Metadata = s.resolvePlazaMetadata(ctx, pg.Models[j].Platform, pg.Models[j].Name, metadataMemo)
+		}
+		for j := range pg.Models {
+			isDeepSeekTool := g != nil && g.Platform == PlatformDeepseek && IsDeepSeekToolLabel(pg.Models[j].Name)
+			if !isDeepSeekTool {
+				continue
+			}
+			_ = s.fillDisplayPricing(ctx, &pg.Models[j], g, groupDirectCNY)
+			pg.Models[j].OfficialPricing = deepSeekToolOfficialPricing(pg.Models[j].Name, pg.Models[j].PricingCurrency)
+			pg.Models[j].Metadata = s.resolvePlazaMetadata(ctx, pg.Models[j].Platform, pg.Models[j].Name, metadataMemo)
+		}
+		hasPriced := false
+		allCNY := true
+		for j := range pg.Models {
+			if pg.Models[j].Pricing == nil {
+				continue
+			}
+			hasPriced = true
+			if pg.Models[j].PricingCurrency != PricingCurrencyCNY {
+				allCNY = false
+				break
+			}
+		}
+		if hasPriced && allCNY {
+			pg.PricingCurrency = PricingCurrencyCNY
+		} else {
+			pg.PricingCurrency = PricingCurrencyUSD
 		}
 		out = append(out, *pg)
 	}
@@ -625,7 +665,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 	return out, nil
 }
 
-func deepSeekToolOfficialPricing(modelName string) *PlazaOfficialPricing {
+func deepSeekToolOfficialPricing(modelName, currency string) *PlazaOfficialPricing {
 	unitPrice, ok := DeepSeekToolOfficialUnitPrice(modelName)
 	if !ok {
 		return nil
@@ -633,6 +673,7 @@ func deepSeekToolOfficialPricing(modelName string) *PlazaOfficialPricing {
 	p := unitPrice
 	return &PlazaOfficialPricing{
 		PerRequestPrice: &p,
+		PricingCurrency: NormalizeDisplayPricingCurrency(currency),
 	}
 }
 
@@ -663,16 +704,18 @@ func (s *ModelPlazaService) resolvePlazaMetadata(ctx context.Context, platform, 
 // fillDisplayPricing 把模型的展示定价换成实收口径：
 // token 模型取计费阶梯表（单价与档位均由真实计费函数得出），
 // 按次/图片/视频按秒模型（或阶梯表不可用时）按与计费一致的解析链合成展示定价。
-func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) *ContextPricingSchedule {
+func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group, groupDirectCNY bool) *ContextPricingSchedule {
 	if m != nil && g != nil && g.Platform == PlatformDeepseek && IsDeepSeekToolLabel(m.Name) {
-		if toolPricing := s.plazaDeepSeekToolDisplayPricing(ctx, m.Name, g); toolPricing != nil {
+		if toolPricing := s.plazaDeepSeekToolDisplayPricing(ctx, m.Name, g, groupDirectCNY); toolPricing != nil {
 			m.Pricing = toolPricing
+			m.PricingCurrency = toolPricing.DisplayPricingCurrency()
 			return nil
 		}
 	}
 	if m != nil && strings.EqualFold(strings.TrimSpace(m.Name), MiniMaxH3PriceFamily) {
 		if h3 := plazaMiniMaxH3DisplayPricing(g); h3 != nil {
 			m.Pricing = h3
+			m.PricingCurrency = h3.DisplayPricingCurrency()
 			return nil
 		}
 	}
@@ -684,12 +727,17 @@ func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaMode
 		})
 		if err == nil && sched != nil && len(sched.Tiers) > 0 {
 			if !scheduleHasAnyTokenPrice(sched) {
-				if nonToken := s.plazaNonTokenDisplayPricing(ctx, m, g); nonToken != nil && isNonTokenBillingMode(nonToken.BillingMode) {
+				if nonToken := s.plazaNonTokenDisplayPricing(ctx, m, g, groupDirectCNY); nonToken != nil && isNonTokenBillingMode(nonToken.BillingMode) {
 					m.Pricing = withDefaultMaxReasoningEffortMultiplier(nonToken, m.Name)
+					m.PricingCurrency = m.Pricing.DisplayPricingCurrency()
 					return nil
 				}
 			}
 			m.Pricing = withDefaultMaxReasoningEffortMultiplier(plazaPricingFromSchedule(m.Pricing, sched), m.Name)
+			m.PricingCurrency = NormalizeDisplayPricingCurrency(sched.PricingCurrency)
+			if m.Pricing != nil {
+				m.Pricing.displayCurrency = m.PricingCurrency
+			}
 			if len(sched.Tiers) > 1 {
 				m.LongContextBasis = sched.Basis
 			}
@@ -697,7 +745,8 @@ func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaMode
 			return sched
 		}
 	}
-	m.Pricing = withDefaultMaxReasoningEffortMultiplier(s.plazaNonTokenDisplayPricing(ctx, m, g), m.Name)
+	m.Pricing = withDefaultMaxReasoningEffortMultiplier(s.plazaNonTokenDisplayPricing(ctx, m, g, groupDirectCNY), m.Name)
+	m.PricingCurrency = m.Pricing.DisplayPricingCurrency()
 	return nil
 }
 
@@ -720,12 +769,12 @@ func isNonTokenBillingMode(mode BillingMode) bool {
 
 // plazaNonTokenDisplayPricing 为按次/图片/视频按秒模型合成展示定价，解析顺序与计费对齐：
 // MiniMax-H3 分组专表 / 分组价卡 > 分组媒体价表（图片/视频）> 渠道价卡 > 视频内置默认价。
-func (s *ModelPlazaService) plazaNonTokenDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) *ChannelModelPricing {
+func (s *ModelPlazaService) plazaNonTokenDisplayPricing(ctx context.Context, m *PlazaModel, g *Group, groupDirectCNY bool) *ChannelModelPricing {
 	if m == nil {
 		return nil
 	}
 	if g != nil && g.Platform == PlatformDeepseek && IsDeepSeekToolLabel(m.Name) {
-		if toolPricing := s.plazaDeepSeekToolDisplayPricing(ctx, m.Name, g); toolPricing != nil {
+		if toolPricing := s.plazaDeepSeekToolDisplayPricing(ctx, m.Name, g, groupDirectCNY); toolPricing != nil {
 			return toolPricing
 		}
 	}
@@ -797,7 +846,8 @@ func plazaPricingFromResolvedNonToken(resolved *ResolvedPricing) *ChannelModelPr
 		return nil
 	}
 	out := &ChannelModelPricing{
-		BillingMode: resolved.Mode,
+		BillingMode:     resolved.Mode,
+		displayCurrency: resolved.channelPricing.DisplayPricingCurrency(),
 	}
 	if resolved.channelPricing != nil {
 		out.PerRequestPrice = clonePricingFloat64(resolved.channelPricing.PerRequestPrice)
@@ -824,6 +874,7 @@ func plazaPricingFromNonTokenCard(card *ChannelModelPricing) *ChannelModelPricin
 	}
 	out := &ChannelModelPricing{
 		BillingMode:                  card.BillingMode,
+		displayCurrency:              card.DisplayPricingCurrency(),
 		PerRequestPrice:              clonePricingFloat64(card.PerRequestPrice),
 		MaxReasoningEffortMultiplier: clonePricingFloat64(card.MaxReasoningEffortMultiplier),
 	}
@@ -885,10 +936,14 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 	}
 	clone := p.Clone()
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))
+	usedChannelTier := false
 	for i, t := range tiers {
 		price := t.groupPrice
 		if price == nil {
 			price = channelTierPrice(t.label)
+			if price != nil {
+				usedChannelTier = true
+			}
 		}
 		if price == nil && bs != nil {
 			if def, ok := getDefaultGrokImagineVideoPrice(modelName, t.label); ok {
@@ -904,6 +959,9 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 			PerRequestPrice: &v,
 			SortOrder:       i,
 		})
+	}
+	if !usedChannelTier {
+		clone.displayCurrency = PricingCurrencyUSD
 	}
 	return &clone
 }
@@ -995,14 +1053,15 @@ func appendDeepSeekToolPlazaModels(pg *PlazaGroup, g *Group) {
 	}
 }
 
-func (s *ModelPlazaService) plazaDeepSeekToolDisplayPricing(ctx context.Context, modelName string, g *Group) *ChannelModelPricing {
-	unitPrice, ok := ResolveDeepSeekToolUnitPrice(ctx, s.resolver, g, modelName)
+func (s *ModelPlazaService) plazaDeepSeekToolDisplayPricing(ctx context.Context, modelName string, g *Group, groupDirectCNY bool) *ChannelModelPricing {
+	unitPrice, currency, ok := ResolveDeepSeekToolUnitPriceWithCurrency(ctx, s.resolver, g, modelName, groupDirectCNY)
 	if !ok {
 		return nil
 	}
 	p := unitPrice
 	return &ChannelModelPricing{
 		BillingMode:     BillingModePerRequest,
+		displayCurrency: currency,
 		PerRequestPrice: &p,
 	}
 }
@@ -1063,7 +1122,8 @@ func configuredReferencePricing(official *PlazaOfficialPricing, sched *ContextPr
 	case PricingSourceGroup:
 		return referencePricingFromSchedule(sched, true)
 	case PricingSourceChannel:
-		if firstTierMatchesOfficial(sched.Tiers[0], official) {
+		if NormalizeDisplayPricingCurrency(sched.PricingCurrency) != PricingCurrencyCNY &&
+			firstTierMatchesOfficial(sched.Tiers[0], official) {
 			return official
 		}
 		return referencePricingFromSchedule(sched, false)
@@ -1083,6 +1143,7 @@ func referencePricingFromSchedule(sched *ContextPricingSchedule, custom bool) *P
 		CacheWrite12hPrice: first.CacheWrite12h,
 		CacheReadPrice:     first.CacheRead,
 		Custom:             custom,
+		PricingCurrency:    NormalizeDisplayPricingCurrency(sched.PricingCurrency),
 	}
 	if len(sched.Tiers) > 1 {
 		ref.Intervals = plazaIntervalsFromTiers(sched.Tiers)
@@ -1133,7 +1194,10 @@ func withDefaultMaxReasoningEffortMultiplier(pricing *ChannelModelPricing, model
 // plazaPricingFromSchedule 把阶梯表压成展示用的 ChannelModelPricing：
 // 平价取首档单价，多档时 Intervals 逐档给出绝对单价；图片/按次字段沿用原始定价。
 func plazaPricingFromSchedule(raw *ChannelModelPricing, sched *ContextPricingSchedule) *ChannelModelPricing {
-	out := &ChannelModelPricing{BillingMode: BillingModeToken}
+	out := &ChannelModelPricing{
+		BillingMode:     BillingModeToken,
+		displayCurrency: NormalizeDisplayPricingCurrency(sched.PricingCurrency),
+	}
 	if raw != nil {
 		out.ImageInputPrice = raw.ImageInputPrice
 		out.ImageOutputPrice = raw.ImageOutputPrice
@@ -1201,10 +1265,14 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 	}
 	clone := *p
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))
+	usedChannelTier := false
 	for i, t := range tiers {
 		price := t.groupPrice
 		if price == nil {
 			price = channelTierPrice(t.label)
+			if price != nil {
+				usedChannelTier = true
+			}
 		}
 		if price == nil {
 			continue
@@ -1215,6 +1283,9 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 			PerRequestPrice: &v,
 			SortOrder:       i,
 		})
+	}
+	if !usedChannelTier {
+		clone.displayCurrency = PricingCurrencyUSD
 	}
 	return &clone
 }
@@ -1236,6 +1307,7 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 			OutputPrice:     nonZeroPtr(mp.OutputPricePerToken),
 			CacheWritePrice: nonZeroPtr(mp.CacheCreationPricePerToken),
 			CacheReadPrice:  nonZeroPtr(mp.CacheReadPricePerToken),
+			PricingCurrency: PricingCurrencyUSD,
 		}
 		// 计费只在支持 5m/1h 分档时使用 1h 价，其余情况 1h 价对用户无意义。
 		if mp.SupportsCacheBreakdown {

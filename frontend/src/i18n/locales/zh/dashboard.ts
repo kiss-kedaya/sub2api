@@ -1115,6 +1115,8 @@ export default {
       customReferenceHint: '本分组为该模型配置了自定义价格；参考价列显示你的自定义起步价，长上下文阶梯仍沿用官方预设。',
       rate: '折扣倍率',
       unitPerMillion: '$ / 1M token',
+      unitPerMillionCny: '¥ / 1M token',
+      unitPerMillionNeutral: '/ 1M token',
       perUnitRequest: '/ 次',
       perUnitImage: '/ 张',
       perUnitVideo: '/ 秒',

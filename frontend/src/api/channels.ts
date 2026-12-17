@@ -44,6 +44,7 @@ export interface UserPricingInterval {
 
 export interface UserSupportedModelPricing {
   billing_mode: BillingMode
+  pricing_currency?: 'USD' | 'CNY'
   input_price: number | null
   output_price: number | null
   cache_write_price: number | null

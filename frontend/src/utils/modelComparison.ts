@@ -14,6 +14,7 @@ export interface ModelOffer {
   isExclusive: boolean
   qualityStatus?: 'healthy' | 'suspect'
   billingMode: string
+  pricingCurrency: 'USD' | 'CNY'
   inputPerMillion: number | null
   outputPerMillion: number | null
   cacheWritePerMillion: number | null
@@ -97,6 +98,8 @@ export function buildModelOffers(groups: ModelPlazaGroup[]): ModelOffer[] {
         return min == null || iv.per_request_price < min ? iv.per_request_price : min
       }, null)
       const requestPrice = isToken ? null : scaled(baseRequestPrice, mediaRate, false)
+      const pricingCurrency: 'USD' | 'CNY' =
+        (model.pricing_currency ?? pricing.pricing_currency) === 'CNY' ? 'CNY' : 'USD'
       offers.push({
         key: `${group.id}:${model.platform}:${model.name}`,
         modelKey: `${model.platform}:${model.name}`,
@@ -109,6 +112,7 @@ export function buildModelOffers(groups: ModelPlazaGroup[]): ModelOffer[] {
         isExclusive: group.is_exclusive,
         qualityStatus: group.quality_status,
         billingMode: mode,
+        pricingCurrency,
         inputPerMillion,
         outputPerMillion,
         cacheWritePerMillion: isToken ? scaled(pricing.cache_write_price, rate, true) : null,

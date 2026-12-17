@@ -81,6 +81,7 @@ export interface TimePricingFormEntry {
 
 export const DEFAULT_TIME_PRICING_TIMEZONE = 'Asia/Shanghai'
 export const DEFAULT_DOMESTIC_CNY_EXCHANGE_RATE = 7.14
+export const NEW_DOMESTIC_CHANNEL_CNY_EXCHANGE_RATE = 1
 
 export const DOMESTIC_CHANNEL_PLATFORMS = new Set(['deepseek', 'zhipu', 'kimi', 'minimax'])
 

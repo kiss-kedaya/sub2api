@@ -220,7 +220,7 @@
                             <td class="px-3 py-2">{{ billingLabel(offer.billingMode) }}</td>
                             <td class="px-3 py-2 tabular-nums">{{ pricePair(offer) }}</td>
                             <td class="px-3 py-2 tabular-nums">
-                              <template v-if="offer.billingMode === 'token'">{{ formatMoney(offer.cacheWritePerMillion) }} / {{ formatMoney(offer.cacheReadPerMillion) }}</template>
+                              <template v-if="offer.billingMode === 'token'">{{ formatMoney(offer.cacheWritePerMillion, offer.pricingCurrency) }} / {{ formatMoney(offer.cacheReadPerMillion, offer.pricingCurrency) }}</template>
                               <span v-else class="text-dimmed">—</span>
                             </td>
                             <td class="px-3 py-2">
@@ -270,7 +270,7 @@ import * as groupsApi from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { getDeepSeekToolSpec } from '@/utils/deepseekTools'
-import { formatScaled } from '@/utils/pricing'
+import { formatScaled, pricingCurrencySymbol } from '@/utils/pricing'
 import {
   buildModelOffers,
   compareModels,
@@ -406,33 +406,35 @@ function sortedOffers(model: ModelComparison): ModelOffer[] {
   })
 }
 
-function formatMoney(value: number | null | undefined): string {
+function formatMoney(value: number | null | undefined, currency?: 'USD' | 'CNY'): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  if (value >= 1) return `$${value.toFixed(2)}`
-  if (value >= 0.01) return `$${value.toFixed(3)}`
-  return `$${value.toFixed(4)}`
+  const sym = pricingCurrencySymbol(currency)
+  if (value >= 1) return `${sym}${value.toFixed(2)}`
+  if (value >= 0.01) return `${sym}${value.toFixed(3)}`
+  return `${sym}${value.toFixed(4)}`
 }
 
-function formatRequest(value: number | null | undefined): string {
+function formatRequest(value: number | null | undefined, currency?: 'USD' | 'CNY'): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  return formatScaled(value, 1, 2)
+  return formatScaled(value, 1, 2, currency)
 }
 
 function pricePair(offer: ModelOffer): string {
+  const currency = offer.pricingCurrency
   if (offer.billingMode === 'token') {
-    return `${formatMoney(offer.inputPerMillion)} / ${formatMoney(offer.outputPerMillion)}`
+    return `${formatMoney(offer.inputPerMillion, currency)} / ${formatMoney(offer.outputPerMillion, currency)}`
   }
   const toolSpec = getDeepSeekToolSpec(offer.model)
   if (toolSpec) {
-    return `${formatRequest(offer.requestPrice)} / ${text(toolSpec.unitZh, toolSpec.unitEn)}`
+    return `${formatRequest(offer.requestPrice, currency)} / ${text(toolSpec.unitZh, toolSpec.unitEn)}`
   }
   if (offer.billingMode === 'video') {
-    return `${formatRequest(offer.requestPrice)} / ${text('秒', 's')}`
+    return `${formatRequest(offer.requestPrice, currency)} / ${text('秒', 's')}`
   }
   if (offer.billingMode === 'image') {
-    return `${formatRequest(offer.requestPrice)} / ${text('张', 'image')}`
+    return `${formatRequest(offer.requestPrice, currency)} / ${text('张', 'image')}`
   }
-  return `${formatRequest(offer.requestPrice)} / ${text('次', 'request')}`
+  return `${formatRequest(offer.requestPrice, currency)} / ${text('次', 'request')}`
 }
 
 function formatSpread(value: number): string {
