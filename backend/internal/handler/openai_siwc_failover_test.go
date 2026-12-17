@@ -537,3 +537,59 @@ func TestResponsesStreamCodexCapabilityFailedEventFailsOverAndAutoDetects(t *tes
 	require.Empty(t, repo.errorIDs())
 	require.Empty(t, repo.rateLimitedAccountIDs())
 }
+
+func TestResponsesVideoReadFastFailReturnsImmediateHTTP400AndCleanCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := siwcTestAccounts(2)
+	const videoRead400 = `{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`
+	const videoReadReq = `{"model":"gpt-6.3-astra","stream":true,"store":false,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip"},{"type":"input_text","text":"inspect"}]}]}`
+
+	upstream := newAstraProCapturedUpstream(
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(videoRead400)),
+		},
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(videoRead400)),
+		},
+	)
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+
+	// Request 1 (cold cache): tries both accounts, learns VideoRead unsupported,
+	// and emits video_read_not_supported instead of subscription_sharing_unsupported_capability.
+	c1, rec1 := newAstraProFailoverContext(t, videoReadReq)
+	h.Responses(c1)
+	require.Equal(t, http.StatusBadRequest, rec1.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec1.Body.Bytes(), "error.type").String())
+	require.Equal(t, "video_read_not_supported", gjson.GetBytes(rec1.Body.Bytes(), "error.code").String())
+	require.Equal(t, "Unsupported tool type: video_read", gjson.GetBytes(rec1.Body.Bytes(), "error.message").String())
+	require.NotContains(t, rec1.Body.String(), "subscription_sharing_unsupported_capability")
+
+	// Request 2 (warm cache): fast-fails immediately with HTTP 400 and ZERO upstream calls.
+	c2, rec2 := newAstraProFailoverContext(t, videoReadReq)
+	h.Responses(c2)
+	require.Equal(t, http.StatusBadRequest, rec2.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec2.Body.Bytes(), "error.type").String())
+	require.Equal(t, "video_read_not_supported", gjson.GetBytes(rec2.Body.Bytes(), "error.code").String())
+	require.Equal(t, "Unsupported tool type: video_read", gjson.GetBytes(rec2.Body.Bytes(), "error.message").String())
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2}, accountIDs, "second request must fast-fail without hitting upstream")
+	require.Empty(t, repo.errorIDs())
+	require.Empty(t, repo.rateLimitedAccountIDs())
+
+	// Post-keepalive stream exhaustion also emits video_read_not_supported (never subscription_sharing_unsupported_capability).
+	c3, rec3 := newAstraProFailoverContext(t, videoReadReq)
+	h.handleFailoverExhausted(c3, &service.UpstreamFailoverError{
+		StatusCode:       http.StatusBadRequest,
+		ResponseBody:     []byte(videoRead400),
+		Reason:           service.OpenAISubscriptionSharingUnsupportedCapabilityReason,
+		ClientStatusCode: http.StatusBadRequest,
+		ClientMessage:    "Unsupported tool type: video_read",
+	}, true)
+	require.Contains(t, rec3.Body.String(), `"code":"video_read_not_supported"`)
+	require.NotContains(t, rec3.Body.String(), "subscription_sharing_unsupported_capability")
+}

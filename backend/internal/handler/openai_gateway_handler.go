@@ -964,6 +964,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
 					return
 				}
+				if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+					h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "video_read_not_supported", "Unsupported tool type: video_read", streamStarted, false)
+					return
+				}
 				if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 					if cls.ModelNotFound {
@@ -4030,6 +4035,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 				middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", reqModel))
+			} else if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Unsupported tool type: video_read")
 			} else if accountSlotBusySeen {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 			} else {
@@ -5325,6 +5333,8 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		fallbackCode := "subscription_sharing_unsupported_capability"
 		if service.IsOpenAIUnsupportedAudioInputError(failoverErr.StatusCode, failoverErr.ResponseBody) {
 			fallbackCode = "audio_input_not_supported"
+		} else if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+			fallbackCode = "video_read_not_supported"
 		}
 		if !streamStarted {
 			normalizedBody := service.NormalizeOpenAISIWCClientErrorBody(failoverErr.ResponseBody, fallbackCode, "invalid_request_error")

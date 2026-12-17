@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -65,7 +66,14 @@ const (
 	openAISIWCCapabilityRedisOpTimeout    = 500 * time.Millisecond
 	openAIMultimodalPassivePersistMinGap  = 2 * time.Minute
 	openAIMultimodalDefaultProbeCooldown  = 30 * time.Minute
+	openAIVideoReadFastRejectWindow       = 10 * time.Minute
 )
+
+// ErrOpenAIVideoReadUnsupported indicates every candidate account in the target
+// group has recently confirmed it does not support the native Responses
+// video_read tool, allowing the handler to return an immediate HTTP 400 instead
+// of failing open into a slow upstream rejection loop.
+var ErrOpenAIVideoReadUnsupported = errors.New("unsupported tool type: video_read")
 
 // OpenAISIWCCapabilityRedisCache is an optional GatewayCache extension used to
 // share auto-detected SIWC/Codex unsupported capability masks across replicas.
@@ -732,9 +740,11 @@ type openAISIWCCapabilityBypassCtxKey struct{}
 type openAISIWCCapabilityGateCtxKey struct{}
 
 type openAISIWCCapabilityGate struct {
-	svc       *OpenAIGatewayService
-	mask      OpenAISIWCCapabilityMask
-	vetoedAny *atomic.Bool
+	svc                     *OpenAIGatewayService
+	mask                    OpenAISIWCCapabilityMask
+	vetoedAny               *atomic.Bool
+	vetoedVideoReadFresh    *atomic.Bool
+	vetoedNonVideoReadFresh *atomic.Bool
 }
 
 func (s *OpenAIGatewayService) withOpenAISIWCCapabilityGate(ctx context.Context) context.Context {
@@ -748,10 +758,23 @@ func (s *OpenAIGatewayService) withOpenAISIWCCapabilityGate(ctx context.Context)
 	if existing, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok && existing.svc == s && existing.mask == reqMask && existing.vetoedAny != nil {
 		return ctx
 	}
+	return s.withFreshOpenAISIWCCapabilityGate(ctx)
+}
+
+func (s *OpenAIGatewayService) withFreshOpenAISIWCCapabilityGate(ctx context.Context) context.Context {
+	if s == nil || ctx == nil {
+		return ctx
+	}
+	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
+	if reqMask == 0 {
+		return ctx
+	}
 	return context.WithValue(ctx, openAISIWCCapabilityGateCtxKey{}, openAISIWCCapabilityGate{
-		svc:       s,
-		mask:      reqMask,
-		vetoedAny: &atomic.Bool{},
+		svc:                     s,
+		mask:                    reqMask,
+		vetoedAny:               &atomic.Bool{},
+		vetoedVideoReadFresh:    &atomic.Bool{},
+		vetoedNonVideoReadFresh: &atomic.Bool{},
 	})
 }
 
@@ -763,12 +786,32 @@ func openAISIWCCapabilityGateVetoedAny(ctx context.Context) bool {
 	return ok && gate.vetoedAny != nil && gate.vetoedAny.Load()
 }
 
-func markOpenAISIWCCapabilityGateVetoed(ctx context.Context) {
+func openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
+	if !ok || gate.vetoedVideoReadFresh == nil || gate.vetoedNonVideoReadFresh == nil {
+		return false
+	}
+	return gate.vetoedVideoReadFresh.Load() && !gate.vetoedNonVideoReadFresh.Load()
+}
+
+func markOpenAISIWCCapabilityGateVetoed(ctx context.Context, freshVideoRead bool) {
 	if ctx == nil {
 		return
 	}
-	if gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok && gate.vetoedAny != nil {
-		gate.vetoedAny.Store(true)
+	if gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate); ok {
+		if gate.vetoedAny != nil {
+			gate.vetoedAny.Store(true)
+		}
+		if freshVideoRead {
+			if gate.vetoedVideoReadFresh != nil {
+				gate.vetoedVideoReadFresh.Store(true)
+			}
+		} else if gate.vetoedNonVideoReadFresh != nil {
+			gate.vetoedNonVideoReadFresh.Store(true)
+		}
 	}
 }
 
@@ -850,6 +893,7 @@ type openAISIWCCapabilityEntry struct {
 	mask                      OpenAISIWCCapabilityMask
 	expiresAt                 time.Time
 	nativeCompactionExpiresAt time.Time
+	videoReadRecordedAt       time.Time
 	lastTouched               time.Time
 	lastExtraSyncAt           time.Time
 	isMiss                    bool
@@ -877,14 +921,19 @@ func newOpenAISIWCCapabilityCache(ttl time.Duration) *openAISIWCCapabilityCache 
 }
 
 func (c *openAISIWCCapabilityCache) get(accountID int64, now time.Time) (OpenAISIWCCapabilityMask, bool) {
+	mask, hit, _ := c.getWithVideoReadFreshness(accountID, now)
+	return mask, hit
+}
+
+func (c *openAISIWCCapabilityCache) getWithVideoReadFreshness(accountID int64, now time.Time) (OpenAISIWCCapabilityMask, bool, bool) {
 	if c == nil || accountID <= 0 || c.entryCount.Load() == 0 {
-		return 0, false
+		return 0, false, false
 	}
 	c.mu.RLock()
 	entry, ok := c.entries[accountID]
 	c.mu.RUnlock()
 	if !ok {
-		return 0, false
+		return 0, false, false
 	}
 	if !now.Before(entry.expiresAt) {
 		c.mu.Lock()
@@ -893,10 +942,10 @@ func (c *openAISIWCCapabilityCache) get(accountID int64, now time.Time) (OpenAIS
 			c.entryCount.Store(int32(len(c.entries)))
 		}
 		c.mu.Unlock()
-		return 0, false
+		return 0, false, false
 	}
 	if entry.isMiss {
-		return 0, true
+		return 0, true, false
 	}
 	mask := entry.mask
 	if mask&OpenAISIWCCapabilityNativeCompaction != 0 &&
@@ -919,10 +968,13 @@ func (c *openAISIWCCapabilityCache) get(accountID int64, now time.Time) (OpenAIS
 				c.entryCount.Store(int32(len(c.entries)))
 			}
 			c.mu.Unlock()
-			return 0, false
+			return 0, false, false
 		}
 	}
-	return mask, true
+	videoReadFresh := mask&OpenAISIWCCapabilityVideoRead != 0 &&
+		!entry.videoReadRecordedAt.IsZero() &&
+		now.Sub(entry.videoReadRecordedAt) < openAIVideoReadFastRejectWindow
+	return mask, true, videoReadFresh
 }
 
 func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask OpenAISIWCCapabilityMask, now time.Time) OpenAISIWCCapabilityMask {
@@ -933,7 +985,7 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	defer c.mu.Unlock()
 
 	merged := mask
-	var lastExtraSyncAt, nativeExp time.Time
+	var lastExtraSyncAt, nativeExp, videoReadRecordedAt time.Time
 	if existing, ok := c.entries[accountID]; ok && !existing.isMiss && now.Before(existing.expiresAt) {
 		existingMask := existing.mask
 		if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 &&
@@ -943,6 +995,9 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 		} else if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 {
 			nativeExp = existing.nativeCompactionExpiresAt
 		}
+		if existingMask&OpenAISIWCCapabilityVideoRead != 0 {
+			videoReadRecordedAt = existing.videoReadRecordedAt
+		}
 		merged |= existingMask
 		lastExtraSyncAt = existing.lastExtraSyncAt
 	} else if !ok {
@@ -951,10 +1006,14 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
 		nativeExp = now.Add(c.ttl)
 	}
+	if mask&OpenAISIWCCapabilityVideoRead != 0 {
+		videoReadRecordedAt = now
+	}
 	c.entries[accountID] = openAISIWCCapabilityEntry{
 		mask:                      merged,
 		expiresAt:                 now.Add(c.ttl),
 		nativeCompactionExpiresAt: nativeExp,
+		videoReadRecordedAt:       videoReadRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
 		isMiss:                    false,
@@ -1013,10 +1072,11 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 		(existing.nativeCompactionExpiresAt.IsZero() || now.Before(existing.nativeCompactionExpiresAt))
 
 	merged = OpenAISIWCCapabilityNativeCompaction
-	var lastExtraSyncAt time.Time
+	var lastExtraSyncAt, videoReadRecordedAt time.Time
 	if validExisting {
 		merged |= existing.mask
 		lastExtraSyncAt = existing.lastExtraSyncAt
+		videoReadRecordedAt = existing.videoReadRecordedAt
 	}
 	shouldSync = !hadBit || shouldLog
 	expiresAt := now.Add(c.ttl)
@@ -1024,6 +1084,7 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 		mask:                      merged,
 		expiresAt:                 expiresAt,
 		nativeCompactionExpiresAt: expiresAt,
+		videoReadRecordedAt:       videoReadRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
 		isMiss:                    false,
@@ -1049,14 +1110,18 @@ func (c *openAISIWCCapabilityCache) storeLookup(accountID int64, mask OpenAISIWC
 			isMiss:      true,
 		}
 	} else {
-		var nativeExp time.Time
+		var nativeExp, videoReadRecordedAt time.Time
 		if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
 			nativeExp = now.Add(c.ttl)
+		}
+		if mask&OpenAISIWCCapabilityVideoRead != 0 {
+			videoReadRecordedAt = now
 		}
 		c.entries[accountID] = openAISIWCCapabilityEntry{
 			mask:                      mask,
 			expiresAt:                 now.Add(c.ttl),
 			nativeCompactionExpiresAt: nativeExp,
+			videoReadRecordedAt:       videoReadRecordedAt,
 			lastTouched:               now,
 			isMiss:                    false,
 		}
@@ -1105,6 +1170,9 @@ func (c *openAISIWCCapabilityCache) clearBits(accountID int64, clearMask OpenAIS
 		existing.mask = remaining
 		if clearMask&OpenAISIWCCapabilityNativeCompaction != 0 {
 			existing.nativeCompactionExpiresAt = time.Time{}
+		}
+		if clearMask&OpenAISIWCCapabilityVideoRead != 0 {
+			existing.videoReadRecordedAt = time.Time{}
 		}
 		existing.lastTouched = now
 		c.entries[accountID] = existing
@@ -1456,27 +1524,32 @@ func (s *OpenAIGatewayService) ObserveOpenAISIWCCapabilitySuccess(ctx context.Co
 }
 
 func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMask(ctx context.Context, accountID int64) OpenAISIWCCapabilityMask {
+	mask, _ := s.lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx, accountID)
+	return mask
+}
+
+func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx context.Context, accountID int64) (OpenAISIWCCapabilityMask, bool) {
 	if s == nil || accountID <= 0 {
-		return 0
+		return 0, false
 	}
 	cache := s.getOpenAISIWCCapabilityCache()
 	now := time.Now()
-	if mask, hit := cache.get(accountID, now); hit {
-		return mask
+	if mask, hit, videoReadFresh := cache.getWithVideoReadFreshness(accountID, now); hit {
+		return mask, videoReadFresh
 	}
 	redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache)
 	if !ok || redisCache == nil {
-		return 0
+		return 0, false
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISIWCCapabilityRedisOpTimeout)
 	defer cancel()
 	rawMask, found, err := redisCache.GetOpenAISIWCUnsupportedCapabilities(readCtx, accountID)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	mask := OpenAISIWCCapabilityMask(rawMask)
 	cache.storeLookup(accountID, mask, found, now)
-	return mask
+	return mask, found && mask&OpenAISIWCCapabilityVideoRead != 0
 }
 
 // openAISIWCCapabilityVetoReason reports whether account should be skipped on
@@ -1504,7 +1577,7 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 		default:
 			if !openAISIWCCapabilityBypassed(ctx) && s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 				if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
-					markOpenAISIWCCapabilityGateVetoed(ctx)
+					markOpenAISIWCCapabilityGateVetoed(ctx, false)
 					return true, openAISIWCCapabilityVetoReasonName
 				}
 			}
@@ -1517,9 +1590,10 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return false, ""
 	}
-	unsupported := s.lookupAccountSIWCUnsupportedMask(ctx, account.ID)
+	unsupported, videoReadFresh := s.lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx, account.ID)
 	if unsupported&effectiveReqMask != 0 {
-		markOpenAISIWCCapabilityGateVetoed(ctx)
+		freshVideoRead := effectiveReqMask&OpenAISIWCCapabilityVideoRead != 0 && videoReadFresh
+		markOpenAISIWCCapabilityGateVetoed(ctx, freshVideoRead)
 		return true, openAISIWCCapabilityVetoReasonName
 	}
 	return false, ""
