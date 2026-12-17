@@ -568,9 +568,7 @@ func (state *ChatCompletionsToResponsesStreamState) deepSeekCallEvents(calls []D
 		}
 		stored.Function.Name = call.Name
 		stored.Function.Arguments = arguments
-		state.ToolCalls[idx] = stored
-		state.ToolItemIDs[idx] = generateItemID()
-		state.ToolOutputIndex[idx] = state.allocOutputIndex()
+		state.registerTool(idx, stored)
 		events = append(events, announceChatToolItem(state, idx, stored, true)...)
 	}
 	return events
