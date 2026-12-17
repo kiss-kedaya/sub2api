@@ -2847,6 +2847,11 @@ func (state *ChatCompletionsToResponsesStreamState) duplicateToolIndex(idx int, 
 	if tc == nil {
 		return false
 	}
+	// An announced item must still be closed even if it turns out to duplicate
+	// another call, otherwise output_item.added is left without its done event.
+	if final && state.toolAnnounced[idx] {
+		return false
+	}
 	for _, i := range state.toolOrder {
 		if i == idx {
 			break

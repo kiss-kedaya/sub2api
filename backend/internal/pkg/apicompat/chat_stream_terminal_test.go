@@ -85,6 +85,36 @@ func TestChatStreamParallelToolPrefixes(t *testing.T) {
 	require.Len(t, doneFunctionCalls(events), 2)
 }
 
+func TestChatStreamLateNameDuplicateClosesAnnouncedItem(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("model")
+	state.FunctionTools = map[string]bool{"read": true}
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"x\":1}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"arguments":"{\"x\":1}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read"}}]}}]}`,
+	})
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	var added, done []string
+	for _, event := range events {
+		switch event.Type {
+		case "response.output_item.added":
+			if event.Item != nil && event.Item.Type == "function_call" {
+				added = append(added, event.Item.CallID)
+			}
+		case "response.output_item.done":
+			if event.Item != nil && event.Item.Type == "function_call" {
+				done = append(done, event.Item.CallID)
+			}
+		}
+	}
+	require.Equal(t, []string{"call_a", "call_b"}, added)
+	require.Equal(t, added, done)
+	last := events[len(events)-1]
+	require.NotNil(t, last.Response)
+	require.Len(t, last.Response.Output, 2)
+	require.Equal(t, "call_b", last.Response.Output[1].CallID)
+}
+
 // Time conversion and finalization, not HTTP, token generation or SSE decoding.
 func BenchmarkChatStreamCustomTool(b *testing.B) {
 	const piece = "0123456789abcdef0123456789abcdef"
