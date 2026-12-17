@@ -629,4 +629,39 @@ describe('AffiliateView', () => {
     expect(wrapper2.get('[data-testid="affiliate-records-refresh"]').attributes('disabled')).toBeUndefined()
     wrapper2.unmount()
   })
+
+  it('submits trimmed full email search queries with updated placeholder key', async () => {
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mount> | null = null
+    try {
+      wrapper = mount(AffiliateView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<main><slot /></main>' },
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      const searchInput = wrapper.get('[data-testid="affiliate-records-search"] input')
+      expect(searchInput.attributes('placeholder')).toBe('affiliate.records.filters.searchPlaceholder')
+
+      getAffiliateRecords.mockClear()
+      await searchInput.setValue('  User12345@Example.TEST  ')
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+
+      expect(getAffiliateRecords).toHaveBeenCalledTimes(1)
+      expect(getAffiliateRecords).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          search: 'User12345@Example.TEST',
+          page: 1,
+        }),
+      )
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
 })
