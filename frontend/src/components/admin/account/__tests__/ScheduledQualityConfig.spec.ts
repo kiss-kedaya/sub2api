@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ScheduledQualityConfig from '../ScheduledQualityConfig.vue'
 import ChanshuiAuditReport from '../ChanshuiAuditReport.vue'
-import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid } from '@/utils/scheduledTestQuality'
+import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid, parseProbeReport } from '@/utils/scheduledTestQuality'
 import ChanshuiStopConditions from '../ChanshuiStopConditions.vue'
 import ProbeAuditReport from '../ProbeAuditReport.vue'
 import Select from '@/components/common/Select.vue'
@@ -141,6 +141,8 @@ describe('custom text probe configuration', () => {
     expect(isProbePolicyValid(cfg)).toBe(false)
     cfg.stop_condition = { match: 'any', expected_model: '', rules: [{ type: 'total_score_below', threshold: 80 }] }
     expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: 'q', expect: 'True', match: 'equals' }] })).toBe(true)
+    expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: 'q', expect: '中'.repeat(200), match: 'equals' }] })).toBe(false)
+    expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: '中'.repeat(1400), expect: 'True', match: 'equals' }] })).toBe(false)
   })
 
   it('canonicalizes regex patterns and probe defaults', () => {
@@ -160,6 +162,20 @@ describe('custom text probe configuration', () => {
     await wrapper.get('[data-testid="probe-min-failed"]').setValue('2')
     const latest = wrapper.emitted('update:modelValue')!.at(-1)![0] as ChanshuiStopCondition
     expect(latest.rules).toEqual([{ type: 'probe_failed', min_failed: 2 }])
+    wrapper.unmount()
+  })
+
+  it('normalizes malformed probe report entries and tolerates provider-only reports', () => {
+    const malformed = parseProbeReport(JSON.stringify({ provider: 'probe', probes: {}, verdict: 'bad', decision: null }))
+    expect(malformed).not.toBeNull()
+    expect(malformed?.probes).toEqual([])
+    expect(malformed?.verdict).toBeUndefined()
+    expect(malformed?.decision).toBeUndefined()
+    const filtered = parseProbeReport(JSON.stringify({ provider: 'probe', probes: [null, 3, { id: 'a' }] }))
+    expect(filtered?.probes).toEqual([{ id: 'a' }])
+    const wrapper = mount(ProbeAuditReport, { props: { report: malformed! } })
+    expect(wrapper.get('[data-testid="probe-total"]').text()).toBe('— / 100')
+    expect(wrapper.findAll('[data-testid="probe-result"]')).toHaveLength(0)
     wrapper.unmount()
   })
 

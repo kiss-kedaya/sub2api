@@ -94,6 +94,48 @@ func TestProbePlanPassFailAndReport(t *testing.T) {
 	})
 }
 
+func TestProbePlanMapsModelAndTreatsEmptyResponsesAsErrors(t *testing.T) {
+	t.Run("model is mapped before probing", func(t *testing.T) {
+		runner, accounts, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+			require.Equal(t, "gpt-upstream", body["model"])
+			return chanshuiTestResponse(200, `{"choices":[{"message":{"content":"True"},"finish_reason":"stop"}]}`), nil
+		}))
+		accounts.account.Credentials["model_mapping"] = map[string]any{"gpt-test": "gpt-upstream"}
+		runner.runOnePlan(context.Background(), plan)
+		require.Len(t, results.results, 1)
+		require.Equal(t, "audit_pass", results.results[0].Status)
+	})
+
+	t.Run("empty response stays unknown and does not pause", func(t *testing.T) {
+		runner, accounts, results, plan := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+			return chanshuiTestResponse(200, `{}`), nil
+		}))
+		runner.runOnePlan(context.Background(), plan)
+		require.Len(t, results.results, 1)
+		require.Equal(t, "unknown", results.results[0].Status)
+		require.True(t, accounts.account.Schedulable)
+		require.Zero(t, accounts.changes)
+	})
+
+	t.Run("incomplete chat response stays unknown", func(t *testing.T) {
+		for _, body := range []string{
+			`{"choices":[{"message":{"content":""}}]}`,
+			`{"choices":[{"message":{"content":"Tru"},"finish_reason":"length"}]}`,
+		} {
+			runner, accounts, results, plan := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+				return chanshuiTestResponse(200, body), nil
+			}))
+			runner.runOnePlan(context.Background(), plan)
+			require.Len(t, results.results, 1)
+			require.Equal(t, "unknown", results.results[0].Status)
+			require.True(t, accounts.account.Schedulable)
+			require.Zero(t, accounts.changes)
+		}
+	})
+}
+
 func TestProbePlanSupportsAnthropicAndResponsesProtocols(t *testing.T) {
 	t.Run("anthropic protocol", func(t *testing.T) {
 		runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {

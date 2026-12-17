@@ -94,7 +94,7 @@ func (s *ScheduledTestRunnerService) runProbePlan(ctx context.Context, plan *Sch
 	hasError := false
 	for _, probe := range copyPlan.QualityConfig.Probes {
 		started := time.Now()
-		output, probeErr := executeTextProbe(ctx, &callClient, protocol, upstream, key, account.Platform, copyPlan.ModelID, probe)
+		output, probeErr := executeTextProbe(ctx, &callClient, protocol, upstream, key, account.Platform, account.GetMappedModel(copyPlan.ModelID), probe)
 		latency := time.Since(started).Milliseconds()
 		status := "pass"
 		if probeErr != nil {
@@ -223,35 +223,69 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return "", fmt.Errorf("probe response is not valid JSON")
 	}
-	return strings.TrimSpace(extractProbeText(protocol, data)), nil
+	text, err := extractProbeText(protocol, data)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(text), nil
 }
 
-func extractProbeText(protocol string, data map[string]any) string {
+func extractProbeText(protocol string, data map[string]any) (string, error) {
 	switch protocol {
 	case "anthropic":
-		return extractProbeContentParts(data["content"])
-	case "openai":
-		if text, ok := data["output_text"].(string); ok && strings.TrimSpace(text) != "" {
-			return text
+		if stop, _ := data["stop_reason"].(string); stop == "max_tokens" || stop == "refusal" {
+			return "", fmt.Errorf("probe response incomplete")
 		}
-		return extractProbeResponsesOutput(data["output"])
+		text := extractProbeContentParts(data["content"])
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("probe response has no answer text")
+		}
+		return text, nil
+	case "openai":
+		if status, _ := data["status"].(string); status != "" && status != "completed" {
+			return "", fmt.Errorf("probe response incomplete")
+		}
+		if incomplete, ok := data["incomplete_details"]; ok && incomplete != nil {
+			return "", fmt.Errorf("probe response incomplete")
+		}
+		if len(chanshui.Object(data["error"])) > 0 {
+			return "", fmt.Errorf("probe response incomplete")
+		}
+		text := ""
+		if value, ok := data["output_text"].(string); ok {
+			text = value
+		}
+		if strings.TrimSpace(text) == "" {
+			text = extractProbeResponsesOutput(data["output"])
+		}
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("probe response has no answer text")
+		}
+		return text, nil
 	default:
 		choices, _ := data["choices"].([]any)
 		if len(choices) == 0 {
-			return ""
+			return "", fmt.Errorf("probe response has no answer text")
 		}
 		choice := chanshui.Object(choices[0])
+		if reason, _ := choice["finish_reason"].(string); reason == "length" || reason == "content_filter" {
+			return "", fmt.Errorf("probe response incomplete")
+		}
+		text := ""
 		if message := chanshui.Object(choice["message"]); len(message) > 0 {
-			if text, ok := message["content"].(string); ok {
-				return text
+			if value, ok := message["content"].(string); ok {
+				text = value
+			} else {
+				text = extractProbeContentParts(message["content"])
 			}
-			return extractProbeContentParts(message["content"])
+		} else if value, ok := choice["text"].(string); ok {
+			text = value
 		}
-		if text, ok := choice["text"].(string); ok {
-			return text
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("probe response has no answer text")
 		}
+		return text, nil
 	}
-	return ""
 }
 
 func extractProbeContentParts(value any) string {

@@ -14,7 +14,7 @@
       {{ t('admin.scheduledTests.probeIncomplete') }}
     </p>
     <p v-if="report.decision" class="rounded-lg border border-default p-3 text-sm" data-testid="probe-decision">{{ report.decision.reason }}</p>
-    <div v-for="(probe, index) in report.probes || []" :key="probe.id || index" class="space-y-2 rounded-lg border border-default p-3" data-testid="probe-result">
+    <div v-for="(probe, index) in probes" :key="probe.id || index" class="space-y-2 rounded-lg border border-default p-3" data-testid="probe-result">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-xs font-semibold">{{ probe.id || `#${index + 1}` }}</span>
@@ -53,9 +53,16 @@ import type { ProbeReport } from '@/utils/scheduledTestQuality'
 
 const props = defineProps<{ report: ProbeReport }>()
 const { t } = useI18n()
-const total = computed(() => props.report.verdict?.total)
+const probes = computed(() => {
+  const value = props.report.probes
+  return Array.isArray(value) ? value.filter(probe => !!probe && typeof probe === 'object') : []
+})
+const total = computed(() => {
+  const value = props.report.verdict?.total
+  return value && typeof value === 'object' ? value : undefined
+})
 const totalScore = computed(() => typeof total.value?.score === 'number' ? total.value.score : '—')
-const incomplete = computed(() => total.value?.complete === false || (props.report.probes || []).some(probe => probe.status === 'error'))
+const incomplete = computed(() => total.value?.complete === false || probes.value.some(probe => probe.status === 'error'))
 function statusLabel(status?: string) {
   if (status === 'pass') return t('admin.scheduledTests.probeStatusPass')
   if (status === 'fail') return t('admin.scheduledTests.probeStatusFail')

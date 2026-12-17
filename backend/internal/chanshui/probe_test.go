@@ -37,6 +37,14 @@ func TestNormalizeProbeDefaultsAndValidation(t *testing.T) {
 	require.Equal(t, "probe_2", removedThenAdded.Probes[0].ID)
 	require.Equal(t, "probe_1", removedThenAdded.Probes[1].ID)
 
+	whitespaceIDs := Config{Probes: []Probe{
+		{ID: "  ", Prompt: "a", Expect: "a"},
+		{ID: " ", Prompt: "b", Expect: "b"},
+	}}
+	require.NoError(t, whitespaceIDs.NormalizeProbe("gpt-test"))
+	require.Equal(t, "probe_1", whitespaceIDs.Probes[0].ID)
+	require.Equal(t, "probe_2", whitespaceIDs.Probes[1].ID)
+
 	tooMany := Config{Probes: []Probe{
 		{Prompt: "a", Expect: "a"}, {Prompt: "b", Expect: "b"}, {Prompt: "c", Expect: "c"},
 		{Prompt: "d", Expect: "d"}, {Prompt: "e", Expect: "e"}, {Prompt: "f", Expect: "f"},
@@ -98,6 +106,12 @@ func TestEvaluateProbeStopCondition(t *testing.T) {
 	require.Equal(t, "audit_pass", EvaluateProbeStopCondition("gpt-test", cfg, report(map[string]string{"p1": "pass", "p2": "fail"}, 50.0, true)).Status)
 	// Request errors make the outcome unknown rather than recover the account.
 	require.Equal(t, "unknown", EvaluateProbeStopCondition("gpt-test", cfg, report(map[string]string{"p1": "error", "p2": "pass"}, nil, false)).Status)
+	// A noncritical probe request error still blocks recovery under the default rule.
+	require.Equal(t, "unknown", EvaluateProbeStopCondition("gpt-test", cfg, report(map[string]string{"p1": "pass", "p2": "error"}, nil, false)).Status)
+	// Missing probe evidence also blocks recovery.
+	require.Equal(t, "unknown", EvaluateProbeStopCondition("gpt-test", cfg, report(map[string]string{"p1": "pass"}, 100.0, true)).Status)
+	// A definite critical failure remains eligible for audit_fail even with another error.
+	require.Equal(t, "audit_fail", EvaluateProbeStopCondition("gpt-test", cfg, report(map[string]string{"p1": "fail", "p2": "error"}, nil, false)).Status)
 
 	threshold := 80.0
 	cfg.StopCondition = &StopCondition{Match: "any", Rules: []StopRule{{Type: "total_score_below", Threshold: &threshold}}}

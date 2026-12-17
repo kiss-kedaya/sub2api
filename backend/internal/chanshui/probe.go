@@ -72,6 +72,7 @@ func (c *Config) NormalizeProbe(modelID string) error {
 	seen := make(map[string]bool, len(c.Probes))
 	for i := range c.Probes {
 		id := strings.TrimSpace(c.Probes[i].ID)
+		c.Probes[i].ID = id
 		if id == "" {
 			continue
 		}
@@ -81,7 +82,6 @@ func (c *Config) NormalizeProbe(modelID string) error {
 		if seen[id] {
 			return fmt.Errorf("probe ids must be unique")
 		}
-		c.Probes[i].ID = id
 		seen[id] = true
 	}
 	totalPrompt := 0
@@ -321,7 +321,6 @@ func EvaluateProbeStopCondition(modelID string, c Config, data map[string]any) D
 	}
 	p := copy.StopCondition
 	statuses := map[string]string{}
-	hasError := false
 	recordProbe := func(o map[string]any) {
 		id, _ := o["id"].(string)
 		status, _ := o["status"].(string)
@@ -329,9 +328,6 @@ func EvaluateProbeStopCondition(modelID string, c Config, data map[string]any) D
 			return
 		}
 		statuses[id] = status
-		if status == "error" {
-			hasError = true
-		}
 	}
 	switch rawProbes := data["probes"].(type) {
 	case []any:
@@ -341,6 +337,12 @@ func EvaluateProbeStopCondition(modelID string, c Config, data map[string]any) D
 	case []map[string]any:
 		for _, item := range rawProbes {
 			recordProbe(item)
+		}
+	}
+	hasError := false
+	for _, probe := range copy.Probes {
+		if status := statuses[probe.ID]; status == "" || status == "error" {
+			hasError = true
 		}
 	}
 	total := Object(Object(data["verdict"])["total"])
@@ -399,7 +401,7 @@ func EvaluateProbeStopCondition(modelID string, c Config, data map[string]any) D
 	if (p.Match == "any" && matched > 0) || (p.Match == "all" && matched == len(p.Rules)) {
 		return Decision{Status: "audit_fail", Reason: strings.Join(reasons, "；")}
 	}
-	if known < len(p.Rules) {
+	if known < len(p.Rules) || hasError {
 		return Decision{Status: "unknown", Reason: "检测证据不足，保持当前调度状态"}
 	}
 	return Decision{Status: "audit_pass", Reason: "停止条件未命中，可解除本计划造成的暂停"}

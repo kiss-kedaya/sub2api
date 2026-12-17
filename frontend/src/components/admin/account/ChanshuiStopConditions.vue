@@ -17,7 +17,7 @@
       </div>
       <label v-if="rule.type === 'probe_failed'" class="block text-xs">
         {{ label('minimumFailedProbes') }}
-        <UInput type="number" class="mt-1 w-full" min="1" :max="maxFailedProbes" step="1" :model-value="rule.min_failed == null ? '1' : String(rule.min_failed)" :data-testid="`${testIdPrefix}-min-failed`"
+        <UInput type="number" class="mt-1 w-full" min="1" :max="maxFailedProbes" step="1" :model-value="rule.min_failed == null ? '' : String(rule.min_failed)" :data-testid="`${testIdPrefix}-min-failed`"
           @update:model-value="setMinFailed(index, String($event ?? ''))" />
       </label>
       <label v-if="rule.type === 'total_score_below'" class="block text-xs">

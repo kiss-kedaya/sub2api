@@ -6,6 +6,13 @@ export const maxProbesPerPlan = 5
 export const maxProbeOutputTokens = 64
 export const minProbeWeight = 0.1
 export const maxProbeWeight = 10
+export const maxProbePromptBytes = 4096
+export const maxProbeExpectBytes = 512
+export const maxProbePromptTotalBytes = 20480
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length
+}
 
 export const defaultChanshuiStopCondition = (): ChanshuiStopCondition => ({ match: 'any', expected_model: '', rules: [{ type: 'fingerprint_mismatch' }] })
 export const defaultProbeStopCondition = (): ChanshuiStopCondition => ({ match: 'any', expected_model: '', rules: [{ type: 'probe_failed', min_failed: 1 }] })
@@ -73,11 +80,13 @@ export function isQualityCheckProvider(provider?: string): provider is 'chanshui
 }
 
 function validProbe(probe: TextProbe): boolean {
-  if (!probe.prompt?.trim() || !probe.expect?.trim()) return false
+  const prompt = probe.prompt?.trim()
+  const expect = probe.expect?.trim()
+  if (!prompt || !expect) return false
   if (!probeMatchModes.includes(probe.match)) return false
   // Regex syntax is validated by the backend (Go RE2); JS RegExp rejects valid
-  // Go inline flags such as (?i), so only emptiness is checked here.
-  if (probe.expect.length > 512) return false
+  // Go inline flags such as (?i). Enforce the backend's UTF-8 byte limits here.
+  if (utf8ByteLength(prompt) > maxProbePromptBytes || utf8ByteLength(expect) > maxProbeExpectBytes) return false
   const tokens = probe.max_output_tokens ?? 16
   if (!Number.isInteger(tokens) || tokens < 1 || tokens > maxProbeOutputTokens) return false
   const weight = probe.weight ?? 1
@@ -88,6 +97,7 @@ function validProbe(probe: TextProbe): boolean {
 export function isProbePolicyValid(config: ChanshuiQualityConfig): boolean {
   const probes = config.probes ?? []
   if (probes.length < 1 || probes.length > maxProbesPerPlan || !probes.every(validProbe)) return false
+  if (probes.reduce((total, probe) => total + utf8ByteLength(probe.prompt?.trim() ?? ''), 0) > maxProbePromptTotalBytes) return false
   const policy = config.stop_condition || defaultProbeStopCondition()
   if (!['any', 'all'].includes(policy.match) || policy.rules.length < 1 || policy.rules.length > 10) return false
   return policy.rules.every(rule => {
@@ -161,6 +171,12 @@ export interface ProbeReport {
 export function parseProbeReport(text: string): ProbeReport | null {
   try {
     const result = JSON.parse(text)
-    return result && result.provider === 'probe' ? result as ProbeReport : null
+    if (!result || typeof result !== 'object' || Array.isArray(result) || result.provider !== 'probe') return null
+    const probes = Array.isArray(result.probes)
+      ? result.probes.filter((probe: unknown): probe is ProbeReportEntry => !!probe && typeof probe === 'object' && !Array.isArray(probe))
+      : []
+    const verdict = result.verdict && typeof result.verdict === 'object' && !Array.isArray(result.verdict) ? result.verdict : undefined
+    const decision = result.decision && typeof result.decision === 'object' && !Array.isArray(result.decision) ? result.decision : undefined
+    return { ...result, provider: 'probe', probes, verdict, decision } as ProbeReport
   } catch { return null }
 }
