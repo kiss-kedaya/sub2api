@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -347,11 +348,19 @@ func (s *PaymentService) restoreRefundBalanceAndHoldWithAudit(ctx context.Contex
 	if balToRestore > 0 {
 		balRes, err := s.ledger().CreditBalanceAdjustment(txCtx, p.Order.UserID, balToRestore, "payment-refund-rollback")
 		if err != nil {
-			return LedgerBalanceResult{}, fmt.Errorf("restore refund balance: %w", err)
-		}
-		appliedDelta += balRes.AppliedDelta
-		if balRes.EventID != "" {
-			eventID = balRes.EventID
+			if !errors.Is(err, ErrUserNotFound) && !errors.Is(err, stdsql.ErrNoRows) {
+				return LedgerBalanceResult{}, fmt.Errorf("restore refund balance: %w", err)
+			}
+			credited, fallbackErr := creditSoftDeletedUserBalanceForRefundTx(txCtx, tx.Client(), p.Order.UserID, normalizeRefundHoldDecimal(balToRestore))
+			if fallbackErr != nil {
+				return LedgerBalanceResult{}, fmt.Errorf("restore refund balance for soft-deleted user: %w", fallbackErr)
+			}
+			appliedDelta += credited
+		} else {
+			appliedDelta += balRes.AppliedDelta
+			if balRes.EventID != "" {
+				eventID = balRes.EventID
+			}
 		}
 	}
 	if heldDec.IsPositive() {

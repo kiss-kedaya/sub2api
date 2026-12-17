@@ -260,6 +260,8 @@ func freezeUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, use
 
 // releaseUserHeldBalanceForRefundTx atomically releases heldDec from
 // users.frozen_balance back into users.balance without altering total_recharged.
+// Soft-deleted users are included so pending refund holds stay releasable after
+// account deletion.
 func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, heldDec decimal.Decimal) error {
 	heldDec = heldDec.Round(8)
 	if !heldDec.IsPositive() {
@@ -279,7 +281,7 @@ func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client
 			 SET balance = balance + $1::numeric,
 			     frozen_balance = COALESCE(frozen_balance, 0) - $1::numeric,
 			     updated_at = NOW()
-			 WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1::numeric`,
+			 WHERE id = $2 AND COALESCE(frozen_balance, 0) >= $1::numeric`,
 			heldDec.StringFixed(8), userID,
 		)
 	} else {
@@ -290,7 +292,7 @@ func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client
 			 SET balance = ROUND(balance + $1, 8),
 			     frozen_balance = MAX(0, ROUND(COALESCE(frozen_balance, 0) - $1, 8)),
 			     updated_at = CURRENT_TIMESTAMP
-			 WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
+			 WHERE id = $2 AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
 			heldF, userID,
 		)
 	}
@@ -306,7 +308,8 @@ func releaseUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client
 // settleUserHeldBalanceForRefundTx atomically settles heldDec out of
 // users.frozen_balance on refund completion, returning any unconsumed excess
 // releaseDec (0 <= releaseDec <= heldDec) back to users.balance without
-// deducting users.balance again or inflating total_recharged.
+// deducting users.balance again or inflating total_recharged. Soft-deleted
+// users are included so frozen refund holds can always be settled.
 func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, heldDec, releaseDec decimal.Decimal) error {
 	heldDec = heldDec.Round(8)
 	if !heldDec.IsPositive() {
@@ -335,7 +338,7 @@ func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client,
 				 SET balance = balance + $2::numeric,
 				     frozen_balance = COALESCE(frozen_balance, 0) - $1::numeric,
 				     updated_at = NOW()
-				 WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1::numeric`,
+				 WHERE id = $3 AND COALESCE(frozen_balance, 0) >= $1::numeric`,
 				heldDec.StringFixed(8), releaseDec.StringFixed(8), userID,
 			)
 		} else {
@@ -344,7 +347,7 @@ func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client,
 				`UPDATE users
 				 SET frozen_balance = COALESCE(frozen_balance, 0) - $1::numeric,
 				     updated_at = NOW()
-				 WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1::numeric`,
+				 WHERE id = $2 AND COALESCE(frozen_balance, 0) >= $1::numeric`,
 				heldDec.StringFixed(8), userID,
 			)
 		}
@@ -358,7 +361,7 @@ func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client,
 				 SET balance = ROUND(balance + $2, 8),
 				     frozen_balance = MAX(0, ROUND(COALESCE(frozen_balance, 0) - $1, 8)),
 				     updated_at = CURRENT_TIMESTAMP
-				 WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
+				 WHERE id = $3 AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
 				heldF, releaseF, userID,
 			)
 		} else {
@@ -367,7 +370,7 @@ func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client,
 				`UPDATE users
 				 SET frozen_balance = MAX(0, ROUND(COALESCE(frozen_balance, 0) - $1, 8)),
 				     updated_at = CURRENT_TIMESTAMP
-				 WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
+				 WHERE id = $2 AND COALESCE(frozen_balance, 0) + 1e-9 >= $1`,
 				heldF, userID,
 			)
 		}
@@ -379,6 +382,50 @@ func settleUserHeldBalanceForRefundTx(ctx context.Context, client *dbent.Client,
 		return fmt.Errorf("insufficient frozen_balance to settle %s for user %d", heldDec.StringFixed(8), userID)
 	}
 	return nil
+}
+
+// creditSoftDeletedUserBalanceForRefundTx credits a committed refund rollback
+// to a soft-deleted user row. Internal balance repository mutations filter
+// deleted_at IS NULL, but refund rollback must still restore funds that were
+// deducted before the account was deleted while a refund was in flight.
+func creditSoftDeletedUserBalanceForRefundTx(ctx context.Context, client *dbent.Client, userID int64, amountDec decimal.Decimal) (float64, error) {
+	amountDec = amountDec.Round(8)
+	if !amountDec.IsPositive() {
+		return 0, nil
+	}
+	if client == nil || userID <= 0 {
+		return 0, fmt.Errorf("soft-deleted refund balance credit requires valid client and user id")
+	}
+	var (
+		affected int64
+		err      error
+	)
+	if clientDialect(client) == dbent.DialectPostgres {
+		affected, err = paymentExecRowsAffected(
+			ctx, client,
+			`UPDATE users
+			 SET balance = balance + $1::numeric, updated_at = NOW()
+			 WHERE id = $2 AND deleted_at IS NOT NULL`,
+			amountDec.StringFixed(8), userID,
+		)
+	} else {
+		amountF, _ := amountDec.Float64()
+		affected, err = paymentExecRowsAffected(
+			ctx, client,
+			`UPDATE users
+			 SET balance = ROUND(balance + $1, 8), updated_at = CURRENT_TIMESTAMP
+			 WHERE id = $2 AND deleted_at IS NOT NULL`,
+			amountF, userID,
+		)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("credit soft-deleted refund balance: %w", err)
+	}
+	if affected == 0 {
+		return 0, fmt.Errorf("soft-deleted refund user %d not found", userID)
+	}
+	credited, _ := amountDec.Float64()
+	return credited, nil
 }
 
 // computeRefundPlanHeldSettlement returns normalized (held, consume, release)

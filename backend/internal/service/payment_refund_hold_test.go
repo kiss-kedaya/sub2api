@@ -786,3 +786,87 @@ func TestRefundHold_SubsiteSubscriptionLegacyAndInvoiceTOCTOU(t *testing.T) {
 	_ = stdsql.ErrNoRows
 	_ = strings.TrimSpace("")
 }
+
+func TestRefundHold_SoftDeletedUserLifecycle(t *testing.T) {
+	ctx := context.Background()
+	readBalances := func(t *testing.T, client *dbent.Client, userID int64) (float64, float64) {
+		t.Helper()
+		rows, err := client.QueryContext(ctx, `SELECT balance, frozen_balance FROM users WHERE id = $1`, userID)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		require.True(t, rows.Next())
+		var balance, frozen float64
+		require.NoError(t, rows.Scan(&balance, &frozen))
+		require.NoError(t, rows.Err())
+		return balance, frozen
+	}
+
+	t.Run("reject still releases frozen refund hold for soft-deleted user", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "hold-deleted-reject@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_hold_deleted_reject", 50, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "delete before reject"))
+
+		_, err := h.client.ExecContext(ctx, `UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		rej, err := h.svc.RejectRefundRequest(ctx, order.ID, "reject deleted user", 1)
+		require.NoError(t, err)
+		require.InDelta(t, 50.0, rej.ReleasedHeldBalance, 1e-9)
+
+		balance, frozen := readBalances(t, h.client, user.ID)
+		require.InDelta(t, 100.0, balance, 1e-9)
+		require.InDelta(t, 0.0, frozen, 1e-9)
+	})
+
+	t.Run("approved refund still settles frozen hold for soft-deleted user", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "hold-deleted-approve@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_hold_deleted_approve", 50, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "delete before approve"))
+
+		_, err := h.client.ExecContext(ctx, `UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		restore := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
+			responses: []*payment.RefundResponse{{Status: payment.ProviderStatusSuccess, RefundID: "rf_deleted_ok"}},
+		})
+		defer restore()
+
+		plan, early, err := h.svc.PrepareRefund(ctx, order.ID, 50, "approve deleted user", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		res, err := h.svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+
+		balance, frozen := readBalances(t, h.client, user.ID)
+		require.InDelta(t, 50.0, balance, 1e-9)
+		require.InDelta(t, 0.0, frozen, 1e-9)
+	})
+
+	t.Run("rollback restores deducted balance for soft-deleted user", func(t *testing.T) {
+		h := newRefundHoldTestHarness(t)
+		user := h.createUser(t, "hold-deleted-rollback@example.com", 100, nil)
+		order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_hold_deleted_rollback", 50, nil)
+		require.NoError(t, h.svc.RequestRefund(ctx, order.ID, user.ID, "delete before rollback"))
+
+		_, err := h.client.ExecContext(ctx, `UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+
+		plan := &RefundPlan{
+			OrderID:         order.ID,
+			Order:           order,
+			RefundAmount:    50,
+			Reason:          "rollback deleted user",
+			BalanceToDeduct: 20,
+		}
+		res, err := h.svc.restoreRefundBalanceAndHoldWithAudit(ctx, plan, 20, 50)
+		require.NoError(t, err)
+		require.InDelta(t, 70.0, res.AppliedDelta, 1e-9)
+
+		balance, frozen := readBalances(t, h.client, user.ID)
+		require.InDelta(t, 120.0, balance, 1e-9)
+		require.InDelta(t, 0.0, frozen, 1e-9)
+	})
+}
