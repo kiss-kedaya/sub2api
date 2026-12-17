@@ -515,17 +515,24 @@ func (collector moderationTextCollector) collectLastResponsesInputSpan(body []by
 	case '"':
 		collector.addModerationText(parts, gjson.Parse(jsonView(body[span.start:span.end])).String())
 	case '[':
-		lastSpan, found, ok := findLastArrayElementSpan(body, span)
+		var spanBack [128]jsonSpan
+		spans, ok := collectArrayElementSpans(body, span, spanBack[:0])
 		if !ok {
 			collector.collectLastResponsesInput(gjson.Parse(jsonView(body[span.start:span.end])), parts, images)
 			return
 		}
-		if !found {
+		if len(spans) == 0 {
 			return
 		}
-		last := gjson.Parse(jsonView(body[lastSpan.start:lastSpan.end]))
-		if collector.isResponsesUserTextItem(last) {
-			collector.collectResponsesItem(last, parts, images)
+		for i := len(spans) - 1; i >= 0; i-- {
+			item := gjson.Parse(jsonView(body[spans[i].start:spans[i].end]))
+			if isResponsesNonTurnItem(item) {
+				continue
+			}
+			if collector.isResponsesUserTextItem(item) {
+				collector.collectResponsesItem(item, parts, images)
+			}
+			return
 		}
 	case '{':
 		item := gjson.Parse(jsonView(body[span.start:span.end]))
@@ -600,26 +607,49 @@ func (collector moderationTextCollector) collectLastResponsesInput(input gjson.R
 	case input.Type == gjson.String:
 		collector.addModerationText(parts, input.String())
 	case input.IsArray():
-		array := input.Array()
-		if len(array) == 0 {
+		last, ok := lastResponsesTurnItem(input)
+		if !ok {
 			return
 		}
-		last := array[len(array)-1]
 		if !collector.isResponsesUserTextItem(last) {
 			return
 		}
-		collector.collectContentValue(last.Get("content"), parts, images)
-		if last.Get("type").String() == "input_text" || last.Get("text").Exists() {
-			collector.collectContentValue(last, parts, images)
-		}
+		collector.collectResponsesItem(last, parts, images)
 	case input.IsObject():
 		if collector.isResponsesUserTextItem(input) {
-			collector.collectContentValue(input.Get("content"), parts, images)
-			if input.Get("type").String() == "input_text" || input.Get("text").Exists() {
-				collector.collectContentValue(input, parts, images)
-			}
+			collector.collectResponsesItem(input, parts, images)
 		}
 	}
+}
+
+// lastResponsesTurnItem returns the last input item that belongs to the
+// conversation turn. Codex appends a configuration_update item after the user
+// message, and clients may append system/developer messages; neither starts a
+// new model/tool turn, so they must not hide the latest user input. Requests
+// that end with assistant output or tool items are still returned as-is.
+func lastResponsesTurnItem(input gjson.Result) (gjson.Result, bool) {
+	var last gjson.Result
+	var found bool
+	input.ForEach(func(_, item gjson.Result) bool {
+		if isResponsesNonTurnItem(item) {
+			return true
+		}
+		last = item
+		found = true
+		return true
+	})
+	return last, found
+}
+
+func isResponsesNonTurnItem(item gjson.Result) bool {
+	if strings.ToLower(strings.TrimSpace(item.Get("type").String())) == responsesConfigurationUpdate {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(item.Get("role").String())) {
+	case "system", "developer":
+		return true
+	}
+	return false
 }
 
 func (collector moderationTextCollector) isResponsesUserTextItem(item gjson.Result) bool {

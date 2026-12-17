@@ -531,7 +531,37 @@ func TestAccountTestService_OpenAI401SetsPermanentErrorOnly(t *testing.T) {
 	require.Nil(t, account.RateLimitResetAt)
 }
 
-func TestAccountTestService_OpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *testing.T) {
+func TestAccountTestService_OfficialOpenAIAPIKeyResponsesUsesStandardRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, baseURL := range []string{"", "https://api.openai.com/v1"} {
+		t.Run(baseURL, func(t *testing.T) {
+			ctx, _ := newTestContext()
+			resp := newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n")
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+			svc := &AccountTestService{httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "sk-test", "base_url": baseURL},
+				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: true},
+			}
+
+			require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", ""))
+			require.Len(t, upstream.requests, 1)
+			req := upstream.requests[0]
+			require.Equal(t, openaiPlatformAPIURL, req.URL.String())
+			require.Equal(t, "Bearer sk-test", req.Header.Get("Authorization"))
+			requireNoOpenAICodexProbeHeaders(t, req.Header)
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, "gpt-5.4", gjson.GetBytes(body, "model").String())
+			require.True(t, gjson.GetBytes(body, "stream").Bool())
+			require.False(t, gjson.GetBytes(body, "instructions").Exists())
+		})
+	}
+}
+
+func TestAccountTestService_OpenAIAPIKeyResponsesOmitsCodexProbeHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := newTestContext()
 
@@ -559,7 +589,40 @@ func TestAccountTestService_OpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *testin
 	require.Len(t, upstream.requests, 1)
 	req := upstream.requests[0]
 	require.Equal(t, "https://compat-upstream.example/v1/responses", req.URL.String())
-	requireOpenAICodexProbeHeaders(t, req.Header)
+	requireNoOpenAICodexProbeHeaders(t, req.Header)
+	body, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	require.True(t, gjson.GetBytes(body, "instructions").Exists())
+}
+
+// OAuth accounts talk to the ChatGPT Codex upstream, so their connectivity
+// test must keep the Codex identity that plain API Key tests now omit (#9506).
+func TestAccountTestService_OpenAIOAuthResponsesKeepsCodexIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := newTestContext()
+
+	resp := newJSONResponse(http.StatusOK, "")
+	resp.Body = io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\"}\n\n"))
+	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+	svc := &AccountTestService{
+		httpUpstream: upstream,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+	}
+	account := &Account{
+		ID:          97,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 1,
+		Credentials: map[string]any{"access_token": "test-token"},
+	}
+
+	err := svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", "")
+	require.NoError(t, err)
+	require.Len(t, upstream.requests, 1)
+	req := upstream.requests[0]
+	require.NotEmpty(t, req.Header.Get("Originator"))
+	require.NotEmpty(t, req.Header.Get("User-Agent"))
+	require.Equal(t, "responses=experimental", req.Header.Get("OpenAI-Beta"))
 }
 
 func TestAccountTestService_OpenAIAPIKeyResponsesUnsupportedUsesChatCompletionsPath(t *testing.T) {

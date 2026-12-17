@@ -736,6 +736,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	cleanedForUnknownBinding := false
 
 	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, hasBoundSession, len(body))
+	fs.SetBoundAccountID(sessionBoundAccountID)
 
 	// 单账号分组提前设置 SingleAccountRetry 标记，让 Service 层首次 503 就不设模型限流标记。
 	// 避免单账号分组收到 503 (MODEL_CAPACITY_EXHAUSTED) 时设 29s 限流，导致后续请求连续快速失败。
@@ -1014,7 +1015,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				QuotaPlatform:   service.QuotaPlatform(c.Request.Context(), apiKey),
 				InboundEndpoint: GetInboundEndpoint(c), UpstreamEndpoint: GetUpstreamEndpoint(c, account.Platform),
 				UserAgent: c.GetHeader("User-Agent"), IPAddress: ip.GetClientIP(c),
-				RequestPayloadHash: payloadHash, ForceCacheBilling: fs.ForceCacheBilling,
+				RequestPayloadHash: payloadHash, ForceCacheBilling: fs.ForceCacheBillingFor(account.ID),
 				APIKeyService: h.apiKeyService, SessionID: service.ExtractClientSessionID(c),
 				ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel).Detached(),
 			}

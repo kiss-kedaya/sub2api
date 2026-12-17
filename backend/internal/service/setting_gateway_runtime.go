@@ -824,7 +824,8 @@ func (s *SettingService) refreshOpenAICodexUserAgentAsync(fallback string) {
 }
 
 // GetOpenAICodexClientVersion 返回出站声明的 Codex 客户端版本号。
-// 优先级：管理员在面板覆写的版本 → 自动同步到的官方最新稳定版 → 内置常量。
+// 优先级：管理员在面板覆写的版本 → 自动同步到的官方最新稳定版 → 内置常量；
+// 同步值低于内置常量时按内置常量处理，管理员覆写不受此下限约束。
 // 上游在容量紧张时按客户端身份分优先级降载，陈旧版本会被优先丢弃，故该值需保持跟随官方发布；
 // 自动同步让运维不必为了跟版本而发新版本。
 func (s *SettingService) GetOpenAICodexClientVersion(ctx context.Context) string {
@@ -877,6 +878,11 @@ func (s *SettingService) loadOpenAICodexClientVersion(ctx context.Context, fallb
 	version := NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersion])
 	if version == "" {
 		version = NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersionSynced])
+		// 同步值是某次取到的官方最新稳定版，不应比随网关发布的内置常量还旧；
+		// 更旧说明同步已停滞（例如 GitHub 不可达），继续声明它会让新模型按旧客户端对待。
+		if version != "" && CompareVersions(version, fallback) < 0 {
+			version = fallback
+		}
 	}
 	if version == "" {
 		version = fallback

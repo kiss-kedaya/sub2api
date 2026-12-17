@@ -351,7 +351,21 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
 	}
-	return openAIEncryptedContentHydrationFailedMessage(lowerMsg)
+	if openAIEncryptedContentHydrationFailedMessage(lowerMsg) {
+		return true
+	}
+	msg := upstreamMsg
+	if strings.TrimSpace(msg) == "" {
+		msg = extractUpstreamErrorMessage(body)
+	}
+	return isOpenAIInvalidEncryptedReasoningMessage(msg)
+}
+
+// isOpenAIInvalidEncryptedReasoningMessage 识别部分 OpenAI 兼容上游（如第三方
+// Responses 中转）不带 error.code、仅以 message 表达的密文失效错误，例如
+// {"error":{"message":"invalid encrypted reasoning"}}。语义与 invalid_encrypted_content 相同。
+func isOpenAIInvalidEncryptedReasoningMessage(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "invalid encrypted reasoning")
 }
 
 // isOpenAINonBillableRequestError identifies deterministic request failures

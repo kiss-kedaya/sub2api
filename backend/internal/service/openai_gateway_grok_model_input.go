@@ -252,6 +252,9 @@ func encodeGrokResponsesModelInput(raw string) ([]byte, error) {
 			if content, exists := item["content"]; exists && content == nil {
 				delete(item, "content")
 			}
+			if summary, exists := item["summary"]; !exists || summary == nil {
+				item["summary"] = []any{}
+			}
 		} else if itemType == "function_call" {
 			name := strings.TrimSpace(grokStringValue(item["name"]))
 			arguments := item["arguments"]

@@ -1144,7 +1144,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err := validateCompatibleImagesModelWithExtras(requestModel, parsed.extraModelPrefixes); err != nil {
 		return nil, err
 	}
-	upstreamModel := account.GetMappedModel(requestModel)
+	// In passthrough filter mode the account mapping is an allowlist of
+	// source names. Channel-level routing remains independent.
+	filterOnly := account.IsOpenAIPassthroughModelFilterEnabled()
+	upstreamModel := requestModel
+	if !filterOnly {
+		upstreamModel = account.GetMappedModel(requestModel)
+	}
 	if err := validateCompatibleImagesModelWithExtras(upstreamModel, parsed.extraModelPrefixes); err != nil {
 		return nil, err
 	}

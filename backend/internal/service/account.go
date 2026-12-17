@@ -2562,6 +2562,17 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 	return false
 }
 
+// IsOpenAIPassthroughModelFilterEnabled reports whether OpenAI passthrough mode
+// uses model_mapping strictly as an allowlist without rewriting the outbound
+// model name (#9454).
+func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
+	if !a.IsOpenAIPassthroughEnabled() || a.Extra == nil {
+		return false
+	}
+	enabled, _ := a.Extra["openai_passthrough_model_filter"].(bool)
+	return enabled
+}
+
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。
 //
 // 分类型新字段：

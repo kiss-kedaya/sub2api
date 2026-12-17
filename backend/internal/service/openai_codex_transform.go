@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -306,10 +307,10 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	// callers must also keep the guidance in input as developer (notably
 	// Responses JSON object mode), while Chat Completions compatibility can
 	// omit text-only messages after promoting them losslessly.
-	cacheablePrefix := !opts.IsCompact && usesGPT62CodexCachePrefix(normalizedModel)
+	cacheablePrefix := !opts.IsCompact && usesCacheableCodexDeveloperPrefix(normalizedModel)
 	if cacheablePrefix {
 		// Codex needs developer roles, but mirroring input guidance into instructions
-		// makes it an uncached suffix on GPT-6.2 and duplicates the caller's input.
+		// makes it an uncached suffix on GPT-6.2/6.3 and duplicates the caller's input.
 		if input, ok := reqBody["input"].([]any); ok {
 			for _, item := range input {
 				if msg, ok := item.(map[string]any); ok && msg["role"] == "system" {
@@ -371,15 +372,12 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 
 	// 输入过滤之后再看最终历史。compact 的报文形态不动。
 	if cacheablePrefix && !opts.SkipDefaultInstructions && isInstructionsEmpty(reqBody) {
-		previous, _ := reqBody["previous_response_id"].(string)
-		if strings.TrimSpace(previous) == "" {
-			if prependCodexDeveloperPrefix(reqBody, defaultCodexSynthInstructions(normalizedModel)) {
-				result.Modified = true
-			}
+		if prependCodexDeveloperPrefix(reqBody, defaultCodexSynthInstructions(normalizedModel)) {
+			result.Modified = true
 		}
 		// Keep the legacy Codex wire field without sending a second prompt.
-		if _, ok := reqBody["instructions"].(string); !ok {
-			ensureCodexOAuthInstructionsField(reqBody)
+		if existing, ok := reqBody["instructions"].(string); !ok || existing != "" {
+			reqBody["instructions"] = ""
 			result.Modified = true
 		}
 	}
@@ -1530,21 +1528,33 @@ func applyCodexClientMetadata(reqBody map[string]any, account *Account) bool {
 	}
 }
 
-// usesGPT62CodexCachePrefix keys off the outbound model, not the requested alias.
-func usesGPT62CodexCachePrefix(model string) bool {
-	switch canonicalizeOpenAIModelAliasSpelling(model) {
-	case "gpt-6.2", "gpt-6.2-sol", "gpt-6.2-astra":
+// usesCacheableCodexDeveloperPrefix reports models where top-level Responses
+// instructions are appended after input and billed uncached, so reusable
+// system/default guidance belongs in input developer messages.
+func usesCacheableCodexDeveloperPrefix(model string) bool {
+	if openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "" {
 		return true
-	default:
-		return false
 	}
+	return canonicalizeOpenAIModelAliasSpelling(model) == "gpt-6.2"
+}
+
+func firstCodexNonMetadataInputIndex(input []any) int {
+	pos := 0
+	for ; pos < len(input); pos++ {
+		item, _ := input[pos].(map[string]any)
+		if item["type"] != "additional_tools" && item["type"] != responsesConfigurationUpdate {
+			break
+		}
+	}
+	return pos
 }
 
 func hasCodexDeveloperPrefix(input []any, text string) bool {
-	if len(input) == 0 {
+	pos := firstCodexNonMetadataInputIndex(input)
+	if pos >= len(input) {
 		return false
 	}
-	msg, ok := input[0].(map[string]any)
+	msg, ok := input[pos].(map[string]any)
 	if !ok || msg["role"] != "developer" {
 		return false
 	}
@@ -1553,21 +1563,30 @@ func hasCodexDeveloperPrefix(input []any, text string) bool {
 }
 
 func prependCodexDeveloperPrefix(reqBody map[string]any, text string) bool {
-	input, ok := reqBody["input"].([]any)
-	if hasCodexDeveloperPrefix(input, text) {
+	if strings.TrimSpace(firstNonEmptyString(reqBody["previous_response_id"])) != "" {
 		return false
 	}
-	if !ok && reqBody["input"] != nil {
-		return false // Preserve malformed input for the existing validation path.
+	input, ok := reqBody["input"].([]any)
+	if !ok {
+		return false // Preserve malformed or missing input for the existing validation path.
+	}
+	// Keep leading tool declarations and configuration updates in place.
+	// Client developer or system prefixes take precedence over the synthesized
+	// default; role:"system" items are rewritten in place to role:"developer".
+	pos := firstCodexNonMetadataInputIndex(input)
+	if pos == len(input) {
+		return false
+	}
+	first, _ := input[pos].(map[string]any)
+	if first["role"] != "user" {
+		return false
 	}
 	message := map[string]any{
 		"type":    "message",
 		"role":    "developer",
 		"content": []any{map[string]any{"type": "input_text", "text": text}},
 	}
-	prefix := make([]any, 1, len(input)+1)
-	prefix[0] = message
-	reqBody["input"] = append(prefix, input...)
+	reqBody["input"] = slices.Insert(input, pos, any(message))
 	return true
 }
 

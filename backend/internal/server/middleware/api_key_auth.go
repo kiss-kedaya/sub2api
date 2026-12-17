@@ -254,8 +254,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		codexUsageMeRequest := isCodexUsageMeRequest(c.Request.Method, c.Request.URL.Path)
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
-		// generation consumes the key's remaining balance.
-		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || codexUsageMeRequest || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		// generation consumes the key's remaining balance. OpenAI file deletes
+		// similarly allow zero-balance keys to clean up previously uploaded files.
+		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || codexUsageMeRequest || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || isOpenAIFileDeleteRequest(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -590,6 +591,22 @@ func isAsyncImageTaskRead(method, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+}
+
+// isOpenAIFileDeleteRequest reports whether the request deletes a previously
+// uploaded OpenAI file (DELETE /v1/files/:id, /openai/v1/files/:id, or
+// /files/:id), allowing zero-balance keys to clean up stored files.
+func isOpenAIFileDeleteRequest(method, rawPath string) bool {
+	if method != http.MethodDelete {
+		return false
+	}
+	clean := strings.TrimRight(path.Clean(rawPath), "/")
+	for _, prefix := range []string{"/v1/files/", "/openai/v1/files/", "/files/"} {
+		if rest, ok := strings.CutPrefix(clean, prefix); ok && rest != "" && !strings.Contains(rest, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isCodexUsageMeRequest(method, rawPath string) bool {

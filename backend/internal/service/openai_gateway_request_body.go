@@ -1559,6 +1559,153 @@ func stripOpenAIUnhydratableEncryptedContent(reqBody map[string]any) bool {
 	return trimmedReasoning || trimmedParts
 }
 
+// stripOpenAIUnhydratableEncryptedContentForError strips only the upstream-named
+// cmp_* or rs_* item when upstreamMsg identifies it and it is present in input,
+// preserving other healthy encrypted reasoning/compaction items (#9391). When no
+// specific ID is named or the ID is absent (for example already stripped on
+// OAuth), it falls back to stripOpenAIUnhydratableEncryptedContent.
+func stripOpenAIUnhydratableEncryptedContentForError(reqBody map[string]any, upstreamMsg string) bool {
+	if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+		if stripOpenAIEncryptedContentItemByID(reqBody, targetID, false) {
+			return true
+		}
+	}
+	return stripOpenAIUnhydratableEncryptedContent(reqBody)
+}
+
+func stripOpenAIEncryptedContentItemByID(reqBody map[string]any, targetID string, dropReasoningWhole bool) bool {
+	if len(reqBody) == 0 || targetID == "" {
+		return false
+	}
+	inputValue, has := reqBody["input"]
+	if !has {
+		return false
+	}
+	recoveryBudget := newSyntheticCompactionRecoveryBudget()
+	stripOne := func(item any) (next any, changed bool, keep bool) {
+		inputItem, ok := item.(map[string]any)
+		if !ok || strings.TrimSpace(stringValue(inputItem["id"])) != targetID {
+			return item, false, true
+		}
+		if dropReasoningWhole && isOpenAIEncryptedReasoningInputItem(inputItem) {
+			return nil, true, false
+		}
+		nextItem, itemChanged, itemKeep := sanitizeEncryptedReasoningInputItemWithBudget(inputItem, true, recoveryBudget)
+		if itemChanged {
+			return nextItem, true, itemKeep
+		}
+		return trimOpenAIEncryptedContentPartInputItem(inputItem)
+	}
+	switch input := inputValue.(type) {
+	case []any:
+		filtered := input[:0]
+		changed := false
+		for _, item := range input {
+			nextItem, itemChanged, keep := stripOne(item)
+			if itemChanged {
+				changed = true
+			}
+			if !keep {
+				continue
+			}
+			filtered = append(filtered, nextItem)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(reqBody, "input")
+			return true
+		}
+		reqBody["input"] = filtered
+		return true
+	case []map[string]any:
+		filtered := input[:0]
+		changed := false
+		for _, item := range input {
+			nextItem, itemChanged, keep := stripOne(item)
+			if itemChanged {
+				changed = true
+			}
+			if !keep {
+				continue
+			}
+			nextMap, ok := nextItem.(map[string]any)
+			if !ok {
+				filtered = append(filtered, item)
+				continue
+			}
+			filtered = append(filtered, nextMap)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(reqBody, "input")
+			return true
+		}
+		reqBody["input"] = filtered
+		return true
+	case map[string]any:
+		nextItem, changed, keep := stripOne(input)
+		if !changed {
+			return false
+		}
+		if !keep {
+			delete(reqBody, "input")
+			return true
+		}
+		nextMap, ok := nextItem.(map[string]any)
+		if !ok {
+			return false
+		}
+		reqBody["input"] = nextMap
+		return true
+	default:
+		return false
+	}
+}
+
+// sanitizeOpenAIPassthroughInvalidEncryptedRetryBody strips rejected encrypted
+// items for a single same-account passthrough retry: prefers targeted cmp_/rs_
+// removal when upstream names the item (#9391), then drops encrypted reasoning
+// items in full (#9418), and finally strips remaining unhydratable encrypted
+// items (such as unnamed compaction entries).
+func sanitizeOpenAIPassthroughInvalidEncryptedRetryBody(body []byte, upstreamMsg string) ([]byte, bool, error) {
+	if len(body) == 0 || !gjson.GetBytes(body, "input").Exists() {
+		return body, false, nil
+	}
+	if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+		var decoded map[string]any
+		if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+			return body, false, fmt.Errorf("decode passthrough invalid encrypted retry body: %w", err)
+		}
+		if stripOpenAIEncryptedContentItemByID(decoded, targetID, true) {
+			out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+			if marshalErr != nil {
+				return body, false, fmt.Errorf("serialize passthrough invalid encrypted retry body: %w", marshalErr)
+			}
+			return out, true, nil
+		}
+	}
+	sanitized, changed, err := SanitizeOpenAICrossModeFailoverReasoning(body)
+	if err != nil || changed {
+		return sanitized, changed, err
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode passthrough invalid encrypted fallback body: %w", err)
+	}
+	if !stripOpenAIUnhydratableEncryptedContent(decoded) {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize passthrough invalid encrypted fallback body: %w", marshalErr)
+	}
+	return out, true, nil
+}
+
 // SanitizeOpenAIAccountFailoverEncryptedContent derives a failover attempt body
 // for an account that cannot be shown to own the client-supplied encrypted
 // history. It removes only account-bound encrypted payloads: reasoning
@@ -2450,6 +2597,10 @@ func (s *OpenAIGatewayService) replaceModelInResponseBody(body []byte, fromModel
 func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel string) (value string, present bool) {
 	if reqBody == nil {
 		return "", false
+	}
+
+	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
+		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
 	}
 
 	// Primary: reasoning.effort
@@ -3501,24 +3652,33 @@ func isOpenAICodexModel(model string) bool {
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
 func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCandidates ...string) *string {
 	top := RequestBodyTop(c, body)
-	reasoningEffort := strings.TrimSpace(top.Get("reasoning.effort").String())
+	model := firstNonEmpty(modelCandidates...)
+	isGPT63 := func() bool {
+		for _, candidate := range modelCandidates {
+			if openai.GPT63ModelID(candidate) != "" {
+				return true
+			}
+		}
+		return openai.GPT63ModelID(top.Get("model").String()) != ""
+	}
+	_, reasoningEffort := latestResponsesInputEffort(c, body, func(effort string) bool {
+		if _, ok := isRecognizedReasoningEffortEnum(effort); ok {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(effort), "disabled") && isGPT63()
+	})
+	if reasoningEffort == "" {
+		reasoningEffort = strings.TrimSpace(top.Get("reasoning.effort").String())
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(top.Get("reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		if strings.EqualFold(reasoningEffort, "disabled") {
-			for _, candidate := range modelCandidates {
-				if openai.GPT63ModelID(candidate) != "" {
-					persistent := "persistent"
-					return &persistent
-				}
-			}
-			if openai.GPT63ModelID(top.Get("model").String()) != "" {
-				persistent := "persistent"
-				return &persistent
-			}
+		if strings.EqualFold(reasoningEffort, "disabled") && isGPT63() {
+			persistent := "persistent"
+			return &persistent
 		}
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
@@ -3536,7 +3696,110 @@ func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCand
 	return &value
 }
 
+const responsesConfigurationUpdate = "configuration_update"
+
+// JSONMayEscapePlainASCII reports whether raw JSON bytes contain a \u escape
+// that could spell a plain ASCII key or string value without matching literal
+// byte substrings.
+func JSONMayEscapePlainASCII(body []byte) bool {
+	return bytes.Contains(body, []byte(`\u`))
+}
+
+func isGPT63PersistentEffort(model, effort string) bool {
+	return openai.GPT63ModelID(model) != "" && strings.EqualFold(strings.TrimSpace(effort), "disabled")
+}
+
+// recognizedResponsesEffort selects efforts that both policy enforcement and
+// forwarded usage tracking recognize. A trailing unknown configuration_update
+// cannot shadow an earlier recognized effort, while requested usage keeps the
+// raw client choice.
+func recognizedResponsesEffort(model string) func(string) bool {
+	return func(effort string) bool {
+		if _, ok := isRecognizedReasoningEffortEnum(effort); ok {
+			return true
+		}
+		return isGPT63PersistentEffort(model, effort)
+	}
+}
+
+// latestResponsesInputEffort returns the index and effort of the last
+// input[].type=="configuration_update" entry whose reasoning.effort satisfies
+// accept (or any non-empty effort when accept is nil).
+//
+// Responses clients can pin top-level reasoning.effort for prompt caching while
+// appending per-turn configuration_update items to input[]. Returning the index
+// lets policy rewrite only the active update without mutating cached prefixes.
+func latestResponsesInputEffort(c *gin.Context, body []byte, accept func(string) bool) (int, string) {
+	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
+		return -1, ""
+	}
+	input := RequestBodyTop(c, body).Get("input")
+	if !input.IsArray() {
+		return -1, ""
+	}
+	idx, lastIdx := 0, -1
+	var latest string
+	input.ForEach(func(_, item gjson.Result) bool {
+		if typ := item.Get("type"); typ.Type == gjson.String && typ.Str == responsesConfigurationUpdate {
+			if field := item.Get("reasoning.effort"); field.Type == gjson.String {
+				if effort := strings.TrimSpace(field.Str); effort != "" && (accept == nil || accept(effort)) {
+					lastIdx, latest = idx, effort
+				}
+			}
+		}
+		idx++
+		return true
+	})
+	return lastIdx, latest
+}
+
+func latestResponsesInputEffortFromMap(reqBody map[string]any, accept func(string) bool) string {
+	items, _ := reqBody["input"].([]any)
+	for i := len(items) - 1; i >= 0; i-- {
+		item, _ := items[i].(map[string]any)
+		if item["type"] != responsesConfigurationUpdate {
+			continue
+		}
+		reasoning, _ := item["reasoning"].(map[string]any)
+		raw, _ := reasoning["effort"].(string)
+		if effort := strings.TrimSpace(raw); effort != "" && (accept == nil || accept(effort)) {
+			return effort
+		}
+	}
+	return ""
+}
+
+func requestedReasoningEffortCanonical(raw string, bodyModel func() string, modelCandidates ...string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.EqualFold(trimmed, "disabled") {
+		for _, candidate := range modelCandidates {
+			if isGPT63PersistentEffort(candidate, trimmed) {
+				persistent := "persistent"
+				return &persistent
+			}
+		}
+		if bodyModel != nil && isGPT63PersistentEffort(bodyModel(), trimmed) {
+			persistent := "persistent"
+			return &persistent
+		}
+	}
+	canonical := NormalizeMaxReasoningEffort(trimmed)
+	if canonical == "" {
+		return nil
+	}
+	return &canonical
+}
+
 func explicitRequestedReasoningEffortFromBody(c *gin.Context, body []byte) string {
+	if _, latest := latestResponsesInputEffort(c, body, nil); latest != "" {
+		if strings.EqualFold(latest, "disabled") && openai.GPT63ModelID(RequestBodyTop(c, body).Get("model").String()) != "" {
+			return "persistent"
+		}
+		return latest
+	}
 	// Each gjson.GetBytes call is a full body rescan, and the misses below are
 	// the common case. Skip a probe when its key text cannot appear in the body;
 	// escaped keys ("\u0072easoning") must still work, so a body containing any
@@ -3580,11 +3843,7 @@ var reasoningEffortProbes = []reasoningEffortProbe{
 // later persist "xhigh".
 func CanonicalRequestedReasoningEffort(c *gin.Context, body []byte, modelCandidates ...string) *string {
 	if raw := explicitRequestedReasoningEffortFromBody(c, body); raw != "" {
-		canonical := NormalizeMaxReasoningEffort(raw)
-		if canonical == "" {
-			return nil
-		}
-		return &canonical
+		return requestedReasoningEffortCanonical(raw, func() string { return RequestBodyTop(c, body).Get("model").String() }, modelCandidates...)
 	}
 	for _, model := range modelCandidates {
 		if value := canonicalReasoningEffortFromModelSuffix(model); value != "" {
@@ -4460,10 +4719,12 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 	if reqBody == nil {
 		return CanonicalRequestedReasoningEffort(nil, nil, modelCandidates...)
 	}
-	raw := ""
-	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
-		if effort, ok := reasoning["effort"].(string); ok {
-			raw = strings.TrimSpace(effort)
+	raw := latestResponsesInputEffortFromMap(reqBody, nil)
+	if raw == "" {
+		if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
+			if effort, ok := reasoning["effort"].(string); ok {
+				raw = strings.TrimSpace(effort)
+			}
 		}
 	}
 	if raw == "" {
@@ -4472,11 +4733,18 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 		}
 	}
 	if raw != "" {
-		canonical := NormalizeMaxReasoningEffort(raw)
-		if canonical == "" {
-			return nil
+		return requestedReasoningEffortCanonical(raw, func() string {
+			model, _ := reqBody["model"].(string)
+			return model
+		}, modelCandidates...)
+	}
+	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
+		if exp, ok := reasoning["experimental"].(map[string]any); ok {
+			if persistentVal, exists := exp["persistent"]; exists && persistentVal != nil {
+				persistent := "persistent"
+				return &persistent
+			}
 		}
-		return &canonical
 	}
 	return CanonicalRequestedReasoningEffort(nil, nil, modelCandidates...)
 }

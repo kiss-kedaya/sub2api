@@ -525,6 +525,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	if platform == service.PlatformGemini {
 		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, hasBoundSession, requestBodyLen)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 
 		// 单账号分组提前设置 SingleAccountRetry 标记，让 Service 层首次 503 就不设模型限流标记。
 		// 避免单账号分组收到 503 (MODEL_CAPACITY_EXHAUSTED) 时设 29s 限流，导致后续请求连续快速失败。
@@ -806,7 +807,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					partial.ReasoningEffort = service.DefaultEffortForThinkingEnabled(protocolModel)
 				}
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 				sessionID := service.ExtractClientSessionID(c)
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
@@ -968,6 +969,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}()
 
 	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, hasBoundSession, requestBodyLen)
+	fs.SetBoundAccountID(sessionBoundAccountID)
 	for {
 		retryWithFallback := false
 
@@ -1284,7 +1286,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if fs.ForceCacheBillingFor(account.ID) {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			if channelMapping.Mapped {
@@ -1358,7 +1360,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 				// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				sessionID := service.ExtractClientSessionID(c)
 				// worker 在请求结束后才跑：闭包里不能再带着 gin.Context（它连着整份请求体）。

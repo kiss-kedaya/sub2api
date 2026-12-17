@@ -721,7 +721,10 @@ func (s *AccountTestService) probeOpenAIMultimodalSupportOnce(ctx context.Contex
 			} else {
 				req.Header.Set("Accept", "application/json")
 			}
-			applyOpenAICodexProbeHeaders(req.Header)
+			// No synthetic Codex identity on plain API Key multimodal probes:
+			// official Keys backed by ChatGPT subscription API-credit promos
+			// reject Codex-identified requests with
+			// codex_byok_restricted_by_api_credit_promo (#9506).
 		}
 		credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 		return req, nil

@@ -41,6 +41,83 @@ func openAIEncryptedLineageItemType(itemType string) bool {
 	}
 }
 
+func isOpenAIEncryptedItemIDChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') ||
+		(ch >= 'A' && ch <= 'Z') ||
+		(ch >= '0' && ch <= '9') ||
+		ch == '_' || ch == '-'
+}
+
+// extractOpenAIInvalidEncryptedItemID extracts an upstream-named cmp_* or rs_*
+// item identifier from an invalid_encrypted_content error message (for example
+// "The encrypted content for item cmp_xxx could not be verified."). Returns ""
+// when no specific item ID is named.
+func extractOpenAIInvalidEncryptedItemID(msg string) string {
+	for i := 0; i < len(msg); i++ {
+		if i > 0 && isOpenAIEncryptedItemIDChar(msg[i-1]) {
+			continue
+		}
+		var prefixLen int
+		switch {
+		case strings.HasPrefix(msg[i:], "cmp_"):
+			prefixLen = 4
+		case strings.HasPrefix(msg[i:], "rs_"):
+			prefixLen = 3
+		default:
+			continue
+		}
+		j := i + prefixLen
+		for j < len(msg) && isOpenAIEncryptedItemIDChar(msg[j]) {
+			j++
+		}
+		if j > i+prefixLen {
+			return msg[i:j]
+		}
+	}
+	return ""
+}
+
+// collectOpenAIEncryptedContentDigestsForErrorRaw collects encrypted_content
+// digests to poison in session lineage. When upstreamMsg names a specific
+// cmp_* or rs_* item ID present in payload, only that item's digest is marked
+// so healthy encrypted items in the same turn stay intact (#9391); otherwise
+// falls back to collecting all encrypted items in input.
+func collectOpenAIEncryptedContentDigestsForErrorRaw(payload []byte, upstreamMsg string) []string {
+	if len(payload) == 0 {
+		return nil
+	}
+	if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+		input := gjson.Get(openAIWSPayloadStringView(payload), "input")
+		if input.Exists() {
+			var targeted []string
+			checkItem := func(item gjson.Result) {
+				if strings.TrimSpace(item.Get("id").String()) != targetID {
+					return
+				}
+				if !openAIEncryptedLineageItemType(item.Get("type").String()) {
+					return
+				}
+				encrypted := item.Get("encrypted_content")
+				if encrypted.Type == gjson.String && encrypted.String() != "" {
+					targeted = append(targeted, openAIEncryptedContentDigest(encrypted.String()))
+				}
+			}
+			if input.IsArray() {
+				input.ForEach(func(_, item gjson.Result) bool {
+					checkItem(item)
+					return true
+				})
+			} else if input.IsObject() {
+				checkItem(input)
+			}
+			if len(targeted) > 0 {
+				return targeted
+			}
+		}
+	}
+	return collectOpenAIEncryptedContentDigestsRaw(payload)
+}
+
 // collectOpenAIEncryptedContentDigestsRaw 收集 input 中 lineage 覆盖类型所携
 // 密文的摘要。payload 须遵守 replay 所有权不变式（零拷贝视图解析）。
 func collectOpenAIEncryptedContentDigestsRaw(payload []byte) []string {
@@ -308,8 +385,13 @@ func (s *OpenAIGatewayService) markOpenAIWSInvalidEncryptedContentLineageFromPay
 	logKey string,
 	accountID int64,
 	turn int,
+	upstreamMsg ...string,
 ) {
-	digests := collectOpenAIEncryptedContentDigestsRaw(payload)
+	msg := ""
+	if len(upstreamMsg) > 0 {
+		msg = upstreamMsg[0]
+	}
+	digests := collectOpenAIEncryptedContentDigestsForErrorRaw(payload, msg)
 	if len(digests) == 0 {
 		return
 	}
