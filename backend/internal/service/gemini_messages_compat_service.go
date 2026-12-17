@@ -3315,7 +3315,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 			break
 		}
 	}
-	return mergeCollectedTextParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts), usage, stats, nil
+	return mergeCollectedTextParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts), usage, stats, nil
 }
 
 type geminiCollectTailMeta struct {

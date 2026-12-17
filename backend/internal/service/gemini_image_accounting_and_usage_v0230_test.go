@@ -199,7 +199,11 @@ func TestCollectGeminiSSE_RetainsImageChunkOverTrailingText(t *testing.T) {
 		um, ok := collected["usageMetadata"].(map[string]any)
 		require.True(t, ok)
 		require.EqualValues(t, 1300, um["candidatesTokenCount"])
-		cand0 := collected["candidates"].([]any)[0].(map[string]any)
+		cands, ok := collected["candidates"].([]any)
+		require.True(t, ok)
+		require.NotEmpty(t, cands)
+		cand0, ok := cands[0].(map[string]any)
+		require.True(t, ok)
 		require.Equal(t, "STOP", cand0["finishReason"])
 		require.NotNil(t, cand0["safetyRatings"])
 	})
@@ -365,12 +369,19 @@ func TestRecordUsage_MarksPricingIncompleteWhenTokenBilledImageMissingTokens(t *
 
 	t.Run("explicit free model does not flag DiagFlagPricingIncomplete", func(t *testing.T) {
 		usageRepo.lastLog = nil
-		freeSvc := *svc
-		freeSvc.settingService = NewSettingService(&gatewayTTLSettingRepo{
-			data: map[string]string{
-				SettingKeyBillingPricingGuardSettings: `{"mode":"allow_warn","free_models":["` + model + `"]}`,
-			},
-		}, nil)
+		freeSvc := &GatewayService{
+			cfg:             svc.cfg,
+			billingService:  billingSvc,
+			channelService:  chSvc,
+			resolver:        resolver,
+			usageLogRepo:    usageRepo,
+			deferredService: &DeferredService{},
+			settingService: NewSettingService(&gatewayTTLSettingRepo{
+				data: map[string]string{
+					SettingKeyBillingPricingGuardSettings: `{"mode":"allow_warn","free_models":["` + model + `"]}`,
+				},
+			}, nil),
+		}
 		err := freeSvc.RecordUsage(context.Background(), &RecordUsageInput{
 			Result: &ForwardResult{
 				RequestID:     "req-explicit-free-img",
