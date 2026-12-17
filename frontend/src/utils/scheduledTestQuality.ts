@@ -52,7 +52,7 @@ export function completeProbeConfig(config?: Partial<ChanshuiQualityConfig>): Ch
     const { pattern, ...rest } = probe
     const match = rest.match || 'equals'
     let expect = rest.expect ?? ''
-    if (match === 'regex' && pattern && (!expect || expect === 'regex')) expect = pattern
+    if (match === 'regex' && pattern) expect = pattern
     return {
       ...rest,
       match,

@@ -305,10 +305,16 @@ func extractProbeResponsesOutput(value any) string {
 	var b strings.Builder
 	for _, item := range items {
 		o := chanshui.Object(item)
+		if itemType, _ := o["type"].(string); itemType == "reasoning" {
+			continue
+		}
 		if content, ok := o["content"]; ok {
 			parts, _ := content.([]any)
 			for _, part := range parts {
 				p := chanshui.Object(part)
+				if partType, _ := p["type"].(string); partType == "reasoning_text" {
+					continue
+				}
 				text, _ := p["text"].(string)
 				if text == "" {
 					text, _ = p["output_text"].(string)

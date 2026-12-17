@@ -151,6 +151,8 @@ describe('custom text probe configuration', () => {
     expect(cfg.probes?.[0].critical).toBe(true)
     expect(cfg.probes?.[0].max_output_tokens).toBe(16)
     expect(cfg.stop_condition?.rules).toEqual([{ type: 'probe_failed', min_failed: 1 }])
+    const explicit = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'True', pattern: 'tibo', match: 'regex' }] })
+    expect(explicit.probes?.[0].expect).toBe('tibo')
   })
 
   it('edits probe stop condition failure thresholds', async () => {

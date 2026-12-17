@@ -136,6 +136,29 @@ func TestProbePlanMapsModelAndTreatsEmptyResponsesAsErrors(t *testing.T) {
 	})
 }
 
+type probeCtxCheckingResultRepo struct {
+	*scheduledQualityResultRepo
+	createCtxErr error
+}
+
+func (r *probeCtxCheckingResultRepo) Create(ctx context.Context, result *ScheduledTestResult) (*ScheduledTestResult, error) {
+	r.createCtxErr = ctx.Err()
+	return r.scheduledQualityResultRepo.Create(ctx, result)
+}
+
+func TestCompletePlanRunPersistsWithExpiredSchedulingContext(t *testing.T) {
+	runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+		return chanshuiTestResponse(200, `{"choices":[{"message":{"content":"True"},"finish_reason":"stop"}]}`), nil
+	}))
+	checkRepo := &probeCtxCheckingResultRepo{scheduledQualityResultRepo: results}
+	runner.scheduledSvc = NewScheduledTestService(runner.planRepo, checkRepo)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runner.completePlanRun(ctx, plan, &ScheduledTestResult{Status: "unknown", ErrorMessage: "timeout"})
+	require.NoError(t, checkRepo.createCtxErr)
+	require.Len(t, results.results, 1)
+}
+
 func TestProbePlanSupportsAnthropicAndResponsesProtocols(t *testing.T) {
 	t.Run("anthropic protocol", func(t *testing.T) {
 		runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -167,6 +190,19 @@ func TestProbePlanSupportsAnthropicAndResponsesProtocols(t *testing.T) {
 		runner.runOnePlan(context.Background(), plan)
 		require.Len(t, results.results, 1)
 		require.Equal(t, "audit_pass", results.results[0].Status)
+	})
+
+	t.Run("responses ignores reasoning text", func(t *testing.T) {
+		runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, "/v1/responses", req.URL.Path)
+			return chanshuiTestResponse(200, `{"status":"completed","output":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"Let me think."}]},{"type":"message","content":[{"type":"output_text","text":"True"}]}]}`), nil
+		}))
+		plan.QualityConfig.Protocol = "openai"
+		plan.QualityConfig.Probes[0] = TextProbe{ID: "tibo", Prompt: "Return True or False.", Expect: "True", Match: "equals", MaxOutputTokens: 16}
+		runner.runOnePlan(context.Background(), plan)
+		require.Len(t, results.results, 1)
+		require.Equal(t, "audit_pass", results.results[0].Status)
+		require.NotContains(t, results.results[0].ResponseText, "Let me think.")
 	})
 }
 
