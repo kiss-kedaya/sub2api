@@ -200,6 +200,8 @@ type modelPlazaOfficialPricing struct {
 	Intervals []userPricingIntervalDTO `json:"intervals,omitempty"`
 	// Custom 为 true 表示起步价来自分组自定义价卡，而不是官方目录价。
 	Custom bool `json:"custom,omitempty"`
+	// PricingCurrency 参考价展示币种（"CNY" 或 "USD"）。
+	PricingCurrency string `json:"pricing_currency,omitempty"`
 }
 
 // modelPlazaTimePricingPeriod 分时倍率时段（配置时区当天 [start, end)）。
@@ -223,6 +225,8 @@ type modelPlazaModel struct {
 	Platform        string                     `json:"platform"`
 	Pricing         *userSupportedModelPricing `json:"pricing"`
 	OfficialPricing *modelPlazaOfficialPricing `json:"official_pricing"`
+	// PricingCurrency 展示币种："CNY"（国产人民币 1:1 直扣）或 "USD"。
+	PricingCurrency string `json:"pricing_currency,omitempty"`
 	// LongContextBasis 多档时的计价基准："whole_request"（整单按档）| "marginal"（仅超出部分）。
 	LongContextBasis string `json:"long_context_basis,omitempty"`
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
@@ -271,6 +275,7 @@ type modelPlazaGroup struct {
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
 	WalletMode                string            `json:"wallet_mode,omitempty"`
 	SortOrder                 *int              `json:"sort_order,omitempty"`
+	PricingCurrency           string            `json:"pricing_currency,omitempty"`
 	Models                    []modelPlazaModel `json:"models"`
 	// QualityStatus 分组降智检测状态：healthy（近 1h 探测正常）/ suspect（降智占比≥50%）/
 	// unknown（未开启检测或无数据）；未开启检测的分组省略。
@@ -670,18 +675,41 @@ func filterPlazaVisibleGroups(
 // toModelPlazaGroupDTO 将 service 层广场分组映射为白名单 DTO,并合并用户专属倍率。
 func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qualityStatuses map[int64]*service.GroupQualityStatus) modelPlazaGroup {
 	models := make([]modelPlazaModel, 0, len(g.Models))
+	hasPriced := false
+	allModelsCNY := true
 	for i := range g.Models {
 		m := &g.Models[i]
+		pricingDTO := toUserPricing(m.Pricing)
+		modelCurrency := service.NormalizeDisplayPricingCurrency(m.PricingCurrency)
+		if modelCurrency != service.PricingCurrencyCNY && m.Pricing != nil {
+			modelCurrency = m.Pricing.DisplayPricingCurrency()
+		}
+		if pricingDTO != nil {
+			pricingDTO.PricingCurrency = modelCurrency
+			hasPriced = true
+			if modelCurrency != service.PricingCurrencyCNY {
+				allModelsCNY = false
+			}
+		}
 		dto := modelPlazaModel{
 			Name:             m.Name,
 			Platform:         m.Platform,
-			Pricing:          toUserPricing(m.Pricing),
+			Pricing:          pricingDTO,
 			OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
+			PricingCurrency:  modelCurrency,
 			LongContextBasis: string(m.LongContextBasis),
 			TimePricing:      toModelPlazaTimePricing(m.TimePricing),
 		}
 		applyPlazaModelMetadata(&dto, m.Metadata)
 		models = append(models, dto)
+	}
+	groupCurrency := service.PricingCurrencyUSD
+	if hasPriced {
+		if allModelsCNY {
+			groupCurrency = service.PricingCurrencyCNY
+		}
+	} else if g.PricingCurrency != "" {
+		groupCurrency = service.NormalizeDisplayPricingCurrency(g.PricingCurrency)
 	}
 	walletMode := ""
 	isSelfOp := g.IsSelfOperated || (g.SubsiteID != nil && *g.SubsiteID > 0)
@@ -708,6 +736,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		ToolRateMultiplier:        g.ToolRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		WalletMode:                walletMode,
+		PricingCurrency:           groupCurrency,
 		Models:                    models,
 	}
 	if g.HasCustomSortOrder {
@@ -775,5 +804,6 @@ func toModelPlazaOfficialPricing(p *service.PlazaOfficialPricing) *modelPlazaOff
 		PerRequestPrice:    p.PerRequestPrice,
 		Intervals:          toUserPricingIntervals(p.Intervals),
 		Custom:             p.Custom,
+		PricingCurrency:    service.NormalizeDisplayPricingCurrency(p.PricingCurrency),
 	}
 }

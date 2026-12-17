@@ -738,4 +738,145 @@ func TestFillChannelGlobalPricingFallback_PrefersDomesticDefault(t *testing.T) {
 	require.NotNil(t, models[0].Pricing.InputPrice)
 	require.InDelta(t, 2.0e-6, *models[0].Pricing.InputPrice, 1e-12)
 	require.NotNil(t, models[0].Pricing.TimePricing)
+	require.Equal(t, PricingCurrencyCNY, models[0].Pricing.DisplayPricingCurrency())
+}
+
+func TestCreateChannel_DomesticDefaultCNYExchangeRateOneAndLegacyCompat(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(77)
+
+	grpRepo := newR1R2GroupRepo()
+	grpRepo.groups[1] = &Group{ID: 1, Name: "Main-DS", Platform: PlatformDeepseek, Status: StatusActive}
+	grpRepo.groups[2] = &Group{ID: 2, Name: "Main-OpenAI", Platform: PlatformOpenAI, Status: StatusActive}
+	grpRepo.groups[3] = &Group{ID: 3, Name: "Main-GLM", Platform: PlatformZhipu, Status: StatusActive}
+	grpRepo.groups[4] = &Group{ID: 4, Name: "Main-DS-ExplicitFX", Platform: PlatformDeepseek, Status: StatusActive}
+	grpRepo.groups[5] = &Group{ID: 5, Name: "Main-OpenAI-CNY", Platform: PlatformOpenAI, Status: StatusActive}
+	grpRepo.groups[101] = &Group{ID: 101, Name: "SubA-DS", Platform: PlatformDeepseek, Status: StatusActive, SubsiteID: &subA}
+	grpRepo.groups[102] = &Group{ID: 102, Name: "SubA-OpenAI", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subA}
+	grpRepo.groups[103] = &Group{ID: 103, Name: "SubA-DS-FX", Platform: PlatformDeepseek, Status: StatusActive, SubsiteID: &subA}
+
+	chRepo := newM2ScopedChannelRepo()
+	svc := NewChannelService(chRepo, grpRepo, nil, nil, nil)
+
+	// 1. New domestic default channel with omitted exchange rate persists 1.0 (1:1 RMB, no USD conversion).
+	chNewDS, err := svc.Create(ctx, &CreateChannelInput{
+		Name:                          "new-ds-default",
+		GroupIDs:                      []int64{1},
+		DomesticDefaultPricingEnabled: true,
+		DomesticOfficialPeakEnabled:   true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, chNewDS.DomesticCNYExchangeRate)
+	require.InDelta(t, NewDomesticChannelCNYExchangeRate, *chNewDS.DomesticCNYExchangeRate, 1e-12)
+
+	// 2. New channel bound to domestic platform group (even without toggle) defaults rate to 1.0.
+	chNewGLM, err := svc.Create(ctx, &CreateChannelInput{
+		Name:     "new-glm-group",
+		GroupIDs: []int64{3},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, chNewGLM.DomesticCNYExchangeRate)
+	require.InDelta(t, 1.0, *chNewGLM.DomesticCNYExchangeRate, 1e-12)
+
+	// 3. New channel with explicit CNY pricing rule on OpenAI platform defaults rate to 1.0.
+	inCNY := 2.0e-6
+	chOpenAICNY, err := svc.Create(ctx, &CreateChannelInput{
+		Name:     "new-openai-cny",
+		GroupIDs: []int64{5},
+		ModelPricing: []ChannelModelPricing{{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"qwen3-max"},
+			BillingMode:     BillingModeToken,
+			PricingCurrency: PricingCurrencyCNY,
+			InputPrice:      &inCNY,
+		}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, chOpenAICNY.DomesticCNYExchangeRate)
+	require.InDelta(t, 1.0, *chOpenAICNY.DomesticCNYExchangeRate, 1e-12)
+
+	// 4. Explicit custom exchange rate (e.g. 7.14) on new domestic channel is respected verbatim.
+	explicitRate := 7.14
+	chExplicitFX, err := svc.Create(ctx, &CreateChannelInput{
+		Name:                          "new-ds-explicit-714",
+		GroupIDs:                      []int64{4},
+		DomesticDefaultPricingEnabled: true,
+		DomesticCNYExchangeRate:       &explicitRate,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, chExplicitFX.DomesticCNYExchangeRate)
+	require.InDelta(t, 7.14, *chExplicitFX.DomesticCNYExchangeRate, 1e-12)
+
+	// 5. Pure USD non-domestic channel leaves DomesticCNYExchangeRate nil.
+	inUSD := 3.0e-6
+	chUSD, err := svc.Create(ctx, &CreateChannelInput{
+		Name:     "new-openai-usd",
+		GroupIDs: []int64{2},
+		ModelPricing: []ChannelModelPricing{{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"gpt-5.4"},
+			BillingMode:     BillingModeToken,
+			PricingCurrency: PricingCurrencyUSD,
+			InputPrice:      &inUSD,
+		}},
+	})
+	require.NoError(t, err)
+	require.Nil(t, chUSD.DomesticCNYExchangeRate)
+
+	// 6. Subsite self-operated domestic channel follows the exact same 1.0 default & explicit override contract.
+	subDS, err := svc.CreateForSubsite(ctx, subA, &CreateChannelInput{
+		Name:                          "sub-ds-default",
+		GroupIDs:                      []int64{101},
+		DomesticDefaultPricingEnabled: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, subDS.DomesticCNYExchangeRate)
+	require.InDelta(t, 1.0, *subDS.DomesticCNYExchangeRate, 1e-12)
+
+	subDSFX, err := svc.CreateForSubsite(ctx, subA, &CreateChannelInput{
+		Name:                          "sub-ds-714",
+		GroupIDs:                      []int64{103},
+		DomesticDefaultPricingEnabled: true,
+		DomesticCNYExchangeRate:       &explicitRate,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, subDSFX.DomesticCNYExchangeRate)
+	require.InDelta(t, 7.14, *subDSFX.DomesticCNYExchangeRate, 1e-12)
+
+	subUSD, err := svc.CreateForSubsite(ctx, subA, &CreateChannelInput{
+		Name:     "sub-openai-usd",
+		GroupIDs: []int64{102},
+	})
+	require.NoError(t, err)
+	require.Nil(t, subUSD.DomesticCNYExchangeRate)
+
+	// 7. Existing legacy channel with NULL domestic_cny_exchange_rate MUST keep 7.14 billing
+	// on lookup, partial update, and duplicate (zero billing jump for production rows).
+	legacyCh := &Channel{
+		Name:                          "legacy-null-ds",
+		Status:                        StatusActive,
+		DomesticDefaultPricingEnabled: true,
+		DomesticCNYExchangeRate:       nil,
+	}
+	require.NoError(t, chRepo.Create(ctx, legacyCh))
+	require.Nil(t, legacyCh.DomesticCNYExchangeRate)
+
+	// Legacy lookup divides ¥2/M by 7.14 instead of 1.0.
+	_, legacyCS, _, legacyGID := newDomesticPricingTestHarness(t, *legacyCh, PlatformDeepseek)
+	legacyPricing := legacyCS.GetChannelModelPricing(ctx, legacyGID, "deepseek-v4.1-flash")
+	require.NotNil(t, legacyPricing)
+	require.InDelta(t, ConvertCNYAmountToBalance(2.0e-6, DefaultDomesticCNYExchangeRate), *legacyPricing.InputPrice, 1e-12)
+	require.Equal(t, PricingCurrencyUSD, legacyPricing.DisplayPricingCurrency())
+
+	// Partial update of legacy channel preserves NULL rate.
+	updatedLegacy, err := svc.Update(ctx, legacyCh.ID, &UpdateChannelInput{
+		Name: "legacy-null-ds-renamed",
+	})
+	require.NoError(t, err)
+	require.Nil(t, updatedLegacy.DomesticCNYExchangeRate)
+
+	// Duplicating legacy channel preserves NULL rate.
+	dupLegacy, err := svc.DuplicateChannel(ctx, legacyCh.ID, nil, "legacy-null-ds-copy")
+	require.NoError(t, err)
+	require.Nil(t, dupLegacy.DomesticCNYExchangeRate)
 }

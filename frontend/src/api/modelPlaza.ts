@@ -24,6 +24,8 @@ export interface PlazaOfficialPricing {
   intervals?: UserPricingInterval[]
   /** true 表示起步价来自该分组的自定义价卡，而不是官方目录价。 */
   custom?: boolean
+  /** 参考价展示币种（'CNY' 表示人民币 1:1 直扣，其余为 'USD'）。 */
+  pricing_currency?: 'USD' | 'CNY'
 }
 
 /**
@@ -55,6 +57,8 @@ export interface PlazaModel {
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
   pricing: UserSupportedModelPricing | null
   official_pricing: PlazaOfficialPricing | null
+  /** 展示币种：'CNY'（国产人民币 1:1 直扣）或 'USD'。 */
+  pricing_currency?: 'USD' | 'CNY'
   /** 仅多档模型返回。 */
   long_context_basis?: PlazaLongContextBasis
   /** 仅配置了分时倍率的模型返回。 */
@@ -108,6 +112,8 @@ export interface ModelPlazaGroup {
   long_context_pricing_enabled: boolean
   wallet_mode?: 'bonus_only' | null
   sort_order?: number
+  /** 分组统一展示币种：全组模型均按人民币 1:1 直扣时为 'CNY'，否则为 'USD'。 */
+  pricing_currency?: 'USD' | 'CNY'
   models: PlazaModel[]
   /** 降智检测状态；未开启检测的分组省略。'healthy' | 'suspect' */
   quality_status?: 'healthy' | 'suspect'

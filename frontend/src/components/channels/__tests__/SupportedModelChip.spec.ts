@@ -61,4 +61,34 @@ describe('SupportedModelChip', () => {
     expect(document.body.textContent).toContain('$20 / $75')
     wrapper.unmount()
   })
+
+  it('pricing_currency 为 CNY 时渲染 ¥ 符号', async () => {
+    const wrapper = mountWithApp({
+      model: {
+        name: 'deepseek-v4.1-flash',
+        platform: 'deepseek',
+        pricing: {
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          input_price: 2e-6,
+          output_price: 8e-6,
+          cache_write_price: null,
+          cache_read_price: 0.04e-6,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: []
+        }
+      },
+      showPlatform: false
+    })
+
+    const trigger = wrapper.find('[tabindex="0"]')
+    await trigger.trigger('focus')
+    await nextTick()
+
+    expect(document.body.textContent).toContain('¥2')
+    expect(document.body.textContent).toContain('¥8')
+    wrapper.unmount()
+  })
 })

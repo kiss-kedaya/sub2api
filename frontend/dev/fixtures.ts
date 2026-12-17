@@ -658,8 +658,8 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
       { name: 'grok-4.6', input: 3, output: 15 },
     ],
     deepseek: [
-      { name: 'deepseek-v4.1-flash', input: 0.27, output: 1.1 },
-      { name: 'deepseek-v4-pro', input: 0.55, output: 2.2 },
+      { name: 'deepseek-v4.1-flash', input: 2, output: 8 },
+      { name: 'deepseek-v4-pro', input: 9, output: 27 },
     ],
     kimi: [
       { name: 'kimi-k3.1-pro', input: 0.6, output: 2.5 },
@@ -688,23 +688,32 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
       tool_rate_independent: false,
       tool_rate_multiplier: 1,
       long_context_pricing_enabled: index !== 4,
+      pricing_currency: (group.platform === 'deepseek' ? 'CNY' : 'USD') as 'CNY' | 'USD',
       models: [
-        ...(plazaCatalog[group.platform] ?? []).map(model => ({
-          name: model.name,
-          platform: group.platform,
-          pricing: plazaTokenPricing(model.input, model.output),
-          official_pricing: {
-            input_price: model.input / 1_000_000,
-            output_price: model.output / 1_000_000,
-            cache_write_price: model.input / 1_000_000 * 1.25,
-            cache_write_1h_price: model.input / 1_000_000 * 2,
-            cache_read_price: model.input / 1_000_000 * 0.1,
-            intervals: index === 4 ? [
-              { min_tokens: 0, max_tokens: 128000, tier_label: '128k', input_price: model.input / 1_000_000, output_price: model.output / 1_000_000, cache_write_price: null, cache_read_price: null, per_request_price: null },
-              { min_tokens: 128000, max_tokens: null, tier_label: '256k', input_price: model.input / 1_000_000 * 2, output_price: model.output / 1_000_000 * 2, cache_write_price: null, cache_read_price: null, per_request_price: null },
-            ] : undefined,
-          },
-        })),
+        ...(plazaCatalog[group.platform] ?? []).map(model => {
+          const currency: 'CNY' | 'USD' = group.platform === 'deepseek' ? 'CNY' : 'USD'
+          return {
+            name: model.name,
+            platform: group.platform,
+            pricing_currency: currency,
+            pricing: {
+              ...plazaTokenPricing(model.input, model.output),
+              pricing_currency: currency,
+            },
+            official_pricing: {
+              input_price: model.input / 1_000_000,
+              output_price: model.output / 1_000_000,
+              cache_write_price: model.input / 1_000_000 * 1.25,
+              cache_write_1h_price: model.input / 1_000_000 * 2,
+              cache_read_price: model.input / 1_000_000 * 0.1,
+              pricing_currency: currency,
+              intervals: index === 4 ? [
+                { min_tokens: 0, max_tokens: 128000, tier_label: '128k', input_price: model.input / 1_000_000, output_price: model.output / 1_000_000, cache_write_price: null, cache_read_price: null, per_request_price: null },
+                { min_tokens: 128000, max_tokens: null, tier_label: '256k', input_price: model.input / 1_000_000 * 2, output_price: model.output / 1_000_000 * 2, cache_write_price: null, cache_read_price: null, per_request_price: null },
+              ] : undefined,
+            },
+          }
+        }),
         ...(group.platform === 'openai' ? [{
           name: 'doubao-seedance-2.5',
           platform: 'openai',
@@ -750,8 +759,10 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
         ].map(tool => ({
           name: tool.name,
           platform: 'deepseek',
+          pricing_currency: 'CNY' as const,
           pricing: {
             billing_mode: 'per_request' as const,
+            pricing_currency: 'CNY' as const,
             input_price: null,
             output_price: null,
             cache_write_price: null,
@@ -767,6 +778,7 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
             cache_write_price: null,
             cache_read_price: null,
             per_request_price: tool.unitPrice,
+            pricing_currency: 'CNY' as const,
           },
         })) : []),
       ],

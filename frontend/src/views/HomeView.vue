@@ -1085,13 +1085,18 @@ interface HomePricingRow {
   outputPerMillion: string
 }
 
-function formatMillionPrice(perToken: number | null | undefined, multiplier: number): string {
+function formatMillionPrice(
+  perToken: number | null | undefined,
+  multiplier: number,
+  currency?: 'USD' | 'CNY',
+): string {
   if (perToken == null || !Number.isFinite(perToken) || perToken < 0) return '—'
+  const sym = currency === 'CNY' ? '¥' : '$'
   const perMillion = perToken * 1_000_000 * multiplier
-  if (perMillion === 0) return '$0.00'
-  if (perMillion >= 0.1) return `$${perMillion.toFixed(2)}`
-  if (perMillion >= 0.01) return `$${perMillion.toFixed(3).replace(/0$/, '')}`
-  return `$${perMillion.toFixed(4).replace(/0+$/, '').replace(/\.$/, '.00')}`
+  if (perMillion === 0) return `${sym}0.00`
+  if (perMillion >= 0.1) return `${sym}${perMillion.toFixed(2)}`
+  if (perMillion >= 0.01) return `${sym}${perMillion.toFixed(3).replace(/0$/, '')}`
+  return `${sym}${perMillion.toFixed(4).replace(/0+$/, '').replace(/\.$/, '.00')}`
 }
 
 function resolvePlatformLabel(platform: string): string {
@@ -1129,14 +1134,16 @@ const plazaPricingRows = computed<HomePricingRow[]>(() => {
       const prev = bestByModel.get(model.name)
       if (!prev || effectiveInput < prev.inputRaw) {
         const plat = (model.platform || group.platform || 'openai') as GroupPlatform
+        const currency: 'USD' | 'CNY' =
+          (model.pricing_currency ?? model.pricing?.pricing_currency) === 'CNY' ? 'CNY' : 'USD'
         bestByModel.set(model.name, {
           name: model.name,
           platform: plat,
           platformLabel: resolvePlatformLabel(plat),
           inputRaw: effectiveInput,
-          inputPerMillion: formatMillionPrice(inputToken, mult),
-          cacheReadPerMillion: formatMillionPrice(cacheToken, mult),
-          outputPerMillion: formatMillionPrice(outputToken, mult),
+          inputPerMillion: formatMillionPrice(inputToken, mult, currency),
+          cacheReadPerMillion: formatMillionPrice(cacheToken, mult, currency),
+          outputPerMillion: formatMillionPrice(outputToken, mult, currency),
         })
       }
     }

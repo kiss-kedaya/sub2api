@@ -93,13 +93,16 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
-	ID                           int64                `json:"id,omitempty"`
-	ChannelID                    int64                `json:"channel_id,omitempty"`
-	Platform                     string               `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
-	Models                       []string             `json:"models"`
-	BillingMode                  BillingMode          `json:"billing_mode"`
-	PricingCurrency              string               `json:"pricing_currency,omitempty"`  // "USD" (默认) 或 "CNY"
-	CNYExchangeRate              *float64             `json:"cny_exchange_rate,omitempty"` // CNY 条目可选独立汇率
+	ID              int64       `json:"id,omitempty"`
+	ChannelID       int64       `json:"channel_id,omitempty"`
+	Platform        string      `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
+	Models          []string    `json:"models"`
+	BillingMode     BillingMode `json:"billing_mode"`
+	PricingCurrency string      `json:"pricing_currency,omitempty"`  // "USD" (默认) 或 "CNY"
+	CNYExchangeRate *float64    `json:"cny_exchange_rate,omitempty"` // CNY 条目可选独立汇率
+	// displayCurrency records the effective display currency ("CNY" vs "USD") after
+	// ConvertChannelPricingToBalanceUnits normalizes PricingCurrency to "USD" for idempotency.
+	displayCurrency              string
 	InputPrice                   *float64             `json:"input_price"`
 	OutputPrice                  *float64             `json:"output_price"`
 	CacheWritePrice              *float64             `json:"cache_write_price"`

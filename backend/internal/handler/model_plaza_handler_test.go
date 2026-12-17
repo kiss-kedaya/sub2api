@@ -368,3 +368,63 @@ func TestToModelPlazaGroupDTO_ModelMetadataFields(t *testing.T) {
 	}
 	require.Contains(t, degraded.Models[0], "pricing")
 }
+
+func TestToModelPlazaGroupDTO_PricingCurrency(t *testing.T) {
+	cnyGroup := service.PlazaGroup{
+		ID: 101, Name: "deepseek-cny", Platform: service.PlatformDeepseek, RateMultiplier: 1,
+		PricingCurrency: service.PricingCurrencyCNY,
+		Models: []service.PlazaModel{{
+			Name:            "deepseek-v4.1-flash",
+			Platform:        service.PlatformDeepseek,
+			PricingCurrency: service.PricingCurrencyCNY,
+			Pricing: &service.ChannelModelPricing{
+				BillingMode: service.BillingModeToken,
+				InputPrice:  testPtr(2e-6),
+				OutputPrice: testPtr(8e-6),
+			},
+			OfficialPricing: &service.PlazaOfficialPricing{
+				InputPrice:      testPtr(2e-6),
+				OutputPrice:     testPtr(8e-6),
+				PricingCurrency: service.PricingCurrencyCNY,
+			},
+		}},
+	}
+
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&cnyGroup, nil, nil))
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, "CNY", decoded["pricing_currency"])
+
+	models := handlerMustType[[]any](t, decoded["models"])
+	require.Len(t, models, 1)
+	model := handlerMustType[map[string]any](t, models[0])
+	require.Equal(t, "CNY", model["pricing_currency"])
+	pricing := handlerMustType[map[string]any](t, model["pricing"])
+	require.Equal(t, "CNY", pricing["pricing_currency"])
+	official := handlerMustType[map[string]any](t, model["official_pricing"])
+	require.Equal(t, "CNY", official["pricing_currency"])
+
+	// Mixed group (CNY + USD) keeps per-model currency accurate and emits "USD" at group level.
+	mixedGroup := service.PlazaGroup{
+		ID: 102, Name: "mixed", Platform: service.PlatformComposite, RateMultiplier: 1,
+		Models: []service.PlazaModel{
+			cnyGroup.Models[0],
+			{
+				Name:            "claude-sonnet-4-6",
+				Platform:        service.PlatformAnthropic,
+				PricingCurrency: service.PricingCurrencyUSD,
+				Pricing:         &service.ChannelModelPricing{BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6)},
+				OfficialPricing: &service.PlazaOfficialPricing{InputPrice: testPtr(3e-6), PricingCurrency: service.PricingCurrencyUSD},
+			},
+		},
+	}
+	rawMixed, err := json.Marshal(toModelPlazaGroupDTO(&mixedGroup, nil, nil))
+	require.NoError(t, err)
+	var decodedMixed map[string]any
+	require.NoError(t, json.Unmarshal(rawMixed, &decodedMixed))
+	require.Equal(t, "USD", decodedMixed["pricing_currency"])
+	mixedModels := handlerMustType[[]any](t, decodedMixed["models"])
+	require.Equal(t, "CNY", handlerMustType[map[string]any](t, mixedModels[0])["pricing_currency"])
+	require.Equal(t, "USD", handlerMustType[map[string]any](t, mixedModels[1])["pricing_currency"])
+}

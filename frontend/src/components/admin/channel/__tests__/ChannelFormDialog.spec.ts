@@ -1305,4 +1305,85 @@ describe('ChannelFormDialog regressions', () => {
     expect((updateChannel.mock.calls[0][1] as UpdateChannelRequest).domestic_default_pricing_enabled).toBe(true)
     domesticWrapper.unmount()
   })
+
+  it('defaults domestic_cny_exchange_rate to 1 for brand-new domestic channels while preserving null on existing legacy channels', async () => {
+    const createChannel = vi.fn().mockResolvedValue(makeChannel({ id: 101 }))
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel({ id: 52 }))
+    const dsGroups: ChannelGroupOption[] = [
+      { id: 61, name: 'DeepSeek Direct', platform: 'deepseek', rate_multiplier: 1, account_count: 1 },
+    ]
+
+    // 1. Brand-new channel: toggling domestic_default_pricing_enabled ON auto-fills rate = '1' and submits 1.
+    const { wrapper: createWrapper } = mountDialog({
+      channel: null,
+      groups: dsGroups,
+      adapter: createAdapter({ createChannel }),
+    })
+    await flushPromises()
+
+    await createWrapper.get('input[placeholder="Enter channel name"]').setValue('New Domestic 1:1')
+    await createWrapper.get('[data-testid="channel-domestic-default-pricing-toggle"]').trigger('click')
+    await flushPromises()
+
+    const rateInput = createWrapper.get('[data-testid="channel-domestic-cny-rate-input"]')
+    expect((rateInput.element as HTMLInputElement).value).toBe('1')
+
+    await createWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(createChannel).toHaveBeenCalledTimes(1)
+    const createdPayload = createChannel.mock.calls[0][0] as CreateChannelRequest
+    expect(createdPayload.domestic_default_pricing_enabled).toBe(true)
+    expect(createdPayload.domestic_cny_exchange_rate).toBe(1)
+
+    // Manual override (e.g. 7.14) on new channel is respected verbatim.
+    createChannel.mockClear()
+    await rateInput.setValue('7.14')
+    await flushPromises()
+    await createWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(createChannel).toHaveBeenCalledTimes(1)
+    expect((createChannel.mock.calls[0][0] as CreateChannelRequest).domestic_cny_exchange_rate).toBe(7.14)
+    createWrapper.unmount()
+
+    // 1b. Brand-new channel: picking a domestic platform (deepseek) auto-enables domestic defaults AND sets rate to '1'.
+    createChannel.mockClear()
+    const { wrapper: platformWrapper } = mountDialog({
+      channel: null,
+      groups: dsGroups,
+      adapter: createAdapter({ createChannel }),
+    })
+    await flushPromises()
+    await platformWrapper.get('input[placeholder="Enter channel name"]').setValue('New DeepSeek Platform')
+    const dsCheckbox = platformWrapper
+      .findAll('button[role="checkbox"]')
+      .find((btn) => btn.element.closest('[data-slot="root"]')?.textContent?.includes('deepseek'))
+    expect(dsCheckbox).toBeTruthy()
+    await dsCheckbox!.trigger('click')
+    await flushPromises()
+    expect(platformWrapper.get('[data-testid="channel-domestic-default-pricing-toggle"]').attributes('aria-checked')).toBe('true')
+    expect((platformWrapper.get('[data-testid="channel-domestic-cny-rate-input"]').element as HTMLInputElement).value).toBe('1')
+    platformWrapper.unmount()
+
+    // 2. Existing legacy channel with domestic_cny_exchange_rate: null MUST keep blank input & submit null (never 1).
+    const { wrapper: legacyWrapper } = mountDialog({
+      channel: makeChannel({
+        id: 52,
+        name: 'Legacy DS Null FX',
+        group_ids: [61],
+        domestic_default_pricing_enabled: true,
+        domestic_cny_exchange_rate: null,
+      }),
+      groups: dsGroups,
+      adapter: createAdapter({ updateChannel }),
+    })
+    await flushPromises()
+
+    const legacyRateInput = legacyWrapper.get('[data-testid="channel-domestic-cny-rate-input"]')
+    expect((legacyRateInput.element as HTMLInputElement).value).toBe('')
+    await legacyWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    expect((updateChannel.mock.calls[0][1] as UpdateChannelRequest).domestic_cny_exchange_rate).toBeNull()
+    legacyWrapper.unmount()
+  })
 })

@@ -1112,6 +1112,8 @@ export default {
       customReferenceHint: 'This group has a custom price for this model; the reference column shows your custom base price, while long-context tiers still follow the official preset.',
       rate: 'Rate',
       unitPerMillion: '$ / 1M tokens',
+      unitPerMillionCny: '¥ / 1M tokens',
+      unitPerMillionNeutral: '/ 1M tokens',
       perUnitRequest: '/ request',
       perUnitImage: '/ image',
       perUnitVideo: '/ s',

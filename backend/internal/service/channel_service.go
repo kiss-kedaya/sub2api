@@ -1542,7 +1542,7 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 		ApplyPricingToAccountStats:    input.ApplyPricingToAccountStats,
 		AccountStatsPricingRules:      input.AccountStatsPricingRules,
 		DomesticDefaultPricingEnabled: input.DomesticDefaultPricingEnabled,
-		DomesticCNYExchangeRate:       clonePricingFloat64(input.DomesticCNYExchangeRate),
+		DomesticCNYExchangeRate:       s.resolveNewChannelDomesticCNYExchangeRate(ctx, input),
 		DomesticOfficialPeakEnabled:   input.DomesticOfficialPeakEnabled,
 	}
 	channel.normalizeBillingModelSource()
@@ -1571,6 +1571,64 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 		return nil, err
 	}
 	return created, nil
+}
+
+// resolveNewChannelDomesticCNYExchangeRate resolves the persisted domestic_cny_exchange_rate
+// for newly created channels (main-site and subsite self-operated):
+//   - If the caller explicitly provided a rate (e.g. 1, 7.14), preserve it verbatim.
+//   - Otherwise, if the newly created channel is a domestic channel (domestic default pricing
+//     enabled, domestic official peak enabled, CNY/domestic-platform explicit pricing rules,
+//     or bound to a domestic-platform group), persist 1.0 (1:1 RMB, no USD conversion).
+//   - Non-domestic channels keep nil, and existing DB rows with NULL continue resolving to
+//     DefaultDomesticCNYExchangeRate (7.14) for 100% backward compatibility.
+func (s *ChannelService) resolveNewChannelDomesticCNYExchangeRate(ctx context.Context, input *CreateChannelInput) *float64 {
+	if input == nil {
+		return nil
+	}
+	if input.DomesticCNYExchangeRate != nil {
+		return clonePricingFloat64(input.DomesticCNYExchangeRate)
+	}
+	if s.isNewDomesticChannelInput(ctx, input) {
+		return domesticFloatPtr(NewDomesticChannelCNYExchangeRate)
+	}
+	return nil
+}
+
+func (s *ChannelService) isNewDomesticChannelInput(ctx context.Context, input *CreateChannelInput) bool {
+	if input == nil {
+		return false
+	}
+	if input.DomesticDefaultPricingEnabled || input.DomesticOfficialPeakEnabled {
+		return true
+	}
+	for i := range input.ModelPricing {
+		entry := &input.ModelPricing[i]
+		if strings.EqualFold(strings.TrimSpace(entry.PricingCurrency), PricingCurrencyCNY) ||
+			IsDomesticPlatform(entry.Platform) {
+			return true
+		}
+	}
+	for i := range input.AccountStatsPricingRules {
+		for j := range input.AccountStatsPricingRules[i].Pricing {
+			entry := &input.AccountStatsPricingRules[i].Pricing[j]
+			if strings.EqualFold(strings.TrimSpace(entry.PricingCurrency), PricingCurrencyCNY) ||
+				IsDomesticPlatform(entry.Platform) {
+				return true
+			}
+		}
+	}
+	if s != nil && s.groupRepo != nil {
+		for _, gid := range input.GroupIDs {
+			if gid <= 0 {
+				continue
+			}
+			grp, err := s.groupRepo.GetByIDLite(ctx, gid)
+			if err == nil && grp != nil && IsDomesticPlatform(grp.Platform) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GetByID 获取渠道详情。返回前统一把空 BillingModelSource 回填为 ChannelMapped，
@@ -2079,7 +2137,7 @@ func (s *ChannelService) CreateForSubsite(ctx context.Context, subsiteID int64, 
 		ApplyPricingToAccountStats:    input.ApplyPricingToAccountStats,
 		AccountStatsPricingRules:      input.AccountStatsPricingRules,
 		DomesticDefaultPricingEnabled: input.DomesticDefaultPricingEnabled,
-		DomesticCNYExchangeRate:       clonePricingFloat64(input.DomesticCNYExchangeRate),
+		DomesticCNYExchangeRate:       s.resolveNewChannelDomesticCNYExchangeRate(ctx, input),
 		DomesticOfficialPeakEnabled:   input.DomesticOfficialPeakEnabled,
 	}
 	channel.normalizeBillingModelSource()

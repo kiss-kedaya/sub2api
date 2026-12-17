@@ -50,10 +50,11 @@ type TimePricingSchedule struct {
 // Tiers 为标准时段单价；TimePricing 非 nil 时，落在时段内的请求整单再乘对应倍率。
 // Source 是解析器给出的定价来源（PricingSource*），用来区分价格是管理员配置的还是目录自带的。
 type ContextPricingSchedule struct {
-	Basis       ContextPricingBasis
-	Tiers       []ContextPricingTier
-	TimePricing *TimePricingSchedule
-	Source      string
+	Basis           ContextPricingBasis
+	Tiers           []ContextPricingTier
+	TimePricing     *TimePricingSchedule
+	Source          string
+	PricingCurrency string
 }
 
 // ContextPricingScheduleInput 阶梯表查询输入。
@@ -132,11 +133,17 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 	tiers = mergeEqualContextTiers(tiers)
 	applyContextTierLabels(tiers, plan)
 
+	pricingCurrency := PricingCurrencyUSD
+	if resolved.channelPricing != nil && resolved.channelPricing.DisplayPricingCurrency() == PricingCurrencyCNY {
+		pricingCurrency = PricingCurrencyCNY
+	}
+
 	return &ContextPricingSchedule{
-		Basis:       ContextPricingBasisWholeRequest,
-		Tiers:       tiers,
-		TimePricing: resolvedTimePricingSchedule(resolved),
-		Source:      resolved.Source,
+		Basis:           ContextPricingBasisWholeRequest,
+		Tiers:           tiers,
+		TimePricing:     resolvedTimePricingSchedule(resolved),
+		Source:          resolved.Source,
+		PricingCurrency: pricingCurrency,
 	}, nil
 }
 
