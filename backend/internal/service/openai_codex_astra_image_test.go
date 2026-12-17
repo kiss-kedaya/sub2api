@@ -103,6 +103,38 @@ func TestBuildCodexModelsManifestForGroupPreservesAstraAudioModality(t *testing.
 	require.Equal(t, []any{"text", "image", "audio"}, models[0]["input_modalities"])
 }
 
+func TestBuildCodexModelsManifestForGroupAnthropicAudioOnlyAstraFailsClosedToText(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 783
+	account := Account{
+		ID:          5,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: []string{"audio"}},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	body, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformAnthropic},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text"}, models[0]["input_modalities"])
+}
+
 func TestCompleteAPIKeyCodexModelsManifestPreservesOfficialAstraAudioModality(t *testing.T) {
 	t.Parallel()
 
