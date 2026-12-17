@@ -3526,16 +3526,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return { message: 'revoked', refunded_amount: code.value }
       }
       if (method === 'POST' && path === '/api/v1/subsite-admin/balance-transfers') {
+        const hasPositiveUserId = Number.isInteger(Number(body.user_id)) && Number(body.user_id) > 0
         const userId = Number(body.user_id)
         const rawEmail = String(body.email || '').trim().toLowerCase()
         const amount = Number(body.amount)
-        let target = Number.isInteger(userId) && userId > 0
-          ? downstreamUsers.find((u) => u.id === userId)
-          : undefined
-        if (target && rawEmail && target.email.toLowerCase() !== rawEmail) {
-          throw new PreviewError(400, '用户 ID 与邮箱不匹配')
-        }
-        if (!target && rawEmail) {
+        let target: (typeof downstreamUsers)[number] | undefined
+        if (hasPositiveUserId) {
+          target = downstreamUsers.find((u) => u.id === userId)
+          if (!target) throw new PreviewError(404, '下级用户不存在')
+          if (rawEmail && target.email.toLowerCase() !== rawEmail) {
+            throw new PreviewError(400, '用户 ID 与邮箱不匹配')
+          }
+        } else if (rawEmail) {
           target = downstreamUsers.find((u) => u.email.toLowerCase() === rawEmail)
         }
         if (!target) throw new PreviewError(404, '下级用户不存在')

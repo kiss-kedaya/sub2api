@@ -1955,7 +1955,7 @@
                   <UInput
                     v-model.trim="brandForm.contact_url"
                     class="w-full"
-                    maxlength="300"
+                    maxlength="512"
                     :placeholder="t('subsiteAdmin.brand.contactUrlPlaceholder')"
                     data-testid="brand-contact-url"
                   />

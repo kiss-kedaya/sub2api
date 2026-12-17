@@ -258,10 +258,11 @@ export function validateSupportContactInput(value: unknown): boolean {
   if (typeof value !== 'string' || hasUnsafeControlOrBackslash(value)) return false
   const trimmed = value.trim()
   if (!trimmed) return true
-  if ([...trimmed].length > 300 || /[<>]/.test(trimmed)) return false
+  if (/[<>]/.test(trimmed)) return false
   if (/^https:\/\//i.test(trimmed)) {
-    return Boolean(sanitizeHttpsUrl(trimmed))
+    return trimmed.length <= 512 && Boolean(sanitizeHttpsUrl(trimmed))
   }
+  if ([...trimmed].length > 300) return false
   const compact = trimmed.replace(/\s+/g, '')
   if (FORBIDDEN_SUPPORT_CONTACT_PREFIX_RE.test(compact) || FORBIDDEN_SUPPORT_CONTACT_SUBSTR_RE.test(compact)) {
     return false

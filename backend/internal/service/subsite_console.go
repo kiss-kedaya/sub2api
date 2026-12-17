@@ -2610,16 +2610,10 @@ type SubsiteBalanceTransferResult struct {
 }
 
 func isValidSubsiteTransferEmail(email string) bool {
-	if email == "" || len(email) > 255 || hasUnsafeSubsiteChars(email) || strings.ContainsAny(email, " \t") {
+	if email == "" || len(email) > 255 || hasUnsafeSubsiteChars(email) {
 		return false
 	}
-	at := strings.IndexByte(email, '@')
-	if at <= 0 || at != strings.LastIndexByte(email, '@') || at == len(email)-1 {
-		return false
-	}
-	domain := email[at+1:]
-	dot := strings.IndexByte(domain, '.')
-	return dot > 0 && dot < len(domain)-1 && !strings.HasPrefix(domain, ".") && !strings.HasSuffix(domain, ".")
+	return ValidateRegistrationEmailFormat(strings.ToLower(email)) == nil
 }
 
 // ResolveOwnerTransferTargetUser resolves a downstream transfer recipient from user_id and/or email.

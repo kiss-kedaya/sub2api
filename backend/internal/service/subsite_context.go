@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"html"
 	"net"
 	"net/url"
 	"path"
@@ -488,30 +489,15 @@ func SanitizeSubsiteBrandURL(raw string, imageOnly bool) (string, error) {
 	return trimmed, nil
 }
 
-// SanitizeSubsiteContactValue validates a subsite support contact value.
-// Empty strings clear the field. Values starting with https:// must pass strict
-// public HTTPS URL validation; otherwise plain-text contact details (WeChat, QQ,
-// Telegram handle, email, etc.) up to 300 runes are accepted while explicitly
-// rejecting insecure/executable schemes, HTML tags, backslashes, and control chars.
-func SanitizeSubsiteContactValue(raw string) (string, error) {
-	if hasUnsafeSubsiteChars(raw) {
-		return "", ErrSubsiteBrandURLInvalid
-	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if utf8.RuneCountInString(trimmed) > 300 || strings.ContainsAny(trimmed, "<>") {
-		return "", ErrSubsiteBrandURLInvalid
-	}
-	if strings.HasPrefix(strings.ToLower(trimmed), "https://") {
-		return SanitizeSubsiteBrandURL(trimmed, false)
+func hasForbiddenSubsiteContactPattern(value string) bool {
+	if strings.ContainsAny(value, "<>") {
+		return true
 	}
 	var compact strings.Builder
-	compact.Grow(len(trimmed))
-	for _, r := range trimmed {
+	compact.Grow(len(value))
+	for _, r := range value {
 		if !unicode.IsSpace(r) {
-			compact.WriteRune(unicode.ToLower(r))
+			_, _ = compact.WriteRune(unicode.ToLower(r))
 		}
 	}
 	compactLower := compact.String()
@@ -520,16 +506,57 @@ func SanitizeSubsiteContactValue(raw string) (string, error) {
 		"javascript:", "vbscript:", "data:", "blob:", "about:",
 	} {
 		if strings.HasPrefix(compactLower, forbiddenPrefix) {
-			return "", ErrSubsiteBrandURLInvalid
+			return true
 		}
 	}
 	for _, forbiddenSubstr := range []string{"javascript:", "vbscript:", "data:text/"} {
 		if strings.Contains(compactLower, forbiddenSubstr) {
-			return "", ErrSubsiteBrandURLInvalid
+			return true
 		}
 	}
+	return false
+}
+
+// SanitizeSubsiteContactValue validates a subsite support contact value.
+// Empty strings clear the field. Values starting with https:// must pass strict
+// public HTTPS URL validation (up to 512 bytes); otherwise plain-text contact
+// details (WeChat, QQ, Telegram handle, email, etc.) up to 300 runes are accepted
+// while explicitly rejecting insecure/executable schemes, HTML tags/entity smuggling,
+// backslashes, and control chars.
+func SanitizeSubsiteContactValue(raw string) (string, error) {
+	if hasUnsafeSubsiteChars(raw) {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "<>") {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		return SanitizeSubsiteBrandURL(trimmed, false)
+	}
+	if utf8.RuneCountInString(trimmed) > 300 || hasForbiddenSubsiteContactPattern(trimmed) {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	// Check HTML-entity decoded content before PlainTextMax strips dangerous schemes/tags,
+	// so entity-smuggled payloads (e.g. javascript&#58; or &lt;script&gt;) are rejected with 400.
+	decoded := strings.TrimSpace(html.UnescapeString(trimmed))
+	if hasUnsafeSubsiteChars(decoded) || hasForbiddenSubsiteContactPattern(decoded) {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	if strings.HasPrefix(strings.ToLower(decoded), "https://") {
+		return SanitizeSubsiteBrandURL(decoded, false)
+	}
 	cleaned := SanitizeSubsitePlainText(trimmed, 300)
-	if cleaned == "" {
+	if cleaned == "" || hasUnsafeSubsiteChars(cleaned) {
+		return "", ErrSubsiteBrandURLInvalid
+	}
+	if strings.HasPrefix(strings.ToLower(cleaned), "https://") {
+		return SanitizeSubsiteBrandURL(cleaned, false)
+	}
+	if hasForbiddenSubsiteContactPattern(cleaned) {
 		return "", ErrSubsiteBrandURLInvalid
 	}
 	return cleaned, nil
