@@ -100,6 +100,7 @@
     "PUT /subsite-admin/tickets/${id}/status :: src/api/subsiteAdmin.ts#updateTicketStatus",
     "PUT /subsite-admin/users/${id}/allowed-groups :: src/api/subsiteAdmin.ts#updateUserAllowedGroups",
     "PUT /subsite-admin/users/${id}/balance-disabled :: src/api/subsiteAdmin.ts#updateUserBalanceDisabled",
+    "PUT /subsite-admin/users/${id}/note :: src/api/subsiteAdmin.ts#updateUserNote",
     "PUT /subsite-admin/users/${id}/status :: src/api/subsiteAdmin.ts#updateUserStatus",
     "POST /subsite-admin/tickets/attachments :: src/api/subsiteAdmin.ts#uploadTicketAttachment",
     "POST /subsite-admin/domains/${id}/verify-dns :: src/api/subsiteAdmin.ts#verifyDomainDNS"
