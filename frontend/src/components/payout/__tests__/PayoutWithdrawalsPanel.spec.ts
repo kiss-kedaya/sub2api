@@ -334,6 +334,58 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     subWrapper.unmount()
   })
 
+  it('requires the withdrawal email code before retrying an unresolved non-2FA affiliate attempt', async () => {
+    const createWithdrawal = vi
+      .fn()
+      .mockRejectedValueOnce({
+        code: 'ECONNABORTED',
+        message: 'timeout of 30000ms exceeded',
+      })
+      .mockResolvedValueOnce({
+        withdrawal: { ...sampleItems[0], id: 503, request_no: 'AW202612180003' },
+        wallet: {},
+      })
+    const adapter = createMockAdapter({ createWithdrawal })
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'affiliate',
+      showHeaderSummary: false,
+      formIdPrefix: 'affiliate',
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('30')
+    await wrapper.get('[data-testid="apply-withdraw-verify-code-input"]').setValue('123456')
+    await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    expect(createWithdrawal).toHaveBeenCalledTimes(1)
+
+    // Clear the email code and retry from the top-level unresolved banner:
+    // it must not send a withdrawal request without the required code.
+    await wrapper.get('[data-testid="apply-withdraw-verify-code-input"]').setValue('')
+    await wrapper.get('[data-testid^="panel-retry-unresolved-attempt-"]').trigger('click')
+    await flushPromises()
+    expect(createWithdrawal).toHaveBeenCalledTimes(1)
+    expect(showErrorMock).toHaveBeenCalledWith('payoutWithdrawals.applyModal.verify.emailRequired')
+
+    // After entering the code, the retry sends the original idempotency key with email_code.
+    await wrapper.get('[data-testid="apply-withdraw-verify-code-input"]').setValue('654321')
+    await wrapper.get('[data-testid^="retry-unresolved-attempt-"]').trigger('click')
+    await flushPromises()
+    expect(createWithdrawal).toHaveBeenCalledTimes(2)
+    expect(createWithdrawal).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        amount: 30,
+        payout_method: 'usdt',
+        email_code: '654321',
+        verify_method: 'email_code',
+      }),
+    )
+    wrapper.unmount()
+  })
+
   it('allows cancelling pending items in readOnly mode when allowCancelWhenReadOnly is true', async () => {
     const adapter = createMockAdapter()
     const wrapper = mountPanel({

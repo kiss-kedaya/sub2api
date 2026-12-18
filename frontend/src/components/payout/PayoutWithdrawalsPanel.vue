@@ -2608,6 +2608,11 @@ async function executeWithdrawalSubmission(payload: {
 
 async function handleRetryUnresolvedAttempt(attempt: UnresolvedWithdrawalAttempt) {
   if (submittingWithdrawal.value) return
+  if (needsWithdrawEmailVerify.value && !withdrawVerify.isVerifyCodeReady.value) {
+    if (!applyModalOpen.value) openApplyModal()
+    appStore.showError(t('payoutWithdrawals.applyModal.verify.emailRequired'))
+    return
+  }
   const optionalCode =
     needsWithdrawEmailVerify.value && withdrawVerify.isVerifyCodeReady.value
       ? withdrawVerify.normalizedVerifyCode.value
