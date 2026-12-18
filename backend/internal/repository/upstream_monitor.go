@@ -121,6 +121,10 @@ WITH shaped AS (
   FROM shaped
 )`
 
+func upstreamMonitorMainAccountExistsSQL(accountIDExpr string) string {
+	return "EXISTS (SELECT 1 FROM accounts monitor_owner WHERE monitor_owner.id = " + accountIDExpr + " AND monitor_owner.subsite_id IS NULL)"
+}
+
 const upstreamMonitorSelectColumns = `
   v.id, v.name, v.notes, v.platform, v.type, v.status, v.upstream_kind,
   v.balance_text, v.wallet_balance_text, v.wallet_status, v.unit_assumed_text, v.unit, v.unlimited_text, v.balance_status, v.balance_received_at, v.balance_fresh_until, v.balance_error,
@@ -391,11 +395,15 @@ LIMIT 5`)
 	}
 
 	if err := r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM upstream_rate_changes WHERE changed_at >= NOW() - INTERVAL '24 hours'`).Scan(&overview.RateChanges24h); err != nil {
+SELECT COUNT(*) FROM upstream_rate_changes c
+WHERE c.changed_at >= NOW() - INTERVAL '24 hours'
+  AND `+upstreamMonitorMainAccountExistsSQL("c.account_id")).Scan(&overview.RateChanges24h); err != nil {
 		return overview, err
 	}
 	var lastSample sql.NullTime
-	if err := r.db.QueryRowContext(ctx, `SELECT MAX(sampled_at) FROM upstream_balance_samples`).Scan(&lastSample); err != nil {
+	if err := r.db.QueryRowContext(ctx, `
+SELECT MAX(s.sampled_at) FROM upstream_balance_samples s
+WHERE `+upstreamMonitorMainAccountExistsSQL("s.account_id")).Scan(&lastSample); err != nil {
 		return overview, err
 	}
 	if lastSample.Valid {
@@ -407,10 +415,11 @@ SELECT COUNT(*) FROM upstream_rate_changes WHERE changed_at >= NOW() - INTERVAL 
 
 func (r *upstreamMonitorRepository) BalanceHistory(ctx context.Context, accountID int64, from time.Time) ([]service.UpstreamMonitorPoint, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT balance::float8, COALESCE(unit,''), sampled_at
-FROM upstream_balance_samples
-WHERE account_id = $1 AND sampled_at >= $2
-ORDER BY sampled_at ASC
+SELECT s.balance::float8, COALESCE(s.unit,''), s.sampled_at
+FROM upstream_balance_samples s
+WHERE s.account_id = $1 AND s.sampled_at >= $2
+  AND `+upstreamMonitorMainAccountExistsSQL("s.account_id")+`
+ORDER BY s.sampled_at ASC
 LIMIT 5000`, accountID, from)
 	if err != nil {
 		return nil, err
@@ -431,9 +440,10 @@ LIMIT 5000`, accountID, from)
 func (r *upstreamMonitorRepository) RateChanges(ctx context.Context, filter service.UpstreamRateFilter) ([]service.UpstreamRateChange, int64, error) {
 	var total int64
 	if err := r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM upstream_rate_changes
-WHERE changed_at >= $1 AND ($2 = 0 OR account_id = $2)
-  AND ($3::numeric = 0 OR (old_rate > 0 AND ABS((new_rate - old_rate) / old_rate) * 100 >= $3))`,
+SELECT COUNT(*) FROM upstream_rate_changes c
+WHERE c.changed_at >= $1 AND ($2 = 0 OR c.account_id = $2)
+  AND `+upstreamMonitorMainAccountExistsSQL("c.account_id")+`
+  AND ($3::numeric = 0 OR (c.old_rate > 0 AND ABS((c.new_rate - c.old_rate) / c.old_rate) * 100 >= $3))`,
 		filter.From, filter.AccountID, filter.MinPct).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -445,6 +455,7 @@ SELECT c.id, c.account_id, COALESCE(a.name,''), c.old_rate::float8, c.new_rate::
 FROM upstream_rate_changes c
 LEFT JOIN accounts a ON a.id = c.account_id
 WHERE c.changed_at >= $1 AND ($2 = 0 OR c.account_id = $2)
+  AND `+upstreamMonitorMainAccountExistsSQL("c.account_id")+`
   AND ($3::numeric = 0 OR (c.old_rate > 0 AND ABS((c.new_rate - c.old_rate) / c.old_rate) * 100 >= $3))
 ORDER BY c.changed_at DESC, c.id DESC
 LIMIT $4 OFFSET $5`,
@@ -507,8 +518,9 @@ WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.extra ? 'upstream_bill
 
 func (r *upstreamMonitorRepository) LoadSampleStates(ctx context.Context) (map[int64]service.UpstreamMonitorState, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT account_id, last_balance::float8, COALESCE(last_unit,''), last_rate::float8, last_sample_at
-FROM upstream_monitor_state`)
+SELECT s.account_id, s.last_balance::float8, COALESCE(s.last_unit,''), s.last_rate::float8, s.last_sample_at
+FROM upstream_monitor_state s
+WHERE `+upstreamMonitorMainAccountExistsSQL("s.account_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -635,14 +647,15 @@ func nullableUpstreamFloat(ok bool, value float64) any {
 func (r *upstreamMonitorRepository) SpendTotals(ctx context.Context, today time.Time) ([]service.UpstreamSpendTotal, error) {
 	day := service.UpstreamBeijingDay(today)
 	rows, err := r.db.QueryContext(ctx, `
-SELECT unit,
-  COALESCE(SUM(spend) FILTER (WHERE day = $1::date), 0)::float8,
-  COALESCE(SUM(spend) FILTER (WHERE day >= $1::date - 6), 0)::float8,
-  COALESCE(SUM(spend) FILTER (WHERE day >= $1::date - 29), 0)::float8
-FROM upstream_monitor_daily
-WHERE day >= $1::date - 29
-GROUP BY unit
-ORDER BY unit ASC`, day)
+SELECT d.unit,
+  COALESCE(SUM(d.spend) FILTER (WHERE d.day = $1::date), 0)::float8,
+  COALESCE(SUM(d.spend) FILTER (WHERE d.day >= $1::date - 6), 0)::float8,
+  COALESCE(SUM(d.spend) FILTER (WHERE d.day >= $1::date - 29), 0)::float8
+FROM upstream_monitor_daily d
+WHERE d.day >= $1::date - 29
+  AND `+upstreamMonitorMainAccountExistsSQL("d.account_id")+`
+GROUP BY d.unit
+ORDER BY d.unit ASC`, day)
 	if err != nil {
 		return nil, err
 	}
@@ -661,21 +674,23 @@ ORDER BY unit ASC`, day)
 func (r *upstreamMonitorRepository) OpenAlertCount(ctx context.Context, since time.Time) (int64, error) {
 	var total int64
 	err := r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM upstream_monitor_alerts
-WHERE acked_at IS NULL AND created_at >= $1`, since).Scan(&total)
+SELECT COUNT(*) FROM upstream_monitor_alerts al
+WHERE al.acked_at IS NULL AND al.created_at >= $1
+  AND `+upstreamMonitorMainAccountExistsSQL("al.account_id"), since).Scan(&total)
 	return total, err
 }
 
 func (r *upstreamMonitorRepository) Trend(ctx context.Context, from time.Time) ([]service.UpstreamTrendPoint, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT to_char(day, 'YYYY-MM-DD'), unit,
-  COALESCE(SUM(spend), 0)::float8,
-  SUM(balance_close)::float8,
-  COUNT(*) FILTER (WHERE balance_close IS NOT NULL)
-FROM upstream_monitor_daily
-WHERE day >= $1::date
-GROUP BY day, unit
-ORDER BY day ASC, unit ASC`, service.UpstreamBeijingDay(from))
+SELECT to_char(d.day, 'YYYY-MM-DD'), d.unit,
+  COALESCE(SUM(d.spend), 0)::float8,
+  SUM(d.balance_close)::float8,
+  COUNT(*) FILTER (WHERE d.balance_close IS NOT NULL)
+FROM upstream_monitor_daily d
+WHERE d.day >= $1::date
+  AND `+upstreamMonitorMainAccountExistsSQL("d.account_id")+`
+GROUP BY d.day, d.unit
+ORDER BY d.day ASC, d.unit ASC`, service.UpstreamBeijingDay(from))
 	if err != nil {
 		return nil, err
 	}
@@ -698,9 +713,10 @@ ORDER BY day ASC, unit ASC`, service.UpstreamBeijingDay(from))
 
 func (r *upstreamMonitorRepository) LoadAlertRules(ctx context.Context) (map[int64]service.UpstreamAlertRule, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT account_id, threshold::float8, COALESCE(unit,''), rate_min_pct::float8,
-  usage_min_pct::float8, expire_days, enabled, updated_at
-FROM upstream_monitor_alert_rules`)
+SELECT r.account_id, r.threshold::float8, COALESCE(r.unit,''), r.rate_min_pct::float8,
+  r.usage_min_pct::float8, r.expire_days, r.enabled, r.updated_at
+FROM upstream_monitor_alert_rules r
+WHERE `+upstreamMonitorMainAccountExistsSQL("r.account_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -720,7 +736,9 @@ FROM upstream_monitor_alert_rules`)
 func (r *upstreamMonitorRepository) UpsertAlertRule(ctx context.Context, rule service.UpstreamAlertRule) (service.UpstreamAlertRule, error) {
 	err := r.db.QueryRowContext(ctx, `
 INSERT INTO upstream_monitor_alert_rules(account_id, threshold, unit, rate_min_pct, usage_min_pct, expire_days, enabled, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+SELECT $1::bigint, $2::numeric, $3::varchar, $4::numeric, $5::numeric, $6::integer, $7::boolean, NOW()
+FROM accounts monitor_owner
+WHERE monitor_owner.id = $1::bigint AND monitor_owner.subsite_id IS NULL
 ON CONFLICT (account_id) DO UPDATE SET
   threshold = EXCLUDED.threshold,
   unit = EXCLUDED.unit,
@@ -734,11 +752,16 @@ RETURNING account_id, threshold::float8, COALESCE(unit,''), rate_min_pct::float8
 		rule.AccountID, rule.Threshold, rule.Unit, rule.RateMinPct, rule.UsageMinPct, rule.ExpireDays, rule.Enabled,
 	).Scan(&rule.AccountID, &rule.Threshold, &rule.Unit, &rule.RateMinPct,
 		&rule.UsageMinPct, &rule.ExpireDays, &rule.Enabled, &rule.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return rule, service.ErrAccountNotFound
+	}
 	return rule, err
 }
 
 func (r *upstreamMonitorRepository) DeleteAlertRule(ctx context.Context, accountID int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM upstream_monitor_alert_rules WHERE account_id = $1`, accountID)
+	_, err := r.db.ExecContext(ctx, `
+DELETE FROM upstream_monitor_alert_rules r
+WHERE r.account_id = $1 AND `+upstreamMonitorMainAccountExistsSQL("r.account_id"), accountID)
 	return err
 }
 
@@ -759,7 +782,8 @@ SELECT $1::bigint, $2::varchar, $3, $4, $5, $6, $7, $8, $9, $10
 WHERE NOT EXISTS (
   SELECT 1 FROM upstream_monitor_alerts
   WHERE account_id = $1::bigint AND kind = $2::varchar AND created_at >= $11::timestamptz
-)`,
+)
+AND `+upstreamMonitorMainAccountExistsSQL("$1::bigint"),
 			alert.AccountID, alert.Kind, alert.Level,
 			nullableUpstreamFloat(alert.Balance != nil, floatValue(alert.Balance)),
 			nullableUpstreamFloat(alert.Threshold != nil, floatValue(alert.Threshold)),
@@ -782,11 +806,12 @@ WHERE NOT EXISTS (
 
 func (r *upstreamMonitorRepository) Alerts(ctx context.Context, filter service.UpstreamAlertFilter) ([]service.UpstreamAlert, int64, error) {
 	args := []any{filter.From, filter.AccountID, filter.Kind, filter.Acked}
-	const where = `
+	where := `
 WHERE al.created_at >= $1
   AND ($2 = 0 OR al.account_id = $2)
   AND ($3 = '' OR al.kind = $3)
-  AND ($4 = '' OR ($4 = 'open' AND al.acked_at IS NULL) OR ($4 = 'acked' AND al.acked_at IS NOT NULL))`
+  AND ($4 = '' OR ($4 = 'open' AND al.acked_at IS NULL) OR ($4 = 'acked' AND al.acked_at IS NOT NULL))
+  AND ` + upstreamMonitorMainAccountExistsSQL("al.account_id")
 	var total int64
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upstream_monitor_alerts al`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -832,7 +857,9 @@ LIMIT $5 OFFSET $6`, pageArgs...)
 
 func (r *upstreamMonitorRepository) AckAlert(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `
-UPDATE upstream_monitor_alerts SET acked_at = NOW() WHERE id = $1 AND acked_at IS NULL`, id)
+UPDATE upstream_monitor_alerts al SET acked_at = NOW()
+WHERE al.id = $1 AND al.acked_at IS NULL
+  AND `+upstreamMonitorMainAccountExistsSQL("al.account_id"), id)
 	return err
 }
 

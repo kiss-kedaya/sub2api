@@ -2545,12 +2545,8 @@ func sameLastUsedAt(a, b *time.Time) bool {
 	}
 }
 
-// sortCandidatesForFallback 根据配置选择排序策略
+// sortCandidatesForFallbackForGroup 根据配置选择排序策略
 // mode: "last_used"(按最后使用时间) 或 "random"(随机)
-func (s *GatewayService) sortCandidatesForFallback(accounts []*Account, preferOAuth bool, mode string) {
-	s.sortCandidatesForFallbackForGroup(accounts, nil, preferOAuth, mode)
-}
-
 func (s *GatewayService) sortCandidatesForFallbackForGroup(accounts []*Account, groupID *int64, preferOAuth bool, mode string) {
 	if mode == "random" {
 		// 先按优先级排序，然后在同优先级内随机打乱
@@ -2562,11 +2558,7 @@ func (s *GatewayService) sortCandidatesForFallbackForGroup(accounts []*Account, 
 	}
 }
 
-// sortAccountsByPriorityOnly 仅按优先级排序
-func sortAccountsByPriorityOnly(accounts []*Account, preferOAuth bool) {
-	sortAccountsByPriorityOnlyForGroup(accounts, nil, preferOAuth)
-}
-
+// sortAccountsByPriorityOnlyForGroup 仅按优先级排序
 func sortAccountsByPriorityOnlyForGroup(accounts []*Account, groupID *int64, preferOAuth bool) {
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
@@ -2582,11 +2574,7 @@ func sortAccountsByPriorityOnlyForGroup(accounts []*Account, groupID *int64, pre
 	})
 }
 
-// shuffleWithinPriority 在同优先级内随机打乱顺序
-func shuffleWithinPriority(accounts []*Account) {
-	shuffleWithinPriorityForGroup(accounts, nil)
-}
-
+// shuffleWithinPriorityForGroup 在同优先级内随机打乱顺序
 func shuffleWithinPriorityForGroup(accounts []*Account, groupID *int64) {
 	if len(accounts) <= 1 {
 		return

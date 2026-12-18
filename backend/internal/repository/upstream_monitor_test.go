@@ -209,7 +209,8 @@ SELECT $1::bigint, $2::varchar, $3, $4, $5, $6, $7, $8, $9, $10
 WHERE NOT EXISTS (
   SELECT 1 FROM upstream_monitor_alerts
   WHERE account_id = $1::bigint AND kind = $2::varchar AND created_at >= $11::timestamptz
-)`).WithArgs(alert.AccountID, alert.Kind, alert.Level, nil, nil, alert.Unit, nil, nil,
+)
+AND EXISTS (SELECT 1 FROM accounts monitor_owner WHERE monitor_owner.id = $1::bigint AND monitor_owner.subsite_id IS NULL)`).WithArgs(alert.AccountID, alert.Kind, alert.Level, nil, nil, alert.Unit, nil, nil,
 		alert.Message, alert.CreatedAt, cooldownSince).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
@@ -218,4 +219,67 @@ WHERE NOT EXISTS (
 	require.NoError(t, err)
 	require.Equal(t, 1, recorded)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUpstreamMonitorHistoryAndOpsQueriesScopeMainSiteAccounts(t *testing.T) {
+	var queries []string
+	matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		queries = append(queries, actual)
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := NewUpstreamMonitorRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	mock.ExpectQuery("balance history").WillReturnRows(sqlmock.NewRows([]string{"balance", "unit", "sampled_at"}))
+	_, err = repo.BalanceHistory(ctx, 7, now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	mock.ExpectQuery("rate count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	_, _, err = repo.RateChanges(ctx, service.UpstreamRateFilter{From: now.Add(-time.Hour), Page: 1, PageSize: 20})
+	require.NoError(t, err)
+
+	mock.ExpectQuery("alerts count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	_, _, err = repo.Alerts(ctx, service.UpstreamAlertFilter{From: now.Add(-time.Hour), Page: 1, PageSize: 20})
+	require.NoError(t, err)
+
+	mock.ExpectQuery("spend totals").WillReturnRows(sqlmock.NewRows([]string{"unit", "today", "last7", "last30"}))
+	_, err = repo.SpendTotals(ctx, now)
+	require.NoError(t, err)
+
+	mock.ExpectQuery("open alert count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	_, err = repo.OpenAlertCount(ctx, now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	mock.ExpectQuery("trend").WillReturnRows(sqlmock.NewRows([]string{"day", "unit", "spend", "balance_close", "accounts"}))
+	_, err = repo.Trend(ctx, now.AddDate(0, 0, -7))
+	require.NoError(t, err)
+
+	mock.ExpectQuery("sample states").WillReturnRows(sqlmock.NewRows([]string{"account_id", "last_balance", "last_unit", "last_rate", "last_sample_at"}))
+	_, err = repo.LoadSampleStates(ctx)
+	require.NoError(t, err)
+
+	mock.ExpectQuery("alert rules").WillReturnRows(sqlmock.NewRows([]string{"account_id", "threshold", "unit", "rate_min_pct", "usage_min_pct", "expire_days", "enabled", "updated_at"}))
+	_, err = repo.LoadAlertRules(ctx)
+	require.NoError(t, err)
+
+	mock.ExpectQuery("upsert alert rule").WillReturnRows(sqlmock.NewRows([]string{"account_id", "threshold", "unit", "rate_min_pct", "usage_min_pct", "expire_days", "enabled", "updated_at"}).
+		AddRow(7, 10.0, "USD", 10.0, 20.0, 7, true, now))
+	_, err = repo.UpsertAlertRule(ctx, service.UpstreamAlertRule{AccountID: 7, Threshold: 10, Unit: "USD", RateMinPct: 10, UsageMinPct: 20, ExpireDays: 7, Enabled: true})
+	require.NoError(t, err)
+
+	mock.ExpectExec("delete alert rule").WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.DeleteAlertRule(ctx, 7))
+
+	mock.ExpectExec("ack alert").WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.AckAlert(ctx, 1))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.NotEmpty(t, queries)
+	for _, query := range queries {
+		require.Contains(t, query, "subsite_id IS NULL", "query must scope main-site accounts: %s", query)
+	}
 }

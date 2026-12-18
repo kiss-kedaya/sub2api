@@ -1373,7 +1373,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 		if rateCmp := rateOrder.compare(a, b); rateCmp != 0 {
 			return rateCmp < 0
 		}
-		return s.isBetterAccount(a, b)
+		return s.isBetterAccount(a, b, groupID)
 	})
 	eligible = s.rankAutomationPool(groupID, requestedModel, eligible, requireCompact, openAIPreferNativeResponses(ctx), true)
 	return eligible[0], compactBlocked, filterStats
@@ -1384,14 +1384,11 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 //
 // isBetterAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used > least recently used.
-func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account) bool {
-	// 优先级更高（数值更小）
-	// Higher priority (lower value)
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account, groupID *int64) bool {
+	candidatePriority := schedulingPriorityKeyForGroup(candidate, groupID)
+	currentPriority := schedulingPriorityKeyForGroup(current, groupID)
+	if candidatePriority != currentPriority {
+		return candidatePriority.less(currentPriority)
 	}
 
 	// 同优先级，比较最后使用时间
@@ -1696,8 +1693,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 
 		sort.SliceStable(available, func(i, j int) bool {
 			a, b := available[i], available[j]
-			if a.account.Priority != b.account.Priority {
-				return a.account.Priority < b.account.Priority
+			aPriority := schedulingPriorityKeyForGroup(a.account, groupID)
+			bPriority := schedulingPriorityKeyForGroup(b.account, groupID)
+			if aPriority != bPriority {
+				return aPriority.less(bPriority)
 			}
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
@@ -1713,7 +1712,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				return a.account.LastUsedAt.Before(*b.account.LastUsedAt)
 			}
 		})
-		shuffleWithinSortGroups(available)
+		shuffleWithinSortGroupsForGroup(available, groupID)
 		if rateOrder.enabled {
 			sort.SliceStable(available, func(i, j int) bool {
 				return rateOrder.compare(available[i].account, available[j].account) < 0
