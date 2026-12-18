@@ -698,8 +698,15 @@ func openAIStickyAccountMatchesGroup(account *Account, groupID *int64) bool {
 	return false
 }
 
-func openAIAccountSchedulingPriority(account *Account, groupID *int64) int {
-	return schedulingPriorityKeyForGroup(account, groupID).primary
+func openAIAccountSchedulingPriority(account *Account) int {
+	return schedulingPriorityKeyForGroup(account, nil).primary
+}
+
+func openAIAccountCandidatePriorityKey(candidate openAIAccountCandidateScore) schedulingPriorityKey {
+	if candidate.prioritySet {
+		return candidate.priorityKey
+	}
+	return schedulingPriorityKeyForGroup(candidate.account, nil)
 }
 
 func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int64, cfg openAIStickyEscapeConfig) (reason string, errorRate float64, ttft float64, shouldEscape bool) {
@@ -725,31 +732,26 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 }
 
 type openAIAccountCandidateScore struct {
-	account           *Account
-	loadInfo          *AccountLoadInfo
-	loadKnown         bool
-	score             float64
-	priority          int
-	schedulingGroupID *int64
-	errorRate         float64
-	ttft              float64
-	hasTTFT           bool
-}
-
-func openAIAccountCandidatePriorityKey(candidate openAIAccountCandidateScore) schedulingPriorityKey {
-	// Test-constructed candidates carry no scheduling group and keep the legacy
-	// global-priority ordering; production candidates carry the request group.
-	return schedulingPriorityKeyForGroup(candidate.account, candidate.schedulingGroupID)
+	account     *Account
+	loadInfo    *AccountLoadInfo
+	loadKnown   bool
+	score       float64
+	priority    int
+	priorityKey schedulingPriorityKey
+	prioritySet bool
+	errorRate   float64
+	ttft        float64
+	hasTTFT     bool
 }
 
 func isOpenAIAccountCandidateBetter(left openAIAccountCandidateScore, right openAIAccountCandidateScore) bool {
 	if left.score != right.score {
 		return left.score > right.score
 	}
-	leftPriority := openAIAccountCandidatePriorityKey(left)
-	rightPriority := openAIAccountCandidatePriorityKey(right)
-	if leftPriority != rightPriority {
-		return leftPriority.less(rightPriority)
+	leftPrio := openAIAccountCandidatePriorityKey(left)
+	rightPrio := openAIAccountCandidatePriorityKey(right)
+	if leftPrio != rightPrio {
+		return leftPrio.less(rightPrio)
 	}
 	if left.loadInfo.LoadRate != right.loadInfo.LoadRate {
 		return left.loadInfo.LoadRate < right.loadInfo.LoadRate
@@ -767,10 +769,10 @@ func compareOpenAIAccountCandidate(left openAIAccountCandidateScore, right openA
 	if left.score < right.score {
 		return 1
 	}
-	leftPriority := openAIAccountCandidatePriorityKey(left)
-	rightPriority := openAIAccountCandidatePriorityKey(right)
-	if leftPriority != rightPriority {
-		if leftPriority.less(rightPriority) {
+	leftPrio := openAIAccountCandidatePriorityKey(left)
+	rightPrio := openAIAccountCandidatePriorityKey(right)
+	if leftPrio != rightPrio {
+		if leftPrio.less(rightPrio) {
 			return -1
 		}
 		return 1
@@ -975,6 +977,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	filtered []*Account,
 	loadMap map[int64]*AccountLoadInfo,
 ) openAIAccountLoadPlan {
+	schedGroup := s.service.schedulingGroupForRequest(ctx, req.GroupID)
 	allCandidates := make([]openAIAccountCandidateScore, 0, len(filtered))
 	for _, account := range filtered {
 		loadInfo, loadKnown := loadMap[account.ID]
@@ -986,14 +989,17 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		if s.stats != nil {
 			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
 		}
+		prioKey := schedulingPriorityKeyForGroup(account, schedGroup)
 		allCandidates = append(allCandidates, openAIAccountCandidateScore{
-			account:           account,
-			loadInfo:          loadInfo,
-			loadKnown:         loadKnown,
-			schedulingGroupID: req.GroupID,
-			errorRate:         errorRate,
-			ttft:              ttft,
-			hasTTFT:           hasTTFT,
+			account:     account,
+			loadInfo:    loadInfo,
+			loadKnown:   loadKnown,
+			priority:    prioKey.primary,
+			priorityKey: prioKey,
+			prioritySet: true,
+			errorRate:   errorRate,
+			ttft:        ttft,
+			hasTTFT:     hasTTFT,
 		})
 	}
 
@@ -1021,7 +1027,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		return plan
 	}
 
-	minPriority, maxPriority := openAIAccountSchedulingPriority(candidates[0].account, req.GroupID), openAIAccountSchedulingPriority(candidates[0].account, req.GroupID)
+	minPriority, maxPriority := candidates[0].priority, candidates[0].priority
 	maxWaiting := 1
 	loadRateSum := 0.0
 	loadRateSumSquares := 0.0
@@ -1029,7 +1035,6 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	hasTTFTSample := false
 	for i := range candidates {
 		candidate := &candidates[i]
-		candidate.priority = openAIAccountSchedulingPriority(candidate.account, req.GroupID)
 		if candidate.priority < minPriority {
 			minPriority = candidate.priority
 		}
@@ -1290,7 +1295,7 @@ func buildOpenAIFillSelectionOrder(
 	priorities := make([]schedulingPriorityKey, 0, len(candidates))
 	seenPriority := make(map[schedulingPriorityKey]struct{}, len(candidates))
 	for _, candidate := range candidates {
-		priority := schedulingPriorityKeyForGroup(candidate.account, req.GroupID)
+		priority := openAIAccountCandidatePriorityKey(candidate)
 		byPriority[priority] = append(byPriority[priority], candidate)
 		if _, seen := seenPriority[priority]; !seen {
 			seenPriority[priority] = struct{}{}
@@ -1343,10 +1348,10 @@ func sortOpenAICompactRetryCandidates(pool []openAIAccountCandidateScore) []open
 	ordered := append([]openAIAccountCandidateScore(nil), pool...)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
-		aPriority := openAIAccountCandidatePriorityKey(a)
-		bPriority := openAIAccountCandidatePriorityKey(b)
-		if aPriority != bPriority {
-			return aPriority.less(bPriority)
+		ap := openAIAccountCandidatePriorityKey(a)
+		bp := openAIAccountCandidatePriorityKey(b)
+		if ap != bp {
+			return ap.less(bp)
 		}
 		if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 			return a.loadInfo.LoadRate < b.loadInfo.LoadRate
@@ -2808,6 +2813,21 @@ func openAIGroupFromContext(ctx context.Context, groupID *int64) *Group {
 	return group
 }
 
+func (s *OpenAIGatewayService) schedulingGroupForRequest(ctx context.Context, groupID *int64) *Group {
+	if s == nil || groupID == nil || *groupID <= 0 {
+		return nil
+	}
+	if group := openAIGroupFromContext(ctx, groupID); group != nil {
+		return group
+	}
+	if s.schedulerSnapshot != nil {
+		if group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID); err == nil && group != nil {
+			return group
+		}
+	}
+	return nil
+}
+
 func (s *OpenAIGatewayService) withOpenAIGroupPrivacyRequirement(ctx context.Context, groupID *int64) context.Context {
 	return context.WithValue(ctx, openAIGroupPrivacyRequirementContextKey{}, openAIGroupPrivacyRequirement{
 		groupID:  derefGroupID(groupID),
@@ -3354,11 +3374,11 @@ func buildOpenAIAccountSchedulerScoreSnapshot(
 		return nil
 	}
 
-	minPriority, maxPriority := openAIAccountSchedulingPriority(candidates[0].account, nil), openAIAccountSchedulingPriority(candidates[0].account, nil)
+	minPriority, maxPriority := openAIAccountSchedulingPriority(candidates[0].account), openAIAccountSchedulingPriority(candidates[0].account)
 	maxWaiting := 1
 	for i := range candidates {
 		candidate := &candidates[i]
-		candidate.priority = openAIAccountSchedulingPriority(candidate.account, nil)
+		candidate.priority = openAIAccountSchedulingPriority(candidate.account)
 		if candidate.priority < minPriority {
 			minPriority = candidate.priority
 		}

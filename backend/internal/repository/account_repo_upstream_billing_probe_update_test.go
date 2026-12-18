@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"regexp"
 	"testing"
@@ -926,6 +927,24 @@ func TestBulkUpdatePlaintext_WritesConditionalRebaselineOnIdentityChange(t *test
 		}
 	})
 
+	t.Run("explicit rebaseline clear suppresses rebaseline on plaintext bulk identity change", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+			Credentials: map[string]any{"api_key": "test-rotated-key"},
+			Extra:       map[string]any{service.UpstreamBillingRateSyncRebaselineExtraKey: nil},
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, exec.execQueries)
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "- 'upstream_billing_rate_sync_rebaseline'")
+		for _, arg := range exec.execArgs[0] {
+			if raw, ok := arg.([]byte); ok {
+				require.NotContains(t, string(raw), `"upstream_billing_rate_sync_rebaseline":"20`)
+			}
+		}
+	})
+
 	t.Run("non-identity credential patch (pool_mode / model_mapping) does not wipe probe or stamp rebaseline", func(t *testing.T) {
 		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
 		repo := newAccountRepositoryWithSQL(nil, exec, nil)
@@ -938,4 +957,115 @@ func TestBulkUpdatePlaintext_WritesConditionalRebaselineOnIdentityChange(t *test
 		require.NotContains(t, q, "- 'upstream_billing_probe'")
 		require.NotContains(t, q, service.UpstreamBillingRateSyncRebaselineExtraKey)
 	})
+}
+
+func TestBulkMergeCredentialsAtRest_HonorsEffectiveRebaselineOptions(t *testing.T) {
+	t.Run("enabling probe and rate sync in same bulk update stamps rebaseline even when stored extra had them off", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+
+		var recordedExtra string
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id, credentials,.*FROM accounts WHERE id = ANY\(\$1\)`).
+			WithArgs(`{31}`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "credentials", "credentials_cipher", "sealed",
+				"platform", "type", "extra",
+				"status", "temp_unschedulable_reason", "temp_unschedulable_until",
+				"auto_pause_on_expired", "expires_at",
+			}).AddRow(
+				int64(31), []byte(`{"api_key":"old-key"}`), "", false,
+				service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"upstream_billing_probe_enabled":false,"upstream_billing_rate_sync_enabled":false}`),
+				service.StatusActive, "", nil, false, nil,
+			))
+		mock.ExpectExec(`(?s)UPDATE accounts SET credentials = \$1::jsonb,.*extra = CASE WHEN \$3::boolean THEN \$4::jsonb ELSE extra END`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), true, captureArgValue{dst: &recordedExtra}, false, int64(31)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		boolTrue := true
+		affected, err := repo.bulkMergeCredentialsAtRest(
+			context.Background(),
+			[]int64{31},
+			map[string]any{"api_key": "new-key"},
+			false,
+			false,
+			true,
+			bulkCredentialsRebaselineOptions{
+				canRebaseline: true,
+				probeEnabled:  &boolTrue,
+				rateSyncOn:    &boolTrue,
+			},
+			nil,
+		)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), affected)
+		require.Contains(t, recordedExtra, service.UpstreamBillingRateSyncRebaselineExtraKey)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("canRebaseline false clears existing rebaseline instead of stamping a new one", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+
+		var recordedExtra string
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id, credentials,.*FROM accounts WHERE id = ANY\(\$1\)`).
+			WithArgs(`{32}`).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "credentials", "credentials_cipher", "sealed",
+				"platform", "type", "extra",
+				"status", "temp_unschedulable_reason", "temp_unschedulable_until",
+				"auto_pause_on_expired", "expires_at",
+			}).AddRow(
+				int64(32), []byte(`{"api_key":"old-key"}`), "", false,
+				service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":true,"upstream_billing_rate_sync_rebaseline":"2026-12-18T00:00:00Z"}`),
+				service.StatusActive, "", nil, false, nil,
+			))
+		mock.ExpectExec(`(?s)UPDATE accounts SET credentials = \$1::jsonb,.*extra = CASE WHEN \$3::boolean THEN \$4::jsonb ELSE extra END`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), true, captureArgValue{dst: &recordedExtra}, false, int64(32)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		affected, err := repo.bulkMergeCredentialsAtRest(
+			context.Background(),
+			[]int64{32},
+			map[string]any{"api_key": "new-key"},
+			false,
+			false,
+			true,
+			bulkCredentialsRebaselineOptions{canRebaseline: false},
+			nil,
+		)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), affected)
+		require.NotContains(t, recordedExtra, service.UpstreamBillingRateSyncRebaselineExtraKey)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+type captureArgValue struct {
+	dst *string
+}
+
+func (c captureArgValue) Match(v driver.Value) bool {
+	switch val := v.(type) {
+	case []byte:
+		*c.dst = string(val)
+	case string:
+		*c.dst = val
+	}
+	return true
 }

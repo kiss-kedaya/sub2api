@@ -172,6 +172,10 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	}
 	ctx = s.withGroupContext(ctx, group)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
+	schedGroup := group
+	if schedGroup == nil {
+		schedGroup = s.schedulingGroupForRequest(ctx, groupID)
+	}
 
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须使用解析后的分组。
@@ -530,8 +534,8 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 				// 排序：优先级 > 负载率 > 最后使用时间
 				sort.SliceStable(routingAvailable, func(i, j int) bool {
 					a, b := routingAvailable[i], routingAvailable[j]
-					ap := schedulingPriorityKeyForGroup(a.account, groupID)
-					bp := schedulingPriorityKeyForGroup(b.account, groupID)
+					ap := schedulingPriorityKeyForGroup(a.account, schedGroup)
+					bp := schedulingPriorityKeyForGroup(b.account, schedGroup)
 					if ap != bp {
 						return ap.less(bp)
 					}
@@ -549,7 +553,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 						return a.account.LastUsedAt.Before(*b.account.LastUsedAt)
 					}
 				})
-				shuffleWithinSortGroupsForGroup(routingAvailable, groupID)
+				shuffleWithinSortGroupsForGroup(routingAvailable, schedGroup)
 
 				// 4. 尝试获取槽位
 				for _, item := range routingAvailable {
@@ -814,7 +818,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
-		if result, ok, legacyErr := s.tryAcquireByLegacyOrder(ctx, candidates, groupID, sessionHash, preferOAuth); legacyErr != nil {
+		if result, ok, legacyErr := s.tryAcquireByLegacyOrder(ctx, candidates, groupID, schedGroup, sessionHash, preferOAuth); legacyErr != nil {
 			return nil, legacyErr
 		} else if ok {
 			return result, nil
@@ -837,7 +841,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		// 分层过滤选择：优先级 →（可选）最早重置 → 负载率 → LRU
 		for len(available) > 0 {
 			// 1. 取优先级最小的集合
-			candidates := filterByMinPriorityForGroup(available, groupID)
+			candidates := filterByMinPriorityForGroup(available, schedGroup)
 			// 2. （可选）use-it-or-lose-it：优先选用会话窗口最早重置的账号
 			if cfg.PreferSoonestReset {
 				candidates = filterBySoonestReset(candidates)
@@ -876,7 +880,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	}
 
 	// ============ Layer 3: 兜底排队 ============
-	s.sortCandidatesForFallbackForGroup(candidates, groupID, preferOAuth, cfg.FallbackSelectionMode)
+	s.sortCandidatesForFallbackForGroup(candidates, schedGroup, preferOAuth, cfg.FallbackSelectionMode)
 	for _, acc := range candidates {
 		// 会话数量限制检查（等待计划也需要占用会话配额）
 		if !s.checkAndRegisterSession(ctx, acc, sessionHash) {
@@ -895,9 +899,9 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		fmt.Sprintf("group=%v platform=%s candidates=%d wait_plan_exhausted=true", derefGroupID(groupID), platform, len(candidates)))
 }
 
-func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, sessionHash string, preferOAuth bool) (*AccountSelectionResult, bool, error) {
+func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, schedGroup *Group, sessionHash string, preferOAuth bool) (*AccountSelectionResult, bool, error) {
 	ordered := append([]*Account(nil), candidates...)
-	sortAccountsByPriorityAndLastUsedForGroup(ordered, groupID, preferOAuth)
+	sortAccountsByPriorityAndLastUsedForGroup(ordered, schedGroup, preferOAuth)
 
 	for _, acc := range ordered {
 		result, err := s.tryAcquireAccountSlot(ctx, acc.ID, acc.Concurrency)
@@ -2247,17 +2251,17 @@ func (k schedulingPriorityKey) less(other schedulingPriorityKey) bool {
 }
 
 // schedulingPriorityKeyForGroup resolves an account's effective scheduling
-// priority for groupID. When groupID is set and account.AccountGroups carries
-// a positive per-group priority (account_groups.priority), that per-group
-// priority takes precedence while breaking ties with the global Account.Priority.
-// Otherwise it falls back cleanly to the global Account.Priority.
-func schedulingPriorityKeyForGroup(account *Account, groupID *int64) schedulingPriorityKey {
+// priority for group. Only groups with AutoPriorityByRateEnabled == true use
+// per-group account_groups.priority (breaking ties with global Account.Priority);
+// all non-auto-priority groups ignore legacy/slice-index account_groups.priority
+// rows and strictly use global Account.Priority.
+func schedulingPriorityKeyForGroup(account *Account, group *Group) schedulingPriorityKey {
 	if account == nil {
 		return schedulingPriorityKey{}
 	}
-	if groupID != nil && *groupID > 0 {
+	if group != nil && group.AutoPriorityByRateEnabled && group.ID > 0 {
 		for _, ag := range account.AccountGroups {
-			if ag.GroupID == *groupID && ag.Priority > 0 {
+			if ag.GroupID == group.ID && ag.Priority > 0 {
 				return schedulingPriorityKey{primary: ag.Priority, secondary: account.Priority}
 			}
 		}
@@ -2270,20 +2274,20 @@ func filterByMinPriority(accounts []accountWithLoad) []accountWithLoad {
 	return filterByMinPriorityForGroup(accounts, nil)
 }
 
-func filterByMinPriorityForGroup(accounts []accountWithLoad, groupID *int64) []accountWithLoad {
+func filterByMinPriorityForGroup(accounts []accountWithLoad, group *Group) []accountWithLoad {
 	if len(accounts) == 0 {
 		return accounts
 	}
-	minPriority := schedulingPriorityKeyForGroup(accounts[0].account, groupID)
+	minPriority := schedulingPriorityKeyForGroup(accounts[0].account, group)
 	for _, acc := range accounts[1:] {
-		prio := schedulingPriorityKeyForGroup(acc.account, groupID)
+		prio := schedulingPriorityKeyForGroup(acc.account, group)
 		if prio.less(minPriority) {
 			minPriority = prio
 		}
 	}
 	result := make([]accountWithLoad, 0, len(accounts))
 	for _, acc := range accounts {
-		if schedulingPriorityKeyForGroup(acc.account, groupID) == minPriority {
+		if schedulingPriorityKeyForGroup(acc.account, group) == minPriority {
 			result = append(result, acc)
 		}
 	}
@@ -2407,11 +2411,11 @@ func sortAccountsByPriorityAndLastUsed(accounts []*Account, preferOAuth bool) {
 	sortAccountsByPriorityAndLastUsedForGroup(accounts, nil, preferOAuth)
 }
 
-func sortAccountsByPriorityAndLastUsedForGroup(accounts []*Account, groupID *int64, preferOAuth bool) {
+func sortAccountsByPriorityAndLastUsedForGroup(accounts []*Account, group *Group, preferOAuth bool) {
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
-		ap := schedulingPriorityKeyForGroup(a, groupID)
-		bp := schedulingPriorityKeyForGroup(b, groupID)
+		ap := schedulingPriorityKeyForGroup(a, group)
+		bp := schedulingPriorityKeyForGroup(b, group)
 		if ap != bp {
 			return ap.less(bp)
 		}
@@ -2429,7 +2433,7 @@ func sortAccountsByPriorityAndLastUsedForGroup(accounts []*Account, groupID *int
 			return a.LastUsedAt.Before(*b.LastUsedAt)
 		}
 	})
-	shuffleWithinPriorityAndLastUsedForGroup(accounts, groupID, preferOAuth)
+	shuffleWithinPriorityAndLastUsedForGroup(accounts, group, preferOAuth)
 }
 
 // shuffleWithinSortGroups 对排序后的 accountWithLoad 切片，按 (Priority, LoadRate, LastUsedAt) 分组后组内随机打乱。
@@ -2438,14 +2442,14 @@ func shuffleWithinSortGroups(accounts []accountWithLoad) {
 	shuffleWithinSortGroupsForGroup(accounts, nil)
 }
 
-func shuffleWithinSortGroupsForGroup(accounts []accountWithLoad, groupID *int64) {
+func shuffleWithinSortGroupsForGroup(accounts []accountWithLoad, group *Group) {
 	if len(accounts) <= 1 {
 		return
 	}
 	i := 0
 	for i < len(accounts) {
 		j := i + 1
-		for j < len(accounts) && sameAccountWithLoadGroupForGroup(accounts[i], accounts[j], groupID) {
+		for j < len(accounts) && sameAccountWithLoadGroupForGroup(accounts[i], accounts[j], group) {
 			j++
 		}
 		if j-i > 1 {
@@ -2462,8 +2466,8 @@ func sameAccountWithLoadGroup(a, b accountWithLoad) bool {
 	return sameAccountWithLoadGroupForGroup(a, b, nil)
 }
 
-func sameAccountWithLoadGroupForGroup(a, b accountWithLoad, groupID *int64) bool {
-	if schedulingPriorityKeyForGroup(a.account, groupID) != schedulingPriorityKeyForGroup(b.account, groupID) {
+func sameAccountWithLoadGroupForGroup(a, b accountWithLoad, group *Group) bool {
+	if schedulingPriorityKeyForGroup(a.account, group) != schedulingPriorityKeyForGroup(b.account, group) {
 		return false
 	}
 	if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
@@ -2482,14 +2486,14 @@ func shuffleWithinPriorityAndLastUsed(accounts []*Account, preferOAuth bool) {
 	shuffleWithinPriorityAndLastUsedForGroup(accounts, nil, preferOAuth)
 }
 
-func shuffleWithinPriorityAndLastUsedForGroup(accounts []*Account, groupID *int64, preferOAuth bool) {
+func shuffleWithinPriorityAndLastUsedForGroup(accounts []*Account, group *Group, preferOAuth bool) {
 	if len(accounts) <= 1 {
 		return
 	}
 	i := 0
 	for i < len(accounts) {
 		j := i + 1
-		for j < len(accounts) && sameAccountGroupForGroup(accounts[i], accounts[j], groupID) {
+		for j < len(accounts) && sameAccountGroupForGroup(accounts[i], accounts[j], group) {
 			j++
 		}
 		if j-i > 1 {
@@ -2526,8 +2530,8 @@ func sameAccountGroup(a, b *Account) bool {
 	return sameAccountGroupForGroup(a, b, nil)
 }
 
-func sameAccountGroupForGroup(a, b *Account, groupID *int64) bool {
-	if schedulingPriorityKeyForGroup(a, groupID) != schedulingPriorityKeyForGroup(b, groupID) {
+func sameAccountGroupForGroup(a, b *Account, group *Group) bool {
+	if schedulingPriorityKeyForGroup(a, group) != schedulingPriorityKeyForGroup(b, group) {
 		return false
 	}
 	return sameLastUsedAt(a.LastUsedAt, b.LastUsedAt)
@@ -2547,23 +2551,23 @@ func sameLastUsedAt(a, b *time.Time) bool {
 
 // sortCandidatesForFallbackForGroup 根据配置选择排序策略
 // mode: "last_used"(按最后使用时间) 或 "random"(随机)
-func (s *GatewayService) sortCandidatesForFallbackForGroup(accounts []*Account, groupID *int64, preferOAuth bool, mode string) {
+func (s *GatewayService) sortCandidatesForFallbackForGroup(accounts []*Account, group *Group, preferOAuth bool, mode string) {
 	if mode == "random" {
 		// 先按优先级排序，然后在同优先级内随机打乱
-		sortAccountsByPriorityOnlyForGroup(accounts, groupID, preferOAuth)
-		shuffleWithinPriorityForGroup(accounts, groupID)
+		sortAccountsByPriorityOnlyForGroup(accounts, group, preferOAuth)
+		shuffleWithinPriorityForGroup(accounts, group)
 	} else {
 		// 默认按最后使用时间排序
-		sortAccountsByPriorityAndLastUsedForGroup(accounts, groupID, preferOAuth)
+		sortAccountsByPriorityAndLastUsedForGroup(accounts, group, preferOAuth)
 	}
 }
 
 // sortAccountsByPriorityOnlyForGroup 仅按优先级排序
-func sortAccountsByPriorityOnlyForGroup(accounts []*Account, groupID *int64, preferOAuth bool) {
+func sortAccountsByPriorityOnlyForGroup(accounts []*Account, group *Group, preferOAuth bool) {
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
-		ap := schedulingPriorityKeyForGroup(a, groupID)
-		bp := schedulingPriorityKeyForGroup(b, groupID)
+		ap := schedulingPriorityKeyForGroup(a, group)
+		bp := schedulingPriorityKeyForGroup(b, group)
 		if ap != bp {
 			return ap.less(bp)
 		}
@@ -2575,16 +2579,16 @@ func sortAccountsByPriorityOnlyForGroup(accounts []*Account, groupID *int64, pre
 }
 
 // shuffleWithinPriorityForGroup 在同优先级内随机打乱顺序
-func shuffleWithinPriorityForGroup(accounts []*Account, groupID *int64) {
+func shuffleWithinPriorityForGroup(accounts []*Account, group *Group) {
 	if len(accounts) <= 1 {
 		return
 	}
 	r := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
 	start := 0
 	for start < len(accounts) {
-		priority := schedulingPriorityKeyForGroup(accounts[start], groupID)
+		priority := schedulingPriorityKeyForGroup(accounts[start], group)
 		end := start + 1
-		for end < len(accounts) && schedulingPriorityKeyForGroup(accounts[end], groupID) == priority {
+		for end < len(accounts) && schedulingPriorityKeyForGroup(accounts[end], group) == priority {
 			end++
 		}
 		// 对 [start, end) 范围内的账户随机打乱
@@ -2751,8 +2755,8 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 				selected = acc
 				continue
 			}
-			accPrio := schedulingPriorityKeyForGroup(acc, groupID)
-			selPrio := schedulingPriorityKeyForGroup(selected, groupID)
+			accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+			selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
 			if accPrio.less(selPrio) {
 				selected = acc
 			} else if accPrio == selPrio {
@@ -2873,8 +2877,8 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			selected = acc
 			continue
 		}
-		accPrio := schedulingPriorityKeyForGroup(acc, groupID)
-		selPrio := schedulingPriorityKeyForGroup(selected, groupID)
+		accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+		selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
 		if accPrio.less(selPrio) {
 			selected = acc
 		} else if accPrio == selPrio {
@@ -3022,8 +3026,8 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				selected = acc
 				continue
 			}
-			accPrio := schedulingPriorityKeyForGroup(acc, groupID)
-			selPrio := schedulingPriorityKeyForGroup(selected, groupID)
+			accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+			selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
 			if accPrio.less(selPrio) {
 				selected = acc
 			} else if accPrio == selPrio {
@@ -3143,8 +3147,8 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			selected = acc
 			continue
 		}
-		accPrio := schedulingPriorityKeyForGroup(acc, groupID)
-		selPrio := schedulingPriorityKeyForGroup(selected, groupID)
+		accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+		selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
 		if accPrio.less(selPrio) {
 			selected = acc
 		} else if accPrio == selPrio {

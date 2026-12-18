@@ -85,6 +85,9 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.Contains(t, queries[1], "v.upstream_user_id <> '' AND v.upstream_site <> ''")
 	require.Contains(t, queries[1], "WHEN v.upstream_user_id = '' AND NULLIF(BTRIM(COALESCE(v.balance_json->'data'->>'wallet_route_identity', '')), '') IS NOT NULL")
 	require.Contains(t, queries[1], "ORDER BY received_ts DESC NULLS LAST, id ASC")
+	require.Contains(t, queries[1], "rpad(regexp_replace(substring(v.balance_received_at FROM 20)")
+	require.NotContains(t, queries[1], "balance_received_at::timestamptz")
+	require.Equal(t, 1, strings.Count(queries[1], "credentials ->> 'base_url'"), "raw_site_url must be hoisted into a prior CTE instead of expanded per branch")
 	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, queries[1], "COALESCE(")
 	require.Contains(t, queries[5], "a.subsite_id IS NULL")
@@ -102,6 +105,7 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 			continue
 		}
 		checked++
+		isOverview := strings.Contains(query, "upstream_user_id")
 		match := shaped.FindStringSubmatch(query)
 		require.Len(t, match, 3, "full query must include shaped CTE: %s", query)
 		seen := map[string]bool{}
@@ -114,8 +118,8 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 				name = output[1]
 			} else if bare.MatchString(part) {
 				name = part
-				if match[2] == "accounts" {
-					require.Contains(t, strings.Fields("id name platform type status"), name, "accounts has no bare column %s", name)
+				if isOverview {
+					require.Contains(t, strings.Fields("id name notes platform type status"), name, "overview src has no bare column %s", name)
 				} else {
 					require.Contains(t, strings.Fields("id name notes platform type status rate_sync_text"), name)
 				}
@@ -126,7 +130,7 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 			seen[name] = true
 		}
 		expected := listExpected
-		if match[2] == "accounts" {
+		if isOverview {
 			expected = overviewExpected
 		}
 		require.Len(t, seen, len(expected))
@@ -162,6 +166,7 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	require.Equal(t, "209.88", items[0].BalanceText)
 	require.Equal(t, "wallet", items[0].BalanceScope)
 	require.Contains(t, captured, "a.subsite_id IS NULL")
+	require.Contains(t, captured, "a.status <> 'disabled'")
 	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, captured, "wallet_balance")
 	require.Contains(t, captured, "'wallet'")

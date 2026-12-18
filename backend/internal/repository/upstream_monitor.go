@@ -61,27 +61,29 @@ WITH src AS (
   FROM shaped
 )`
 
-const upstreamMonitorRawURLSQLExpr = `COALESCE(
+const upstreamMonitorOverviewCTE = `
+WITH raw_src AS (
+  SELECT id, name, COALESCE(notes, '') AS notes, platform, type, status, extra,
+    COALESCE(
       NULLIF(BTRIM(credentials ->> 'base_url'), ''),
       NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'chat_completions'), ''),
       NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'responses'), ''),
       NULLIF(BTRIM(extra ->> 'upstream_billing_site'), '')
-    )`
-
-const upstreamMonitorAuthoritySQLExpr = `LOWER(regexp_replace(regexp_replace(` + upstreamMonitorRawURLSQLExpr + `, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', ''))`
-
-const upstreamMonitorTrimmedDotSQLExpr = `regexp_replace(` + upstreamMonitorAuthoritySQLExpr + `, '\.(:[0-9]+)?$', '\1')`
-
-const upstreamMonitorSiteSQLExpr = `CASE
-      WHEN ` + upstreamMonitorRawURLSQLExpr + ` ~* '^https://' THEN regexp_replace(` + upstreamMonitorTrimmedDotSQLExpr + `, ':443$', '')
-      WHEN ` + upstreamMonitorRawURLSQLExpr + ` ~* '^http://' THEN regexp_replace(` + upstreamMonitorTrimmedDotSQLExpr + `, ':80$', '')
-      WHEN ` + upstreamMonitorRawURLSQLExpr + ` IS NOT NULL AND ` + upstreamMonitorRawURLSQLExpr + ` <> '' AND ` + upstreamMonitorRawURLSQLExpr + ` !~ '[/?#\\@[:space:]]' THEN LOWER(regexp_replace(` + upstreamMonitorRawURLSQLExpr + `, '\.(:[0-9]+)?$', '\1'))
-      ELSE ''
-    END`
-
-const upstreamMonitorOverviewCTE = `
-WITH shaped AS (
-  SELECT id, name, COALESCE(notes, '') AS notes, platform, type, status,
+    ) AS raw_site_url
+  FROM accounts
+  WHERE deleted_at IS NULL
+    AND subsite_id IS NULL
+    AND status <> 'disabled'
+), src AS (
+  SELECT id, name, notes, platform, type, status, extra, raw_site_url,
+    regexp_replace(
+      LOWER(regexp_replace(regexp_replace(raw_site_url, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')),
+      '\.(:[0-9]+)?$',
+      '\1'
+    ) AS trimmed_authority
+  FROM raw_src
+), shaped AS (
+  SELECT id, name, notes, platform, type, status,
     NULLIF(extra->'upstream_billing_probe'->>'upstream_kind','') AS upstream_kind,
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'remaining','') AS balance_text,
     NULLIF(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_balance','') AS wallet_balance_text,
@@ -105,11 +107,13 @@ WITH shaped AS (
         OR BTRIM(COALESCE(extra->>'upstream_billing_user_id', '')) ~ '^-[0-9]+$' THEN ''
       ELSE BTRIM(extra->>'upstream_billing_user_id')
     END AS upstream_user_id,
-    ` + upstreamMonitorSiteSQLExpr + ` AS upstream_site
-  FROM accounts
-  WHERE deleted_at IS NULL
-    AND subsite_id IS NULL
-    AND status <> 'disabled'
+    CASE
+      WHEN raw_site_url ~* '^https://' THEN regexp_replace(trimmed_authority, ':443$', '')
+      WHEN raw_site_url ~* '^http://' THEN regexp_replace(trimmed_authority, ':80$', '')
+      WHEN raw_site_url IS NOT NULL AND raw_site_url <> '' AND raw_site_url !~ '[/?#\\@[:space:]]' THEN LOWER(regexp_replace(raw_site_url, '\.(:[0-9]+)?$', '\1'))
+      ELSE ''
+    END AS upstream_site
+  FROM src
 ), valued AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
@@ -308,7 +312,9 @@ FROM valued v`).Scan(
         'acct:' || v.id::text
     END AS wallet_dedup_key,
     CASE
-      WHEN v.balance_received_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}' THEN v.balance_received_at::timestamptz
+      WHEN v.balance_received_at ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(Z|[+-]00:00)$' THEN
+        replace(substring(v.balance_received_at FROM 1 FOR 19), ' ', 'T') || '.' ||
+        rpad(regexp_replace(substring(v.balance_received_at FROM 20), '^\.?([0-9]*).*$', '\1'), 9, '0')
     END AS received_ts
   FROM (
     SELECT v.*,
@@ -499,7 +505,7 @@ SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier',''),''),
   COALESCE((a.extra->'upstream_billing_probe'->'balance')::text,'')
 FROM accounts a
-WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.extra ? 'upstream_billing_probe'`)
+WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.status <> 'disabled' AND a.extra ? 'upstream_billing_probe'`)
 	if err != nil {
 		return nil, err
 	}

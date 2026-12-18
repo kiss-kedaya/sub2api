@@ -4612,6 +4612,12 @@ func ollamaCloudUsageSnapshotClearRequested(extra map[string]any) bool {
 	return ok && value == nil
 }
 
+type bulkCredentialsRebaselineOptions struct {
+	canRebaseline bool
+	probeEnabled  *bool
+	rateSyncOn    *bool
+}
+
 // bulkMergeCredentialsAtRest 在 at-rest 模式下原子地把 credentials 补丁合并进
 // 每个账号：读取完整凭据（密文优先）→ 合并补丁 → 按行状态写回明文/封存投影，
 // 并刷新密文列。原 SQL 的 JSONB `||` 无法更新密文副本，也不能避免把明文敏感值
@@ -4623,6 +4629,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 	requireAPIKey bool,
 	resetOpenAITier bool,
 	allowBalancePauseResume bool,
+	rebaselineOpts bulkCredentialsRebaselineOptions,
 	customUsageExpected *service.AccountCustomUsageExpected,
 ) (int64, error) {
 	if len(patch) == 0 {
@@ -4804,9 +4811,17 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
 				delete(extra, service.UpstreamBalanceAlertStateExtraKey)
 				probeOn, _ := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
+				if rebaselineOpts.probeEnabled != nil {
+					probeOn = *rebaselineOpts.probeEnabled
+				}
 				syncOn, _ := extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool)
-				if probeOn && syncOn {
+				if rebaselineOpts.rateSyncOn != nil {
+					syncOn = *rebaselineOpts.rateSyncOn
+				}
+				if rebaselineOpts.canRebaseline && probeOn && syncOn {
 					extra[service.UpstreamBillingRateSyncRebaselineExtraKey] = service.NewUpstreamBillingRateSyncRebaselineDeadline(nowUTC)
+				} else {
+					delete(extra, service.UpstreamBillingRateSyncRebaselineExtraKey)
 				}
 				if preservedAlertState != nil {
 					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
@@ -4903,9 +4918,30 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 		resetOpenAITier := changesBaseURL && !explicitTier
 		allowBalancePauseResume := updates.Schedulable == nil && (updates.Status == nil || *updates.Status == service.StatusActive)
+		var effectiveProbeEnabled *bool
+		if updates.ProbeEnabled != nil {
+			v := *updates.ProbeEnabled
+			effectiveProbeEnabled = &v
+		} else if v, ok := updates.Extra[service.UpstreamBillingProbeEnabledExtraKey].(bool); ok {
+			effectiveProbeEnabled = &v
+		}
+		var effectiveRateSyncEnabled *bool
+		if v, ok := updates.Extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool); ok {
+			effectiveRateSyncEnabled = &v
+		}
+		rebaselineOpts := bulkCredentialsRebaselineOptions{
+			canRebaseline: updates.RateMultiplier == nil &&
+				(effectiveProbeEnabled == nil || *effectiveProbeEnabled) &&
+				(effectiveRateSyncEnabled == nil || *effectiveRateSyncEnabled) &&
+				!upstreamBillingProbeExplicitlyDisabled(updates.Extra) &&
+				!upstreamBillingRateSyncExplicitlyDisabled(updates.Extra) &&
+				!upstreamBillingRateSyncRebaselineClearRequested(updates.Extra),
+			probeEnabled: effectiveProbeEnabled,
+			rateSyncOn:   effectiveRateSyncEnabled,
+		}
 		updates.Credentials = nil
 		updates.CustomUsageExpected = nil
-		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, allowBalancePauseResume, customUsageExpected)
+		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, allowBalancePauseResume, rebaselineOpts, customUsageExpected)
 		if err != nil {
 			return 0, err
 		}
@@ -5108,10 +5144,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(apiKeyCredentialIdentityChanges) > 0 {
 			cond := "(type = 'apikey' AND (" + joinClauses(apiKeyCredentialIdentityChanges, " OR ") + "))"
-			cleanedExtra := "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' - '" + accounttimer.BalancePauseExtraKey + "'"
+			cleanedExtra := "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' - '" + accounttimer.BalancePauseExtraKey + "' - '" + service.UpstreamBillingRateSyncRebaselineExtraKey + "'"
 			canRebaseline := updates.RateMultiplier == nil &&
 				!upstreamBillingProbeExplicitlyDisabled(updates.Extra) &&
-				!upstreamBillingRateSyncExplicitlyDisabled(updates.Extra)
+				!upstreamBillingRateSyncExplicitlyDisabled(updates.Extra) &&
+				!upstreamBillingRateSyncRebaselineClearRequested(updates.Extra)
 			if canRebaseline {
 				rebaselineJSON, err := json.Marshal(map[string]any{
 					service.UpstreamBillingRateSyncRebaselineExtraKey: service.NewUpstreamBillingRateSyncRebaselineDeadline(time.Now().UTC()),
@@ -6767,6 +6804,8 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 	return res, nil
 }
 
+const groupAutoPriorityAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('group_auto_priority:' || $1::text, 0))`
+
 // ApplyGroupAccountPriorities atomically updates ONLY per-group
 // account_groups.priority for accounts bound to groupID inside one transaction
 // (never overwriting shared global accounts.priority), verifying tenant
@@ -6777,6 +6816,9 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 	expectedSubsiteID *int64,
 	updates []service.AccountPriorityUpdate,
 ) (int, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.ApplyGroupAccountPriorities(ctx, groupID, expectedSubsiteID, updates)
+	}
 	if r == nil || r.client == nil {
 		return 0, service.ErrServiceUnavailable
 	}
@@ -6815,7 +6857,7 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 
 	isPostgres := isEntPostgresClient(r.client)
 	if isPostgres {
-		if err := lockLiveGroups(ctx, txClient, []int64{groupID}); err != nil {
+		if _, err := txClient.ExecContext(ctx, groupAutoPriorityAdvisoryLockSQL, groupID); err != nil {
 			return 0, err
 		}
 	}
@@ -6827,68 +6869,39 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 	grpWB := &sqlCondBuilder{}
 	grpWB.eq("id", groupID)
 	grpWB.add(softDeleteClause(ctx, ""))
-	if err := scanSingleRow(ctx, txClient, `SELECT id, subsite_id FROM groups`+grpWB.whereSQL(), grpWB.args, &grpID, &grpSubsiteID); err != nil {
+	grpQuery := `SELECT id, subsite_id FROM groups` + grpWB.whereSQL()
+	if isPostgres {
+		grpQuery += ` FOR SHARE`
+	}
+	if err := scanSingleRow(ctx, txClient, grpQuery, grpWB.args, &grpID, &grpSubsiteID); err != nil {
 		return 0, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
 	if !subsiteIDPtrEqual(sqlNullInt64Ptr(grpSubsiteID), expectedSubsiteID) {
 		return 0, service.ErrSubsiteSelfOperatedIsolation
 	}
 
-	agArgs := make([]any, 0, len(targetIDs)+1)
-	agArgs = append(agArgs, groupID)
-	for _, tid := range targetIDs {
-		agArgs = append(agArgs, tid)
-	}
-	agQuery := `SELECT account_id FROM account_groups WHERE group_id = $1 AND account_id IN (` + sqlPlaceholders(2, len(targetIDs)) + `) ORDER BY account_id ASC`
-	if isPostgres {
-		agQuery += ` FOR UPDATE`
-	}
-	agRows, err := txClient.QueryContext(ctx, agQuery, agArgs...)
-	if err != nil {
-		return 0, err
-	}
-	boundSet := make(map[int64]struct{}, len(targetIDs))
-	for agRows.Next() {
-		var aid int64
-		if scanErr := agRows.Scan(&aid); scanErr != nil {
-			_ = agRows.Close()
-			return 0, scanErr
-		}
-		boundSet[aid] = struct{}{}
-	}
-	if err := agRows.Err(); err != nil {
-		_ = agRows.Close()
-		return 0, err
-	}
-	if err := agRows.Close(); err != nil {
-		return 0, err
-	}
-
-	accWB := &sqlCondBuilder{}
-	accWB.inInt64("id", targetIDs)
-	accWB.add(softDeleteClause(ctx, ""))
+	// Lock accounts BEFORE account_groups in ascending a.id order to match
+	// scopedAdminTransaction and accountRepository.Delete (preventing AB-BA deadlocks).
+	lockWB := &sqlCondBuilder{}
+	lockWB.eq("ag.group_id", groupID)
+	lockWB.inInt64("a.id", targetIDs)
+	lockWB.add(softDeleteClause(ctx, "a."))
 	if expectedSubsiteID != nil && *expectedSubsiteID > 0 {
-		accWB.eq("subsite_id", *expectedSubsiteID)
+		lockWB.eq("a.subsite_id", *expectedSubsiteID)
 	} else {
-		accWB.add("subsite_id IS NULL")
+		lockWB.add("a.subsite_id IS NULL")
 	}
-	ownedIDs, err := sqlQueryInt64s(ctx, txClient, `SELECT id FROM accounts`+accWB.whereSQL(), accWB.args...)
+	lockQuery := `SELECT a.id FROM accounts a JOIN account_groups ag ON ag.account_id = a.id` + lockWB.whereSQL() + ` ORDER BY a.id ASC`
+	if isPostgres {
+		lockQuery += ` FOR SHARE OF a FOR UPDATE OF ag`
+	}
+	eligibleIDs, err := sqlQueryInt64s(ctx, txClient, lockQuery, lockWB.args...)
 	if err != nil {
 		return 0, err
 	}
-	ownedSet := make(map[int64]struct{}, len(ownedIDs))
-	for _, aid := range ownedIDs {
-		ownedSet[aid] = struct{}{}
-	}
 
-	updatedIDs := make([]int64, 0, len(targetIDs))
-	for _, aid := range targetIDs {
-		if _, bound := boundSet[aid]; !bound {
-			continue
-		}
-		if _, owned := ownedSet[aid]; !owned {
-			continue
-		}
+	updatedIDs := make([]int64, 0, len(eligibleIDs))
+	for _, aid := range eligibleIDs {
 		newPriority := priorityByID[aid]
 		if _, err := txClient.ExecContext(
 			ctx,
@@ -6917,19 +6930,20 @@ func (r *accountRepository) ApplyGroupAccountPriorities(
 		if err := tx.Commit(); err != nil {
 			return 0, err
 		}
-	}
-	if len(updatedIDs) > 0 {
-		r.syncSchedulerAccountSnapshots(ctx, updatedIDs)
-		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+		if len(updatedIDs) > 0 {
+			r.syncSchedulerAccountSnapshots(ctx, updatedIDs)
+			r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+		}
 	}
 	return len(updatedIDs), nil
 }
 
-// ReconcileGroupAccountPrioritiesByRate locks the target group row FOR UPDATE,
-// verifies tenant ownership (and when requireEnabled is true, re-verifies
-// status = 'active', platform <> 'composite', and auto_priority_by_rate_enabled = TRUE),
-// reads all bound tenant-owned accounts with their current in-transaction
-// rate_multiplier and per-group priority, computes deterministic 1..N rankings,
+// ReconcileGroupAccountPrioritiesByRate serializes per-group reconciliation via
+// pg_advisory_xact_lock, holds FOR SHARE on the target group row, verifies tenant
+// ownership (and when requireEnabled is true, re-verifies status = 'active',
+// platform <> 'composite', and auto_priority_by_rate_enabled = TRUE), locks bound
+// accounts BEFORE account_groups (matching Delete/scopedAdminTransaction lock order),
+// computes deterministic 1..N rankings from current in-tx rate_multiplier values,
 // and updates ONLY account_groups.priority (never overwriting shared accounts.priority).
 func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 	ctx context.Context,
@@ -6937,6 +6951,9 @@ func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 	expectedSubsiteID *int64,
 	requireEnabled bool,
 ) (*service.GroupAutoPriorityResult, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.ReconcileGroupAccountPrioritiesByRate(ctx, groupID, expectedSubsiteID, requireEnabled)
+	}
 	if r == nil || r.client == nil {
 		return nil, service.ErrServiceUnavailable
 	}
@@ -6955,6 +6972,12 @@ func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 	}
 
 	isPostgres := isEntPostgresClient(r.client)
+	if isPostgres {
+		if _, err := txClient.ExecContext(ctx, groupAutoPriorityAdvisoryLockSQL, groupID); err != nil {
+			return nil, err
+		}
+	}
+
 	var (
 		grpID                  int64
 		grpName                string
@@ -6968,7 +6991,7 @@ func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 	grpWB.add(softDeleteClause(ctx, ""))
 	grpQuery := `SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups` + grpWB.whereSQL()
 	if isPostgres {
-		grpQuery += ` FOR UPDATE`
+		grpQuery += ` FOR SHARE`
 	}
 	if err := scanSingleRow(
 		ctx,
@@ -7010,11 +7033,11 @@ func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 		accWB.add("a.subsite_id IS NULL")
 	}
 	accQuery := `SELECT a.id, a.name, a.platform, a.type, a.status, a.schedulable, a.priority, a.rate_multiplier, ag.priority
-		FROM account_groups ag
-		JOIN accounts a ON a.id = ag.account_id` + accWB.whereSQL() + `
+		FROM accounts a
+		JOIN account_groups ag ON ag.account_id = a.id` + accWB.whereSQL() + `
 		ORDER BY a.id ASC`
 	if isPostgres {
-		accQuery += ` FOR UPDATE OF ag FOR SHARE OF a`
+		accQuery += ` FOR SHARE OF a FOR UPDATE OF ag`
 	}
 	accRows, err := txClient.QueryContext(ctx, accQuery, accWB.args...)
 	if err != nil {
@@ -7134,10 +7157,10 @@ func (r *accountRepository) ReconcileGroupAccountPrioritiesByRate(
 		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
-	}
-	if len(updatedIDs) > 0 {
-		r.syncSchedulerAccountSnapshots(ctx, updatedIDs)
-		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+		if len(updatedIDs) > 0 {
+			r.syncSchedulerAccountSnapshots(ctx, updatedIDs)
+			r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+		}
 	}
 	plan.Applied = true
 	plan.UpdatedCount = len(updatedIDs)

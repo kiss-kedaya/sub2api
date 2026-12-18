@@ -138,10 +138,10 @@ func TestReconcileGroupAccountPrioritiesByRate_UpdatesOnlyPerGroupPriorityAndRes
 	require.Equal(t, 1, agPrio(reloadedB2, g2.ID))
 }
 
-func TestReconcileGroupAccountPrioritiesByRate_PostgresLocksGroupForUpdateAndReverifiesFlag(t *testing.T) {
+func TestReconcileGroupAccountPrioritiesByRate_PostgresLockOrderAndTxScope(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("locks group FOR UPDATE and aborts when toggled off before lock acquired", func(t *testing.T) {
+	t.Run("advisory lock + FOR SHARE on group aborts cleanly when toggled off before lock acquired", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
@@ -150,7 +150,10 @@ func TestReconcileGroupAccountPrioritiesByRate_PostgresLocksGroupForUpdateAndRev
 		repo := newAccountRepositoryWithSQL(client, db, nil)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`(?s)SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups.*FOR UPDATE`).
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\('group_auto_priority:' \|\| \$1::text, 0\)\)`).
+			WithArgs(int64(77)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`(?s)SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups.*FOR SHARE`).
 			WithArgs(int64(77)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status", "platform", "subsite_id", "auto_priority_by_rate_enabled"}).
 				AddRow(int64(77), "OptOutNow", service.StatusActive, service.PlatformOpenAI, nil, false))
@@ -163,7 +166,7 @@ func TestReconcileGroupAccountPrioritiesByRate_PostgresLocksGroupForUpdateAndRev
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("locks group and accounts in-tx, computes from in-tx rates, and updates ONLY account_groups", func(t *testing.T) {
+	t.Run("locks advisory -> groups FOR SHARE -> accounts FOR SHARE BEFORE account_groups FOR UPDATE, and updates ONLY account_groups", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
@@ -172,11 +175,14 @@ func TestReconcileGroupAccountPrioritiesByRate_PostgresLocksGroupForUpdateAndRev
 		repo := newAccountRepositoryWithSQL(client, db, nil)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`(?s)SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups.*FOR UPDATE`).
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\('group_auto_priority:' \|\| \$1::text, 0\)\)`).
+			WithArgs(int64(88)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`(?s)SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups.*FOR SHARE`).
 			WithArgs(int64(88)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status", "platform", "subsite_id", "auto_priority_by_rate_enabled"}).
 				AddRow(int64(88), "AutoOn", service.StatusActive, service.PlatformOpenAI, nil, true))
-		mock.ExpectQuery(`(?s)SELECT a\.id, a\.name,.*FROM account_groups ag JOIN accounts a.*FOR UPDATE OF ag FOR SHARE OF a`).
+		mock.ExpectQuery(`(?s)SELECT a\.id, a\.name,.*FROM accounts a\s+JOIN account_groups ag ON ag\.account_id = a\.id.*ORDER BY a\.id ASC FOR SHARE OF a FOR UPDATE OF ag`).
 			WithArgs(int64(88)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "status", "schedulable", "priority", "rate_multiplier", "priority"}).
 				AddRow(int64(10), "exp", service.PlatformOpenAI, service.AccountTypeAPIKey, service.StatusActive, true, 5, 2.0, 1).
@@ -210,6 +216,80 @@ func TestReconcileGroupAccountPrioritiesByRate_PostgresLocksGroupForUpdateAndRev
 		require.Equal(t, 1, plan.Items[0].NewPriority)
 		require.Equal(t, int64(10), plan.Items[1].AccountID)
 		require.Equal(t, 2, plan.Items[1].NewPriority)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("outer tx via accountTransactionScope reuses tx and skips nested commit and post-commit Redis sync", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+
+		// Begin an outer transaction and put it in context.
+		mock.ExpectBegin()
+		outerTx, err := client.Tx(ctx)
+		require.NoError(t, err)
+		txCtx := dbent.NewTxContext(ctx, outerTx)
+
+		// ApplyGroupAccountPriorities executes inside outerTx without nested Begin/Commit.
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\('group_auto_priority:' \|\| \$1::text, 0\)\)`).
+			WithArgs(int64(99)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`(?s)SELECT id, subsite_id FROM groups.*FOR SHARE`).
+			WithArgs(int64(99)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(99), nil))
+		mock.ExpectQuery(`(?s)SELECT a\.id FROM accounts a JOIN account_groups ag ON ag\.account_id = a\.id.*ORDER BY a\.id ASC FOR SHARE OF a FOR UPDATE OF ag`).
+			WithArgs(int64(99), int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
+		mock.ExpectExec(`UPDATE account_groups SET priority = \$1 WHERE group_id = \$2 AND account_id = \$3`).
+			WithArgs(3, int64(99), int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WithArgs(service.SchedulerOutboxEventGroupChanged, nil, int64(99), nil, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WithArgs(service.SchedulerOutboxEventAccountChanged, int64(10), nil, nil, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		// No ExpectCommit here until outerTx.Commit()!
+		updated, err := repo.ApplyGroupAccountPriorities(txCtx, 99, nil, []service.AccountPriorityUpdate{
+			{AccountID: 10, NewPriority: 3},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, updated)
+
+		// ReconcileGroupAccountPrioritiesByRate also executes inside outerTx without nested Begin/Commit.
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\('group_auto_priority:' \|\| \$1::text, 0\)\)`).
+			WithArgs(int64(99)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`(?s)SELECT id, name, status, platform, subsite_id, auto_priority_by_rate_enabled FROM groups.*FOR SHARE`).
+			WithArgs(int64(99)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "status", "platform", "subsite_id", "auto_priority_by_rate_enabled"}).
+				AddRow(int64(99), "OuterAuto", service.StatusActive, service.PlatformOpenAI, nil, true))
+		mock.ExpectQuery(`(?s)SELECT a\.id, a\.name,.*FROM accounts a\s+JOIN account_groups ag ON ag\.account_id = a\.id.*ORDER BY a\.id ASC FOR SHARE OF a FOR UPDATE OF ag`).
+			WithArgs(int64(99)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "type", "status", "schedulable", "priority", "rate_multiplier", "priority"}).
+				AddRow(int64(10), "only", service.PlatformOpenAI, service.AccountTypeAPIKey, service.StatusActive, true, 50, 0.5, 3))
+		mock.ExpectQuery(`(?s)SELECT ag\.account_id, COUNT\(\*\) FROM account_groups ag`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"account_id", "count"}).AddRow(int64(10), 1))
+		mock.ExpectExec(`UPDATE account_groups SET priority = \$1 WHERE group_id = \$2 AND account_id = \$3`).
+			WithArgs(1, int64(99), int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WithArgs(service.SchedulerOutboxEventGroupChanged, nil, int64(99), nil, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`INSERT INTO scheduler_outbox`).
+			WithArgs(service.SchedulerOutboxEventAccountChanged, int64(10), nil, nil, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		plan, err := repo.ReconcileGroupAccountPrioritiesByRate(txCtx, 99, nil, true)
+		require.NoError(t, err)
+		require.True(t, plan.Applied)
+		require.Equal(t, 1, plan.UpdatedCount)
+
+		mock.ExpectCommit()
+		require.NoError(t, outerTx.Commit())
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
