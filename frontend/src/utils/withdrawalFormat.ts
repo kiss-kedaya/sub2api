@@ -1,4 +1,4 @@
-import type { UiBadgeColor } from '@/utils/subsiteFormat'
+import type { UiBadgeColor } from '@/utils/payoutFormat'
 
 export const ALLOWED_QR_MIMES = new Set([
   'image/png',

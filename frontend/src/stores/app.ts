@@ -784,6 +784,7 @@ export const useAppStore = defineStore('app', () => {
     publicSettings,
     subsiteId,
     isSubsite,
+    isTenantIsolated: isSubsite,
     subsiteDomain,
     oauthBrokerOrigin,
     oauthCustomProviders,

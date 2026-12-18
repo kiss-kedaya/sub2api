@@ -146,6 +146,7 @@ export interface AdminSubsiteLedgerParams {
   page_size?: number
   subsite_id?: number
   status?: string
+  source_type?: string
   search?: string
 }
 

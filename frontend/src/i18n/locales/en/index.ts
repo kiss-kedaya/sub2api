@@ -23,6 +23,8 @@ import requestTiming from './requestTiming'
 import traffic from './traffic'
 import subsiteAdmin from './subsiteAdmin'
 import subsiteApply from './subsiteApply'
+import payoutWithdrawals from './payoutWithdrawals'
+import partnerAffiliateBanner from './partnerAffiliateBanner'
 import teams from './teams'
 import invoice from './invoice'
 import ipAudit from '@/features/ip-audit/locale.en'
@@ -59,7 +61,9 @@ export default {
   },
   ...deposit,
   ...docs,
+  ...payoutWithdrawals,
   connectHub,
+  partnerAffiliateBanner,
   billing,
   connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,invoice,ipAudit,moderationCategories,
 }

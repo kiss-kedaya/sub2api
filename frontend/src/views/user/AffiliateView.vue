@@ -36,7 +36,109 @@
           :description="t('affiliate.zeroRateNoticeDescription')"
           data-testid="affiliate-zero-rate-banner"
         />
-        <div class="signal-affiliate-metrics affiliate-metrics grid rounded-lg sm:grid-cols-2 lg:grid-cols-4">
+        <!-- Role 2: Unified Wallet Banner (async-loaded, never in tenant-isolated bundle) -->
+        <UnifiedWalletBanner
+          v-if="isUnifiedWalletMode"
+          :summary="detail.unified_wallet_summary ?? null"
+        />
+
+        <!-- Compact legacy pending withdrawals toggle for Role 2 only when legacy_pending_withdrawal_count > 0 -->
+        <div
+          v-if="isUnifiedWalletMode && legacyPendingCount > 0"
+          class="space-y-3"
+          data-testid="affiliate-legacy-withdrawals-box"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/[0.06] px-4 py-2.5">
+            <p class="text-xs text-muted">
+              {{ t('affiliate.legacyWithdrawals.hint') }}
+            </p>
+            <UButton
+              size="xs"
+              color="warning"
+              variant="soft"
+              :icon="showLegacyWithdrawals ? 'i-lucide-chevron-up' : 'i-lucide-history'"
+              :label="
+                showLegacyWithdrawals
+                  ? t('affiliate.legacyWithdrawals.toggleHide')
+                  : t('affiliate.legacyWithdrawals.toggleShow', { count: legacyPendingCount })
+              "
+              data-testid="affiliate-legacy-withdrawals-toggle"
+              @click="showLegacyWithdrawals = !showLegacyWithdrawals"
+            />
+          </div>
+          <AffiliateWithdrawalsTab
+            v-if="showLegacyWithdrawals"
+            :show-header-summary="false"
+            :read-only="true"
+            :allow-cancel-when-read-only="true"
+            :hide-payout-config="true"
+            :debt-balance="debtBalance"
+            :initial-summary="affiliateInitialWithdrawalSummary"
+            @overview-changed="handleWithdrawalOverviewChanged"
+          />
+        </div>
+
+        <!-- Role 1 (Withdrawal Mode): Compact 4-Card Wallet KPI Strip -->
+        <div
+          v-if="!isUnifiedWalletMode && showWithdrawalsTab"
+          class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
+          data-testid="affiliate-wallet-kpi-bar"
+        >
+          <div
+            class="surface-card flex min-w-0 flex-col border-success/25 bg-success/[0.03] p-4 dark:bg-success/[0.06] sm:p-5"
+            data-testid="affiliate-kpi-available"
+          >
+            <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
+              <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-success" aria-hidden="true" />
+              <span class="min-w-0 break-words">{{ t('affiliate.stats.availableQuota') }}</span>
+            </p>
+            <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-success sm:text-2xl">
+              {{ formatCurrency(detail.aff_quota) }}
+            </p>
+            <p v-if="withdrawalEnabled" class="mt-auto pt-1.5 text-xs tabular-nums text-muted">
+              {{ t('affiliate.stats.minWithdrawalHint', { amount: formatCurrency(detail.min_withdrawal_amount ?? 10) }) }}
+            </p>
+          </div>
+          <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-frozen">
+            <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
+              <UIcon name="i-lucide-snowflake" class="size-4 shrink-0 text-muted" aria-hidden="true" />
+              <span class="min-w-0 break-words">{{ t('affiliate.stats.frozenQuota') }}</span>
+            </p>
+            <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
+              {{ formatCurrency(detail.aff_frozen_quota) }}
+            </p>
+            <p class="mt-auto pt-1.5 text-xs text-muted">
+              {{ t('affiliate.stats.frozenQuotaHint') }}
+            </p>
+          </div>
+          <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-pending">
+            <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
+              <UIcon name="i-lucide-clock-3" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <span class="min-w-0 break-words">{{ t('affiliate.stats.pendingWithdrawal') }}</span>
+            </p>
+            <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-warning sm:text-2xl">
+              {{ formatCurrency(detail.aff_pending_withdrawal ?? 0) }}
+            </p>
+          </div>
+          <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-total">
+            <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
+              <UIcon name="i-lucide-badge-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+              <span class="min-w-0 break-words">{{ t('affiliate.stats.totalQuota') }}</span>
+            </p>
+            <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
+              {{ formatCurrency(detail.aff_history_quota) }}
+            </p>
+            <p class="mt-auto pt-1.5 text-xs tabular-nums text-muted">
+              {{ t('affiliate.stats.totalWithdrawnHint', { amount: formatCurrency(detail.aff_total_withdrawn ?? 0) }) }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Role 1 (Pure Transfer) & Role 3 (Tenant Isolated): Classic 4-Card Metrics -->
+        <div
+          v-else-if="!isUnifiedWalletMode"
+          class="signal-affiliate-metrics affiliate-metrics grid rounded-lg sm:grid-cols-2 lg:grid-cols-4"
+        >
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
               <UIcon name="i-lucide-circle-dollar-sign" class="size-4 text-primary" />
@@ -73,6 +175,18 @@
         </div>
 
         <section class="affiliate-section rounded-lg">
+          <div
+            v-if="showWithdrawalsTab || isUnifiedWalletMode"
+            class="mb-4 flex flex-wrap items-center gap-2"
+            data-testid="affiliate-hero-pills"
+          >
+            <UBadge color="primary" variant="subtle" size="sm" icon="i-lucide-circle-dollar-sign" class="tabular-nums">
+              {{ t('affiliate.stats.ratePill', { rate: formattedRebateRate }) }}
+            </UBadge>
+            <UBadge color="neutral" variant="subtle" size="sm" icon="i-lucide-users" class="tabular-nums">
+              {{ t('affiliate.stats.invitedPill', { count: formatCount(detail.aff_count) }) }}
+            </UBadge>
+          </div>
 
           <div class="grid gap-4 md:grid-cols-2">
             <div class="flex min-w-0 flex-col gap-2">
@@ -239,7 +353,66 @@
           </div>
         </section>
 
-        <section class="affiliate-section rounded-lg">
+        <section
+          v-if="!isUnifiedWalletMode && showWithdrawalsTab"
+          class="affiliate-section space-y-4 rounded-lg"
+          data-testid="affiliate-wallet-actions"
+        >
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.wallet.title') }}</h2>
+              <p class="mt-1 text-sm text-muted">{{ t('affiliate.wallet.description') }}</p>
+            </div>
+            <div
+              :class="
+                withdrawalEnabled
+                  ? 'grid grid-cols-2 gap-2.5 sm:flex sm:shrink-0 sm:items-center sm:justify-end'
+                  : 'flex sm:shrink-0 sm:justify-end'
+              "
+            >
+              <UButton
+                v-if="withdrawalEnabled"
+                color="primary"
+                icon="i-lucide-banknote-arrow-up"
+                class="min-h-11 justify-center sm:min-h-0"
+                :disabled="debtBalance > 0"
+                data-testid="affiliate-open-withdraw-btn"
+                @click="handleQuickApplyWithdrawal"
+              >
+                {{ t('affiliate.wallet.applyWithdrawal') }}
+              </UButton>
+              <UButton
+                :color="withdrawalEnabled ? 'neutral' : 'primary'"
+                :variant="withdrawalEnabled ? 'outline' : 'solid'"
+                icon="i-lucide-circle-dollar-sign"
+                class="min-h-11 justify-center sm:min-h-0"
+                :loading="transferring"
+                :disabled="transferring || detail.aff_quota <= 0"
+                data-testid="affiliate-transfer-btn"
+                @click="transferQuota"
+              >
+                {{ transferring ? t('affiliate.transfer.transferring') : t('affiliate.wallet.transferToBalance') }}
+              </UButton>
+            </div>
+          </div>
+
+          <UAlert
+            v-if="withdrawalEnabled && debtBalance > 0"
+            role="alert"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-alert-octagon"
+            :title="t('affiliate.wallet.debtAlertTitle', { amount: formatCurrency(debtBalance) })"
+            :description="t('affiliate.wallet.debtAlertDescription')"
+            data-testid="affiliate-debt-alert"
+          />
+
+          <p v-if="detail.aff_quota <= 0 && !withdrawalEnabled" class="text-sm text-warning">
+            {{ t('affiliate.transfer.empty') }}
+          </p>
+        </section>
+
+        <section v-else-if="!isUnifiedWalletMode" class="affiliate-section rounded-lg">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.transfer.title') }}</h2>
@@ -250,6 +423,7 @@
               class="min-h-11 shrink-0 justify-center sm:min-h-0"
               :loading="transferring"
               :disabled="transferring || detail.aff_quota <= 0"
+              data-testid="affiliate-transfer-btn"
               @click="transferQuota"
             >
               {{ transferring ? t('affiliate.transfer.transferring') : t('affiliate.transfer.button') }}
@@ -309,6 +483,24 @@
                 <span class="rounded-full bg-elevated px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted dark:bg-white/10">
                   {{ formatCount(detail.invitees.length) }}
                 </span>
+              </UButton>
+              <UButton
+                v-if="showWithdrawalsTab"
+                type="button"
+                role="tab"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-banknote-arrow-up"
+                :aria-selected="activeTab === 'withdrawals' ? 'true' : 'false'"
+                class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
+                :class="activeTab === 'withdrawals'
+                  ? 'bg-default text-highlighted shadow-xs ring-1 ring-black/5 hover:bg-default dark:bg-white/12 dark:text-white dark:ring-white/15 dark:hover:bg-white/12'
+                  : 'text-muted hover:bg-transparent hover:text-highlighted'"
+                data-testid="affiliate-tab-withdrawals"
+                @click="switchTab('withdrawals')"
+              >
+                <span>{{ t('affiliate.tabs.withdrawals') }}</span>
               </UButton>
             </div>
 
@@ -697,7 +889,7 @@
           </div>
 
           <!-- Tab 2: 邀请记录 -->
-          <div v-else class="mt-4" data-testid="affiliate-invitees-panel">
+          <div v-else-if="activeTab === 'invitees'" class="mt-4" data-testid="affiliate-invitees-panel">
             <div v-if="detail.invitees.length === 0" class="rounded-xl border border-dashed border-accented p-6 text-center text-sm text-muted">
               {{ t('affiliate.invitees.empty') }}
             </div>
@@ -737,6 +929,19 @@
               </DataTable>
             </div>
           </div>
+
+          <!-- Tab 3: 提现与收款 (async-loaded strictly for eligible main-origin users) -->
+          <div v-else-if="activeTab === 'withdrawals' && showWithdrawalsTab" class="mt-4" data-testid="affiliate-withdrawals-panel-slot">
+            <AffiliateWithdrawalsTab
+              ref="withdrawalsTabRef"
+              :show-header-summary="false"
+              :read-only="!withdrawalEnabled"
+              :allow-cancel-when-read-only="true"
+              :debt-balance="debtBalance"
+              :initial-summary="affiliateInitialWithdrawalSummary"
+              @overview-changed="handleWithdrawalOverviewChanged"
+            />
+          </div>
         </section>
       </template>
 
@@ -751,7 +956,7 @@
         data-testid="affiliate-error"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadAffiliateDetail()">
+          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="() => loadAffiliateDetail()">
             {{ t('common.refresh') }}
           </UButton>
         </template>
@@ -769,7 +974,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
@@ -781,7 +986,9 @@ import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import type { Column } from '@/components/common/types'
+import type AffiliateWithdrawalsTabType from '@/components/user/affiliate/AffiliateWithdrawalsTab.vue'
 import userAPI from '@/api/user'
+import type { WithdrawalSummary } from '@/types/payout'
 import type {
   AffiliateInvitee,
   AffiliateRecordAction,
@@ -805,8 +1012,16 @@ import {
 } from '@/utils/viewCache'
 import { formatCurrency, formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 
-type AffiliateTab = 'records' | 'invitees'
+const UnifiedWalletBanner = defineAsyncComponent(() =>
+  import('@/components/user/affiliate/unifiedWalletBannerLoader').then((m) => m.loadUnifiedWalletBanner()),
+)
+const AffiliateWithdrawalsTab = defineAsyncComponent(
+  () => import('@/components/user/affiliate/AffiliateWithdrawalsTab.vue'),
+)
+
+type AffiliateTab = 'records' | 'invitees' | 'withdrawals'
 type BadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
 
 const { t } = useI18n()
@@ -834,6 +1049,9 @@ const copyingId = ref<string | null>(null)
 const pendingDelete = ref<UserAffiliateCode | null>(null)
 
 const activeTab = ref<AffiliateTab>('records')
+const withdrawalsTabRef = ref<InstanceType<typeof AffiliateWithdrawalsTabType> | null>(null)
+const pendingOpenApplyModal = ref(false)
+const showLegacyWithdrawals = ref(false)
 const rebateRecords = ref<UserAffiliateRecord[]>(cachedRecords?.items ?? [])
 const recordsTotal = ref(cachedRecords?.total ?? 0)
 const recordsLoaded = ref(Boolean(cachedRecords))
@@ -935,8 +1153,49 @@ const selectedInviteeLabel = computed(() => {
 
 const customCodes = computed<UserAffiliateCode[]>(() => detail.value?.custom_codes ?? [])
 const customCodeQuota = computed(() => detail.value?.custom_code_quota ?? { max: 9, used: 0, limit: 9 })
+const isTenantIsolatedContext = computed(() =>
+  Boolean(
+    appStore.isTenantIsolated ||
+      appStore.cachedPublicSettings?.tenant_isolated ||
+      isTenantIsolatedUser(authStore.user),
+  ),
+)
+const isUnifiedWalletMode = computed(
+  () =>
+    !isTenantIsolatedContext.value &&
+    Boolean(detail.value?.wallet_mode && detail.value.wallet_mode !== 'affiliate'),
+)
+const withdrawalEnabled = computed(
+  () =>
+    !isTenantIsolatedContext.value &&
+    !isUnifiedWalletMode.value &&
+    Boolean(detail.value?.withdrawal_enabled),
+)
+const hasWithdrawalHistory = computed(
+  () =>
+    !isTenantIsolatedContext.value &&
+    !isUnifiedWalletMode.value &&
+    Boolean(detail.value?.has_withdrawal_history),
+)
+const showWithdrawalsTab = computed(() => withdrawalEnabled.value || hasWithdrawalHistory.value)
+const debtBalance = computed(() => Math.max(0, Number(detail.value?.debt_balance ?? 0)))
+const legacyPendingCount = computed(() =>
+  Math.max(0, Math.trunc(Number(detail.value?.legacy_pending_withdrawal_count ?? 0))),
+)
+const affiliateInitialWithdrawalSummary = computed<Partial<WithdrawalSummary> | null>(() => {
+  if (!detail.value) return null
+  return {
+    available_commission: Number(detail.value.aff_quota ?? 0),
+    frozen_commission: Number(detail.value.aff_frozen_quota ?? 0),
+    pending_withdrawal: Number(detail.value.aff_pending_withdrawal ?? 0),
+    total_withdrawn: Number(detail.value.aff_total_withdrawn ?? 0),
+    debt_balance: debtBalance.value,
+    min_withdrawal_amount: Number(detail.value.min_withdrawal_amount ?? 10),
+    pending_count: 0,
+  }
+})
 const affiliateDisabled = computed(() => {
-  if (!appStore.isSubsite && authStore.isSubsiteUser) {
+  if (!appStore.isTenantIsolated && isTenantIsolatedUser(authStore.user)) {
     return authStore.user?.tenant_profile?.affiliate_enabled !== true
   }
   if (appStore.cachedPublicSettings == null) return false
@@ -1019,7 +1278,38 @@ function formatSignedRecordAmount(row: UserAffiliateRecord): string {
 }
 
 function switchTab(tab: AffiliateTab): void {
+  if (tab === 'withdrawals' && !showWithdrawalsTab.value) return
   activeTab.value = tab
+}
+
+async function handleQuickApplyWithdrawal(): Promise<void> {
+  if (!withdrawalEnabled.value || debtBalance.value > 0) return
+  activeTab.value = 'withdrawals'
+  pendingOpenApplyModal.value = true
+  await nextTick()
+  if (withdrawalsTabRef.value) {
+    pendingOpenApplyModal.value = false
+    await withdrawalsTabRef.value.ensureLoaded()
+    withdrawalsTabRef.value.openApplyModal()
+  }
+}
+
+watch(withdrawalsTabRef, async (panel) => {
+  if (!panel || !pendingOpenApplyModal.value) return
+  pendingOpenApplyModal.value = false
+  await panel.ensureLoaded()
+  panel.openApplyModal()
+})
+
+watch(showWithdrawalsTab, (visible) => {
+  if (!visible && activeTab.value === 'withdrawals') {
+    activeTab.value = 'records'
+  }
+})
+
+async function handleWithdrawalOverviewChanged(): Promise<void> {
+  invalidateViewCache('user:affiliate')
+  await Promise.all([loadAffiliateDetail(true), loadRebateRecords(true)])
 }
 
 async function loadRebateRecords(silent = false): Promise<void> {

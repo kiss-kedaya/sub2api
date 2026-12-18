@@ -187,6 +187,11 @@ export default {
           durationDaysDesc: '被邀请用户注册后多少天内的充值产生返利。0 = 永久有效。',
           perInviteeCap: '单人返利上限',
           perInviteeCapDesc: '每个被邀请用户最多产生的返利总额。0 = 无上限。',
+          withdrawalEnabled: '开放主站邀请返利提现',
+          withdrawalEnabledHint: '默认关闭。开启后主站普通用户可配置 USDT 或支付宝收款码并申请提现（分站下级用户始终隔离不可见，活跃分站站长走分站统一佣金钱包）。',
+          minWithdrawalAmount: '单笔最低提现金额',
+          minWithdrawalAmountHint: '主站邀请返利单笔提现最低门槛（美元，$1 ~ $100,000，默认 $10）。',
+          openWithdrawalsReview: '前往提现审核',
           customUsers: {
             title: '专属用户配置',
             description: '为指定用户设置专属邀请码或专属返利比例。仅展示已设置过专属配置的用户。',

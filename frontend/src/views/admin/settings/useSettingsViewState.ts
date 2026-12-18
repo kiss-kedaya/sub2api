@@ -1011,6 +1011,8 @@ export function useSettingsViewState() {
     affiliate_rebate_duration_days: 0,
     affiliate_rebate_per_invitee_cap: 0,
     affiliate_admin_recharge_enabled: true,
+    affiliate_withdrawal_enabled: false,
+    affiliate_min_withdrawal_amount: 10,
     default_concurrency: 1,
     default_subscriptions: [],
     force_email_on_third_party_signup: false,
@@ -2488,6 +2490,13 @@ export function useSettingsViewState() {
         : 0.6;
     form.max_output_tokens_cap_enabled =
       settings.max_output_tokens_cap_enabled !== false;
+    form.affiliate_withdrawal_enabled = Boolean(settings.affiliate_withdrawal_enabled);
+    form.affiliate_min_withdrawal_amount =
+      typeof settings.affiliate_min_withdrawal_amount === "number" &&
+      Number.isFinite(settings.affiliate_min_withdrawal_amount) &&
+      settings.affiliate_min_withdrawal_amount >= 1
+        ? Math.min(100000, settings.affiliate_min_withdrawal_amount)
+        : 10;
     const rawPricingGuard = settings.billing_pricing_guard_settings;
     form.billing_pricing_guard_settings = {
       mode:
@@ -2826,6 +2835,11 @@ export function useSettingsViewState() {
         affiliate_rebate_duration_days: Math.max(0, Math.min(3650, Math.floor(Number(form.affiliate_rebate_duration_days) || 0))),
         affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
         affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
+        affiliate_withdrawal_enabled: Boolean(form.affiliate_withdrawal_enabled),
+        affiliate_min_withdrawal_amount: Math.min(
+          100000,
+          Math.max(1, Number(form.affiliate_min_withdrawal_amount) || 10),
+        ),
         default_concurrency: form.default_concurrency,
         default_subscriptions: normalizedDefaultSubscriptions,
         force_email_on_third_party_signup: form.force_email_on_third_party_signup,

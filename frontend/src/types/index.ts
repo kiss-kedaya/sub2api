@@ -184,6 +184,13 @@ export interface AffiliateInvitee {
   total_rebate: number
 }
 
+export interface UserAffiliateUnifiedWalletSummary {
+  available_commission: number
+  frozen_commission: number
+  pending_withdrawal: number
+  debt_balance: number
+}
+
 export interface UserAffiliateDetail {
   user_id: number
   aff_code: string
@@ -192,6 +199,16 @@ export interface UserAffiliateDetail {
   aff_quota: number
   aff_frozen_quota: number
   aff_history_quota: number
+  aff_pending_withdrawal?: number
+  aff_total_withdrawn?: number
+  wallet_mode?: 'affiliate' | 'subsite'
+  unified_subsite_id?: number
+  withdrawal_enabled?: boolean
+  min_withdrawal_amount?: number
+  has_withdrawal_history?: boolean
+  debt_balance?: number
+  legacy_pending_withdrawal_count?: number
+  unified_wallet_summary?: UserAffiliateUnifiedWalletSummary
   /** 当前用户作为邀请人时实际生效的返利比例（专属覆盖全局）。0-100。 */
   effective_rebate_rate_percent: number
   invitees: AffiliateInvitee[]
@@ -400,6 +417,7 @@ export interface PublicSettings {
   /** Removed from the public API; retained only for old injected configs. */
   service_quota_enabled?: boolean
   affiliate_enabled: boolean
+  affiliate_withdrawal_enabled?: boolean
   allow_user_view_error_requests?: boolean
   usage_user_ranking_enabled?: boolean
   theme_primary?: string

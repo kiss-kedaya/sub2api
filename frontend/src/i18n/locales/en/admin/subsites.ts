@@ -253,6 +253,7 @@ export default {
       columns: {
         time: 'Time',
         subsite: 'Subsite',
+        sourceType: 'Source',
         ref: 'Ref',
         user: 'User',
         billed: 'Billed',
@@ -407,7 +408,14 @@ export default {
       }
     },
     withdrawals: {
-      empty: 'No subsite withdrawal requests yet.',
+      empty: 'No withdrawal requests yet.',
+      debtBadge: 'Debt {amount}',
+      sources: {
+        label: 'Withdrawal Source',
+        all: 'All',
+        subsite: 'Subsite Commission',
+        affiliate: 'Main-Site Invite Rebate'
+      },
       kpi: {
         pending: 'Pending Review',
         approved: 'Approved · Awaiting Payout',
@@ -422,7 +430,8 @@ export default {
         statusAll: 'All Statuses',
         methodAll: 'All Payout Methods',
         subsiteIdPlaceholder: 'Subsite ID',
-        searchPlaceholder: 'Search request no, subsite, owner email, or address...',
+        userIdPlaceholder: 'User ID',
+        searchPlaceholder: 'Search request no, subsite, user email, or address...',
         reset: 'Reset Filters',
         emptyFiltered: 'No withdrawal requests match the current filters'
       },
@@ -454,6 +463,7 @@ export default {
       columns: {
         request: 'Request & Time',
         subsite: 'Subsite & Owner',
+        applicant: 'Source & Applicant',
         amount: 'Amount',
         payout: 'Payout Snapshot',
         status: 'Status',
@@ -490,15 +500,24 @@ export default {
         alipayQrMissing: 'No Alipay QR image snapshot attached to this request',
         alipayQrLoadError: 'Failed to load QR image. Please retry.',
         ownerNoteLabel: 'Owner Note',
+        applicantNoteLabel: 'Applicant Note',
+        debtWarningTitle: 'Live debt balance ({amount}) detected — approval will be blocked',
+        debtWarningDescSubsite: 'This subsite wallet still carries outstanding debt. Wait for future commissions to offset it or reject and refund.',
+        debtWarningDescAffiliate: 'This user has negative balance or closed-subsite debt. Approval is blocked by anti-arbitrage rules; rejecting refunds to offset debt first.',
         actionSectionTitle: 'Review & Payout Actions',
         modePayApproved: 'Confirm Manual Payout',
         modeApproveOnly: 'Approve & Lock for Payout',
         modeReject: 'Reject & Refund Commission',
+        modeRejectAffiliate: 'Reject & Refund Rebate',
         modeRejectApproved: 'Confirm Unpaid & Refund',
+        modeRejectApprovedAffiliate: 'Confirm Unpaid & Refund Rebate',
         claimedByOtherNotice: 'This withdrawal is locked by administrator {admin}. Only the claimant can confirm payout or release it as unpaid.',
         modePayApprovedDesc: 'This request is locked to you (owner cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
+        modePayApprovedDescAffiliate: 'This request is locked to you (user cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
         modeApproveOnlyDesc: 'Approve and exclusively claim this request first so the owner cannot cancel or trigger a concurrent refund while you transfer funds manually.',
+        modeApproveOnlyDescAffiliate: 'Approve and exclusively claim this affiliate withdrawal first so the user cannot cancel while you execute manual payout.',
         rejectWarning: 'Rejecting immediately refunds the frozen withdrawal amount back to the subsite available commission (offsetting any debt balance first).',
+        rejectWarningAffiliate: 'Rejecting refunds the frozen amount back to the user’s available rebate balance (auto-offsetting any negative balance or routing to their unified subsite wallet if applicable).',
         payoutReferenceLabel: 'Payout Reference / On-Chain TxHash (Recommended)',
         payoutReferencePlaceholder: 'e.g. On-chain TxHash or Alipay transfer reference for owner reconciliation',
         adminNoteLabel: 'Internal Admin Note (Optional)',
@@ -509,6 +528,7 @@ export default {
         confirmMarkPaid: 'Confirm Paid',
         confirmApproveOnly: 'Approve & Lock',
         confirmReject: 'Reject & Refund',
+        confirmRejectAffiliate: 'Reject & Refund Rebate',
         auditTitle: 'Review & Settlement Trail',
         reviewedBy: 'Claimed / Reviewed By',
         reviewedAt: 'Claimed At',
@@ -520,7 +540,8 @@ export default {
         noReference: 'No reference recorded',
         approveSuccess: 'Withdrawal approved and locked for manual payout',
         markPaidSuccess: 'Withdrawal marked as paid',
-        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet'
+        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet',
+        rejectSuccessAffiliate: 'Withdrawal rejected and rebate refunded to user account'
       }
     },
     migrationModal: {

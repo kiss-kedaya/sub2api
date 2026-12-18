@@ -2116,4 +2116,130 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'solana', tx_hash: solanaSig }))
       .toMatchObject({ status: 'already_credited', chain: 'solana', tx_hash: solanaSig })
   })
+
+  it('supports affiliate payout/withdrawals, unified admin withdrawals, ledger source_type filter, and affiliate withdrawal settings', () => {
+    const api = createMockApi(date)
+
+    // 1. Settings & public reflection
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
+      affiliate_withdrawal_enabled: true,
+    })
+    expect(api.handle('GET', '/api/v1/admin/settings', query())).toMatchObject({
+      affiliate_withdrawal_enabled: true,
+      affiliate_min_withdrawal_amount: 10,
+    })
+    expect(api.handle('PUT', '/api/v1/admin/settings', query(), {
+      affiliate_withdrawal_enabled: false,
+      affiliate_min_withdrawal_amount: 25,
+    })).toMatchObject({
+      affiliate_withdrawal_enabled: false,
+      affiliate_min_withdrawal_amount: 25,
+    })
+    expect(api.handle('GET', '/api/v1/user/aff', query())).toMatchObject({
+      withdrawal_enabled: false,
+      min_withdrawal_amount: 25,
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/user/aff/withdrawals', query(), {
+        amount: 10,
+        payout_method: 'usdt',
+        email_code: '123456',
+      }),
+    ).toThrow(expect.objectContaining({ status: 403, reason: 'AFFILIATE_WITHDRAWAL_DISABLED' }))
+
+    // Re-enable via unified withdrawals config endpoint
+    expect(api.handle('PUT', '/api/v1/admin/withdrawals/config', query(), {
+      affiliate_withdrawal_enabled: true,
+      affiliate_min_withdrawal_amount: 10,
+    })).toMatchObject({
+      affiliate_withdrawal_enabled: true,
+      affiliate_min_withdrawal_amount: 10,
+    })
+
+    // 2. Affiliate payout account & non-2FA email code withdrawal flow
+    const account = api.handle('GET', '/api/v1/user/aff/payout-account', query()) as {
+      usdt_configured: boolean
+      usdt_version: string
+      verification: { email_available: boolean; totp_enabled: boolean }
+    }
+    expect(account.usdt_configured).toBe(true)
+    expect(account.verification.email_available).toBe(true)
+    expect(api.handle('POST', '/api/v1/user/aff/payout-account/send-verify-code', query(), {
+      purpose: 'payout_withdraw',
+    })).toMatchObject({ cooldown_seconds: 60 })
+
+    // Missing email code rejected
+    expect(() =>
+      api.handle('POST', '/api/v1/user/aff/withdrawals', query(), {
+        amount: 10,
+        payout_method: 'usdt',
+        expected_payout_version: account.usdt_version,
+      }),
+    ).toThrow(expect.objectContaining({ status: 400, reason: 'PAYOUT_VERIFICATION_REQUIRED' }))
+
+    const createdRes = api.handle('POST', '/api/v1/user/aff/withdrawals', query(), {
+      amount: 10,
+      payout_method: 'usdt',
+      expected_payout_version: account.usdt_version,
+      email_code: '654321',
+      owner_note: '测试邀请返利提现',
+      idempotency_key: 'aff-idem-001',
+    }) as { withdrawal: { id: number; status: string; request_no: string }; wallet: { available_commission: number } }
+    expect(createdRes.withdrawal.status).toBe('pending')
+    expect(createdRes.withdrawal.request_no).toMatch(/^AW/)
+    expect(createdRes.wallet.available_commission).toBeCloseTo(8.64, 2)
+
+    // Cancel refunds back to affiliate quota
+    const cancelled = api.handle(
+      'POST',
+      `/api/v1/user/aff/withdrawals/${createdRes.withdrawal.id}/cancel`,
+      query(),
+      {},
+    ) as { withdrawal: { status: string }; wallet: { available_commission: number } }
+    expect(cancelled.withdrawal.status).toBe('cancelled')
+    expect(cancelled.wallet.available_commission).toBeCloseTo(18.64, 2)
+
+    // 3. Unified admin withdrawals mixed source filtering & debt block
+    const allAdmin = api.handle('GET', '/api/v1/admin/withdrawals', query()) as {
+      items: Array<{ id: number; source_type: string }>
+      summary: { subsite_pending_count: number; affiliate_pending_count: number }
+    }
+    expect(allAdmin.items.some(i => i.source_type === 'subsite')).toBe(true)
+    expect(allAdmin.items.some(i => i.source_type === 'affiliate')).toBe(true)
+    expect(allAdmin.summary.subsite_pending_count).toBeGreaterThanOrEqual(2)
+    expect(allAdmin.summary.affiliate_pending_count).toBeGreaterThanOrEqual(2)
+
+    const affOnly = api.handle('GET', '/api/v1/admin/withdrawals', query('source_type=affiliate')) as {
+      items: Array<{ id: number; source_type: string }>
+    }
+    expect(affOnly.items.length).toBeGreaterThan(0)
+    expect(affOnly.items.every(i => i.source_type === 'affiliate')).toBe(true)
+
+    // Live debt blocks approval on 7202
+    expect(() => api.handle('POST', '/api/v1/admin/withdrawals/7202/approve', query(), {})).toThrow(
+      expect.objectContaining({ status: 409, reason: 'WITHDRAWAL_DEBT_EXISTS' }),
+    )
+    // Approve -> mark-paid on 7201
+    expect(api.handle('POST', '/api/v1/admin/withdrawals/7201/approve', query(), { admin_note: '核对无误' }))
+      .toMatchObject({ id: 7201, status: 'approved' })
+    expect(api.handle('POST', '/api/v1/admin/withdrawals/7201/mark-paid', query(), { payout_reference: 'tx-aff-7201' }))
+      .toMatchObject({ id: 7201, status: 'paid', payout_reference: 'tx-aff-7201' })
+
+    // 4. Ledger source_type filtering on both subsite-admin and super-admin ledger routes
+    for (const src of ['main_site_invite_rebate', 'affiliate_wallet_merge', 'affiliate_rebate_reversal']) {
+      const subRes = api.handle('GET', '/api/v1/subsite-admin/commission-ledger', query(`source_type=${src}`)) as {
+        items: Array<{ source_type: string }>
+        total: number
+      }
+      expect(subRes.total).toBe(1)
+      expect(subRes.items[0].source_type).toBe(src)
+
+      const admRes = api.handle('GET', '/api/v1/admin/subsites/ledger', query(`source_type=${src}`)) as {
+        items: Array<{ source_type: string }>
+        total: number
+      }
+      expect(admRes.total).toBe(1)
+      expect(admRes.items[0].source_type).toBe(src)
+    }
+  })
 })

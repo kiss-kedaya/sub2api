@@ -754,6 +754,7 @@ const adminCommerceSubPanelItems = computed<NavItem[]>(() =>
         { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
         { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-coins', hideInSimpleMode: true, featureFlag: flagAffiliate },
         { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-arrow-left-right', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/withdrawals', label: t('nav.affiliateWithdrawals'), icon: 'i-lucide-banknote-arrow-up', hideInSimpleMode: true, featureFlag: flagAffiliate },
       ],
     },
   ]),

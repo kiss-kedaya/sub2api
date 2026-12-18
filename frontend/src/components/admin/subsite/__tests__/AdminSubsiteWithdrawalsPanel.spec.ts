@@ -43,14 +43,14 @@ vi.mock('@/stores/auth', () => ({
   }),
 }))
 
-vi.mock('@/api/admin/subsites', () => ({
+vi.mock('@/api/admin/withdrawals', () => ({
   default: apiMock,
-  subsitesAPI: apiMock,
-  listAdminSubsiteWithdrawals: (...args: unknown[]) => apiMock.listWithdrawals(...args),
-  fetchAdminSubsiteWithdrawalAlipayQRBlob: (...args: unknown[]) => apiMock.fetchWithdrawalAlipayQRBlob(...args),
-  approveAdminSubsiteWithdrawal: (...args: unknown[]) => apiMock.approveWithdrawal(...args),
-  markAdminSubsiteWithdrawalPaid: (...args: unknown[]) => apiMock.markWithdrawalPaid(...args),
-  rejectAdminSubsiteWithdrawal: (...args: unknown[]) => apiMock.rejectWithdrawal(...args),
+  adminWithdrawalsAPI: apiMock,
+  listAdminWithdrawals: (...args: unknown[]) => apiMock.listWithdrawals(...args),
+  fetchAdminWithdrawalAlipayQRBlob: (...args: unknown[]) => apiMock.fetchWithdrawalAlipayQRBlob(...args),
+  approveAdminWithdrawal: (...args: unknown[]) => apiMock.approveWithdrawal(...args),
+  markAdminWithdrawalPaid: (...args: unknown[]) => apiMock.markWithdrawalPaid(...args),
+  rejectAdminWithdrawal: (...args: unknown[]) => apiMock.rejectWithdrawal(...args),
 }))
 
 const SAMPLE_TRC20_ADDRESS = 'TBXoTbWzjcYRJctYNGakstXYqrgjMP9gpR'

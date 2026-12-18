@@ -40,6 +40,10 @@ const scopeLocaleLoaders: Record<LocaleScope, Record<LocaleCode, () => Promise<{
     en: () => import('./locales/en/partnerNavLazy'),
     zh: () => import('./locales/zh/partnerNavLazy')
   },
+  payout: {
+    en: () => import('./locales/en/payoutWithdrawals'),
+    zh: () => import('./locales/zh/payoutWithdrawals')
+  },
   admin: {
     en: () => import('./locales/en/adminLazy'),
     zh: () => import('./locales/zh/adminLazy')

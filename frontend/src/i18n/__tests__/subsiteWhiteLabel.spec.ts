@@ -9,6 +9,8 @@ import zhDocsLazy from '@/i18n/locales/zh/docsLazy'
 import enDocsLazy from '@/i18n/locales/en/docsLazy'
 import zhMonitorLazy from '@/i18n/locales/zh/monitorLazy'
 import enMonitorLazy from '@/i18n/locales/en/monitorLazy'
+import zhPayoutWithdrawals from '@/i18n/locales/zh/payoutWithdrawals'
+import enPayoutWithdrawals from '@/i18n/locales/en/payoutWithdrawals'
 
 function flattenStrings(obj: unknown, prefix = ''): Array<[string, string]> {
   if (typeof obj === 'string') return [[prefix, obj]]
@@ -258,6 +260,91 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
         /subsite|admin\.tickets|分站|主站/i,
       )
     }
+  })
+
+  it('keeps payoutWithdrawals neutral (zero subsite/main-site/owner/platform-admin terms)', () => {
+    const PAYOUT_EN_FORBIDDEN =
+      /\bsubsite\b|\bmain[- ]site\b|\bself[- ]operated\b|\bowner\b|kedaya|platform administrator|sub2api|chanshui/i
+    for (const [path, text] of flattenStrings(zhPayoutWithdrawals, 'zh/payoutWithdrawals')) {
+      expect(path, `zh key path "${path}" leaked forbidden term`).not.toMatch(KEY_PATH_FORBIDDEN)
+      expect(text, `zh key "${path}" leaked forbidden term`).not.toMatch(ZH_FORBIDDEN)
+    }
+    for (const [path, text] of flattenStrings(enPayoutWithdrawals, 'en/payoutWithdrawals')) {
+      expect(path, `en key path "${path}" leaked forbidden term`).not.toMatch(KEY_PATH_FORBIDDEN)
+      expect(text, `en key "${path}" leaked forbidden term`).not.toMatch(PAYOUT_EN_FORBIDDEN)
+    }
+  })
+
+  it('keeps AffiliateView.vue free of subsite literals and statically isolated from payout/subsite modules', () => {
+    const srcDir = resolve(__dirname, '../..')
+    const affiliateViewPath = join(srcDir, 'views/user/AffiliateView.vue')
+    const content = readFileSync(affiliateViewPath, 'utf8')
+    expect(content, 'AffiliateView.vue must not contain subsite/main-site/owner literals').not.toMatch(
+      /subsite|分站|主站|站长/i,
+    )
+
+    const forbiddenTargets: Array<{ label: string; pattern: RegExp }> = [
+      { label: 'subsiteAdminAPI', pattern: /api\/subsiteAdmin(?:\.ts)?$/ },
+      { label: 'affiliatePayoutAPI', pattern: /api\/affiliatePayout(?:\.ts)?$/ },
+      { label: 'PayoutWithdrawalsPanel', pattern: /components\/payout\/PayoutWithdrawalsPanel\.vue$/ },
+      { label: 'AffiliateSubsiteOwnerBanner', pattern: /AffiliateSubsiteOwnerBanner\.vue$/ },
+    ]
+    const visited = new Set<string>([affiliateViewPath])
+    const queue = [affiliateViewPath]
+    const violations: string[] = []
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (!existsSync(current)) continue
+      for (const specifier of extractStaticImports(current)) {
+        const resolved = resolveStaticImport(srcDir, current, specifier)
+        if (!resolved) continue
+        const normalized = resolved.replace(/\\/g, '/')
+        for (const rule of forbiddenTargets) {
+          if (rule.pattern.test(normalized)) {
+            violations.push(`${relative(srcDir, current).replace(/\\/g, '/')} -> ${rule.label} (${specifier})`)
+          }
+        }
+        if (!visited.has(resolved) && resolved.startsWith(srcDir)) {
+          visited.add(resolved)
+          queue.push(resolved)
+        }
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('keeps Tier A shared payout modules statically isolated from subsite* modules', () => {
+    const srcDir = resolve(__dirname, '../..')
+    const tierAEntries = [
+      'types/payout.ts',
+      'utils/payoutFormat.ts',
+      'composables/usePayoutVerification.ts',
+      'api/affiliatePayout.ts',
+      'components/payout/PayoutVerifyCard.vue',
+      'components/payout/PayoutMethodCell.vue',
+      'components/payout/PayoutWithdrawalsPanel.vue',
+    ].map((rel) => join(srcDir, rel))
+
+    const visited = new Set<string>(tierAEntries)
+    const queue = [...tierAEntries]
+    const violations: string[] = []
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (!existsSync(current)) continue
+      for (const specifier of extractStaticImports(current)) {
+        const resolved = resolveStaticImport(srcDir, current, specifier)
+        if (!resolved) continue
+        const normalized = resolved.replace(/\\/g, '/')
+        if (/subsite/i.test(normalized)) {
+          violations.push(`${relative(srcDir, current).replace(/\\/g, '/')} -> ${specifier}`)
+        }
+        if (!visited.has(resolved) && resolved.startsWith(srcDir)) {
+          visited.add(resolved)
+          queue.push(resolved)
+        }
+      }
+    }
+    expect(violations).toEqual([])
   })
 
   it('never writes sub2api* browser storage keys anywhere in frontend/src', () => {
