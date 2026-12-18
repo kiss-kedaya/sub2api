@@ -196,8 +196,13 @@ func TestEstimateSweepGasLimitAndOPStackL1Budgets(t *testing.T) {
 		},
 	}
 
-	// Native sweep always uses 21000.
-	require.Equal(t, uint64(nativeSweepGasLimit), e.estimateSweepGasLimit(t.Context(), pool, &sweepJob{Destination: testDestination, PlanEntry: PlanEntry{Chain: "bsc", Address: testDestination, Token: "native", RawAmount: big.NewInt(1)}}))
+	// Native sweep uses eth_estimateGas with 25% headroom (21,000 * 1.25 = 26,250;
+	// EIP-7702 21,232 * 1.25 = 26,540), capped at 60,000 on non-Arbitrum chains.
+	nativeJob := &sweepJob{Destination: testDestination, PlanEntry: PlanEntry{Chain: "bsc", Address: testDestination, Token: "native", RawAmount: big.NewInt(1)}}
+	require.Equal(t, uint64(26_250), e.estimateSweepGasLimit(t.Context(), pool, nativeJob))
+	estResult.Store(fmt.Sprintf("0x%x", 21_232))
+	require.Equal(t, uint64(26_540), e.estimateSweepGasLimit(t.Context(), pool, nativeJob))
+	estResult.Store("0x5208")
 
 	// Small estimate 21000 * 1.25 = 26250 -> raised to floor 90000.
 	require.Equal(t, uint64(90_000), e.estimateSweepGasLimit(t.Context(), pool, &sweepJob{Destination: testDestination, PlanEntry: PlanEntry{Chain: "bsc", Address: testDestination, Token: testToken, RawAmount: big.NewInt(1000)}}))

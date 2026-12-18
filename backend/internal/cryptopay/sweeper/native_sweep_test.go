@@ -1,16 +1,21 @@
 package sweeper
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 const nativeSweepAddress = "0x4444444444444444444444444444444444444444"
@@ -236,5 +241,214 @@ func TestPlannerSweepsNativeCoinAfterTokens(t *testing.T) {
 	}
 	if entries[0].Token != testToken || entries[1].Token != "0x9999" {
 		t.Fatalf("stablecoin order changed: %+v", entries)
+	}
+}
+
+func TestNativeSweepGasEstimationEIP7702AndFailClosed(t *testing.T) {
+	var (
+		estErr   atomic.Value
+		estGas   atomic.Value
+		getCode  atomic.Value
+		codeErr  atomic.Bool
+		retryHit atomic.Bool
+	)
+	estGas.Store("0x52f0") // 21,232 (EIP-7702 delegated hot wallet)
+	getCode.Store("0xef01001234567890123456789012345678901234567890")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "eth_estimateGas":
+			if msg, _ := estErr.Load().(string); msg != "" {
+				if msg == "insufficient funds for retry" {
+					var call map[string]string
+					_ = json.Unmarshal(req.Params[0], &call)
+					if call["value"] != "0x1" {
+						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "insufficient funds for gas * price + value"}})
+						return
+					}
+					retryHit.Store(true)
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": msg}})
+					return
+				}
+			}
+			gas, _ := estGas.Load().(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": gas})
+		case "eth_getCode":
+			if codeErr.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "node unavailable"}})
+				return
+			}
+			code, _ := getCode.Load().(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": code})
+		default:
+			t.Errorf("unexpected method %s", req.Method)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	e := &Executor{
+		tokens: map[string]TokenSpec{
+			"bsc|native":      {Native: true, Decimals: 18},
+			"arbitrum|native": {Native: true, Decimals: 18},
+		},
+	}
+	job := &sweepJob{
+		Destination: testDestination,
+		PlanEntry:   PlanEntry{Chain: "bsc", Address: nativeSweepAddress, Token: NativeToken, RawAmount: big.NewInt(1_000_000), Decimals: 18},
+	}
+
+	// EIP-7702 21,232 -> 26,540 (25% headroom).
+	limit, err := e.resolveSweepGasLimit(t.Context(), pool, job)
+	if err != nil || limit != 26_540 {
+		t.Fatalf("EIP-7702 limit = %d err = %v, want 26540", limit, err)
+	}
+
+	// Full-balance estimate hits insufficient funds -> retries with value=0x1 and succeeds.
+	estErr.Store("insufficient funds for retry")
+	limit, err = e.resolveSweepGasLimit(t.Context(), pool, job)
+	if err != nil || limit != 26_540 || !retryHit.Load() {
+		t.Fatalf("insufficient funds retry failed: limit=%d err=%v retryHit=%v", limit, err, retryHit.Load())
+	}
+
+	// Estimate failure on EIP-7702 delegated target (0xef0100...) must fail closed (never fall back to 21000).
+	estErr.Store("execution reverted")
+	if limit, err = e.resolveSweepGasLimit(t.Context(), pool, job); err == nil || limit != 0 {
+		t.Fatalf("delegated target estimate failure must refuse, got limit=%d err=%v", limit, err)
+	}
+
+	// eth_getCode failure must also fail closed.
+	codeErr.Store(true)
+	if limit, err = e.resolveSweepGasLimit(t.Context(), pool, job); err == nil || limit != 0 {
+		t.Fatalf("eth_getCode failure must refuse, got limit=%d err=%v", limit, err)
+	}
+	codeErr.Store(false)
+
+	// Pure EOA (0x) with non-revert RPC estimate error may safely fall back to 21000.
+	getCode.Store("0x")
+	estErr.Store("method not found")
+	if limit, err = e.resolveSweepGasLimit(t.Context(), pool, job); err != nil || limit != nativeSweepGasLimit {
+		t.Fatalf("confirmed EOA fallback = %d err = %v, want 21000", limit, err)
+	}
+
+	// Estimate exceeding non-Arbitrum cap (60,000) must refuse rather than clamping to OOG.
+	estErr.Store("")
+	estGas.Store("0xea61") // 60,001
+	if limit, err = e.resolveSweepGasLimit(t.Context(), pool, job); err == nil || limit != 0 {
+		t.Fatalf("over-cap estimate must refuse, got limit=%d err=%v", limit, err)
+	}
+
+	// Arbitrum permits L1 poster gas overhead cleanly.
+	arbJob := *job
+	arbJob.Chain = "arbitrum"
+	estGas.Store("0x249f0") // 150,000
+	if limit, err = e.resolveSweepGasLimit(t.Context(), pool, &arbJob); err != nil || limit != 187_500 {
+		t.Fatalf("arbitrum native limit = %d err = %v, want 187500", limit, err)
+	}
+}
+
+func TestNativeSweepReserveAndValidateSignedDynamicAndLegacy(t *testing.T) {
+	// High EIP-7702 gasLimit (45,000) reserve strictly covers EIP-1559 feeCap * gasLimit.
+	price := big.NewInt(1_000_000_000) // 1 gwei
+	reserve := nativeSweepGasReserveFor("ethereum", price, 45_000)
+	signedMax := new(big.Int).Mul(gasFeeCapWithHeadroom(price), big.NewInt(45_000))
+	if reserve.Cmp(signedMax) < 0 {
+		t.Fatalf("reserve %s < signedMax %s", reserve, signedMax)
+	}
+	// Base (OP-Stack) reserve includes L1 data fee on top of execution gas.
+	baseReserve := nativeSweepGasReserveFor("base", price, 26_540)
+	ethReserve := nativeSweepGasReserveFor("ethereum", price, 26_540)
+	if baseReserve.Cmp(new(big.Int).Add(ethReserve, big.NewInt(baseL1DataFeeReserveWei))) != 0 {
+		t.Fatalf("base reserve = %s, want ethReserve(%s) + L1(%d)", baseReserve, ethReserve, baseL1DataFeeReserveWei)
+	}
+	// Tiny gasPrice (1 wei) still covers feeCap = 2 wei.
+	tinyReserve := nativeSweepGasReserveFor("bsc", big.NewInt(1), 26_540)
+	tinyMax := new(big.Int).Mul(gasFeeCapWithHeadroom(big.NewInt(1)), big.NewInt(26_540))
+	if tinyReserve.Cmp(tinyMax) < 0 {
+		t.Fatalf("tiny reserve %s < tinyMax %s", tinyReserve, tinyMax)
+	}
+
+	// validateSigned with expected=0 accepts both legacy 21,000 and EIP-7702 26,540,
+	// and rejects 60,001, calldata, and wrong destination.
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := crypto.PubkeyToAddress(key.PublicKey).Hex()
+	to := common.HexToAddress(testDestination)
+	signRaw := func(limit uint64, target common.Address, data []byte) string {
+		tx := types.NewTx(&types.DynamicFeeTx{
+			ChainID: big.NewInt(56), Nonce: 1, GasTipCap: price, GasFeeCap: gasFeeCapWithHeadroom(price),
+			Gas: limit, To: &target, Value: big.NewInt(1000), Data: data,
+		})
+		signed, sErr := types.SignTx(tx, types.LatestSignerForChainID(big.NewInt(56)), key)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		b, mErr := signed.MarshalBinary()
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		return "0x" + hex.EncodeToString(b)
+	}
+	if _, err := validateSigned(signRaw(21_000, to, nil), "bsc", from, testDestination, NativeToken, big.NewInt(1000), 1, 0, nil); err != nil {
+		t.Fatalf("legacy 21000 native sweep failed verification: %v", err)
+	}
+	if _, err := validateSigned(signRaw(26_540, to, nil), "bsc", from, testDestination, NativeToken, big.NewInt(1000), 1, 0, nil); err != nil {
+		t.Fatalf("EIP-7702 26540 native sweep failed verification: %v", err)
+	}
+	if _, err := validateSigned(signRaw(60_001, to, nil), "bsc", from, testDestination, NativeToken, big.NewInt(1000), 1, 0, nil); err == nil {
+		t.Fatal("over-cap native sweep 60001 must be rejected")
+	}
+	if _, err := validateSigned(signRaw(26_540, to, []byte{1}), "bsc", from, testDestination, NativeToken, big.NewInt(1000), 1, 0, nil); err == nil {
+		t.Fatal("native sweep with calldata must be rejected")
+	}
+	if _, err := validateSigned(signRaw(26_540, common.HexToAddress(testToken), nil), "bsc", from, testDestination, NativeToken, big.NewInt(1000), 1, 0, nil); err == nil {
+		t.Fatal("native sweep to wrong address must be rejected")
+	}
+}
+
+func TestNativeSweepBalanceReadAllowsPartialGasBurnAndRejectsZero(t *testing.T) {
+	// Live native balance dipped below credited ledger after prior gas burn: allowed through to capNativeSweepAmountWithGasLimit.
+	e := nativeExecutor(nil)
+	e.pools["ethereum"] = ethBalancePool(t, "0x"+big.NewInt(900_000).Text(16))
+	job := nativeSweepJob(big.NewInt(1_000_000))
+	if err := e.checkCurrentSweepBalance(t.Context(), e.pools["ethereum"], job); err != nil {
+		t.Fatalf("partial native balance after gas burn should proceed to cap: %v", err)
+	}
+	// Zero live balance is still rejected at balance_read.
+	e.pools["ethereum"] = ethBalancePool(t, "0x0")
+	if err := e.checkCurrentSweepBalance(t.Context(), e.pools["ethereum"], job); err == nil {
+		t.Fatal("zero native balance must fail balance_read")
+	}
+	// capNativeSweepAmountWithGasLimit reserves EIP-7702 gasLimit * factor.
+	price := big.NewInt(1_000_000_000)
+	reserve := nativeSweepGasReserveFor("ethereum", price, 26_540)
+	live := new(big.Int).Add(big.NewInt(500_000), reserve)
+	want := big.NewInt(500_000)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	e.db = db
+	e.pools["ethereum"] = ethBalancePool(t, "0x"+live.Text(16))
+	mock.ExpectExec(`(?s)UPDATE sweep_records SET.*raw_amount=\$3`).
+		WithArgs(int64(7), amountString(want, 18), want.String(), int64(2)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := e.capNativeSweepAmountWithGasLimit(t.Context(), e.pools["ethereum"], job, price, 26_540); err != nil {
+		t.Fatalf("capNativeSweepAmountWithGasLimit failed: %v", err)
+	}
+	if job.RawAmount.Cmp(want) != 0 {
+		t.Fatalf("capped amount = %s, want %s", job.RawAmount, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
