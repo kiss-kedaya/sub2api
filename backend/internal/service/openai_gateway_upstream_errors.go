@@ -1435,6 +1435,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			truncateForLog(body, s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes),
 		)
 	}
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	if isOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1562,9 +1565,6 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 
 	MarkResponseCommitted(c)
-	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
-		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-	}
 
 	// 上游 400 是确定性的请求错误：同一份请求体换账号、重试多少次都会失败。归一成
 	// 502 upstream_error 会让下游网关把它当成可重试的上游故障反复重放（#5479 实测
@@ -1715,6 +1715,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		upstreamDetail = truncateString(string(body), maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	// Apply error passthrough rules
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(
@@ -1794,9 +1797,6 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	MarkResponseCommitted(c)
-	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
-		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-	}
 
 	// Map status code to error type and write response
 	errType := "api_error"

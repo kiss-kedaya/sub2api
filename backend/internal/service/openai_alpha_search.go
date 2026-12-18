@@ -147,11 +147,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
 			}
 			failoverErr := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
-			if isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode) ||
-				isUpstreamModelNotFoundError(resp.StatusCode, respBody) ||
-				ClassifyUpstreamFailure(resp.StatusCode, resp.Header, respBody, nil).Kind == UpstreamFailureModelMissing ||
-				(account != nil && account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
-					!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody)) {
+			if isOpenAIAlphaSearchRequestScopedGenericFailover(account, resp.StatusCode, resp.Header, respBody, upstreamMessage) {
 				failoverErr.Stage = GatewayFailureStageRequestCompatibility
 				failoverErr.Scope = GatewayFailureScopeRequest
 			}
@@ -282,11 +278,7 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
 			}
 			failoverErr := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
-			if isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode) ||
-				isUpstreamModelNotFoundError(resp.StatusCode, respBody) ||
-				ClassifyUpstreamFailure(resp.StatusCode, resp.Header, respBody, nil).Kind == UpstreamFailureModelMissing ||
-				(account != nil && account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
-					!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody)) {
+			if isOpenAIAlphaSearchRequestScopedGenericFailover(account, resp.StatusCode, resp.Header, respBody, upstreamMessage) {
 				failoverErr.Stage = GatewayFailureStageRequestCompatibility
 				failoverErr.Scope = GatewayFailureScopeRequest
 			}
@@ -653,6 +645,21 @@ func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []
 		return true
 	}
 	return isOpenAIContextWindowError(upstreamMessage, responseBody)
+}
+
+// isOpenAIAlphaSearchRequestScopedGenericFailover reports whether a generic
+// Alpha Search failover error describes this request/endpoint/model rather
+// than an account-level credential or outage. Structured strong-session
+// rejections stay account-scoped so the normal failover/cooldown path runs.
+func isOpenAIAlphaSearchRequestScopedGenericFailover(account *Account, statusCode int, header http.Header, responseBody []byte, upstreamMessage string) bool {
+	if isOpenAIStrongSessionRequiredError(responseBody) {
+		return false
+	}
+	return isOpenAIAlphaSearchEndpointUnsupported(account, statusCode) ||
+		isUpstreamModelNotFoundError(statusCode, responseBody) ||
+		ClassifyUpstreamFailure(statusCode, header, responseBody, nil).Kind == UpstreamFailureModelMissing ||
+		(account != nil && account.Type == AccountTypeAPIKey && statusCode == http.StatusBadRequest &&
+			!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, responseBody))
 }
 
 func newOpenAIAlphaSearchRejectedFailoverError(resp *http.Response, respBody []byte) *UpstreamFailoverError {

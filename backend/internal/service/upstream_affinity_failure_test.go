@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -232,6 +236,115 @@ func TestOpenAIStickyReplaceableAccountIDsSkipsRequestScopedFailedAccounts(t *te
 	require.ElementsMatch(t, []int64{202}, openAIStickyReplaceableAccountIDs(ctx, 101, excluded),
 		"request-scoped failed accounts must not replace the healthy sticky binding")
 	require.Empty(t, openAIStickyReplaceableAccountIDs(ctx, 101, map[int64]struct{}{101: {}}))
+}
+
+func TestOpenAIModelMissingThroughEarlyErrorExitsPreservesAffinity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modelBody := []byte(`{"error":{"type":"invalid_request_error","code":"model_not_found","param":"model","message":"The requested model was not found"}}`)
+
+	for _, tc := range []struct {
+		name             string
+		compat           bool
+		customErrorCodes bool
+	}{
+		{name: "responses_passthrough_rule"},
+		{name: "compat_passthrough_rule", compat: true},
+		{name: "responses_custom_error_code_exit", customErrorCodes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			if !tc.customErrorCodes {
+				rules := &ErrorPassthroughService{}
+				rules.setLocalCache([]*model.ErrorPassthroughRule{{
+					ID:              1,
+					Enabled:         true,
+					ErrorCodes:      []int{http.StatusNotFound},
+					Keywords:        []string{"model_not_found"},
+					MatchMode:       model.MatchModeAll,
+					PassthroughCode: true,
+					PassthroughBody: true,
+				}})
+				BindErrorPassthroughService(c, rules)
+			}
+			account := &Account{ID: 131, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+			if tc.customErrorCodes {
+				account.Credentials = map[string]any{
+					"custom_error_codes_enabled": true,
+					"custom_error_codes":         []any{float64(http.StatusBadRequest)},
+				}
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(modelBody)),
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			var err error
+			if tc.compat {
+				_, err = svc.handleCompatErrorResponse(resp, c, account, writeChatCompletionsError)
+			} else {
+				_, err = svc.handleErrorResponse(context.Background(), resp, c, account, nil)
+			}
+			require.Error(t, err)
+			require.True(t, isOpsRequestScopedErrorForCurrentTurn(c), "model-not-found early exits must mark the request scoped")
+
+			cache := &failedAffinityCacheStub{}
+			svc.cache = cache
+			gid := int64(71)
+			ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(91)))
+			svc.InvalidateUpstreamAffinity(ctx, c, &gid, "sess-model-missing", account, err)
+			require.Empty(t, cache.calls, "passthrough/custom-code early exits must not invalidate affinity")
+			state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+			require.True(t, ok)
+			require.NotContains(t, state.failed, int64(131))
+			require.Empty(t, state.failedGroups)
+		})
+	}
+}
+
+func TestOpenAIAlphaSearchRequestScopedGenericFailover(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	require.False(t, isOpenAIAlphaSearchRequestScopedGenericFailover(
+		account, http.StatusBadRequest, nil,
+		[]byte(`{"error":{"code":"daybreak_red_strong_session_required","message":"strong session required"}}`),
+		"strong session required",
+	), "structured strong-session rejection must stay account-scoped")
+	require.False(t, isOpenAIAlphaSearchRequestScopedGenericFailover(
+		account, http.StatusUnauthorized, nil,
+		[]byte(`{"error":{"message":"invalid api key"}}`),
+		"invalid api key",
+	))
+	require.True(t, isOpenAIAlphaSearchRequestScopedGenericFailover(
+		account, http.StatusBadRequest, nil,
+		[]byte(`{"error":{"type":"invalid_request_error","message":"Search unavailable"}}`),
+		"Search unavailable",
+	))
+	require.True(t, isOpenAIAlphaSearchRequestScopedGenericFailover(
+		account, http.StatusNotFound, nil,
+		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
+		"model not found",
+	))
+}
+
+func TestBindStickySessionDuringSelectionPreservesRequestScopedFailedBinding(t *testing.T) {
+	gid := int64(77)
+	cache := &casTestGatewayCache{}
+	cache.sessionBindings = map[string]int64{"openai:sess-advanced": 101}
+	svc := &OpenAIGatewayService{cache: cache}
+
+	ctx := withUpstreamAttempts(context.Background())
+	recordRequestScopedFailedAccount(ctx, &Account{ID: 101})
+	require.NoError(t, svc.bindOpenAIStickySessionDuringSelection(ctx, &gid, "sess-advanced", 202))
+	require.Equal(t, int64(101), cache.sessionBindings["openai:sess-advanced"],
+		"advanced scheduling selection must not overwrite a request-scoped failed account's healthy binding")
+	require.Equal(t, 1, cache.casRefused)
+
+	ctx2 := withUpstreamAttempts(context.Background())
+	require.NoError(t, svc.bindOpenAIStickySessionDuringSelection(ctx2, &gid, "sess-advanced", 202))
+	require.Equal(t, int64(202), cache.sessionBindings["openai:sess-advanced"],
+		"ordinary failover selection must still rebind the session")
 }
 
 func TestRequestScopedClient4xxSkipsAffinityInvalidationAndReleasesProbe(t *testing.T) {
