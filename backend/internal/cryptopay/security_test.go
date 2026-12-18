@@ -143,11 +143,11 @@ func TestIdleGuardTargetChainsExcludesUnusedRemovedChainsAndKeepsExposedOrConfig
 		},
 	}
 
-	// arbitrum has no pending/unresolved/unswept exposure -> excluded and cached.
-	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainArbitrum).
+	// arbitrum has no pending/unresolved/unswept/ignored exposure -> excluded and cached.
+	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainArbitrum).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	// base has residual exposure -> kept under idle guard protection.
-	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainBase).
+	// base has residual exposure (e.g. funded ignored/dead_letter deposit) -> kept under idle guard protection.
+	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainBase).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 	got := svc.idleGuardTargetChains(t.Context(), cfg)
@@ -223,4 +223,7 @@ func TestIdleGuardKeepsSharedChainsGuardedWhenHDDisabled(t *testing.T) {
 	activeEnabled := svc.activeGuardChains()
 	require.True(t, activeEnabled[ChainBSC])
 	require.True(t, activeEnabled[ChainPolygon])
+	nativeActive := svc.activeNativeGuardChains()
+	require.True(t, nativeActive[ChainBSC], "HD chain native poll is owned by the active poller")
+	require.False(t, nativeActive[ChainPolygon], "shared-only chain has Native=false and must stay in idle native polling")
 }

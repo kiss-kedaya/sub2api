@@ -608,6 +608,17 @@ func TestTopicLimitFromMessageAndClassify(t *testing.T) {
 	if rangeReason != ReasonRangeLimit || rangeSpan != 100 || rangeTopics != 0 {
 		t.Fatalf("mixed range+topic classifyRemoteDetails = (%q, %d, %d), want (%q, 100, 0)", rangeReason, rangeSpan, rangeTopics, ReasonRangeLimit)
 	}
+	// A range rejection that mentions an allowed topic count without a range
+	// needle must still select block splitting, not the ancillary topic allowance.
+	rangeReason, rangeSpan, rangeTopics = classifyRemoteDetails("ranges over 100 blocks are not supported (up to 1000 topics)")
+	if rangeReason != ReasonRangeLimit || rangeSpan != 100 || rangeTopics != 0 {
+		t.Fatalf("range with topic allowance classified as (%q, %d, %d), want (%q, 100, 0)", rangeReason, rangeSpan, rangeTopics, ReasonRangeLimit)
+	}
+	// A pure topic allowance remains a topic-limit rejection.
+	topicReason, topicSpan, topicLimit := classifyRemoteDetails("up to 50 topics allowed")
+	if topicReason != ReasonTopicLimit || topicSpan != 0 || topicLimit != 50 {
+		t.Fatalf("topic-only allowance classified as (%q, %d, %d), want (%q, 0, 50)", topicReason, topicSpan, topicLimit, ReasonTopicLimit)
+	}
 	if isTopicLimitFailure(&Failure{Kind: "remote", Reason: rangeReason, SpanLimit: rangeSpan, TopicLimit: rangeTopics}) {
 		t.Fatal("range limit failure must not classify as topic limit")
 	}
@@ -707,6 +718,20 @@ func TestCandidatesForCallDisjointSpanAndTopicLimitsPrefersTopicSplit(t *testing
 	cands, _, topicLim, reason, split := tracker.candidatesForCallFiltered(eps, "eth_getLogs", 200, true, 200, true)
 	if !split || reason != ReasonTopicLimit || topicLim != 100 || len(cands) != 0 {
 		t.Fatalf("expected disjoint limits to prefer topic split(100), got cands=%v reason=%q topicLim=%d split=%v", cands, reason, topicLim, split)
+	}
+}
+
+func TestCandidatesForCallDisjointLimitsChoosesBlockSplitWhenCheaper(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	eps := []string{"https://span-limited.example", "https://topic-limited.example"}
+	// Splitting 200 blocks into 100-block chunks needs 2 calls through the
+	// span-limited node; splitting 200 topics into 5-topic chunks needs 40.
+	tracker.learnSpan(eps[0], 100)
+	tracker.learnTopicLimit(eps[1], 5)
+
+	cands, spanLim, topicLim, reason, split := tracker.candidatesForCallFiltered(eps, "eth_getLogs", 200, true, 200, true)
+	if !split || reason != ReasonRangeLimit || spanLim != 100 || topicLim != 0 || len(cands) != 0 {
+		t.Fatalf("expected disjoint limits to choose block split(100), got cands=%v reason=%q spanLim=%d topicLim=%d split=%v", cands, reason, spanLim, topicLim, split)
 	}
 }
 
