@@ -1173,7 +1173,25 @@ export default {
       availableQuota: 'Available Rebate Quota',
       frozenQuota: 'Frozen',
       frozenQuotaHint: 'Recently earned rebates pending release',
-      totalQuota: 'Historical Rebate Quota'
+      totalQuota: 'Historical Rebate Quota',
+      pendingWithdrawal: 'Pending Payout',
+      minWithdrawalHint: 'Min withdrawal {amount}',
+      totalWithdrawnHint: 'Total withdrawn {amount}',
+      ratePill: 'Rebate Rate {rate}%',
+      invitedPill: '{count} Invited'
+    },
+    wallet: {
+      title: 'Rebate Wallet & Actions',
+      description: 'Withdraw your available rebate balance or transfer it directly to your account balance.',
+      applyWithdrawal: 'Request Withdrawal',
+      transferToBalance: 'Transfer to Balance',
+      debtAlertTitle: 'Outstanding debt ({amount}) blocks new withdrawals',
+      debtAlertDescription: 'Clear your debt balance or wait for future credits to offset it before requesting a withdrawal.'
+    },
+    legacyWithdrawals: {
+      toggleShow: 'View Legacy Pending Withdrawals ({count})',
+      toggleHide: 'Hide Legacy Pending Withdrawals',
+      hint: 'These requests were submitted before wallet consolidation. You can inspect receipts or cancel pending requests.'
     },
     transfer: {
       title: 'Transfer Rebate Quota',
@@ -1185,7 +1203,8 @@ export default {
     },
     tabs: {
       records: 'Rebate Details',
-      invitees: 'Invite Records'
+      invitees: 'Invite Records',
+      withdrawals: 'Withdrawals & Payouts'
     },
     records: {
       title: 'Rebate Details',
@@ -1279,7 +1298,7 @@ export default {
       line1: 'Share your affiliate code or invite link with new users.',
       line2: 'When invitees recharge, you receive {rate} of the recharge as rebate quota.',
       line3: 'Transfer rebate quota to balance at any time.',
-      line4: 'Newly earned rebates may have a waiting period before they can be transferred.',
+      line4: 'Newly earned rebates may have a freeze period before thawing into available balance.',
       line5: 'Only online recharge orders accrue rebates (bonus codes and manual transfers are excluded). Refunds proportionally reverse accrued rebates.'
     }
   },

@@ -307,7 +307,7 @@ const EMPTY_ARRAY_ROUTES = new Set([
 export function createMockApi(now = new Date()) {
   const clock = createClock(now)
   const data = createFixtures(now)
-  const subsiteMock = createSubsiteMock(now, data.user, data.groups)
+  const subsiteMock = createSubsiteMock(now, data.user, data.groups, data.affiliateDetail)
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
@@ -785,6 +785,8 @@ export function createMockApi(now = new Date()) {
     ...demoZeroOutputSettings,
     ...demoMaxOutputTokensCapSettings,
     ...demoRegistrationIPLimitSettings,
+    affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+    affiliate_min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
     billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
@@ -1947,8 +1949,26 @@ export function createMockApi(now = new Date()) {
     getSubsitePayoutAlipayQRKey() {
       return subsiteMock.getOwnerPayoutAlipayQRKey()
     },
+    uploadAffiliatePayoutAlipayQR(input: {
+      mime: string
+      sha256: string
+      width: number
+      height: number
+      alipay_account_name?: string
+      verify_method: string
+      verify_code?: string
+      blobKey: string
+    }) {
+      return subsiteMock.uploadAffiliatePayoutAlipayQR(input)
+    },
+    getAffiliatePayoutAlipayQRKey() {
+      return subsiteMock.getAffiliatePayoutAlipayQRKey()
+    },
     getSubsiteWithdrawalAlipayQRKey(id: number, isAdmin: boolean) {
       return subsiteMock.getWithdrawalAlipayQRKey(id, isAdmin)
+    },
+    getWithdrawalAlipayQRKey(id: number, scope: 'admin' | 'subsite' | 'affiliate') {
+      return subsiteMock.getWithdrawalAlipayQRKey(id, scope)
     },
     downloadInvoice(id: number, admin = false, _format = 'pdf') {
       const found = demoInvoices.find(
@@ -2344,6 +2364,7 @@ export function createMockApi(now = new Date()) {
             ...settings,
             usage_user_ranking_enabled: true,
             affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
+            affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
             subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
           }
         }
@@ -3658,6 +3679,8 @@ export function createMockApi(now = new Date()) {
           return {
             ...data.affiliateDetail,
             effective_rebate_rate_percent: subsiteMock.getEffectiveAffiliateRate(),
+            withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+            min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
           }
         }
         if (path === '/api/v1/user/aff/records') {
@@ -4839,8 +4862,26 @@ export function createMockApi(now = new Date()) {
         const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
         const hasRegistrationIPLimitPatch = Object.keys(body).some(k => k.startsWith('registration_ip_limit_'))
+        const hasAffiliateWithdrawalPatch =
+          'affiliate_withdrawal_enabled' in body || 'affiliate_min_withdrawal_amount' in body
         const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasAffiliateWithdrawalPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (hasAffiliateWithdrawalPatch) {
+          if ('affiliate_withdrawal_enabled' in body) {
+            if (typeof body.affiliate_withdrawal_enabled !== 'boolean') {
+              throw new PreviewError(422, 'affiliate_withdrawal_enabled 必须是布尔值')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ enabled: body.affiliate_withdrawal_enabled })
+            settings.affiliate_withdrawal_enabled = body.affiliate_withdrawal_enabled
+          }
+          if ('affiliate_min_withdrawal_amount' in body) {
+            const minAmt = Number(body.affiliate_min_withdrawal_amount)
+            if (!Number.isFinite(minAmt) || minAmt < 1 || minAmt > 100000) {
+              throw new PreviewError(422, '最低提现门槛须为 1 至 100000 之间的数字')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ minAmount: minAmt })
+          }
+        }
         if (typeof body.registration_ip_limit_enabled === 'boolean') {
           demoRegistrationIPLimitSettings.registration_ip_limit_enabled = body.registration_ip_limit_enabled
         }

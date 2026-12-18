@@ -188,6 +188,11 @@ export default {
           durationDaysDesc: 'Rebate relationship expires after this many days since invitee registration. 0 = permanent.',
           perInviteeCap: 'Per-Invitee Rebate Cap',
           perInviteeCapDesc: 'Maximum total rebate from a single invitee. 0 = no limit.',
+          withdrawalEnabled: 'Enable Main-Site Affiliate Withdrawals',
+          withdrawalEnabledHint: 'Disabled by default. When enabled, main-site users can configure USDT or Alipay payout methods and request withdrawals (subsite end users stay isolated; active subsite owners withdraw via their unified commission wallet).',
+          minWithdrawalAmount: 'Minimum Withdrawal Amount',
+          minWithdrawalAmountHint: 'Minimum USD amount per main-site affiliate withdrawal request ($1–$100,000, default $10).',
+          openWithdrawalsReview: 'Review Withdrawals',
           customUsers: {
             title: 'Per-User Overrides',
             description: 'Set a custom invite code or exclusive rebate rate for specific users. Lists only users that have an override applied.',

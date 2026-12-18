@@ -771,9 +771,10 @@
 
       <!-- ==================== TAB 2B: WITHDRAWAL REVIEWS & MANUAL PAYOUT ==================== -->
       <section v-show="activeTab === 'withdrawals'" data-testid="admin-panel-withdrawals">
-        <AdminSubsiteWithdrawalsPanel
+        <AdminWithdrawalsPanel
           ref="adminWithdrawalsPanelRef"
           :visible="activeTab === 'withdrawals'"
+          default-source-type=""
           @pending-count-change="pendingWithdrawalsCount = $event"
         />
       </section>
@@ -1164,7 +1165,7 @@
       <!-- ==================== TAB 3: GLOBAL COMMISSION LEDGER ==================== -->
       <section v-show="activeTab === 'ledger'" class="space-y-4" data-testid="admin-panel-ledger">
         <div class="surface-card overflow-hidden">
-          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center">
+          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
             <UInput
               v-model.number="ledgerQuery.subsite_id"
               type="number"
@@ -1179,6 +1180,17 @@
                 size="sm"
                 :options="ledgerStatusFilterOptions"
                 :searchable="false"
+                data-testid="admin-ledger-status-filter"
+                @update:model-value="handleLedgerSearch"
+              />
+            </div>
+            <div class="w-full sm:w-52">
+              <Select
+                v-model="ledgerQuery.source_type"
+                size="sm"
+                :options="ledgerSourceTypeFilterOptions"
+                :searchable="false"
+                data-testid="admin-ledger-source-type-filter"
                 @update:model-value="handleLedgerSearch"
               />
             </div>
@@ -1210,6 +1222,17 @@
 
               <template #cell-subsite="{ row }">
                 <span class="block max-w-44 whitespace-normal break-words text-xs font-medium text-highlighted wrap-anywhere">{{ row.subsite_name || `#${row.subsite_id}` }}</span>
+              </template>
+
+              <template #cell-source_type="{ row }">
+                <UBadge
+                  :color="subsiteCommissionSourceTypeColor(row.source_type)"
+                  variant="subtle"
+                  size="xs"
+                  :data-testid="`admin-ledger-source-badge-${row.id}`"
+                >
+                  {{ ledgerSourceTypeLabel(row.source_type) }}
+                </UBadge>
               </template>
 
               <template #cell-source_ref_id="{ row }">
@@ -2272,7 +2295,7 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminSelfOperatedPanel from '@/components/admin/subsites/AdminSelfOperatedPanel.vue'
-import AdminSubsiteWithdrawalsPanel from '@/components/admin/subsite/AdminSubsiteWithdrawalsPanel.vue'
+import AdminWithdrawalsPanel from '@/components/admin/withdrawals/AdminWithdrawalsPanel.vue'
 import SubsiteUserMigrationModal from '@/components/admin/SubsiteUserMigrationModal.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -2316,10 +2339,12 @@ import {
   normalizeAndValidateSubsiteDomain,
   subsiteApplicationStatusColor,
   subsiteCertStatusColor,
+  subsiteCommissionSourceTypeColor,
   subsiteCommissionStatusColor,
   subsiteDomainStatusColor,
   subsiteLedgerAmountTone,
   subsiteStatusColor,
+  SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES,
   summarizeAuditDetail,
   toGroupPlatform,
 } from '@/utils/subsiteFormat'
@@ -2354,7 +2379,7 @@ function auditTargetLabel(targetType: string | null | undefined): string {
 const activeTab = ref<AdminTab>('subsites')
 const refreshing = ref(false)
 const adminSelfOperatedPanelRef = ref<InstanceType<typeof AdminSelfOperatedPanel> | null>(null)
-const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminSubsiteWithdrawalsPanel> | null>(null)
+const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminWithdrawalsPanel> | null>(null)
 const pendingWithdrawalsCount = ref(0)
 
 const tabItems = computed(() => [
@@ -2430,6 +2455,22 @@ const ledgerStatusFilterOptions = computed(() => [
   { value: 'reversed', label: t('subsiteAdmin.finance.ledgerStatus.reversed') },
 ])
 
+const ledgerSourceTypeFilterOptions = computed(() => [
+  { value: '', label: t('subsiteAdmin.finance.ledgerSourceTypes.all') },
+  ...SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES.map((sourceType) => ({
+    value: sourceType,
+    label: t(`subsiteAdmin.finance.ledgerSourceTypes.${sourceType}`),
+  })),
+])
+
+function ledgerSourceTypeLabel(sourceType: string | null | undefined): string {
+  const key = (sourceType || '').trim()
+  if (!key) return '—'
+  const i18nKey = `subsiteAdmin.finance.ledgerSourceTypes.${key}`
+  const translated = t(i18nKey)
+  return translated === i18nKey ? key : translated
+}
+
 // ==================== Table Columns ====================
 const subsitesColumns = computed<Column[]>(() => [
   { key: 'subsite', label: t('admin.subsites.columns.subsite') },
@@ -2465,6 +2506,7 @@ const distributableGroupColumns = computed<Column[]>(() => [
 const ledgerColumns = computed<Column[]>(() => [
   { key: 'created_at', label: t('admin.subsites.ledger.columns.time') },
   { key: 'subsite', label: t('admin.subsites.ledger.columns.subsite') },
+  { key: 'source_type', label: t('admin.subsites.ledger.columns.sourceType') },
   { key: 'source_ref_id', label: t('admin.subsites.ledger.columns.ref') },
   { key: 'user', label: t('admin.subsites.ledger.columns.user') },
   { key: 'billed_amount', label: t('admin.subsites.ledger.columns.billed'), class: 'text-right' },
@@ -3666,6 +3708,7 @@ const ledgerQuery = reactive({
   page_size: 20,
   subsite_id: undefined as number | undefined,
   status: '',
+  source_type: '',
   search: '',
 })
 
@@ -3680,6 +3723,7 @@ async function loadLedger() {
       page_size: ledgerQuery.page_size,
       ...(hasValidSubsiteId ? { subsite_id: subsiteId } : {}),
       ...(ledgerQuery.status ? { status: ledgerQuery.status } : {}),
+      ...(ledgerQuery.source_type ? { source_type: ledgerQuery.source_type } : {}),
       ...(search ? { search } : {}),
     })
     ledgerItems.value = res.items || []

@@ -327,6 +327,7 @@ export default {
       invitesDescription: 'View site-wide inviter and invitee relationships',
       rebatesDescription: 'View recharge orders that generated affiliate rebates',
       transfersDescription: 'View affiliate quota transfers into account balance',
+      withdrawalsDescription: 'Review and settle main-site affiliate rebate and subsite commission withdrawals',
       errors: {
         loadFailed: 'Failed to load affiliate records'
       },

@@ -1,24 +1,36 @@
 import { computed, onUnmounted, ref, type Ref } from 'vue'
 import { passkeyAPI } from '@/api/passkey'
-import {
-  subsiteAdminAPI,
-  type SubsitePayoutAccount,
-  type SubsitePayoutVerifyMethod,
-} from '@/api/subsiteAdmin'
+import type {
+  PayoutAccount,
+  PayoutTranslateFn,
+  PayoutVerifyMethod,
+  PayoutVerifyPurpose,
+  SendPayoutVerifyCodeResponse,
+} from '@/types/payout'
+import { extractPayoutErrorMessage } from '@/utils/payoutFormat'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
-import { extractSubsiteErrorMessage } from '@/utils/subsiteFormat'
 
 export interface UsePayoutVerificationOptions {
-  payoutAccount: Ref<SubsitePayoutAccount | null>
-  t: (key: string, params?: Record<string, unknown>) => string
+  payoutAccount: Ref<PayoutAccount | null>
+  t: PayoutTranslateFn
   onSuccess: (message: string) => void
   onError: (message: string) => void
   extractErrorCode: (error: unknown) => string
+  sendVerifyCode: (purpose?: PayoutVerifyPurpose) => Promise<SendPayoutVerifyCodeResponse>
+  formatError?: (error: unknown, fallback: string) => string
+  i18nPrefix?: string
+  defaultPurpose?: PayoutVerifyPurpose
 }
 
 export function usePayoutVerification(options: UsePayoutVerificationOptions) {
+  const prefix = options.i18nPrefix || 'payoutWithdrawals.verify'
+  const formatErr = (error: unknown, fallback: string): string =>
+    options.formatError
+      ? options.formatError(error, fallback)
+      : extractPayoutErrorMessage(error, fallback, options.t)
+
   let isUnmounted = false
-  const verifyMethod = ref<SubsitePayoutVerifyMethod>('email_code')
+  const verifyMethod = ref<PayoutVerifyMethod>('email_code')
   const verifyCode = ref('')
   const verifyError = ref('')
   const sendingVerifyCode = ref(false)
@@ -54,8 +66,8 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
     if (!options.payoutAccount.value?.verification) return true
     return Boolean(options.payoutAccount.value.verification.email_available)
   })
-  const availableVerifyMethods = computed<SubsitePayoutVerifyMethod[]>(() => {
-    const list: SubsitePayoutVerifyMethod[] = []
+  const availableVerifyMethods = computed<PayoutVerifyMethod[]>(() => {
+    const list: PayoutVerifyMethod[] = []
     if (totpAvailable.value) list.push('totp')
     if (passkeyAvailable.value) list.push('passkey')
     if (emailAvailable.value) list.push('email_code')
@@ -71,8 +83,10 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
     return /^\d{6}$/.test(normalizedVerifyCode.value)
   })
 
-  function resetVerifyForm() {
-    if (totpAvailable.value) {
+  function resetVerifyForm(forceEmailOnly = false) {
+    if (forceEmailOnly) {
+      verifyMethod.value = 'email_code'
+    } else if (totpAvailable.value) {
       verifyMethod.value = 'totp'
     } else if (passkeyAvailable.value) {
       verifyMethod.value = 'passkey'
@@ -84,7 +98,7 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
     clearPasskeyVerification()
   }
 
-  function switchVerifyMethod(next: SubsitePayoutVerifyMethod) {
+  function switchVerifyMethod(next: PayoutVerifyMethod) {
     if (next === 'email_code' && !emailAvailable.value) return
     if (next === 'totp' && !totpAvailable.value) return
     if (next === 'passkey' && !passkeyAvailable.value) return
@@ -97,7 +111,7 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
   async function handleVerifyPasskey() {
     if (verifyingPasskey.value || !passkeyAvailable.value) return
     if (typeof passkeyAPI.isSupported === 'function' && !passkeyAPI.isSupported()) {
-      verifyError.value = options.t('subsiteAdmin.finance.withdrawals.verify.passkeyUnsupported')
+      verifyError.value = options.t(`${prefix}.passkeyUnsupported`)
       return
     }
     verifyingPasskey.value = true
@@ -126,7 +140,7 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
       }
     } catch (error) {
       if (!isUnmounted && !isStepUpCancelled(error)) {
-        verifyError.value = extractSubsiteErrorMessage(error, options.t('common.unknownError'), options.t)
+        verifyError.value = formatErr(error, options.t('common.unknownError'))
       }
     } finally {
       if (!isUnmounted) verifyingPasskey.value = false
@@ -135,13 +149,17 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
 
   function handlePayoutMutationError(error: unknown) {
     if (isUnmounted || isStepUpCancelled(error)) return
-    if (verifyMethod.value === 'passkey' && options.extractErrorCode(error) === 'PAYOUT_PASSKEY_STEP_UP_REQUIRED') {
+    const code = options.extractErrorCode(error)
+    if (
+      verifyMethod.value === 'passkey' &&
+      (code === 'PAYOUT_PASSKEY_STEP_UP_REQUIRED' || code === 'PAYOUT_VERIFY_PASSKEY_REQUIRED')
+    ) {
       clearPasskeyVerification()
-      verifyError.value = options.t('subsiteAdmin.finance.withdrawals.applyModal.passkeyExpired')
+      verifyError.value = options.t(`${prefix}.passkeyExpired`)
       options.onError(verifyError.value)
       return
     }
-    options.onError(extractSubsiteErrorMessage(error, options.t('common.unknownError'), options.t))
+    options.onError(formatErr(error, options.t('common.unknownError')))
   }
 
   function startVerifyCooldown(seconds: number) {
@@ -160,23 +178,24 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
     }, 1000)
   }
 
-  async function handleSendVerifyCode() {
+  async function handleSendVerifyCode(purpose?: PayoutVerifyPurpose) {
     if (sendingVerifyCode.value || verifyCooldown.value > 0 || !emailAvailable.value) return
     sendingVerifyCode.value = true
     verifyError.value = ''
+    const resolvedPurpose = typeof purpose === 'string' ? purpose : options.defaultPurpose
     try {
-      const res = await subsiteAdminAPI.sendSubsitePayoutVerifyCode()
+      const res = await options.sendVerifyCode(resolvedPurpose)
       if (isUnmounted) return
       if (res.masked_email) sentMaskedEmail.value = res.masked_email
       startVerifyCooldown(res.cooldown_seconds || 60)
       options.onSuccess(
-        options.t('subsiteAdmin.finance.withdrawals.verify.codeSent', {
+        options.t(`${prefix}.codeSent`, {
           email: res.masked_email || effectiveMaskedEmail.value,
         }),
       )
     } catch (error) {
       if (!isUnmounted && !isStepUpCancelled(error)) {
-        options.onError(extractSubsiteErrorMessage(error, options.t('common.unknownError'), options.t))
+        options.onError(formatErr(error, options.t('common.unknownError')))
       }
     } finally {
       if (!isUnmounted) sendingVerifyCode.value = false
@@ -186,14 +205,14 @@ export function usePayoutVerification(options: UsePayoutVerificationOptions) {
   function validateVerifyCodeBeforeSubmit(): boolean {
     if (verifyMethod.value === 'passkey') {
       if (!isPasskeyGrantValid()) {
-        verifyError.value = options.t('subsiteAdmin.finance.withdrawals.verify.passkeyRequired')
+        verifyError.value = options.t(`${prefix}.passkeyRequired`)
         return false
       }
       verifyError.value = ''
       return true
     }
     if (!isVerifyCodeReady.value) {
-      verifyError.value = options.t('subsiteAdmin.finance.withdrawals.verify.codeRequired')
+      verifyError.value = options.t(`${prefix}.codeRequired`)
       return false
     }
     verifyError.value = ''

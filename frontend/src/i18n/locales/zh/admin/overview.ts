@@ -327,6 +327,7 @@ export default {
       invitesDescription: '查看全站邀请关系和被邀请用户累计返利',
       rebatesDescription: '查看每一笔产生返利的充值订单',
       transfersDescription: '查看返利额度转入账户余额的提取流水',
+      withdrawalsDescription: '统一审核主站邀请返利与分站佣金提现申请并执行人工打款结算',
       errors: {
         loadFailed: '加载邀请返利记录失败'
       },

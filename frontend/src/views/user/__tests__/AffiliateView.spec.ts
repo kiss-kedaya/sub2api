@@ -6,15 +6,20 @@ import { invalidateViewCache } from '@/utils/viewCache'
 
 import AffiliateView from '../AffiliateView.vue'
 
-const { copyToClipboard, getAffiliateDetail, getAffiliateRecords, transferAffiliateQuota, appStoreState } = vi.hoisted(() => ({
+const { copyToClipboard, getAffiliateDetail, getAffiliateRecords, transferAffiliateQuota, appStoreState, authStoreState } = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   getAffiliateDetail: vi.fn(),
   getAffiliateRecords: vi.fn(),
   transferAffiliateQuota: vi.fn(),
   appStoreState: {
     cachedPublicSettings: { affiliate_enabled: true } as { affiliate_enabled?: boolean } | null,
+    isTenantIsolated: false,
     showError: vi.fn(),
     showSuccess: vi.fn(),
+  },
+  authStoreState: {
+    user: { id: 1 } as Record<string, unknown> | null,
+    refreshUser: vi.fn(),
   },
 }))
 
@@ -31,9 +36,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({
-    refreshUser: vi.fn(),
-  }),
+  useAuthStore: () => authStoreState,
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
@@ -57,6 +60,8 @@ describe('AffiliateView', () => {
     vi.clearAllMocks()
     invalidateViewCache('user:affiliate')
     appStoreState.cachedPublicSettings = { affiliate_enabled: true }
+    appStoreState.isTenantIsolated = false
+    authStoreState.user = { id: 1 }
     copyToClipboard.mockResolvedValue(true)
     transferAffiliateQuota.mockResolvedValue({ transferred_quota: 10, balance: 50 })
     getAffiliateDetail.mockResolvedValue({
@@ -663,5 +668,166 @@ describe('AffiliateView', () => {
       wrapper?.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('Role 1: renders 4-card KPI bar, dual-CTA, debt alert, and 3rd withdrawals tab when withdrawal_enabled is true', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 3,
+      aff_quota: 45.2,
+      aff_frozen_quota: 8.5,
+      aff_pending_withdrawal: 12.0,
+      aff_total_withdrawn: 60.0,
+      aff_history_quota: 125.7,
+      effective_rebate_rate_percent: 20,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: true,
+      min_withdrawal_amount: 10,
+      has_withdrawal_history: true,
+      debt_balance: 5.25,
+      invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+          AffiliateWithdrawalsTab: { template: '<div data-testid="stub-withdrawals-tab">withdrawals</div>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-wallet-kpi-bar"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="affiliate-kpi-available"]').text()).toContain('$45.20')
+    expect(wrapper.get('[data-testid="affiliate-kpi-pending"]').text()).toContain('$12.00')
+    expect(wrapper.find('[data-testid="affiliate-hero-pills"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(true)
+
+    // Debt alert rendered directly and apply CTA disabled when debt_balance > 0
+    expect(wrapper.find('[data-testid="affiliate-debt-alert"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="affiliate-open-withdraw-btn"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('Role 1 graceful degradation: hides apply CTA & tab when disabled without history, keeps read-only tab when history exists', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 1,
+      aff_quota: 10,
+      aff_frozen_quota: 0,
+      aff_history_quota: 10,
+      effective_rebate_rate_percent: 10,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: false,
+      has_withdrawal_history: false,
+      invitees: [],
+    })
+
+    const wrapperNoHist = mount(AffiliateView, {
+      global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, Icon: true } },
+    })
+    await flushPromises()
+    expect(wrapperNoHist.find('[data-testid="affiliate-open-withdraw-btn"]').exists()).toBe(false)
+    expect(wrapperNoHist.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(false)
+    wrapperNoHist.unmount()
+
+    invalidateViewCache('user:affiliate')
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 1,
+      aff_quota: 10,
+      aff_frozen_quota: 0,
+      aff_history_quota: 10,
+      effective_rebate_rate_percent: 10,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: false,
+      has_withdrawal_history: true,
+      invitees: [],
+    })
+    const wrapperWithHist = mount(AffiliateView, {
+      global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, Icon: true } },
+    })
+    await flushPromises()
+    expect(wrapperWithHist.find('[data-testid="affiliate-open-withdraw-btn"]').exists()).toBe(false)
+    expect(wrapperWithHist.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(true)
+    wrapperWithHist.unmount()
+  })
+
+  it('Role 2 unified owner wallet: hides duplicate transfer/withdrawal controls and offers legacy pending link when count > 0', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 5,
+      aff_quota: 0,
+      aff_frozen_quota: 0,
+      aff_history_quota: 200,
+      effective_rebate_rate_percent: 20,
+      wallet_mode: 'subsite',
+      unified_subsite_id: 101,
+      withdrawal_enabled: true,
+      has_withdrawal_history: true,
+      legacy_pending_withdrawal_count: 1,
+      unified_wallet_summary: {
+        available_commission: 185.5,
+        frozen_commission: 18.6,
+        pending_withdrawal: 40,
+        debt_balance: 0,
+      },
+      invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+          RouterLink: { template: '<a><slot /></a>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-wallet-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-legacy-withdrawals-box"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('Role 3 tenant-isolated end user: never exposes withdrawal CTA, withdrawals tab, or unified owner banner', async () => {
+    appStoreState.isTenantIsolated = true
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 99,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 2,
+      aff_quota: 25,
+      aff_frozen_quota: 5,
+      aff_history_quota: 30,
+      effective_rebate_rate_percent: 15,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: true,
+      has_withdrawal_history: true,
+      invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, Icon: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-open-withdraw-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-unified-owner-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-transfer-btn"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

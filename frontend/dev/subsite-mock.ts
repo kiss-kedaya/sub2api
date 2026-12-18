@@ -1,4 +1,5 @@
-import type { AdminUsageLog, Group, UpstreamBillingProbeResult, User } from '../src/types'
+import type { AdminUsageLog, Group, UpstreamBillingProbeResult, User, UserAffiliateDetail } from '../src/types'
+import type { AdminWithdrawalSummary } from '../src/api/admin/withdrawals'
 import type { Channel, ModelDefaultPricing } from '../src/api/admin/channels'
 import type {
   SubsiteAffiliateConfig,
@@ -37,7 +38,6 @@ import type {
   AdminSubsitePayoutMethod,
   AdminSubsiteUsdtNetwork,
   AdminSubsiteWithdrawalItem,
-  AdminSubsiteWithdrawalSummary,
   SubsiteUserMigrationBatch,
   SubsiteUserMigrationBatchDetail,
   SubsiteUserMigrationCandidate,
@@ -90,7 +90,7 @@ function validateSubsiteAccountUrlsOutbound(
   }
 }
 
-export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
+export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], affiliateDetail?: UserAffiliateDetail) {
   const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
   let nextId = 5000
 
@@ -101,6 +101,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   let minTotalRecharged = 1000
   let balanceFee = 188
   let minWithdrawalAmount = 10
+  let affiliateWithdrawalEnabled = true
+  let affiliateMinWithdrawalAmount = 10
   const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
   const buildAdminConfig = (): AdminSubsiteConfig => ({
     cname_target: effectiveCnameTarget(),
@@ -1004,6 +1006,57 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       thaw_at: at(-2 * DAY),
       created_at: at(-9 * DAY),
     },
+    {
+      id: 803,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      source_type: 'main_site_invite_rebate',
+      source_ref_id: 'aff:demo-order-803',
+      user_id: 900101,
+      user_email: 'invitee-one@example.test',
+      group_id: 0,
+      group_name: '',
+      billed_amount: 18.0,
+      platform_cost: 0,
+      spread_amount: 3.6,
+      status: 'thawed',
+      thaw_at: at(-DAY),
+      created_at: at(-5 * DAY),
+    },
+    {
+      id: 804,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      source_type: 'affiliate_wallet_merge',
+      source_ref_id: 'aff:wallet-merge-101',
+      user_id: ownerUser.id,
+      user_email: ownerUser.email,
+      group_id: 0,
+      group_name: '',
+      billed_amount: 0,
+      platform_cost: 0,
+      spread_amount: 18.64,
+      status: 'settled',
+      thaw_at: at(-10 * DAY),
+      created_at: at(-10 * DAY),
+    },
+    {
+      id: 805,
+      subsite_id: 101,
+      subsite_name: 'Partner Demo AI',
+      source_type: 'affiliate_rebate_reversal',
+      source_ref_id: 'aff:reversal-805',
+      user_id: 900102,
+      user_email: 'invitee-two@example.test',
+      group_id: 0,
+      group_name: '',
+      billed_amount: 0,
+      platform_cost: 0,
+      spread_amount: -1.2,
+      status: 'settled',
+      thaw_at: at(-3 * DAY),
+      created_at: at(-3 * DAY),
+    },
   ]
 
   const redeemCodes: Array<SubsiteRedeemCode & { full_code?: string; used_by_username?: string | null }> = [
@@ -1618,6 +1671,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   }
 
   interface MockWithdrawalRecord extends AdminSubsiteWithdrawalItem {
+    source_type: 'subsite' | 'affiliate'
+    owner_debt_balance?: number
     idempotency_key?: string
     snapshot_alipay_qr_blob_key?: string
   }
@@ -1769,12 +1824,57 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     })
   }
 
-  let nextWithdrawalId = 7106
+  const affiliatePayoutAccount: MockPayoutAccountState = {
+    usdt_network: 'trc20',
+    usdt_address: DEMO_TRC20_ADDRESS,
+    usdt_label: '返利结算钱包 · 演示 TRC20',
+    alipay_account_name: '林演示（返利收款）',
+    alipay_qr_blob_key: 'seed-alipay-qr-aff-current',
+    alipay_qr_mime: 'image/png',
+    alipay_qr_sha256: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b',
+    alipay_qr_width: 240,
+    alipay_qr_height: 240,
+    alipay_qr_updated_at: at(-4 * DAY),
+    last_verified_method: 'email_code',
+    last_verified_at: at(-4 * DAY),
+    updated_at: at(-4 * DAY),
+  }
+
+  function serializeAffiliatePayoutAccount() {
+    const state = affiliatePayoutAccount
+    return clone({
+      usdt_configured: Boolean(state.usdt_network && state.usdt_address),
+      usdt_network: state.usdt_network,
+      usdt_address: state.usdt_address,
+      usdt_label: state.usdt_label,
+      usdt_version: computeMockPayoutVersion('usdt', state) || undefined,
+      alipay_configured: Boolean(state.alipay_qr_blob_key),
+      alipay_account_name: state.alipay_account_name,
+      alipay_qr_mime: state.alipay_qr_mime || undefined,
+      alipay_qr_sha256: state.alipay_qr_sha256 || undefined,
+      alipay_qr_width: state.alipay_qr_width || undefined,
+      alipay_qr_height: state.alipay_qr_height || undefined,
+      alipay_qr_updated_at: state.alipay_qr_updated_at,
+      alipay_version: computeMockPayoutVersion('alipay', state) || undefined,
+      last_verified_method: state.last_verified_method || undefined,
+      last_verified_at: state.last_verified_at,
+      updated_at: state.updated_at,
+      verification: {
+        owner_email_masked: maskDemoEmail(ownerUser.email),
+        email_available: true,
+        totp_enabled: false,
+        passkey_enabled: false,
+      },
+    })
+  }
+
+  let nextWithdrawalId = 7204
   const makeWithdrawal = (
     overrides: Partial<MockWithdrawalRecord> & Pick<MockWithdrawalRecord, 'id' | 'request_no' | 'amount' | 'payout_method' | 'owner_note' | 'status' | 'created_at' | 'updated_at'>,
   ): MockWithdrawalRecord => ({
+    source_type: 'subsite',
     subsite_id: 101, subsite_name: 'Partner Demo AI', owner_user_id: ownerUser.id,
-    owner_email: ownerUser.email, owner_username: ownerUser.username,
+    owner_email: ownerUser.email, owner_username: ownerUser.username, owner_debt_balance: 0,
     snapshot_usdt_network: '', snapshot_usdt_address: '', snapshot_usdt_label: '',
     snapshot_alipay_account_name: '', has_snapshot_alipay_qr: false,
     reviewed_by: null, reviewed_at: null, paid_by: null, paid_at: null,
@@ -1818,11 +1918,53 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       reject_reason: '收款码图片裁剪不完整无法识别，请重新上传高清完整原图后再提交申请',
       created_at: at(-7 * DAY), updated_at: at(-7 * DAY + 90 * MIN_MS),
     }),
+    makeWithdrawal({
+      id: 7201, request_no: 'AW202612180001', source_type: 'affiliate', subsite_id: 0, subsite_name: '',
+      owner_user_id: ownerUser.id, owner_email: ownerUser.email, owner_username: ownerUser.username,
+      owner_debt_balance: 0, amount: 12.5, payout_method: 'usdt',
+      snapshot_usdt_network: 'trc20', snapshot_usdt_address: DEMO_TRC20_ADDRESS, snapshot_usdt_label: '返利结算钱包 · 演示 TRC20',
+      owner_note: '12 月邀请返利提现申请', status: 'pending', created_at: at(-3 * HOUR_MS), updated_at: at(-3 * HOUR_MS),
+    }),
+    makeWithdrawal({
+      id: 7202, request_no: 'AW202612140002', source_type: 'affiliate', subsite_id: 0, subsite_name: '',
+      owner_user_id: 900105, owner_email: 'aff-debt-user@example.test', owner_username: '存在欠款返利用户',
+      owner_debt_balance: 15.0, amount: 35.0, payout_method: 'alipay',
+      snapshot_alipay_account_name: '林演示（返利收款）', has_snapshot_alipay_qr: true,
+      snapshot_alipay_qr_mime: 'image/png', snapshot_alipay_qr_sha256: '9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b',
+      snapshot_alipay_qr_blob_key: 'seed-alipay-qr-7202',
+      owner_note: '邀请返利支付宝提现（存在欠款示例）', status: 'pending', created_at: at(-6 * HOUR_MS), updated_at: at(-6 * HOUR_MS),
+    }),
+    makeWithdrawal({
+      id: 7203, request_no: 'AW202612060003', source_type: 'affiliate', subsite_id: 0, subsite_name: '',
+      owner_user_id: ownerUser.id, owner_email: ownerUser.email, owner_username: ownerUser.username,
+      owner_debt_balance: 0, amount: 42.0, payout_method: 'usdt',
+      snapshot_usdt_network: 'trc20', snapshot_usdt_address: DEMO_TRC20_ADDRESS, snapshot_usdt_label: '返利结算钱包 · 演示 TRC20',
+      owner_note: '上月邀请返利提现', status: 'paid',
+      reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: at(-6 * DAY + HOUR_MS),
+      paid_by: 1, paid_by_email: 'admin-preview@example.test', paid_at: at(-6 * DAY + 2 * HOUR_MS),
+      payout_reference: 'demo-tx-aff-trc20-001', admin_note: '返利提现已人工打款',
+      created_at: at(-6 * DAY), updated_at: at(-6 * DAY + 2 * HOUR_MS),
+    }),
   ]
 
-  function serializeWithdrawal(rec: MockWithdrawalRecord): AdminSubsiteWithdrawalItem {
+  function resolveLiveWithdrawalDebt(rec: MockWithdrawalRecord): number {
+    if (rec.source_type === 'subsite') {
+      const sub = subsites.find((item) => item.id === rec.subsite_id)
+      return sub ? sub.debt_balance : (rec.owner_debt_balance ?? 0)
+    }
+    if (rec.owner_user_id === ownerUser.id && affiliateDetail) {
+      return affiliateDetail.debt_balance ?? 0
+    }
+    return rec.owner_debt_balance ?? 0
+  }
+
+  function serializeWithdrawal(rec: MockWithdrawalRecord): AdminSubsiteWithdrawalItem & { source_type: 'subsite' | 'affiliate'; owner_debt_balance: number } {
     const { idempotency_key: _ik, snapshot_alipay_qr_blob_key: _bk, ...dto } = rec
-    return clone(dto)
+    return clone({
+      ...dto,
+      source_type: rec.source_type,
+      owner_debt_balance: resolveLiveWithdrawalDebt(rec),
+    })
   }
 
   function serializeOwnerWithdrawal(rec: MockWithdrawalRecord) {
@@ -1830,13 +1972,21 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     return clone(dto)
   }
 
-  function buildAdminWithdrawalsSummary(): AdminSubsiteWithdrawalSummary {
+  function buildAdminWithdrawalsSummary(sourceFilter = ''): AdminWithdrawalSummary {
+    const normalizedFilter = sourceFilter === 'subsite' || sourceFilter === 'affiliate' ? sourceFilter : ''
     let pendingCount = 0
     let approvedCount = 0
     let pendingAmount = 0
     let approvedAmount = 0
     let paidTotalAmount = 0
+    let subsitePendingCount = 0
+    let affiliatePendingCount = 0
     for (const item of withdrawals) {
+      if (item.status === 'pending') {
+        if (item.source_type === 'affiliate') affiliatePendingCount += 1
+        else subsitePendingCount += 1
+      }
+      if (normalizedFilter && item.source_type !== normalizedFilter) continue
       if (item.status === 'pending') {
         pendingCount += 1
         pendingAmount += item.amount
@@ -1853,6 +2003,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       pending_amount: Number(pendingAmount.toFixed(4)),
       approved_amount: Number(approvedAmount.toFixed(4)),
       paid_total_amount: Number(paidTotalAmount.toFixed(4)),
+      subsite_pending_count: subsitePendingCount,
+      affiliate_pending_count: affiliatePendingCount,
     }
   }
 
@@ -1945,9 +2097,54 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     }
   }
 
-  function getWithdrawalAlipayQRKey(id: number, isAdmin: boolean): { blobKey: string; mime: string } | null {
+  function uploadAffiliatePayoutAlipayQR(input: {
+    mime: string
+    sha256: string
+    width: number
+    height: number
+    alipay_account_name?: string
+    verify_method: string
+    verify_code?: string
+    blobKey: string
+  }) {
+    const verifyMethod = assertPayoutVerification(input.verify_method, input.verify_code)
+    const nowIso = new Date().toISOString()
+    if (typeof input.alipay_account_name === 'string') {
+      affiliatePayoutAccount.alipay_account_name = input.alipay_account_name.trim().slice(0, 80)
+    }
+    affiliatePayoutAccount.alipay_qr_blob_key = input.blobKey
+    affiliatePayoutAccount.alipay_qr_mime = input.mime
+    affiliatePayoutAccount.alipay_qr_sha256 = input.sha256
+    affiliatePayoutAccount.alipay_qr_width = input.width
+    affiliatePayoutAccount.alipay_qr_height = input.height
+    affiliatePayoutAccount.alipay_qr_updated_at = nowIso
+    affiliatePayoutAccount.last_verified_method = verifyMethod
+    affiliatePayoutAccount.last_verified_at = nowIso
+    affiliatePayoutAccount.updated_at = nowIso
+    return serializeAffiliatePayoutAccount()
+  }
+
+  function getAffiliatePayoutAlipayQRKey(): { blobKey: string; mime: string; sha256: string } | null {
+    if (!affiliatePayoutAccount.alipay_qr_blob_key) return null
+    return {
+      blobKey: affiliatePayoutAccount.alipay_qr_blob_key,
+      mime: affiliatePayoutAccount.alipay_qr_mime || 'image/png',
+      sha256: affiliatePayoutAccount.alipay_qr_sha256 || '',
+    }
+  }
+
+  function getWithdrawalAlipayQRKey(
+    id: number,
+    scope: boolean | 'admin' | 'subsite' | 'affiliate',
+  ): { blobKey: string; mime: string } | null {
+    const resolvedScope = scope === true ? 'admin' : scope === false ? 'subsite' : scope
     const s = ownerSubsite()
-    const item = withdrawals.find((w) => w.id === id && (isAdmin || w.subsite_id === s.id))
+    const item = withdrawals.find((w) => {
+      if (w.id !== id) return false
+      if (resolvedScope === 'admin') return true
+      if (resolvedScope === 'affiliate') return w.source_type === 'affiliate' && w.owner_user_id === ownerUser.id
+      return w.source_type === 'subsite' && w.subsite_id === s.id
+    })
     if (!item || !item.has_snapshot_alipay_qr || !item.snapshot_alipay_qr_blob_key) return null
     return {
       blobKey: item.snapshot_alipay_qr_blob_key,
@@ -3365,10 +3562,12 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/commission-ledger') {
         const status = query.get('status') || ''
+        const sourceType = (query.get('source_type') || '').trim()
         const search = (query.get('search') || '').trim().toLowerCase()
         const filtered = ledger.filter((row) => {
           if (row.subsite_id !== s.id) return false
           if (status && row.status !== status) return false
+          if (sourceType && row.source_type !== sourceType) return false
           if (search) {
             const haystack = `${row.source_ref_id} ${row.user_email || ''} ${row.user_id} ${row.group_name || ''}`.toLowerCase()
             if (!haystack.includes(search)) return false
@@ -4958,22 +5157,26 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
       // ==================== Super-Admin Withdrawals Review & Manual Payout ====================
       if (method === 'GET' && path === '/api/v1/admin/subsites/withdrawals') {
+        const rawSource = (query.get('source_type') || '').trim().toLowerCase()
+        const sourceFilter = rawSource === 'affiliate' || rawSource === 'subsite' ? rawSource : ''
         const filtered = filterList(withdrawals, query, {
           exact: { status: (w) => w.status, payout_method: (w) => w.payout_method },
-          exactInt: { subsite_id: (w) => w.subsite_id },
+          exactInt: { subsite_id: (w) => w.subsite_id, user_id: (w) => w.owner_user_id },
           searchFields: (w) => [w.id, w.request_no, w.subsite_id, w.subsite_name, w.owner_email, w.owner_username, w.snapshot_usdt_address, w.snapshot_alipay_account_name, w.payout_reference],
+          extra: (w) => (!sourceFilter || w.source_type === sourceFilter),
         })
-        return { ...paginate(filtered.map(serializeWithdrawal), query), summary: buildAdminWithdrawalsSummary() }
+        return { ...paginate(filtered.map(serializeWithdrawal), query), summary: buildAdminWithdrawalsSummary(sourceFilter) }
       }
       const adminApproveWithdrawal = path.match(/^\/api\/v1\/admin\/subsites\/withdrawals\/(\d+)\/approve$/)
       if (method === 'POST' && adminApproveWithdrawal) {
         const target = findWithdrawal(Number(adminApproveWithdrawal[1]))
         if (target.status !== 'pending') throw new PreviewError(409, '仅待审核状态的提现申请可执行审核通过', 'WITHDRAWAL_INVALID_TRANSITION')
         if (body.mark_paid === true) throw new PreviewError(409, '请先审核通过并锁定待打款，再标记已打款', 'SUBSITE_WITHDRAWAL_APPROVE_FIRST')
+        if (resolveLiveWithdrawalDebt(target) > 0) throw new PreviewError(409, '申请人存在未结清欠款，暂不可审核通过', 'WITHDRAWAL_DEBT_EXISTS')
         const nowIso = new Date().toISOString()
         const adminNote = bodyTrim(body, 'admin_note').slice(0, 500)
         Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso, status: 'approved' as const, updated_at: nowIso, ...(adminNote ? { admin_note: adminNote } : {}) })
-        recordAudit(target.subsite_id, 'admin.subsite.withdrawal.approve', 'withdrawal_request', target.request_no, { status: target.status })
+        if (target.subsite_id > 0) recordAudit(target.subsite_id, 'admin.subsite.withdrawal.approve', 'withdrawal_request', target.request_no, { status: target.status })
         return serializeWithdrawal(target)
       }
       const adminMarkPaidWithdrawal = path.match(/^\/api\/v1\/admin\/subsites\/withdrawals\/(\d+)\/mark-paid$/)
@@ -4987,12 +5190,19 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const payoutRef = bodyTrim(body, 'payout_reference').slice(0, 200)
         if (!target.reviewed_at) Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso })
         Object.assign(target, { status: 'paid' as const, paid_by: 1, paid_by_email: 'admin-preview@example.test', paid_at: nowIso, updated_at: nowIso, ...(payoutRef ? { payout_reference: payoutRef } : {}), ...(adminNote ? { admin_note: adminNote } : {}) })
-        const sub = subsites.find((item) => item.id === target.subsite_id)
-        if (sub) {
-          sub.pending_withdrawal = Math.max(0, roundNum((sub.pending_withdrawal ?? 0) - target.amount))
-          sub.total_withdrawn = roundNum((sub.total_withdrawn ?? 0) + target.amount)
+        if (target.source_type === 'affiliate') {
+          if (affiliateDetail && target.owner_user_id === ownerUser.id) {
+            affiliateDetail.aff_pending_withdrawal = Math.max(0, roundNum((affiliateDetail.aff_pending_withdrawal ?? 0) - target.amount))
+            affiliateDetail.aff_total_withdrawn = roundNum((affiliateDetail.aff_total_withdrawn ?? 0) + target.amount)
+          }
+        } else {
+          const sub = subsites.find((item) => item.id === target.subsite_id)
+          if (sub) {
+            sub.pending_withdrawal = Math.max(0, roundNum((sub.pending_withdrawal ?? 0) - target.amount))
+            sub.total_withdrawn = roundNum((sub.total_withdrawn ?? 0) + target.amount)
+          }
+          recordAudit(target.subsite_id, 'admin.subsite.withdrawal.mark_paid', 'withdrawal_request', target.request_no, { payout_reference: payoutRef || undefined })
         }
-        recordAudit(target.subsite_id, 'admin.subsite.withdrawal.mark_paid', 'withdrawal_request', target.request_no, { payout_reference: payoutRef || undefined })
         return serializeWithdrawal(target)
       }
       const adminRejectWithdrawal = path.match(/^\/api\/v1\/admin\/subsites\/withdrawals\/(\d+)\/reject$/)
@@ -5009,9 +5219,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const adminNote = bodyTrim(body, 'admin_note').slice(0, 500)
         if (!target.reviewed_at) Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso })
         Object.assign(target, { status: 'rejected' as const, reject_reason: rejectReason, updated_at: nowIso, ...(adminNote ? { admin_note: adminNote } : {}) })
-        const sub = subsites.find((item) => item.id === target.subsite_id)
-        if (sub) refundWithdrawalToWallet(sub, target.amount, target.request_no, 'reject')
-        recordAudit(target.subsite_id, 'admin.subsite.withdrawal.reject', 'withdrawal_request', target.request_no, { reject_reason: rejectReason })
+        if (target.source_type === 'affiliate') {
+          if (affiliateDetail && target.owner_user_id === ownerUser.id) {
+            affiliateDetail.aff_pending_withdrawal = Math.max(0, roundNum((affiliateDetail.aff_pending_withdrawal ?? 0) - target.amount))
+            affiliateDetail.aff_quota = roundNum((affiliateDetail.aff_quota ?? 0) + target.amount)
+          }
+        } else {
+          const sub = subsites.find((item) => item.id === target.subsite_id)
+          if (sub) refundWithdrawalToWallet(sub, target.amount, target.request_no, 'reject')
+          recordAudit(target.subsite_id, 'admin.subsite.withdrawal.reject', 'withdrawal_request', target.request_no, { reject_reason: rejectReason })
+        }
         return serializeWithdrawal(target)
       }
       if (method === 'GET' && path === '/api/v1/admin/subsites/applications') {
@@ -5113,7 +5330,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (method === 'GET' && path === '/api/v1/admin/subsites/ledger') {
         const filtered = filterList(ledger, query, {
-          exact: { status: (r) => r.status },
+          exact: { status: (r) => r.status, source_type: (r) => r.source_type },
           exactInt: { subsite_id: (r) => r.subsite_id },
           searchFields: (r) => [r.source_ref_id, r.subsite_name, r.user_email, r.user_id],
         })
@@ -5515,6 +5732,282 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
     }
 
+    // ==================== Unified Super-Admin Withdrawals (`/api/v1/admin/withdrawals*`) ====================
+    if (path.startsWith('/api/v1/admin/withdrawals')) {
+      if (path === '/api/v1/admin/withdrawals/config') {
+        if (method === 'GET') {
+          return {
+            affiliate_withdrawal_enabled: affiliateWithdrawalEnabled,
+            affiliate_min_withdrawal_amount: affiliateMinWithdrawalAmount,
+            subsite_min_withdrawal_amount: minWithdrawalAmount,
+          }
+        }
+        if (method === 'PUT') {
+          if (typeof body.affiliate_withdrawal_enabled === 'boolean') {
+            affiliateWithdrawalEnabled = body.affiliate_withdrawal_enabled
+          }
+          if (body.affiliate_min_withdrawal_amount !== undefined) {
+            const v = Number(body.affiliate_min_withdrawal_amount)
+            if (!Number.isFinite(v) || v < 1 || v > 100000) {
+              throw new PreviewError(400, '最低提现门槛须为 1 至 100000 之间的数字', 'INVALID_MIN_WITHDRAWAL_AMOUNT')
+            }
+            affiliateMinWithdrawalAmount = v
+          }
+          if (body.subsite_min_withdrawal_amount !== undefined) {
+            const v = Number(body.subsite_min_withdrawal_amount)
+            if (!Number.isFinite(v) || v < 1 || v > 100000) {
+              throw new PreviewError(400, '最低提现门槛须为 1 至 100000 之间的数字', 'INVALID_MIN_WITHDRAWAL_AMOUNT')
+            }
+            minWithdrawalAmount = v
+          }
+          return {
+            affiliate_withdrawal_enabled: affiliateWithdrawalEnabled,
+            affiliate_min_withdrawal_amount: affiliateMinWithdrawalAmount,
+            subsite_min_withdrawal_amount: minWithdrawalAmount,
+          }
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/admin/withdrawals') {
+        return handle('GET', '/api/v1/admin/subsites/withdrawals', query, body, headers)
+      }
+      const unifiedAction = path.match(/^\/api\/v1\/admin\/withdrawals\/(\d+)\/(approve|mark-paid|reject)$/)
+      if (method === 'POST' && unifiedAction) {
+        return handle(
+          'POST',
+          `/api/v1/admin/subsites/withdrawals/${unifiedAction[1]}/${unifiedAction[2]}`,
+          query,
+          body,
+          headers,
+        )
+      }
+    }
+
+    // ==================== Main-Site Affiliate Payout & Withdrawals (`/api/v1/user/aff/*`) ====================
+    if (path.startsWith('/api/v1/user/aff/payout-account') || path.startsWith('/api/v1/user/aff/withdrawals')) {
+      const affAvailable = () => Number(affiliateDetail?.aff_quota ?? 0)
+      const affFrozen = () => Number(affiliateDetail?.aff_frozen_quota ?? 0)
+      const affPending = () => Number(affiliateDetail?.aff_pending_withdrawal ?? 0)
+      const affWithdrawn = () => Number(affiliateDetail?.aff_total_withdrawn ?? 0)
+      const affDebt = () => Number(affiliateDetail?.debt_balance ?? 0)
+      const buildAffWalletSnapshot = () => ({
+        frozen_commission: affFrozen(),
+        available_commission: affAvailable(),
+        pending_withdrawal: affPending(),
+        total_withdrawn: affWithdrawn(),
+        total_earned: Number(affiliateDetail?.aff_history_quota ?? 0),
+        debt_balance: affDebt(),
+        owner_balance: ownerUser.balance,
+      })
+
+      if (path === '/api/v1/user/aff/payout-account') {
+        if (method === 'GET') return serializeAffiliatePayoutAccount()
+        if (method === 'PUT') {
+          const clearUsdt = body.clear_usdt === true
+          const clearAlipay = body.clear_alipay_qr === true
+          const hasUsdtUpdate =
+            !clearUsdt &&
+            (body.usdt_network !== undefined || body.usdt_address !== undefined || body.usdt_label !== undefined)
+          let nextNetwork: AdminSubsiteUsdtNetwork | '' = ''
+          let nextAddress = ''
+          let nextLabel = ''
+          if (hasUsdtUpdate) {
+            const rawNet = typeof body.usdt_network === 'string' ? body.usdt_network : ''
+            const rawAddr = typeof body.usdt_address === 'string' ? body.usdt_address : ''
+            nextNetwork = validateDemoUsdtAddress(rawNet, rawAddr)
+            nextAddress = rawAddr.trim()
+            nextLabel = typeof body.usdt_label === 'string' ? body.usdt_label.trim().slice(0, 80) : ''
+          }
+          const verifyMethod = assertPayoutVerification(body.verify_method, body.verify_code)
+          const nowIso = new Date().toISOString()
+          if (clearUsdt) {
+            affiliatePayoutAccount.usdt_network = ''
+            affiliatePayoutAccount.usdt_address = ''
+            affiliatePayoutAccount.usdt_label = ''
+          } else if (hasUsdtUpdate) {
+            affiliatePayoutAccount.usdt_network = nextNetwork
+            affiliatePayoutAccount.usdt_address = nextAddress
+            affiliatePayoutAccount.usdt_label = nextLabel
+          }
+          if (clearAlipay) {
+            affiliatePayoutAccount.alipay_qr_blob_key = ''
+            affiliatePayoutAccount.alipay_qr_mime = ''
+            affiliatePayoutAccount.alipay_qr_sha256 = ''
+            affiliatePayoutAccount.alipay_qr_width = 0
+            affiliatePayoutAccount.alipay_qr_height = 0
+            affiliatePayoutAccount.alipay_qr_updated_at = null
+            affiliatePayoutAccount.alipay_account_name = ''
+          } else if (typeof body.alipay_account_name === 'string') {
+            affiliatePayoutAccount.alipay_account_name = body.alipay_account_name.trim().slice(0, 80)
+          }
+          affiliatePayoutAccount.last_verified_method = verifyMethod
+          affiliatePayoutAccount.last_verified_at = nowIso
+          affiliatePayoutAccount.updated_at = nowIso
+          return serializeAffiliatePayoutAccount()
+        }
+      }
+      if (method === 'POST' && path === '/api/v1/user/aff/payout-account/send-verify-code') {
+        return {
+          cooldown_seconds: 60,
+          expires_in_seconds: 600,
+          masked_email: maskDemoEmail(ownerUser.email),
+        }
+      }
+      if (path === '/api/v1/user/aff/withdrawals') {
+        if (method === 'GET') {
+          const statusFilter = (query.get('status') || '').trim().toLowerCase()
+          const methodFilter = (query.get('payout_method') || '').trim().toLowerCase()
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const owned = withdrawals.filter((w) => w.source_type === 'affiliate' && w.owner_user_id === ownerUser.id)
+          const filtered = owned.filter((w) => {
+            if (statusFilter && w.status !== statusFilter) return false
+            if (methodFilter && w.payout_method !== methodFilter) return false
+            if (search) {
+              const hay = `${w.request_no} ${w.snapshot_usdt_address || ''} ${w.snapshot_alipay_account_name || ''} ${w.payout_reference || ''} ${w.owner_note || ''}`.toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            return true
+          })
+          return {
+            ...paginate(filtered.map(serializeOwnerWithdrawal), query),
+            summary: {
+              available_commission: affAvailable(),
+              frozen_commission: affFrozen(),
+              pending_withdrawal: affPending(),
+              total_withdrawn: affWithdrawn(),
+              debt_balance: affDebt(),
+              min_withdrawal_amount: affiliateMinWithdrawalAmount,
+              pending_count: owned.filter((w) => w.status === 'pending' || w.status === 'approved').length,
+            },
+          }
+        }
+        if (method === 'POST') {
+          if (!affiliateWithdrawalEnabled) {
+            throw new PreviewError(403, '提现通道当前已关闭', 'AFFILIATE_WITHDRAWAL_DISABLED')
+          }
+          const rawIdem =
+            (typeof headers['idempotency-key'] === 'string' && headers['idempotency-key'].trim()) ||
+            (typeof body.idempotency_key === 'string' && body.idempotency_key.trim()) ||
+            ''
+          if (rawIdem) {
+            const existing = withdrawals.find(
+              (w) => w.source_type === 'affiliate' && w.owner_user_id === ownerUser.id && w.idempotency_key === rawIdem,
+            )
+            if (existing) {
+              return { withdrawal: serializeOwnerWithdrawal(existing), wallet: buildAffWalletSnapshot() }
+            }
+          }
+          if (affDebt() > 0) {
+            throw new PreviewError(400, '账户存在待抵扣返利欠款，结清后方可申请提现', 'WITHDRAWAL_DEBT_EXISTS')
+          }
+          const emailCode = typeof body.email_code === 'string' ? body.email_code.trim() : ''
+          const verifyCode = typeof body.verify_code === 'string' ? body.verify_code.trim() : ''
+          if (emailCode && verifyCode && emailCode !== verifyCode) {
+            throw new PreviewError(400, '验证码参数不一致', 'INVALID_REQUEST')
+          }
+          const resolvedCode = emailCode || verifyCode
+          if (!/^\d{6}$/.test(resolvedCode)) {
+            throw new PreviewError(400, '请先输入 6 位邮箱验证码', 'PAYOUT_VERIFICATION_REQUIRED')
+          }
+          const rawAmt = Number(body.amount)
+          if (!Number.isFinite(rawAmt) || Math.abs(Math.round(rawAmt * 100) - rawAmt * 100) > 1e-6) {
+            throw new PreviewError(400, '提现金额最多支持两位小数', 'WITHDRAWAL_AMOUNT_PRECISION')
+          }
+          const amount = Number(rawAmt.toFixed(2))
+          if (amount < affiliateMinWithdrawalAmount) {
+            throw new PreviewError(
+              400,
+              `提现金额不能低于 $${affiliateMinWithdrawalAmount.toFixed(2)}`,
+              'WITHDRAWAL_AMOUNT_TOO_LOW',
+            )
+          }
+          if (amount > affAvailable()) {
+            throw new PreviewError(422, '可提现余额不足', 'INSUFFICIENT_AVAILABLE_COMMISSION')
+          }
+          const payoutMethod = (
+            typeof body.payout_method === 'string' ? body.payout_method.trim().toLowerCase() : ''
+          ) as AdminSubsitePayoutMethod
+          if (payoutMethod !== 'usdt' && payoutMethod !== 'alipay') {
+            throw new PreviewError(400, '请选择有效的收款方式', 'INVALID_PAYOUT_METHOD')
+          }
+          if (payoutMethod === 'usdt' && (!affiliatePayoutAccount.usdt_network || !affiliatePayoutAccount.usdt_address)) {
+            throw new PreviewError(400, '请先配置 USDT 收款地址', 'PAYOUT_METHOD_NOT_CONFIGURED')
+          }
+          if (payoutMethod === 'alipay' && !affiliatePayoutAccount.alipay_qr_blob_key) {
+            throw new PreviewError(400, '请先上传支付宝收款码', 'PAYOUT_METHOD_NOT_CONFIGURED')
+          }
+          const expectedVer =
+            typeof body.expected_payout_version === 'string' ? body.expected_payout_version.trim() : ''
+          if (expectedVer && expectedVer !== computeMockPayoutVersion(payoutMethod, affiliatePayoutAccount)) {
+            throw new PreviewError(409, '收款信息已变更，请刷新后重新确认', 'PAYOUT_ACCOUNT_CHANGED')
+          }
+          const nowIso = new Date().toISOString()
+          const id = nextWithdrawalId++
+          const requestNo = `AW${nowIso.slice(0, 10).replace(/-/g, '')}${String(id).slice(-4)}`
+          const ownerNote = typeof body.owner_note === 'string' ? body.owner_note.trim().slice(0, 300) : ''
+          if (affiliateDetail) {
+            affiliateDetail.aff_quota = roundNum(affiliateDetail.aff_quota - amount)
+            affiliateDetail.aff_pending_withdrawal = roundNum((affiliateDetail.aff_pending_withdrawal ?? 0) + amount)
+            affiliateDetail.has_withdrawal_history = true
+          }
+          const created: MockWithdrawalRecord = makeWithdrawal({
+            id,
+            request_no: requestNo,
+            source_type: 'affiliate',
+            subsite_id: 0,
+            subsite_name: '',
+            owner_user_id: ownerUser.id,
+            owner_email: ownerUser.email,
+            owner_username: ownerUser.username,
+            owner_debt_balance: affDebt(),
+            amount,
+            payout_method: payoutMethod,
+            snapshot_usdt_network: payoutMethod === 'usdt' ? affiliatePayoutAccount.usdt_network : '',
+            snapshot_usdt_address: payoutMethod === 'usdt' ? affiliatePayoutAccount.usdt_address : '',
+            snapshot_usdt_label: payoutMethod === 'usdt' ? affiliatePayoutAccount.usdt_label : '',
+            snapshot_alipay_account_name: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_account_name : '',
+            has_snapshot_alipay_qr: payoutMethod === 'alipay',
+            snapshot_alipay_qr_mime: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_qr_mime : undefined,
+            snapshot_alipay_qr_sha256: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_qr_sha256 : undefined,
+            snapshot_alipay_qr_blob_key: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_qr_blob_key : undefined,
+            owner_note: ownerNote,
+            status: 'pending',
+            idempotency_key: rawIdem || undefined,
+            created_at: nowIso,
+            updated_at: nowIso,
+          })
+          withdrawals.unshift(created)
+          return {
+            withdrawal: serializeOwnerWithdrawal(created),
+            wallet: buildAffWalletSnapshot(),
+          }
+        }
+      }
+      const affCancelMatch = path.match(/^\/api\/v1\/user\/aff\/withdrawals\/(\d+)\/cancel$/)
+      if (method === 'POST' && affCancelMatch) {
+        const id = Number(affCancelMatch[1])
+        const target = withdrawals.find(
+          (w) => w.id === id && w.source_type === 'affiliate' && w.owner_user_id === ownerUser.id,
+        )
+        if (!target) throw new PreviewError(404, '提现申请不存在', 'WITHDRAWAL_NOT_FOUND')
+        if (target.status !== 'pending') {
+          throw new PreviewError(409, '仅待审核状态的提现申请可撤销', 'WITHDRAWAL_NOT_CANCELLABLE')
+        }
+        target.status = 'cancelled'
+        target.updated_at = new Date().toISOString()
+        if (affiliateDetail) {
+          affiliateDetail.aff_pending_withdrawal = Math.max(
+            0,
+            roundNum((affiliateDetail.aff_pending_withdrawal ?? 0) - target.amount),
+          )
+          affiliateDetail.aff_quota = roundNum(affiliateDetail.aff_quota + target.amount)
+        }
+        return {
+          withdrawal: serializeOwnerWithdrawal(target),
+          wallet: buildAffWalletSnapshot(),
+        }
+      }
+    }
+
     return undefined
   }
 
@@ -5556,10 +6049,20 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     exportUsageCsv,
     getSelfApplyEnabled: () => selfApplyEnabled,
     getAffiliateEnabled: () => affiliateEnabled,
+    getAffiliateWithdrawalEnabled: () => affiliateWithdrawalEnabled,
+    getAffiliateMinWithdrawalAmount: () => affiliateMinWithdrawalAmount,
+    setAffiliateWithdrawalSettings(patch: { enabled?: boolean; minAmount?: number }) {
+      if (typeof patch.enabled === 'boolean') affiliateWithdrawalEnabled = patch.enabled
+      if (typeof patch.minAmount === 'number' && Number.isFinite(patch.minAmount)) {
+        affiliateMinWithdrawalAmount = Math.min(100000, Math.max(1, patch.minAmount))
+      }
+    },
     getEffectiveAffiliateRate: () => (affiliateEnabled ? (affiliateRatePercent ?? affiliateBaselinePercent) : 0),
     tryRedeemBonusCode,
     uploadPayoutAlipayQR,
     getOwnerPayoutAlipayQRKey,
+    uploadAffiliatePayoutAlipayQR,
+    getAffiliatePayoutAlipayQRKey,
     getWithdrawalAlipayQRKey,
   }
 }

@@ -383,6 +383,53 @@
                   />
                 </template>
               </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.features.affiliate.withdrawalEnabled')"
+                :hint="t('admin.settings.features.affiliate.withdrawalEnabledHint')"
+                :on="Boolean(form.affiliate_withdrawal_enabled)">
+                <template #control>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      icon="i-lucide-banknote-arrow-up"
+                      :label="t('admin.settings.features.affiliate.openWithdrawalsReview')"
+                      data-testid="settings-open-affiliate-withdrawals-btn"
+                      @click="goToAffiliateWithdrawals"
+                    />
+                    <Toggle
+                      :model-value="Boolean(form.affiliate_withdrawal_enabled)"
+                      data-testid="settings-affiliate-withdrawal-toggle"
+                      @update:model-value="form.affiliate_withdrawal_enabled = $event"
+                    />
+                  </div>
+                </template>
+              </SettingRow>
+              <SettingRow
+                v-if="form.affiliate_withdrawal_enabled"
+                :label="t('admin.settings.features.affiliate.minWithdrawalAmount')"
+                :hint="t('admin.settings.features.affiliate.minWithdrawalAmountHint')"
+                :on="true"
+                :in-summary="false">
+                <template #control>
+                  <UInput
+                    v-model.number="form.affiliate_min_withdrawal_amount"
+                    type="number"
+                    step="1"
+                    min="1"
+                    max="100000"
+                    placeholder="10"
+                    class="w-36"
+                    :ui="{ base: 'tabular-nums' }"
+                    data-testid="settings-affiliate-min-withdrawal-input"
+                  >
+                    <template #leading>
+                      <span class="text-sm text-dimmed">$</span>
+                    </template>
+                  </UInput>
+                </template>
+              </SettingRow>
               <!-- 专属用户管理 -->
               <SettingRow
                 :label="t('admin.settings.features.affiliate.customUsers.title')"
@@ -761,6 +808,7 @@
 
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import SettingGroup from "@/components/common/SettingGroup.vue";
 import SettingPanel from "@/components/common/SettingPanel.vue";
@@ -771,6 +819,20 @@ import { formatCurrency } from "@/utils/format";
 import { useSettingsContext } from "./settingsContext";
 
 const { t } = useI18n();
+let router: ReturnType<typeof useRouter> | null = null;
+try {
+  router = useRouter();
+} catch {
+  router = null;
+}
+
+function goToAffiliateWithdrawals() {
+  if (router && typeof router.push === "function") {
+    void router.push("/admin/affiliates/withdrawals");
+  } else if (typeof window !== "undefined") {
+    window.location.assign("/admin/affiliates/withdrawals");
+  }
+}
 const {
   addAffiliateCode,
   affiliateBatchModal,

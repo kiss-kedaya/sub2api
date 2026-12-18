@@ -8,13 +8,14 @@ import type {
 } from '@/api/subsiteAdmin'
 import type { GroupPlatform } from '@/types'
 import { extractApiErrorMessage, extractI18nErrorMessage } from './apiError'
+import type { UiBadgeColor } from './payoutFormat'
 import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeHttpsUrl } from './url'
 
 export { isForbiddenSvgUrl }
+export type { UiBadgeColor }
 
 export type SubsiteTranslateFn = (key: string, params?: Record<string, unknown>) => string
 
-export type UiBadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
 export type SubsiteDnsProvider = 'cloudflare' | 'aliyun' | 'dnspod' | 'other'
 export type SubsiteDnsHostMode = 'prefix' | 'full'
 
@@ -161,10 +162,69 @@ export function subsiteLedgerAmountTone(
   return 'amount-positive'
 }
 
+export const SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES = [
+  'usage',
+  'media',
+  'batch_image',
+  'video',
+  'ws',
+  'tool',
+  'main_site_invite_rebate',
+  'subsite_invite_rebate',
+  'affiliate_wallet_merge',
+  'affiliate_rebate_reversal',
+  'invite_rebate_excess',
+  'invite_rebate_reversal',
+  'refund_reversal',
+  'thaw',
+  'transfer_to_balance',
+  'withdrawal_request',
+  'withdrawal_refund',
+  'redeem_code_issue',
+  'redeem_code_revoke',
+  'sub_user_transfer',
+  'admin_adjust',
+] as const
+
+export type SubsiteCommissionLedgerSourceType = (typeof SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES)[number]
+
+export function subsiteCommissionSourceTypeColor(sourceType: string | null | undefined): UiBadgeColor {
+  switch ((sourceType || '').trim()) {
+    case 'usage':
+    case 'media':
+    case 'batch_image':
+    case 'video':
+    case 'ws':
+    case 'tool':
+      return 'success'
+    case 'main_site_invite_rebate':
+    case 'subsite_invite_rebate':
+    case 'affiliate_wallet_merge':
+      return 'primary'
+    case 'thaw':
+    case 'withdrawal_refund':
+    case 'redeem_code_revoke':
+      return 'info'
+    case 'transfer_to_balance':
+    case 'withdrawal_request':
+    case 'redeem_code_issue':
+    case 'sub_user_transfer':
+      return 'warning'
+    case 'affiliate_rebate_reversal':
+    case 'invite_rebate_excess':
+    case 'invite_rebate_reversal':
+    case 'refund_reversal':
+      return 'error'
+    case 'admin_adjust':
+    default:
+      return 'neutral'
+  }
+}
+
 export function formatSubsiteUsd(value: number | null | undefined, digits = 2): string {
   const num = Number(value ?? 0)
   if (!Number.isFinite(num)) return '$0.00'
-  return `$${num.toFixed(digits)}`
+  return num < 0 ? `-$${Math.abs(num).toFixed(digits)}` : `$${num.toFixed(digits)}`
 }
 
 /**

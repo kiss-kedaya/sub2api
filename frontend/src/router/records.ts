@@ -1031,6 +1031,19 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/affiliates/withdrawals',
+    name: 'AdminAffiliateWithdrawals',
+    component: () => import('@/views/admin/affiliates/AdminAffiliateWithdrawalsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      mainSiteOnly: true,
+      title: 'Affiliate Withdrawals',
+      titleKey: 'nav.affiliateWithdrawals',
+      descriptionKey: 'admin.affiliates.withdrawalsDescription'
+    }
+  },
+  {
     path: '/admin/subsites',
     name: 'AdminTenants',
     component: () => import('@/views/admin/SubsitesView.vue'),

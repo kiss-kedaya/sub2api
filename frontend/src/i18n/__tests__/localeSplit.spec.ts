@@ -6,6 +6,7 @@ import enConsoleLazy from '../locales/en/consoleLazy'
 import enDocsLazy from '../locales/en/docsLazy'
 import enMonitorLazy from '../locales/en/monitorLazy'
 import enPartnerNavLazy from '../locales/en/partnerNavLazy'
+import enPayoutWithdrawals from '../locales/en/payoutWithdrawals'
 import enAdminLazy from '../locales/en/adminLazy'
 import enSubsiteAdminLazy from '../locales/en/subsiteAdminLazy'
 import enSetup from '../locales/en/setup'
@@ -16,6 +17,7 @@ import zhConsoleLazy from '../locales/zh/consoleLazy'
 import zhDocsLazy from '../locales/zh/docsLazy'
 import zhMonitorLazy from '../locales/zh/monitorLazy'
 import zhPartnerNavLazy from '../locales/zh/partnerNavLazy'
+import zhPayoutWithdrawals from '../locales/zh/payoutWithdrawals'
 import zhAdminLazy from '../locales/zh/adminLazy'
 import zhSubsiteAdminLazy from '../locales/zh/subsiteAdminLazy'
 import zhSetup from '../locales/zh/setup'
@@ -42,10 +44,10 @@ function deepMerge(target: Record<string, any>, source: Record<string, any>): Re
   return out
 }
 
-describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/admin/subsiteAdmin/setup)', () => {
+describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/payout/admin/subsiteAdmin/setup)', () => {
   it.each([
-    ['zh', zhFull, [zhCore, zhConsoleLazy, zhDocsLazy, zhMonitorLazy, zhPartnerNavLazy, zhAdminLazy, zhSubsiteAdminLazy, zhSetup]],
-    ['en', enFull, [enCore, enConsoleLazy, enDocsLazy, enMonitorLazy, enPartnerNavLazy, enAdminLazy, enSubsiteAdminLazy, enSetup]],
+    ['zh', zhFull, [zhCore, zhConsoleLazy, zhDocsLazy, zhMonitorLazy, zhPartnerNavLazy, zhPayoutWithdrawals, zhAdminLazy, zhSubsiteAdminLazy, zhSetup]],
+    ['en', enFull, [enCore, enConsoleLazy, enDocsLazy, enMonitorLazy, enPartnerNavLazy, enPayoutWithdrawals, enAdminLazy, enSubsiteAdminLazy, enSetup]],
   ] as const)(
     '%s: merging core + all lazy scopes matches full locale index 1:1',
     (_locale, full, bundles) => {
@@ -62,6 +64,8 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
     (_locale, core: Record<string, any>) => {
       expect(core.subsiteAdmin).toBeUndefined()
       expect(core.subsiteApply).toBeUndefined()
+      expect(core.payoutWithdrawals).toBeUndefined()
+      expect(core.partnerAffiliateBanner).toBeUndefined()
       expect(core.dashboard).toBeUndefined()
       expect(core.billing).toBeUndefined()
       expect(core.deposit).toBeUndefined()
@@ -139,17 +143,21 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
     expect(resolveRouteLocaleScopes('/dashboard', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/monitor', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/admin/accounts', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
-    expect(resolveRouteLocaleScopes('/subsite-admin', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'subsiteAdmin'])
+    // /affiliate lazy-loads 'payout' inside AffiliateWithdrawalsTab defineAsyncComponent on demand
+    expect(resolveRouteLocaleScopes('/affiliate', true, false)).toEqual(['console', 'docs', 'partnerNav'])
+    expect(resolveRouteLocaleScopes('/subsite-admin', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'payout', 'subsiteAdmin'])
     expect(resolveRouteLocaleScopes('/subsite-apply', true, false)).toEqual(['console', 'docs', 'partnerNav', 'subsiteAdmin'])
 
     // Authenticated admin routes
     expect(resolveRouteLocaleScopes('/dashboard', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin'])
     expect(resolveRouteLocaleScopes('/admin/settings', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin'])
-    expect(resolveRouteLocaleScopes('/subsite-admin/domains', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'subsiteAdmin'])
-    expect(resolveRouteLocaleScopes('/admin/subsites', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'subsiteAdmin'])
+    expect(resolveRouteLocaleScopes('/subsite-admin/domains', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'payout', 'subsiteAdmin'])
+    expect(resolveRouteLocaleScopes('/admin/subsites', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'payout', 'subsiteAdmin'])
+    expect(resolveRouteLocaleScopes('/admin/affiliates/withdrawals', true, true)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'payout'])
 
-    // Subsite tenant isolation: never load partnerNav, admin, or subsiteAdmin
+    // Subsite tenant isolation: never load partnerNav, payout, admin, or subsiteAdmin
     expect(resolveRouteLocaleScopes('/dashboard', true, false, true)).toEqual(['console', 'docs', 'monitor'])
+    expect(resolveRouteLocaleScopes('/affiliate', true, false, true)).toEqual(['console', 'docs'])
     expect(resolveRouteLocaleScopes('/subsite-admin', true, false, true)).toEqual(['console', 'docs', 'monitor'])
     expect(resolveRouteLocaleScopes('/dashboard', true, true, true)).toEqual(['console', 'docs', 'monitor'])
   })
@@ -180,12 +188,14 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
 
   it('merges lazy scopes without clobbering core keys even when loaded concurrently', async () => {
     await Promise.all([
-      loadLocaleScopes(['console', 'docs', 'monitor', 'partnerNav', 'admin', 'subsiteAdmin'], 'zh'),
+      loadLocaleScopes(['console', 'docs', 'monitor', 'partnerNav', 'payout', 'admin', 'subsiteAdmin'], 'zh'),
       loadLocaleMessages('zh'),
     ])
     const zhMsg = i18n.global.getLocaleMessage('zh') as Record<string, any>
     expect(zhMsg.nav?.dashboard).toBeTruthy()
     expect(zhMsg.nav?.subsiteAdmin).toBeTruthy()
+    expect(zhMsg.payoutWithdrawals?.applyButton).toBeTruthy()
+    expect(zhMsg.partnerAffiliateBanner?.title).toBeTruthy()
     expect(zhMsg.docs?.title).toBeTruthy()
     expect(zhMsg.connectHub?.title).toBeTruthy()
     expect(zhMsg.channelMonitorV2).toBeDefined()

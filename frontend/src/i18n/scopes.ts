@@ -1,4 +1,4 @@
-export type LocaleScope = 'console' | 'docs' | 'monitor' | 'partnerNav' | 'admin' | 'subsiteAdmin' | 'setup'
+export type LocaleScope = 'console' | 'docs' | 'monitor' | 'partnerNav' | 'payout' | 'admin' | 'subsiteAdmin' | 'setup'
 
 type LocaleScopeLoader = (scopes: LocaleScope[]) => Promise<void>
 type LocaleScopeLoadedChecker = (scopes: LocaleScope[]) => boolean
@@ -76,6 +76,15 @@ export function resolveRouteLocaleScopes(
     ((isAuthenticated && isAdmin) || path === '/legal/admin-compliance')
   ) {
     scopes.push('admin')
+  }
+
+  if (
+    !isSubsite &&
+    isAuthenticated &&
+    (matchesRoutePrefix(path, ['/subsite-admin']) ||
+      (isAdmin && matchesRoutePrefix(path, ['/admin/subsites', '/admin/affiliates'])))
+  ) {
+    scopes.push('payout')
   }
 
   if (
