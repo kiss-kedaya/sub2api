@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -164,5 +166,183 @@ func TestOpenAIPassthroughModelFilter_FullWiring(t *testing.T) {
 		require.NotNil(t, res)
 		require.NotNil(t, upstream.lastReq)
 		require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String())
+	})
+
+	t.Run("GatewayService scheduling and models catalog respect filterOnly allowlist", func(t *testing.T) {
+		accFilter := &Account{
+			ID:       106,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-alias"},
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+			},
+		}
+		accOpen := &Account{
+			ID:       107,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-alias"},
+			},
+			Extra: map[string]any{
+				"openai_passthrough": true,
+			},
+		}
+		gw := &GatewayService{}
+		checkModel := func(a *Account, model string) bool { return a.IsModelSupported(model) }
+		require.True(t, gw.isModelSupportedByAccountWithChecker(accFilter, "gpt-5.4", checkModel))
+		require.False(t, gw.isModelSupportedByAccountWithChecker(accFilter, "gpt-4o", checkModel))
+		require.True(t, gw.isModelSupportedByAccountWithChecker(accOpen, "gpt-4o", checkModel))
+
+		require.False(t, accountPassthroughsAllModels(accFilter))
+		require.True(t, accountPassthroughsAllModels(accOpen))
+
+		models, closed := modelsFromSchedulableAccountsWithState([]Account{*accFilter}, PlatformOpenAI)
+		require.True(t, closed, "filterOnly passthrough account must expose a closed model allowlist in group catalog")
+		require.Equal(t, []string{"gpt-5.4"}, models)
+
+		openModels, openClosed := modelsFromSchedulableAccountsWithState([]Account{*accOpen}, PlatformOpenAI)
+		require.False(t, openClosed)
+		require.Nil(t, openModels)
+	})
+
+	t.Run("reasoning mode normalization skips GetMappedModel when filterOnly enabled", func(t *testing.T) {
+		// gpt-6.3-astra preserves reasoning.effort="xhigh", whereas gpt-5.4 would be treated differently
+		// if account.GetMappedModel renamed it during OAuth compatibility normalization.
+		acc := &Account{
+			ID:       108,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":  "tok-test",
+				"model_mapping": map[string]any{"gpt-6.3-astra": "gpt-5.2-codex"},
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+			},
+		}
+		// reasoning.mode on Astra is preserved verbatim while non-Astra rewrites it to reasoning.effort.
+		body := []byte(`{"model":"gpt-6.3-astra","instructions":"hi","stream":true,"reasoning":{"mode":"deep"},"input":"ping"}`)
+		out, _, err := normalizeOpenAIResponsesCompatibilityBodyWithContext(nil, body, acc, false, false, false)
+		require.NoError(t, err)
+		require.Equal(t, "deep", gjson.GetBytes(out, "reasoning.mode").String(),
+			"filterOnly must NOT rename gpt-6.3-astra via model_mapping during reasoning.mode normalization")
+	})
+
+	t.Run("WS ingress passthrough skips GetMappedModel renaming", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		var capturedModel string
+		wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := acceptOpenAITestWS(w, r, nil)
+			if err != nil {
+				t.Errorf("upgrade ws failed: %v", err)
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			var req map[string]any
+			if err := conn.ReadJSON(&req); err != nil {
+				t.Errorf("read ws req failed: %v", err)
+				return
+			}
+			if m, ok := req["model"].(string); ok {
+				capturedModel = m
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"id":    "resp_ws_filter_1",
+					"model": capturedModel,
+					"usage": map[string]any{"input_tokens": 2, "output_tokens": 1},
+				},
+			})
+		}))
+		defer wsServer.Close()
+
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.Enabled = false
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Security.URLAllowlist.AllowPrivateHosts = true
+		cfg.Gateway.OpenAIWS.Enabled = true
+		cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+		svc := &OpenAIGatewayService{
+			cfg:              cfg,
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+			toolCorrector:    NewCodexToolCorrector(),
+		}
+		acc := &Account{
+			ID:          109,
+			Name:        "ws-filter-acc",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"base_url":      wsServer.URL,
+				"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-renamed"},
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+				"responses_websockets_v2_enabled": true,
+			},
+		}
+
+		// Test WS ingress normalization via client websocket -> ProxyResponsesWebSocketFromClient
+		serverErrCh := make(chan error, 1)
+		ingressSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, acceptErr := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if acceptErr != nil {
+				serverErrCh <- acceptErr
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			req := r.Clone(r.Context())
+			req.Header = req.Header.Clone()
+			req.Header.Set("User-Agent", "unit-test-agent/1.0")
+			c.Request = req
+			readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			_, firstMsg, readErr := conn.Read(readCtx)
+			cancel()
+			if readErr != nil {
+				serverErrCh <- readErr
+				return
+			}
+			serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), c, conn, acc, "test-key", firstMsg, nil)
+		}))
+		defer ingressSrv.Close()
+
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+		clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(ingressSrv.URL, "http"), nil)
+		cancelDial()
+		require.NoError(t, err)
+		defer func() { _ = clientConn.CloseNow() }()
+
+		writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
+		require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","stream":false,"input":[{"type":"input_text","text":"hello"}]}`)))
+		cancelWrite()
+
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
+		_, respBytes, err := clientConn.Read(readCtx)
+		cancelRead()
+		require.NoError(t, err)
+		require.Equal(t, "resp_ws_filter_1", gjson.GetBytes(respBytes, "response.id").String())
+		require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+		select {
+		case srvErr := <-serverErrCh:
+			require.NoError(t, srvErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for WS ingress handler")
+		}
+		require.Equal(t, "gpt-5.4", capturedModel, "WS ingress passthrough/filterOnly must NOT rename model via model_mapping")
 	})
 }

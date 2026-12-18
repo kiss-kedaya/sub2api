@@ -371,8 +371,9 @@ func TestBuildSchedulerMetadataAccount_KeepsOpenAIPassthroughFlags(t *testing.T)
 		Platform: service.PlatformOpenAI,
 		Type:     service.AccountTypeOAuth,
 		Extra: map[string]any{
-			"openai_passthrough":       true,
-			"openai_oauth_passthrough": true,
+			"openai_passthrough":              true,
+			"openai_oauth_passthrough":        true,
+			"openai_passthrough_model_filter": true,
 		},
 	}
 
@@ -380,6 +381,7 @@ func TestBuildSchedulerMetadataAccount_KeepsOpenAIPassthroughFlags(t *testing.T)
 
 	require.Equal(t, true, got.Extra["openai_passthrough"])
 	require.Equal(t, true, got.Extra["openai_oauth_passthrough"])
+	require.Equal(t, true, got.Extra["openai_passthrough_model_filter"])
 }
 
 // 生图尺寸档位在候选过滤阶段按快照 extra 判定，投影裁掉后受限账号
@@ -1239,6 +1241,33 @@ func TestBuildSchedulerMetadataAccount_KeepsOpenAIPassthroughForModelGate(t *tes
 			require.Equal(t, map[string]any{"gpt-5.5": "gpt-5.5"}, restored.Credentials["model_mapping"])
 		})
 	}
+
+	t.Run("openai_passthrough_model_filter_round_trip", func(t *testing.T) {
+		account := service.Account{
+			ID:       384,
+			Platform: service.PlatformOpenAI,
+			Type:     service.AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{"gpt-5.5": "gpt-5.5-alias"},
+				"api_key":       "drop-me",
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+			},
+		}
+		meta := buildSchedulerMetadataAccount(account)
+		payload, err := json.Marshal(meta)
+		require.NoError(t, err)
+		var restored service.Account
+		require.NoError(t, json.Unmarshal(payload, &restored))
+
+		require.Equal(t, true, restored.Extra["openai_passthrough_model_filter"])
+		require.True(t, restored.IsOpenAIPassthroughModelFilterEnabled())
+		require.True(t, restored.IsModelSupported("gpt-5.5"))
+		require.False(t, restored.IsModelSupported("gpt-5.6-sol"),
+			"快照投影不得丢弃 openai_passthrough_model_filter，否则透传白名单过滤会在选号阶段失效")
+	})
 }
 
 func TestBuildSchedulerMetadataAccount_KeepsRPMFieldsForRPMGate(t *testing.T) {

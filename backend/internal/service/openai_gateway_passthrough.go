@@ -615,6 +615,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		body = nil
 		canonicalImageIntentBody = nil
+		lineageEntryBody = nil
 		if rejectedFieldRetryState != nil {
 			rejectedFieldRetryState.releasePendingBodies()
 		}
@@ -873,6 +874,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		serviceTier = extractOpenAIServiceTierFromBody(c, body)
+		lineageEntryBody = nil
 
 		compactFallbackArmed := isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried
 		if reqStream {

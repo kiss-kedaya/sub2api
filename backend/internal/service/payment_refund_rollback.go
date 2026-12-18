@@ -440,10 +440,6 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	)
 }
 
-func refundCleanRollbackTargetStatus(p *RefundPlan) string {
-	return refundCleanRollbackTargetStatusForOutcome(p, false)
-}
-
 func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderFailed bool) string {
 	// While upstream gateway outcome is unknown (timeout / transport error), a
 	// REFUND_REQUESTED order MUST stay REFUND_REQUESTED with its frozen_balance
@@ -463,10 +459,6 @@ func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderF
 		return OrderStatusFailed
 	}
 	return OrderStatusCompleted
-}
-
-func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p *RefundPlan) {
-	s.restoreStatusAfterCleanRollbackForOutcome(ctx, p, false)
 }
 
 func (s *PaymentService) restoreStatusAfterCleanRollbackForOutcome(ctx context.Context, p *RefundPlan, confirmedProviderFailed bool) {

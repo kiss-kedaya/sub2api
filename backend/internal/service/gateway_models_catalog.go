@@ -184,7 +184,7 @@ func accountPassthroughsAllModels(account *Account) bool {
 	if account == nil {
 		return false
 	}
-	return account.IsOpenAIPassthroughEnabled() || account.IsAnthropicAPIKeyPassthroughEnabled()
+	return (account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled()) || account.IsAnthropicAPIKeyPassthroughEnabled()
 }
 
 func loadGroupModelsCatalogFromStore(ctx context.Context, repo AccountRepository, snapshot *SchedulerSnapshotService, groupID *int64) groupModelsCatalog {
@@ -267,7 +267,7 @@ func modelsFromSchedulableAccountsWithState(accounts []Account, platform string)
 			continue
 		}
 		matchedAccounts++
-		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() {
+		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() {
 			return nil, false
 		}
 		// Anthropic auto-passthrough likewise only swaps credentials: its stale

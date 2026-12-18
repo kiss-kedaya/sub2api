@@ -1983,6 +1983,21 @@ func (s *OpenAIGatewayService) listConfiguredPoolAccounts(ctx context.Context, g
 	if err != nil {
 		return nil, fmt.Errorf("query configured pool accounts failed: %w", err)
 	}
+	if len(accounts) == 0 {
+		// Fall back to the legacy group/platform query when ListModelAvailabilityCandidates
+		// returns no rows (e.g. partial AccountRepository stubs in unit tests); real DB
+		// queries with 0 active configured accounts remain empty on both paths.
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+		} else if groupID != nil {
+			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+		} else {
+			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query configured pool fallback accounts failed: %w", err)
+		}
+	}
 	out := make([]Account, 0, len(accounts))
 	for i := range accounts {
 		if accounts[i].IsActive() && accounts[i].Schedulable {

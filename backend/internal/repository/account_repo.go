@@ -4564,7 +4564,7 @@ func isSchedulerNeutralExtraKey(key string) bool {
 func modelAvailabilityExtraUpdatesRelevant(updates map[string]any) bool {
 	for key := range updates {
 		switch strings.TrimSpace(key) {
-		case "openai_passthrough", "openai_oauth_passthrough", "mixed_scheduling":
+		case "openai_passthrough", "openai_oauth_passthrough", "openai_passthrough_model_filter", "mixed_scheduling":
 			return true
 		}
 	}

@@ -244,6 +244,7 @@ var modelAvailabilityCredentialsSubKeys = []string{
 var modelAvailabilityExtraSubKeys = []string{
 	"privacy_mode",
 	"openai_passthrough",
+	"openai_passthrough_model_filter",
 	"mixed_scheduling",
 	"openai_compact_mode",
 	"openai_compact_supported",

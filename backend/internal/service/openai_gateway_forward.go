@@ -178,7 +178,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		body = aliasBody
 	}
 	if account.IsOpenAIOAuthLike() {
-		reasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningMode(body, account.GetMappedModel(RequestBodyTop(c, body).Get("model").String()))
+		reasoningModel := RequestBodyTop(c, body).Get("model").String()
+		if !account.IsOpenAIPassthroughModelFilterEnabled() {
+			reasoningModel = account.GetMappedModel(reasoningModel)
+		}
+		reasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningMode(body, reasoningModel)
 		if reasoningErr != nil {
 			return nil, fmt.Errorf("normalize OpenAI Responses reasoning.mode: %w", reasoningErr)
 		}

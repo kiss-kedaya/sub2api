@@ -818,29 +818,27 @@ func (s *SubsiteConsoleService) syncReplayOwnerBalanceCache(
 		return
 	}
 	if s.billingCache != nil {
-		var (
-			bal    float64
-			hasBal bool
-		)
-		if ownerBalance != nil && !math.IsNaN(*ownerBalance) && !math.IsInf(*ownerBalance, 0) {
-			bal = *ownerBalance
-			hasBal = true
-		} else if s.userRepo != nil {
-			if u, uErr := s.userRepo.GetByID(ctx, ownerUserID); uErr == nil && u != nil && !math.IsNaN(u.Balance) && !math.IsInf(u.Balance, 0) {
-				bal = u.Balance
+		if s.billingCache.mergeSettlementEnabled() {
+			var (
+				bal    float64
+				hasBal bool
+			)
+			if ownerBalance != nil && !math.IsNaN(*ownerBalance) && !math.IsInf(*ownerBalance, 0) {
+				bal = *ownerBalance
 				hasBal = true
+			} else if s.userRepo != nil {
+				if u, uErr := s.userRepo.GetByID(ctx, ownerUserID); uErr == nil && u != nil && !math.IsNaN(u.Balance) && !math.IsInf(u.Balance, 0) {
+					bal = u.Balance
+					hasBal = true
+				}
 			}
-		}
-		clamped := false
-		if hasBal {
-			if setErr := s.billingCache.SetBalanceCacheAtMost(ctx, ownerUserID, bal); setErr == nil {
-				clamped = true
-			} else {
-				slog.Warn("subsite clawback replay owner balance clamp failed",
-					"subsite_id", subsiteID, "owner_user_id", ownerUserID, "error", setErr)
+			if hasBal {
+				if setErr := s.billingCache.SetBalanceCacheAtMost(ctx, ownerUserID, bal); setErr != nil {
+					slog.Warn("subsite clawback replay owner balance clamp failed",
+						"subsite_id", subsiteID, "owner_user_id", ownerUserID, "error", setErr)
+				}
 			}
-		}
-		if !clamped && !s.billingCache.mergeSettlementEnabled() && ownerRefunded > 0 {
+		} else if ownerRefunded > 0 {
 			if invErr := s.billingCache.InvalidateUserBalance(ctx, ownerUserID); invErr != nil {
 				slog.Warn("subsite clawback replay owner balance cache invalidation failed",
 					"subsite_id", subsiteID, "owner_user_id", ownerUserID, "error", invErr)

@@ -1666,46 +1666,6 @@ func stripOpenAIEncryptedContentItemByID(reqBody map[string]any, targetID string
 	}
 }
 
-// sanitizeOpenAIPassthroughInvalidEncryptedRetryBody strips rejected encrypted
-// items for a single same-account passthrough retry: prefers targeted cmp_/rs_
-// removal when upstream names the item (#9391), then drops encrypted reasoning
-// items in full (#9418), and finally strips remaining unhydratable encrypted
-// items (such as unnamed compaction entries).
-func sanitizeOpenAIPassthroughInvalidEncryptedRetryBody(body []byte, upstreamMsg string) ([]byte, bool, error) {
-	if len(body) == 0 || !gjson.GetBytes(body, "input").Exists() {
-		return body, false, nil
-	}
-	if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
-		var decoded map[string]any
-		if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
-			return body, false, fmt.Errorf("decode passthrough invalid encrypted retry body: %w", err)
-		}
-		if stripOpenAIEncryptedContentItemByID(decoded, targetID, true) {
-			out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
-			if marshalErr != nil {
-				return body, false, fmt.Errorf("serialize passthrough invalid encrypted retry body: %w", marshalErr)
-			}
-			return out, true, nil
-		}
-	}
-	sanitized, changed, err := SanitizeOpenAICrossModeFailoverReasoning(body)
-	if err != nil || changed {
-		return sanitized, changed, err
-	}
-	var decoded map[string]any
-	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
-		return body, false, fmt.Errorf("decode passthrough invalid encrypted fallback body: %w", err)
-	}
-	if !stripOpenAIUnhydratableEncryptedContent(decoded) {
-		return body, false, nil
-	}
-	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
-	if marshalErr != nil {
-		return body, false, fmt.Errorf("serialize passthrough invalid encrypted fallback body: %w", marshalErr)
-	}
-	return out, true, nil
-}
-
 // SanitizeOpenAIAccountFailoverEncryptedContent derives a failover attempt body
 // for an account that cannot be shown to own the client-supplied encrypted
 // history. It removes only account-bound encrypted payloads: reasoning
@@ -3392,7 +3352,11 @@ func normalizeOpenAIResponsesCompatibilityBodyWithContext(
 	skipDuplicateOAuthPasses := alreadyOAuthNormalized && !legacyChanged
 	if !skipDuplicateOAuthPasses {
 		if account.IsOpenAI() && account.IsOAuth() {
-			if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningModeTop(normalized, account.GetMappedModel(top.Get("model").String()), top); err != nil {
+			reasoningModel := top.Get("model").String()
+			if !account.IsOpenAIPassthroughModelFilterEnabled() {
+				reasoningModel = account.GetMappedModel(reasoningModel)
+			}
+			if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningModeTop(normalized, reasoningModel, top); err != nil {
 				return body, false, err
 			} else if reasoningChanged {
 				normalized = reasoningBody

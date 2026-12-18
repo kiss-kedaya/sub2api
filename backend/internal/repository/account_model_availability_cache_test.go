@@ -58,7 +58,7 @@ func modelAvailabilityCandidateRow() *sqlmock.Rows {
 		"id", "platform", "type", "concurrency", "priority",
 		"model_mapping", "oauth_type", "compact_model_mapping", "openai_capabilities",
 		"aws_region", "aws_force_global",
-		"privacy_mode", "openai_passthrough", "mixed_scheduling",
+		"privacy_mode", "openai_passthrough", "openai_passthrough_model_filter", "mixed_scheduling",
 		"openai_compact_mode", "openai_compact_supported",
 		"openai_ws_force_http", "openai_oauth_ws_mode",
 		"openai_apikey_responses_websockets_v2_mode",
@@ -75,7 +75,7 @@ func addOAuthCandidateRow(rows *sqlmock.Rows) *sqlmock.Rows {
 		int64(7), "openai", "oauth", 3, 100,
 		`{"gpt-4o":"gpt-4o","codex-mini-latest":"codex-mini-latest"}`, nil, nil,
 		`["chat_completions"]`, nil, nil,
-		`"training_off"`, nil, nil,
+		`"training_off"`, nil, nil, nil,
 		`"auto"`, nil,
 		nil, `"managed_session"`, nil,
 		nil, nil, nil, nil,
@@ -117,7 +117,7 @@ func TestListModelAvailabilityCandidates_CacheExpiresAfterTTL(t *testing.T) {
 	mock.ExpectQuery("model availability candidates").
 		WillReturnRows(addOAuthCandidateRow(modelAvailabilityCandidateRow()))
 	rows := modelAvailabilityCandidateRow()
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(9), "openai", "api_key", 2, 80, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
@@ -248,6 +248,7 @@ func assertModelAvailabilityProjectionSelect(t *testing.T, normalized string) {
 	require.Contains(t, selectClause, "credentials->'openai_capabilities'")
 	require.Contains(t, selectClause, "extra->'privacy_mode'")
 	require.Contains(t, selectClause, "extra->'openai_passthrough'")
+	require.Contains(t, selectClause, "extra->'openai_passthrough_model_filter'")
 	// 生图尺寸档位用于 400-vs-503 判别，未投影会让受限账号被当成不限档位。
 	require.Contains(t, selectClause, "extra->'openai_image_size_tiers'")
 }
@@ -263,22 +264,30 @@ func TestListModelAvailabilityCandidates_ProjectedAccountsPreserveSupportSemanti
 	// OAuth：显式 model_mapping 决定支持集。
 	rows.AddRow(int64(7), "openai", "oauth", 3, 100,
 		`{"gpt-5.4-high":"gpt-5.4-high"}`, nil, nil, nil, nil, nil,
-		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`)
+		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`)
 	// APIKey：openai_passthrough=true → 任何模型都支持。
 	rows.AddRow(int64(9), "openai", "api_key", 2, 80,
 		nil, nil, nil, nil, nil, nil,
-		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	// APIKey：openai_passthrough=true + openai_passthrough_model_filter=true → 严格按 model_mapping 白名单过滤。
+	rows.AddRow(int64(11), "openai", "api_key", 2, 80,
+		`{"gpt-5.4":"gpt-5.4-alias"}`, nil, nil, nil, nil, nil,
+		nil, true, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
 	accounts, err := repo.ListModelAvailabilityCandidates(context.Background(), &groupID, []string{service.PlatformOpenAI}, false)
 	require.NoError(t, err)
-	require.Len(t, accounts, 2)
+	require.Len(t, accounts, 3)
 
 	require.True(t, accounts[0].IsModelSupported("gpt-5.4-high"), "mapping 内模型应受支持")
 	require.False(t, accounts[0].IsModelSupported("deepseek-v4"), "mapping 外模型应不受支持")
 	require.Equal(t, []string{service.ImageBillingSize1K, service.ImageBillingSize2K}, accounts[0].OpenAIImageSizeTiers(), "尺寸档位必须随投影进入判别账号")
 	require.True(t, accounts[1].IsModelSupported("anything-else"), "passthrough 账号应支持任意模型")
+	require.True(t, accounts[2].IsOpenAIPassthroughModelFilterEnabled(), "投影必须保留 openai_passthrough_model_filter")
+	require.True(t, accounts[2].IsModelSupported("gpt-5.4"), "filterOnly 账号允许白名单内模型")
+	require.False(t, accounts[2].IsModelSupported("anything-else"), "filterOnly 账号必须拒绝白名单外模型")
+	require.True(t, modelAvailabilityExtraUpdatesRelevant(map[string]any{"openai_passthrough_model_filter": true}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
