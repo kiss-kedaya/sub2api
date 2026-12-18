@@ -410,18 +410,14 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if err := replaceBody(FilterWebSearchHistoryBlocks(body, reqModel)); err != nil {
 		return nil, err
 	}
-	// Pre-filter: remove thinking blocks with missing/invalid signatures before forwarding.
-	// Clients (e.g. Claude Code) sometimes send multi-turn conversations where a historical
-	// assistant message contains a thinking block that is missing the required "signature" field,
-	// causing upstream to reject the request with 400 "thinking.signature: Field required".
-	// FilterThinkingBlocks removes only the invalid blocks; thinking blocks with valid signatures
-	// are preserved. This avoids relying solely on the post-error retry path, which can time out
-	// (maxRetryElapsed = 10s) for long conversations before the retry budget is exhausted.
-	//
-	// 仅 anthropic-strict 模型族执行此过滤；passback-required 上游 (DeepSeek/Kimi/GLM 等)
-	// 要求历史 thinking block 原样回传，过滤反而制造 400。reqModel 此时已是映射后的模型 ID。
-	if err := replaceBody(FilterThinkingBlocks(body, reqModel)); err != nil {
-		return nil, err
+	// Anthropic 平台账号严禁在转发前自动吞掉空签名/缺失签名的 thinking 块：
+	// 上游 Anthropic 端点的官方行为是对空/缺/伪造签名严格返回 HTTP 400，静默剥离
+	// 会将应报错的请求伪装为 200 并破坏签名验真（#4 签名八项 5/7）。
+	// 仅非 Anthropic 平台（且模型命中 anthropic-strict）保留兼容预过滤。
+	if shouldPreFilterThinkingBlocksForAccount(account, reqModel) {
+		if err := replaceBody(FilterThinkingBlocks(body, reqModel)); err != nil {
+			return nil, err
+		}
 	}
 	// Chinese LLM thinking.type 协议差异补正（如 MiniMax 只接受 adaptive；Anthropic-SDK
 	// 客户端默认发 enabled）。仅对 passback-required 上游生效（claude-* 不会进来）。

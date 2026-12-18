@@ -679,7 +679,7 @@ func filterBedrockBetaTokens(tokens []string) []string {
 
 // sanitizeBedrockFieldsForBetaTokens 与直连路径的 sanitizeAnthropicBodyForBetaTokens
 // 对称：按最终 Bedrock beta tokens 决定是否保留 body 中的 beta 字段。
-//   - context_management 缺 context-management beta → strip
+//   - context_management 缺 context-management-2025-06-27 与 compact-2026-01-12 → strip
 //   - fallbacks 缺 server-side-fallback beta → strip
 //   - fallback_credit_token 缺 server-side-fallback / 任一 fallback-credit beta → strip
 //
@@ -687,7 +687,7 @@ func filterBedrockBetaTokens(tokens []string) []string {
 // （会被 filterBedrockBetaTokens 过滤掉），因此条件 strip 实际总会剥除——这是预期：
 // Bedrock Invoke 不支持这些 beta 字段。
 func sanitizeBedrockFieldsForBetaTokens(body []byte, betaTokens []string) []byte {
-	if !containsBedrockBetaToken(betaTokens, bedrockContextManagementBetaToken) && gjson.GetBytes(body, "context_management").Exists() {
+	if !containsAnyBedrockBetaToken(betaTokens, bedrockContextManagementBetaToken, anthropicBetaCompactToken) && gjson.GetBytes(body, "context_management").Exists() {
 		body, _ = sjson.DeleteBytes(body, "context_management")
 	}
 	if !containsBedrockBetaToken(betaTokens, claude.BetaServerSideFallback) && gjson.GetBytes(body, "fallbacks").Exists() {
@@ -824,20 +824,20 @@ const defaultCCMaxTokens = 81920
 // sanitizeBedrockCCFields 处理 Claude Code 发送的 Bedrock 不兼容字段：
 //   - 移除 service_tier（Anthropic API 专有，Bedrock 不支持）
 //   - 移除 interface_geo（Anthropic API 专有，Bedrock 不支持）
-//   - 移除 context_management（Anthropic API 专有，Bedrock 不支持，CC v2.1.87+ 默认携带）
 //   - 无条件移除 fallbacks / fallback_credit_token（server-side refusal fallback，
 //     Anthropic 直连 beta API 专有；Bedrock Invoke 无对应 beta，永不支持）
 //   - 注入 max_tokens 默认值 81920（CC 可能省略，Bedrock 要求必须提供）
 //   - 注入 anthropic_version（CC 通过 HTTP 头发送，Bedrock 需要放在请求体中）
+//
+// context_management 由 ApplyBedrockCCCompat 在 beta token 解析后按能力维度处理
+// （见 sanitizeBedrockFieldsForBetaTokens），避免 compact/context-management beta
+// 已授权时误删。
 func sanitizeBedrockCCFields(body []byte) []byte {
 	if gjson.GetBytes(body, "service_tier").Exists() {
 		body, _ = sjson.DeleteBytes(body, "service_tier")
 	}
 	if gjson.GetBytes(body, "interface_geo").Exists() {
 		body, _ = sjson.DeleteBytes(body, "interface_geo")
-	}
-	if gjson.GetBytes(body, "context_management").Exists() {
-		body, _ = sjson.DeleteBytes(body, "context_management")
 	}
 	if gjson.GetBytes(body, "fallbacks").Exists() {
 		body, _ = sjson.DeleteBytes(body, "fallbacks")

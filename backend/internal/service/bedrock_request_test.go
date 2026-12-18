@@ -1009,10 +1009,10 @@ func TestSanitizeBedrockCCFields(t *testing.T) {
 		assert.True(t, gjson.GetBytes(result, "messages").Exists())
 	})
 
-	t.Run("removes context_management", func(t *testing.T) {
+	t.Run("preserves context_management for beta-aware sanitization", func(t *testing.T) {
 		body := []byte(`{"model":"claude-opus-4-6","context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]},"messages":[]}`)
 		result := sanitizeBedrockCCFields(body)
-		assert.False(t, gjson.GetBytes(result, "context_management").Exists())
+		assert.True(t, gjson.GetBytes(result, "context_management").Exists())
 		assert.True(t, gjson.GetBytes(result, "messages").Exists())
 	})
 
@@ -1062,7 +1062,7 @@ func TestSanitizeBedrockCCFields(t *testing.T) {
 		result := sanitizeBedrockCCFields(body)
 		assert.False(t, gjson.GetBytes(result, "service_tier").Exists())
 		assert.False(t, gjson.GetBytes(result, "interface_geo").Exists())
-		assert.False(t, gjson.GetBytes(result, "context_management").Exists())
+		assert.True(t, gjson.GetBytes(result, "context_management").Exists())
 		assert.Equal(t, int64(defaultCCMaxTokens), gjson.GetBytes(result, "max_tokens").Int())
 		assert.Equal(t, "bedrock-2023-05-31", gjson.GetBytes(result, "anthropic_version").String())
 		assert.Equal(t, "enabled", gjson.GetBytes(result, "thinking.type").String())

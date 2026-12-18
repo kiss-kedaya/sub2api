@@ -41,10 +41,12 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthrough(
 }
 
 type anthropicHTTPUpstreamRecorder struct {
-	lastReq  *http.Request
-	lastBody []byte
-	resp     *http.Response
-	err      error
+	lastReq   *http.Request
+	lastBody  []byte
+	resp      *http.Response
+	respQueue []*http.Response
+	calls     int
+	err       error
 }
 
 func newAnthropicAPIKeyAccountForTest() *Account {
@@ -76,6 +78,14 @@ func (u *anthropicHTTPUpstreamRecorder) Do(req *http.Request, proxyURL string, a
 	}
 	if u.err != nil {
 		return nil, u.err
+	}
+	u.calls++
+	if len(u.respQueue) > 0 {
+		idx := u.calls - 1
+		if idx >= len(u.respQueue) {
+			idx = len(u.respQueue) - 1
+		}
+		return u.respQueue[idx], nil
 	}
 	return u.resp, nil
 }
