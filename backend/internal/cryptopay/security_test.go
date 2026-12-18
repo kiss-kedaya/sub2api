@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/stretchr/testify/require"
 )
@@ -183,4 +184,43 @@ func TestIdleGuardPoolCachePruneExceptAndSharedNativeReporter(t *testing.T) {
 	r1("ethereum", errors.New("boom"))
 	r2("ethereum", errors.New("boom"))
 	require.Equal(t, 1, strings.Count(logs.String(), "native txlist scan incomplete"))
+}
+
+func TestIdleGuardKeepsSharedChainsGuardedWhenHDDisabled(t *testing.T) {
+	cfg := CryptoConfig{
+		Enabled: false,
+		Chains:  []string{ChainBSC},
+		SharedAddress: &CryptoSharedAddressConfig{
+			Enabled: true,
+			Chains: map[string]CryptoSharedChainConfig{
+				ChainPolygon: {
+					Enabled:        true,
+					ReceiveAddress: "0x1111111111111111111111111111111111111111",
+					Tokens:         []string{"usdt"},
+				},
+			},
+		},
+	}
+	// Non-nil worker exists for shared-address orders without SetSecurityGuards when Enabled=false.
+	svc := &Service{config: cfg, worker: &scanner.Worker{}}
+	active := svc.activeGuardChains()
+	require.Empty(t, active, "shared-only worker without HD security guards must not suppress idle guard")
+
+	targets := svc.idleGuardTargetChains(t.Context(), cfg)
+	idleSet := make(map[string]bool, len(targets))
+	for _, chain := range targets {
+		if !active[chain] {
+			idleSet[chain] = true
+		}
+	}
+	require.True(t, idleSet[ChainBSC], "configured HD chain must stay guarded while disabled")
+	require.True(t, idleSet[ChainPolygon], "enabled shared chain must stay guarded when HD is disabled")
+	require.False(t, idleSet[ChainBase], "unused removed chain must stay excluded")
+	require.False(t, idleSet[ChainArbitrum], "unused removed chain must stay excluded")
+
+	// When HD is enabled, s.worker installs SetSecurityGuards for EffectiveScanChains().
+	svc.config.Enabled = true
+	activeEnabled := svc.activeGuardChains()
+	require.True(t, activeEnabled[ChainBSC])
+	require.True(t, activeEnabled[ChainPolygon])
 }

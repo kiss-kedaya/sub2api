@@ -418,20 +418,30 @@ func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, no
 	return exposed
 }
 
+// activeGuardChains returns the chains already protected by s.worker's security
+// guards. When HD scanning is disabled (s.config.Enabled == false), s.worker may
+// still exist for shared-address orders without SetSecurityGuards attached, so
+// idle-wallet outflow scanning must keep covering those chains.
+func (s *Service) activeGuardChains() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	activeChains := map[string]bool{}
+	if s.worker != nil && s.config.Enabled && !s.securityPaused.Load() {
+		for _, chain := range s.config.EffectiveScanChains() {
+			activeChains[chain] = true
+		}
+	}
+	return activeChains
+}
+
 // Existing wallet balances remain protected after recharge is turned off.
 // Reuse the scanner's batching, canonical verification and global lock, while
 // keeping an independent cursor and no deposit handler/recipient list.
 func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPacer) error {
 	s.mu.RLock()
-	active := s.worker != nil && !s.securityPaused.Load()
 	runtimePools := maps.Clone(s.pools)
-	activeChains := map[string]bool{}
-	if active {
-		for _, chain := range s.config.EffectiveScanChains() {
-			activeChains[chain] = true
-		}
-	}
 	s.mu.RUnlock()
+	activeChains := s.activeGuardChains()
 	if s.settings == nil {
 		return nil
 	}

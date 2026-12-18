@@ -300,7 +300,7 @@ func classifyRemoteDetails(message string) (string, uint64, int) {
 			if candidate.reason == ReasonTopicLimit {
 				return candidate.reason, 0, topicLimit
 			}
-			return candidate.reason, limit, topicLimit
+			return candidate.reason, limit, 0
 		}
 	}
 	if hasTopicLimit {

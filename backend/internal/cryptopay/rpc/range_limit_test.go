@@ -602,6 +602,15 @@ func TestTopicLimitFromMessageAndClassify(t *testing.T) {
 	if reason != ReasonTopicLimit || span != 0 || topics != 100 {
 		t.Fatalf("classifyRemoteDetails = (%q, %d, %d), want (%q, 0, 100)", reason, span, topics, ReasonTopicLimit)
 	}
+	// A non-topic reason (e.g. block range limit) that also mentions a topic count
+	// must never carry TopicLimit or be misclassified as a topic-limit failure.
+	rangeReason, rangeSpan, rangeTopics := classifyRemoteDetails("block range exceeds 100 blocks (up to 50 topics)")
+	if rangeReason != ReasonRangeLimit || rangeSpan != 100 || rangeTopics != 0 {
+		t.Fatalf("mixed range+topic classifyRemoteDetails = (%q, %d, %d), want (%q, 100, 0)", rangeReason, rangeSpan, rangeTopics, ReasonRangeLimit)
+	}
+	if isTopicLimitFailure(&Failure{Kind: "remote", Reason: rangeReason, SpanLimit: rangeSpan, TopicLimit: rangeTopics}) {
+		t.Fatal("range limit failure must not classify as topic limit")
+	}
 	f := &Failure{Kind: "http", HTTPStatus: http.StatusBadRequest}
 	annotateFromErrorBody(f, []byte(`{"error":{"code":-32602,"message":"topic list longer than 100"}}`))
 	if f.Kind != "remote" || f.RPCCode != -32602 || f.Reason != ReasonTopicLimit || f.TopicLimit != 100 {
