@@ -925,6 +925,13 @@ func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstre
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
 
+func isOpenAIModelMissingFailure(statusCode int, responseBody []byte) bool {
+	if isUpstreamModelNotFoundError(statusCode, responseBody) || isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+		return true
+	}
+	return ClassifyUpstreamFailure(statusCode, nil, responseBody, nil).Kind == UpstreamFailureModelMissing
+}
+
 func newOpenAIUpstreamFailoverError(
 	statusCode int,
 	responseHeaders http.Header,
@@ -1017,6 +1024,17 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = "Upstream service temporarily unavailable"
+	} else if class.Kind == UpstreamFailureModelMissing ||
+		isUpstreamModelNotFoundError(statusCode, responseBody) ||
+		isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+		// A missing model is an account/model compatibility gap, not an account
+		// outage. The per-(account, model) cooldown keeps other models routable,
+		// while affinity/account-health bookkeeping must stay scoped to this request.
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageRequestCompatibility
+		failoverErr.Scope = GatewayFailureScopeRequest
+		failoverErr.NextAccountAction = NextAccountRetry
 	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -1530,14 +1548,23 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	// 上游 400 是确定性的请求错误：同一份请求体换账号、重试多少次都会失败。归一成
 	// 502 upstream_error 会让下游网关把它当成可重试的上游故障反复重放（#5479 实测
@@ -1753,14 +1780,23 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	// Map status code to error type and write response
 	errType := "api_error"

@@ -146,7 +146,16 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 			if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) {
 				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
 			}
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			failoverErr := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			if isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode) ||
+				isUpstreamModelNotFoundError(resp.StatusCode, respBody) ||
+				ClassifyUpstreamFailure(resp.StatusCode, resp.Header, respBody, nil).Kind == UpstreamFailureModelMissing ||
+				(account != nil && account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
+					!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody)) {
+				failoverErr.Stage = GatewayFailureStageRequestCompatibility
+				failoverErr.Scope = GatewayFailureScopeRequest
+			}
+			return nil, failoverErr
 		}
 	}
 
@@ -272,7 +281,16 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 			if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) {
 				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
 			}
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			failoverErr := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			if isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode) ||
+				isUpstreamModelNotFoundError(resp.StatusCode, respBody) ||
+				ClassifyUpstreamFailure(resp.StatusCode, resp.Header, respBody, nil).Kind == UpstreamFailureModelMissing ||
+				(account != nil && account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
+					!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody)) {
+				failoverErr.Stage = GatewayFailureStageRequestCompatibility
+				failoverErr.Scope = GatewayFailureScopeRequest
+			}
+			return nil, failoverErr
 		}
 	}
 

@@ -40,15 +40,16 @@ type activeRouteSelection struct {
 
 type upstreamAttemptContextKey struct{}
 type upstreamAttempts struct {
-	mu           sync.Mutex
-	failed       map[int64]bool // value: eligible for one fallback after alternatives exhaust
-	failedGroups map[int64]int  // sourceGroupID -> upstream failure count in this request
-	routeSeq     uint64
-	activeRoute  activeRouteSelection
-	fallbackUsed bool
-	historical   map[int64][]int64
-	deadlines    map[int64]time.Time
-	sticky       map[stickyPrefetchKey]int64
+	mu                  sync.Mutex
+	failed              map[int64]bool // value: eligible for one fallback after alternatives exhaust
+	requestScopedFailed map[int64]struct{}
+	failedGroups        map[int64]int // sourceGroupID -> upstream failure count in this request
+	routeSeq            uint64
+	activeRoute         activeRouteSelection
+	fallbackUsed        bool
+	historical          map[int64][]int64
+	deadlines           map[int64]time.Time
+	sticky              map[stickyPrefetchKey]int64
 }
 
 func withUpstreamAttempts(ctx context.Context) context.Context {
@@ -59,12 +60,52 @@ func withUpstreamAttempts(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, upstreamAttemptContextKey{}, &upstreamAttempts{
-		failed:       make(map[int64]bool),
-		failedGroups: make(map[int64]int),
-		historical:   make(map[int64][]int64),
-		deadlines:    make(map[int64]time.Time),
-		sticky:       make(map[stickyPrefetchKey]int64),
+		failed:              make(map[int64]bool),
+		requestScopedFailed: make(map[int64]struct{}),
+		failedGroups:        make(map[int64]int),
+		historical:          make(map[int64][]int64),
+		deadlines:           make(map[int64]time.Time),
+		sticky:              make(map[stickyPrefetchKey]int64),
 	})
+}
+
+func recordRequestScopedFailedAccount(ctx context.Context, account *Account) {
+	if ctx == nil || account == nil || account.ID <= 0 {
+		return
+	}
+	state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if !ok || state == nil {
+		return
+	}
+	state.mu.Lock()
+	if state.requestScopedFailed == nil {
+		state.requestScopedFailed = make(map[int64]struct{})
+	}
+	state.requestScopedFailed[account.ID] = struct{}{}
+	state.mu.Unlock()
+}
+
+// requestScopedFailedAccounts returns accounts that failed only this request
+// for a request/model/capability-scoped reason. They must not replace a healthy
+// sticky binding belonging to the session.
+func requestScopedFailedAccounts(ctx context.Context) map[int64]struct{} {
+	if ctx == nil {
+		return nil
+	}
+	state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if !ok || state == nil {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.requestScopedFailed) == 0 {
+		return nil
+	}
+	out := make(map[int64]struct{}, len(state.requestScopedFailed))
+	for id := range state.requestScopedFailed {
+		out[id] = struct{}{}
+	}
+	return out
 }
 
 func recordActiveRouteSelection(ctx context.Context, apiKeyID int64, model, session string, sourceGroupID, effectiveGroupID int64, tracker *RouteGroupHealthTracker, probeGen uint64) func() {
@@ -353,6 +394,7 @@ func resetPrefetchedStickyCache(ctx context.Context) {
 	}
 	state.mu.Lock()
 	clear(state.sticky)
+	clear(state.requestScopedFailed)
 	state.mu.Unlock()
 }
 
@@ -522,14 +564,25 @@ func invalidateUpstreamAffinityWithHealthForContext(ctx context.Context, c *gin.
 	}
 	var upstreamErr *UpstreamFailoverError
 	hasUpstreamErr := errors.As(err, &upstreamErr)
+	// Request/model/capability-scoped failures need a current-request retry at
+	// most; they must not evict another session's healthy sticky binding or write
+	// a group+user failure record that suppresses the account for 60 seconds.
+	requestScopedFailover := hasUpstreamErr && upstreamErr != nil &&
+		(upstreamErr.Scope == GatewayFailureScopeRequest ||
+			upstreamErr.Stage == GatewayFailureStageRequestCompatibility)
+	requestScopedClientError := !hasUpstreamErr && isOpsRequestScopedErrorForCurrentTurn(c)
 	// Local policy, client balance hold abort, request-scoped client 4xx, DeepSeek input moderation 400, a canceled client, and a downstream-canceled stream close are not an upstream failure.
 	var policyErr *BetaBlockedError
 	if errors.As(err, &policyErr) ||
 		isBalanceHoldTopUpError(err) ||
 		IsDeepSeekContentExistsRiskError(err) ||
-		(!hasUpstreamErr && isOpsRequestScopedErrorForCurrentTurn(c)) ||
+		requestScopedClientError ||
+		requestScopedFailover ||
 		IsClientStreamDisconnectError(err) ||
 		(errors.Is(err, context.Canceled) && ctx.Err() != nil) {
+		if requestScopedClientError || requestScopedFailover {
+			recordRequestScopedFailedAccount(ctx, account)
+		}
 		releaseActiveRouteProbe(ctx)
 		return
 	}

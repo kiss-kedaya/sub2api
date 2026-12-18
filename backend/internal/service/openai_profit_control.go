@@ -408,7 +408,16 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
 		return nil
 	}
+	requestScopedFailed := requestScopedFailedAccounts(ctx)
 	if !gatewayProfitControlGateActive(ctx) {
+		if len(requestScopedFailed) > 0 {
+			if existingAccountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil &&
+				existingAccountID > 0 && existingAccountID != accountID {
+				if _, keep := requestScopedFailed[existingAccountID]; keep {
+					return nil
+				}
+			}
+		}
 		return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 	}
 	existingAccountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash)
@@ -418,6 +427,9 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 	}
 	var replaceable []int64
 	if existingAccountID > 0 && existingAccountID != accountID {
+		if _, keep := requestScopedFailed[existingAccountID]; keep {
+			return nil
+		}
 		if !s.stickySessionShouldYieldToFailover(ctx, existingAccountID) {
 			return nil
 		}

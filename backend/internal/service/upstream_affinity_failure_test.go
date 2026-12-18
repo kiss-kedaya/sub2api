@@ -154,6 +154,86 @@ func TestUpstreamAffinityCleanupSurvivesCanceledRequest(t *testing.T) {
 	require.Contains(t, state.failed, int64(1))
 }
 
+func TestRequestScopedFailoverErrorPreservesAffinity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "alpha search request compatibility 400",
+			err: &UpstreamFailoverError{
+				StatusCode:        http.StatusBadRequest,
+				Stage:             GatewayFailureStageRequestCompatibility,
+				Scope:             GatewayFailureScopeRequest,
+				NextAccountAction: NextAccountRetry,
+			},
+		},
+		{
+			name: "model missing 404 failover error",
+			err: newOpenAIUpstreamFailoverError(
+				http.StatusNotFound,
+				nil,
+				[]byte(`{"error":{"type":"invalid_request_error","code":"model_not_found","message":"The requested model was not found"}}`),
+				"The requested model was not found",
+				false,
+			),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gid := int64(21)
+			cache := &failedAffinityCacheStub{}
+			svc := &OpenAIGatewayService{cache: cache}
+			ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(78)))
+
+			svc.InvalidateUpstreamAffinity(ctx, nil, &gid, "sess-request-scoped", &Account{ID: 111, Platform: PlatformOpenAI}, tc.err)
+
+			require.Empty(t, cache.calls, "request/model/capability-scoped failures must not touch sticky bindings or upstream_failed_user")
+			state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+			require.True(t, ok)
+			require.NotContains(t, state.failed, int64(111))
+			require.Contains(t, requestScopedFailedAccounts(ctx), int64(111))
+		})
+	}
+}
+
+func TestNewOpenAIUpstreamFailoverError_ModelMissingIsRequestScoped(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{name: "404 model_not_found", statusCode: http.StatusNotFound, body: `{"error":{"code":"model_not_found","message":"model not found"}}`},
+		{name: "400 model_not_found", statusCode: http.StatusBadRequest, body: `{"error":{"code":"model_not_found","message":"model not found"}}`},
+		{name: "404 model phrase", statusCode: http.StatusNotFound, body: `{"error":{"message":"unknown model"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failoverErr := newOpenAIUpstreamFailoverError(tc.statusCode, nil, []byte(tc.body), "model not found", false)
+			require.Equal(t, GatewayFailureStageRequestCompatibility, failoverErr.Stage)
+			require.Equal(t, GatewayFailureScopeRequest, failoverErr.Scope)
+			require.Equal(t, NextAccountRetry, failoverErr.NextAccountAction)
+			require.False(t, failoverErr.ShouldReportAccountScheduleFailure())
+		})
+	}
+
+	t.Run("ordinary upstream 404 route failure stays an account/server failure", func(t *testing.T) {
+		body := []byte(`{"error":{"message":"upstream route unavailable"}}`)
+		failoverErr := newOpenAIUpstreamFailoverError(http.StatusNotFound, nil, body, "upstream route unavailable", false)
+		require.NotEqual(t, GatewayFailureScopeRequest, failoverErr.Scope)
+		require.NotEqual(t, GatewayFailureStageRequestCompatibility, failoverErr.Stage)
+	})
+}
+
+func TestOpenAIStickyReplaceableAccountIDsSkipsRequestScopedFailedAccounts(t *testing.T) {
+	ctx := withUpstreamAttempts(context.Background())
+	recordRequestScopedFailedAccount(ctx, &Account{ID: 101})
+	recordRequestScopedFailedAccount(ctx, &Account{ID: 303})
+	excluded := map[int64]struct{}{101: {}, 202: {}, 303: {}}
+
+	require.ElementsMatch(t, []int64{202}, openAIStickyReplaceableAccountIDs(ctx, 101, excluded),
+		"request-scoped failed accounts must not replace the healthy sticky binding")
+	require.Empty(t, openAIStickyReplaceableAccountIDs(ctx, 101, map[int64]struct{}{101: {}}))
+}
+
 func TestRequestScopedClient4xxSkipsAffinityInvalidationAndReleasesProbe(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

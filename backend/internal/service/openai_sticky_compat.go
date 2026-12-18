@@ -301,18 +301,25 @@ func (s *OpenAIGatewayService) getLiveStickySessionAccountID(ctx context.Context
 	return accountID, err
 }
 
-func openAIStickyReplaceableAccountIDs(stickyAccountID int64, excludedIDs map[int64]struct{}) []int64 {
+func openAIStickyReplaceableAccountIDs(ctx context.Context, stickyAccountID int64, excludedIDs map[int64]struct{}) []int64 {
 	if stickyAccountID <= 0 && len(excludedIDs) == 0 {
 		return nil
 	}
+	preserve := requestScopedFailedAccounts(ctx)
 	replaceable := make([]int64, 0, len(excludedIDs)+1)
 	if stickyAccountID > 0 {
-		replaceable = append(replaceable, stickyAccountID)
+		if _, keep := preserve[stickyAccountID]; !keep {
+			replaceable = append(replaceable, stickyAccountID)
+		}
 	}
 	for id := range excludedIDs {
-		if id > 0 && id != stickyAccountID {
-			replaceable = append(replaceable, id)
+		if id <= 0 || id == stickyAccountID {
+			continue
 		}
+		if _, keep := preserve[id]; keep {
+			continue
+		}
+		replaceable = append(replaceable, id)
 	}
 	return replaceable
 }
