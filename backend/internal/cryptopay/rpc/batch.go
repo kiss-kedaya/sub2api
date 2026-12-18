@@ -382,10 +382,10 @@ func (p *Pool) callBatchOne(ctx context.Context, endpoint string, reqs []BatchRe
 				return nil, errBatchUnsupported
 			}
 			message := truncateNodeMessage(entry.Error.Message)
-			reason, limit := classifyRemoteDetail(message)
+			reason, limit, topicLimit := classifyRemoteDetails(message)
 			f := &Failure{
 				Kind: "remote", RPCCode: entry.Error.Code,
-				Reason: reason, Message: message, Host: host, SpanLimit: limit,
+				Reason: reason, Message: message, Host: host, SpanLimit: limit, TopicLimit: topicLimit,
 			}
 			annotateFromErrorBody(f, []byte(entry.Error.Message))
 			out[idx] = BatchResponse{Error: f}

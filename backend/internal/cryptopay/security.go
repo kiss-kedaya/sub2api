@@ -103,9 +103,55 @@ type idleGuardChainCache struct {
 // across idle-wallet security ticks, rebuilding a chain's pool only when its
 // configured RPC string changes. Preserving the pool keeps endpointHealthTracker
 // backoff, learned maxSpan, method refusals and quotaEndpointCooldown intact.
+type idleGuardExposureEntry struct {
+	hasExposure bool
+	checkedAt   time.Time
+}
+
+const idleGuardExposureCacheTTL = 5 * time.Minute
+
 type idleGuardPoolCache struct {
-	mu      sync.Mutex
-	entries map[string]*idleGuardChainCache
+	mu           sync.Mutex
+	entries      map[string]*idleGuardChainCache
+	exposure     map[string]idleGuardExposureEntry
+	nativeReport func(chain string, cause error)
+}
+
+func (c *idleGuardPoolCache) cachedExposure(chain string, now time.Time) (bool, bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.exposure[chain]
+	if !ok || now.Sub(entry.checkedAt) >= idleGuardExposureCacheTTL {
+		return false, false
+	}
+	return entry.hasExposure, true
+}
+
+func (c *idleGuardPoolCache) storeExposure(chain string, hasExposure bool, now time.Time) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exposure == nil {
+		c.exposure = make(map[string]idleGuardExposureEntry)
+	}
+	c.exposure[chain] = idleGuardExposureEntry{hasExposure: hasExposure, checkedAt: now}
+}
+
+func (c *idleGuardPoolCache) nativeReportFunc() func(chain string, cause error) {
+	if c == nil {
+		return nativeFailureReporter()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.nativeReport == nil {
+		c.nativeReport = nativeFailureReporter()
+	}
+	return c.nativeReport
 }
 
 func (c *idleGuardPoolCache) pruneActive(activeChains map[string]bool) {
@@ -116,6 +162,19 @@ func (c *idleGuardPoolCache) pruneActive(activeChains map[string]bool) {
 	defer c.mu.Unlock()
 	for chain := range activeChains {
 		delete(c.entries, chain)
+	}
+}
+
+func (c *idleGuardPoolCache) pruneExcept(keep map[string]bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for chain := range c.entries {
+		if !keep[chain] {
+			delete(c.entries, chain)
+		}
 	}
 }
 
@@ -280,16 +339,95 @@ func (p *idleGuardPacer) note(chain string, err error, now time.Time) {
 	}
 }
 
+// idleGuardTargetChains returns the EVM chains that still need idle wallet
+// outflow monitoring: all chains configured in cfg.Chains or enabled for
+// shared-address scanning (protecting funds when the channel is disabled), plus
+// any removed chain with leftover RPC config only if it still has residual
+// deposit/sweep exposure in the database.
+func (s *Service) idleGuardTargetChains(ctx context.Context, cfg CryptoConfig) []string {
+	targets := make(map[string]bool, len(evmChains))
+	for _, chain := range cfg.Chains {
+		if IsEVMChain(chain) {
+			targets[chain] = true
+		}
+	}
+	for _, chain := range cfg.EnabledSharedChains() {
+		if IsEVMChain(chain) {
+			targets[chain] = true
+		}
+	}
+	now := time.Now()
+	for _, chain := range evmChains {
+		if targets[chain] || strings.TrimSpace(cfg.RPC[chain]) == "" {
+			continue
+		}
+		if s.hasResidualChainExposure(ctx, chain, now) {
+			targets[chain] = true
+		}
+	}
+	out := make([]string, 0, len(targets))
+	for _, chain := range evmChains {
+		if targets[chain] {
+			out = append(out, chain)
+		}
+	}
+	return out
+}
+
+// hasResidualChainExposure checks whether a chain removed from crypto.config.chains
+// still has pending deposits, non-terminal sweeps, or unswept credited balances.
+// Results are cached for idleGuardExposureCacheTTL; DB errors fail safe to true
+// so a transient outage never drops outflow monitoring for an exposed chain.
+func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, now time.Time) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	if cached, ok := s.idleGuardPools.cachedExposure(chain, now); ok {
+		return cached
+	}
+	var exposed bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM deposit_transactions
+			 WHERE chain = $1 AND status = 'pending'
+		) OR EXISTS (
+			SELECT 1 FROM sweep_records
+			 WHERE chain = $1 AND status NOT IN ('swept', 'failed')
+		) OR EXISTS (
+			SELECT 1
+			  FROM (
+			        SELECT lower(to_address) AS addr, lower(token) AS token, SUM(amount) AS credited
+			          FROM deposit_transactions
+			         WHERE chain = $1 AND status = 'credited'
+			         GROUP BY lower(to_address), lower(token)
+			       ) d
+			  LEFT JOIN (
+			        SELECT lower(from_address) AS addr, lower(token) AS token, SUM(amount) AS swept
+			          FROM sweep_records
+			         WHERE chain = $1 AND status = 'swept' AND amount > 0
+			         GROUP BY lower(from_address), lower(token)
+			       ) sw ON sw.addr = d.addr AND sw.token = d.token
+			 WHERE d.credited - COALESCE(sw.swept, 0) > 0
+		)`, chain).Scan(&exposed)
+	if err != nil {
+		slog.Warn("[cryptopay] residual chain exposure check failed; keeping idle guard active",
+			"chain", chain, "error", rpc.SafeError(err))
+		return true
+	}
+	s.idleGuardPools.storeExposure(chain, exposed, now)
+	return exposed
+}
+
 // Existing wallet balances remain protected after recharge is turned off.
 // Reuse the scanner's batching, canonical verification and global lock, while
 // keeping an independent cursor and no deposit handler/recipient list.
 func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPacer) error {
 	s.mu.RLock()
-	active := s.worker != nil && s.config.Enabled && !s.securityPaused.Load()
+	active := s.worker != nil && !s.securityPaused.Load()
 	runtimePools := maps.Clone(s.pools)
 	activeChains := map[string]bool{}
 	if active {
-		for _, chain := range s.config.Chains {
+		for _, chain := range s.config.EffectiveScanChains() {
 			activeChains[chain] = true
 		}
 	}
@@ -301,11 +439,25 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	if err != nil {
 		return err
 	}
-	s.idleGuardPools.pruneActive(activeChains)
+	targetChains := s.idleGuardTargetChains(ctx, cfg)
+	idleSet := make(map[string]bool, len(targetChains))
+	for _, chain := range targetChains {
+		if !activeChains[chain] {
+			idleSet[chain] = true
+		}
+	}
+	s.idleGuardPools.pruneExcept(idleSet)
+	if pacer != nil {
+		for chain := range pacer.chains {
+			if !idleSet[chain] {
+				delete(pacer.chains, chain)
+			}
+		}
+	}
 	pools := map[string]*rpc.Pool{}
 	var chains []scanner.ChainConfig
-	for _, chain := range evmChains {
-		if activeChains[chain] {
+	for _, chain := range targetChains {
+		if !idleSet[chain] {
 			continue
 		}
 		pool := s.idleGuardPools.poolFor(chain, cfg.RPC[chain], uint64(chainlistIDs[chain]), runtimePools[chain])

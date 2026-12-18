@@ -3,6 +3,7 @@ package cryptopay
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,4 +125,62 @@ func TestSecurityLockEpisodeFallsBackToReason(t *testing.T) {
 	if got := securityLockEpisode(wallet.SecurityStatus{Locked: true}); got != "locked" {
 		t.Fatalf("episode = %q, want the stable fallback", got)
 	}
+}
+
+func TestIdleGuardTargetChainsExcludesUnusedRemovedChainsAndKeepsExposedOrConfigured(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := &Service{db: db}
+	cfg := CryptoConfig{
+		Enabled: false,
+		Chains:  []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainSolana},
+		RPC: map[string]string{
+			ChainBase:     "https://base.example.test",
+			ChainArbitrum: "https://arb.example.test",
+		},
+	}
+
+	// arbitrum has no pending/unresolved/unswept exposure -> excluded and cached.
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainArbitrum).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	// base has residual exposure -> kept under idle guard protection.
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainBase).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	got := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainBase}, got)
+
+	// Cached results prevent repeating the DB query within idleGuardExposureCacheTTL.
+	got2 := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, got, got2)
+
+	// DB error on xlayer fails safe to keeping idle guard active without caching the error.
+	cfg.RPC[ChainXLayer] = "https://xlayer.example.test"
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainXLayer).WillReturnError(errors.New("db hiccup"))
+	got3 := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainBase, ChainXLayer}, got3)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIdleGuardPoolCachePruneExceptAndSharedNativeReporter(t *testing.T) {
+	var cache idleGuardPoolCache
+	basePool := cache.poolFor(ChainBase, "https://base.example.test", 8453, nil)
+	arbPool := cache.poolFor(ChainArbitrum, "https://arb.example.test", 42161, nil)
+	require.NotNil(t, basePool)
+	require.NotNil(t, arbPool)
+
+	cache.pruneExcept(map[string]bool{ChainBase: true})
+	require.Same(t, basePool, cache.poolFor(ChainBase, "https://base.example.test", 8453, nil))
+	require.NotSame(t, arbPool, cache.poolFor(ChainArbitrum, "https://arb.example.test", 42161, nil))
+
+	r1 := cache.nativeReportFunc()
+	r2 := cache.nativeReportFunc()
+	require.NotNil(t, r1)
+	logs := captureLogs(t)
+	r1("ethereum", errors.New("boom"))
+	r2("ethereum", errors.New("boom"))
+	require.Equal(t, 1, strings.Count(logs.String(), "native txlist scan incomplete"))
 }

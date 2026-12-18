@@ -857,6 +857,9 @@ func (e *scanStageError) logAttrs() []any {
 		if failure.SpanLimit != 0 {
 			attrs = append(attrs, "span_limit", failure.SpanLimit)
 		}
+		if failure.TopicLimit != 0 {
+			attrs = append(attrs, "topic_limit", failure.TopicLimit)
+		}
 		if errors.Is(failure, context.DeadlineExceeded) {
 			attrs = append(attrs, "timeout", true)
 		}
@@ -2225,6 +2228,24 @@ func (w *Worker) advisoryLockKey() int64 {
 // Taking the minimum means a strict node in the rotation no longer forces every
 // request to be rejected and bisected: the split happens up front, which is the
 // difference between one request per chunk and repeatedly hitting the limit.
+// effectiveSpanForPool clamps configured to what the pool's currently eligible
+// eth_getLogs endpoints accept. When every eligible node has a learned limit in
+// the same tier (e.g. 100 vs 128), it uses the lower bound so all healthy nodes
+// share load instead of oscillating or triggering split-budget exhaustion.
+func effectiveSpanForPool(pool *rpc.Pool, configured uint64) uint64 {
+	if pool == nil || configured == 0 {
+		return configured
+	}
+	minSpan, maxSpan, ok := pool.LearnedSpanRange()
+	if !ok || maxSpan == 0 || maxSpan >= configured {
+		return configured
+	}
+	if minSpan > 0 && minSpan*2 >= maxSpan {
+		return min(configured, minSpan)
+	}
+	return min(configured, maxSpan)
+}
+
 func (w *Worker) effectiveMaxRange(chain ChainConfig) uint64 {
 	maxRange := w.maxRange
 	if chain.MaxRange > 0 {
@@ -2237,6 +2258,7 @@ func (w *Worker) effectiveMaxRange(chain ChainConfig) uint64 {
 		if limits, ok := pool.TightestLimits(); ok && limits.MaxBlocks > 0 && limits.MaxBlocks < maxRange {
 			maxRange = limits.MaxBlocks
 		}
+		maxRange = effectiveSpanForPool(pool, maxRange)
 	}
 	return maxRange
 }
@@ -2817,8 +2839,13 @@ func (w *Worker) processScanRange(ctx context.Context, scanner *EVMScanner, pool
 			if errors.As(err, &rpcFailure) || errors.Is(err, context.DeadlineExceeded) {
 				securityUnavailable = true
 				securityFailure = err
-				slog.Error("[cryptopay] outflow security scan unavailable; recording deposits as pending",
-					"chain", chain.Chain, "from", from, "to", to, "cause", rpc.SafeError(err))
+				if w.handler == nil {
+					slog.Error("[cryptopay] idle wallet outflow security scan unavailable",
+						"chain", chain.Chain, "from", from, "to", to, "cause", rpc.SafeError(err))
+				} else {
+					slog.Error("[cryptopay] outflow security scan unavailable; recording deposits as pending",
+						"chain", chain.Chain, "from", from, "to", to, "cause", rpc.SafeError(err))
+				}
 			} else {
 				return stageErr(chain.Chain, "security", from, to, err)
 			}

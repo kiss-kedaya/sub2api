@@ -457,15 +457,19 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 	// error; sending the same oversized query to each of them in turn costs a
 	// full round-trip per node and, once the healthy ones are rate limited, ends
 	// the call on whichever refused last. Remember the limits, route around them.
-	span, hasSpan := getLogsSpan(method, params)
-	// lastHardErr is the last failure that is not a range rejection: an outage, a
-	// rate limit, a quota. It is what the caller must see when the call fails, so
+	span, hasSpan, topicCount, hasTopics := getLogsFilterShape(method, params)
+	// lastHardErr is the last failure that is not a range/topic rejection: an outage,
+	// a rate limit, a quota. It is what the caller must see when the call fails, so
 	// a node's "range too wide" can never mask the real reason nobody answered.
 	var lastErr, lastHardErr error
 	sawRangeLimit := false
+	sawTopicLimit := false
 	for round := 0; round < maxCallRounds; round++ {
-		candidates, splitLimit, splitRequired := health.candidatesForCall(endpoints, method, span, hasSpan)
+		candidates, splitLimit, splitTopicLimit, splitReason, splitRequired := health.candidatesForCallFiltered(endpoints, method, span, hasSpan, topicCount, hasTopics)
 		if splitRequired {
+			if splitReason == ReasonTopicLimit {
+				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", topicLimitFailure(splitTopicLimit))
+			}
 			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(splitLimit))
 		}
 		if len(candidates) == 0 {
@@ -475,12 +479,18 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 		recordFailure := func(endpoint string, err error) {
 			health.fail(endpoint, err)
 			health.noteMethodFailure(endpoint, method, err)
-			if isRangeLimitFailure(err) {
+			switch {
+			case isTopicLimitFailure(err):
+				sawTopicLimit = true
+				if limit := TopicLimitOf(err); hasTopics && limit > 0 && limit < topicCount {
+					health.learnTopicLimit(endpoint, limit)
+				}
+			case isRangeLimitFailure(err):
 				sawRangeLimit = true
 				if limit := SpanLimitOf(err); hasSpan && limit > 0 && limit < span {
 					health.learnSpan(endpoint, limit)
 				}
-			} else {
+			default:
 				lastHardErr = err
 			}
 			lastErr = err
@@ -540,10 +550,12 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 	switch {
 	case lastHardErr != nil:
 		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", lastHardErr)
+	case sawTopicLimit && hasTopics:
+		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", topicLimitFailure(health.widestTopicLimitActive(endpoints)))
 	case sawRangeLimit && hasSpan:
 		// Nobody answered and every refusal was about the query's size: a
 		// narrower query can succeed, so report the splittable cause.
-		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(health.widestLimit(endpoints)))
+		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(health.widestSpanLimitActive(endpoints)))
 	}
 	return nil, "", fmt.Errorf("all rpc endpoints failed: %w", lastErr)
 }
@@ -554,10 +566,50 @@ func isRangeLimitFailure(err error) bool {
 	return errors.As(err, &failure) && (failure.SpanLimit > 0 || failure.Reason == ReasonRangeLimit)
 }
 
+// isTopicLimitFailure reports a node refusing a query because its topic/address list is too long.
+func isTopicLimitFailure(err error) bool {
+	var failure *Failure
+	return errors.As(err, &failure) && (failure.TopicLimit > 0 || failure.Reason == ReasonTopicLimit)
+}
+
 // rangeLimitFailure is what a pool reports when only a narrower query can
 // succeed. It carries no node text, so it is safe for every durable record.
 func rangeLimitFailure(limit uint64) *Failure {
 	return &Failure{Kind: "remote", RPCCode: -32602, Reason: ReasonRangeLimit, SpanLimit: limit}
+}
+
+func topicLimitFailure(limit int) *Failure {
+	return &Failure{Kind: "remote", RPCCode: -32602, Reason: ReasonTopicLimit, TopicLimit: limit}
+}
+
+// LearnedSpanRange reports (minSpan, maxSpan, true) when every currently
+// eligible eth_getLogs-serving endpoint has a non-expired learned span limit.
+func (p *Pool) LearnedSpanRange() (uint64, uint64, bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	p.mu.RLock()
+	endpoints := append([]string(nil), p.endpoints...)
+	p.mu.RUnlock()
+	if len(endpoints) == 0 {
+		return 0, 0, false
+	}
+	return p.healthTracker().learnedSpanRange(endpoints)
+}
+
+// LearnedTopicLimit reports the widest non-expired learned topic-list limit
+// when every currently eligible eth_getLogs-serving endpoint has one.
+func (p *Pool) LearnedTopicLimit() (int, bool) {
+	if p == nil {
+		return 0, false
+	}
+	p.mu.RLock()
+	endpoints := append([]string(nil), p.endpoints...)
+	p.mu.RUnlock()
+	if len(endpoints) == 0 {
+		return 0, false
+	}
+	return p.healthTracker().learnedTopicLimit(endpoints)
 }
 
 // intersectEndpoints keeps the members of a, in a's order, that are also in b.
@@ -577,26 +629,45 @@ func intersectEndpoints(a, b []string) []string {
 
 // getLogsSpan returns the block span of an eth_getLogs request.
 func getLogsSpan(method string, params any) (uint64, bool) {
+	span, hasSpan, _, _ := getLogsFilterShape(method, params)
+	return span, hasSpan
+}
+
+// getLogsFilterShape returns the block span and maximum non-event topic-list
+// length (topics[1:]) of an eth_getLogs request.
+func getLogsFilterShape(method string, params any) (span uint64, hasSpan bool, topicCount int, hasTopics bool) {
 	if method != "eth_getLogs" {
-		return 0, false
+		return 0, false, 0, false
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
-		return 0, false
+		return 0, false, 0, false
 	}
 	var args []struct {
-		FromBlock string `json:"fromBlock"`
-		ToBlock   string `json:"toBlock"`
+		FromBlock string            `json:"fromBlock"`
+		ToBlock   string            `json:"toBlock"`
+		Topics    []json.RawMessage `json:"topics"`
 	}
 	if json.Unmarshal(raw, &args) != nil || len(args) == 0 {
-		return 0, false
+		return 0, false, 0, false
 	}
 	from, fromErr := hexutil.DecodeUint64(args[0].FromBlock)
 	to, toErr := hexutil.DecodeUint64(args[0].ToBlock)
-	if fromErr != nil || toErr != nil || to < from {
-		return 0, false
+	if fromErr == nil && toErr == nil && to >= from {
+		span, hasSpan = to-from+1, true
 	}
-	return to - from + 1, true
+	for i := 1; i < len(args[0].Topics); i++ {
+		trimmed := bytes.TrimSpace(args[0].Topics[i])
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			continue
+		}
+		var list []json.RawMessage
+		if json.Unmarshal(trimmed, &list) == nil && len(list) > topicCount {
+			topicCount = len(list)
+			hasTopics = true
+		}
+	}
+	return span, hasSpan, topicCount, hasTopics
 }
 
 // EndpointHead reads eth_blockNumber from exactly one endpoint, without
@@ -744,9 +815,9 @@ func (p *Pool) callOneBounded(ctx context.Context, endpoint, method string, para
 		// fixed phrase so a durable record can never carry endpoint credentials.
 		// The node controls this text: bound it before anything runs over it.
 		message := truncateNodeMessage(decoded.Error.Message)
-		reason, limit := classifyRemoteDetail(message)
+		reason, limit, topicLimit := classifyRemoteDetails(message)
 		return nil, &Failure{Kind: "remote", RPCCode: decoded.Error.Code,
-			Reason: reason, Message: message, Host: host, SpanLimit: limit}
+			Reason: reason, Message: message, Host: host, SpanLimit: limit, TopicLimit: topicLimit}
 	}
 	if method == "eth_getLogs" && !validLogsResult(decoded.Result) {
 		return nil, &Failure{Kind: "response", Host: host}

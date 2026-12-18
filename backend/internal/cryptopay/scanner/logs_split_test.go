@@ -337,3 +337,168 @@ func TestScanFailuresAreGroupedPerChainWithSafeAttributes(t *testing.T) {
 		}
 	}
 }
+
+func TestGetLogsSplitsAddressesFirstOnTopicLimitWithoutShrinkingBlocks(t *testing.T) {
+	senders := splitRecipients(200)
+	logs := []evmLog{
+		logFor(Transfer{Chain: "ethereum", TxHash: "0x" + strings.Repeat("a", 64), LogIndex: 0,
+			From: senders[0], To: "0x" + strings.Repeat("22", 20), Token: splitToken, Amount: big.NewInt(10),
+			BlockNumber: 100, BlockHash: "0x" + strings.Repeat("55", 32)}),
+		logFor(Transfer{Chain: "ethereum", TxHash: "0x" + strings.Repeat("b", 64), LogIndex: 1,
+			From: senders[199], To: "0x" + strings.Repeat("22", 20), Token: splitToken, Amount: big.NewInt(20),
+			BlockNumber: 299, BlockHash: "0x" + strings.Repeat("55", 32)}),
+	}
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Method string          `json:"method"`
+			Params []getLogsParams `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if request.Method == "eth_blockNumber" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0xffffffff"}`))
+			return
+		}
+		filter := request.Params[0]
+		if len(filter.Topics) < 2 {
+			// Skip unfiltered fast path so sharded outgoing topic splitting is exercised.
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		calls.Add(1)
+		from, to := parseHexUint(filter.FromBlock), parseHexUint(filter.ToBlock)
+		if from != 100 || to != 299 {
+			t.Errorf("topic-limit rejection must not shrink block span, got %d..%d", from, to)
+		}
+		if len(filter.Topics[1]) > 100 {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"topic list longer than 100"}}`))
+			return
+		}
+		watched := make(map[string]bool, len(filter.Topics[1]))
+		for _, topic := range filter.Topics[1] {
+			if s, ok := topic.(string); ok {
+				watched[s] = true
+			}
+		}
+		matched := []evmLog{}
+		for _, l := range logs {
+			if watched[l.Topics[1]] {
+				matched = append(matched, l)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": matched})
+	}))
+	t.Cleanup(server.Close)
+
+	sc := NewEVMScanner(rpc.NewPoolWithHTTPClient(server.URL, server.Client()))
+	got, err := sc.ScanOutgoingRange(t.Context(), "ethereum", 100, 299, []string{splitToken}, senders)
+	if err != nil {
+		t.Fatalf("ScanOutgoingRange failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 outflows, got %d", len(got))
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 1 rejected 200-topic call + 2 accepted 100-topic calls = 3, got %d", calls.Load())
+	}
+	// Next pass clamps effectiveBatchSize() directly to 100 (0 rejections).
+	calls.Store(0)
+	if got := sc.effectiveBatchSize(); got != 100 {
+		t.Fatalf("effectiveBatchSize() = %d, want 100", got)
+	}
+	got2, err := sc.ScanOutgoingRange(t.Context(), "ethereum", 100, 299, []string{splitToken}, senders)
+	if err != nil || len(got2) != 2 || calls.Load() != 2 {
+		t.Fatalf("second pass expected 2 calls and 2 outflows, got calls=%d len=%d err=%v", calls.Load(), len(got2), err)
+	}
+}
+
+func TestGetLogsSplitsDirectlyToStatedSpanLimit(t *testing.T) {
+	recipients := splitRecipients(1)
+	logs := []evmLog{splitLog(0, 100, recipients[0]), splitLog(1, 500, recipients[0])}
+	var spans []uint64
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Method string          `json:"method"`
+			Params []getLogsParams `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		w.Header().Set("Content-Type", "application/json")
+		if request.Method == "eth_blockNumber" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0xffffffff"}`))
+			return
+		}
+		filter := request.Params[0]
+		from, to := parseHexUint(filter.FromBlock), parseHexUint(filter.ToBlock)
+		span := to - from + 1
+		mu.Lock()
+		spans = append(spans, span)
+		mu.Unlock()
+		if span > 100 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 100 blocks are not supported on free plan"}}`))
+			return
+		}
+		matched := []evmLog{}
+		for _, l := range logs {
+			blk := parseHexUint(l.BlockNumber)
+			if blk >= from && blk <= to {
+				matched = append(matched, l)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": matched})
+	}))
+	t.Cleanup(server.Close)
+
+	sc := NewEVMScanner(rpc.NewPoolWithHTTPClient(server.URL, server.Client()))
+	got, err := sc.ScanRange(t.Context(), "polygon", 1, 500, []string{splitToken}, recipients)
+	if err != nil {
+		t.Fatalf("ScanRange failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 transfers, got %d", len(got))
+	}
+	// 1 rejected 500-block request + 5 exact 100-block leaves (no 250 -> 125 -> 63 halving).
+	if len(spans) != 6 {
+		t.Fatalf("expected 6 requests (500 + 5x100), got %d: %v", len(spans), spans)
+	}
+}
+
+func TestEffectiveSpanForPoolPreventsOscillation(t *testing.T) {
+	// Same-tier limits (100 vs 128) clamp to 100 so both healthy nodes share load cleanly.
+	var hits100, hits128 atomic.Int32
+	mkLimited := func(limit uint64, hits *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over %d blocks are not supported"}}`, limit)
+		}))
+	}
+	s100 := mkLimited(100, &hits100)
+	defer s100.Close()
+	s128 := mkLimited(128, &hits128)
+	defer s128.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(s100.URL+","+s128.URL, s100.Client())
+	_, _, _ = pool.CallEndpoint(t.Context(), "eth_getLogs", []any{map[string]any{"fromBlock": "0x1", "toBlock": "0x1f4"}})
+	if got := effectiveSpanForPool(pool, 500); got != 100 {
+		t.Fatalf("same-tier [100,128] effectiveSpanForPool = %d, want 100", got)
+	}
+
+	// Wide tier gap (10 vs 1000) keeps 1000 instead of crippling the 1000-block node.
+	var h10, h1000 atomic.Int32
+	s10 := mkLimited(10, &h10)
+	defer s10.Close()
+	s1000 := mkLimited(1000, &h1000)
+	defer s1000.Close()
+	poolGap := rpc.NewPoolWithHTTPClient(s10.URL+","+s1000.URL, s10.Client())
+	_, _, _ = poolGap.CallEndpoint(t.Context(), "eth_getLogs", []any{map[string]any{"fromBlock": "0x1", "toBlock": "0x7d0"}})
+	if got := effectiveSpanForPool(poolGap, 2000); got != 1000 {
+		t.Fatalf("wide-tier [10,1000] effectiveSpanForPool = %d, want 1000", got)
+	}
+}

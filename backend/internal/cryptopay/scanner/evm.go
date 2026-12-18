@@ -262,6 +262,9 @@ func (s *EVMScanner) effectiveBatchSize() int {
 		if limits, ok := s.pool.TightestLimits(); ok && limits.MaxAddresses > 0 && limits.MaxAddresses < size {
 			size = limits.MaxAddresses
 		}
+		if topicLimit, ok := s.pool.LearnedTopicLimit(); ok && topicLimit > 0 && topicLimit < size {
+			size = topicLimit
+		}
 	}
 	return max(size, 1)
 }
@@ -872,17 +875,41 @@ func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to
 	}
 	var failure *rpc.Failure
 	canSplitFailure := errors.As(err, &failure) &&
-		(failure.Kind == "response" || (failure.Kind == "remote" && failure.RPCCode != 429))
+		(failure.Kind == "response" || (failure.Kind == "remote" && failure.RPCCode != 429 && failure.Reason != "rate limited"))
+	isTopicLimit := failure != nil && (failure.TopicLimit > 0 || failure.Reason == rpc.ReasonTopicLimit)
+	canSplitSize := (to > from || len(addresses) > minSplitAddresses)
+	if isTopicLimit {
+		// Topic-count limits depend only on the address list; shrinking blocks
+		// wastes the entire split budget without reducing the topic list.
+		canSplitSize = len(addresses) > 1
+	}
 	// reserve is last: it is the only condition with a side effect, so it must
 	// run only once every other reason to split already holds. It takes both
 	// halves before either can spend more.
-	canSplit := ctx.Err() == nil && canSplitFailure &&
-		(to > from || len(addresses) > minSplitAddresses) && budget.reserve(2)
+	canSplit := ctx.Err() == nil && canSplitFailure && canSplitSize && budget.reserve(2)
 	if !canSplit {
 		return nil, &LogsError{Chain: chain, FromBlock: from, ToBlock: to, Batch: batch, Addresses: len(addresses), Err: err}
 	}
+	if isTopicLimit {
+		cut := len(addresses) / 2
+		if failure.TopicLimit > 0 && failure.TopicLimit < len(addresses) {
+			cut = failure.TopicLimit
+		}
+		left, leftErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[:cut], outgoing, batch, budget, witness)
+		if leftErr != nil {
+			return nil, leftErr
+		}
+		right, rightErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[cut:], outgoing, batch, budget, witness)
+		if rightErr != nil {
+			return nil, rightErr
+		}
+		return append(left, right...), nil
+	}
 	if to > from {
 		mid := from + (to-from)/2
+		if failure.SpanLimit > 0 && failure.SpanLimit < to-from+1 {
+			mid = from + failure.SpanLimit - 1
+		}
 		left, leftErr := s.getLogsAdaptive(ctx, chain, from, mid, tokens, addresses, outgoing, batch, budget, witness)
 		if leftErr != nil {
 			return nil, leftErr
