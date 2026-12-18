@@ -1013,13 +1013,15 @@ import {
 import { formatCurrency, formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { isTenantIsolatedUser } from '@/utils/tenantProfile'
+import { ensureLocaleScopes } from '@/i18n/scopes'
 
 const UnifiedWalletBanner = defineAsyncComponent(() =>
   import('@/components/user/affiliate/unifiedWalletBannerLoader').then((m) => m.loadUnifiedWalletBanner()),
 )
-const AffiliateWithdrawalsTab = defineAsyncComponent(
-  () => import('@/components/user/affiliate/AffiliateWithdrawalsTab.vue'),
-)
+const AffiliateWithdrawalsTab = defineAsyncComponent(async () => {
+  await ensureLocaleScopes(['payout'])
+  return import('@/components/user/affiliate/AffiliateWithdrawalsTab.vue')
+})
 
 type AffiliateTab = 'records' | 'invitees' | 'withdrawals'
 type BadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'

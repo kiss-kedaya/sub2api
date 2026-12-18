@@ -413,20 +413,21 @@
                 :on="true"
                 :in-summary="false">
                 <template #control>
-                  <div class="relative">
-                    <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dimmed">$</span>
-                    <UInput
-                      v-model.number="form.affiliate_min_withdrawal_amount"
-                      type="number"
-                      step="1"
-                      min="1"
-                      max="100000"
-                      placeholder="10"
-                      class="w-36"
-                      :ui="{ base: 'pl-7 tabular-nums' }"
-                      data-testid="settings-affiliate-min-withdrawal-input"
-                    />
-                  </div>
+                  <UInput
+                    v-model.number="form.affiliate_min_withdrawal_amount"
+                    type="number"
+                    step="1"
+                    min="1"
+                    max="100000"
+                    placeholder="10"
+                    class="w-36"
+                    :ui="{ base: 'tabular-nums' }"
+                    data-testid="settings-affiliate-min-withdrawal-input"
+                  >
+                    <template #leading>
+                      <span class="text-sm text-dimmed">$</span>
+                    </template>
+                  </UInput>
                 </template>
               </SettingRow>
               <!-- 专属用户管理 -->

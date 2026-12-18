@@ -1,6 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PayoutWithdrawalsPanel, { __resetUnresolvedWithdrawalStoreForTest } from '../PayoutWithdrawalsPanel.vue'
+import { formatUsd, normalizePayoutErrorCode } from '@/utils/payoutFormat'
+import { formatSubsiteUsd } from '@/utils/subsiteFormat'
+import zhPayoutWithdrawals from '@/i18n/locales/zh/payoutWithdrawals'
+import enPayoutWithdrawals from '@/i18n/locales/en/payoutWithdrawals'
 import type {
   PayoutAccount,
   PayoutWithdrawalAdapter,
@@ -408,5 +412,97 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
 
     expect(adapter.cancelWithdrawal).toHaveBeenCalledWith(501)
     wrapper.unmount()
+  })
+
+  it('clears unresolved attempt on Step-Up cancel and deterministic 403s, and closes modal + emits overview-changed on AFFILIATE_WALLET_UNIFIED_TO_SUBSITE', async () => {
+    const adapter = createMockAdapter()
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'affiliate',
+      formIdPrefix: 'affiliate',
+    })
+    await flushPromises()
+
+    // 1. Step-Up cancel clears unresolved attempt without showing false unconfirmed banner or error toast
+    ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+      code: 'STEP_UP_CANCELLED',
+    })
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('30')
+    await wrapper.get('[data-testid="apply-withdraw-verify-code-input"]').setValue('123456')
+    await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="apply-unresolved-attempt-banner"]').exists()).toBe(false)
+    expect(showErrorMock).not.toHaveBeenCalled()
+
+    // 2. Deterministic 403s (e.g. AFFILIATE_WITHDRAWAL_DISABLED, PAYOUT_EMAIL_FORBIDDEN_WITH_2FA, PAYOUT_PASSKEY_STEP_UP_REQUIRED) clear unresolved attempt
+    for (const reason of [
+      'AFFILIATE_WITHDRAWAL_DISABLED',
+      'PAYOUT_EMAIL_FORBIDDEN_WITH_2FA',
+      'PAYOUT_PASSKEY_STEP_UP_REQUIRED',
+    ]) {
+      ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+        response: { status: 403, data: { reason } },
+      })
+      await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="apply-unresolved-attempt-banner"]').exists()).toBe(false)
+    }
+
+    // 3. AFFILIATE_WALLET_UNIFIED_TO_SUBSITE closes modal, clears unresolved attempt, and emits overview-changed
+    ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+      response: { status: 409, data: { reason: 'AFFILIATE_WALLET_UNIFIED_TO_SUBSITE' } },
+    })
+    await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="apply-unresolved-attempt-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="withdrawal-apply-modal"]').exists()).toBe(false)
+    expect(wrapper.emitted('overview-changed')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  it('normalizes SUBSITE_* error codes with full PR #1304 key parity and formats negative USD with leading minus', () => {
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_APPROVE_FIRST')).toBe('WITHDRAWAL_APPROVE_FIRST')
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')).toBe('WITHDRAWAL_CLAIMED_BY_OTHER')
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_STATUS_CONFLICT')).toBe('WITHDRAWAL_STATUS_CONFLICT')
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_REJECT_REASON_REQUIRED')).toBe('WITHDRAWAL_REJECT_REASON_REQUIRED')
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_DEBT_EXISTS')).toBe('WITHDRAWAL_DEBT_EXISTS')
+    expect(normalizePayoutErrorCode('SUBSITE_PAYOUT_NOT_CONFIGURED')).toBe('PAYOUT_METHOD_NOT_CONFIGURED')
+    expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_NOT_PENDING')).toBe('WITHDRAWAL_NOT_CANCELLABLE')
+    expect(normalizePayoutErrorCode('AFFILIATE_WALLET_UNIFIED_TO_SUBSITE')).toBe('AFFILIATE_WALLET_UNIFIED')
+
+    const requiredErrorKeys = [
+      'PAYOUT_METHOD_INVALID',
+      'PAYOUT_USDT_NETWORK_INVALID',
+      'PAYOUT_USDT_ADDRESS_INVALID',
+      'ALIPAY_QR_UNSUPPORTED',
+      'ALIPAY_QR_INVALID',
+      'WITHDRAWAL_AMOUNT_INVALID',
+      'WITHDRAWAL_AMOUNT_PRECISION',
+      'WITHDRAWAL_IDEMPOTENCY_INVALID',
+      'PAYOUT_VERIFY_PURPOSE_INVALID',
+      'PAYOUT_TOTP_NOT_ENABLED',
+      'INVALID_VERIFY_CODE',
+      'VERIFY_CODE_TOO_FREQUENT',
+      'VERIFY_CODE_MAX_ATTEMPTS',
+      'WITHDRAWAL_APPROVE_FIRST',
+      'WITHDRAWAL_CLAIMED_BY_OTHER',
+      'WITHDRAWAL_STATUS_CONFLICT',
+      'WITHDRAWAL_REJECT_REASON_REQUIRED',
+      'WITHDRAWAL_DEBT_EXISTS',
+    ] as const
+    const zhErrors = zhPayoutWithdrawals.payoutWithdrawals.errors as Record<string, string>
+    const enErrors = enPayoutWithdrawals.payoutWithdrawals.errors as Record<string, string>
+    for (const key of requiredErrorKeys) {
+      expect(zhErrors[key], `missing zh error key ${key}`).toBeTruthy()
+      expect(enErrors[key], `missing en error key ${key}`).toBeTruthy()
+    }
+
+    expect(formatSubsiteUsd(-1.2, 4)).toBe('-$1.2000')
+    expect(formatSubsiteUsd(1.2, 4)).toBe('$1.2000')
+    expect(formatUsd(-1.2)).toBe('-$1.20')
+    expect(formatUsd(1.2)).toBe('$1.20')
   })
 })

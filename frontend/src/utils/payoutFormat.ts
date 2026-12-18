@@ -6,7 +6,7 @@ export type UiBadgeColor = 'primary' | 'secondary' | 'success' | 'info' | 'warni
 export function formatUsd(value: number | null | undefined, digits = 2): string {
   const num = Number(value ?? 0)
   if (!Number.isFinite(num)) return '$0.00'
-  return `$${num.toFixed(digits)}`
+  return num < 0 ? `-$${Math.abs(num).toFixed(digits)}` : `$${num.toFixed(digits)}`
 }
 
 /**
@@ -59,12 +59,10 @@ export function normalizePayoutErrorCode(rawCode: string): string {
   const code = rawCode.trim().toUpperCase()
   if (!code) return ''
   if (code.includes('WALLET_UNIFIED')) return 'AFFILIATE_WALLET_UNIFIED'
-  if (code.endsWith('_PAYOUT_ACCOUNT_CHANGED')) return 'PAYOUT_ACCOUNT_CHANGED'
-  if (code.endsWith('_PAYOUT_NOT_CONFIGURED')) return 'PAYOUT_METHOD_NOT_CONFIGURED'
-  if (code.endsWith('_WITHDRAWAL_DEBT_EXISTS')) return 'WITHDRAWAL_DEBT_EXISTS'
-  if (code.endsWith('_WITHDRAWAL_NOT_FOUND')) return 'WITHDRAWAL_NOT_FOUND'
-  if (code.endsWith('_WITHDRAWAL_NOT_PENDING')) return 'WITHDRAWAL_NOT_CANCELLABLE'
-  return code
+  const stripped = code.replace(/^SUBSITE_/, '')
+  if (stripped === 'PAYOUT_NOT_CONFIGURED') return 'PAYOUT_METHOD_NOT_CONFIGURED'
+  if (stripped === 'WITHDRAWAL_NOT_PENDING') return 'WITHDRAWAL_NOT_CANCELLABLE'
+  return stripped
 }
 
 export function extractPayoutErrorMessage(

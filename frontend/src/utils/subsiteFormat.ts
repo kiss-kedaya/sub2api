@@ -224,7 +224,7 @@ export function subsiteCommissionSourceTypeColor(sourceType: string | null | und
 export function formatSubsiteUsd(value: number | null | undefined, digits = 2): string {
   const num = Number(value ?? 0)
   if (!Number.isFinite(num)) return '$0.00'
-  return `$${num.toFixed(digits)}`
+  return num < 0 ? `-$${Math.abs(num).toFixed(digits)}` : `$${num.toFixed(digits)}`
 }
 
 /**

@@ -81,7 +81,7 @@ export function resolveRouteLocaleScopes(
   if (
     !isSubsite &&
     isAuthenticated &&
-    (matchesRoutePrefix(path, ['/affiliate', '/subsite-admin']) ||
+    (matchesRoutePrefix(path, ['/subsite-admin']) ||
       (isAdmin && matchesRoutePrefix(path, ['/admin/subsites', '/admin/affiliates'])))
   ) {
     scopes.push('payout')

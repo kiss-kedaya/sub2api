@@ -1632,6 +1632,7 @@ import {
   formatExactUsd,
   formatPayoutDateTime,
   formatUsd,
+  normalizePayoutErrorCode,
 } from '@/utils/payoutFormat'
 import {
   ALLOWED_QR_MIMES,
@@ -2567,18 +2568,25 @@ async function executeWithdrawalSubmission(payload: {
     await loadWithdrawals()
   } catch (error) {
     const code = extractPayoutErrorCode(error)
+    const normalizedCode = normalizePayoutErrorCode(code)
     const status = extractHttpStatus(error)
     const stepUpCancelled = isStepUpCancelled(error)
+    const isDeterministic403 =
+      status === 403 &&
+      (normalizedCode === 'AFFILIATE_WITHDRAWAL_DISABLED' ||
+        normalizedCode === 'PAYOUT_EMAIL_FORBIDDEN_WITH_2FA' ||
+        normalizedCode === 'PAYOUT_PASSKEY_STEP_UP_REQUIRED')
     const isDefinitiveClientReject =
-      !stepUpCancelled &&
-      status >= 400 &&
-      status < 500 &&
-      status !== 401 &&
-      status !== 403 &&
-      status !== 408 &&
-      status !== 423 &&
-      status !== 425 &&
-      status !== 429
+      stepUpCancelled ||
+      isDeterministic403 ||
+      (status >= 400 &&
+        status < 500 &&
+        status !== 401 &&
+        status !== 403 &&
+        status !== 408 &&
+        status !== 423 &&
+        status !== 425 &&
+        status !== 429)
     const existing = unresolvedWithdrawalStore.get(payload.intentKey)
     if (existing && existing.idempotencyKey === payload.idempotencyKey) {
       if (isPayoutAccountChangedCode(code) || isDefinitiveClientReject) {
@@ -2597,6 +2605,10 @@ async function executeWithdrawalSubmission(payload: {
         applyIdempotencyIntentKey = ''
         appStore.showError(t('payoutWithdrawals.applyModal.errors.payoutChanged'))
         void loadPayoutAccount()
+      } else if (normalizedCode.includes('WALLET_UNIFIED')) {
+        applyModalOpen.value = false
+        appStore.showError(formatAdapterError(error, t('common.unknownError')))
+        emit('overview-changed')
       } else {
         appStore.showError(formatAdapterError(error, t('common.unknownError')))
       }
