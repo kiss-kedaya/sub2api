@@ -141,3 +141,71 @@ export function formatErrorMessageForStatus(
   }
   return trimmed
 }
+
+/**
+ * 格式化错误请求响应时间（<1s 用 ms，1s–59.9s 保留 1 位小数如 1.0s，>=60s 用 Xm Ys）。
+ */
+export function formatErrorDuration(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '-'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const totalSec = Math.round(ms / 1000)
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`
+}
+
+/**
+ * 格式化错误响应正文展示：若为合法 JSON 对象或数组则缩进美化，否则原样返回。
+ */
+export function formatErrorBodyForDisplay(body?: string | null): string {
+  const trimmed = (body ?? '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object') {
+        return JSON.stringify(parsed, null, 2)
+      }
+    } catch {
+      // Keep original malformed/truncated payload intact.
+    }
+  }
+  return trimmed
+}
+
+/**
+ * 轻量剪贴板复制（不依赖 Pinia/Toast store，支持 HTTPS Clipboard API 与非安全上下文/弹窗内降级复制）。
+ */
+export async function copyTextSafe(text: string): Promise<boolean> {
+  if (!text) return false
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof window !== 'undefined' && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall through to execCommand fallback.
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const container =
+    (activeEl?.closest?.('[role="dialog"], .modal-overlay') as HTMLElement | null) ?? document.body
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.readOnly = false
+  textarea.inputMode = 'none'
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.style.cssText =
+    'position:fixed;left:-9999px;top:0;width:1px;height:1px;font-size:12pt;opacity:0;pointer-events:none'
+  container.appendChild(textarea)
+  textarea.focus({ preventScroll: true })
+  textarea.select()
+  textarea.setSelectionRange(0, textarea.value.length)
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    container.removeChild(textarea)
+    activeEl?.focus?.({ preventScroll: true })
+  }
+}

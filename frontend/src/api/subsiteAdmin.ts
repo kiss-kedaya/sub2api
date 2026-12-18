@@ -2648,7 +2648,7 @@ export interface SubsiteUsageError extends UserErrorRequest {
   api_key_id?: number
   group_id?: number
   request_id?: string
-  duration_ms?: number
+  duration_ms?: number | null
   is_self_operated: boolean
   account_id?: number
   account_name?: string

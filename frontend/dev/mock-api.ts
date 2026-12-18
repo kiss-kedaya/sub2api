@@ -274,7 +274,6 @@ const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/upstream-monitor/alerts',
   '/api/v1/admin/ops/system-logs',
   '/api/v1/user/security/events',
-  '/api/v1/usage/errors',
 ])
 
 const EMPTY_ITEMS_ROUTES = new Set([
@@ -3838,6 +3837,224 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/usage/exports') {
           return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'user')) }
+        }
+        if (path === '/api/v1/usage/errors') {
+          const baseTime = now.getTime() - 4 * MIN_MS
+          const demoKey = data.keys[0]
+          const demoGroup = data.groups[0]
+          const retryId = 9001
+          const sharedRequestId = '2026121814552091846273915a7c9e2f'
+          const retryAttemptsDesc = [
+            {
+              id: retryId,
+              row_key: `${retryId}:2`,
+              request_id: sharedRequestId,
+              created_at: new Date(baseTime + 1000).toISOString(),
+              model: 'claude-sonnet-4-5',
+              inbound_endpoint: '/v1/messages',
+              status_code: 400,
+              category: 'invalid_request',
+              platform: 'anthropic',
+              message: 'invalid request',
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: demoGroup?.name || 'Claude Pro',
+              request_type: 2,
+              stream: true,
+              user_agent: 'claude-cli/2.1.0',
+              duration_ms: 1000,
+              attempt_index: 2,
+              attempt_total: 2,
+            },
+            {
+              id: retryId,
+              row_key: `${retryId}:1`,
+              request_id: sharedRequestId,
+              created_at: new Date(baseTime + 420).toISOString(),
+              model: 'claude-sonnet-4-5',
+              inbound_endpoint: '/v1/messages',
+              status_code: 429,
+              category: 'rate_limit',
+              platform: 'anthropic',
+              message: 'Number of request tokens has exceeded your rate limit',
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: demoGroup?.name || 'Claude Pro',
+              request_type: 2,
+              stream: true,
+              user_agent: 'claude-cli/2.1.0',
+              duration_ms: 420,
+              attempt_index: 1,
+              attempt_total: 2,
+            },
+          ]
+          const singleRow = {
+            id: 9002,
+            row_key: '9002',
+            request_id: '2026121814481041209834128b3d1a4c',
+            created_at: new Date(baseTime - 7 * MIN_MS).toISOString(),
+            model: 'gpt-5',
+            inbound_endpoint: '/v1/responses',
+            status_code: 502,
+            category: 'upstream',
+            platform: 'openai',
+            message: 'Upstream service temporarily unavailable',
+            key_name: demoKey?.name || 'Production Key',
+            key_deleted: false,
+            client_ip: '203.0.113.42',
+            group_name: data.groups[1]?.name || demoGroup?.name || 'OpenAI Plus',
+            request_type: 1,
+            stream: false,
+            user_agent: 'codex-cli/0.18.0',
+            duration_ms: 680,
+          }
+          const sortOrder = (query.get('sort_order') || 'desc').toLowerCase()
+          const expanded = sortOrder === 'asc'
+            ? [singleRow, retryAttemptsDesc[1], retryAttemptsDesc[0]]
+            : [retryAttemptsDesc[0], retryAttemptsDesc[1], singleRow]
+          const modelQ = (query.get('model') || '').trim().toLowerCase()
+          const statusQ = query.get('status_code')?.trim() || ''
+          const categoryQ = query.get('category')?.trim() || ''
+          const reqIdQ = (query.get('request_id') || '').trim().toLowerCase()
+          const filtered = expanded.filter((item) => {
+            if (modelQ && !item.model.toLowerCase().includes(modelQ)) return false
+            if (statusQ && String(item.status_code) !== statusQ) return false
+            if (categoryQ && item.category !== categoryQ) return false
+            if (reqIdQ && !item.request_id.toLowerCase().includes(reqIdQ)) return false
+            return true
+          })
+          const uniqueRequests = new Set(filtered.map(item => item.id)).size
+          const size = integer(query.get('page_size'), 20, 100)
+          const currentPage = integer(query.get('page'), 1, 10_000)
+          return {
+            items: filtered,
+            total: uniqueRequests,
+            page: currentPage,
+            page_size: size,
+            pages: Math.max(1, Math.ceil(uniqueRequests / size)),
+          }
+        }
+        const userErrorDetailMatch = path.match(/^\/api\/v1\/usage\/errors\/(\d+)$/)
+        if (userErrorDetailMatch) {
+          const id = Number(userErrorDetailMatch[1])
+          const rawAttempt = query.get('attempt')?.trim() || ''
+          let attempt = 0
+          if (rawAttempt !== '') {
+            const parsed = Number(rawAttempt)
+            if (!Number.isInteger(parsed) || parsed <= 0) {
+              throw new PreviewError(400, 'Invalid attempt')
+            }
+            if (parsed > 100) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            attempt = parsed
+          }
+          const baseTime = now.getTime() - 4 * MIN_MS
+          const demoKey = data.keys[0]
+          const demoGroup = data.groups[0]
+          if (id === 9001) {
+            const attempts = [
+              {
+                id: 9001,
+                row_key: '9001:1',
+                request_id: '2026121814552091846273915a7c9e2f',
+                created_at: new Date(baseTime + 420).toISOString(),
+                model: 'claude-sonnet-4-5',
+                inbound_endpoint: '/v1/messages',
+                status_code: 429,
+                upstream_status_code: 429,
+                category: 'rate_limit',
+                platform: 'anthropic',
+                message: 'Number of request tokens has exceeded your rate limit',
+                error_body: JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'rate_limit_error',
+                    message: 'Number of request tokens has exceeded your rate limit',
+                  },
+                }),
+                key_name: demoKey?.name || 'Production Key',
+                key_deleted: false,
+                client_ip: '203.0.113.42',
+                group_name: demoGroup?.name || 'Claude Pro',
+                request_type: 2,
+                stream: true,
+                user_agent: 'claude-cli/2.1.0',
+                duration_ms: 420,
+                attempt_index: 1,
+                attempt_total: 2,
+              },
+              {
+                id: 9001,
+                row_key: '9001:2',
+                request_id: '2026121814552091846273915a7c9e2f',
+                created_at: new Date(baseTime + 1000).toISOString(),
+                model: 'claude-sonnet-4-5',
+                inbound_endpoint: '/v1/messages',
+                status_code: 400,
+                upstream_status_code: 400,
+                category: 'invalid_request',
+                platform: 'anthropic',
+                message: 'invalid request',
+                error_body: JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'invalid_request_error',
+                    message: 'invalid request',
+                  },
+                }),
+                key_name: demoKey?.name || 'Production Key',
+                key_deleted: false,
+                client_ip: '203.0.113.42',
+                group_name: demoGroup?.name || 'Claude Pro',
+                request_type: 2,
+                stream: true,
+                user_agent: 'claude-cli/2.1.0',
+                duration_ms: 1000,
+                attempt_index: 2,
+                attempt_total: 2,
+              },
+            ]
+            if (attempt > attempts.length) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            return attempts[attempt === 0 ? attempts.length - 1 : attempt - 1]
+          }
+          if (id === 9002) {
+            if (attempt > 1) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            return {
+              id: 9002,
+              row_key: '9002',
+              request_id: '2026121814481041209834128b3d1a4c',
+              created_at: new Date(baseTime - 7 * MIN_MS).toISOString(),
+              model: 'gpt-5',
+              inbound_endpoint: '/v1/responses',
+              status_code: 502,
+              upstream_status_code: 502,
+              category: 'upstream',
+              platform: 'openai',
+              message: 'Upstream service temporarily unavailable',
+              error_body: JSON.stringify({
+                error: {
+                  type: 'upstream_error',
+                  message: 'Upstream service temporarily unavailable',
+                },
+              }),
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: data.groups[1]?.name || demoGroup?.name || 'OpenAI Plus',
+              request_type: 1,
+              stream: false,
+              user_agent: 'codex-cli/0.18.0',
+              duration_ms: 680,
+            }
+          }
+          throw new PreviewError(404, '错误记录不存在')
         }
         if (path === '/api/v1/usage') {
           const sorted = sort(filteredUsage(query), query,

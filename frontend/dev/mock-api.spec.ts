@@ -2242,4 +2242,54 @@ describe('local custom usage fixtures', () => {
       expect(admRes.items[0].source_type).toBe(src)
     }
   })
+
+  it('expands user error retry attempts sharing request_id and serves ?attempt= details', () => {
+    const api = createMockApi(date)
+    const list = api.handle('GET', '/api/v1/usage/errors', query()) as {
+      items: Array<{
+        id: number
+        row_key: string
+        request_id: string
+        status_code: number
+        attempt_index?: number
+        attempt_total?: number
+      }>
+      total: number
+    }
+    const retryRows = list.items.filter(item => item.id === 9001)
+    expect(retryRows).toHaveLength(2)
+    expect(retryRows[0].request_id).toBe(retryRows[1].request_id)
+    expect(retryRows[0].row_key).toBe('9001:2')
+    expect(retryRows[0].status_code).toBe(400)
+    expect(retryRows[1].row_key).toBe('9001:1')
+    expect(retryRows[1].status_code).toBe(429)
+
+    const d1 = api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=1')) as {
+      status_code: number
+      attempt_index: number
+      error_body: string
+    }
+    expect(d1.status_code).toBe(429)
+    expect(d1.attempt_index).toBe(1)
+    expect(d1.error_body).toContain('rate limit')
+
+    const d2 = api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=2')) as {
+      status_code: number
+      attempt_index: number
+      error_body: string
+    }
+    expect(d2.status_code).toBe(400)
+    expect(d2.attempt_index).toBe(2)
+    expect(d2.error_body).toContain('invalid request')
+
+    expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=101'))).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+    expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=999'))).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+    expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=0'))).toThrow(
+      expect.objectContaining({ status: 400 }),
+    )
+  })
 })

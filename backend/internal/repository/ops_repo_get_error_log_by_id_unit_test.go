@@ -77,6 +77,7 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		"account_subsite_id",
 		"client_status_code",
 		"is_count_tokens",
+		"redact_upstream_errors",
 	}
 
 	rows := sqlmock.NewRows(cols).AddRow(
@@ -137,6 +138,7 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		nil,
 		int64(503),
 		false,
+		true,
 	)
 
 	mock.ExpectQuery(`upstream_response_headers->>'x-oneapi-request-id'.*upstream_response_headers->>'request-id'`).
@@ -160,4 +162,6 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 	require.NotNil(t, detail.ClientStatusCode)
 	require.Equal(t, 503, *detail.ClientStatusCode)
 	require.False(t, detail.IsCountTokens)
+	require.NotNil(t, detail.GroupRedactUpstreamErrors)
+	require.True(t, *detail.GroupRedactUpstreamErrors)
 }

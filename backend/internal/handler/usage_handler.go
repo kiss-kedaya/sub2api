@@ -636,7 +636,7 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 }
 
 // GetErrorDetail handles fetching one of the current user's failed-request details (redacted).
-// GET /api/v1/usage/errors/:id
+// GET /api/v1/usage/errors/:id?attempt=K
 func (h *UsageHandler) GetErrorDetail(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
@@ -656,7 +656,26 @@ func (h *UsageHandler) GetErrorDetail(c *gin.Context) {
 		response.BadRequest(c, "Invalid id")
 		return
 	}
-	detail, err := h.opsService.GetUserErrorRequestDetailWithScope(c.Request.Context(), subject.UserID, id, isPersonalAPIKeyAuth(c))
+	attempt := 0
+	if rawAttempt := strings.TrimSpace(c.Query("attempt")); rawAttempt != "" {
+		n, parseErr := strconv.Atoi(rawAttempt)
+		if parseErr != nil || n <= 0 {
+			response.BadRequest(c, "Invalid attempt")
+			return
+		}
+		if n > 100 {
+			response.ErrorFrom(c, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found"))
+			return
+		}
+		attempt = n
+	}
+	detail, err := h.opsService.GetUserErrorRequestDetailForAttempt(
+		c.Request.Context(),
+		subject.UserID,
+		id,
+		attempt,
+		isPersonalAPIKeyAuth(c),
+	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

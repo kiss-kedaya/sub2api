@@ -737,15 +737,27 @@ func (s *OpsService) ListUserErrorRequests(ctx context.Context, userID int64, fi
 	//（error_phase='upstream' 但 status<400,最终成功返回）记录对用户不可见——符合预期。
 	filter.Phase = ""
 	filter.IncludeRecoveredUpstream = false
+	filter.IncludeUpstreamErrors = true
 
 	list, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
+
+	callerIsSubsite := s.isUserSubsiteEndUser(ctx, userID)
+	ascending := strings.EqualFold(strings.TrimSpace(filter.SortOrder), "asc")
+	groupRedactCache := make(map[int64]bool)
+
 	items := make([]*UserErrorRequest, 0, len(list.Errors))
 	for _, e := range list.Errors {
-		if r := ToUserErrorRequest(e); r != nil {
-			items = append(items, r)
+		if e == nil {
+			continue
+		}
+		redactUpstream := s.resolveGroupRedactUpstreamErrors(ctx, e, groupRedactCache)
+		isSubsite := callerIsSubsite || (e.UserSubsiteID != nil && *e.UserSubsiteID > 0)
+		expanded := ExpandUserErrorRequestsOrdered(e, redactUpstream, isSubsite, ascending)
+		if len(expanded) > 0 {
+			items = append(items, expanded...)
 		}
 	}
 	return &UserErrorRequestList{
@@ -787,11 +799,20 @@ func (s *OpsService) GetUserErrorRequestDetail(ctx context.Context, userID, id i
 // GetUserErrorRequestDetailWithScope 在 GetUserErrorRequestDetail 基础上，当
 // excludeTeamKeys 为 true（如 uak_ 鉴权）时，拦截关联团队 API Key 的错误详情。
 func (s *OpsService) GetUserErrorRequestDetailWithScope(ctx context.Context, userID, id int64, excludeTeamKeys bool) (*UserErrorRequestDetail, error) {
+	return s.GetUserErrorRequestDetailForAttempt(ctx, userID, id, 0, excludeTeamKeys)
+}
+
+// GetUserErrorRequestDetailForAttempt 返回某用户某条错误请求中指定重试次序（1-based；
+// 0 表示默认最后一次尝试）的脱敏详情。按分组 redact_upstream_errors 与分站终端用户口径脱敏。
+func (s *OpsService) GetUserErrorRequestDetailForAttempt(ctx context.Context, userID, id int64, attempt int, excludeTeamKeys bool) (*UserErrorRequestDetail, error) {
 	if s.opsRepo == nil {
 		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
 	}
 	if id <= 0 {
 		return nil, infraerrors.BadRequest("OPS_ERROR_INVALID_ID", "invalid error id")
+	}
+	if attempt < 0 {
+		return nil, infraerrors.BadRequest("OPS_ERROR_INVALID_ATTEMPT", "invalid attempt")
 	}
 	detail, err := s.opsRepo.GetErrorLogByID(ctx, id)
 	if err != nil {
@@ -814,7 +835,79 @@ func (s *OpsService) GetUserErrorRequestDetailWithScope(ctx context.Context, use
 			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
 		}
 	}
-	return ToUserErrorRequestDetail(detail), nil
+	// Mirror GetSubsiteErrorLogDetail: block count_tokens probe rows and recovered
+	// HTTP 200 rows (except cyber_policy) so ?attempt= cannot peek at hidden
+	// failover attempts of requests that ultimately succeeded.
+	if detail.IsCountTokens {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	if detail.Type != "cyber_policy" {
+		if detail.ClientStatusCode != nil {
+			if *detail.ClientStatusCode < 400 {
+				return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+			}
+		} else if detail.StatusCode < 400 {
+			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+		}
+	}
+	redactUpstream := s.resolveGroupRedactUpstreamErrors(ctx, &detail.OpsErrorLog, nil)
+	isSubsite := s.isUserSubsiteEndUser(ctx, userID) || (detail.UserSubsiteID != nil && *detail.UserSubsiteID > 0)
+	return ToUserErrorRequestDetailForAttempt(detail, attempt, redactUpstream, isSubsite)
+}
+
+func (s *OpsService) isUserSubsiteEndUser(ctx context.Context, userID int64) bool {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 {
+		return true
+	}
+	if s == nil || userID <= 0 {
+		return false
+	}
+	lookupErrored := false
+	if s.apiKeyService != nil {
+		if subsiteSvc := s.apiKeyService.SubsiteService(); subsiteSvc != nil {
+			sid, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+			if err == nil {
+				return sid != nil && *sid > 0
+			}
+			lookupErrored = true
+		}
+	}
+	if s.userRepo != nil {
+		u, err := s.userRepo.GetByID(ctx, userID)
+		if err == nil {
+			return u != nil && u.SubsiteID != nil && *u.SubsiteID > 0
+		}
+		return true
+	}
+	return lookupErrored
+}
+
+func (s *OpsService) resolveGroupRedactUpstreamErrors(ctx context.Context, e *OpsErrorLog, cache map[int64]bool) bool {
+	if e == nil {
+		return false
+	}
+	if e.GroupRedactUpstreamErrors != nil {
+		return *e.GroupRedactUpstreamErrors
+	}
+	if e.GroupID == nil || *e.GroupID <= 0 {
+		return false
+	}
+	gid := *e.GroupID
+	if cache != nil {
+		if cached, ok := cache[gid]; ok {
+			return cached
+		}
+	}
+	redact := true
+	if s != nil && s.apiKeyService != nil {
+		if group, err := s.apiKeyService.GetGroupByIDLite(ctx, gid); err == nil && group != nil {
+			redact = group.RedactUpstreamErrors
+		}
+	}
+	if cache != nil {
+		cache[gid] = redact
+	}
+	return redact
 }
 
 const (
