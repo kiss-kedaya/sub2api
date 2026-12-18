@@ -115,6 +115,7 @@ func shouldPreFilterThinkingBlocksForAccount(account *Account, mappedModel strin
 // ShouldRectifyThinkingSignatureError 判断是否应在 400 后触发 thinking 签名整流 retry。
 // 仅 anthropic-strict 触发；passback-required 路径的 400 一般不是签名缺失问题，
 // retry 任何 thinking 变形都不会修好，反而会破坏契约。unknown 同理保守不 retry。
+// Anthropic 平台账号另由 shouldRectifySignatureError 按平台强制保留上游 400。
 func ShouldRectifyThinkingSignatureError(modelID string) bool {
 	return ResolveThinkingProtocol(modelID) == ThinkingProtocolAnthropicStrict
 }

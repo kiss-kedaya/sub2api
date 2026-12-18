@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,24 @@ func TestShouldPreFilterThinkingBlocksForAccount_NeverFiltersAnthropicAccounts(t
 	require.True(t, shouldPreFilterThinkingBlocksForAccount(&Account{Platform: PlatformAntigravity, Type: AccountTypeOAuth}, "claude-sonnet-4-6"))
 	require.False(t, shouldPreFilterThinkingBlocksForAccount(&Account{Platform: "deepseek", Type: AccountTypeAPIKey}, "deepseek-v4-pro"))
 	require.True(t, shouldPreFilterThinkingBlocksForAccount(nil, "claude-sonnet-4-6"))
+}
+
+// Anthropic 平台账号的签名 400 不做降级重试，保持上游严格 400；非 Anthropic 平台保持原行为。
+func TestShouldRectifySignatureError_PreservesAnthropicPlatformAccounts(t *testing.T) {
+	sigErr := []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`)
+	svc := &GatewayService{}
+	for _, accType := range []string{
+		AccountTypeAPIKey,
+		AccountTypeOAuth,
+		AccountTypeSetupToken,
+		AccountTypeServiceAccount,
+		AccountTypeBedrock,
+	} {
+		acc := &Account{Platform: PlatformAnthropic, Type: accType}
+		require.False(t, svc.shouldRectifySignatureError(context.Background(), acc, sigErr, "claude-opus-4-6"),
+			"Anthropic %s account must not downgrade-retry a signature 400", accType)
+	}
+	require.True(t, svc.shouldRectifySignatureError(context.Background(),
+		&Account{Platform: PlatformAntigravity, Type: AccountTypeOAuth}, sigErr, "claude-opus-4-6"),
+		"non-Anthropic platform keeps the existing signature rectifier behavior")
 }

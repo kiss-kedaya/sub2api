@@ -110,8 +110,14 @@ func sseEventIndex(event map[string]any) (int, bool) {
 // mappedModel 用于按 thinking 协议族分流：passback-required (DeepSeek/Kimi/GLM 等) 上游
 // 的 400 不是签名缺失问题，retry 任何 thinking 变形都会破坏「原样回传」契约——直接透传
 // 错误给客户端。详见 thinking_protocol.go。
+//
+// Anthropic 平台账号保持官方签名校验语义：转发前不预过滤、400 后也不降级重试，
+// 空/缺失签名错误原样返回客户端。
 func (s *GatewayService) shouldRectifySignatureError(ctx context.Context, account *Account, respBody []byte, mappedModel string) bool {
 	if !ShouldRectifyThinkingSignatureError(mappedModel) {
+		return false
+	}
+	if account != nil && account.Platform == PlatformAnthropic {
 		return false
 	}
 	if account.Type == AccountTypeAPIKey {

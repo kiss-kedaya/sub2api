@@ -824,20 +824,20 @@ const defaultCCMaxTokens = 81920
 // sanitizeBedrockCCFields 处理 Claude Code 发送的 Bedrock 不兼容字段：
 //   - 移除 service_tier（Anthropic API 专有，Bedrock 不支持）
 //   - 移除 interface_geo（Anthropic API 专有，Bedrock 不支持）
-//   - 移除 context_management（Anthropic API 专有，Bedrock 不支持，CC v2.1.87+ 默认携带）
 //   - 无条件移除 fallbacks / fallback_credit_token（server-side refusal fallback，
 //     Anthropic 直连 beta API 专有；Bedrock Invoke 无对应 beta，永不支持）
 //   - 注入 max_tokens 默认值 81920（CC 可能省略，Bedrock 要求必须提供）
 //   - 注入 anthropic_version（CC 通过 HTTP 头发送，Bedrock 需要放在请求体中）
+//
+// context_management 由 ApplyBedrockCCCompat 在 beta token 解析后按能力维度处理
+// （见 sanitizeBedrockFieldsForBetaTokens），避免 compact/context-management beta
+// 已授权时误删。
 func sanitizeBedrockCCFields(body []byte) []byte {
 	if gjson.GetBytes(body, "service_tier").Exists() {
 		body, _ = sjson.DeleteBytes(body, "service_tier")
 	}
 	if gjson.GetBytes(body, "interface_geo").Exists() {
 		body, _ = sjson.DeleteBytes(body, "interface_geo")
-	}
-	if gjson.GetBytes(body, "context_management").Exists() {
-		body, _ = sjson.DeleteBytes(body, "context_management")
 	}
 	if gjson.GetBytes(body, "fallbacks").Exists() {
 		body, _ = sjson.DeleteBytes(body, "fallbacks")

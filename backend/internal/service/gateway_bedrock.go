@@ -29,9 +29,20 @@ func (s *GatewayService) ApplyBedrockCCCompat(c *gin.Context, body []byte, model
 	body = sanitizeBedrockThinking(body, model)
 	body = sanitizeBedrockToolUseIDs(body)
 	body = sanitizeBedrockCCBetaTokens(body, model)
+	// 先解析最终 beta tokens，再按能力维度决定 context_management 的保留/剥离，
+	// 与 Bedrock/直连/Vertex 路径的 beta 授权规则保持对称（compact-2026-01-12 或
+	// context-management-2025-06-27 存在时保留，缺失时剥离）。
+	betaHeader := c.GetHeader("anthropic-beta")
+	filtered := ResolveBedrockBetaTokens(betaHeader, body, model)
+	fieldBetaTokens := filtered
+	if account == nil || account.Platform != PlatformAnthropic {
+		// 非 Anthropic 平台保持既有行为：不把 context_management 透传给其他协议上游。
+		fieldBetaTokens = nil
+	}
+	body = sanitizeBedrockFieldsForBetaTokens(body, fieldBetaTokens)
 	// 过滤 HTTP header 中的 anthropic-beta，只保留 Bedrock 支持的 token
-	if betaHeader := c.GetHeader("anthropic-beta"); betaHeader != "" {
-		if filtered := ResolveBedrockBetaTokens(betaHeader, body, model); len(filtered) > 0 {
+	if betaHeader != "" {
+		if len(filtered) > 0 {
 			c.Request.Header.Set("anthropic-beta", strings.Join(filtered, ", "))
 		} else {
 			c.Request.Header.Del("anthropic-beta")

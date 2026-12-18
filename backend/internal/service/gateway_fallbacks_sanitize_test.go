@@ -290,7 +290,8 @@ func TestSanitizeBedrockCCFields_StripsFallbacksUnconditionally(t *testing.T) {
 
 	assert.False(t, gjson.GetBytes(result, "fallbacks").Exists())
 	assert.False(t, gjson.GetBytes(result, "fallback_credit_token").Exists())
-	assert.False(t, gjson.GetBytes(result, "context_management").Exists())
+	assert.True(t, gjson.GetBytes(result, "context_management").Exists(),
+		"context_management 由 ApplyBedrockCCCompat 按 beta tokens 能力维度处理")
 	assert.True(t, gjson.GetBytes(result, "messages").Exists())
 
 }
