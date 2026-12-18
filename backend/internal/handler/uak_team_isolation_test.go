@@ -141,14 +141,15 @@ func TestUAK_TeamIsolationAcrossAllUsageTrafficAndErrorEndpoints(t *testing.T) {
 		details: map[int64]*service.OpsErrorLogDetail{
 			55: {
 				OpsErrorLog: service.OpsErrorLog{
-					ID:        55,
-					CreatedAt: now,
-					UserID:    &uid,
-					APIKeyID:  &teamKeyID,
-					Platform:  service.PlatformOpenAI,
-					Model:     "gpt-5",
-					Phase:     "upstream",
-					Type:      "upstream_error",
+					ID:         55,
+					CreatedAt:  now,
+					UserID:     &uid,
+					APIKeyID:   &teamKeyID,
+					Platform:   service.PlatformOpenAI,
+					Model:      "gpt-5",
+					StatusCode: http.StatusBadGateway,
+					Phase:      "upstream",
+					Type:       "upstream_error",
 				},
 				ErrorBody: `{"error":"boom"}`,
 			},

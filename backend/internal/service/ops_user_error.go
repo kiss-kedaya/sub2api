@@ -383,11 +383,14 @@ func buildUserErrorAttempts(
 	events := parseUserErrorUpstreamEvents(upstreamErrorsJSON)
 	if len(events) == 0 {
 		isUpstreamPhase := isOpsUpstreamErrorPhase(e.Phase)
+		forceShieldUnavailable := strings.EqualFold(strings.TrimSpace(e.Phase), string(GatewayFailureStageAccountAuth))
 		status, shielded, msg, body := sanitizeUserErrorAttemptPayload(
 			e.StatusCode,
 			e.Message,
 			finalErrorBody,
 			isUpstreamPhase,
+			forceShieldUnavailable,
+			false,
 			redactUpstream,
 			isSubsiteUser,
 		)
@@ -422,6 +425,10 @@ func buildUserErrorAttempts(
 
 	for i, ev := range events {
 		isFinalEvent := !appendFinalGateway && i == len(events)-1
+		isAccountAuth := strings.EqualFold(strings.TrimSpace(ev.Stage), string(GatewayFailureStageAccountAuth))
+		parentShieldedUnavailable := isFinalEvent && isParentFinalErrorShieldedUnavailable(e, ev)
+		parentShieldedBudget := isFinalEvent && isParentFinalErrorShieldedBudget(e)
+
 		rawStatus := resolveUpstreamAttemptStatus(ev, e, isFinalEvent)
 		rawBody := selectAttemptRawBody(ev, finalErrorBody, isFinalEvent)
 		rawMsg := selectAttemptRawMessage(ev, rawBody, rawStatus, e, isFinalEvent)
@@ -431,6 +438,8 @@ func buildUserErrorAttempts(
 			rawMsg,
 			rawBody,
 			true,
+			isAccountAuth || parentShieldedUnavailable,
+			parentShieldedBudget,
 			redactUpstream,
 			isSubsiteUser,
 		)
@@ -491,6 +500,8 @@ func buildUserErrorAttempts(
 			e.Message,
 			finalErrorBody,
 			isUpstreamPhase,
+			strings.EqualFold(strings.TrimSpace(e.Phase), string(GatewayFailureStageAccountAuth)),
+			false,
 			redactUpstream,
 			isSubsiteUser,
 		)
@@ -548,6 +559,9 @@ func isFinalErrorDistinctFromLastEvent(e *OpsErrorLog, last *OpsUpstreamErrorEve
 		}
 		return true
 	case "request":
+		if e.Type == "cyber_policy" {
+			return true
+		}
 		if last.UpstreamStatusCode > 0 && finalStatus == last.UpstreamStatusCode {
 			return false
 		}
@@ -557,7 +571,37 @@ func isFinalErrorDistinctFromLastEvent(e *OpsErrorLog, last *OpsUpstreamErrorEve
 	}
 }
 
+func isParentFinalErrorShieldedUnavailable(e *OpsErrorLog, ev *OpsUpstreamErrorEvent) bool {
+	if e == nil {
+		return false
+	}
+	parentMsg := strings.TrimSpace(e.Message)
+	if IsUpstreamFinancialError(effectiveFinalClientStatus(e), []byte(parentMsg)) {
+		return true
+	}
+	if !strings.EqualFold(parentMsg, UpstreamUnavailableMessage) {
+		return false
+	}
+	// Parent already carries the gateway's shielded UpstreamUnavailableMessage.
+	// Keep list and detail consistent when the event body/detail is absent or the
+	// parent client status was rewritten to 502 from a non-502 upstream error.
+	if effectiveFinalClientStatus(e) == http.StatusBadGateway || e.StatusCode == http.StatusBadGateway {
+		return true
+	}
+	return ev != nil && strings.TrimSpace(ev.UpstreamResponseBody) == "" && strings.TrimSpace(ev.Detail) == ""
+}
+
+func isParentFinalErrorShieldedBudget(e *OpsErrorLog) bool {
+	if e == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(e.Message), UpstreamRequestBodyBudgetClientMessage)
+}
+
 func resolveUpstreamAttemptStatus(ev *OpsUpstreamErrorEvent, e *OpsErrorLog, isFinalEvent bool) int {
+	if ev != nil && strings.EqualFold(strings.TrimSpace(ev.Stage), string(GatewayFailureStageAccountAuth)) {
+		return http.StatusBadGateway
+	}
 	if ev != nil && ev.UpstreamStatusCode > 0 {
 		return ev.UpstreamStatusCode
 	}
@@ -568,7 +612,6 @@ func resolveUpstreamAttemptStatus(ev *OpsUpstreamErrorEvent, e *OpsErrorLog, isF
 		kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 		reason := strings.ToLower(strings.TrimSpace(ev.Reason))
 		if kind == "request_error" ||
-			ev.Stage == string(GatewayFailureStageAccountAuth) ||
 			strings.Contains(kind, "network") ||
 			strings.Contains(reason, "timeout") {
 			return http.StatusBadGateway
@@ -605,7 +648,12 @@ func selectAttemptRawMessage(ev *OpsUpstreamErrorEvent, rawBody string, status i
 		if extracted := strings.TrimSpace(extractUpstreamErrorMessage([]byte(rawBody))); extracted != "" {
 			return extracted
 		}
-		if !strings.HasPrefix(rawBody, "{") && !strings.HasPrefix(rawBody, "[") && !strings.HasPrefix(rawBody, "<") {
+		if !bodyHasSSEFraming([]byte(rawBody)) &&
+			!strings.HasPrefix(rawBody, "data:") &&
+			!strings.HasPrefix(rawBody, "event:") &&
+			!strings.HasPrefix(rawBody, "{") &&
+			!strings.HasPrefix(rawBody, "[") &&
+			!strings.HasPrefix(rawBody, "<") {
 			return rawBody
 		}
 	}
@@ -656,6 +704,8 @@ func sanitizeUserErrorAttemptPayload(
 	rawMsg string,
 	rawBody string,
 	isUpstreamAttempt bool,
+	forceShieldUnavailable bool,
+	forceShieldBudget bool,
 	redactUpstream bool,
 	isSubsiteUser bool,
 ) (outStatus int, shielded bool, outMsg string, outBody string) {
@@ -664,12 +714,13 @@ func sanitizeUserErrorAttemptPayload(
 	trimmedBody := strings.TrimSpace(rawBody)
 
 	if isUpstreamAttempt {
-		// Always shield supplier billing/credit/quota diagnostics regardless of group toggle.
-		if IsUpstreamFinancialError(status, []byte(trimmedBody)) || IsUpstreamFinancialError(status, []byte(trimmedMsg)) {
+		// Always shield account-auth failures and supplier billing/credit/quota
+		// diagnostics regardless of group toggle.
+		if forceShieldUnavailable || IsUpstreamFinancialError(status, []byte(trimmedBody)) || IsUpstreamFinancialError(status, []byte(trimmedMsg)) {
 			outStatus = http.StatusBadGateway
 			shielded = true
 			outMsg = UpstreamUnavailableMessage
-			if trimmedBody != "" {
+			if trimmedBody != "" || trimmedMsg != "" {
 				outBody = buildRedactedJSONErrorBody(outStatus, outMsg)
 			}
 			if isSubsiteUser {
@@ -678,11 +729,11 @@ func sanitizeUserErrorAttemptPayload(
 			}
 			return outStatus, shielded, outMsg, outBody
 		}
-		if IsUpstreamRequestBodyBudgetExhausted([]byte(trimmedBody)) || IsUpstreamRequestBodyBudgetExhausted([]byte(trimmedMsg)) {
+		if forceShieldBudget || IsUpstreamRequestBodyBudgetExhausted([]byte(trimmedBody)) || IsUpstreamRequestBodyBudgetExhausted([]byte(trimmedMsg)) {
 			outStatus = http.StatusServiceUnavailable
 			shielded = true
 			outMsg = UpstreamRequestBodyBudgetClientMessage
-			if trimmedBody != "" {
+			if trimmedBody != "" || trimmedMsg != "" {
 				outBody = buildRedactedJSONErrorBody(outStatus, outMsg)
 			}
 			if isSubsiteUser {
@@ -719,7 +770,13 @@ func sanitizeUserErrorAttemptPayload(
 			bodyBytes = stripDistributedErrorBodyJSONFields(bodyBytes)
 		}
 		bodyBytes = stripUserForbiddenErrorBodyJSONFields(bodyBytes)
-		outBody = string(sanitizeClientUpstreamErrorBody(outStatus, bodyBytes))
+		// Unconditionally redact JSON and SSE frames regardless of outStatus
+		// (e.g. HTTP 200 cyber_policy error bodies must still be scrubbed).
+		if bodyHasSSEFraming(bodyBytes) {
+			outBody = clientprivacy.ErrorSSEWithStatus(string(bodyBytes), outStatus)
+		} else {
+			outBody = string(clientprivacy.JSONWithStatus(bodyBytes, outStatus))
+		}
 	}
 	if isSubsiteUser {
 		outMsg = SanitizeSubsiteErrorMessage(outMsg)
@@ -793,42 +850,7 @@ func isUserForbiddenErrorBodyKey(key string) bool {
 }
 
 func stripUserForbiddenErrorBodyJSONFields(raw []byte) []byte {
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return raw
-	}
-	if !stripUserForbiddenJSONValue(decoded) {
-		return raw
-	}
-	encoded, err := json.Marshal(decoded)
-	if err != nil {
-		return raw
-	}
-	return encoded
-}
-
-func stripUserForbiddenJSONValue(v any) bool {
-	changed := false
-	switch typed := v.(type) {
-	case map[string]any:
-		for k, child := range typed {
-			if isUserForbiddenErrorBodyKey(k) {
-				delete(typed, k)
-				changed = true
-				continue
-			}
-			if stripUserForbiddenJSONValue(child) {
-				changed = true
-			}
-		}
-	case []any:
-		for _, child := range typed {
-			if stripUserForbiddenJSONValue(child) {
-				changed = true
-			}
-		}
-	}
-	return changed
+	return stripErrorBodyJSONFieldsByKey(raw, isUserForbiddenErrorBodyKey)
 }
 
 // subsiteMainBrandTokenRe catches bare main-site / sister-site brand and domain
@@ -884,11 +906,15 @@ func isDistributedForbiddenErrorBodyKey(key string) bool {
 		"upstream_model",
 		"network_error_type",
 		"upstream_endpoint",
+		"upstream_url",
 		"upstream_error_message",
 		"upstream_error_detail",
 		"upstream_errors",
 		"account_id",
 		"account_name",
+		"proxy_id",
+		"proxy_name",
+		"reported_headers",
 		"api_key_prefix":
 		return true
 	default:
@@ -896,12 +922,16 @@ func isDistributedForbiddenErrorBodyKey(key string) bool {
 	}
 }
 
-func stripDistributedJSONBytes(raw []byte) ([]byte, bool) {
+func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
+	return stripErrorBodyJSONFieldsByKey(raw, isDistributedForbiddenErrorBodyKey)
+}
+
+func stripJSONBytesByKey(raw []byte, isForbidden func(string) bool) ([]byte, bool) {
 	var decoded any
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return raw, false
 	}
-	if !stripDistributedJSONValue(decoded) {
+	if !stripJSONValueByKey(decoded, isForbidden) {
 		return raw, false
 	}
 	encoded, err := json.Marshal(decoded)
@@ -911,8 +941,8 @@ func stripDistributedJSONBytes(raw []byte) ([]byte, bool) {
 	return encoded, true
 }
 
-func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
-	if stripped, ok := stripDistributedJSONBytes(raw); ok {
+func stripErrorBodyJSONFieldsByKey(raw []byte, isForbidden func(string) bool) []byte {
+	if stripped, ok := stripJSONBytesByKey(raw, isForbidden); ok {
 		return stripped
 	}
 	// Handle SSE error bodies whose JSON payload lives in "data: ..." frames
@@ -938,7 +968,7 @@ func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
 			j++
 		}
 		eventLines := lines[i:j]
-		eventOut, eventChanged := stripDistributedSSEEventLines(eventLines)
+		eventOut, eventChanged := stripSSEEventLinesByKey(eventLines, isForbidden)
 		if eventChanged {
 			out = append(out, eventOut...)
 			changed = true
@@ -953,7 +983,7 @@ func stripDistributedErrorBodyJSONFields(raw []byte) []byte {
 	return []byte(strings.Join(out, "\n"))
 }
 
-func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
+func stripSSEEventLinesByKey(eventLines []string, isForbidden func(string) bool) ([]string, bool) {
 	dataIndices := make([]int, 0, 1)
 	payloads := make([]string, 0, 1)
 	hasCR := false
@@ -977,7 +1007,7 @@ func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
 
 	// Single data: line in this SSE event.
 	if len(dataIndices) == 1 {
-		stripped, ok := stripDistributedJSONBytes([]byte(payloads[0]))
+		stripped, ok := stripJSONBytesByKey([]byte(payloads[0]), isForbidden)
 		if !ok {
 			return eventLines, false
 		}
@@ -996,7 +1026,7 @@ func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
 	joined := strings.Join(payloads, "\n")
 	var joinedDoc any
 	if json.Unmarshal([]byte(joined), &joinedDoc) == nil {
-		if !stripDistributedJSONValue(joinedDoc) {
+		if !stripJSONValueByKey(joinedDoc, isForbidden) {
 			return eventLines, false
 		}
 		enc, err := json.Marshal(joinedDoc)
@@ -1032,7 +1062,7 @@ func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
 	out := append([]string(nil), eventLines...)
 	anyChanged := false
 	for k, idx := range dataIndices {
-		stripped, ok := stripDistributedJSONBytes([]byte(payloads[k]))
+		stripped, ok := stripJSONBytesByKey([]byte(payloads[k]), isForbidden)
 		if !ok {
 			continue
 		}
@@ -1046,23 +1076,23 @@ func stripDistributedSSEEventLines(eventLines []string) ([]string, bool) {
 	return out, anyChanged
 }
 
-func stripDistributedJSONValue(v any) bool {
+func stripJSONValueByKey(v any, isForbidden func(string) bool) bool {
 	changed := false
 	switch typed := v.(type) {
 	case map[string]any:
 		for k, child := range typed {
-			if isDistributedForbiddenErrorBodyKey(k) {
+			if isForbidden(k) {
 				delete(typed, k)
 				changed = true
 				continue
 			}
-			if stripDistributedJSONValue(child) {
+			if stripJSONValueByKey(child, isForbidden) {
 				changed = true
 			}
 		}
 	case []any:
 		for _, child := range typed {
-			if stripDistributedJSONValue(child) {
+			if stripJSONValueByKey(child, isForbidden) {
 				changed = true
 			}
 		}

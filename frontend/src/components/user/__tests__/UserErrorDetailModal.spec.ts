@@ -211,4 +211,21 @@ describe('user error detail requests', () => {
     expect(wrapper.find('[data-testid="detail-duration"]').text()).toBe('1.0s')
     expect(wrapper.get('pre').text()).toBe('status_code=400, invalid request')
   })
+
+  it('resets loading immediately when closed while a fetch is still in flight', async () => {
+    const pending = deferred()
+    getDetail.mockReturnValueOnce(pending.promise)
+    const wrapper = await open()
+    expect(wrapper.find('.animate-spin').exists()).toBe(true)
+
+    // Close modal before the request settles.
+    await wrapper.setProps({ show: false })
+    pending.resolve(detail('late-model'))
+    await flushPromises()
+
+    // Reopen with errorId=null so no new fetch starts: loading must not stay stuck true.
+    await wrapper.setProps({ show: true, errorId: null })
+    expect(wrapper.find('.animate-spin').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('late-model')
+  })
 })

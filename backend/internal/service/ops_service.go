@@ -835,31 +835,51 @@ func (s *OpsService) GetUserErrorRequestDetailForAttempt(ctx context.Context, us
 			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
 		}
 	}
+	// Mirror GetSubsiteErrorLogDetail: block count_tokens probe rows and recovered
+	// HTTP 200 rows (except cyber_policy) so ?attempt= cannot peek at hidden
+	// failover attempts of requests that ultimately succeeded.
+	if detail.IsCountTokens {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	if detail.Type != "cyber_policy" {
+		if detail.ClientStatusCode != nil {
+			if *detail.ClientStatusCode < 400 {
+				return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+			}
+		} else if detail.StatusCode < 400 {
+			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+		}
+	}
 	redactUpstream := s.resolveGroupRedactUpstreamErrors(ctx, &detail.OpsErrorLog, nil)
 	isSubsite := s.isUserSubsiteEndUser(ctx, userID) || (detail.UserSubsiteID != nil && *detail.UserSubsiteID > 0)
 	return ToUserErrorRequestDetailForAttempt(detail, attempt, redactUpstream, isSubsite)
 }
 
 func (s *OpsService) isUserSubsiteEndUser(ctx context.Context, userID int64) bool {
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 {
 		return true
 	}
 	if s == nil || userID <= 0 {
 		return false
 	}
+	lookupErrored := false
 	if s.apiKeyService != nil {
 		if subsiteSvc := s.apiKeyService.SubsiteService(); subsiteSvc != nil {
-			if sid, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID); err == nil && sid != nil && *sid > 0 {
-				return true
+			sid, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+			if err == nil {
+				return sid != nil && *sid > 0
 			}
+			lookupErrored = true
 		}
 	}
 	if s.userRepo != nil {
-		if u, err := s.userRepo.GetByID(ctx, userID); err == nil && u != nil && u.SubsiteID != nil && *u.SubsiteID > 0 {
-			return true
+		u, err := s.userRepo.GetByID(ctx, userID)
+		if err == nil {
+			return u != nil && u.SubsiteID != nil && *u.SubsiteID > 0
 		}
+		return true
 	}
-	return false
+	return lookupErrored
 }
 
 func (s *OpsService) resolveGroupRedactUpstreamErrors(ctx context.Context, e *OpsErrorLog, cache map[int64]bool) bool {
@@ -878,15 +898,11 @@ func (s *OpsService) resolveGroupRedactUpstreamErrors(ctx context.Context, e *Op
 			return cached
 		}
 	}
-	if s == nil || s.apiKeyService == nil {
-		return false
-	}
-	group, err := s.apiKeyService.GetGroupByIDLite(ctx, gid)
-	var redact bool
-	if err != nil {
-		redact = DefaultRedactUpstreamErrorsForPlatform(e.Platform)
-	} else if group != nil {
-		redact = group.RedactUpstreamErrors
+	redact := true
+	if s != nil && s.apiKeyService != nil {
+		if group, err := s.apiKeyService.GetGroupByIDLite(ctx, gid); err == nil && group != nil {
+			redact = group.RedactUpstreamErrors
+		}
 	}
 	if cache != nil {
 		cache[gid] = redact

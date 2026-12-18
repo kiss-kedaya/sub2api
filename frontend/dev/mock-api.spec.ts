@@ -2282,6 +2282,9 @@ describe('local custom usage fixtures', () => {
     expect(d2.attempt_index).toBe(2)
     expect(d2.error_body).toContain('invalid request')
 
+    expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=101'))).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
     expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=999'))).toThrow(
       expect.objectContaining({ status: 404 }),
     )

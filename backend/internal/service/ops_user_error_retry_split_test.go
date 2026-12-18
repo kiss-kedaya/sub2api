@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -530,4 +531,398 @@ func TestOpsService_ListAndDetailHonorGroupRedactionAndSubsiteContext(t *testing
 	require.NotContains(t, d2.Message, "kedaya.ai")
 	require.NotContains(t, d2.ErrorBody, "kedaya.ai")
 	require.NotContains(t, d2.ErrorBody, "upstream_request_id")
+}
+
+type stubUserErrSplitSubsiteRepo struct {
+	SubsiteRepository
+	subsiteID *int64
+	err       error
+	calls     int
+}
+
+func (s *stubUserErrSplitSubsiteRepo) GetUserSubsiteID(_ context.Context, _ int64) (*int64, error) {
+	s.calls++
+	return s.subsiteID, s.err
+}
+
+type stubUserErrSplitUserRepo struct {
+	UserRepository
+	user  *User
+	err   error
+	calls int
+}
+
+func (s *stubUserErrSplitUserRepo) GetByID(_ context.Context, _ int64) (*User, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.user, nil
+}
+
+func TestOpsService_ResolveGroupRedactUpstreamErrorsFailClosed(t *testing.T) {
+	gid := int64(88)
+	redactFalse := false
+	redactTrue := true
+
+	// 1. Pre-loaded GroupRedactUpstreamErrors wins (even for soft-deleted group with nil apiKeyService).
+	svcNoAPIKey := &OpsService{}
+	require.True(t, svcNoAPIKey.resolveGroupRedactUpstreamErrors(context.Background(), &OpsErrorLog{
+		GroupID:                   &gid,
+		GroupRedactUpstreamErrors: &redactTrue,
+	}, nil))
+	require.False(t, svcNoAPIKey.resolveGroupRedactUpstreamErrors(context.Background(), &OpsErrorLog{
+		GroupID:                   &gid,
+		GroupRedactUpstreamErrors: &redactFalse,
+	}, nil))
+
+	// 2. GroupID > 0 with nil apiKeyService fails closed (true).
+	require.True(t, svcNoAPIKey.resolveGroupRedactUpstreamErrors(context.Background(), &OpsErrorLog{
+		GroupID:  &gid,
+		Platform: PlatformAnthropic,
+	}, nil))
+
+	// 3. GroupID > 0 when GetGroupByIDLite fails (deleted group / DB error) fails closed (true).
+	svcMissingGroup := &OpsService{
+		apiKeyService: &APIKeyService{groupRepo: &stubUserErrSplitGroupRepo{groups: map[int64]*Group{}}},
+	}
+	require.True(t, svcMissingGroup.resolveGroupRedactUpstreamErrors(context.Background(), &OpsErrorLog{
+		GroupID:  &gid,
+		Platform: PlatformAnthropic,
+	}, nil))
+
+	// 4. GroupID == nil stays false (preserves groupless legacy behavior).
+	require.False(t, svcNoAPIKey.resolveGroupRedactUpstreamErrors(context.Background(), &OpsErrorLog{
+		GroupID:  nil,
+		Platform: PlatformOpenAI,
+	}, nil))
+}
+
+func TestOpsService_IsUserSubsiteEndUserNegativeCacheAndFailClosed(t *testing.T) {
+	// 1. Suspended/inactive subsite tenant (ID > 0) still treated as subsite end user.
+	suspendedCtx := WithSubsiteTenant(context.Background(), &SubsiteTenant{ID: 77, Status: SubsiteStatusSuspended})
+	require.True(t, (&OpsService{}).isUserSubsiteEndUser(suspendedCtx, 42))
+
+	// 2. Valid negative cache hit (nil, nil) from SubsiteService returns false WITHOUT touching userRepo.
+	subRepoNeg := &stubUserErrSplitSubsiteRepo{subsiteID: nil, err: nil}
+	userRepo := &stubUserErrSplitUserRepo{user: &User{ID: 42}}
+	svcNeg := &OpsService{
+		apiKeyService: &APIKeyService{subsiteService: &SubsiteService{repo: subRepoNeg}},
+		userRepo:      userRepo,
+	}
+	require.False(t, svcNeg.isUserSubsiteEndUser(context.Background(), 42))
+	require.Equal(t, 1, subRepoNeg.calls)
+	require.Equal(t, 0, userRepo.calls, "negative cache hit must not fall through to userRepo.GetByID")
+
+	// 3. Cached lookup error falls back to userRepo; if userRepo also errors, fails closed (true).
+	subRepoErr := &stubUserErrSplitSubsiteRepo{err: errors.New("redis/db error")}
+	userRepoErr := &stubUserErrSplitUserRepo{err: errors.New("db error")}
+	svcBothErr := &OpsService{
+		apiKeyService: &APIKeyService{subsiteService: &SubsiteService{repo: subRepoErr}},
+		userRepo:      userRepoErr,
+	}
+	require.True(t, svcBothErr.isUserSubsiteEndUser(context.Background(), 42))
+	require.Equal(t, 1, userRepoErr.calls)
+
+	// 4. Cached lookup error with nil userRepo fails closed (true).
+	svcSubErrOnly := &OpsService{
+		apiKeyService: &APIKeyService{subsiteService: &SubsiteService{repo: &stubUserErrSplitSubsiteRepo{err: errors.New("boom")}}},
+	}
+	require.True(t, svcSubErrOnly.isUserSubsiteEndUser(context.Background(), 42))
+
+	// 5. userRepo error when subsiteService is nil fails closed (true).
+	svcUserErrOnly := &OpsService{
+		userRepo: &stubUserErrSplitUserRepo{err: errors.New("db unavailable")},
+	}
+	require.True(t, svcUserErrOnly.isUserSubsiteEndUser(context.Background(), 42))
+}
+
+func TestOpsService_GetUserErrorRequestDetailBlocksCountTokensAndRecovered200(t *testing.T) {
+	uid := int64(42)
+	status200 := http.StatusOK
+	status502 := http.StatusBadGateway
+	now := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+	hiddenFailover, err := json.Marshal([]*OpsUpstreamErrorEvent{{
+		AtUnixMs:             now.UnixMilli(),
+		UpstreamStatusCode:   http.StatusTooManyRequests,
+		Kind:                 "failover",
+		Message:              "hidden failover attempt",
+		UpstreamResponseBody: `{"error":{"message":"hidden failover attempt"}}`,
+	}})
+	require.NoError(t, err)
+
+	// 1. IsCountTokens row blocked with 404 even on ?attempt=1.
+	svcCountTokens := &OpsService{
+		opsRepo: &stubUserErrSplitOpsRepo{
+			detail: &OpsErrorLogDetail{
+				OpsErrorLog: OpsErrorLog{
+					ID:         1101,
+					UserID:     &uid,
+					StatusCode: http.StatusBadRequest,
+					Phase:      "upstream",
+				},
+				ClientStatusCode: &status502,
+				IsCountTokens:    true,
+				UpstreamErrors:   string(hiddenFailover),
+			},
+		},
+	}
+	got, err := svcCountTokens.GetUserErrorRequestDetailForAttempt(context.Background(), uid, 1101, 1, false)
+	require.Nil(t, got)
+	require.True(t, infraerrors.IsNotFound(err))
+
+	// 2. Recovered HTTP 200 row blocked with 404 on both attempt=0 and attempt=1.
+	svcRecovered := &OpsService{
+		opsRepo: &stubUserErrSplitOpsRepo{
+			detail: &OpsErrorLogDetail{
+				OpsErrorLog: OpsErrorLog{
+					ID:         1102,
+					UserID:     &uid,
+					StatusCode: http.StatusBadGateway,
+					Phase:      "upstream",
+					Type:       "upstream_error",
+				},
+				ClientStatusCode: &status200,
+				UpstreamErrors:   string(hiddenFailover),
+			},
+		},
+	}
+	for _, attempt := range []int{0, 1} {
+		got, err = svcRecovered.GetUserErrorRequestDetailForAttempt(context.Background(), uid, 1102, attempt, false)
+		require.Nil(t, got, "attempt=%d", attempt)
+		require.True(t, infraerrors.IsNotFound(err), "attempt=%d", attempt)
+	}
+
+	// 3. cyber_policy HTTP 200 row remains allowed AND body is unconditionally redacted.
+	svcCyber := &OpsService{
+		opsRepo: &stubUserErrSplitOpsRepo{
+			detail: &OpsErrorLogDetail{
+				OpsErrorLog: OpsErrorLog{
+					ID:         1103,
+					UserID:     &uid,
+					StatusCode: http.StatusOK,
+					Phase:      "request",
+					Type:       "cyber_policy",
+					Message:    "Blocked by safety policy at https://private-relay.example.invalid/v1",
+				},
+				ClientStatusCode: &status200,
+				ErrorBody:        `{"policy":"blocked","url":"https://private-relay.example.invalid/v1","reported_headers":{"x-internal":"secret"}}`,
+			},
+		},
+	}
+	cyberDetail, err := svcCyber.GetUserErrorRequestDetailForAttempt(context.Background(), uid, 1103, 0, false)
+	require.NoError(t, err)
+	require.NotNil(t, cyberDetail)
+	require.Equal(t, "cyber", cyberDetail.Category)
+	require.NotContains(t, cyberDetail.Message, "private-relay.example.invalid")
+	require.NotContains(t, cyberDetail.ErrorBody, "private-relay.example.invalid")
+	require.NotContains(t, cyberDetail.ErrorBody, "reported_headers")
+}
+
+func TestUserErrorRetrySplit_SSEForbiddenKeyStrippingAndCyberPolicy200AfterRetry(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+	sseBody := "event: error\n" +
+		`data: {"type":"error","error":{"message":"failed via https://private-relay.example.invalid/v1"},"reported_headers":{"x-a":"secret-hdr"},"api_key_prefix":"pk-1234","provider_error_code":"prov_x","network_error_type":"dial_timeout","proxy_id":9,"proxy_name":"hk-proxy","upstream_url":"https://relay-host.invalid","upstream_request_id":"up-sse-99"}` + "\n\n"
+
+	// Non-subsite SSE error body strips all user-forbidden keys & private URLs even on status=200.
+	status200 := http.StatusOK
+	cyberEvents, err := json.Marshal([]*OpsUpstreamErrorEvent{{
+		AtUnixMs:             t0.UnixMilli(),
+		UpstreamStatusCode:   http.StatusTooManyRequests,
+		Kind:                 "failover",
+		Message:              "rate limit exceeded",
+		UpstreamResponseBody: sseBody,
+	}})
+	require.NoError(t, err)
+
+	cyberLog := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{
+			ID:               1201,
+			CreatedAt:        t0.Add(300 * time.Millisecond),
+			Phase:            "request",
+			Type:             "cyber_policy",
+			StatusCode:       http.StatusOK,
+			ClientStatusCode: &status200,
+			RequestID:        "req_cyber_1201",
+			Message:          "Blocked by safety policy",
+			UpstreamErrors:   string(cyberEvents),
+		},
+		ClientStatusCode: &status200,
+		ErrorBody:        sseBody,
+		UpstreamErrors:   string(cyberEvents),
+	}
+
+	// P2 #6: cyber_policy HTTP 200 final error after upstream 429 retry expands to 2 attempts.
+	expanded := ExpandUserErrorRequestsOrdered(&cyberLog.OpsErrorLog, false, false, true)
+	require.Len(t, expanded, 2)
+	require.Equal(t, http.StatusTooManyRequests, expanded[0].StatusCode)
+	require.Equal(t, "rate_limit", expanded[0].Category)
+	require.Equal(t, http.StatusOK, expanded[1].StatusCode)
+	require.Equal(t, "cyber", expanded[1].Category)
+
+	// P1 #4: SSE forbidden keys & private URLs stripped for both attempt 1 (429) and attempt 2 (200 cyber_policy).
+	for _, attempt := range []int{1, 2} {
+		d, err := ToUserErrorRequestDetailForAttempt(cyberLog, attempt, false, false)
+		require.NoError(t, err)
+		for _, forbidden := range []string{
+			"reported_headers", "secret-hdr",
+			"api_key_prefix", "pk-1234",
+			"provider_error_code", "prov_x",
+			"network_error_type", "dial_timeout",
+			"proxy_id", "proxy_name", "hk-proxy",
+			"upstream_url", "relay-host.invalid",
+			"private-relay.example.invalid",
+		} {
+			require.NotContains(t, d.ErrorBody, forbidden, "attempt=%d leaked %q", attempt, forbidden)
+		}
+	}
+
+	// Subsite distributed sanitizer also strips proxy_id/proxy_name/upstream_url/reported_headers in SSE.
+	subSanitized := SanitizeSubsiteErrorBody(sseBody)
+	for _, forbidden := range []string{
+		"reported_headers", "proxy_id", "proxy_name", "upstream_url", "upstream_request_id", "up-sse-99",
+	} {
+		require.NotContains(t, subSanitized, forbidden)
+	}
+
+	// CodeRabbit addendum: raw SSE frames without extractable error.message must NEVER become summary message.
+	sseNoMsgEvents, err := json.Marshal([]*OpsUpstreamErrorEvent{{
+		AtUnixMs:             t0.UnixMilli(),
+		UpstreamStatusCode:   http.StatusTooManyRequests,
+		Kind:                 "failover",
+		Message:              "",
+		UpstreamResponseBody: "event: error\ndata: {\"type\":\"error\",\"provider_error_code\":\"secret_prov_code\"}\n\n",
+	}})
+	require.NoError(t, err)
+	sseNoMsgRows := ExpandUserErrorRequests(&OpsErrorLog{
+		ID:             1202,
+		CreatedAt:      t0,
+		Phase:          "upstream",
+		StatusCode:     http.StatusTooManyRequests,
+		UpstreamErrors: string(sseNoMsgEvents),
+	}, false, false)
+	require.Len(t, sseNoMsgRows, 1)
+	require.Equal(t, http.StatusText(http.StatusTooManyRequests), sseNoMsgRows[0].Message)
+	require.NotContains(t, sseNoMsgRows[0].Message, "data:")
+	require.NotContains(t, sseNoMsgRows[0].Message, "secret_prov_code")
+}
+
+func TestUserErrorRetrySplit_AccountAuthShieldedTo502AndFinancialParity(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+
+	// P1 #5: account_auth stage event with raw 401/403 is always shielded to 502 + UpstreamUnavailableMessage.
+	authEvents, err := json.Marshal([]*OpsUpstreamErrorEvent{
+		{
+			AtUnixMs:             t0.UnixMilli(),
+			Stage:                string(GatewayFailureStageAccountAuth),
+			UpstreamStatusCode:   http.StatusUnauthorized,
+			Kind:                 "http_error",
+			Message:              "OAuth token refresh failed: invalid_grant",
+			UpstreamResponseBody: `{"error":"invalid_grant","error_description":"refresh token revoked"}`,
+		},
+		{
+			AtUnixMs:             t0.Add(250 * time.Millisecond).UnixMilli(),
+			Stage:                string(GatewayFailureStageAccountAuth),
+			UpstreamStatusCode:   http.StatusForbidden,
+			Kind:                 "http_error",
+			Message:              "upstream credential forbidden",
+			UpstreamResponseBody: `{"error":"access_denied"}`,
+		},
+	})
+	require.NoError(t, err)
+
+	authDetail := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{
+			ID:             1301,
+			CreatedAt:      t0.Add(250 * time.Millisecond),
+			Phase:          "account_auth",
+			StatusCode:     http.StatusBadGateway,
+			RequestID:      "req_auth_1301",
+			UpstreamErrors: string(authEvents),
+		},
+		UpstreamErrors: string(authEvents),
+	}
+
+	authList := ExpandUserErrorRequestsOrdered(&authDetail.OpsErrorLog, false, false, true)
+	require.Len(t, authList, 2)
+	for i, row := range authList {
+		require.Equal(t, http.StatusBadGateway, row.StatusCode, "idx=%d", i)
+		require.Equal(t, "upstream", row.Category, "idx=%d", i)
+		require.Equal(t, UpstreamUnavailableMessage, row.Message, "idx=%d", i)
+		require.NotContains(t, row.Message, "invalid_grant")
+	}
+
+	for _, attempt := range []int{1, 2} {
+		d, err := ToUserErrorRequestDetailForAttempt(authDetail, attempt, false, false)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadGateway, d.StatusCode)
+		require.Nil(t, d.UpstreamStatusCode)
+		require.Equal(t, UpstreamUnavailableMessage, d.Message)
+		require.NotContains(t, d.ErrorBody, "invalid_grant")
+		require.NotContains(t, d.ErrorBody, "refresh token revoked")
+		require.NotContains(t, d.ErrorBody, "access_denied")
+	}
+
+	// Single-attempt Case 0 with Phase=account_auth also shields to 502.
+	case0Auth, err := ToUserErrorRequestDetailForAttempt(&OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{
+			ID:         1302,
+			Phase:      "account_auth",
+			StatusCode: http.StatusUnauthorized,
+			Message:    "OAuth refresh 401",
+		},
+		ErrorBody: `{"error":"invalid_grant"}`,
+	}, 0, false, false)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusBadGateway, case0Auth.StatusCode)
+	require.Nil(t, case0Auth.UpstreamStatusCode)
+	require.Equal(t, UpstreamUnavailableMessage, case0Auth.Message)
+	require.NotContains(t, case0Auth.ErrorBody, "invalid_grant")
+
+	// P2 #8: List vs Detail financial-error shielding parity when final event lacks body/detail
+	// and parent already recorded shielded 502 UpstreamUnavailableMessage.
+	status502 := http.StatusBadGateway
+	parityEvents, err := json.Marshal([]*OpsUpstreamErrorEvent{
+		{
+			AtUnixMs:           t0.UnixMilli(),
+			UpstreamStatusCode: http.StatusTooManyRequests,
+			Kind:               "failover",
+			Message:            "rate limit exceeded",
+		},
+		{
+			AtUnixMs:           t0.Add(300 * time.Millisecond).UnixMilli(),
+			UpstreamStatusCode: http.StatusBadRequest,
+			Kind:               "http_error",
+			Message:            "request rejected",
+		},
+	})
+	require.NoError(t, err)
+
+	parityLog := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{
+			ID:               1303,
+			CreatedAt:        t0.Add(300 * time.Millisecond),
+			Phase:            "upstream",
+			StatusCode:       http.StatusBadGateway,
+			ClientStatusCode: &status502,
+			RequestID:        "req_parity_1303",
+			Message:          UpstreamUnavailableMessage,
+			UpstreamErrors:   string(parityEvents),
+		},
+		ClientStatusCode: &status502,
+		ErrorBody:        `{"error":{"message":"Your credit balance is too low"}}`,
+		UpstreamErrors:   string(parityEvents),
+	}
+
+	parityList := ExpandUserErrorRequestsOrdered(&parityLog.OpsErrorLog, false, false, true)
+	require.Len(t, parityList, 2)
+	parityDetail, err := ToUserErrorRequestDetailForAttempt(parityLog, 2, false, false)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusBadGateway, parityList[1].StatusCode)
+	require.Equal(t, UpstreamUnavailableMessage, parityList[1].Message)
+	require.Equal(t, parityList[1].StatusCode, parityDetail.StatusCode)
+	require.Equal(t, parityList[1].Message, parityDetail.Message)
+	require.Nil(t, parityDetail.UpstreamStatusCode)
+	require.NotContains(t, strings.ToLower(parityDetail.ErrorBody), "credit balance")
 }

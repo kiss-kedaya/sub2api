@@ -332,6 +332,7 @@ watch(
     if (show && id != null) {
       fetchDetail(id, attempt)
     } else if (!show) {
+      loading.value = false
       detail.value = null
       loadError.value = false
       clearCopyState()

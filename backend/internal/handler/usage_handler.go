@@ -664,7 +664,8 @@ func (h *UsageHandler) GetErrorDetail(c *gin.Context) {
 			return
 		}
 		if n > 100 {
-			n = 100
+			response.ErrorFrom(c, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found"))
+			return
 		}
 		attempt = n
 	}

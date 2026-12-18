@@ -3946,7 +3946,10 @@ export function createMockApi(now = new Date()) {
             if (!Number.isInteger(parsed) || parsed <= 0) {
               throw new PreviewError(400, 'Invalid attempt')
             }
-            attempt = Math.min(parsed, 100)
+            if (parsed > 100) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            attempt = parsed
           }
           const baseTime = now.getTime() - 4 * MIN_MS
           const demoKey = data.keys[0]

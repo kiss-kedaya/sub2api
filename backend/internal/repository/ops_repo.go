@@ -677,7 +677,8 @@ SELECT
   e.user_subsite_id,
   a.subsite_id,
   e.status_code,
-  COALESCE(e.is_count_tokens, false)
+  COALESCE(e.is_count_tokens, false),
+  g.redact_upstream_errors
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -711,6 +712,7 @@ LIMIT 1`
 	var userSubsiteID sql.NullInt64
 	var accountSubsiteID sql.NullInt64
 	var clientStatusCode sql.NullInt64
+	var groupRedactUpstreamErrors sql.NullBool
 
 	err := r.db.QueryRowContext(ctx, q, id).Scan(
 		&out.ID,
@@ -770,6 +772,7 @@ LIMIT 1`
 		&accountSubsiteID,
 		&clientStatusCode,
 		&out.IsCountTokens,
+		&groupRedactUpstreamErrors,
 	)
 	if err != nil {
 		return nil, err
@@ -852,6 +855,10 @@ LIMIT 1`
 	if clientStatusCode.Valid {
 		v := int(clientStatusCode.Int64)
 		out.ClientStatusCode = &v
+	}
+	if groupRedactUpstreamErrors.Valid {
+		v := groupRedactUpstreamErrors.Bool
+		out.GroupRedactUpstreamErrors = &v
 	}
 
 	// Normalize upstream_errors to empty string when stored as JSON null.

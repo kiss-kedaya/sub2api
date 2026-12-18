@@ -195,9 +195,11 @@ func TestUsageHandler_ErrorRetrySplitListAndAttemptDetailAndUAKIsolation(t *test
 	require.Equal(t, 2, att2Resp.Data.AttemptIndex)
 	require.Contains(t, att2Resp.Data.ErrorBody, "invalid request")
 
-	// 4. ?attempt=999 returns 404 OPS_ERROR_NOT_FOUND.
-	wAtt999 := doReq("/api/v1/usage/errors/1001?attempt=999", "1001", false)
-	require.Equal(t, http.StatusNotFound, wAtt999.Code)
+	// 4. ?attempt=101 and ?attempt=999 return 404 OPS_ERROR_NOT_FOUND (never clamped to 100).
+	for _, over := range []string{"101", "999"} {
+		wOver := doReq("/api/v1/usage/errors/1001?attempt="+over, "1001", false)
+		require.Equal(t, http.StatusNotFound, wOver.Code, "attempt=%s", over)
+	}
 
 	// 5. Invalid attempt query params rejected with 400.
 	for _, bad := range []string{"0", "-1", "abc"} {
