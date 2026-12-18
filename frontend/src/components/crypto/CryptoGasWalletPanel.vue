@@ -54,6 +54,7 @@ import QRCode from 'qrcode'
 import { getHotWalletAddress, getHotWalletStatus, type HotWalletStatus } from '@/api/admin/crypto'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatCryptoBalance } from '@/utils/cryptoSharedConfig'
+import { isSolanaChain, isValidEvmAddress, isValidSolanaAddress } from '@/utils/cryptoValidation'
 
 const props = withDefaults(defineProps<{ available: boolean; chains: string[]; revision?: number }>(), { revision: 0 })
 const { t } = useI18n()
@@ -65,32 +66,52 @@ const supportedNetworks = [
   { chain: 'plasma', label: 'Plasma', symbol: 'XPL' },
   { chain: 'arbitrum', label: 'Arbitrum One', symbol: 'ETH' },
   { chain: 'base', label: 'Base', symbol: 'ETH' },
-  { chain: 'xlayer', label: 'X Layer', symbol: 'OKB' }
+  { chain: 'xlayer', label: 'X Layer', symbol: 'OKB' },
+  { chain: 'solana', label: 'Solana', symbol: 'SOL' }
 ]
 const networks = computed(() => supportedNetworks.filter(network => props.chains.includes(network.chain)))
 const networkItems = computed(() => networks.value.map(network => ({ label: `${network.label} · ${network.symbol}`, value: network.chain })))
 const selectedChain = ref('')
 const selectedNetwork = computed(() => networks.value.find(network => network.chain === selectedChain.value))
-const address = ref('')
+const hotAddresses = ref<{ evm: string; solana: string }>({ evm: '', solana: '' })
+const hotAddressLoaded = ref(false)
+const hotAddressFetchFailed = ref(false)
+const address = computed(() => {
+  const raw = isSolanaChain(selectedChain.value) ? hotAddresses.value.solana : hotAddresses.value.evm
+  return validAddressForChain(selectedChain.value, raw) ? raw.trim() : ''
+})
 const balances = ref<HotWalletStatus[]>([])
-const selectedBalance = computed(() => balances.value.find(wallet => wallet.chain === selectedChain.value && wallet.address.toLowerCase() === address.value.toLowerCase()))
+const selectedBalance = computed(() =>
+  balances.value.find(wallet => {
+    if (wallet.chain !== selectedChain.value) return false
+    return isSolanaChain(selectedChain.value)
+      ? wallet.address === address.value
+      : wallet.address.toLowerCase() === address.value.toLowerCase()
+  })
+)
 const loading = ref(false)
 const balanceLoading = ref(false)
-const addressError = ref('')
+const addressError = computed(() => {
+  if (!props.available || !networks.value.length) return ''
+  if (hotAddressFetchFailed.value) return t('admin.crypto.gasFundingLoadFailed')
+  if (hotAddressLoaded.value && !address.value) return t('admin.crypto.gasFundingLoadFailed')
+  return ''
+})
 const qrImage = ref('')
 const qrFailed = ref(false)
 let generation = 0
 
-function validAddress(value: unknown): value is string {
-  return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0{40}$/i.test(value)
+function validAddressForChain(chain: string, value: unknown): value is string {
+  return isSolanaChain(chain) ? isValidSolanaAddress(value) : isValidEvmAddress(value)
 }
 
 async function refresh() {
   const current = ++generation
   // Clearing before reload prevents funding a stale Gas seed after replacement.
-  address.value = ''
+  hotAddresses.value = { evm: '', solana: '' }
+  hotAddressLoaded.value = false
+  hotAddressFetchFailed.value = false
   balances.value = []
-  addressError.value = ''
   loading.value = false
   balanceLoading.value = false
   if (!props.available || !networks.value.length) return
@@ -101,10 +122,13 @@ async function refresh() {
       try {
         const result = await getHotWalletAddress()
         if (current !== generation) return
-        if (!validAddress(result.evm)) throw new Error('Invalid Gas wallet address')
-        address.value = result.evm
+        hotAddresses.value = {
+          evm: typeof result.evm === 'string' ? result.evm.trim() : '',
+          solana: typeof result.solana === 'string' ? result.solana.trim() : ''
+        }
+        hotAddressLoaded.value = true
       } catch {
-        if (current === generation) addressError.value = t('admin.crypto.gasFundingLoadFailed')
+        if (current === generation) hotAddressFetchFailed.value = true
       }
     })(),
     (async () => {
@@ -127,7 +151,7 @@ watch(address, async (value, _, onCleanup) => {
   onCleanup(() => { stale = true })
   qrImage.value = ''
   qrFailed.value = false
-  if (!validAddress(value)) return
+  if (!validAddressForChain(selectedChain.value, value)) return
   try {
     // Encode the same public address shown/copied. Never contact a QR service.
     const image = await QRCode.toDataURL(value, { type: 'image/png', width: 184, margin: 2 })

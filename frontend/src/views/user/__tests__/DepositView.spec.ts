@@ -2004,4 +2004,92 @@ describe('user deposit instant balance refresh, adaptive polling and self-servic
     await flushPromises()
     expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
   })
+
+  it('supports Solana HD deposits (USDT/USDC/SOL), Solscan links, and case-preserving Base58 verify-tx', async () => {
+    const solanaAddress = 'So1anaDemoDepositAddr11111111111111111111111'
+    const solanaSig = '5xDemoSo1anaTxSigAbCdEfGhJkMnPqRsTuVwXyZ123456789aBcDeFgHjKmNpQrStUvWxYz23456789AbCdEfGh'
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT', 'USDC'] },
+        {
+          chain: 'solana',
+          address: solanaAddress,
+          tokens: ['USDT', 'USDC', 'SOL'],
+          assets: [
+            { symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' },
+            { symbol: 'USDT', native: false, market_priced: false, rate: 6.7 },
+            { symbol: 'USDC', native: false, market_priced: false, rate: 6.7 },
+          ],
+        },
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0,
+    })
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          chain: 'solana',
+          tx_hash: solanaSig,
+          token: 'USDT',
+          amount: '20',
+          status: 'credited',
+          credited: 134,
+          credited_known: true,
+          confirmations: 1,
+          required_confirmations: 1,
+          created_at: '2026-12-18T00:00:00Z',
+        },
+      ])
+    mocks.verifyUserDepositTx.mockResolvedValueOnce({
+      status: 'credited',
+      chain: 'solana',
+      tx_hash: solanaSig,
+      token: 'USDT',
+      amount: '20',
+      credited: 134,
+      confirmations: 1,
+      required_confirmations: 1,
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    // Select Solana network card
+    const solanaBtn = wrapper.findAll('.deposit-view__chain').find(btn => btn.text().includes('Solana'))
+    expect(solanaBtn).toBeTruthy()
+    await solanaBtn!.trigger('click')
+    await flushPromises()
+
+    // Address, QR, Solscan link, and USDT / USDC / SOL asset tabs render cleanly (stablecoins first)
+    expect(wrapper.get('.deposit-view__address').text()).toBe(solanaAddress)
+    expect(wrapper.get('[data-testid="deposit-address-explorer-link"]').attributes('href')).toBe(`https://solscan.io/account/${solanaAddress}`)
+    const assetTexts = wrapper.findAll('.deposit-view__asset').map(b => b.text())
+    expect(assetTexts).toEqual(['USDT', 'USDC', 'SOL (Solana)'])
+    expect(QRCode.toCanvas).toHaveBeenLastCalledWith(expect.any(HTMLCanvasElement), solanaAddress, { width: 184, margin: 1 })
+
+    // Open verify-tx: Solana is available & auto-selected to match active Solana chain
+    await wrapper.get('[data-testid="deposit-verify-tx-toggle"]').trigger('click')
+    const input = wrapper.get('[data-testid="deposit-verify-tx-input"]')
+    expect(input.attributes('placeholder')).toBe('deposit.verifyTx.solanaHashPlaceholder')
+
+    // EVM 0x hash is rejected on Solana with Solana-specific hint
+    await input.setValue('0x' + 'ab'.repeat(32))
+    expect(wrapper.get('[data-testid="deposit-verify-tx-validation"]').text()).toContain('deposit.verifyTx.invalidSolanaHash')
+    expect((wrapper.get('[data-testid="deposit-verify-tx-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Valid mixed-case Base58 signature succeeds and preserves exact case (NEVER lowercased!)
+    await input.setValue(`  ${solanaSig}  `)
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.verifyUserDepositTx).toHaveBeenCalledWith({ chain: 'solana', tx_hash: solanaSig })
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').attributes('data-status')).toBe('credited')
+    // History row links directly to Solscan with preserved Base58 signature and does not double-toast
+    expect(wrapper.get('a.deposit-view__hash').attributes('href')).toBe(`https://solscan.io/tx/${solanaSig}`)
+    expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+  })
 })

@@ -181,16 +181,15 @@ describe('Crypto page operation wiring (mocked UI contract only)', () => {
     expect(mocks.post.mock.calls.filter(([path]) => !path.endsWith('/security/verify'))).toHaveLength(0)
   })
 
-  it('selects supported networks and saves them only after fresh 2FA without changing pricing', async () => {
+  it('selects supported networks (including Solana) and saves them only after fresh 2FA without changing pricing', async () => {
     const wrapper = await render()
     await configTab(wrapper)
-    for (const chain of ['ethereum', 'polygon', 'plasma', 'base', 'xlayer']) {
+    for (const chain of ['ethereum', 'polygon', 'plasma', 'base', 'xlayer', 'solana']) {
       const option = wrapper.get(`[data-testid="crypto-chain-${chain}"]`)
       expect(option.attributes('aria-checked')).toBe('false')
       await option.trigger('click')
     }
-    expect(wrapper.find('[data-testid="crypto-chain-solana"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid^="rpc-configured-"]')).toHaveLength(6)
+    expect(wrapper.findAll('[data-testid^="rpc-configured-"]')).toHaveLength(7)
     expect(wrapper.find('.crypto-view__rpc-input').exists()).toBe(false)
     await wrapper.get('.crypto-view__save-bar button').trigger('click')
     await flushPromises()
@@ -198,10 +197,49 @@ describe('Crypto page operation wiring (mocked UI contract only)', () => {
     await verify(wrapper, '234567')
     expect(mocks.put).toHaveBeenCalledOnce()
     const patch = mocks.put.mock.calls[0][1]
-    expect(patch.chains).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'base', 'xlayer'])
+    expect(patch.chains).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'base', 'xlayer', 'solana'])
     expect(patch).not.toHaveProperty('credit_multiplier')
     expect(patch).not.toHaveProperty('enabled')
     expect(patch).not.toHaveProperty('rpc')
+  })
+
+  it('validates hot_wallet_solana Base58 format and saves Solana confirmations, sweep_min, and case-preserved address', async () => {
+    const validSolanaDest = 'So1anaDemoHotWa11etAddr111111111111111111111'
+    const wrapper = await render()
+    await configTab(wrapper)
+
+    // Enable Solana network
+    await wrapper.get('[data-testid="crypto-chain-solana"]').trigger('click')
+    await flushPromises()
+
+    // Per-chain Solana controls render cleanly (no EVM-only gas_topup for Solana)
+    expect(wrapper.find('[data-testid="crypto-sweep-min-solana"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="crypto-confirmations-solana"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="crypto-gas-topup-solana"]').exists()).toBe(false)
+
+    // Invalid hot_wallet_solana (EVM 0x address) blocks save client-side
+    const solInput = wrapper.get('[data-testid="crypto-hot-wallet-solana"]')
+    await solInput.setValue('0x1234567890123456789012345678901234567890')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.put).not.toHaveBeenCalled()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.crypto.hotWalletSolanaInvalid')
+
+    // Valid mixed-case Base58 address + confirmations + sweep_min save cleanly after 2FA
+    mocks.showError.mockClear()
+    await solInput.setValue(`  ${validSolanaDest}  `)
+    await wrapper.get('[data-testid="crypto-confirmations-solana"]').setValue(1)
+    await wrapper.get('[data-testid="crypto-sweep-min-solana"]').setValue(5)
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    await verify(wrapper, '345678')
+    expect(mocks.put).toHaveBeenCalledOnce()
+    expect(mocks.put.mock.calls[0][1]).toMatchObject({
+      chains: ['bsc', 'solana'],
+      hot_wallet_solana: validSolanaDest,
+      confirmations: { solana: 1 },
+      sweep_min_per_address: { solana: 5 },
+    })
   })
 
   it('loads ordinary configuration without a prompt and reads private RPC only after explicit fresh verification', async () => {

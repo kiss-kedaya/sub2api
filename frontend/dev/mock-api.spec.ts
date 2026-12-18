@@ -386,19 +386,19 @@ describe('local demo API contracts', () => {
 
       // Legacy crypto { data: ... } envelope endpoints
       const networkStatus = api.handle('GET', '/api/v1/crypto/deposit-network-status', query()) as { data: { networks: DepositNetworkStatus[] } }
-      expect(networkStatus.data.networks.map(n => n.chain)).toEqual(['ethereum', 'bsc', 'polygon'])
+      expect(networkStatus.data.networks.map(n => n.chain)).toEqual(['ethereum', 'bsc', 'polygon', 'solana'])
       for (const row of networkStatus.data.networks) {
         expect(row.expires_at).toBeTypeOf('string')
         expect(Date.parse(row.expires_at!)).toBeGreaterThan(Date.now())
       }
 
       const chainReport = api.handle('GET', '/api/v1/admin/crypto/chains/status', query()) as { data: ChainStatusReport }
-      expect(chainReport.data.summary).toEqual({ enabled: 3, lagging: 0, stalled: 0, error: 0 })
-      expect(chainReport.data.chains.map(c => c.chain)).toEqual(['ethereum', 'bsc', 'polygon'])
+      expect(chainReport.data.summary).toEqual({ enabled: 4, lagging: 0, stalled: 0, error: 0 })
+      expect(chainReport.data.chains.map(c => c.chain)).toEqual(['ethereum', 'bsc', 'polygon', 'solana'])
       expect(chainReport.data.chains.every(c => c.nodes.every(n => n.host.endsWith('.example.test')))).toBe(true)
 
       const cryptoCfg = api.handle('GET', '/api/v1/admin/crypto/config', query()) as { data: CryptoConfig }
-      expect(cryptoCfg.data).toMatchObject({ enabled: true, chains: ['ethereum', 'bsc', 'polygon'], hot_index: 0 })
+      expect(cryptoCfg.data).toMatchObject({ enabled: true, chains: ['ethereum', 'bsc', 'polygon', 'solana'], hot_index: 0 })
       expect(api.handle('GET', '/api/v1/admin/crypto/addresses', query('page=1&page_size=50'))).toEqual({
         data: { items: [], total: 0, summary: { address_count: 0, deposit_count: 0, credited_total: 0, swept_total: 0 } },
       })
@@ -417,10 +417,10 @@ describe('local demo API contracts', () => {
       })
       expect(api.handle('GET', '/api/v1/admin/crypto/scan/runs', query())).toEqual({ data: [] })
       expect((api.handle('GET', '/api/v1/admin/crypto/pool', query()) as { data: PoolStatus }).data).toEqual({
-        free: { evm: 20 }, low_watermark: 5,
+        free: { evm: 20, solana: 20 }, low_watermark: 5,
       })
       expect(api.handle('GET', '/api/v1/admin/crypto/hot-wallet/address', query())).toMatchObject({
-        data: { index: 0, evm: expect.stringMatching(/^0x[0-9a-f]{40}$/), solana: '' },
+        data: { index: 0, evm: expect.stringMatching(/^0x[0-9a-f]{40}$/), solana: expect.stringMatching(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) },
       })
       expect(api.handle('GET', '/api/v1/admin/crypto/hot-wallet', query())).toEqual({ data: [] })
 
@@ -2100,5 +2100,20 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: seededPendingHash }))
       .toMatchObject({ status: 'pending', chain: 'bsc', tx_hash: seededPendingHash, confirmations: 1, required_confirmations: 3 })
     expect((api.handle('GET', '/api/v1/auth/me', query()) as { balance: number }).balance).toBeCloseTo(afterBalance, 3)
+
+    // Solana Base58 self-service verification preserves exact case and rejects EVM 0x hashes.
+    const solanaSig = '4ySo1anaMockSigAbCdEfGhJkMnPqRsTuVwXyZ123456789aBcDeFgHjKmNpQrStUvWxYz23456789AbCdEfGhJK'
+    expect(() => api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: solanaSig }))
+      .toThrow(expect.objectContaining({ status: 400 }))
+    const solanaCredited = api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'solana', tx_hash: `  ${solanaSig}  ` }) as {
+      status: string
+      chain: string
+      tx_hash: string
+      credited: number
+    }
+    expect(solanaCredited).toMatchObject({ status: 'credited', chain: 'solana', tx_hash: solanaSig })
+    expect(solanaCredited.tx_hash).not.toBe(solanaSig.toLowerCase())
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'solana', tx_hash: solanaSig }))
+      .toMatchObject({ status: 'already_credited', chain: 'solana', tx_hash: solanaSig })
   })
 })

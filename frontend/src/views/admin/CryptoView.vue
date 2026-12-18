@@ -565,7 +565,7 @@
                         <div class="flex flex-wrap items-center justify-between gap-2">
                           <span class="font-mono text-sm font-medium text-highlighted">{{ chain }}</span>
                           <div class="flex flex-wrap gap-1.5">
-                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-radio-tower" :disabled="fetchingCandidates === chain" @click="autoFillRPC(chain)">
+                            <UButton v-if="chain !== 'solana'" color="neutral" variant="outline" size="xs" icon="i-lucide-radio-tower" :disabled="fetchingCandidates === chain" @click="autoFillRPC(chain)">
                               {{ fetchingCandidates === chain ? t('admin.crypto.rpcFetching') : t('admin.crypto.rpcFetch') }}
                             </UButton>
                             <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" @click="addRPCRow(chain)">{{ t('admin.crypto.rpcAdd') }}</UButton>
@@ -643,7 +643,20 @@
                       <UFormField :label="`${chain} · ${t('admin.crypto.sweepMinPerAddress')}`">
                         <UInput v-model.number="config.sweep_min_per_address[chain]" :data-testid="`crypto-sweep-min-${chain}`" type="number" min="0" step="0.001" class="mt-1 w-full" />
                       </UFormField>
-                      <UFormField :label="`${chain} · ${t('admin.crypto.gasTopup')}`">
+                      <UFormField :label="`${chain} · ${t('admin.crypto.confirmations')}`">
+                        <UInput
+                          v-model.number="config.confirmations[chain]"
+                          :data-testid="`crypto-confirmations-${chain}`"
+                          type="number"
+                          min="0"
+                          max="10000"
+                          step="1"
+                          :placeholder="confirmationsPlaceholder(chain)"
+                          class="mt-1 w-full"
+                        />
+                        <p v-if="chain === 'solana'" class="mt-1 text-xs text-muted">{{ t('admin.crypto.solanaConfirmationsHint') }}</p>
+                      </UFormField>
+                      <UFormField v-if="chain !== 'solana'" :label="`${chain} · ${t('admin.crypto.gasTopup')}`">
                         <UInput
                           v-model.number="config.gas_topup[chain]"
                           :data-testid="`crypto-gas-topup-${chain}`"
@@ -655,7 +668,7 @@
                         />
                         <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.gasTopupHint') }}</p>
                       </UFormField>
-                      <UFormField :label="`${chain} · ${t('admin.crypto.scanRange')}`">
+                      <UFormField v-if="chain !== 'solana'" :label="`${chain} · ${t('admin.crypto.scanRange')}`">
                         <UInput v-model.number="config.scan_range[chain]" :data-testid="`crypto-scan-range-${chain}`" type="number" min="1" step="1" class="mt-1 w-full" />
                       </UFormField>
                       <UFormField :label="`${chain} · ${t('admin.crypto.scanConcurrency')}`">
@@ -687,6 +700,25 @@
                       <span v-if="hotAddressNote" class="text-xs text-muted">{{ hotAddressNote }}</span>
                     </div>
                     <p class="mt-2 text-xs text-muted">{{ t('admin.crypto.hotIndexHint') }}</p>
+                  </UFormField>
+                  <USeparator />
+                  <UFormField
+                    :label="t('admin.crypto.hotWalletSolana')"
+                    :description="t('admin.crypto.hotWalletSolanaHint')"
+                    :error="hotWalletSolanaError || false"
+                    class="flex max-sm:flex-col justify-between items-start gap-4"
+                    :ui="{ container: 'w-full sm:max-w-sm' }"
+                  >
+                    <UInput
+                      v-model="config.hot_wallet_solana"
+                      data-testid="crypto-hot-wallet-solana"
+                      :placeholder="t('admin.crypto.hotWalletSolanaPlaceholder')"
+                      autocomplete="off"
+                      spellcheck="false"
+                      class="w-full"
+                      :ui="{ base: 'font-mono text-xs' }"
+                    />
+                    <p class="mt-2 text-xs text-muted">{{ t('admin.crypto.hotWalletSolanaFeeHint') }}</p>
                   </UFormField>
                   <USeparator />
                   <UFormField :label="t('admin.crypto.sweepAuto')" :description="t('admin.crypto.sweepAutoHint')" class="flex items-center justify-between gap-4">
@@ -1558,6 +1590,7 @@ import {
   normalizeSharedAddressConfig,
   validateSharedAddressConfig
 } from '@/utils/cryptoSharedConfig'
+import { isValidSolanaAddress } from '@/utils/cryptoValidation'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1889,9 +1922,15 @@ const hotMnemonic = ref('')
 // A real sweep needs a destination. Without one the backend refuses anyway;
 // blocking here stops the operator before they wonder why nothing happened.
 const sweepDestinationConfigured = computed(() => {
-  const hot = config.value?.hot_wallet_evm?.trim() ?? ''
-  if (!hot) return false
-  return hot.replace(/^0x/i, '').replace(/0/g, '') !== ''
+  const chains = config.value?.chains ?? []
+  const hasSolana = chains.includes('solana')
+  const hasEvm = chains.some(c => c !== 'solana') || !hasSolana
+  const evm = config.value?.hot_wallet_evm?.trim() ?? ''
+  const evmOk = Boolean(evm) && evm.replace(/^0x/i, '').replace(/0/g, '') !== ''
+  const solanaOk = isValidSolanaAddress(config.value?.hot_wallet_solana ?? '')
+  if (hasEvm && !evmOk) return false
+  if (hasSolana && !solanaOk) return false
+  return true
 })
 // Fallback used only when the readiness endpoint is unavailable: the old local
 // derivation, so an older backend still gets a working (if less precise) page.
@@ -2072,13 +2111,25 @@ const sweepRunButton = ref<{ $el?: HTMLElement } | null>(null)
 let disposed = false
 const routerInstance = getCurrentInstance()?.appContext.config.globalProperties.$router as Router | undefined
 
-const sweepConfirmMessage = computed(() =>
-  t('admin.crypto.sweepConfirmMessage', {
-    count: sweepPlan.value?.Entries?.length ?? 0,
+const sweepConfirmMessage = computed(() => {
+  const entries = sweepPlan.value?.Entries ?? []
+  const hasSolanaEntry = entries.some(e => e.Chain === 'solana')
+  const hasEvmEntry = entries.some(e => e.Chain !== 'solana')
+  const evmHot = config.value?.hot_wallet_evm?.trim()
+  const solHot = config.value?.hot_wallet_solana?.trim()
+  const destinations: string[] = []
+  if (hasEvmEntry || !hasSolanaEntry) {
+    if (evmHot) destinations.push(evmHot)
+  }
+  if (hasSolanaEntry && solHot) {
+    destinations.push(`Solana: ${solHot}`)
+  }
+  return t('admin.crypto.sweepConfirmMessage', {
+    count: entries.length,
     total: (sweepPlan.value?.TotalUSD ?? 0).toFixed(2),
-    hot: config.value?.hot_wallet_evm?.trim() || t('admin.crypto.hotWalletNone')
+    hot: destinations.join(' / ') || t('admin.crypto.hotWalletNone')
   })
-)
+})
 
 const channelConfirmMessage = computed(() =>
   t('admin.crypto.channelConfirmMessage', {
@@ -2113,6 +2164,7 @@ const depositNetworks = [
   { id: 'arbitrum', label: 'Arbitrum One', tokens: 'USDT / USDC' },
   { id: 'base', label: 'Base', tokens: 'USDC' },
   { id: 'xlayer', label: 'X Layer', tokens: 'USDT / USDC / USDC.e' },
+  { id: 'solana', label: 'Solana', tokens: 'USDT / USDC / SOL' },
 ]
 // Checkbox group items; the test id lands on each checkbox button.
 const chainItems = depositNetworks.map(network => ({
@@ -2292,7 +2344,7 @@ const sectionBadges = computed<Record<ConfigSectionKey, ConfigSectionBadge[]>>((
     gas: [{ label: autoGas ? t('admin.crypto.configSections.badgeAutoGasOn') : t('admin.crypto.configSections.badgeAutoGasOff'), color: autoGas ? 'success' : 'neutral' }],
     sweep: cfg ? [
       { label: cfg.sweep_auto ? t('admin.crypto.configSections.badgeSweepAutoOn') : t('admin.crypto.configSections.badgeSweepAutoOff'), color: cfg.sweep_auto ? 'success' : 'neutral' },
-      ...(!cfg.hot_wallet_evm.trim() ? [{ label: t('admin.crypto.hotWalletNone'), color: 'warning' as const }] : [])
+      ...(!cfg.hot_wallet_evm.trim() || (cfg.chains.includes('solana') && !isValidSolanaAddress(cfg.hot_wallet_solana)) ? [{ label: t('admin.crypto.hotWalletNone'), color: 'warning' as const }] : [])
     ] : [],
     scanHealth: [
       { label: `${cfg?.scan_interval_seconds ?? 5}s`, color: 'neutral' },
@@ -2605,6 +2657,47 @@ const GAS_TOPUP_DEFAULT_PLACEHOLDERS: Record<string, string> = {
   xlayer: '0.002'
 }
 
+const CONFIRMATIONS_DEFAULT_PLACEHOLDERS: Record<string, string> = {
+  bsc: '3',
+  ethereum: '12',
+  polygon: '30',
+  plasma: '5',
+  arbitrum: '5',
+  base: '5',
+  xlayer: '5',
+  solana: '1'
+}
+
+function confirmationsPlaceholder(chain: string): string {
+  return CONFIRMATIONS_DEFAULT_PLACEHOLDERS[chain] ?? '1'
+}
+
+const hotWalletSolanaError = computed(() => {
+  if (!config.value) return ''
+  const raw = (config.value.hot_wallet_solana ?? '').trim()
+  if (raw && !isValidSolanaAddress(raw)) {
+    return t('admin.crypto.hotWalletSolanaInvalid')
+  }
+  if (!raw && config.value.chains.includes('solana')) {
+    return t('admin.crypto.hotWalletSolanaMissing')
+  }
+  return ''
+})
+
+function sanitizeNonNegativeIntMap(source: Record<string, number> | undefined, maxVal = 10000): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const chain of Object.keys(source ?? {}).sort()) {
+    const raw = source?.[chain]
+    if (raw === null || raw === undefined || (raw as unknown) === '') continue
+    const num = typeof raw === 'number' ? raw : Number(raw)
+    if (!Number.isFinite(num)) continue
+    const truncated = Math.trunc(num)
+    if (truncated < 0) continue
+    out[chain] = Math.min(maxVal, truncated)
+  }
+  return out
+}
+
 function gasTopupPlaceholder(chain: string): string {
   return GAS_TOPUP_DEFAULT_PLACEHOLDERS[chain] ?? '0.002'
 }
@@ -2873,7 +2966,9 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
   if (key === 'shared_address') return normalizeSharedAddressConfig(cfg.shared_address)
   if (key === 'sweep_concurrency') return normalizeSweepConcurrency(cfg[key])
   if (key === 'gas_topup') return sanitizeNonNegativeMap(cfg[key], true)
+  if (key === 'confirmations') return sanitizeNonNegativeIntMap(cfg[key])
   if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
+  if (key === 'hot_wallet_solana') return String(cfg[key] ?? '').trim()
   if (key === 'okx_c2c_price_url') return String(cfg[key] ?? '').trim()
   if (key === 'credit_bonus_percent' || key === 'credit_multiplier') {
     const raw = cfg[key] as unknown
@@ -2962,6 +3057,15 @@ async function saveConfig() {
       return
     }
   }
+  if ('hot_wallet_solana' in patch) {
+    const trimmedSolana = String(patch.hot_wallet_solana ?? '').trim()
+    patch.hot_wallet_solana = trimmedSolana
+    if (trimmedSolana && !isValidSolanaAddress(trimmedSolana)) {
+      configSectionOpen.value.sweep = true
+      appStore.showError(t('admin.crypto.hotWalletSolanaInvalid'))
+      return
+    }
+  }
   if (
     creditedRecheckIntervalError.value &&
     ('credited_recheck_interval_seconds' in patch || 'credited_recheck_window_minutes' in patch)
@@ -3003,6 +3107,14 @@ async function saveConfig() {
       if ('gas_topup' in patch && patch.gas_topup) {
         snapshot.gas_topup = { ...patch.gas_topup }
         if (config.value) config.value.gas_topup = { ...patch.gas_topup }
+      }
+      if ('confirmations' in patch && patch.confirmations) {
+        snapshot.confirmations = { ...patch.confirmations }
+        if (config.value) config.value.confirmations = { ...patch.confirmations }
+      }
+      if ('hot_wallet_solana' in patch && patch.hot_wallet_solana !== undefined) {
+        snapshot.hot_wallet_solana = patch.hot_wallet_solana
+        if (config.value) config.value.hot_wallet_solana = patch.hot_wallet_solana
       }
       if ('scan_interval_by_chain' in patch && patch.scan_interval_by_chain) {
         snapshot.scan_interval_by_chain = { ...patch.scan_interval_by_chain }
@@ -3647,7 +3759,7 @@ async function fillHotWalletAddresses() {
     const addr = await getHotWalletAddress()
     if (!config.value) return
     config.value.hot_wallet_evm = addr.evm
-    config.value.hot_wallet_solana = addr.solana
+    if (addr.solana) config.value.hot_wallet_solana = addr.solana
     hotAddressNote.value = t('admin.crypto.hotAddressFilled', { index: addr.index })
   } catch (e) {
     hotAddressNote.value = extractApiErrorMessage(e)

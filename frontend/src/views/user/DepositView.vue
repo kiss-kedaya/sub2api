@@ -181,7 +181,20 @@
                   <p>{{ t('deposit.scanAddress') }}</p>
                 </div>
                 <div class="deposit-view__address-info">
-                  <span class="deposit-view__label">{{ t('deposit.yourAddress') }} · {{ chainLabel(current.chain) }}</span>
+                  <div class="deposit-view__label-row">
+                    <span class="deposit-view__label">{{ t('deposit.yourAddress') }} · {{ chainLabel(current.chain) }}</span>
+                    <a
+                      v-if="currentAddressExplorerUrl"
+                      :href="currentAddressExplorerUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="deposit-view__address-explorer"
+                      data-testid="deposit-address-explorer-link"
+                    >
+                      <span>{{ t('deposit.viewAddressOnExplorer') }}</span>
+                      <UIcon name="i-lucide-arrow-up-right" class="size-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  </div>
                   <code class="deposit-view__address rounded-md">{{ current.address }}</code>
                   <UButton class="deposit-view__copy justify-center" @click="copyAddress">
                     {{ copied ? t('deposit.copied') : t('deposit.copyAddress') }}
@@ -250,14 +263,14 @@
                     />
                   </div>
                   <div class="min-w-0 space-y-1">
-                    <label for="deposit-verify-tx-hash-input" class="block text-xs font-medium text-muted">{{ t('deposit.verifyTx.hashLabel') }}</label>
+                    <label for="deposit-verify-tx-hash-input" class="block text-xs font-medium text-muted">{{ verifyHashLabel }}</label>
                     <UInput
                       id="deposit-verify-tx-hash-input"
                       v-model="verifyTxHash"
                       type="text"
                       autocomplete="off"
                       spellcheck="false"
-                      :placeholder="t('deposit.verifyTx.hashPlaceholder')"
+                      :placeholder="verifyHashPlaceholder"
                       :color="verifyHashInvalid ? 'error' : 'neutral'"
                       :highlight="verifyHashInvalid"
                       class="w-full"
@@ -286,7 +299,7 @@
                   role="alert"
                   data-testid="deposit-verify-tx-validation"
                 >
-                  {{ t('deposit.verifyTx.invalidHash') }}
+                  {{ verifyHashInvalidMessage }}
                 </p>
 
                 <UAlert
@@ -539,7 +552,8 @@ import {
 } from '@/utils/viewCache'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { explorerTxURL } from '@/utils/cryptoExplorer'
+import { explorerAddressURL, explorerTxURL } from '@/utils/cryptoExplorer'
+import { depositTxDedupeKey, isSolanaChain, isValidDepositTxHash, normalizeDepositTxHash } from '@/utils/cryptoValidation'
 import { formatBonusPercent, formatCreditRate, normalizeCreditBonusPercent } from '@/utils/cryptoRate'
 import {
   findNewDepositKeys, isSameDepositHistory, uniqueDepositRowKeys,
@@ -589,7 +603,6 @@ const HISTORY_POLL_FAST_MS = 1500
 const HISTORY_POLL_IDLE_MS = 5000
 const FAST_POLL_BOOST_MS = 90_000
 const HISTORY_ERROR_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000] as const
-const VERIFY_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/
 const FRESH_HIGHLIGHT_MS = 2400
 const PENDING_SUMMARY_LIMIT = 3
 // The history endpoint returns the most recent 50 rows and is not paginated;
@@ -722,7 +735,7 @@ if (cachedHistory) {
 
 // ---- 用户自助粘贴 txHash 查账 ----
 const verifyPanelOpen = ref(false)
-const verifyChain = ref<string>(cachedInfo?.chains?.find(c => c.chain !== 'solana')?.chain ?? '')
+const verifyChain = ref<string>(cachedInfo?.chains?.[0]?.chain ?? '')
 const verifyChainCustomized = ref(false)
 const verifyTxHash = ref('')
 const verifyingTx = ref(false)
@@ -730,13 +743,21 @@ const verifyError = ref('')
 const verifyResult = ref<VerifyUserDepositTxResult | null>(null)
 
 const verifyChainSelectOptions = computed<SelectOption[]>(() =>
-  (info.value?.chains ?? [])
-    .filter(c => c.chain !== 'solana')
-    .map(c => ({ value: c.chain, label: chainLabel(c.chain) }))
+  (info.value?.chains ?? []).map(c => ({ value: c.chain, label: chainLabel(c.chain) }))
 )
 
+const verifyChainIsSolana = computed(() => isSolanaChain(verifyChain.value))
+const verifyHashLabel = computed(() =>
+  t(verifyChainIsSolana.value ? 'deposit.verifyTx.solanaHashLabel' : 'deposit.verifyTx.hashLabel')
+)
+const verifyHashPlaceholder = computed(() =>
+  t(verifyChainIsSolana.value ? 'deposit.verifyTx.solanaHashPlaceholder' : 'deposit.verifyTx.hashPlaceholder')
+)
+const verifyHashInvalidMessage = computed(() =>
+  t(verifyChainIsSolana.value ? 'deposit.verifyTx.invalidSolanaHash' : 'deposit.verifyTx.invalidHash')
+)
 const trimmedVerifyTxHash = computed(() => verifyTxHash.value.trim())
-const verifyHashValid = computed(() => VERIFY_TX_HASH_RE.test(trimmedVerifyTxHash.value) && !/^0x0{64}$/i.test(trimmedVerifyTxHash.value))
+const verifyHashValid = computed(() => isValidDepositTxHash(verifyChain.value, trimmedVerifyTxHash.value))
 const verifyHashInvalid = computed(() => trimmedVerifyTxHash.value.length > 0 && !verifyHashValid.value)
 const canSubmitVerifyTx = computed(() =>
   Boolean(!verifyingTx.value && verifyChain.value && verifyHashValid.value)
@@ -919,7 +940,7 @@ async function submitVerifyTx() {
   try {
     const res = await verifyUserDepositTx({
       chain: verifyChain.value,
-      tx_hash: trimmedVerifyTxHash.value,
+      tx_hash: normalizeDepositTxHash(verifyChain.value, trimmedVerifyTxHash.value),
     })
     if (disposed || depositBlocked.value || !isViewCacheGenerationCurrent(cacheGen)) return
     verifyResult.value = res
@@ -927,7 +948,7 @@ async function submitVerifyTx() {
       invalidateViewCache('user:billing')
       invalidateViewCache('user:dashboard')
       if (res.status === 'credited' || res.status === 'provisional') {
-        const txKey = `${res.chain}:${res.tx_hash.toLowerCase()}`
+        const txKey = depositTxDedupeKey(res.chain, res.tx_hash)
         announcedVerifyTxHashes.add(txKey)
         if (typeof res.credited === 'number' && Number.isFinite(res.credited) && res.credited > 0) {
           appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(res.credited) }))
@@ -957,6 +978,9 @@ async function submitVerifyTx() {
 }
 
 const current = computed(() => info.value?.chains.find((c) => c.chain === selectedChain.value))
+const currentAddressExplorerUrl = computed(() =>
+  current.value ? explorerAddressURL(current.value.chain, current.value.address) : ''
+)
 const networkStatuses = shallowRef<DepositNetworkStatus[]>(
   cachedNetwork ? pruneNetworkStatuses(cachedNetwork, Date.now()).rows : []
 )
@@ -1457,7 +1481,7 @@ function announceCredited(next: DepositRecord[]) {
   invalidateViewCache('user:billing')
   invalidateViewCache('user:dashboard')
   for (const r of landed.filter(hasKnownCredit)) {
-    const txKey = `${r.chain}:${r.tx_hash.toLowerCase()}`
+    const txKey = depositTxDedupeKey(r.chain, r.tx_hash)
     if (announcedVerifyTxHashes.has(txKey)) continue
     appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(r.credited) }))
   }
@@ -1813,7 +1837,10 @@ onUnmounted(() => {
 .deposit-view__qr { width: 12.5rem; min-height: 12.5rem; display: grid; place-items: center; border: 1px solid var(--ui-border); border-radius: 12px; background: white; color: #334155; overflow: hidden; }
 .deposit-view__qr canvas { display: block; max-width: 100%; height: auto !important; }
 .deposit-view__qr-wrap p { margin-top: .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
-.deposit-view__label { display: block; margin: .2rem 0 .625rem; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
+.deposit-view__label-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .375rem .75rem; margin: .2rem 0 .625rem; }
+.deposit-view__label { display: block; margin: 0; font-size: .75rem; color: var(--signal-muted, var(--ui-text-muted)); }
+.deposit-view__address-explorer { display: inline-flex; align-items: center; gap: .2rem; color: var(--ui-primary); font-size: .75rem; font-weight: 500; text-decoration: none; transition: opacity 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__address-explorer:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; border-radius: 4px; }
 .deposit-view__address { display: block; padding: .875rem; min-width: 0; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-muted); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; user-select: all; }
 .deposit-view__copy { width: 100%; min-height: 2.75rem; margin-top: .75rem; }
 .deposit-view__copy-status { margin-top: .75rem; font-size: .75rem; line-height: 1.7; color: var(--signal-muted, var(--ui-text-muted)); }
@@ -1910,7 +1937,8 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__qr-wrap { justify-self: center; }
   .deposit-view__qr { width: 9.75rem; min-height: 9.75rem; }
   .deposit-view__qr-wrap p { margin-top: .375rem; }
-  .deposit-view__label { margin: 0 0 .375rem; }
+  .deposit-view__label-row { margin: 0 0 .375rem; }
+  .deposit-view__label { margin: 0; }
   .deposit-view__address { padding: .625rem .75rem; font-size: .75rem; line-height: 1.5; }
   .deposit-view__copy { margin-top: .5rem; }
   .deposit-view__copy-status { margin-top: .5rem; line-height: 1.45; }
@@ -1934,10 +1962,12 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__hash-row:hover .deposit-view__hash-ext { color: var(--ui-primary); }
   a.deposit-view__hash:hover { color: var(--ui-primary); text-decoration: underline; text-underline-offset: .15rem; }
   .deposit-view__hash-copy:hover { color: var(--ui-primary); }
+  .deposit-view__address-explorer:hover { text-decoration: underline; text-underline-offset: .15rem; opacity: .88; }
 }
 @media (prefers-reduced-motion: reduce) {
   .deposit-view__chain,
   .deposit-view__asset,
+  .deposit-view__address-explorer,
   .deposit-view__hash-row,
   a.deposit-view__hash,
   .deposit-view__hash-ext,
