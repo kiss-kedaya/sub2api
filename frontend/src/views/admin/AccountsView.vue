@@ -13,6 +13,7 @@
           v-model:searchQuery="params.search"
           :filters="params"
           :groups="groups"
+          :status-options="accountStatusOptions"
           @update:filters="handleFiltersUpdate"
           @change="debouncedReload"
           @update:searchQuery="debouncedReload"
@@ -3109,6 +3110,28 @@ const parseGroupFilterQuery = (query: Record<string, unknown> | undefined): stri
   return Number.isInteger(parsed) && parsed > 0 ? String(parsed) : ''
 }
 
+const accountStatusOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
+  { value: 'anomalous', label: t('admin.accounts.statusFilters.anomalous'), icon: 'i-lucide-alert-octagon', iconClass: 'text-error' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
+  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
+  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
+  { value: 'overloaded', label: t('admin.accounts.status.overloaded'), icon: 'i-lucide-flame', iconClass: 'text-error' },
+  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
+  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-lucide-calendar-x', iconClass: 'text-amber-500' },
+  { value: 'rate_sync_enabled', label: t('admin.accounts.statusFilters.rateSyncEnabled'), icon: 'i-lucide-link', iconClass: 'text-emerald-500' },
+  { value: 'rate_sync_anomaly', label: t('admin.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'rate_probe_failed', label: t('admin.accounts.statusFilters.rateProbeFailed'), icon: 'i-lucide-wifi-off', iconClass: 'text-error' },
+  { value: 'probe_enabled', label: t('admin.accounts.statusFilters.probeEnabled'), icon: 'i-lucide-radar', iconClass: 'text-primary' },
+  { value: 'rate_guard_paused', label: t('admin.accounts.statusFilters.rateGuardPaused'), icon: 'i-lucide-shield-alert', iconClass: 'text-error' },
+  { value: 'balance_paused', label: t('admin.accounts.statusFilters.balancePaused'), icon: 'i-lucide-wallet', iconClass: 'text-error' },
+  { value: 'balance_alerting', label: t('admin.accounts.statusFilters.balanceAlerting'), icon: 'i-lucide-bell-ring', iconClass: 'text-amber-500' },
+  { value: 'quality_paused', label: t('admin.accounts.statusFilters.qualityPaused'), icon: 'i-lucide-shield-off', iconClass: 'text-amber-500' },
+  { value: 'pool_mode', label: t('admin.accounts.statusFilters.poolMode'), icon: 'i-lucide-layers', iconClass: 'text-info' },
+])
+
 const ALLOWED_ROUTE_STATUS_FILTERS = new Set([
   'active',
   'inactive',
@@ -3137,7 +3160,8 @@ const parseStatusFilterQuery = (query: Record<string, unknown> | undefined): str
   const val = Array.isArray(raw) ? raw[0] : raw
   if (typeof val !== 'string') return ''
   const normalized = val.trim().toLowerCase()
-  return ALLOWED_ROUTE_STATUS_FILTERS.has(normalized) ? normalized : ''
+  if (!ALLOWED_ROUTE_STATUS_FILTERS.has(normalized)) return ''
+  return normalized === 'disabled' ? 'inactive' : normalized
 }
 
 const parseBooleanQueryFlag = (raw: unknown): boolean => {

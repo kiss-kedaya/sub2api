@@ -406,7 +406,7 @@
       :account="modelsAccount"
       :read-only="readOnly"
       @close="modelsAccount = null"
-      @synced="() => loadAccounts()"
+      @synced="handleAccountModelsSynced"
     />
 
     <SubsiteScheduledTestsModal
@@ -1179,9 +1179,16 @@ const {
     batchTestModalOpen.value ||
     Boolean(modelsAccount.value),
   getSelectedIds: () => eligibleProbeTargets.value,
-  probeSingle: (accountId, override) =>
-    subsiteAdminAPI.probeSelfOperatedUpstreamBilling(accountId, override),
-  probeBatch: (ids) => probeUpstreamBillingIdsInChunks(ids),
+  probeSingle: async (accountId, override) => {
+    const res = await subsiteAdminAPI.probeSelfOperatedUpstreamBilling(accountId, override)
+    emit('accounts-mutated')
+    return res
+  },
+  probeBatch: async (ids) => {
+    const res = await probeUpstreamBillingIdsInChunks(ids)
+    emit('accounts-mutated')
+    return res
+  },
   fetchRatesWithEtag:
     typeof subsiteAdminAPI.getSelfOperatedUpstreamBillingRatesWithEtag === 'function'
       ? (etag, signal) => {
@@ -1438,6 +1445,11 @@ async function handleAccountUpdated(updated: Account) {
   if (detailAccount.value?.id === updated.id) {
     detailAccount.value = updated
   }
+  emit('accounts-mutated')
+  await loadAccounts()
+}
+
+async function handleAccountModelsSynced() {
   emit('accounts-mutated')
   await loadAccounts()
 }

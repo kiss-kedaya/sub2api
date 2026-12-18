@@ -2818,6 +2818,7 @@
           <SubsiteSelfOperatedPanel
             ref="selfOperatedPanelRef"
             :read-only="isSubsiteReadOnly"
+            @updated="handleSelfOperatedUpdated"
           />
         </section>
 
@@ -4211,6 +4212,8 @@
               :disabled="isSubsiteReadOnly || savingUserNote"
               :placeholder="t('subsiteAdmin.users.notePlaceholder')"
               data-testid="manage-user-note-input"
+              @update:model-value="managingUserNoteDirty = true"
+              @input="managingUserNoteDirty = true"
             />
           </UFormField>
           <div class="flex justify-end">
@@ -7335,11 +7338,13 @@ const managingUserKeys = ref<SubsiteDownstreamUserApiKey[]>([])
 const managingUserKeysLoading = ref(false)
 let manageUserRequestSeq = 0
 let manageUserBalanceMutationSeq = 0
+let manageUserNoteMutationSeq = 0
 const managingUserBalanceOverride = { userId: 0, seq: 0, value: false }
 const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
 const managingUserNote = ref('')
+let managingUserNoteDirty = false
 const savingUserNote = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
 const newUserRateValue = ref<string>('1')
@@ -7507,9 +7512,11 @@ function handleUsersPageSizeChange(pageSize: number) {
 async function openManageUserModal(user: SubsiteDownstreamUser) {
   const reqSeq = ++manageUserRequestSeq
   const balanceOverrideAtStart = manageUserBalanceMutationSeq
+  const noteMutationAtStart = manageUserNoteMutationSeq
   managingUser.value = { ...user, group_rates: { ...(user.group_rates || {}) } }
   managingRestrictGroups.value = Array.isArray(user.allowed_groups)
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
+  managingUserNoteDirty = false
   managingUserNote.value = user.note || ''
   managingUserKeys.value = []
   managingUserKeysLoading.value = true
@@ -7547,14 +7554,19 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
     const preserveBalanceDisabled =
       managingUserBalanceOverride.userId === user.id && managingUserBalanceOverride.seq > balanceOverrideAtStart
+    const preserveSavedNote = manageUserNoteMutationSeq > noteMutationAtStart
+    const currentNote = managingUser.value.note
     managingUser.value = {
       ...detail,
       ...(preserveBalanceDisabled ? { balance_disabled: managingUserBalanceOverride.value } : {}),
+      ...(preserveSavedNote ? { note: currentNote } : {}),
       group_rates: { ...(detail.group_rates || {}) },
     }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
-    managingUserNote.value = detail.note || ''
+    if (!managingUserNoteDirty && !preserveSavedNote) {
+      managingUserNote.value = detail.note || ''
+    }
     managingUserKeys.value = keys
     if (
       !newUserRateManuallyEdited &&
@@ -7659,6 +7671,7 @@ function closeManageUserModal() {
   managingUser.value = null
   managingRestrictGroups.value = false
   managingAllowedGroups.value = []
+  managingUserNoteDirty = false
   managingUserNote.value = ''
   savingUserNote.value = false
   managingUserKeys.value = []
@@ -7851,9 +7864,11 @@ async function handleSaveUserNote() {
   try {
     const updated = await subsiteAdminAPI.updateUserNote(targetUserId, note)
     const savedNote = updated.note ?? note
+    manageUserNoteMutationSeq += 1
     if (managingUser.value?.id === targetUserId) {
       managingUser.value.note = savedNote
       managingUserNote.value = savedNote
+      managingUserNoteDirty = false
     }
     const row = users.value.find((u) => u.id === targetUserId)
     if (row) row.note = savedNote
@@ -8361,15 +8376,33 @@ async function handleUsageViewUser(userId: number) {
 }
 
 // ==================== Overview & Tab Orchestration ====================
+const overviewDirty = ref(false)
+let overviewDirtyVersion = 0
+let overviewLoadSeq = 0
+
+function handleSelfOperatedUpdated() {
+  overviewDirtyVersion += 1
+  overviewDirty.value = true
+  invalidateViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY)
+  if (activeTab.value === 'overview') {
+    void loadOverview()
+  }
+}
+
 async function loadOverview() {
+  const reqSeq = ++overviewLoadSeq
+  const dirtyVersionAtStart = overviewDirtyVersion
   loadError.value = ''
   notOwnerError.value = false
   const cacheGen = getViewCacheGeneration()
   try {
     const data = await subsiteAdminAPI.getOverview()
-    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    if (!isViewCacheGenerationCurrent(cacheGen) || reqSeq !== overviewLoadSeq) return
     overview.value = data
-    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
+    if (overviewDirtyVersion === dirtyVersionAtStart) {
+      overviewDirty.value = false
+      setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
+    }
     erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
@@ -8503,6 +8536,10 @@ watch(activeTab, (tab) => {
     activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
   })
   if (!overview.value) return
+  if (tab === 'overview') {
+    if (overviewDirty.value) void loadOverview()
+    return
+  }
   if (tab === 'domains' && !domainsLoaded.value && !domainsLoading.value) void loadDomains()
   else if (tab === 'brand' && (!brandLoaded.value || !announcementsLoaded.value)) void loadBrandAndAnnouncements()
   else if (tab === 'pricing' && (!groupsLoaded.value || autoSyncRuleLoadFailed.value)) void loadGroups()

@@ -350,6 +350,26 @@ describe('ProfileIdentityBindingsSection', () => {
   })
 
   it('unbinds a connected Google identity', async () => {
+    const initialUser = createUser({
+      email_bound: true,
+      google_bound: true,
+      owns_subsite: true,
+      owned_subsite_id: 17,
+      bonus_balance: 25,
+      frozen_balance: 5,
+      auth_bindings: {
+        email: { bound: true },
+        google: {
+          bound: true,
+          display_name: 'Alice on Google',
+          subject_hint: 'goo***1234',
+          can_unbind: true,
+        },
+      },
+    })
+    const authStore = useAuthStore()
+    authStore.user = initialUser
+
     userApiMocks.unbindAuthIdentity.mockResolvedValue(
       createUser({
         email_bound: true,
@@ -366,19 +386,7 @@ describe('ProfileIdentityBindingsSection', () => {
         plugins: [pinia],
       },
       props: {
-        user: createUser({
-          email_bound: true,
-          google_bound: true,
-          auth_bindings: {
-            email: { bound: true },
-            google: {
-              bound: true,
-              display_name: 'Alice on Google',
-              subject_hint: 'goo***1234',
-              can_unbind: true,
-            },
-          },
-        }),
+        user: initialUser,
         githubEnabled: true,
         googleEnabled: true,
       },
@@ -390,6 +398,11 @@ describe('ProfileIdentityBindingsSection', () => {
 
     expect(userApiMocks.unbindAuthIdentity).toHaveBeenCalledWith('google')
     expect(wrapper.get('[data-testid="profile-binding-google-status"]').text()).toBe('Not bound')
+    // /auth/me-only fields are preserved after mergeProfileUser
+    expect(authStore.user?.owns_subsite).toBe(true)
+    expect(authStore.user?.owned_subsite_id).toBe(17)
+    expect(authStore.user?.bonus_balance).toBe(25)
+    expect(authStore.user?.frozen_balance).toBe(5)
   })
 
   it('hides GitHub and Google bind actions when the providers are disabled', () => {
@@ -653,6 +666,23 @@ describe('ProfileIdentityBindingsSection', () => {
   })
 
   it('shows third-party binding details and unbinds a connected provider', async () => {
+    const initialUser = createUser({
+      email_bound: true,
+      linuxdo_bound: true,
+      auth_bindings: {
+        email: { bound: true },
+        linuxdo: {
+          bound: true,
+          display_name: 'linuxdo-handle',
+          subject_hint: 'lin***3456',
+          note: 'Linked from LinuxDo',
+          can_unbind: true,
+        },
+      },
+    })
+    const authStore = useAuthStore()
+    authStore.user = initialUser
+
     userApiMocks.unbindAuthIdentity.mockResolvedValue(
       createUser({
         email_bound: true,
@@ -669,20 +699,7 @@ describe('ProfileIdentityBindingsSection', () => {
         plugins: [pinia],
       },
       props: {
-        user: createUser({
-          email_bound: true,
-          linuxdo_bound: true,
-          auth_bindings: {
-            email: { bound: true },
-            linuxdo: {
-              bound: true,
-              display_name: 'linuxdo-handle',
-              subject_hint: 'lin***3456',
-              note: 'Linked from LinuxDo',
-              can_unbind: true,
-            },
-          },
-        }),
+        user: initialUser,
         compact: true,
         linuxdoEnabled: true,
         oidcEnabled: false,
@@ -699,6 +716,42 @@ describe('ProfileIdentityBindingsSection', () => {
 
     expect(userApiMocks.unbindAuthIdentity).toHaveBeenCalledWith('linuxdo')
     expect(wrapper.get('[data-testid="profile-binding-linuxdo-status"]').text()).toBe('Not bound')
+  })
+
+  it('drops stale unbind responses after accountDataEpoch changes', async () => {
+    const initialUser = createUser({
+      id: 7,
+      email_bound: true,
+      google_bound: true,
+      auth_bindings: {
+        email: { bound: true },
+        google: { bound: true, can_unbind: true },
+      },
+    })
+    const authStore = useAuthStore()
+    authStore.user = initialUser
+
+    let resolveUnbind!: (user: User) => void
+    userApiMocks.unbindAuthIdentity.mockReturnValueOnce(
+      new Promise<User>((resolve) => {
+        resolveUnbind = resolve
+      }),
+    )
+
+    const wrapper = mount(ProfileIdentityBindingsSection, {
+      global: { plugins: [pinia] },
+      props: { user: initialUser, googleEnabled: true },
+    })
+
+    await wrapper.get('[data-testid="profile-binding-google-unbind"]').trigger('click')
+    // Switch account while unbind is in flight
+    authStore.user = createUser({ id: 99, email: 'other@example.com' })
+    resolveUnbind(createUser({ id: 7, email: 'alice@example.com', google_bound: false }))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(authStore.user?.id).toBe(99)
+    expect(authStore.user?.email).toBe('other@example.com')
   })
 
   it('localizes third-party unbind guidance from note_key', () => {

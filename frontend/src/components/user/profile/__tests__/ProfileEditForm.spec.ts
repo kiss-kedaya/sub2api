@@ -29,6 +29,10 @@ const scope = {
   is_subsite_user: true,
   subsite_id: 11,
   tenant_profile: { profile_revision: 'v1' },
+  owns_subsite: true,
+  owned_subsite_id: 11,
+  bonus_balance: 12,
+  frozen_balance: 4,
 }
 const profile = { id: 7, username: 'new-name', role: 'user' }
 
@@ -56,13 +60,13 @@ describe('ProfileEditForm', () => {
     resetTodaySpendCache()
   })
 
-  it('keeps only omitted tenant scope fields and today spend on a normal profile edit', async () => {
+  it('preserves omitted /auth/me fields and today spend on a normal profile edit', async () => {
     const auth = useAuthStore()
     const epoch = auth.accountDataEpoch
     updateProfileMock.mockResolvedValueOnce(profile)
     await submit()
 
-    expect(auth.user).toEqual({ ...profile, ...scope })
+    expect(auth.user).toEqual({ ...profile, ...scope, email_bound: true })
     expect(auth.accountDataEpoch).toBe(epoch)
     expect(useTodaySpendSummary().todayCost.value).toBe(3)
     expect(showSuccessMock).toHaveBeenCalledWith('profile.updateSuccess')
@@ -75,7 +79,9 @@ describe('ProfileEditForm', () => {
     updateProfileMock.mockResolvedValueOnce(response)
     await submit()
 
-    expect(useAuthStore().user).toEqual(response)
+    expect(useAuthStore().user).toMatchObject(response)
+    expect(useAuthStore().user?.owns_subsite).toBe(true)
+    expect(useAuthStore().user?.bonus_balance).toBe(12)
     expect(useTodaySpendSummary().todayCost.value).toBeNull()
   })
 
@@ -84,7 +90,7 @@ describe('ProfileEditForm', () => {
     updateProfileMock.mockResolvedValueOnce({ ...profile, tenant_profile })
     await submit()
 
-    expect(useAuthStore().user).toEqual({ ...profile, ...scope, tenant_profile })
+    expect(useAuthStore().user).toEqual({ ...profile, ...scope, email_bound: true, tenant_profile })
     expect(useTodaySpendSummary().todayCost.value).toBeNull()
   })
 

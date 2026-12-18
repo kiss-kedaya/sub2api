@@ -367,10 +367,19 @@ function tryUseAuthStore() {
   }
 }
 const auth = tryUseAuthStore()
+const resolvedWorkspaceOptions: TicketWorkspaceOptions = {
+  getExtraListParams: () => props.workspaceOptions?.getExtraListParams?.(),
+  getExtraStatsParams: () => props.workspaceOptions?.getExtraStatsParams?.(),
+  matchesActiveScope: (ticket) =>
+    props.workspaceOptions?.matchesActiveScope
+      ? props.workspaceOptions.matchesActiveScope(ticket)
+      : true,
+  isReadOnly: () => props.mutationsLocked || Boolean(props.workspaceOptions?.isReadOnly?.()),
+}
 const { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
   listError, lastLoadedListMeta, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
   refresh, reloadList, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
-  syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'), props.workspaceOptions)
+  syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'), resolvedWorkspaceOptions)
 
 const USER_TICKETS_CACHE_KEY = 'user:tickets:init'
 interface CachedTicketsInit {
@@ -627,7 +636,10 @@ watch(revision, async () => {
   lastTicketID = id
   lastMessageID = messageID
   await nextTick()
-  if (shouldScroll) { await timeline.value?.scrollToBottom(); void markRead() }
+  if (shouldScroll) {
+    await timeline.value?.scrollToBottom()
+    if (!props.mutationsLocked) void markRead()
+  }
 })
 watch(selectedID, (id) => {
   closeDialogOpen.value = false
@@ -639,7 +651,7 @@ watch(selectedID, (id) => {
 })
 watch(detail, (next) => {
   emit('detail-change', next)
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 watch(() => props.mutationsLocked, (locked) => {
   if (locked) {
     closeDialogOpen.value = false
@@ -649,9 +661,15 @@ watch(() => props.mutationsLocked, (locked) => {
 
 function onBottom(bottom: boolean) {
   atBottom.value = bottom
-  if (bottom) { hasNewMessages.value = false; void markRead() }
+  if (bottom) {
+    hasNewMessages.value = false
+    if (!props.mutationsLocked) void markRead()
+  }
 }
-async function jumpToLatest() { await timeline.value?.scrollToBottom(true); void markRead() }
+async function jumpToLatest() {
+  await timeline.value?.scrollToBottom(true)
+  if (!props.mutationsLocked) void markRead()
+}
 async function loadOlder() {
   const id = selectedID.value
   const position = timeline.value?.capturePosition()

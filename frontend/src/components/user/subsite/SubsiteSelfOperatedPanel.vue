@@ -902,7 +902,7 @@
       :show="sortModalOpen"
       :initial-platform="groupsQuery.platform"
       @close="sortModalOpen = false"
-      @saved="() => loadGroups()"
+      @saved="handleGroupSortSaved"
     />
   </div>
 </template>
@@ -955,6 +955,10 @@ import {
 const props = withDefaults(defineProps<{ readOnly?: boolean }>(), {
   readOnly: false,
 })
+
+const emit = defineEmits<{
+  updated: []
+}>()
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1191,7 +1195,13 @@ function openAutoPriorityDialog(group: SubsiteSelfOperatedGroup) {
 }
 
 async function handleAutoPriorityApplied() {
+  emit('updated')
   await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
+}
+
+async function handleGroupSortSaved() {
+  emit('updated')
+  await loadGroups()
 }
 
 async function handleToggleSelfOperatedAutoPrioritySync(
@@ -1213,6 +1223,7 @@ async function handleToggleSelfOperatedAutoPrioritySync(
       auto_priority_by_rate_enabled: nextValue,
     }
   }
+  emit('updated')
   return nextValue
 }
 
@@ -1367,6 +1378,7 @@ async function loadGroups() {
 }
 
 function handleAccountsMutated() {
+  emit('updated')
   if (groupsLoaded.value) {
     void loadGroups()
   }
@@ -1646,6 +1658,7 @@ async function handleSaveGroup() {
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))
     }
     groupDialogOpen.value = false
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1661,6 +1674,7 @@ async function handleToggleGroupStatus(group: SubsiteSelfOperatedGroup, nextActi
   try {
     await subsiteAdminAPI.toggleSelfOperatedGroupStatus(group.id, nextStatus)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.statusUpdated'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1685,6 +1699,7 @@ async function handleToggleGroupQualityCheck(group: SubsiteSelfOperatedGroup, ne
     const saved = await subsiteAdminAPI.setSelfOperatedGroupQualityCheck(group.id, nextEnabled)
     const resolvedEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : nextEnabled
     applyQualityState(resolvedEnabled)
+    emit('updated')
     appStore.showSuccess(
       resolvedEnabled
         ? t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOn')
@@ -1712,6 +1727,7 @@ async function confirmSwitchFundingMode() {
   try {
     await subsiteAdminAPI.switchSelfOperatedGroupFundingMode(group.id, nextMode)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.switchModeSuccess'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1726,6 +1742,7 @@ async function confirmDeleteGroup() {
   try {
     await subsiteAdminAPI.deleteSelfOperatedGroup(target.id)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.deleteSuccess'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1843,6 +1860,7 @@ async function handleSaveAccountBindings() {
       closeBindAccountsDialog()
     }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.bindAccountsSaved'))
+    emit('updated')
     await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1860,6 +1878,7 @@ async function handleDuplicateGroup(group: SubsiteSelfOperatedGroup) {
     appStore.showSuccess(
       t('subsiteAdmin.selfOperated.groups.duplicateSuccess', { name: created.name }),
     )
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1930,6 +1949,7 @@ async function confirmBatchOperation() {
     notifySubsiteBatchResult(result, appStore, t)
     if (result.success_ids.length > 0) {
       groupSelection.removeMany(result.success_ids)
+      emit('updated')
     }
     await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
 
-import type { ApiKey } from '@/types'
+import type { ApiKey, User } from '@/types'
+import { useAuthStore } from '@/stores/auth'
 import ApiKeySecretDialog from '../ApiKeySecretDialog.vue'
 
 const copyToClipboard = vi.hoisted(() => vi.fn().mockResolvedValue(true))
@@ -677,5 +679,64 @@ describe('ApiKeySecretDialog password-encrypted opt-in', () => {
     const password = form.get('[data-test="api-key-seal-password"]')
     expect(password.exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('bails out of saveSeal without calling putSecretSeal or emitting when accountDataEpoch changes during sealing', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore()
+    auth.user = { id: 1, email: 'a@example.test', role: 'user' } as User
+
+    let resolveSeal!: (payload: Record<string, unknown>) => void
+    sealApiKey.mockImplementationOnce(
+      () => new Promise<Record<string, unknown>>((resolve) => { resolveSeal = resolve }),
+    )
+
+    const wrapper = mount(ApiKeySecretDialog, {
+      attachTo: document.body,
+      props: { show: true, secret: SECRET, apiKey: createApiKey(), canSeal: true, verifiedPassword: 'secret-password' },
+      global: {
+        plugins: [pinia],
+        stubs: { teleport: true, Icon: true, transition: true },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await unlock()
+
+    await doneButton(wrapper).trigger('click')
+    expect(sealApiKey).toHaveBeenCalledTimes(1)
+
+    // Account switches while PBKDF2/AES sealing is still running
+    auth.user = { id: 2, email: 'b@example.test', role: 'user' } as User
+    resolveSeal({ v: 1, alg: 'AES-GCM', ct: 'cipher' })
+    await flushPromises()
+
+    expect(putSecretSeal).not.toHaveBeenCalled()
+    expect(wrapper.emitted('sealed')).toBeUndefined()
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    wrapper.unmount()
+    auth.$dispose()
+  })
+
+  it('bails out of saveSeal without emitting when unmounted while putSecretSeal is in flight', async () => {
+    sealApiKey.mockResolvedValueOnce({ v: 1, alg: 'AES-GCM', ct: 'cipher' })
+    let resolvePut!: () => void
+    putSecretSeal.mockImplementationOnce(() => new Promise<void>((resolve) => { resolvePut = resolve }))
+
+    const wrapper = await mountDialog({ canSeal: true, verifiedPassword: 'secret-password' })
+    await unlock()
+
+    await doneButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(putSecretSeal).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    resolvePut()
+    await flushPromises()
+
+    expect(wrapper.emitted('sealed')).toBeUndefined()
+    expect(wrapper.emitted('close')).toBeUndefined()
   })
 })

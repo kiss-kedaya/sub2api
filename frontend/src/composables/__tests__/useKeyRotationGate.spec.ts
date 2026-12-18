@@ -128,4 +128,30 @@ describe('useKeyRotationGate', () => {
     expect(gate.keyRotationGateState().checked).toBe(false)
     expect(gate.keyRotationGateState().status).toBeNull()
   })
+
+  it('ignores an in-flight status response that resolves after resetKeyRotationGate', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    getStatus
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+    const gate = await freshModule()
+
+    const first = gate.ensureKeyRotationGate()
+    gate.resetKeyRotationGate()
+    const second = gate.ensureKeyRotationGate()
+
+    // Old account's required=true resolves late after account switch
+    resolveFirst(statusPayload)
+    await first
+    expect(gate.keyRotationGateState().required).toBe(false)
+    expect(gate.keyRotationGateState().checked).toBe(false)
+    expect(gate.keyRotationGateState().loading).toBe(true)
+
+    resolveSecond({ ...statusPayload, required: false, pending_key_count: 0 })
+    await second
+    expect(gate.keyRotationGateState().required).toBe(false)
+    expect(gate.keyRotationGateState().checked).toBe(true)
+    expect(gate.keyRotationGateState().loading).toBe(false)
+  })
 })

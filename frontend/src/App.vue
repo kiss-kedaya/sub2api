@@ -224,7 +224,7 @@ watch(
 // Badge counts only. Announcement bodies, the announcement timeline and the
 // ticket lists stay lazy and are fetched by the panel that shows them.
 function refreshBadges(force = false) {
-  if (!authStore.isAuthenticated) return
+  if (!authStore.isAuthenticated || authStore.signingOut) return
   const loaded = sessionStores.value
   if (!loaded) return
   void loaded.announcements.fetchSummary(force)
@@ -233,17 +233,26 @@ function refreshBadges(force = false) {
 
 // Watch for authentication state and manage subscription data + announcements
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
+  if (document.visibilityState === 'visible' && authStore.isAuthenticated && !authStore.signingOut) {
     refreshBadges()
   }
 }
 
 function onAdminComplianceRequired(event: Event) {
-  if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
+  if (!authStore.isAuthenticated || authStore.signingOut || !authStore.isAdmin || authStore.isAdminObserver) return
   const detail = (event as CustomEvent<Record<string, string>>).detail || {}
+  const expectedEpoch = authStore.accountDataEpoch
   void loadAdminComplianceStore()
     .then((store) => {
-      if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
+      if (
+        !authStore.isAuthenticated ||
+        authStore.signingOut ||
+        !authStore.isAdmin ||
+        authStore.isAdminObserver ||
+        authStore.accountDataEpoch !== expectedEpoch
+      ) {
+        return
+      }
       store.requireAcknowledgement(detail)
     })
     .catch((error) => {
@@ -262,26 +271,32 @@ watch(
   [
     () => authStore.isAuthenticated,
     () => authStore.user?.id ?? null,
+    () => authStore.user?.role ?? null,
     () => authStore.isSubsiteUser,
     () => authStore.user?.tenant_profile?.profile_revision ?? '',
+    () => authStore.accountDataEpoch,
   ],
-  ([isAuthenticated, userId, isSubsiteUser, profileRevision], oldValues) => {
+  ([isAuthenticated, userId, userRole, isSubsiteUser, profileRevision, accountDataEpoch], oldValues) => {
     if (typeof document === 'undefined') return
     clearLoginDelayTimers()
 
-    const [prevAuthenticated, prevUserId, prevIsSubsiteUser, prevRevision] = oldValues ?? [
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]
+    const [
+      prevAuthenticated,
+      prevUserId,
+      prevUserRole,
+      prevIsSubsiteUser,
+      prevRevision,
+      prevAccountDataEpoch,
+    ] = oldValues ?? [undefined, undefined, undefined, undefined, undefined, undefined]
     const identityOrTenantChanged =
       oldValues !== undefined &&
       (prevUserId !== userId ||
+        prevUserRole !== userRole ||
         prevIsSubsiteUser !== isSubsiteUser ||
-        prevRevision !== profileRevision)
+        prevRevision !== profileRevision ||
+        prevAccountDataEpoch !== accountDataEpoch)
 
-    if (!isAuthenticated || identityOrTenantChanged) {
+    if (!isAuthenticated || authStore.signingOut || identityOrTenantChanged) {
       sessionStores.value?.subscriptions.clear()
       sessionStores.value?.announcements.reset()
       sessionStores.value?.tickets.reset()
@@ -297,11 +312,21 @@ watch(
       }
     }
 
-    if (isAuthenticated) {
+    if (isAuthenticated && !authStore.signingOut) {
       if (authStore.isAdmin && !authStore.isAdminObserver) {
         void loadAdminComplianceStore()
           .then((store) => {
-            if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
+            if (
+              !authStore.isAuthenticated ||
+              authStore.signingOut ||
+              !authStore.isAdmin ||
+              authStore.isAdminObserver ||
+              (authStore.user?.id ?? null) !== userId ||
+              (authStore.user?.role ?? null) !== userRole ||
+              authStore.accountDataEpoch !== accountDataEpoch
+            ) {
+              return
+            }
             return store.fetchStatus()
           })
           .catch((error) => {
@@ -315,9 +340,12 @@ watch(
         .then((loaded) => {
           if (
             !authStore.isAuthenticated ||
+            authStore.signingOut ||
             (authStore.user?.id ?? null) !== userId ||
+            (authStore.user?.role ?? null) !== userRole ||
             authStore.isSubsiteUser !== isSubsiteUser ||
-            (authStore.user?.tenant_profile?.profile_revision ?? '') !== profileRevision
+            (authStore.user?.tenant_profile?.profile_revision ?? '') !== profileRevision ||
+            authStore.accountDataEpoch !== accountDataEpoch
           ) {
             return
           }
@@ -350,7 +378,7 @@ watch(
       // Register visibility change listener
       document.addEventListener('visibilitychange', onVisibilityChange)
     } else {
-      // User logged out: remove visibility listener (stores already reset above)
+      // User logged out (or sign-out in progress): remove visibility listener (stores already reset above)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   },

@@ -712,6 +712,18 @@ export default {
         viewTempUnschedDetails: '查看临时不可调度详情',
         tempUnschedulableUntil: '预计 {time} 恢复'
       },
+      statusFilters: {
+        anomalous: '异常账号',
+        rateSyncEnabled: '同步上游倍率',
+        rateSyncAnomaly: '倍率异常已拦截',
+        rateProbeFailed: '倍率探测失败',
+        probeEnabled: '自动探测开启',
+        rateGuardPaused: '超倍率停用',
+        balancePaused: '低余额暂停',
+        balanceAlerting: '低余额告警',
+        qualityPaused: '质量监测暂停',
+        poolMode: '池模式'
+      },
       tempUnschedulable: {
         title: '临时不可调度',
         statusTitle: '临时不可调度状态',

@@ -1,21 +1,41 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ProfileBalanceNotifyCard from '../ProfileBalanceNotifyCard.vue'
+import type { User } from '@/types'
 
-const { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail } = vi.hoisted(() => ({
+const { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail, authStoreState, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   sendNotifyEmailCode: vi.fn(),
   verifyNotifyEmail: vi.fn(),
   getProfile: vi.fn(),
   updateProfile: vi.fn(),
-  toggleNotifyEmail: vi.fn()
+  toggleNotifyEmail: vi.fn(),
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+  authStoreState: {
+    user: null as User | null,
+    accountDataEpoch: 0,
+    mergeProfileUser(updated: Partial<User>, expectedUserId: number, expectedEpoch: number) {
+      if (!this.user || this.user.id !== expectedUserId || this.accountDataEpoch !== expectedEpoch) {
+        return false
+      }
+      if (updated.id !== undefined && updated.id !== expectedUserId) {
+        return false
+      }
+      const definedPatch = Object.fromEntries(
+        Object.entries(updated).filter(([, value]) => value !== undefined),
+      ) as Partial<User>
+      this.user = { ...this.user, ...definedPatch }
+      return true
+    },
+  },
 }))
 
 vi.mock('@/api', () => ({
   userAPI: { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail }
 }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: null }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => authStoreState }))
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() })
+  useAppStore: () => ({ showSuccess: showSuccessMock, showError: showErrorMock })
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
@@ -37,9 +57,32 @@ describe('ProfileBalanceNotifyCard', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.resetAllMocks()
+    authStoreState.accountDataEpoch = 0
+    authStoreState.user = {
+      id: 42,
+      username: 'alice',
+      email: 'alice@example.com',
+      role: 'user',
+      balance: 20,
+      bonus_balance: 8,
+      frozen_balance: 2,
+      concurrency: 2,
+      status: 'active',
+      allowed_groups: null,
+      balance_notify_enabled: true,
+      balance_notify_threshold: null,
+      balance_notify_extra_emails: [],
+      tenant_isolated: true,
+      is_subsite_user: true,
+      subsite_id: 19,
+      owns_subsite: true,
+      owned_subsite_id: 19,
+      created_at: '2026-04-20T00:00:00Z',
+      updated_at: '2026-04-20T00:00:00Z',
+    }
     sendNotifyEmailCode.mockResolvedValue({})
-    getProfile.mockResolvedValue({ balance_notify_extra_emails: [] })
-    updateProfile.mockResolvedValue({ balance_notify_enabled: false })
+    getProfile.mockResolvedValue({ id: 42, balance_notify_extra_emails: [] })
+    updateProfile.mockResolvedValue({ id: 42, balance_notify_enabled: false })
   })
 
   afterEach(() => {
@@ -113,5 +156,32 @@ describe('ProfileBalanceNotifyCard', () => {
     expect(pendingEmails(wrapper)).toEqual([emails[2]])
     expect((pendingRows(wrapper)[0]!.get('input').element as HTMLInputElement).value).toBe('123456')
     expect(getProfile).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves /auth/me-only fields and drops stale responses after an epoch change', async () => {
+    let resolveToggle!: (user: Partial<User>) => void
+    updateProfile.mockReturnValueOnce(new Promise<Partial<User>>((resolve) => { resolveToggle = resolve }))
+    const wrapper = mount(ProfileBalanceNotifyCard, {
+      props: { enabled: true, threshold: null, extraEmails: [], systemDefaultThreshold: 5, userEmail: '' }
+    })
+
+    await wrapper.findAll('[role="switch"]')[0]!.trigger('click')
+    resolveToggle({ id: 42, balance_notify_enabled: false })
+    await flushPromises()
+    expect(authStoreState.user?.balance_notify_enabled).toBe(false)
+    expect(authStoreState.user?.subsite_id).toBe(19)
+    expect(authStoreState.user?.owns_subsite).toBe(true)
+    expect(authStoreState.user?.bonus_balance).toBe(8)
+    expect(authStoreState.user?.frozen_balance).toBe(2)
+
+    let resolveLate!: (user: Partial<User>) => void
+    updateProfile.mockReturnValueOnce(new Promise<Partial<User>>((resolve) => { resolveLate = resolve }))
+    await wrapper.findAll('[role="switch"]')[0]!.trigger('click')
+    authStoreState.accountDataEpoch += 1
+    authStoreState.user = { ...authStoreState.user!, id: 99, balance_notify_enabled: false }
+    resolveLate({ id: 42, balance_notify_enabled: true })
+    await flushPromises()
+    expect(authStoreState.user?.id).toBe(99)
+    expect(authStoreState.user?.balance_notify_enabled).toBe(false)
   })
 })

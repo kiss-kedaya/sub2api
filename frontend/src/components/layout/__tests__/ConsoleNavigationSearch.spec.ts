@@ -135,21 +135,25 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('nav.teams')
     useAuthStore().user!.id = 900099
     await flushPromises()
+    expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
+    await pressCtrlK()
     expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
   })
 
-  it('resets search history on a tenant change without carrying over the previous route', async () => {
+  it('resets search history and closes the palette on a tenant change without carrying over the previous route', async () => {
     const { wrapper, router } = await render('user')
     await router.push('/usage')
     await search('tokens')
     useAuthStore().user!.tenant_isolated = true
-    await router.push('/keys')
     await flushPromises()
+    expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
+    await router.push('/keys')
+    await pressCtrlK()
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
     expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
   })
 
-  it('clears local search state when a fresh session belongs to the same user', async () => {
+  it('clears local search state and closes the palette when a fresh session belongs to the same user', async () => {
     const { wrapper, router } = await render('user')
     const auth = useAuthStore()
     await router.push('/usage')
@@ -160,6 +164,8 @@ describe('console navigation search', () => {
 
     auth.setAuthFromResponse({ user: { ...auth.user! }, access_token: '', token_type: 'Bearer' })
     await flushPromises()
+    expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
+    await pressCtrlK()
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe('')
     expect(wrapper.text()).not.toContain('commandPalette.groups.recent')
     auth.$dispose()
@@ -318,6 +324,9 @@ describe('console navigation search', () => {
       subsite_id: 101,
     } as NonNullable<typeof app.cachedPublicSettings>
     auth.user = { id: 900001, role: 'user', owns_subsite: true } as NonNullable<typeof auth.user>
+    await flushPromises()
+    expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
+    await pressCtrlK()
 
     await search('subsite')
     expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
@@ -348,6 +357,9 @@ describe('console navigation search', () => {
         tenant_active: true,
       },
     } as NonNullable<typeof auth.user>
+    await flushPromises()
+    expect(wrapper.find('[data-test="palette"]').exists()).toBe(false)
+    await pressCtrlK()
 
     await search('/subscriptions')
     expect(wrapper.text()).not.toContain('nav.mySubscriptions')
