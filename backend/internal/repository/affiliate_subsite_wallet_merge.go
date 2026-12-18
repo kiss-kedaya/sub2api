@@ -274,20 +274,40 @@ func lockSubsiteAffiliateCommissionLedgerRowsTx(
 	subsiteID int64,
 	accrueLedgerIDs []int64,
 ) ([]lockedSubsiteAffiliateSCLRow, error) {
+	return lockSubsiteAffiliateCommissionLedgerRowsTxScoped(ctx, tx, subsiteID, accrueLedgerIDs, true)
+}
+
+// lockSubsiteAffiliateCommissionLedgerRowsTxScoped locks matching affiliate
+// ledger rows with an optional thawed-row scope. Callers that already hold the
+// L4 subsite_wallets lock must pass includeThawed=false: only still-frozen
+// rows were prelocked at L3 by prelockSubsiteFrozenAffiliateLedgerRowsTx, so
+// re-locking thawed rows after the wallet would invert the L3->L4 order and
+// risk AB-BA deadlocks with order/admin reversals.
+func lockSubsiteAffiliateCommissionLedgerRowsTxScoped(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID int64,
+	accrueLedgerIDs []int64,
+	includeThawed bool,
+) ([]lockedSubsiteAffiliateSCLRow, error) {
 	refs := buildAffiliateSCLSourceRefs(accrueLedgerIDs)
 	if subsiteID <= 0 || len(refs) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `
+	statusClause := "status IN ('frozen', 'thawed')"
+	if !includeThawed {
+		statusClause = "status = 'frozen'"
+	}
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 SELECT id, source_ref_id, spread_amount::text, reversed_amount::text, status
 FROM subsite_commission_ledger
 WHERE subsite_id = $1
   AND funding_scope = 'affiliate'
   AND source_ref_id = ANY($2)
-  AND status IN ('frozen', 'thawed')
+  AND %s
   AND spread_amount > reversed_amount
 ORDER BY id ASC
-FOR UPDATE`, subsiteID, pq.Array(refs))
+FOR UPDATE`, statusClause), subsiteID, pq.Array(refs))
 	if err != nil {
 		return nil, fmt.Errorf("lock subsite affiliate commission ledger rows: %w", err)
 	}
@@ -404,8 +424,15 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 
 	sclRows := input.PrelockedSCLRows
 	if !input.SCLRowsPreloaded && len(input.AccrueLedgerIDs) > 0 {
+		// When the wallet is already locked (online/offline clawback paths),
+		// only frozen rows were prelocked at L3. Skip thawed-row locking here
+		// to preserve the L3 -> L4 lock order; thawed rows only carry
+		// audit-only reversed_amount updates while the reversal ledger row
+		// below still records the clawback.
 		var lErr error
-		sclRows, lErr = lockSubsiteAffiliateCommissionLedgerRowsTx(ctx, tx, input.SubsiteID, input.AccrueLedgerIDs)
+		sclRows, lErr = lockSubsiteAffiliateCommissionLedgerRowsTxScoped(
+			ctx, tx, input.SubsiteID, input.AccrueLedgerIDs, !input.WalletAlreadyLocked,
+		)
 		if lErr != nil {
 			return affiliateSubsiteReversalResult{}, lErr
 		}

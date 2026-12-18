@@ -549,8 +549,10 @@ func TestUnifiedLedger_OnlineClawback_R5_SubsiteWalletRoutedAndPrelocked(t *test
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(501), int64(55)).
 		WillReturnRows(sqlmock.NewRows([]string{"rev", "comm", "bal"}).AddRow(0.0, "0.00000000", "0.00000000"))
-	// Reverse from subsite_wallets(20) (WalletAlreadyLocked=true!)
-	mock.ExpectQuery(`(?s)SELECT id, source_ref_id, spread_amount::text, reversed_amount::text, status\s+FROM subsite_commission_ledger`).
+	// Reverse from subsite_wallets(20) (WalletAlreadyLocked=true!): must only re-lock
+	// still-frozen SCL rows that were prelocked at L3; thawed rows must NOT be locked
+	// after the L4 wallet lock (prevents AB-BA deadlock with order/admin reversals).
+	mock.ExpectQuery(`(?s)SELECT id, source_ref_id, spread_amount::text, reversed_amount::text, status\s+FROM subsite_commission_ledger\s+WHERE subsite_id = \$1\s+AND funding_scope = 'affiliate'\s+AND source_ref_id = ANY\(\$2\)\s+AND status = 'frozen'`).
 		WithArgs(int64(20), pq.Array([]string{"aff:accrue:601", "aff:merge:frozen:601"})).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "ref", "spread", "rev", "status"}).AddRow(int64(9001), "aff:accrue:601", "3.00000000", "0.00000000", "frozen"))
 	mock.ExpectQuery(`SELECT frozen_commission::text, available_commission::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1`).
