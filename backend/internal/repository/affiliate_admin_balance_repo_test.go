@@ -865,3 +865,47 @@ func TestAffiliateRepo_AdminBalanceRecordsAndThawSQLInvariants(t *testing.T) {
 	require.Contains(t, content, "adm_locked AS")
 	require.Contains(t, content, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
 }
+
+func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundFailedAndRefundRequested(t *testing.T) {
+	normalized := strings.Join(strings.Fields(subsiteOwnerExternalPaymentCashSQL), " ")
+	require.Contains(t, normalized, "po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_FAILED')")
+	require.Contains(t, normalized, "WHEN po.status = 'REFUND_FAILED' THEN GREATEST(po.amount - COALESCE(refund_audit.settled_refunded, 0), 0)")
+	require.Contains(t, normalized, "WHEN po.status = 'REFUND_REQUESTED' THEN GREATEST(")
+	require.Contains(t, normalized, `"refundAmount"`)
+	require.Contains(t, normalized, `"cumulativeRefundAmount"`)
+	require.Contains(t, normalized, `"priorRefundedAmount"`)
+	require.Contains(t, normalized, `"heldBalanceAmount"`)
+	require.Contains(t, normalized, `"requestedAmount"`)
+	require.NotContains(t, strings.ToLower(normalized), "subsite_offline_clawbacks")
+	require.NotContains(t, strings.ToLower(normalized), "subsite_online_order_clawbacks")
+
+	// Verify ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop skips erroneous unwind when
+	// owner payment cash (including retained REFUND_REQUESTED/REFUND_FAILED principal) still covers active rebates.
+	repo, mock := newMockAffiliateRepo(t)
+	ctx := context.Background()
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
+		WithArgs("admin_balance_owner_revoke:9055", service.AdminBalanceOwnerRebateAuditActionReversed).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}))
+	mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"already"}).AddRow("700.00000000"))
+	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(21.0, 0.0, 21.0))
+	mock.ExpectQuery(`(?s)FROM payment_orders po.*IN \('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_FAILED'\)`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("700.00000000"))
+	mock.ExpectQuery(`(?s)FROM redeem_codes.*type IN \('balance', 'admin_balance'\)`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("0.00000000"))
+	mock.ExpectCommit()
+
+	detail, err := repo.ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(ctx, 10, 9055)
+	require.NoError(t, err)
+	require.Zero(t, detail.TotalReversed)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

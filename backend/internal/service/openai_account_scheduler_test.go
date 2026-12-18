@@ -70,6 +70,26 @@ func (r schedulerTestOpenAIAccountRepo) ListSchedulableUngroupedByPlatform(ctx c
 	return r.ListSchedulableByPlatform(ctx, platform)
 }
 
+func (r schedulerTestOpenAIAccountRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, platforms []string, _ bool) ([]Account, error) {
+	var result []Account
+	for _, acc := range r.accounts {
+		if !acc.IsActive() || !acc.Schedulable {
+			continue
+		}
+		if len(platforms) == 0 {
+			result = append(result, acc)
+			continue
+		}
+		for _, platform := range platforms {
+			if acc.Platform == platform {
+				result = append(result, acc)
+				break
+			}
+		}
+	}
+	return result, nil
+}
+
 type schedulerGroupAwareOpenAIAccountRepo struct {
 	schedulerTestOpenAIAccountRepo
 }

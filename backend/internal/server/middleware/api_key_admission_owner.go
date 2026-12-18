@@ -133,11 +133,13 @@ func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*
 			if latest.TeamMember.IsQuotaExhausted() {
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted"))
 			}
-			if latest.Team.IsBudgetExhausted() {
-				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded"))
-			}
-			if latest.Team.Balance <= 0 {
-				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance"))
+			if !skipBilling {
+				if latest.Team.IsBudgetExhausted() {
+					return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded"))
+				}
+				if latest.Team.Balance <= 0 {
+					return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.TooManyRequests("INSUFFICIENT_TEAM_BALANCE", "Insufficient team balance"))
+				}
 			}
 		}
 		if code, message, ok := validateAPIKeyGroupAvailable(latest); !ok {

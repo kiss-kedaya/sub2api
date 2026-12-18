@@ -1078,7 +1078,11 @@ func (a *Account) isModelConfigured(requestedModel string) bool {
 		if a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(requestedModel) {
 			return false
 		}
-		return true
+		// 当显式启用透传白名单过滤（openai_passthrough_model_filter）时，不在此短路，
+		// 交由下方 model_mapping 白名单逻辑校验候选资格（但不改写出站模型名）。
+		if !a.IsOpenAIPassthroughModelFilterEnabled() {
+			return true
+		}
 	}
 	// Anthropic 自动透传（api_key + extra.anthropic_passthrough=true）与 OpenAI 透传
 	// 同义：仅替换认证头，模型语义完全交给上游。账号从"白名单模式"切到透传后，

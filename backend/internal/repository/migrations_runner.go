@@ -119,6 +119,8 @@ const proxiesSubsiteIDIndexMigration = "483_proxies_subsite_id_index_notx.sql"
 const proxiesSubsiteActiveIndex = "idx_proxies_subsite_active"
 const supportTicketsUserDayIndexMigration = "489_support_tickets_user_day_index_notx.sql"
 const supportTicketsUserDayIndex = "idx_support_tickets_user_creation_day"
+const usageDashboardHourlyUsersUserIDIndexMigration = "495_usage_dashboard_hourly_users_user_id_index_notx.sql"
+const usageDashboardHourlyUsersUserIDIndex = "idx_usage_dashboard_hourly_users_user_id"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -631,6 +633,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, proxiesSubsiteActiveIndex)
 	case supportTicketsUserDayIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, supportTicketsUserDayIndex)
+	case usageDashboardHourlyUsersUserIDIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, usageDashboardHourlyUsersUserIDIndex)
 	default:
 		return nil
 	}

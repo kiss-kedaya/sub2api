@@ -549,13 +549,17 @@ func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *
 func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
 	balReturned, subDaysReturned := effectiveRefundDeductions(p)
 	confirmedProviderFailed := errors.Is(gErr, errGatewayRefundConfirmedFailed)
-	releaseHeld := refundCleanRollbackTargetStatus(p) != OrderStatusRefundRequested
+	targetStatus := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed)
+	releaseHeld := targetStatus != OrderStatusRefundRequested
+	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested && !confirmedProviderFailed {
+		releaseHeld = false
+	}
 	var heldReleased float64
 	if releaseHeld && p != nil && p.Order != nil && p.Order.OrderType == payment.OrderTypeBalance {
 		heldReleased = normalizeRefundHoldAmount(p.HeldBalanceAmount)
 	}
 	if s.rollbackRefundWithOptions(ctx, p, gErr, releaseHeld) {
-		s.restoreStatusAfterCleanRollback(ctx, p)
+		s.restoreStatusAfterCleanRollbackForOutcome(ctx, p, confirmedProviderFailed)
 		gwFailDetail := map[string]any{
 			"detail":          psErrMsg(gErr),
 			"balanceReturned": balReturned,

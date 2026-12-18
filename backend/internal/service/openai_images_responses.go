@@ -2104,7 +2104,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	if err := validateOpenAIImagesModel(requestModel); err != nil {
 		return nil, err
 	}
-	upstreamModel := account.GetMappedModel(requestModel)
+	upstreamModel := requestModel
+	if !account.IsOpenAIPassthroughModelFilterEnabled() {
+		upstreamModel = account.GetMappedModel(requestModel)
+	}
 	if err := validateOpenAIImagesModel(upstreamModel); err != nil {
 		return nil, err
 	}

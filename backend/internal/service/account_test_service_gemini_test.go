@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -133,4 +134,51 @@ func TestProcessGeminiStream_EmitsImageEvent(t *testing.T) {
 	require.Contains(t, body, "\"type\":\"image\"")
 	require.Contains(t, body, "\"image_url\":\"data:image/png;base64,QUJD\"")
 	require.Contains(t, body, "\"mime_type\":\"image/png\"")
+}
+
+func TestAccountTestService_GeminiNativeUsesGetGeminiBaseURL(t *testing.T) {
+	prevAllowPrivate := accountTestAllowPrivateTargets.Load()
+	SetAccountTestAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { SetAccountTestAllowPrivateTargetsForTest(prevAllowPrivate) })
+
+	svc := &AccountTestService{
+		cfg:                 &config.Config{},
+		geminiTokenProvider: NewGeminiTokenProvider(nil, nil, nil),
+	}
+	payload := createGeminiTestPayload("gemini-2.5-flash", "hi")
+
+	// 1. API Key with api_base_urls.gemini prefers native gemini override over generic base_url.
+	apiKeyAcc := &Account{
+		ID:       81,
+		Platform: PlatformGemini,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-key",
+			"base_url": "https://generic.example.com/v1",
+			"api_base_urls": map[string]any{
+				"gemini": "https://native-gemini.example.com/custom",
+			},
+		},
+	}
+	reqAPI, err := svc.buildGeminiAPIKeyRequest(context.Background(), apiKeyAcc, "gemini-2.5-flash", payload)
+	require.NoError(t, err)
+	require.Equal(t,
+		"https://native-gemini.example.com/custom/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+		reqAPI.URL.String(),
+	)
+
+	// 2. OAuth account ignores credentials.base_url and stays locked to official AIStudioBaseURL.
+	oauthAcc := &Account{
+		ID:       82,
+		Platform: PlatformGemini,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token": "oauth-tok",
+			"base_url":     "https://attacker.example.com",
+		},
+	}
+	reqOAuth, err := svc.buildGeminiOAuthRequest(context.Background(), oauthAcc, "gemini-2.5-flash", payload)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(reqOAuth.URL.String(), "https://generativelanguage.googleapis.com/"),
+		"OAuth Gemini test request must stay pinned to AIStudioBaseURL, got: %s", reqOAuth.URL.String())
 }

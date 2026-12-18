@@ -540,7 +540,7 @@ func queryEligibleOnlineClawbackSources(
 	q subsiteSQLQuerier,
 	subsiteID, userID int64,
 	forUpdate bool,
-) ([]onlineClawbackSource, decimal.Decimal, error) {
+) ([]onlineClawbackSource, decimal.Decimal, decimal.Decimal, error) {
 	orderSQL := `
 		SELECT
 			po.id,
@@ -577,14 +577,15 @@ func queryEligibleOnlineClawbackSources(
 	}
 
 	var (
-		orderCandidates []onlineClawbackSource
-		candidateIDs    []int64
-		sources         []onlineClawbackSource
-		total           decimal.Decimal
+		orderCandidates  []onlineClawbackSource
+		candidateIDs     []int64
+		sources          []onlineClawbackSource
+		total            decimal.Decimal
+		blockedProtected decimal.Decimal
 	)
 	orderRows, err := q.QueryContext(ctx, orderSQL, subsiteID, userID)
 	if err != nil {
-		return nil, decimal.Zero, fmt.Errorf("query eligible online payment_orders for clawback: %w", err)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("query eligible online payment_orders for clawback: %w", err)
 	}
 	for orderRows.Next() {
 		var (
@@ -593,7 +594,7 @@ func queryEligibleOnlineClawbackSources(
 		)
 		if scanErr := orderRows.Scan(&id, &amtStr, &refundStr, &priorCbStr); scanErr != nil {
 			_ = orderRows.Close()
-			return nil, decimal.Zero, fmt.Errorf("scan eligible online payment_order: %w", scanErr)
+			return nil, decimal.Zero, decimal.Zero, fmt.Errorf("scan eligible online payment_order: %w", scanErr)
 		}
 		orderAmt := subsiteTrunc8(subsiteParseDecimal(amtStr))
 		refundAmt := subsiteTrunc8(subsiteParseDecimal(refundStr))
@@ -620,19 +621,24 @@ func queryEligibleOnlineClawbackSources(
 	}
 	if rErr := orderRows.Err(); rErr != nil {
 		_ = orderRows.Close()
-		return nil, decimal.Zero, fmt.Errorf("iterate eligible online payment_orders: %w", rErr)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("iterate eligible online payment_orders: %w", rErr)
 	}
 	if closeErr := orderRows.Close(); closeErr != nil {
-		return nil, decimal.Zero, fmt.Errorf("close eligible online payment_orders: %w", closeErr)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("close eligible online payment_orders: %w", closeErr)
 	}
 
 	if len(candidateIDs) > 0 {
 		blockedOrders, auditErr := queryBlockedOnlineOrderRefundAuditIDs(ctx, q, candidateIDs)
 		if auditErr != nil {
-			return nil, decimal.Zero, auditErr
+			return nil, decimal.Zero, decimal.Zero, auditErr
 		}
 		for _, src := range orderCandidates {
 			if blockedOrders[src.sourceID] {
+				// Orders blocked by an unresolved REFUND_ATTEMPT or unconsumed
+				// REFUND_ROLLBACK_FAILED marker may still settle externally; reserve
+				// their remaining refundable principal in ineligibleProtected so
+				// sibling online orders cannot wash that balance into the owner wallet.
+				blockedProtected = subsiteTrunc8(blockedProtected.Add(src.remaining))
 				continue
 			}
 			sources = append(sources, src)
@@ -688,7 +694,7 @@ func queryEligibleOnlineClawbackSources(
 
 	cryptoRows, err := q.QueryContext(ctx, cryptoSQL, subsiteID, userID)
 	if err != nil {
-		return nil, decimal.Zero, fmt.Errorf("query eligible standalone crypto deposits for clawback: %w", err)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("query eligible standalone crypto deposits for clawback: %w", err)
 	}
 	for cryptoRows.Next() {
 		var (
@@ -697,7 +703,7 @@ func queryEligibleOnlineClawbackSources(
 		)
 		if scanErr := cryptoRows.Scan(&id, &amtStr, &priorCbStr); scanErr != nil {
 			_ = cryptoRows.Close()
-			return nil, decimal.Zero, fmt.Errorf("scan eligible standalone crypto deposit: %w", scanErr)
+			return nil, decimal.Zero, decimal.Zero, fmt.Errorf("scan eligible standalone crypto deposit: %w", scanErr)
 		}
 		depAmt := subsiteTrunc8(subsiteParseDecimal(amtStr))
 		priorCb := subsiteTrunc8(subsiteParseDecimal(priorCbStr))
@@ -719,13 +725,13 @@ func queryEligibleOnlineClawbackSources(
 	}
 	if rErr := cryptoRows.Err(); rErr != nil {
 		_ = cryptoRows.Close()
-		return nil, decimal.Zero, fmt.Errorf("iterate eligible standalone crypto deposits: %w", rErr)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("iterate eligible standalone crypto deposits: %w", rErr)
 	}
 	if closeErr := cryptoRows.Close(); closeErr != nil {
-		return nil, decimal.Zero, fmt.Errorf("close eligible standalone crypto deposits: %w", closeErr)
+		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("close eligible standalone crypto deposits: %w", closeErr)
 	}
 
-	return sources, total, nil
+	return sources, total, blockedProtected, nil
 }
 
 // discoverOnlineOrderInviterIDs finds (using indexed lookups only) every inviter

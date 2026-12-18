@@ -46,6 +46,7 @@ type UserHandler struct {
 	// （含大量测试）都跟着改签名。
 	admin2FAReset        *service.Admin2FAResetService
 	loginLockoutUnlocker service.LoginLockoutUnlocker
+	onUserBalanceChanged func(userID int64)
 }
 
 // NewUserHandler creates a new admin user handler
@@ -83,6 +84,22 @@ func (h *UserHandler) SetLoginLockoutUnlocker(unlocker service.LoginLockoutUnloc
 		return
 	}
 	h.loginLockoutUnlocker = unlocker
+}
+
+// SetOnUserBalanceChanged registers a callback invoked after admin user
+// mutations (balance, status, concurrency, group) so process-local
+// /api/v1/auth/me short caches are evicted immediately.
+func (h *UserHandler) SetOnUserBalanceChanged(fn func(userID int64)) {
+	if h == nil {
+		return
+	}
+	h.onUserBalanceChanged = fn
+}
+
+func (h *UserHandler) notifyUserBalanceChanged(userID int64) {
+	if h != nil && h.onUserBalanceChanged != nil && userID > 0 {
+		h.onUserBalanceChanged(userID)
+	}
 }
 
 // CreateUserRequest represents admin create user request
@@ -601,6 +618,7 @@ func (h *UserHandler) Update(c *gin.Context) {
 		(req.Role != "" && req.Role != target.Role) {
 		h.revokeTwoFactorGrants(c, userID)
 	}
+	h.notifyUserBalanceChanged(userID)
 
 	response.Success(c, dto.UserFromServiceAdmin(user))
 }
@@ -826,6 +844,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 	}
 	// 删除账号等同于永久下线：清掉全部 5 分钟 2FA 凭证。
 	h.revokeTwoFactorGrants(c, userID)
+	h.notifyUserBalanceChanged(userID)
 	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, gin.H{"message": "User deleted successfully"})
@@ -870,6 +889,7 @@ func (h *UserHandler) UpdateBalance(c *gin.Context) {
 		if execErr != nil {
 			return nil, execErr
 		}
+		h.notifyUserBalanceChanged(userID)
 		invalidateDashboardStatsCaches(ctx)
 		return dto.UserFromServiceAdmin(user), nil
 	}, func(data any) any {

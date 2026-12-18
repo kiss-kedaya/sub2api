@@ -811,6 +811,10 @@ func TestApplyMigrationsFS_NonTransactionalMigration_PG18P0V252Indexes(t *testin
 			filename:  supportTicketsUserDayIndexMigration,
 			indexName: supportTicketsUserDayIndex,
 		},
+		{
+			filename:  usageDashboardHourlyUsersUserIDIndexMigration,
+			indexName: usageDashboardHourlyUsersUserIDIndex,
+		},
 	}
 
 	for _, tc := range cases {

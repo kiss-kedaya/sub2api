@@ -1557,16 +1557,18 @@ func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithVideoReadFres
 	return mask, false
 }
 
-// allOpenAISchedulableAccountsFreshVideoReadUnsupported reports whether at
-// least one schedulable account in the group supports the requested model and
-// every model-eligible account has a fresh local video_read-unsupported record.
-// Missing local records fail closed so a candidate filtered for another reason
-// can never trigger the fast-fail path.
-func (s *OpenAIGatewayService) allOpenAISchedulableAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string) bool {
+// allOpenAIConfiguredAccountsFreshVideoReadUnsupported reports whether at least
+// one persistently configured active account in the group supports the
+// requested model and every such account has a fresh local
+// video_read-unsupported record. Inspecting the full configured active pool
+// (ignoring transient rate-limit, overload, temp_unschedulable, and scheduling
+// threshold pauses) prevents a transient outage on a video_read-capable account
+// from triggering a false HTTP 400 fast-reject.
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string) bool {
 	if s == nil {
 		return false
 	}
-	accounts, err := s.listSchedulableAccountPtrs(ctx, groupID, platform)
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
 	if err != nil || len(accounts) == 0 {
 		return false
 	}
@@ -1576,11 +1578,15 @@ func (s *OpenAIGatewayService) allOpenAISchedulableAccountsFreshVideoReadUnsuppo
 	}
 	now := time.Now()
 	eligible := 0
-	for _, account := range accounts {
-		if account == nil || account.Platform != PlatformOpenAI {
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
 			return false
 		}
-		if requestedModel != "" && !account.IsModelSupported(requestedModel) {
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
 			continue
 		}
 		eligible++

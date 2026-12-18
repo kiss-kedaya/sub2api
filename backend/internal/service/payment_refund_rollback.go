@@ -161,7 +161,12 @@ func (s *PaymentService) restoreRevokedSubscriptionForRefund(ctx context.Context
 }
 
 func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr error) bool {
-	return s.rollbackRefundWithOptions(ctx, p, gErr, refundCleanRollbackTargetStatus(p) != OrderStatusRefundRequested)
+	confirmedProviderFailed := errors.Is(gErr, errGatewayRefundConfirmedFailed)
+	releaseHeld := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed) != OrderStatusRefundRequested
+	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested && !confirmedProviderFailed {
+		releaseHeld = false
+	}
+	return s.rollbackRefundWithOptions(ctx, p, gErr, releaseHeld)
 }
 
 func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *RefundPlan, gErr error, releaseHeld bool) bool {
@@ -436,6 +441,18 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 }
 
 func refundCleanRollbackTargetStatus(p *RefundPlan) string {
+	return refundCleanRollbackTargetStatusForOutcome(p, false)
+}
+
+func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderFailed bool) string {
+	// While upstream gateway outcome is unknown (timeout / transport error), a
+	// REFUND_REQUESTED order MUST stay REFUND_REQUESTED with its frozen_balance
+	// hold intact even when priorRefunded > 0; rolling back to PARTIALLY_REFUNDED
+	// and releasing the hold would let the user spend the balance while the
+	// gateway may still settle the refund.
+	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested && !confirmedProviderFailed {
+		return OrderStatusRefundRequested
+	}
 	if refundPlanPriorRefunded(p) > 0 {
 		return OrderStatusPartiallyRefunded
 	}
@@ -449,17 +466,23 @@ func refundCleanRollbackTargetStatus(p *RefundPlan) string {
 }
 
 func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p *RefundPlan) {
+	s.restoreStatusAfterCleanRollbackForOutcome(ctx, p, false)
+}
+
+func (s *PaymentService) restoreStatusAfterCleanRollbackForOutcome(ctx context.Context, p *RefundPlan, confirmedProviderFailed bool) {
 	now := time.Now().UTC()
-	if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
-		_, _ = s.entClient.ExecContext(
-			ctx,
-			`UPDATE payment_orders SET status = $1, refund_amount = $2, updated_at = $3 WHERE id = $4`,
-			OrderStatusPartiallyRefunded, priorRefunded, now, p.OrderID,
-		)
-		return
+	rs := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed)
+	if rs == OrderStatusPartiallyRefunded {
+		if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
+			_, _ = s.entClient.ExecContext(
+				ctx,
+				`UPDATE payment_orders SET status = $1, refund_amount = $2, updated_at = $3 WHERE id = $4`,
+				OrderStatusPartiallyRefunded, priorRefunded, now, p.OrderID,
+			)
+			return
+		}
 	}
-	rs := refundCleanRollbackTargetStatus(p)
-	if p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
+	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
 		_, _ = s.entClient.ExecContext(
 			ctx,
 			`UPDATE payment_orders SET status = $1, refund_amount = 0, updated_at = $2 WHERE id = $3`,

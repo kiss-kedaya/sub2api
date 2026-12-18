@@ -1019,6 +1019,10 @@ func buildCodexModelsManifestForAccounts(
 			compositeRoutesAvailable,
 		); ok {
 			modelMetadata[modelID] = metadata
+		} else if effectivePlatform == PlatformAnthropic {
+			modelMetadata[modelID] = codexModelMetadataOverride{
+				inputModalitiesConflict: true,
+			}
 		}
 	}
 	return buildCodexModelsManifest(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata)

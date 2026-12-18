@@ -679,11 +679,12 @@ func TestSubsiteRepoOnlineClawback_Critical1_SkipsOrdersWithUnresolvedRefundOrRo
 		WithArgs(int64(7), int64(101)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "prior_cb"}))
 
-	sources, total, err := queryEligibleOnlineClawbackSources(ctx, db, 7, 101, true)
+	sources, total, blockedProtected, err := queryEligibleOnlineClawbackSources(ctx, db, 7, 101, true)
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
 	require.Equal(t, int64(503), sources[0].sourceID)
 	require.True(t, total.Equal(decimal.NewFromInt(40)))
+	require.True(t, blockedProtected.Equal(decimal.NewFromInt(180)), "blocked orders 501 ($100) + 502 ($80) must be accumulated into blockedProtected")
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	// Fail closed when payment_audit_logs query errors.
@@ -694,7 +695,7 @@ func TestSubsiteRepoOnlineClawback_Critical1_SkipsOrdersWithUnresolvedRefundOrRo
 	mock.ExpectQuery(`(?s)FROM payment_audit_logs\s+WHERE order_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]string{"504"})).
 		WillReturnError(errors.New("audit log timeout"))
-	_, _, err = queryEligibleOnlineClawbackSources(ctx, db, 7, 101, false)
+	_, _, _, err = queryEligibleOnlineClawbackSources(ctx, db, 7, 101, false)
 	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -1061,4 +1062,70 @@ func TestSubsiteRepoOnlineClawback_Minor10_CollectsAllMissingInvitersAndExhausts
 	})
 	require.ErrorIs(t, err, service.ErrServiceUnavailable, "exhausting retries MUST return service.ErrServiceUnavailable and never leak internal lock error")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepoOnlineClawback_BlockedOrdersAccumulatedIntoIneligibleProtected(t *testing.T) {
+	// Multi-order protection (P1-1): User has Order 901 ($100 clean) + Order 902 ($100 blocked by
+	// unresolved REFUND_ATTEMPT). After spending $100 (remaining balance = $100), blocked Order 902's
+	// $100 principal MUST be added to ineligibleProtected so Order 901 cannot wash that balance into
+	// the owner's wallet before Order 902's refund settles externally.
+	runPreview := func(t *testing.T, userBal string) *service.SubsiteUserClawbackPreview {
+		t.Helper()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
+		ctx := context.Background()
+
+		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance", "pre_mig"}).
+				AddRow("multi@sub7.test", "multi", "user", "active", false, int64(7), userBal, "0.00000000"))
+		mock.ExpectQuery(`SELECT balance::text\s+FROM subsite_bonus_wallets`).
+			WithArgs(int64(7), int64(101)).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s`).
+			WithArgs(int64(101)).WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
+			WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)FROM redeem_codes`).
+			WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"uninvoiced", "invoiced"}).AddRow("0.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks c`).
+			WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`SELECT debt_balance::text\s+FROM subsite_wallets`).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow"}).AddRow(true))
+		mock.ExpectQuery(`(?s)FROM payment_orders po.*ORDER BY po\.id ASC`).
+			WithArgs(int64(7), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "refund_amount", "prior_cb"}).
+				AddRow(int64(901), "100.00000000", "0.00000000", "0.00000000").
+				AddRow(int64(902), "100.00000000", "0.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM payment_audit_logs\s+WHERE order_id = ANY\(\$1\)`).
+			WithArgs(pq.Array([]string{"901", "902"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}).
+				AddRow(int64(41), "902", "REFUND_ATTEMPT", `{"attemptID":"rf-902-1"}`))
+		mock.ExpectQuery(`(?s)FROM deposit_transactions d.*ORDER BY d\.id ASC`).
+			WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "prior_cb"}))
+		mock.ExpectQuery(`(?s)FROM users u\s+WHERE u\.id = \$2`).
+			WithArgs(int64(7), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"inv_online", "admin_net", "main_redeem", "rebate_xfer"}).
+				AddRow("0.00000000", "0.00000000", "0.00000000", "0.00000000"))
+
+		preview, err := repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 101)
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		return preview
+	}
+
+	// Balance=$100: blocked Order 902 ($100) fully protects the $100 balance -> tier1bMax=0.
+	p100 := runPreview(t, "100.00000000")
+	require.InDelta(t, 0.0, p100.OnlineReclaimableBalance, 1e-9)
+	require.InDelta(t, 0.0, p100.MaxRefundableClawback, 1e-9)
+	require.InDelta(t, 100.0, p100.ForfeitableBalance, 1e-9)
+
+	// Balance=$160: $100 stays protected for blocked Order 902, leaving $60 reclaimable from clean Order 901.
+	p160 := runPreview(t, "160.00000000")
+	require.InDelta(t, 60.0, p160.OnlineReclaimableBalance, 1e-9)
+	require.InDelta(t, 60.0, p160.MaxRefundableClawback, 1e-9)
+	require.InDelta(t, 100.0, p160.ForfeitableBalance, 1e-9)
 }
