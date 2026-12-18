@@ -79,14 +79,16 @@ func (e *Executor) checkCurrentSweepBalance(ctx context.Context, pool *rpc.Pool,
 		return err
 	}
 	if e.isNativeSweep(job.Chain, job.Token) {
-		// Native coin has no balanceOf: read the address balance directly. The
-		// planned amount was already capped below that balance minus the gas
-		// reserve, so this only has to prove the funds are still there.
+		// Native coin has no balanceOf: read the address balance directly.
+		// Prior gas spends (e.g. ERC-20 sweeps or reverted attempts) can leave
+		// the on-chain balance slightly below the credited ledger ceiling, so
+		// fail here only when the address is empty; capNativeSweepAmountWithGasLimit
+		// enforces value <= credited and value + gasReserve <= live before signing.
 		balance, err := pool.Balance(ctx, job.Address)
 		if err != nil {
 			return err
 		}
-		if balance.Cmp(job.RawAmount) < 0 {
+		if balance.Sign() <= 0 {
 			return fmt.Errorf("live native balance %s is below planned amount %s", balance, job.RawAmount)
 		}
 		return nil
@@ -116,11 +118,15 @@ var errNativeSweepBelowGasReserve = errors.New("native balance does not exceed t
 // (credited minus swept) is the reserve itself, which the planner ignores
 // because it is at or below that same reserve.
 func (e *Executor) capNativeSweepAmount(ctx context.Context, pool *rpc.Pool, job *sweepJob, price *big.Int) error {
+	return e.capNativeSweepAmountWithGasLimit(ctx, pool, job, price, nativeSweepGasLimit)
+}
+
+func (e *Executor) capNativeSweepAmountWithGasLimit(ctx context.Context, pool *rpc.Pool, job *sweepJob, price *big.Int, gasLimit uint64) error {
 	live, err := pool.Balance(ctx, job.Address)
 	if err != nil {
 		return err
 	}
-	sweepable := new(big.Int).Sub(live, nativeSweepGasReserve(price))
+	sweepable := new(big.Int).Sub(live, nativeSweepGasReserveFor(job.Chain, price, gasLimit))
 	if sweepable.Sign() <= 0 {
 		return errNativeSweepBelowGasReserve
 	}

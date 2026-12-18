@@ -80,6 +80,9 @@ type PlanEntry struct {
 	Decimals        int
 	NeedsGasTopUp   bool
 	GasTopUpAmount  *big.Int
+	// nativeBelowReserve is set during gas estimation when the balance cannot
+	// cover the dynamically resolved native sweep gas reserve.
+	nativeBelowReserve bool
 }
 
 // Plan is the full sweep plan for one run.
@@ -334,7 +337,10 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			// A native EVM sweep must leave the fee behind, so anything at or
 			// below that reserve cannot be swept at all. Solana uses Vault Hot
 			// Wallet as feePayer so native SOL sweeps cleanly to 0 lamports.
-			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserve(gasPrice)) <= 0 {
+			// Match the executor's minimum buffered gas limit (21k * 1.25 = 26,250)
+			// so borderline dust is skipped at plan time instead of churning rows.
+			minBufferedGas := uint64(nativeSweepGasLimit + nativeSweepGasLimit/4)
+			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserveFor(chain, gasPrice, minBufferedGas)) <= 0 {
 				continue
 			}
 		}
@@ -376,6 +382,28 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			}
 			wg.Wait()
 		}
+		kept := entries[:0]
+		removed := false
+		for _, entry := range entries {
+			if entry.nativeBelowReserve {
+				removed = true
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		entries = kept
+		if removed {
+			totalUSD = 0
+			for _, entry := range entries {
+				usd := entry.AmountDecimal
+				if isNativeToken(entry.Token) {
+					if price, priceErr := lookupNativeUSD(); priceErr == nil {
+						usd *= price
+					}
+				}
+				totalUSD += usd
+			}
+		}
 	}
 	return entries, totalUSD, nil
 }
@@ -390,6 +418,22 @@ func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntr
 	if pool == nil || gasPrice == nil {
 		return
 	}
+	if isNativeToken(entry.Token) && !isSolanaChain(chain) && entry.RawAmount != nil {
+		// Only balances inside the dynamic reserve window need a gas estimate;
+		// anything above the worst-case reserve is sweepable without one.
+		if entry.RawAmount.Cmp(nativeSweepGasReserveFor(chain, gasPrice, maxNativeSweepGasLimitForChain(chain))) <= 0 {
+			gasLimit := uint64(nativeSweepGasLimit)
+			if q := p.nativeGasEstimator(chain); q != nil {
+				if limit, err := estimateNativeSweepGasLimitFor(ctx, q, chain, entry.Address, p.config.HotWalletEVM, entry.RawAmount); err == nil && limit > 0 {
+					gasLimit = limit
+				}
+			}
+			if entry.RawAmount.Cmp(nativeSweepGasReserveFor(chain, gasPrice, gasLimit)) <= 0 {
+				entry.nativeBelowReserve = true
+				return
+			}
+		}
+	}
 	budget := transferGasBudgetForChain(chain, gasPrice, 0)
 	native, err := pool.Balance(ctx, entry.Address)
 	if err != nil {
@@ -400,6 +444,20 @@ func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntr
 	}
 	entry.NeedsGasTopUp = true
 	entry.GasTopUpAmount = gasTopUpAmount(p.config, chain, budget, native)
+}
+
+func (p *Planner) nativeGasEstimator(chain string) nativeSweepGasEstimator {
+	switch pool := p.pools[chain].(type) {
+	case *rpc.Pool:
+		if pool == nil {
+			return nil
+		}
+		return pool
+	case nativeSweepGasEstimator:
+		return pool
+	default:
+		return nil
+	}
 }
 
 // toDecimal converts raw units to a float with the token's decimals.

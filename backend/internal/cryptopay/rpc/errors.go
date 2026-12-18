@@ -33,6 +33,9 @@ type Failure struct {
 	// pool remembers it per endpoint so an oversized query goes to a node that
 	// can serve it instead of being re-sent to the one that just refused it.
 	SpanLimit uint64
+	// TopicLimit is the largest eth_getLogs address/topic filter list the node
+	// said it accepts, parsed from its rejection text. Zero means no limit was named.
+	TopicLimit int
 	// Quota is set when an HTTP 402/429/503 answer says the provider's daily or
 	// monthly allowance (or prepaid balance) is used up. Waiting seconds cannot
 	// help: the pool keeps that endpoint out of rotation for much longer than an
@@ -231,6 +234,10 @@ var remoteReasons = []struct{ needle, reason string }{
 	{"nonce too low", "nonce too low"},
 	{"nonce too high", "nonce too high"},
 	{"insufficient funds", "insufficient funds for gas"},
+	{"upfront cost exceeds", "insufficient funds for gas"},
+	{"doesn't have enough funds", "insufficient funds for gas"},
+	{"does not have enough funds", "insufficient funds for gas"},
+	{"exceeds the balance", "insufficient funds for gas"},
 	{"intrinsic gas too low", "intrinsic gas too low"},
 	{"max fee per gas less than block base fee", "fee cap below base fee"},
 	{"fee cap less than block base fee", "fee cap below base fee"},
@@ -242,12 +249,23 @@ var remoteReasons = []struct{ needle, reason string }{
 	{"block range", ReasonRangeLimit},
 	{"query returned more than", ReasonRangeLimit},
 	{"response size exceeded", ReasonRangeLimit},
+	{"topic list longer than", ReasonTopicLimit},
+	{"too many topics", ReasonTopicLimit},
+	{"exceeds max topics", ReasonTopicLimit},
+	{"max topics", ReasonTopicLimit},
+	{"topic limit", ReasonTopicLimit},
+	{"topics length", ReasonTopicLimit},
 }
 
 // ReasonRangeLimit is the fixed phrase for a node refusing an eth_getLogs query
 // because its block range or result size is too large. It is the one rejection
 // the scanner answers by splitting the query, so it must stay a stable string.
 const ReasonRangeLimit = "query range or result limit exceeded"
+
+// ReasonTopicLimit is the fixed phrase for a node refusing an eth_getLogs query
+// because its topic/address filter list is too long. The scanner answers it by
+// splitting the address list instead of shrinking the block range.
+const ReasonTopicLimit = "topic filter list exceeds node limit"
 
 func classifyRemote(message string) string {
 	reason, _ := classifyRemoteDetail(message)
@@ -270,22 +288,76 @@ func truncateNodeMessage(message string) string {
 // classifyRemoteDetail is classifyRemote plus the block span the node stated, if
 // any, found in one pass over the (bounded) text.
 func classifyRemoteDetail(message string) (string, uint64) {
+	reason, spanLimit, _ := classifyRemoteDetails(message)
+	return reason, spanLimit
+}
+
+// classifyRemoteDetails classifies a node rejection and extracts stated block-span
+// or topic-list limits in one pass over the bounded text.
+func classifyRemoteDetails(message string) (string, uint64, int) {
 	message = truncateNodeMessage(message)
+	topicLimit, hasTopicLimit := topicLimitFromMessage(message)
 	limit, hasLimit := rangeLimitFromMessage(message)
 	lowered := strings.ToLower(message)
 	for _, candidate := range remoteReasons {
 		if strings.Contains(lowered, candidate.needle) {
-			return candidate.reason, limit
+			if candidate.reason == ReasonTopicLimit {
+				return candidate.reason, 0, topicLimit
+			}
+			return candidate.reason, limit, 0
 		}
+	}
+	if hasLimit {
+		return ReasonRangeLimit, limit, 0
+	}
+	if hasTopicLimit {
+		return ReasonTopicLimit, 0, topicLimit
 	}
 	// Providers word the range limit in many ways ("ranges over 100 blocks",
 	// "requested range is over limit of 100", "limited to 0 - 50 blocks range").
 	// The needles above only know the common ones; a number next to a range or
 	// block phrase is the other tell-tale.
-	if hasLimit {
-		return ReasonRangeLimit, limit
+	return "", 0, 0
+}
+
+var topicLimitPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)topic list (?:is )?(?:longer than|exceeds?|over|above) (\d[\d,]*)`),
+	regexp.MustCompile(`(?i)(?:too many|max(?:imum)?(?: of)?|at most|no more than|up to|limit(?:ed)? to) (\d[\d,]*) topics?`),
+	regexp.MustCompile(`(?i)topics? (?:list |count |length )?(?:limit|max(?:imum)?)(?: of| is|:)?\s*(\d[\d,]*)`),
+}
+
+const (
+	minLearnedTopics = 1
+	maxLearnedTopics = 100_000
+)
+
+// topicLimitFromMessage extracts the maximum topic-list length a node says it accepts.
+func topicLimitFromMessage(message string) (int, bool) {
+	for _, pattern := range topicLimitPatterns {
+		match := pattern.FindStringSubmatch(message)
+		if match == nil {
+			continue
+		}
+		digits := strings.ReplaceAll(match[1], ",", "")
+		value, err := strconv.Atoi(digits)
+		if err != nil {
+			continue
+		}
+		if value >= minLearnedTopics && value <= maxLearnedTopics {
+			return value, true
+		}
 	}
-	return "", 0
+	return 0, false
+}
+
+// TopicLimitOf returns the topic-list length a node named when it refused err's
+// request, or zero.
+func TopicLimitOf(err error) int {
+	var failure *Failure
+	if errors.As(err, &failure) {
+		return failure.TopicLimit
+	}
+	return 0
 }
 
 // rangeLimitPatterns pull the permitted block span out of a node's rejection.
@@ -378,14 +450,15 @@ func annotateFromErrorBody(failure *Failure, body []byte) {
 	// can promise to redact every spelling of that before it reaches a log. What
 	// survives is a fixed phrase from remoteReasons, a number and a flag.
 	text = truncateNodeMessage(text)
-	reason, limit := classifyRemoteDetail(text)
+	reason, limit, topicLimit := classifyRemoteDetails(text)
 	failure.Reason = reason
 	failure.SpanLimit = limit
+	failure.TopicLimit = topicLimit
 	switch failure.HTTPStatus {
 	case 402, 429, 503:
 		failure.Quota = quotaPattern.MatchString(text)
 	}
-	if failure.Reason == ReasonRangeLimit && failure.Kind == "http" {
+	if (failure.Reason == ReasonRangeLimit || failure.Reason == ReasonTopicLimit) && failure.Kind == "http" {
 		// The provider refused the query's size and said so: that is a request
 		// rejection the scanner answers by splitting, not an outage. Report it
 		// like the JSON-RPC range errors other nodes return (code -32005 on BSC).

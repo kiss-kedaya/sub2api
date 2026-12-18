@@ -63,6 +63,7 @@ func TestNativeSweepKeepsDestinationAndGasPolicy(t *testing.T) {
 		{"wrong destination", func(r *EVMSignRequest) {
 			r.To = "0x3333333333333333333333333333333333333333"
 		}, true, "destination"},
+		{"above native sweep gas ceiling", func(r *EVMSignRequest) { r.GasLimit = 60_001 }, false, "gas limit"},
 		{"contract-call gas limit", func(r *EVMSignRequest) { r.GasLimit = 65_000 }, false, "gas limit"},
 		{"zero amount", func(r *EVMSignRequest) { r.Amount = "0" }, false, "amount"},
 	}
@@ -92,10 +93,54 @@ func TestNativeSweepKeepsDestinationAndGasPolicy(t *testing.T) {
 // only the intrinsic-limit native payment to our own child is a top-up.
 func TestNativeGasTopUpStillNeedsTheIntrinsicLimit(t *testing.T) {
 	m, _, _ := residentManager(t)
-	req := nativeSweepRequest()
-	req.Kind = "gas"
-	req.GasLimit = 65_000
-	if _, err := m.SignEVM(t.Context(), req); err == nil {
-		t.Fatal("a gas top-up with a contract-call gas limit was signed")
+	for _, limit := range []uint64{26_540, 60_000, 65_000} {
+		req := nativeSweepRequest()
+		req.Kind = "gas"
+		req.GasLimit = limit
+		if _, err := m.SignEVM(t.Context(), req); err == nil {
+			t.Fatalf("a gas top-up with non-intrinsic gas limit %d was signed", limit)
+		}
+	}
+}
+
+func TestNativeSweepAllowsEIP7702DynamicGasWithinCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		chainID int64
+		limit   uint64
+		wantErr bool
+	}{
+		{"legacy 21k bsc", 56, 21_000, false},
+		{"eip7702 buffered bsc", 56, 26_540, false},
+		{"native ceiling eth", 1, 60_000, false},
+		{"above ceiling eth", 1, 60_001, true},
+		{"erc20 floor rejected bsc", 56, 65_000, true},
+		{"arbitrum native l1 gas", 42161, 150_000, false},
+		{"arbitrum native over cap", 42161, 1_000_001, true},
+		{"below intrinsic", 1, 20_999, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, mock, raw := residentManager(t)
+			req := nativeSweepRequest()
+			req.ChainID = tc.chainID
+			req.GasLimit = tc.limit
+			if tc.wantErr {
+				auditOK(mock, "sign_evm", "denied")
+				signed, err := m.SignEVM(t.Context(), req)
+				if signed != "" || err == nil {
+					t.Fatalf("expected refusal for chain=%d gas=%d, got signed=%q err=%v", tc.chainID, tc.limit, signed, err)
+				}
+				return
+			}
+			signExpectation(mock, raw, req)
+			signed, err := m.SignEVM(t.Context(), req)
+			if err != nil {
+				t.Fatalf("expected native sweep accepted for chain=%d gas=%d: %v", tc.chainID, tc.limit, err)
+			}
+			tx := decodeTransaction(t, signed)
+			if tx.Gas() != tc.limit || len(tx.Data()) != 0 || tx.To() == nil || !strings.EqualFold(tx.To().Hex(), req.To) {
+				t.Fatalf("unexpected signed tx: gas=%d data=%x to=%v", tx.Gas(), tx.Data(), tx.To())
+			}
+		})
 	}
 }

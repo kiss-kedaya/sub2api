@@ -195,11 +195,15 @@ func validateEVMRequest(req EVMSignRequest) (*big.Int, *big.Int, error) {
 	if req.GasLimit < 21_000 || req.GasLimit > 1_000_000 {
 		return nil, nil, errors.New("invalid gas limit")
 	}
-	// Gas top-ups and native sweeps keep the exact 21,000 intrinsic limit on
-	// standard chains. Arbitrum charges L1 calldata/poster costs in L2 gas units
-	// even for plain ETH transfers, so ChainID 42161 permits up to 1,000,000 gas
-	// for both native transfers and ERC-20 sweeps. Other chains stay capped at
-	// 200,000 for ERC-20 sweeps.
+	// Gas top-ups target our own derived deposit EOAs, so they keep the exact
+	// 21,000 intrinsic limit on standard chains. Native sweeps target the
+	// configured hot wallet, which may carry an EIP-7702 delegation designator
+	// (0xef0100...) requiring slightly above 21,000 gas (e.g. 21,232 + headroom),
+	// so non-Arbitrum native sweeps permit [21,000, 60,000] while staying
+	// strictly below the 65,000 ERC-20 floor. Arbitrum charges L1 calldata /
+	// poster costs in L2 gas units even for plain ETH transfers, so ChainID
+	// 42161 permits up to 1,000,000 gas for native transfers and ERC-20 sweeps.
+	const maxNativeSweepGas = uint64(60_000)
 	maxERC20Gas := uint64(200_000)
 	if req.ChainID == 42161 {
 		maxERC20Gas = 1_000_000
@@ -214,11 +218,11 @@ func validateEVMRequest(req EVMSignRequest) (*big.Int, *big.Int, error) {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
 	case isEVMNative(req.Token) && req.Kind == "sweep":
+		maxNative := maxNativeSweepGas
 		if req.ChainID == 42161 {
-			if req.GasLimit < 21_000 || req.GasLimit > maxERC20Gas {
-				return nil, nil, errors.New("gas limit does not match wallet transaction kind")
-			}
-		} else if req.GasLimit != 21_000 {
+			maxNative = maxERC20Gas
+		}
+		if req.GasLimit < 21_000 || req.GasLimit > maxNative {
 			return nil, nil, errors.New("gas limit does not match wallet transaction kind")
 		}
 	case req.GasLimit < 65_000 || req.GasLimit > maxERC20Gas:

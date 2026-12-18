@@ -405,7 +405,7 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 				return nil // Durable yield after prior batch progress; resume next tick.
 			}
 		}
-		span := w.recentReplayBatchSpan(maxRange)
+		span := effectiveSpanForPool(pool, w.recentReplayBatchSpan(maxRange))
 		to := state.Next + min(span-1, state.Through-state.Next)
 		if w.securityRange != nil {
 			// Always re-run outflow security screening for each replay batch:

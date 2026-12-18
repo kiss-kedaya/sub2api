@@ -18,6 +18,10 @@ const (
 	arbitrumMaxSweepGasLimit uint64 = 1_000_000
 	// defaultMaxSweepGasLimit caps non-Arbitrum ERC-20 transfer gas limits.
 	defaultMaxSweepGasLimit uint64 = 200_000
+	// nativeSweepMaxGasLimit caps non-Arbitrum native sweep gas limits. It is
+	// high enough for EIP-7702 delegated hot wallets plus headroom while staying
+	// strictly below legacyTransferGasLimit (65,000) for ERC-20 contract calls.
+	nativeSweepMaxGasLimit uint64 = 60_000
 
 	// Conservative L1 data fee reserves for OP-Stack L2 chains so child gas
 	// top-ups cover both L2 execution gas and the L1 calldata/blob posting fee.
@@ -59,6 +63,13 @@ func maxSweepGasLimitForChain(chain string) uint64 {
 		return arbitrumMaxSweepGasLimit
 	}
 	return defaultMaxSweepGasLimit
+}
+
+func maxNativeSweepGasLimitForChain(chain string) uint64 {
+	if chain == "arbitrum" {
+		return arbitrumMaxSweepGasLimit
+	}
+	return nativeSweepMaxGasLimit
 }
 
 func opStackL1FeeReserve(chain string) *big.Int {

@@ -3,10 +3,12 @@ package cryptopay
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/stretchr/testify/require"
 )
@@ -124,4 +126,104 @@ func TestSecurityLockEpisodeFallsBackToReason(t *testing.T) {
 	if got := securityLockEpisode(wallet.SecurityStatus{Locked: true}); got != "locked" {
 		t.Fatalf("episode = %q, want the stable fallback", got)
 	}
+}
+
+func TestIdleGuardTargetChainsExcludesUnusedRemovedChainsAndKeepsExposedOrConfigured(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := &Service{db: db}
+	cfg := CryptoConfig{
+		Enabled: false,
+		Chains:  []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainSolana},
+		RPC: map[string]string{
+			ChainBase:     "https://base.example.test",
+			ChainArbitrum: "https://arb.example.test",
+		},
+	}
+
+	// arbitrum has no pending/unresolved/unswept/ignored exposure -> excluded and cached.
+	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainArbitrum).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	// base has residual exposure (e.g. funded ignored/dead_letter deposit) -> kept under idle guard protection.
+	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainBase).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	got := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainBase}, got)
+
+	// Cached results prevent repeating the DB query within idleGuardExposureCacheTTL.
+	got2 := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, got, got2)
+
+	// DB error on xlayer fails safe to keeping idle guard active without caching the error.
+	cfg.RPC[ChainXLayer] = "https://xlayer.example.test"
+	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainXLayer).WillReturnError(errors.New("db hiccup"))
+	got3 := svc.idleGuardTargetChains(t.Context(), cfg)
+	require.Equal(t, []string{ChainBSC, ChainEthereum, ChainPolygon, ChainPlasma, ChainBase, ChainXLayer}, got3)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIdleGuardPoolCachePruneExceptAndSharedNativeReporter(t *testing.T) {
+	var cache idleGuardPoolCache
+	basePool := cache.poolFor(ChainBase, "https://base.example.test", 8453, nil)
+	arbPool := cache.poolFor(ChainArbitrum, "https://arb.example.test", 42161, nil)
+	require.NotNil(t, basePool)
+	require.NotNil(t, arbPool)
+
+	cache.pruneExcept(map[string]bool{ChainBase: true})
+	require.Same(t, basePool, cache.poolFor(ChainBase, "https://base.example.test", 8453, nil))
+	require.NotSame(t, arbPool, cache.poolFor(ChainArbitrum, "https://arb.example.test", 42161, nil))
+
+	r1 := cache.nativeReportFunc()
+	r2 := cache.nativeReportFunc()
+	require.NotNil(t, r1)
+	logs := captureLogs(t)
+	r1("ethereum", errors.New("boom"))
+	r2("ethereum", errors.New("boom"))
+	require.Equal(t, 1, strings.Count(logs.String(), "native txlist scan incomplete"))
+}
+
+func TestIdleGuardKeepsSharedChainsGuardedWhenHDDisabled(t *testing.T) {
+	cfg := CryptoConfig{
+		Enabled: false,
+		Chains:  []string{ChainBSC},
+		SharedAddress: &CryptoSharedAddressConfig{
+			Enabled: true,
+			Chains: map[string]CryptoSharedChainConfig{
+				ChainPolygon: {
+					Enabled:        true,
+					ReceiveAddress: "0x1111111111111111111111111111111111111111",
+					Tokens:         []string{"usdt"},
+				},
+			},
+		},
+	}
+	// Non-nil worker exists for shared-address orders without SetSecurityGuards when Enabled=false.
+	svc := &Service{config: cfg, worker: &scanner.Worker{}}
+	active := svc.activeGuardChains()
+	require.Empty(t, active, "shared-only worker without HD security guards must not suppress idle guard")
+
+	targets := svc.idleGuardTargetChains(t.Context(), cfg)
+	idleSet := make(map[string]bool, len(targets))
+	for _, chain := range targets {
+		if !active[chain] {
+			idleSet[chain] = true
+		}
+	}
+	require.True(t, idleSet[ChainBSC], "configured HD chain must stay guarded while disabled")
+	require.True(t, idleSet[ChainPolygon], "enabled shared chain must stay guarded when HD is disabled")
+	require.False(t, idleSet[ChainBase], "unused removed chain must stay excluded")
+	require.False(t, idleSet[ChainArbitrum], "unused removed chain must stay excluded")
+
+	// When HD is enabled, s.worker installs SetSecurityGuards for EffectiveScanChains().
+	svc.config.Enabled = true
+	activeEnabled := svc.activeGuardChains()
+	require.True(t, activeEnabled[ChainBSC])
+	require.True(t, activeEnabled[ChainPolygon])
+	nativeActive := svc.activeNativeGuardChains()
+	require.True(t, nativeActive[ChainBSC], "HD chain native poll is owned by the active poller")
+	require.False(t, nativeActive[ChainPolygon], "shared-only chain has Native=false and must stay in idle native polling")
 }

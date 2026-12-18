@@ -132,9 +132,123 @@ func erc20TransferCalldata(to string, amount *big.Int) []byte {
 	return data
 }
 
+func isInsufficientFundsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var failure *rpc.Failure
+	if errors.As(err, &failure) && failure.Reason == "insufficient funds for gas" {
+		return true
+	}
+	// Failure.Error() is a fixed phrase and never carries node text: match the
+	// classified reason first, then the sanitized Detail() for wordings the
+	// classification table does not know yet.
+	for _, text := range []string{err.Error(), rpc.DetailOf(err)} {
+		msg := strings.ToLower(text)
+		if strings.Contains(msg, "insufficient funds") ||
+			strings.Contains(msg, "doesn't have enough funds") ||
+			strings.Contains(msg, "does not have enough funds") ||
+			strings.Contains(msg, "upfront cost exceeds") ||
+			strings.Contains(msg, "exceeds the balance") {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeSweepGasEstimator is the RPC surface the native gas estimator and the
+// planner need. *rpc.Pool implements it; planner tests with lighter fakes can
+// fall back to the intrinsic reserve.
+type nativeSweepGasEstimator interface {
+	EstimateGas(ctx context.Context, from, to string, data []byte, value *big.Int) (uint64, error)
+	Call(ctx context.Context, method string, params any) (json.RawMessage, error)
+}
+
+func hasContractCode(ctx context.Context, pool nativeSweepGasEstimator, address string) (bool, error) {
+	result, err := pool.Call(ctx, "eth_getCode", []any{address, "latest"})
+	if err != nil {
+		return false, err
+	}
+	var code string
+	if err := json.Unmarshal(result, &code); err != nil {
+		return false, fmt.Errorf("invalid eth_getCode response: %w", err)
+	}
+	trimmed := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(code)), "0x")
+	return trimmed != "", nil
+}
+
+// estimateNativeSweepGasLimit estimates the gas limit for a plain native value
+// transfer. EIP-7702 delegated destinations (0xef0100...) consume more than
+// 21,000 gas (e.g. 21,232), so we call eth_estimateGas with 25% headroom,
+// floored at 21,000 and bounded by maxNativeSweepGasLimitForChain. When
+// eth_estimateGas fails or the target carries bytecode/delegation, it fails
+// closed rather than blindly sending 21,000 to a guaranteed OOG revert.
+func (e *Executor) estimateNativeSweepGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob) (uint64, error) {
+	if pool == nil {
+		return 0, fmt.Errorf("sweep refused: no RPC pool for chain")
+	}
+	return estimateNativeSweepGasLimitFor(ctx, pool, j.Chain, j.Address, j.Destination, j.RawAmount)
+}
+
+func estimateNativeSweepGasLimitFor(ctx context.Context, pool nativeSweepGasEstimator, chain, from, destination string, rawAmount *big.Int) (uint64, error) {
+	maxLimit := maxNativeSweepGasLimitForChain(chain)
+	fallback := nativeTopUpGasLimitForChain(chain)
+	value := big.NewInt(1)
+	if rawAmount != nil && rawAmount.Sign() > 0 {
+		value = rawAmount
+	}
+	est, err := pool.EstimateGas(ctx, from, destination, nil, value)
+	if err != nil && value.Cmp(big.NewInt(1)) > 0 && isInsufficientFundsError(err) {
+		// Pre-cap native jobs often hold RawAmount == liveBalance, so nodes
+		// checking balance >= value + gas * baseFee reject the full amount.
+		est, err = pool.EstimateGas(ctx, from, destination, nil, big.NewInt(1))
+	}
+	if err != nil || est == 0 {
+		hasCode, codeErr := hasContractCode(ctx, pool, destination)
+		if codeErr != nil {
+			if rpc.IsTransient(codeErr) {
+				return 0, fmt.Errorf("sweep refused: native target code check failed: %w", codeErr)
+			}
+			return 0, fmt.Errorf("sweep refused: native target code check failed")
+		}
+		if hasCode {
+			if err != nil && rpc.IsTransient(err) {
+				return 0, fmt.Errorf("sweep refused: native target has bytecode and gas estimation failed: %w", err)
+			}
+			return 0, fmt.Errorf("sweep refused: native target has bytecode and gas estimation failed")
+		}
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "execution reverted") {
+			return 0, fmt.Errorf("sweep refused: native gas estimation reverted")
+		}
+		return fallback, nil
+	}
+	if est > maxLimit {
+		return 0, fmt.Errorf("sweep refused: native sweep estimated gas %d exceeds cap %d", est, maxLimit)
+	}
+	buffered := est + est/4
+	if buffered < nativeSweepGasLimit {
+		buffered = nativeSweepGasLimit
+	}
+	if buffered > maxLimit {
+		buffered = maxLimit
+	}
+	return buffered, nil
+}
+
+func (e *Executor) resolveSweepGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob) (uint64, error) {
+	if e.isNativeSweep(j.Chain, j.Token) {
+		return e.estimateNativeSweepGasLimit(ctx, pool, j)
+	}
+	return e.estimateSweepGasLimit(ctx, pool, j), nil
+}
+
 func (e *Executor) estimateSweepGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob) uint64 {
 	if e.isNativeSweep(j.Chain, j.Token) {
-		return nativeSweepGasLimit
+		limit, err := e.estimateNativeSweepGasLimit(ctx, pool, j)
+		if err != nil {
+			return 0
+		}
+		return limit
 	}
 	fallback := defaultTransferGasLimitForChain(j.Chain)
 	if pool == nil || j.RawAmount == nil || j.RawAmount.Sign() <= 0 {
@@ -164,7 +278,10 @@ func (e *Executor) prepareSweepWithGasLimit(ctx context.Context, pool *rpc.Pool,
 		return atStep(StepNonce, err)
 	}
 	if gasLimit == 0 {
-		gasLimit = e.estimateSweepGasLimit(ctx, pool, j)
+		gasLimit, err = e.resolveSweepGasLimit(ctx, pool, j)
+		if err != nil {
+			return atStep(StepGasPrice, err)
+		}
 	}
 	feeCap := gasFeeCapWithHeadroom(price)
 	raw, err := e.wallet.SignEVM(ctx, EVMSignRequest{Index: j.DerivationIndex, Kind: "sweep",
@@ -645,13 +762,10 @@ func (e *Executor) broadcastSigned(ctx context.Context, pool *rpc.Pool, raw stri
 // successful receipt query says absent. RPC failures never authorize a new tx.
 func (e *Executor) settle(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas bool, required uint64) (bool, error) {
 	raw, hash, nonceStr := j.SweepRaw, j.SweepHash, j.SweepNonce
-	// A zero limit means "accept either the legacy or the current sweep gas
-	// limit"; signed bytes from before the raise must stay verifiable. A native
-	// sweep is new, so its intrinsic limit is checked exactly.
+	// A zero limit validates against the asset's safe range: legacy 21,000 and
+	// dynamic EIP-7702 native sweeps (up to maxNativeSweepGasLimitForChain) stay
+	// verifiable, while non-Arbitrum gas top-ups remain pinned to exact 21,000.
 	from, to, token, amount, limit := j.Address, j.Destination, j.Token, j.RawAmount, uint64(0)
-	if e.isNativeSweep(j.Chain, j.Token) {
-		limit = nativeSweepGasLimit
-	}
 	if gas {
 		raw, hash, nonceStr = j.GasRaw, j.GasHash, j.GasNonce
 		from, to, token, limit = j.GasPayer, j.Address, "native", nativeSweepGasLimit
@@ -755,7 +869,7 @@ func gasLimitMatches(actual, expected uint64) bool {
 func gasLimitMatchesForAsset(chain, token string, actual, expected uint64) bool {
 	if expected == 0 {
 		if token == "native" {
-			return actual >= nativeSweepGasLimit && actual <= maxSweepGasLimitForChain(chain)
+			return actual >= nativeSweepGasLimit && actual <= maxNativeSweepGasLimitForChain(chain)
 		}
 		return actual >= legacyTransferGasLimit && actual <= maxSweepGasLimitForChain(chain)
 	}

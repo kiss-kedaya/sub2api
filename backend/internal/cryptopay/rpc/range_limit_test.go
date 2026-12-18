@@ -566,3 +566,198 @@ func TestWideQueryProbesCapableNodesWhenTheWholePoolIsCooling(t *testing.T) {
 		t.Fatalf("exactly the capable node should be asked: narrow=%d wide=%d", narrowHits.Load(), wideHits.Load())
 	}
 }
+
+func getLogsTopicParams(from, to uint64, topics int, outgoing bool) []any {
+	addrs := make([]any, topics)
+	for i := range addrs {
+		addrs[i] = fmt.Sprintf("0x%064x", i+1)
+	}
+	t := [][]any{{"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"}, nil, addrs}
+	if outgoing {
+		t = [][]any{{"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"}, addrs}
+	}
+	return []any{map[string]any{"fromBlock": fmt.Sprintf("0x%x", from), "toBlock": fmt.Sprintf("0x%x", to), "topics": t}}
+}
+
+func TestTopicLimitFromMessageAndClassify(t *testing.T) {
+	cases := []struct {
+		message string
+		want    int
+		ok      bool
+	}{
+		{"topic list longer than 100", 100, true},
+		{"topic list exceeds 250", 250, true},
+		{"up to 50 topics allowed", 50, true},
+		{"topic limit: 120", 120, true},
+		{"too many topics", 0, false},
+		{"ranges over 100 blocks are not supported", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := topicLimitFromMessage(tc.message)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("topicLimitFromMessage(%q) = (%d, %v), want (%d, %v)", tc.message, got, ok, tc.want, tc.ok)
+		}
+	}
+	reason, span, topics := classifyRemoteDetails("topic list longer than 100")
+	if reason != ReasonTopicLimit || span != 0 || topics != 100 {
+		t.Fatalf("classifyRemoteDetails = (%q, %d, %d), want (%q, 0, 100)", reason, span, topics, ReasonTopicLimit)
+	}
+	// A non-topic reason (e.g. block range limit) that also mentions a topic count
+	// must never carry TopicLimit or be misclassified as a topic-limit failure.
+	rangeReason, rangeSpan, rangeTopics := classifyRemoteDetails("block range exceeds 100 blocks (up to 50 topics)")
+	if rangeReason != ReasonRangeLimit || rangeSpan != 100 || rangeTopics != 0 {
+		t.Fatalf("mixed range+topic classifyRemoteDetails = (%q, %d, %d), want (%q, 100, 0)", rangeReason, rangeSpan, rangeTopics, ReasonRangeLimit)
+	}
+	// A range rejection that mentions an allowed topic count without a range
+	// needle must still select block splitting, not the ancillary topic allowance.
+	rangeReason, rangeSpan, rangeTopics = classifyRemoteDetails("ranges over 100 blocks are not supported (up to 1000 topics)")
+	if rangeReason != ReasonRangeLimit || rangeSpan != 100 || rangeTopics != 0 {
+		t.Fatalf("range with topic allowance classified as (%q, %d, %d), want (%q, 100, 0)", rangeReason, rangeSpan, rangeTopics, ReasonRangeLimit)
+	}
+	// A pure topic allowance remains a topic-limit rejection.
+	topicReason, topicSpan, topicLimit := classifyRemoteDetails("up to 50 topics allowed")
+	if topicReason != ReasonTopicLimit || topicSpan != 0 || topicLimit != 50 {
+		t.Fatalf("topic-only allowance classified as (%q, %d, %d), want (%q, 0, 50)", topicReason, topicSpan, topicLimit, ReasonTopicLimit)
+	}
+	if isTopicLimitFailure(&Failure{Kind: "remote", Reason: rangeReason, SpanLimit: rangeSpan, TopicLimit: rangeTopics}) {
+		t.Fatal("range limit failure must not classify as topic limit")
+	}
+	f := &Failure{Kind: "http", HTTPStatus: http.StatusBadRequest}
+	annotateFromErrorBody(f, []byte(`{"error":{"code":-32602,"message":"topic list longer than 100"}}`))
+	if f.Kind != "remote" || f.RPCCode != -32602 || f.Reason != ReasonTopicLimit || f.TopicLimit != 100 {
+		t.Fatalf("annotateFromErrorBody topic limit = %+v", f)
+	}
+}
+
+func TestGetLogsFilterShapeIncomingOutgoingUnfiltered(t *testing.T) {
+	span, hasSpan, topics, hasTopics := getLogsFilterShape("eth_getLogs", getLogsTopicParams(10, 29, 200, false))
+	if !hasSpan || span != 20 || !hasTopics || topics != 200 {
+		t.Fatalf("incoming shape = (%d,%v,%d,%v)", span, hasSpan, topics, hasTopics)
+	}
+	span, hasSpan, topics, hasTopics = getLogsFilterShape("eth_getLogs", getLogsTopicParams(10, 29, 150, true))
+	if !hasSpan || span != 20 || !hasTopics || topics != 150 {
+		t.Fatalf("outgoing shape = (%d,%v,%d,%v)", span, hasSpan, topics, hasTopics)
+	}
+	_, _, topics, hasTopics = getLogsFilterShape("eth_getLogs", []any{map[string]any{
+		"fromBlock": "0xa", "toBlock": "0x1d",
+		"topics": [][]any{{"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"}},
+	}})
+	if hasTopics || topics != 0 {
+		t.Fatalf("unfiltered query must have no address topic count, got (%d,%v)", topics, hasTopics)
+	}
+}
+
+func TestPoolLearnsTopicLimitRoutesAroundAndReportsSplittable(t *testing.T) {
+	shrinkRetryDelays(t)
+	var limitedHits, wideHits atomic.Int32
+	topicLimited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limitedHits.Add(1)
+		var req struct {
+			Params []struct {
+				Topics [][]string `json:"topics"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if len(req.Params) > 0 && len(req.Params[0].Topics) > 1 && len(req.Params[0].Topics[1]) > 100 {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"topic list longer than 100"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+	}))
+	defer topicLimited.Close()
+
+	// Single endpoint caps at 100 topics: learns 100, stops re-sending 200, and keeps limit across succeed().
+	single := NewPoolWithHTTPClient(topicLimited.URL, topicLimited.Client())
+	_, _, err := single.CallEndpoint(context.Background(), "eth_getLogs", getLogsTopicParams(1, 200, 200, true))
+	var failure *Failure
+	if err == nil || !errors.As(err, &failure) || failure.Reason != ReasonTopicLimit || failure.TopicLimit != 100 {
+		t.Fatalf("expected splittable topic limit failure (100), got %v", err)
+	}
+	if _, _, err := single.CallEndpoint(context.Background(), "eth_getLogs", getLogsTopicParams(1, 200, 200, true)); !errors.As(err, &failure) || failure.TopicLimit != 100 {
+		t.Fatalf("cached topic limit failure mismatch: %v", err)
+	}
+	if limitedHits.Load() != 1 {
+		t.Fatalf("second impossible 200-topic call must not hit network, hits=%d", limitedHits.Load())
+	}
+	if _, _, err := single.CallEndpoint(context.Background(), "eth_getLogs", getLogsTopicParams(1, 200, 100, true)); err != nil {
+		t.Fatalf("100-topic call must succeed: %v", err)
+	}
+	if lim, ok := single.LearnedTopicLimit(); !ok || lim != 100 {
+		t.Fatalf("succeed() must preserve learned topic limit 100, got (%d,%v)", lim, ok)
+	}
+
+	// Mixed pool: 200-topic calls route around the 100-topic endpoint without disabling it for 100-topic calls.
+	limitedHits.Store(0)
+	wide := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wideHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+	}))
+	defer wide.Close()
+	mixed := NewPoolWithHTTPClient(topicLimited.URL+","+wide.URL, topicLimited.Client())
+	for i := 0; i < 6; i++ {
+		if _, _, err := mixed.CallEndpoint(context.Background(), "eth_getLogs", getLogsTopicParams(1, 200, 200, true)); err != nil {
+			t.Fatalf("mixed 200-topic call %d: %v", i, err)
+		}
+	}
+	if limitedHits.Load() != 1 || wideHits.Load() != 6 {
+		t.Fatalf("expected 1 probe on limited node and 6 serves on wide node, got (%d,%d)", limitedHits.Load(), wideHits.Load())
+	}
+	if _, ok := mixed.LearnedTopicLimit(); ok {
+		t.Fatal("mixed pool with an unlimited endpoint must not clamp LearnedTopicLimit")
+	}
+}
+
+func TestCandidatesForCallDisjointSpanAndTopicLimitsPrefersTopicSplit(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	eps := []string{"https://span-limited.example", "https://topic-limited.example"}
+	tracker.learnSpan(eps[0], 10)
+	tracker.learnTopicLimit(eps[1], 100)
+
+	cands, _, topicLim, reason, split := tracker.candidatesForCallFiltered(eps, "eth_getLogs", 200, true, 200, true)
+	if !split || reason != ReasonTopicLimit || topicLim != 100 || len(cands) != 0 {
+		t.Fatalf("expected disjoint limits to prefer topic split(100), got cands=%v reason=%q topicLim=%d split=%v", cands, reason, topicLim, split)
+	}
+}
+
+func TestCandidatesForCallDisjointLimitsChoosesBlockSplitWhenCheaper(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	eps := []string{"https://span-limited.example", "https://topic-limited.example"}
+	// Splitting 200 blocks into 100-block chunks needs 2 calls through the
+	// span-limited node; splitting 200 topics into 5-topic chunks needs 40.
+	tracker.learnSpan(eps[0], 100)
+	tracker.learnTopicLimit(eps[1], 5)
+
+	cands, spanLim, topicLim, reason, split := tracker.candidatesForCallFiltered(eps, "eth_getLogs", 200, true, 200, true)
+	if !split || reason != ReasonRangeLimit || spanLim != 100 || topicLim != 0 || len(cands) != 0 {
+		t.Fatalf("expected disjoint limits to choose block split(100), got cands=%v reason=%q spanLim=%d topicLim=%d split=%v", cands, reason, spanLim, topicLim, split)
+	}
+}
+
+func TestPoolLearnedSpanRangeAndRemoteRateLimitCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+
+	eps := []string{"https://node-a.example", "https://node-b.example", "https://node-c.example"}
+	pool := NewPoolWithHTTPClient(strings.Join(eps, ","), &http.Client{})
+	health := pool.healthTracker()
+	health.learnSpan(eps[0], 100)
+	health.learnSpan(eps[1], 128)
+	// Remote HTTP-200 code 429 must trigger transient cooldown so LearnedSpanRange ignores the throttled node.
+	if cd := endpointCooldown(&Failure{Kind: "remote", RPCCode: 429, Reason: "rate limited"}); cd != transientEndpointCooldown {
+		t.Fatalf("remote 429 cooldown = %v, want %v", cd, transientEndpointCooldown)
+	}
+	health.fail(eps[2], &Failure{Kind: "remote", RPCCode: 429, Reason: "rate limited"})
+
+	minSpan, maxSpan, ok := pool.LearnedSpanRange()
+	if !ok || minSpan != 100 || maxSpan != 128 {
+		t.Fatalf("LearnedSpanRange = (%d,%d,%v), want (100,128,true)", minSpan, maxSpan, ok)
+	}
+	health.fail(eps[1], &Failure{Kind: "http", HTTPStatus: http.StatusForbidden})
+	minSpan, maxSpan, ok = pool.LearnedSpanRange()
+	if !ok || minSpan != 100 || maxSpan != 100 {
+		t.Fatalf("LearnedSpanRange after 403 = (%d,%d,%v), want (100,100,true)", minSpan, maxSpan, ok)
+	}
+}

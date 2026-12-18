@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/explorer"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 )
 
 // A provider failure is reported at most once a minute per chain, as before; a
@@ -82,5 +84,43 @@ func TestNativeFailureReporterThrottlesAMissingKeyHarderThanAnOutage(t *testing.
 func TestNativeConfigGapIsRepeatedEveryQuarterOfAnHour(t *testing.T) {
 	if nativeConfigGapReportEvery != 15*time.Minute {
 		t.Fatalf("nativeConfigGapReportEvery = %v, want 15 minutes", nativeConfigGapReportEvery)
+	}
+}
+
+func TestShouldSkipNativeTxListPollInKeylessBlocksMode(t *testing.T) {
+	logs := captureLogs(t)
+	svc := &Service{pools: map[string]*rpc.Pool{ChainEthereum: rpc.NewPool("")}}
+	chainCfgs := []scanner.ChainConfig{{Chain: ChainEthereum, Native: true, NativeDecimals: 18}}
+
+	blocksKeyless := CryptoConfig{NativeScan: NativeScanBlocks, ExplorerAPIKey: "   "}
+	if !shouldSkipNativeTxListPoll(blocksKeyless) {
+		t.Fatal("blocks mode without explorer API key must skip txlist poll")
+	}
+	poll := svc.newNativePoll(blocksKeyless, chainCfgs, nil, nil, nil)
+	if len(poll.chains) != 0 {
+		t.Fatalf("expected no active txlist chains in keyless blocks mode, got %+v", poll.chains)
+	}
+	if !strings.Contains(logs.String(), "native txlist outflow poll skipped") || strings.Contains(logs.String(), "native txlist scan incomplete") {
+		t.Fatalf("expected one warning without incomplete error spam, got:\n%s", logs.String())
+	}
+
+	// Explicit txlist mode without a key must keep polling so the gap stays visible as an ERROR.
+	txlistKeyless := CryptoConfig{NativeScan: NativeScanTxList, ExplorerAPIKey: ""}
+	if shouldSkipNativeTxListPoll(txlistKeyless) {
+		t.Fatal("explicit txlist mode must not skip poll")
+	}
+	pollTxList := svc.newNativePoll(txlistKeyless, chainCfgs, nil, nil, nil)
+	if len(pollTxList.chains) != 1 || pollTxList.outflowOnly {
+		t.Fatalf("expected txlist mode chain preserved with outflowOnly=false, got chains=%d outflowOnly=%v", len(pollTxList.chains), pollTxList.outflowOnly)
+	}
+
+	// Blocks mode WITH an explorer key preserves outflowOnly=true monitoring.
+	blocksWithKey := CryptoConfig{NativeScan: NativeScanBlocks, ExplorerAPIKey: "configured-key"}
+	if shouldSkipNativeTxListPoll(blocksWithKey) {
+		t.Fatal("blocks mode with explorer API key must preserve outflow-only poll")
+	}
+	pollKeyed := svc.newNativePoll(blocksWithKey, chainCfgs, nil, nil, nil)
+	if len(pollKeyed.chains) != 1 || !pollKeyed.outflowOnly {
+		t.Fatalf("expected keyed blocks mode outflowOnly=true, got chains=%d outflowOnly=%v", len(pollKeyed.chains), pollKeyed.outflowOnly)
 	}
 }
