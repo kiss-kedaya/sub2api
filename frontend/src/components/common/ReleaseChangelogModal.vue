@@ -278,8 +278,8 @@ function handleRetry(): void {
           :indicator-motion="false"
           :ui="{
             root: 'relative',
-            indicator: 'absolute top-3 bottom-3 left-2.5 block w-px bg-border',
-            container: 'flex flex-col gap-y-4',
+            indicator: 'absolute top-3 bottom-3 left-2.5 start-auto ms-0 h-auto block w-px bg-border',
+            container: 'flex flex-col gap-y-4 sm:gap-y-4 lg:gap-y-4',
           }"
         >
           <UChangelogVersion
@@ -290,7 +290,7 @@ function handleRetry(): void {
             :data-release-index="idx"
             :ui="{
               root: 'relative pl-7 lg:grid-cols-1',
-              indicator: 'absolute left-0 top-2.5 flex w-5 items-center justify-center',
+              indicator: 'absolute left-0 start-0 top-2.5 flex lg:flex w-5 items-center justify-center gap-0',
               dot: 'flex size-5 items-center justify-center rounded-full bg-elevated ring-1 ring-default',
               dotInner: idx === 0 || isExpanded(idx) ? 'size-2 rounded-full bg-primary' : 'size-2 rounded-full bg-accented',
               container: 'mx-0 max-w-none flex flex-col gap-2.5',

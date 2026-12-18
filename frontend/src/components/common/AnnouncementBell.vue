@@ -42,7 +42,11 @@
           variant="pill"
           size="sm"
           class="w-full"
-          :ui="{ list: 'mb-4 grid w-full grid-cols-2', trigger: 'justify-center gap-1.5 text-xs' }"
+          :ui="{
+            list: 'mb-4 grid w-full grid-cols-2 rounded-xl bg-elevated p-1',
+            indicator: 'rounded-lg bg-default shadow-xs ring-1 ring-default',
+            trigger: 'justify-center gap-1.5 text-xs data-[state=active]:text-highlighted data-[state=inactive]:text-muted hover:data-[state=inactive]:not-disabled:text-highlighted',
+          }"
           data-test="bell-tabs"
           @update:model-value="onTabChange"
         >

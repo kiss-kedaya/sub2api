@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -544,5 +546,12 @@ describe('AppUpdateBanner & ReleaseChangelogModal (#1072)', () => {
     expect(modal.find('[data-testid="release-changelog-refresh-error"]').exists()).toBe(true)
     expect(modal.text()).toContain('稳定功能项')
     modal.unmount()
+  })
+
+  it('overrides UChangelogVersions responsive desktop spacing and rail offsets cleanly', () => {
+    const source = readFileSync(resolve(__dirname, '../ReleaseChangelogModal.vue'), 'utf8')
+    expect(source).toContain("container: 'flex flex-col gap-y-4 sm:gap-y-4 lg:gap-y-4'")
+    expect(source).toContain('start-auto ms-0 h-auto')
+    expect(source).toContain('left-0 start-0 top-2.5 flex lg:flex')
   })
 })

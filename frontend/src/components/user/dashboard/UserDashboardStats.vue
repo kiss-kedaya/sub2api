@@ -48,7 +48,7 @@
       <DashboardStat icon="i-lucide-key-round" :title="t('dashboard.apiKeys')" class="signal-metric" :class="corner('keys')">
         <template #value><AnimatedNumber :value="stats?.total_api_keys || 0" :decimals="0" /></template>
         <template #badge>
-          <UBadge class="signal-active" color="success" variant="subtle">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</UBadge>
+          <UBadge class="signal-active py-0.5" color="success" variant="subtle" size="md">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</UBadge>
         </template>
       </DashboardStat>
       <DashboardStat icon="i-lucide-zap" :title="t('dashboard.performance')" class="signal-reading" :class="corner('performance')">
@@ -258,17 +258,25 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
 <style scoped>
 /* Keep this treatment local: admin uses the same DashboardStat component. */
 .signal-summary-grid > * {
+  position: relative;
   container-type: inline-size;
   --metric-ink: var(--ui-text-toned);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+@media (hover: hover) and (pointer: fine) {
+  .signal-summary-grid > :is(.signal-metric, .signal-reading):hover,
+  .signal-summary-grid > :is(.signal-metric, .signal-reading):focus-within {
+    z-index: 1;
+    --tw-ring-color: var(--ui-border-accented);
+  }
+}
 .signal-summary-grid > .signal-metric--balance {
   --metric-ink: var(--ui-primary);
   background: color-mix(in oklab, var(--ui-primary) 5%, var(--ui-bg));
 }
-.signal-metric--balance :deep(span.tabular-nums) { color: var(--ui-primary); }
+.signal-metric--balance :deep(.dashboard-stat-value) { color: var(--ui-primary); }
 .signal-summary-grid > .signal-metric--cost { --metric-ink: var(--ui-warning); }
 .signal-summary-grid > :is(.signal-metric--tokens, .signal-metric--total) { --metric-ink: var(--ui-info); }
 .signal-summary-grid > .signal-reading { --metric-ink: var(--ui-success); }
@@ -296,19 +304,27 @@ const formatDuration = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s`
   letter-spacing: 0;
   text-transform: none;
 }
-.signal-summary-grid :deep(span.tabular-nums:not(.animated-number)) {
+.signal-summary-grid :deep(.dashboard-stat-value) {
   font-size: clamp(1.25rem, 2vw, 1.75rem);
   letter-spacing: -0.025em;
 }
 .signal-long-value { font-size: clamp(0.8125rem, 9.5cqi, 1em); }
-.signal-active { min-width: 0; white-space: normal; }
+.signal-active { max-width: 100%; flex-shrink: 0; white-space: nowrap; }
+.signal-costs {
+  display: grid;
+  gap: 0.125rem;
+}
 .signal-costs > div {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  column-gap: 0.375rem;
+  justify-content: space-between;
+  column-gap: 0.5rem;
 }
-.signal-costs dt { min-width: min(7.2em, 100%); }
+.signal-costs dd {
+  margin-inline-start: auto;
+  font-weight: 500;
+}
 .signal-token-today, .signal-token-split {
   display: flex;
   flex-wrap: wrap;

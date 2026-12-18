@@ -44,6 +44,14 @@ describe('Global Nuxt UI theme slots (nuxt-ui.config.ts)', () => {
     expect(classesOf(badge.element)).toContain('tabular-nums')
     expect(classesOf(badge.element)).toContain('shadow-none')
 
+    const xsBadge = mount(UBadge, { props: { label: '23 启用', size: 'xs' } })
+    expect(classesOf(xsBadge.element)).toContain('text-[11px]/4')
+    expect(classesOf(xsBadge.element)).not.toContain('text-[8px]/3')
+
+    const smBadge = mount(UBadge, { props: { label: '活跃', size: 'sm' } })
+    expect(classesOf(smBadge.element)).toContain('text-xs/4')
+    expect(classesOf(smBadge.element)).not.toContain('text-[10px]/3')
+
     const input = mount(UInput, { props: { modelValue: 'test' } })
     const inputClasses = classesOf(input.get('input'))
     expect(inputClasses).toContain('rounded-lg')
