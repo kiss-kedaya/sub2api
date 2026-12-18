@@ -1073,3 +1073,23 @@ func (s *ticketEmailSenderSpy) Send(context.Context, EmailSendInput) error {
 	return nil
 }
 func (s *ticketEmailSenderSpy) IsReceiptError(error) bool { return false }
+
+func TestNormalizeTicketScope_RejectsScopeAllWithSubsiteID(t *testing.T) {
+	admin := TicketActor{UserID: 1, Admin: true}
+	subID := int64(12)
+
+	_, _, err := normalizeTicketScope(admin, TicketScopeAll, &subID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "scope=all")
+
+	scope, gotSub, err := normalizeTicketScope(admin, TicketScopeAll, nil)
+	require.NoError(t, err)
+	require.Equal(t, TicketScopeAll, scope)
+	require.Nil(t, gotSub)
+
+	scope, gotSub, err = normalizeTicketScope(admin, TicketScopeSubsite, &subID)
+	require.NoError(t, err)
+	require.Equal(t, TicketScopeSubsite, scope)
+	require.NotNil(t, gotSub)
+	require.Equal(t, subID, *gotSub)
+}

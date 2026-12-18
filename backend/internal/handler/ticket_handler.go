@@ -110,7 +110,11 @@ func parseAdminTicketScope(c *gin.Context) (string, *int64, bool) {
 	case ticket.TicketScopeSubsite:
 		return ticket.TicketScopeSubsite, subsiteID, true
 	case ticket.TicketScopeAll:
-		return ticket.TicketScopeAll, subsiteID, true
+		if subsiteID != nil {
+			response.BadRequest(c, "subsite_id cannot be combined with scope=all")
+			return "", nil, false
+		}
+		return ticket.TicketScopeAll, nil, true
 	default:
 		response.BadRequest(c, "invalid scope parameter")
 		return "", nil, false

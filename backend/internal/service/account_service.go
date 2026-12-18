@@ -165,6 +165,7 @@ type AccountBulkUpdate struct {
 	RateMultiplier      *float64
 	LoadFactor          *int
 	Status              *string
+	ClearErrorMessage   bool
 	Schedulable         *bool
 	Credentials         map[string]any
 	Extra               map[string]any
@@ -378,6 +379,9 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	}
 
 	if req.Status != nil {
+		if shouldClearAccountErrorMessageOnStatusChange(account.Status, *req.Status) {
+			account.ErrorMessage = ""
+		}
 		account.Status = *req.Status
 	}
 	if req.ExpiresAt != nil {
@@ -502,6 +506,13 @@ func (s *AccountService) UpdateLastUsed(ctx context.Context, id int64) error {
 		return fmt.Errorf("update last used: %w", err)
 	}
 	return nil
+}
+
+// shouldClearAccountErrorMessageOnStatusChange reports whether changing an
+// account's status to nextStatus should clear any stale error_message (whenever
+// setting status to active or transitioning out of error).
+func shouldClearAccountErrorMessageOnStatusChange(previousStatus, nextStatus string) bool {
+	return nextStatus == StatusActive || (previousStatus == StatusError && nextStatus != StatusError)
 }
 
 // GetCredential 获取账号凭证（安全访问）

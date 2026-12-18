@@ -190,7 +190,14 @@ func aggregateSubsiteSelfOperatedOverview(
 	ungroupedAnomalies := make([]anomalyEntry, 0)
 
 	currencyTotals := make(map[string]*SubsiteUpstreamCurrencyBalance, 2)
-	seenSharedWallets := make(map[string]struct{})
+	type sharedWalletEntry struct {
+		unit          string
+		amount        float64
+		receivedAt    time.Time
+		hasReceivedAt bool
+		accountID     int64
+	}
+	sharedWallets := make(map[string]sharedWalletEntry)
 	type lowBalanceCandidate struct {
 		item     SubsiteLowBalanceAccountItem
 		priority int
@@ -269,8 +276,8 @@ func aggregateSubsiteSelfOperatedOverview(
 			}
 		}
 
-		// Upstream balance aggregation (API-key accounts only, cached extra only).
-		if acc.Type == AccountTypeAPIKey {
+		// Upstream balance aggregation (non-disabled API-key accounts only, cached extra only).
+		if acc.Type == AccountTypeAPIKey && acc.Status != StatusDisabled {
 			summary.UpstreamBalance.TotalAccounts++
 			bal := extractCachedUpstreamBalanceForOverview(acc, now)
 			if bal.paused {
@@ -297,17 +304,34 @@ func aggregateSubsiteSelfOperatedOverview(
 					currencyTotals[unitKey] = bucket
 				}
 				bucket.Accounts++
-				shouldAddAmount := true
-				if bal.sharedWalletKey != "" {
-					dedupKey := unitKey + "|" + bal.sharedWalletKey
-					if _, dup := seenSharedWallets[dedupKey]; dup {
-						shouldAddAmount = false
-					} else {
-						seenSharedWallets[dedupKey] = struct{}{}
-					}
-				}
-				if shouldAddAmount {
+				if bal.sharedWalletKey == "" {
 					bucket.Total += bal.amount
+				} else {
+					dedupKey := unitKey + "|" + bal.sharedWalletKey
+					existing, exists := sharedWallets[dedupKey]
+					shouldReplace := !exists
+					if exists {
+						switch {
+						case bal.hasReceivedAt && !existing.hasReceivedAt:
+							shouldReplace = true
+						case bal.hasReceivedAt && existing.hasReceivedAt:
+							if bal.receivedAt.After(existing.receivedAt) ||
+								(bal.receivedAt.Equal(existing.receivedAt) && acc.ID < existing.accountID) {
+								shouldReplace = true
+							}
+						case !bal.hasReceivedAt && !existing.hasReceivedAt && acc.ID < existing.accountID:
+							shouldReplace = true
+						}
+					}
+					if shouldReplace {
+						sharedWallets[dedupKey] = sharedWalletEntry{
+							unit:          unitKey,
+							amount:        bal.amount,
+							receivedAt:    bal.receivedAt,
+							hasReceivedAt: bal.hasReceivedAt,
+							accountID:     acc.ID,
+						}
+					}
 				}
 			}
 			// Only include genuinely problematic accounts (paused / alerting / probe-failed);
@@ -402,6 +426,11 @@ func aggregateSubsiteSelfOperatedOverview(
 		summary.UngroupedAnomalies = sortAnomalyEntries(ungroupedAnomalies)
 	}
 
+	for _, entry := range sharedWallets {
+		if bucket := currencyTotals[entry.unit]; bucket != nil {
+			bucket.Total += entry.amount
+		}
+	}
 	for _, bucket := range currencyTotals {
 		bucket.Total = roundSubsiteOverviewMoney(bucket.Total)
 		summary.UpstreamBalance.Currencies = append(summary.UpstreamBalance.Currencies, *bucket)
@@ -439,8 +468,26 @@ func aggregateSubsiteSelfOperatedOverview(
 	return summary
 }
 
+func isUpstreamBillingProbeExplicitlyDisabled(extra map[string]any) bool {
+	if extra == nil {
+		return false
+	}
+	raw, exists := extra[UpstreamBillingProbeEnabledExtraKey]
+	if !exists || raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case bool:
+		return !v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "false")
+	default:
+		return false
+	}
+}
+
 func classifySubsiteAccountAnomaly(acc *Account, now time.Time) (SubsiteSelfOperatedAccountAnomaly, int, bool) {
-	if acc == nil {
+	if acc == nil || acc.Status == StatusDisabled {
 		return SubsiteSelfOperatedAccountAnomaly{}, 0, false
 	}
 	types := make([]string, 0, 3)
@@ -484,13 +531,23 @@ func classifySubsiteAccountAnomaly(acc *Account, now time.Time) (SubsiteSelfOper
 		record("rate_sync_anomaly", 2, detail)
 	}
 
-	// 3. Unable to fetch upstream billing rate (probe failed)
-	if acc.Type == AccountTypeAPIKey && probe != nil && strings.EqualFold(strings.TrimSpace(probe.Status), UpstreamBillingProbeStatusFailed) {
-		detail := SanitizeSubsiteErrorMessage(probe.LastError)
-		if detail == "" && strings.TrimSpace(probe.ErrorCode) != "" {
-			detail = SanitizeSubsiteErrorMessage(probe.ErrorCode)
+	// 3. Unable to fetch upstream billing rate or balance (probe failed)
+	if acc.Type == AccountTypeAPIKey && probe != nil && !isUpstreamBillingProbeExplicitlyDisabled(acc.Extra) {
+		rateFailed := strings.EqualFold(strings.TrimSpace(probe.Status), UpstreamBillingProbeStatusFailed)
+		balanceFailed := probe.Balance != nil && strings.EqualFold(strings.TrimSpace(probe.Balance.Status), UpstreamBillingProbeStatusFailed)
+		if rateFailed || balanceFailed {
+			detail := ""
+			if rateFailed {
+				detail = SanitizeSubsiteErrorMessage(probe.LastError)
+				if detail == "" && strings.TrimSpace(probe.ErrorCode) != "" {
+					detail = SanitizeSubsiteErrorMessage(probe.ErrorCode)
+				}
+			}
+			if detail == "" && balanceFailed {
+				detail = SanitizeSubsiteErrorMessage(probe.Balance.LastError)
+			}
+			record("rate_probe_failed", 3, detail)
 		}
-		record("rate_probe_failed", 3, detail)
 	}
 
 	// 4. Low upstream balance auto-pause
@@ -563,6 +620,8 @@ type parsedOverviewUpstreamBalance struct {
 	alerting        bool
 	paused          bool
 	sharedWalletKey string
+	receivedAt      time.Time
+	hasReceivedAt   bool
 }
 
 func extractCachedUpstreamBalanceForOverview(acc *Account, now time.Time) parsedOverviewUpstreamBalance {
@@ -581,10 +640,16 @@ func extractCachedUpstreamBalanceForOverview(acc *Account, now time.Time) parsed
 		return out
 	}
 	bal := probe.Balance
+	if bal.ReceivedAt != nil && !bal.ReceivedAt.IsZero() {
+		out.receivedAt = bal.ReceivedAt.UTC()
+		out.hasReceivedAt = true
+	}
 	status := strings.ToLower(strings.TrimSpace(bal.Status))
 	switch status {
 	case UpstreamBillingProbeStatusFailed:
-		out.failed = true
+		if !isUpstreamBillingProbeExplicitlyDisabled(acc.Extra) {
+			out.failed = true
+		}
 	case "stale":
 		out.stale = true
 	case UpstreamBillingProbeStatusOK:
@@ -626,20 +691,17 @@ func extractCachedUpstreamBalanceForOverview(acc *Account, now time.Time) parsed
 }
 
 func extractOverviewSharedWalletKey(acc *Account, data map[string]any) string {
-	if data != nil {
-		if proof, ok := data["wallet_route_identity"].(string); ok && strings.TrimSpace(proof) != "" {
-			return "proof:" + strings.TrimSpace(proof)
-		}
-	}
-	if acc == nil {
-		return ""
-	}
 	userID := ""
-	if acc.Extra != nil {
+	if acc != nil && acc.Extra != nil {
 		if rawUID, ok := acc.Extra["upstream_billing_user_id"]; ok && rawUID != nil {
 			switch v := rawUID.(type) {
 			case string:
-				userID = strings.TrimSpace(v)
+				trimmed := strings.TrimSpace(v)
+				if trimmed != "" && trimmed != "0" {
+					if n, err := strconv.ParseInt(trimmed, 10, 64); err != nil || n > 0 {
+						userID = trimmed
+					}
+				}
 			case float64:
 				if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
 					userID = strconv.FormatInt(int64(v), 10)
@@ -655,19 +717,24 @@ func extractOverviewSharedWalletKey(acc *Account, data map[string]any) string {
 			}
 		}
 	}
-	if userID == "" {
-		return ""
+	if userID != "" {
+		site := ExtractAccountUpstreamHostDisplay(acc)
+		if site == "" && acc != nil && acc.Extra != nil {
+			if rawSite, ok := acc.Extra["upstream_billing_site"].(string); ok {
+				site = NormalizeAccountUpstreamHostDisplay(rawSite)
+			}
+		}
+		if site == "" {
+			return ""
+		}
+		return "site:" + site + "|uid:" + userID
 	}
-	site := ExtractAccountUpstreamHostDisplay(acc)
-	if site == "" && acc.Extra != nil {
-		if rawSite, ok := acc.Extra["upstream_billing_site"].(string); ok {
-			site = NormalizeAccountUpstreamHostDisplay(rawSite)
+	if data != nil {
+		if proof, ok := data["wallet_route_identity"].(string); ok && strings.TrimSpace(proof) != "" {
+			return "proof:" + strings.TrimSpace(proof)
 		}
 	}
-	if site == "" {
-		return ""
-	}
-	return "site:" + site + "|uid:" + userID
+	return ""
 }
 
 func parseOverviewFiniteFloat(v any) (float64, bool) {

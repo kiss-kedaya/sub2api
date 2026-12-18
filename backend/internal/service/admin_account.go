@@ -708,6 +708,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 			accountExtra,
 			createInput.ProbeEnabled,
 			createInput.RateSyncEnabled,
+			createInput.RateMultiplier,
 		)
 	}
 	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
@@ -1163,6 +1164,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	if input.Status != "" {
+		if shouldClearAccountErrorMessageOnStatusChange(account.Status, input.Status) {
+			account.ErrorMessage = ""
+		}
 		account.Status = input.Status
 	}
 	if input.ExpiresAt != nil {
@@ -1698,6 +1702,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	if input.Status != "" {
 		repoUpdates.Status = &input.Status
+		if input.Status == StatusActive {
+			repoUpdates.ClearErrorMessage = true
+		}
 	}
 	if input.Schedulable != nil {
 		repoUpdates.Schedulable = input.Schedulable
@@ -1840,7 +1847,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 }
 
 func updatesUpstreamBillingProbeIdentity(credentials map[string]any) bool {
-	for _, key := range []string{"api_key", "base_url", credKeyHeaderOverrideEnabled, credKeyHeaderOverrides} {
+	for _, key := range []string{"api_key", "base_url", "api_base_urls", credKeyHeaderOverrideEnabled, credKeyHeaderOverrides} {
 		if _, ok := credentials[key]; ok {
 			return true
 		}
@@ -1859,7 +1866,7 @@ func upstreamBillingProbeIdentity(account *Account) map[string]any {
 	if account.ProxyID != nil {
 		identity["proxy_id"] = *account.ProxyID
 	}
-	for _, key := range []string{"api_key", "base_url", credKeyHeaderOverrideEnabled, credKeyHeaderOverrides} {
+	for _, key := range []string{"api_key", "base_url", "api_base_urls", credKeyHeaderOverrideEnabled, credKeyHeaderOverrides} {
 		if value, ok := account.Credentials[key]; ok {
 			identity[key] = value
 		}

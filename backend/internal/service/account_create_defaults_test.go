@@ -375,4 +375,56 @@ func TestCreateOwnerSelfOperatedAccount_APIKeyDefaultsMatrixAndOptOuts(t *testin
 		require.NotContains(t, created.Extra, UpstreamBalanceAlertExtraKey)
 		require.NotContains(t, created.Extra, UpstreamRateGuardExtraKey)
 	})
+
+	t.Run("manual rate_multiplier with omitted rate_sync_enabled defaults rate_sync to false while keeping probe on", func(t *testing.T) {
+		manualRate := 1.75
+		// Main-site CreateAccount
+		mainRepo := &upstreamBillingProbeAccountRepo{}
+		adminSvc := &adminServiceImpl{accountRepo: mainRepo}
+		mainCreated, err := adminSvc.CreateAccount(context.Background(), &CreateAccountInput{
+			Name:                 "manual-rate-main",
+			Platform:             PlatformOpenAI,
+			Type:                 AccountTypeAPIKey,
+			Credentials:          map[string]any{"api_key": "local-test-val"},
+			RateMultiplier:       &manualRate,
+			SkipDefaultGroupBind: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, true, mainCreated.Extra[UpstreamBillingProbeEnabledExtraKey])
+		require.Equal(t, false, mainCreated.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+		require.NotNil(t, mainCreated.RateMultiplier)
+		require.Equal(t, 1.75, *mainCreated.RateMultiplier)
+
+		// Explicit rate_sync_enabled=true is still respected even when rate_multiplier is provided.
+		explicitTrue := true
+		mainExplicit, err := adminSvc.CreateAccount(context.Background(), &CreateAccountInput{
+			Name:                 "explicit-sync-main",
+			Platform:             PlatformOpenAI,
+			Type:                 AccountTypeAPIKey,
+			Credentials:          map[string]any{"api_key": "local-test-val"},
+			RateMultiplier:       &manualRate,
+			RateSyncEnabled:      &explicitTrue,
+			SkipDefaultGroupBind: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, true, mainExplicit.Extra[UpstreamBillingProbeEnabledExtraKey])
+		require.Equal(t, true, mainExplicit.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+
+		// Subsite CreateOwnerSelfOperatedAccount
+		subRepo := newM2ProbeConsoleAccountRepo()
+		consoleSvc := NewSubsiteConsoleService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		consoleSvc.SetSelfOperatedDeps(subRepo, nil, nil)
+		subCreated, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 7001, SubsiteSelfOperatedAccountCreateInput{
+			Name:           "manual-rate-subsite",
+			Platform:       PlatformAnthropic,
+			Type:           AccountTypeAPIKey,
+			Credentials:    map[string]any{"api_key": "local-test-val", "base_url": "https://api.anthropic.com"},
+			RateMultiplier: &manualRate,
+		})
+		require.NoError(t, err)
+		require.Equal(t, true, subCreated.Extra[UpstreamBillingProbeEnabledExtraKey])
+		require.Equal(t, false, subCreated.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+		require.NotNil(t, subCreated.RateMultiplier)
+		require.Equal(t, 1.75, *subCreated.RateMultiplier)
+	})
 }

@@ -1353,6 +1353,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 	if preferLowUpstreamRate {
 		rateOrder = newOpenAILegacyUpstreamRateOrder(eligible, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 	}
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	sort.SliceStable(eligible, func(i, j int) bool {
 		a, b := eligible[i], eligible[j]
 		aMapped := len(a.GetModelMapping()) > 0
@@ -1373,7 +1374,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 		if rateCmp := rateOrder.compare(a, b); rateCmp != 0 {
 			return rateCmp < 0
 		}
-		return s.isBetterAccount(a, b)
+		return s.isBetterAccount(a, b, schedGroup)
 	})
 	eligible = s.rankAutomationPool(groupID, requestedModel, eligible, requireCompact, openAIPreferNativeResponses(ctx), true)
 	return eligible[0], compactBlocked, filterStats
@@ -1384,14 +1385,13 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 //
 // isBetterAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used > least recently used.
-func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account) bool {
+func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account, group *Group) bool {
 	// 优先级更高（数值更小）
 	// Higher priority (lower value)
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+	candPrio := schedulingPriorityKeyForGroup(candidate, group)
+	currPrio := schedulingPriorityKeyForGroup(current, group)
+	if candPrio != currPrio {
+		return candPrio.less(currPrio)
 	}
 
 	// 同优先级，比较最后使用时间
@@ -1675,6 +1675,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		})
 	}
 
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	tryAcquireFromLoadMap := func(loadMap map[int64]*AccountLoadInfo) (*AccountSelectionResult, bool, error) {
 		var available []accountWithLoad
 		for _, acc := range candidates {
@@ -1696,8 +1697,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 
 		sort.SliceStable(available, func(i, j int) bool {
 			a, b := available[i], available[j]
-			if a.account.Priority != b.account.Priority {
-				return a.account.Priority < b.account.Priority
+			ap := schedulingPriorityKeyForGroup(a.account, schedGroup)
+			bp := schedulingPriorityKeyForGroup(b.account, schedGroup)
+			if ap != bp {
+				return ap.less(bp)
 			}
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
@@ -1713,7 +1716,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				return a.account.LastUsedAt.Before(*b.account.LastUsedAt)
 			}
 		})
-		shuffleWithinSortGroups(available)
+		shuffleWithinSortGroupsForGroup(available, schedGroup)
 		if rateOrder.enabled {
 			sort.SliceStable(available, func(i, j int) bool {
 				return rateOrder.compare(available[i].account, available[j].account) < 0
@@ -1776,7 +1779,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
 		ordered := append([]*Account(nil), candidates...)
-		sortAccountsByPriorityAndLastUsed(ordered, false)
+		sortAccountsByPriorityAndLastUsedForGroup(ordered, schedGroup, false)
 		if rateOrder.enabled {
 			sort.SliceStable(ordered, func(i, j int) bool {
 				return rateOrder.compare(ordered[i], ordered[j]) < 0
@@ -1833,7 +1836,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	// ============ Layer 3: Fallback wait ============
-	sortAccountsByPriorityAndLastUsed(candidates, false)
+	sortAccountsByPriorityAndLastUsedForGroup(candidates, schedGroup, false)
 	if rateOrder.enabled {
 		sort.SliceStable(candidates, func(i, j int) bool {
 			return rateOrder.compare(candidates[i], candidates[j]) < 0

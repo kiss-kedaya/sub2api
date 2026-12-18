@@ -423,3 +423,261 @@ func TestBuildOwnerSelfOperatedOverviewSummary_PrefersLightweightProjection(t *t
 	require.Equal(t, 0, stubAcc.fullListCalls, "overview must NOT fall back to full credential-decrypting ListBySubsiteID")
 	require.Equal(t, 1, got.TotalAccounts)
 }
+
+func TestAggregateSubsiteSelfOperatedOverview_SharedWalletDedupWithPerKeyProofsAndLatestReceivedAt(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	subID := int64(42)
+	freshTime := now.Add(30 * time.Minute).Format(time.RFC3339)
+	olderReceived := now.Add(-25 * time.Minute).Format(time.RFC3339)
+	newerReceived := now.Add(-2 * time.Minute).Format(time.RFC3339)
+
+	// Realistic production shape: each API key on the same upstream site + user_id
+	// carries its own distinct per-API-key wallet_route_identity proof!
+	accounts := []Account{
+		{
+			ID:           301,
+			Name:         "shared-stale-lower-id",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": int64(777),
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": olderReceived,
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":                  "unrestricted",
+							"remaining":             500.0,
+							"wallet_balance":        500.0,
+							"unit":                  "USD",
+							"wallet_route_identity": "proof-hmac-key-301-unique",
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:           302,
+			Name:         "shared-fresher-higher-id",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "777",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": newerReceived,
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":                  "unrestricted",
+							"remaining":             412.5,
+							"wallet_balance":        412.5,
+							"unit":                  "usd",
+							"wallet_route_identity": "proof-hmac-key-302-unique",
+						},
+					},
+				},
+			},
+		},
+		// Disabled account on the same wallet (and even newer received_at + alerting/failed) MUST be skipped!
+		{
+			ID:           303,
+			Name:         "disabled-should-be-skipped",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusDisabled,
+			Schedulable:  false,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared-vendor.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "777",
+				UpstreamBalanceAlertStateExtraKey: map[string]any{
+					"alerting":     true,
+					"last_balance": 1.0,
+				},
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "failed",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": now.Format(time.RFC3339),
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":                  "unrestricted",
+							"remaining":             9999.0,
+							"wallet_balance":        9999.0,
+							"unit":                  "USD",
+							"wallet_route_identity": "proof-hmac-key-303-unique",
+						},
+					},
+				},
+			},
+		},
+		// Legacy accounts without user_id fall back to wallet_route_identity dedup.
+		{
+			ID:           304,
+			Name:         "legacy-proof-1",
+			Platform:     PlatformAnthropic,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "legacy.vendor.test",
+			Extra: map[string]any{
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": olderReceived,
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"wallet_balance":        100.0,
+							"wallet_unit":           "RMB",
+							"wallet_route_identity": "shared-legacy-proof-xyz",
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:           305,
+			Name:         "legacy-proof-2",
+			Platform:     PlatformAnthropic,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "legacy.vendor.test",
+			Extra: map[string]any{
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": newerReceived,
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"wallet_balance":        88.0,
+							"wallet_unit":           "CNY",
+							"wallet_route_identity": "shared-legacy-proof-xyz",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := aggregateSubsiteSelfOperatedOverview(subID, nil, accounts, now)
+	require.NotNil(t, got)
+	require.Equal(t, 5, got.TotalAccounts)
+	require.Equal(t, 4, got.ActiveAccounts)
+	require.Equal(t, 0, got.AnomalousAccounts, "disabled account must not be counted as anomalous")
+
+	// Disabled account 303 excluded from UpstreamBalance counts & low-balance alerts.
+	require.Equal(t, 4, got.UpstreamBalance.TotalAccounts)
+	require.Equal(t, 4, got.UpstreamBalance.WithBalance)
+	require.Equal(t, 0, got.UpstreamBalance.Alerting)
+	require.Equal(t, 0, got.UpstreamBalance.ProbeFailed)
+	require.Empty(t, got.UpstreamBalance.LowBalanceAccounts)
+
+	// USD: deduped across 301 & 302 despite distinct per-key wallet_route_identity proofs,
+	// retaining the newer received_at balance (412.5) rather than older 500.0.
+	// CNY: deduped across 304 & 305 via fallback wallet_route_identity when user_id is absent, retaining 88.0.
+	require.Len(t, got.UpstreamBalance.Currencies, 2)
+	require.Equal(t, "USD", got.UpstreamBalance.Currencies[0].Currency)
+	require.Equal(t, 2, got.UpstreamBalance.Currencies[0].Accounts)
+	require.InDelta(t, 412.5, got.UpstreamBalance.Currencies[0].Total, 1e-6)
+	require.Equal(t, "CNY", got.UpstreamBalance.Currencies[1].Currency)
+	require.Equal(t, 2, got.UpstreamBalance.Currencies[1].Accounts)
+	require.InDelta(t, 88.0, got.UpstreamBalance.Currencies[1].Total, 1e-6)
+}
+
+func TestAggregateSubsiteSelfOperatedOverview_BalanceOnlyProbeFailureAndDisabledProbeSuppression(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	subID := int64(42)
+
+	accounts := []Account{
+		// Rate probe ok, balance probe failed -> MUST be classified as rate_probe_failed anomaly & low-balance alert!
+		{
+			ID:          401,
+			Name:        "balance-only-failed",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			SubsiteID:   &subID,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":     "failed",
+						"last_error": "balance endpoint timeout",
+					},
+				},
+			},
+		},
+		// Stale failed probe when probe is explicitly disabled -> MUST be ignored in both anomalies & ProbeFailed!
+		{
+			ID:          402,
+			Name:        "stale-failed-probe-disabled",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			SubsiteID:   &subID,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: false,
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status":     "failed",
+					"last_error": "old error",
+					"balance": map[string]any{
+						"status":     "failed",
+						"last_error": "old balance error",
+					},
+				},
+			},
+		},
+		// Disabled account with error/expired/probe failed -> MUST be excluded from anomalies & balance alerts!
+		{
+			ID:          403,
+			Name:        "disabled-account-ignored",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusDisabled,
+			Schedulable: false,
+			SubsiteID:   &subID,
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "failed",
+					"balance": map[string]any{
+						"status": "failed",
+					},
+				},
+			},
+		},
+	}
+
+	got := aggregateSubsiteSelfOperatedOverview(subID, nil, accounts, now)
+	require.NotNil(t, got)
+	require.Equal(t, 1, got.AnomalousAccounts)
+	require.Len(t, got.UngroupedAnomalies, 1)
+	require.Equal(t, int64(401), got.UngroupedAnomalies[0].ID)
+	require.Equal(t, "rate_probe_failed", got.UngroupedAnomalies[0].AnomalyType)
+	require.Equal(t, "rate_probe_failed", got.UngroupedAnomalies[0].StatusFilter)
+
+	require.Equal(t, 1, got.UpstreamBalance.ProbeFailed)
+	require.Len(t, got.UpstreamBalance.LowBalanceAccounts, 1)
+	require.Equal(t, int64(401), got.UpstreamBalance.LowBalanceAccounts[0].ID)
+	require.Equal(t, "rate_probe_failed", got.UpstreamBalance.LowBalanceAccounts[0].StatusFilter)
+}

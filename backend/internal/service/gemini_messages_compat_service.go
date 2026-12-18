@@ -185,7 +185,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	// 1. 确定目标平台和调度模式
 	// Determine target platform and scheduling mode
-	platform, useMixedScheduling, hasForcePlatform, err := s.resolvePlatformAndSchedulingMode(ctx, groupID)
+	platform, useMixedScheduling, hasForcePlatform, schedGroup, err := s.resolvePlatformAndSchedulingModeWithGroup(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,15 +206,18 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 	}
 	// 强制平台模式下，分组中找不到账户时回退查询全部
 	if len(accounts) == 0 && groupID != nil && hasForcePlatform {
+		schedGroup = nil
 		accounts, err = s.listSchedulableAccountPtrsOnce(ctx, nil, platform, hasForcePlatform)
 		if err != nil {
 			return nil, fmt.Errorf("query accounts failed: %w", err)
 		}
+	} else if schedGroup == nil && groupID != nil && hasForcePlatform {
+		schedGroup = s.schedulingGroupForRequest(ctx, groupID)
 	}
 	accounts = applySchedulerFreshnessForRequestPtrs(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
 	// 4. 按优先级 + LRU 选择最佳账号
 	// Select best account by priority + LRU
-	selected := s.selectBestGeminiAccount(ctx, accounts, requestedModel, excludedIDs, platform, useMixedScheduling)
+	selected := s.selectBestGeminiAccount(ctx, accounts, requestedModel, excludedIDs, platform, useMixedScheduling, schedGroup)
 
 	if selected == nil {
 		if requestedModel != "" {
@@ -242,10 +245,15 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 // resolvePlatformAndSchedulingMode resolves target platform and scheduling mode.
 // Returns: platform name, whether to use mixed scheduling, whether force platform, error.
 func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingMode(ctx context.Context, groupID *int64) (platform string, useMixedScheduling bool, hasForcePlatform bool, err error) {
+	platform, useMixedScheduling, hasForcePlatform, _, err = s.resolvePlatformAndSchedulingModeWithGroup(ctx, groupID)
+	return platform, useMixedScheduling, hasForcePlatform, err
+}
+
+func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingModeWithGroup(ctx context.Context, groupID *int64) (platform string, useMixedScheduling bool, hasForcePlatform bool, schedGroup *Group, err error) {
 	// 优先检查 context 中的强制平台（/antigravity 路由）
 	forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
 	if hasForcePlatform && forcePlatform != "" {
-		return forcePlatform, false, true, nil
+		return forcePlatform, false, true, nil, nil
 	}
 
 	if groupID != nil {
@@ -255,27 +263,27 @@ func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingMode(ctx conte
 			group = ctxGroup
 		} else if schedulerSnapshotOnlyFromContext(ctx) {
 			if s.schedulerSnapshot == nil {
-				return "", false, false, ErrSchedulerCacheNotReady
+				return "", false, false, nil, ErrSchedulerCacheNotReady
 			}
 			group, err = s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID)
 			if err != nil || group == nil {
 				if err == nil {
 					err = ErrSchedulerCacheNotReady
 				}
-				return "", false, false, err
+				return "", false, false, nil, err
 			}
 		} else {
 			group, err = s.groupRepo.GetByIDLite(ctx, *groupID)
 			if err != nil {
-				return "", false, false, fmt.Errorf("get group failed: %w", err)
+				return "", false, false, nil, fmt.Errorf("get group failed: %w", err)
 			}
 		}
 		// gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
-		return group.Platform, group.Platform == PlatformGemini, false, nil
+		return group.Platform, group.Platform == PlatformGemini, false, group, nil
 	}
 
 	// 无分组时只使用原生 gemini 平台
-	return PlatformGemini, true, false, nil
+	return PlatformGemini, true, false, nil, nil
 }
 
 // tryStickySessionHit 尝试从粘性会话获取账号。
@@ -414,6 +422,29 @@ func (s *GeminiMessagesCompatService) passesRateLimitPreCheckWithCache(ctx conte
 	return ok
 }
 
+func (s *GeminiMessagesCompatService) schedulingGroupForRequest(ctx context.Context, groupID *int64) *Group {
+	if s == nil || groupID == nil || *groupID <= 0 {
+		return nil
+	}
+	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == *groupID {
+		return ctxGroup
+	}
+	if s.schedulerSnapshot != nil {
+		if group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID); err == nil && group != nil {
+			return group
+		}
+		return nil
+	}
+	if s.groupRepo == nil || schedulerSnapshotOnlyFromContext(ctx) {
+		return nil
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, *groupID)
+	if err != nil {
+		return nil
+	}
+	return group
+}
+
 // selectBestGeminiAccount 从候选账号中选择最佳账号（优先级 + LRU + OAuth 优先）。
 // 返回 nil 表示无可用账号。
 //
@@ -426,6 +457,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	excludedIDs map[int64]struct{},
 	platform string,
 	useMixedScheduling bool,
+	schedGroup *Group,
 ) *Account {
 	var selected *Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
@@ -451,7 +483,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 			continue
 		}
 
-		if s.isBetterGeminiAccount(acc, selected) {
+		if s.isBetterGeminiAccount(acc, selected, schedGroup) {
 			selected = acc
 		}
 	}
@@ -476,13 +508,12 @@ func (s *GeminiMessagesCompatService) buildPreCheckUsageResultMap(ctx context.Co
 //
 // isBetterGeminiAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used (OAuth > non-OAuth) > least recently used.
-func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account) bool {
+func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account, group *Group) bool {
 	// 优先级更高（数值更小）
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+	candPrio := schedulingPriorityKeyForGroup(candidate, group)
+	currPrio := schedulingPriorityKeyForGroup(current, group)
+	if candPrio != currPrio {
+		return candPrio.less(currPrio)
 	}
 
 	// 同优先级，比较最后使用时间
@@ -710,6 +741,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 		}
 	}
 
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	var selected *Account
 	for _, acc := range accounts {
 		if acc == nil {
@@ -729,9 +761,11 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 			continue
 		}
 
-		if acc.Priority < selected.Priority {
+		accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+		selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
+		if accPrio.less(selPrio) {
 			selected = acc
-		} else if acc.Priority == selected.Priority {
+		} else if accPrio == selPrio {
 			switch {
 			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 				selected = acc

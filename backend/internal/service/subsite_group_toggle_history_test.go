@@ -93,3 +93,22 @@ func TestListOwnerGroupToggleHistoryPropagatesRepositoryError(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.WithinDuration(t, start, time.Now(), time.Minute)
 }
+
+func TestNormalizeSubsiteGroupToggleHistoryFilterClampsBounds(t *testing.T) {
+	longCJK := ""
+	for i := 0; i < 130; i++ {
+		longCJK += "组"
+	}
+	got, err := NormalizeSubsiteGroupToggleHistoryFilter(SubsiteGroupToggleHistoryFilter{
+		Action: "listed",
+		Search: "  " + longCJK + "  ",
+		PaginationParams: pagination.PaginationParams{
+			Page:     9999,
+			PageSize: 500,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SubsiteGroupToggleHistoryMaxPage, got.Page)
+	require.Equal(t, SubsiteGroupToggleHistoryMaxPageSize, got.PageSize)
+	require.Equal(t, SubsiteGroupToggleHistoryMaxSearchRunes, len([]rune(got.Search)))
+}

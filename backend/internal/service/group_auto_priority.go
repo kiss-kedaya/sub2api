@@ -58,10 +58,24 @@ type AccountPriorityUpdate struct {
 }
 
 // GroupAccountPriorityUpdater is implemented by the PostgreSQL AccountRepository
-// to atomically update both accounts.priority and account_groups.priority for a
-// group inside one transaction and enqueue scheduler_outbox events.
+// to atomically update per-group account_groups.priority for a group inside one
+// transaction (without overwriting shared global accounts.priority) and enqueue
+// scheduler_outbox events.
 type GroupAccountPriorityUpdater interface {
 	ApplyGroupAccountPriorities(ctx context.Context, groupID int64, expectedSubsiteID *int64, updates []AccountPriorityUpdate) (int, error)
+}
+
+// GroupAutoPriorityByRateReconciler atomically locks the target group row
+// (FOR UPDATE), optionally re-verifies auto_priority_by_rate_enabled = TRUE,
+// reads current in-transaction account rates and per-group priorities, computes
+// deterministic 1..N rankings, and updates ONLY account_groups.priority.
+type GroupAutoPriorityByRateReconciler interface {
+	ReconcileGroupAccountPrioritiesByRate(
+		ctx context.Context,
+		groupID int64,
+		expectedSubsiteID *int64,
+		requireEnabled bool,
+	) (*GroupAutoPriorityResult, error)
 }
 
 // GroupAutoPriorityAdminService is an optional interface implemented by
@@ -131,6 +145,9 @@ func PlanGroupAccountPrioritiesByRate(groupID int64, groupName string, accounts 
 		if items[i].RateMultiplier != items[j].RateMultiplier {
 			return items[i].RateMultiplier < items[j].RateMultiplier
 		}
+		if items[i].OldGroupPriority != items[j].OldGroupPriority {
+			return items[i].OldGroupPriority < items[j].OldGroupPriority
+		}
 		if items[i].OldPriority != items[j].OldPriority {
 			return items[i].OldPriority < items[j].OldPriority
 		}
@@ -141,7 +158,7 @@ func PlanGroupAccountPrioritiesByRate(groupID int64, groupName string, accounts 
 	for i := range items {
 		newPriority := i + 1
 		items[i].NewPriority = newPriority
-		if items[i].OldPriority != newPriority || items[i].OldGroupPriority != newPriority {
+		if items[i].OldGroupPriority != newPriority {
 			items[i].Changed = true
 			changed++
 		}
@@ -263,8 +280,10 @@ func loadSubsiteGroupAccountsForAutoPriorityFromRepo(
 }
 
 // applyGroupAutoPriorityByRate computes the deterministic 1..N rate-based
-// priority plan for a verified tenant-scoped group and persists only changed
-// accounts via GroupAccountPriorityUpdater (or AccountRepository.Update fallback).
+// per-group priority plan for a verified tenant-scoped group and persists ONLY
+// changed account_groups.priority rows via GroupAutoPriorityByRateReconciler
+// (preferred, atomic in-tx lock + live rate read) or GroupAccountPriorityUpdater.
+// Shared global accounts.priority is NEVER overwritten.
 // When changed == 0, it performs zero DB writes and returns UpdatedCount = 0.
 func applyGroupAutoPriorityByRate(
 	ctx context.Context,
@@ -273,8 +292,32 @@ func applyGroupAutoPriorityByRate(
 	accounts []Account,
 	expectedSubsiteID *int64,
 ) (*GroupAutoPriorityResult, error) {
+	return applyGroupAutoPriorityByRateWithOptions(ctx, accountRepo, group, accounts, expectedSubsiteID, false)
+}
+
+func applyGroupAutoPriorityByRateWithOptions(
+	ctx context.Context,
+	accountRepo AccountRepository,
+	group *Group,
+	accounts []Account,
+	expectedSubsiteID *int64,
+	requireEnabled bool,
+) (*GroupAutoPriorityResult, error) {
 	if accountRepo == nil || group == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if reconciler, ok := accountRepo.(GroupAutoPriorityByRateReconciler); ok && reconciler != nil {
+		return reconciler.ReconcileGroupAccountPrioritiesByRate(ctx, group.ID, expectedSubsiteID, requireEnabled)
+	}
+	if requireEnabled && (!group.IsActive() || !group.AutoPriorityByRateEnabled || group.Platform == PlatformComposite) {
+		return &GroupAutoPriorityResult{
+			GroupID:                   group.ID,
+			GroupName:                 strings.TrimSpace(group.Name),
+			AutoPriorityByRateEnabled: group.AutoPriorityByRateEnabled,
+			Applied:                   false,
+			UpdatedCount:              0,
+			Items:                     []GroupAccountPriorityPlanItem{},
+		}, nil
 	}
 	plan := PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts)
 	plan.AutoPriorityByRateEnabled = group.AutoPriorityByRateEnabled
@@ -304,9 +347,24 @@ func applyGroupAutoPriorityByRate(
 			continue
 		}
 		cp := *acc
-		cp.Priority = u.NewPriority
+		cp.AccountGroups = append([]AccountGroup(nil), acc.AccountGroups...)
+		updatedGroup := false
+		for i := range cp.AccountGroups {
+			if cp.AccountGroups[i].GroupID == group.ID {
+				cp.AccountGroups[i].Priority = u.NewPriority
+				updatedGroup = true
+				break
+			}
+		}
+		if !updatedGroup {
+			cp.AccountGroups = append(cp.AccountGroups, AccountGroup{
+				AccountID: cp.ID,
+				GroupID:   group.ID,
+				Priority:  u.NewPriority,
+			})
+		}
 		if err := accountRepo.Update(ctx, &cp); err != nil {
-			return nil, fmt.Errorf("update account %d priority: %w", u.AccountID, err)
+			return nil, fmt.Errorf("update account %d group priority: %w", u.AccountID, err)
 		}
 		updatedCount++
 	}
@@ -508,46 +566,82 @@ func ReconcileAutoPriorityGroupsForRateChangedAccounts(
 			unlock := lockGroupAutoPriority(group.ID)
 			defer unlock()
 
+			if reconciler, ok := accountRepo.(GroupAutoPriorityByRateReconciler); ok && reconciler != nil {
+				plan, applyErr := reconciler.ReconcileGroupAccountPrioritiesByRate(reconcileCtx, group.ID, expectedSubsiteID, true)
+				if applyErr != nil {
+					slog.Warn("group_auto_priority_by_rate_apply_failed",
+						"source", source,
+						"group_id", group.ID,
+						"subsite_id", groupTenant,
+						"error", applyErr,
+					)
+					return
+				}
+				if plan == nil || !plan.Applied || plan.UpdatedCount == 0 {
+					return
+				}
+				if onGroupUpdated != nil {
+					onGroupUpdated(reconcileCtx, group.ID)
+				}
+				sort.Slice(entry.triggerAccountIDs, func(i, j int) bool { return entry.triggerAccountIDs[i] < entry.triggerAccountIDs[j] })
+				slog.Info("group_auto_priority_by_rate_applied",
+					"source", source,
+					"group_id", group.ID,
+					"group_name", plan.GroupName,
+					"subsite_id", groupTenant,
+					"total_accounts", plan.TotalAccounts,
+					"changed_count", plan.ChangedCount,
+					"updated_count", plan.UpdatedCount,
+					"trigger_account_ids", entry.triggerAccountIDs,
+				)
+				return
+			}
+
+			// Fallback for non-transactional test doubles: re-verify group flag under lock.
+			latestGroup, latestErr := groupRepo.GetByID(reconcileCtx, group.ID)
+			if latestErr != nil || latestGroup == nil || !latestGroup.IsActive() || !latestGroup.AutoPriorityByRateEnabled || latestGroup.Platform == PlatformComposite {
+				return
+			}
 			var (
 				accounts []Account
 				loadErr  error
 			)
 			if expectedSubsiteID != nil {
-				accounts, loadErr = loadSubsiteGroupAccountsForAutoPriorityFromRepo(reconcileCtx, accountRepo, *expectedSubsiteID, group.ID)
+				accounts, loadErr = loadSubsiteGroupAccountsForAutoPriorityFromRepo(reconcileCtx, accountRepo, *expectedSubsiteID, latestGroup.ID)
 			} else {
-				accounts, loadErr = loadMainSiteGroupAccountsForAutoPriorityFromRepo(reconcileCtx, accountRepo, group.ID)
+				accounts, loadErr = loadMainSiteGroupAccountsForAutoPriorityFromRepo(reconcileCtx, accountRepo, latestGroup.ID)
 			}
 			if loadErr != nil {
 				slog.Warn("group_auto_priority_by_rate_accounts_load_failed",
 					"source", source,
-					"group_id", group.ID,
+					"group_id", latestGroup.ID,
 					"subsite_id", groupTenant,
 					"error", loadErr,
 				)
 				return
 			}
 
-			plan, applyErr := applyGroupAutoPriorityByRate(reconcileCtx, accountRepo, group, accounts, expectedSubsiteID)
+			plan, applyErr := applyGroupAutoPriorityByRateWithOptions(reconcileCtx, accountRepo, latestGroup, accounts, expectedSubsiteID, true)
 			if applyErr != nil {
 				slog.Warn("group_auto_priority_by_rate_apply_failed",
 					"source", source,
-					"group_id", group.ID,
+					"group_id", latestGroup.ID,
 					"subsite_id", groupTenant,
 					"error", applyErr,
 				)
 				return
 			}
-			if plan == nil || plan.UpdatedCount == 0 {
+			if plan == nil || !plan.Applied || plan.UpdatedCount == 0 {
 				return
 			}
 			if onGroupUpdated != nil {
-				onGroupUpdated(reconcileCtx, group.ID)
+				onGroupUpdated(reconcileCtx, latestGroup.ID)
 			}
 			sort.Slice(entry.triggerAccountIDs, func(i, j int) bool { return entry.triggerAccountIDs[i] < entry.triggerAccountIDs[j] })
 			slog.Info("group_auto_priority_by_rate_applied",
 				"source", source,
-				"group_id", group.ID,
-				"group_name", group.Name,
+				"group_id", latestGroup.ID,
+				"group_name", latestGroup.Name,
 				"subsite_id", groupTenant,
 				"total_accounts", plan.TotalAccounts,
 				"changed_count", plan.ChangedCount,

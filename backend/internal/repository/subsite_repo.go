@@ -1901,6 +1901,13 @@ func (r *subsiteRepository) ListSubsiteGroupToggleHistory(
 	}
 	if filter.Page < 1 {
 		filter.Page = 1
+	} else if filter.Page > service.SubsiteGroupToggleHistoryMaxPage {
+		filter.Page = service.SubsiteGroupToggleHistoryMaxPage
+	}
+	if filter.PageSize < 1 {
+		filter.PageSize = pagination.DefaultPagination().PageSize
+	} else if filter.PageSize > service.SubsiteGroupToggleHistoryMaxPageSize {
+		filter.PageSize = service.SubsiteGroupToggleHistoryMaxPageSize
 	}
 	where := []string{"h.subsite_id = $1"}
 	args := []any{subsiteID}
@@ -1910,7 +1917,11 @@ func (r *subsiteRepository) ListSubsiteGroupToggleHistory(
 	case service.SubsiteGroupToggleActionUnlisted:
 		where = append(where, "h.new_enabled = FALSE")
 	}
-	if search := strings.TrimSpace(filter.Search); search != "" {
+	search := strings.TrimSpace(filter.Search)
+	if runes := []rune(search); len(runes) > service.SubsiteGroupToggleHistoryMaxSearchRunes {
+		search = string(runes[:service.SubsiteGroupToggleHistoryMaxSearchRunes])
+	}
+	if search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
 		args = append(args, pattern, search)
 		patternArg := len(args) - 1

@@ -704,8 +704,23 @@ func (r *schedulerFreshnessRequest) apply(ctx context.Context, account *Account)
 	clone.TempUnschedulableReason = fresh.TempUnschedulableReason
 	clone.ParentAccountID = fresh.ParentAccountID
 	clone.GroupIDs = append([]int64(nil), fresh.GroupIDs...)
+	// Group membership is refreshed from durable state, but per-group ranking
+	// (account_groups.priority) remains a snapshot ranking field. Preserve the
+	// snapshot priority for surviving memberships instead of zeroing it, so
+	// request-freshness validation does not drop per-group scheduling order.
+	existingGroups := make(map[int64]AccountGroup, len(account.AccountGroups))
+	for _, ag := range account.AccountGroups {
+		if ag.GroupID > 0 {
+			existingGroups[ag.GroupID] = ag
+		}
+	}
 	clone.AccountGroups = make([]AccountGroup, 0, len(clone.GroupIDs))
 	for _, groupID := range clone.GroupIDs {
+		if ag, ok := existingGroups[groupID]; ok {
+			ag.AccountID = clone.ID
+			clone.AccountGroups = append(clone.AccountGroups, ag)
+			continue
+		}
 		clone.AccountGroups = append(clone.AccountGroups, AccountGroup{AccountID: clone.ID, GroupID: groupID})
 	}
 	if clone.Extra != nil {

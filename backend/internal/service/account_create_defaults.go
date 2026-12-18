@@ -31,7 +31,8 @@ func defaultCreateUpstreamBalanceAlertExtra() map[string]any {
 //   - pool_mode: defaults to true for AccountTypeAPIKey when credentials.pool_mode is omitted/nil.
 //   - upstream_billing_probe_enabled: defaults to true for probe-eligible API-key accounts when nil.
 //   - upstream_billing_rate_sync_enabled: defaults to true for probe-eligible API-key accounts when nil
-//     (unless probe_enabled was explicitly false, in which case rate_sync stays false).
+//     (unless probe_enabled was explicitly false or a manual rate_multiplier was supplied, in which case
+//     rate_sync defaults to false so manual multipliers are not silently overwritten on first probe).
 //   - upstream_balance_alert: defaults to enabled=true with threshold=10 (and auto_pause_enabled=false)
 //     for probe-eligible API-key accounts when extra.upstream_balance_alert is absent.
 //   - upstream_rate_guard & low-balance auto-pause guard: NEVER enabled by default.
@@ -39,6 +40,7 @@ func applyAPIKeyAccountCreateDefaults(
 	platform, accountType string,
 	credentials, extra map[string]any,
 	probeEnabled, rateSyncEnabled *bool,
+	rateMultiplier *float64,
 ) (map[string]any, map[string]any, *bool, *bool) {
 	trimmedPlatform := strings.TrimSpace(platform)
 	trimmedType := strings.TrimSpace(accountType)
@@ -74,7 +76,7 @@ func applyAPIKeyAccountCreateDefaults(
 			outProbe = &enabled
 		}
 		if outRateSync == nil {
-			enabled := true
+			enabled := rateMultiplier == nil
 			outRateSync = &enabled
 		}
 	}

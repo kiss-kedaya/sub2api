@@ -282,11 +282,19 @@ func (r *autoPrioritySyncAccountRepo) ApplyGroupAccountPriorities(_ context.Cont
 	})
 	for _, u := range updates {
 		if acc, ok := r.accounts[u.AccountID]; ok {
-			acc.Priority = u.NewPriority
+			found := false
 			for i := range acc.AccountGroups {
 				if acc.AccountGroups[i].GroupID == groupID {
 					acc.AccountGroups[i].Priority = u.NewPriority
+					found = true
 				}
+			}
+			if !found {
+				acc.AccountGroups = append(acc.AccountGroups, AccountGroup{
+					AccountID: acc.ID,
+					GroupID:   groupID,
+					Priority:  u.NewPriority,
+				})
 			}
 		}
 	}
@@ -557,7 +565,9 @@ func TestAdminAccountRateUpdateAndBulkUpdateTriggersAutoPriority(t *testing.T) {
 		{AccountID: 102, NewPriority: 1},
 		{AccountID: 101, NewPriority: 2},
 	}, accountRepo.applies[0].updates)
-	require.Equal(t, 2, updated.Priority)
+	// Global accounts.priority must NOT be clobbered; only group 1's account_groups.priority updates.
+	require.Equal(t, 1, updated.Priority)
+	require.Equal(t, []AccountGroup{{AccountID: 101, GroupID: 1, Priority: 2}}, updated.AccountGroups)
 
 	// BulkUpdateAccounts changing rate for multiple accounts in group 1 -> deduped to ONE apply call.
 	accountRepo.applies = nil
@@ -615,7 +625,9 @@ func TestSubsiteSelfOperatedAccountRateUpdateAndBatchUpdateTriggersAutoPriority(
 	require.Equal(t, int64(10), accountRepo.applies[0].groupID)
 	require.NotNil(t, accountRepo.applies[0].subsiteID)
 	require.Equal(t, sub42, *accountRepo.applies[0].subsiteID)
-	require.Equal(t, 3, updated.Priority)
+	// Global accounts.priority stays 1; only group 10's per-group priority becomes 3.
+	require.Equal(t, 1, updated.Priority)
+	require.Equal(t, []AccountGroup{{AccountID: 201, GroupID: 10, Priority: 3}}, updated.AccountGroups)
 
 	// Batch update: updating 201 and 202 together deduplicates to ONE apply call for group 10.
 	accountRepo.applies = nil
