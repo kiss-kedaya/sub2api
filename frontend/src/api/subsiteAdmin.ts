@@ -1929,6 +1929,8 @@ export interface SubsiteSelfOperatedGroup {
   monthly_limit_usd?: number | null
   long_context_pricing_enabled?: boolean
   auto_priority_by_rate_enabled?: boolean
+  cross_protocol_conversion_enabled?: boolean
+  allow_messages_dispatch?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1972,6 +1974,8 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   monthly_limit_usd?: number | null
   long_context_pricing_enabled?: boolean
   auto_priority_by_rate_enabled?: boolean
+  cross_protocol_conversion_enabled?: boolean
+  allow_messages_dispatch?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -2001,6 +2005,8 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   monthly_limit_usd?: number | null
   long_context_pricing_enabled?: boolean
   auto_priority_by_rate_enabled?: boolean
+  cross_protocol_conversion_enabled?: boolean
+  allow_messages_dispatch?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean

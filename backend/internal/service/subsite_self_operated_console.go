@@ -85,65 +85,69 @@ type SubsiteSelfOperatedAccountBatchUpdateFields struct {
 }
 
 type SubsiteSelfOperatedGroupCreateInput struct {
-	Name                      string
-	Description               string
-	Platform                  string
-	RateMultiplier            float64
-	IsExclusive               bool
-	SelfOperatedFundingMode   string
-	DailyLimitUSD             *float64
-	WeeklyLimitUSD            *float64
-	MonthlyLimitUSD           *float64
-	AllowImageGeneration      *bool
-	AllowBatchImageGeneration bool
-	ImageRateIndependent      bool
-	ImageRateMultiplier       *float64
-	ImagePrice1K              *float64
-	ImagePrice2K              *float64
-	ImagePrice4K              *float64
-	VideoPrice480P            *float64
-	VideoPrice720P            *float64
-	VideoPrice1080P           *float64
-	VideoModelPrices          map[string]map[string]float64
-	SupportedModelScopes      []string
-	LongContextPricingEnabled *bool
-	AutoPriorityByRateEnabled bool
-	SortOrder                 *int
-	AccountIDs                []int64
+	Name                           string
+	Description                    string
+	Platform                       string
+	RateMultiplier                 float64
+	IsExclusive                    bool
+	SelfOperatedFundingMode        string
+	DailyLimitUSD                  *float64
+	WeeklyLimitUSD                 *float64
+	MonthlyLimitUSD                *float64
+	AllowImageGeneration           *bool
+	AllowBatchImageGeneration      bool
+	ImageRateIndependent           bool
+	ImageRateMultiplier            *float64
+	ImagePrice1K                   *float64
+	ImagePrice2K                   *float64
+	ImagePrice4K                   *float64
+	VideoPrice480P                 *float64
+	VideoPrice720P                 *float64
+	VideoPrice1080P                *float64
+	VideoModelPrices               map[string]map[string]float64
+	SupportedModelScopes           []string
+	LongContextPricingEnabled      *bool
+	AutoPriorityByRateEnabled      bool
+	CrossProtocolConversionEnabled bool
+	AllowMessagesDispatch          bool
+	SortOrder                      *int
+	AccountIDs                     []int64
 }
 
 type SubsiteSelfOperatedGroupUpdateInput struct {
-	Name                      *string
-	Description               *string
-	Platform                  *string
-	RateMultiplier            *float64
-	IsExclusive               *bool
-	Status                    *string
-	SelfOperatedFundingMode   *string
-	DailyLimitUSD             *float64
-	WeeklyLimitUSD            *float64
-	MonthlyLimitUSD           *float64
-	AllowImageGeneration      *bool
-	AllowBatchImageGeneration *bool
-	ImageRateIndependent      *bool
-	ImageRateMultiplier       *float64
-	ImagePrice1K              *float64
-	ImagePrice1KSet           bool
-	ImagePrice2K              *float64
-	ImagePrice2KSet           bool
-	ImagePrice4K              *float64
-	ImagePrice4KSet           bool
-	VideoPrice480P            *float64
-	VideoPrice480PSet         bool
-	VideoPrice720P            *float64
-	VideoPrice720PSet         bool
-	VideoPrice1080P           *float64
-	VideoPrice1080PSet        bool
-	VideoModelPrices          map[string]map[string]float64
-	SupportedModelScopes      *[]string
-	LongContextPricingEnabled *bool
-	AutoPriorityByRateEnabled *bool
-	SortOrder                 *int
+	Name                           *string
+	Description                    *string
+	Platform                       *string
+	RateMultiplier                 *float64
+	IsExclusive                    *bool
+	Status                         *string
+	SelfOperatedFundingMode        *string
+	DailyLimitUSD                  *float64
+	WeeklyLimitUSD                 *float64
+	MonthlyLimitUSD                *float64
+	AllowImageGeneration           *bool
+	AllowBatchImageGeneration      *bool
+	ImageRateIndependent           *bool
+	ImageRateMultiplier            *float64
+	ImagePrice1K                   *float64
+	ImagePrice1KSet                bool
+	ImagePrice2K                   *float64
+	ImagePrice2KSet                bool
+	ImagePrice4K                   *float64
+	ImagePrice4KSet                bool
+	VideoPrice480P                 *float64
+	VideoPrice480PSet              bool
+	VideoPrice720P                 *float64
+	VideoPrice720PSet              bool
+	VideoPrice1080P                *float64
+	VideoPrice1080PSet             bool
+	VideoModelPrices               map[string]map[string]float64
+	SupportedModelScopes           *[]string
+	LongContextPricingEnabled      *bool
+	AutoPriorityByRateEnabled      *bool
+	CrossProtocolConversionEnabled *bool
+	AllowMessagesDispatch          *bool
+	SortOrder                      *int
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
 	FallbackGroupIDOnInvalidReq *int64
@@ -2454,38 +2458,41 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		sortOrder = *input.SortOrder
 	}
 	group := &Group{
-		Name:                         name,
-		Description:                  SanitizeSubsitePlainText(input.Description, 500),
-		Platform:                     platform,
-		RateMultiplier:               rateMult,
-		IsExclusive:                  false,
-		Status:                       StatusActive,
-		SubscriptionType:             SubscriptionTypeStandard,
-		DailyResetMode:               "calendar",
-		DailyLimitUSD:                input.DailyLimitUSD,
-		WeeklyLimitUSD:               input.WeeklyLimitUSD,
-		MonthlyLimitUSD:              input.MonthlyLimitUSD,
-		AllowImageGeneration:         allowImageGen,
-		AllowBatchImageGeneration:    allowBatchImageGen,
-		ImageRateIndependent:         input.ImageRateIndependent,
-		ImageRateMultiplier:          imageRateMult,
-		BatchImageDiscountMultiplier: defaultBatchImageDiscountMultiplier,
-		BatchImageHoldMultiplier:     defaultBatchImageHoldMultiplier,
-		ImagePrice1K:                 imagePrice1K,
-		ImagePrice2K:                 imagePrice2K,
-		ImagePrice4K:                 imagePrice4K,
-		VideoPrice480P:               videoPrice480P,
-		VideoPrice720P:               videoPrice720P,
-		VideoPrice1080P:              videoPrice1080P,
-		VideoModelPrices:             videoModelPrices,
-		SupportedModelScopes:         input.SupportedModelScopes,
-		LongContextPricingEnabled:    longContextPricingEnabled,
-		AutoPriorityByRateEnabled:    input.AutoPriorityByRateEnabled,
-		SortOrder:                    sortOrder,
-		SubsiteDistributable:         false,
-		SubsiteID:                    &subID,
-		SelfOperatedFundingMode:      &fundingMode,
+		Name:                           name,
+		Description:                    SanitizeSubsitePlainText(input.Description, 500),
+		Platform:                       platform,
+		RateMultiplier:                 rateMult,
+		IsExclusive:                    false,
+		Status:                         StatusActive,
+		SubscriptionType:               SubscriptionTypeStandard,
+		DailyResetMode:                 "calendar",
+		DailyLimitUSD:                  input.DailyLimitUSD,
+		WeeklyLimitUSD:                 input.WeeklyLimitUSD,
+		MonthlyLimitUSD:                input.MonthlyLimitUSD,
+		AllowImageGeneration:           allowImageGen,
+		AllowBatchImageGeneration:      allowBatchImageGen,
+		ImageRateIndependent:           input.ImageRateIndependent,
+		ImageRateMultiplier:            imageRateMult,
+		BatchImageDiscountMultiplier:   defaultBatchImageDiscountMultiplier,
+		BatchImageHoldMultiplier:       defaultBatchImageHoldMultiplier,
+		ImagePrice1K:                   imagePrice1K,
+		ImagePrice2K:                   imagePrice2K,
+		ImagePrice4K:                   imagePrice4K,
+		VideoPrice480P:                 videoPrice480P,
+		VideoPrice720P:                 videoPrice720P,
+		VideoPrice1080P:                videoPrice1080P,
+		VideoModelPrices:               videoModelPrices,
+		SupportedModelScopes:           input.SupportedModelScopes,
+		LongContextPricingEnabled:      longContextPricingEnabled,
+		AutoPriorityByRateEnabled:      input.AutoPriorityByRateEnabled,
+		CrossProtocolConversionEnabled: input.CrossProtocolConversionEnabled,
+		AllowMessagesDispatch:          input.AllowMessagesDispatch,
+		SortOrder:                      sortOrder,
+		SubsiteDistributable:           false,
+		SubsiteID:                      &subID,
+		SelfOperatedFundingMode:        &fundingMode,
 	}
+	sanitizeGroupMessagesDispatchFields(group)
 	if err := s.groupRepo.Create(ctx, group); err != nil {
 		return nil, err
 	}
@@ -2655,6 +2662,12 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	if input.AutoPriorityByRateEnabled != nil {
 		group.AutoPriorityByRateEnabled = *input.AutoPriorityByRateEnabled
 	}
+	if input.CrossProtocolConversionEnabled != nil {
+		group.CrossProtocolConversionEnabled = *input.CrossProtocolConversionEnabled
+	}
+	if input.AllowMessagesDispatch != nil {
+		group.AllowMessagesDispatch = *input.AllowMessagesDispatch
+	}
 	if input.SortOrder != nil {
 		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {
 			return nil, err
@@ -2672,6 +2685,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	group.ModelRouting = nil
 	group.ModelRoutingEnabled = false
 	group.SubscriptionType = SubscriptionTypeStandard
+	sanitizeGroupMessagesDispatchFields(group)
 
 	if err := s.groupRepo.Update(ctx, group); err != nil {
 		return nil, err

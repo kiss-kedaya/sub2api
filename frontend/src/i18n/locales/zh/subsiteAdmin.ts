@@ -2112,6 +2112,10 @@ export default {
       autoPriorityByRateLabel: '上游倍率变动自动重排优先级',
       autoPriorityByRateHint: '默认关闭。开启后，当组内绑定账号有效成本倍率变动时，自动按倍率从低到高重排优先级（1..N）。',
       autoPriorityByRateSharedWarning: '注意：若账号同时绑定在多个自营分组中，自动重排会同步影响共享账号在其他分组的调度优先级。',
+      crossProtocolConversionLabel: '允许跨协议转换',
+      crossProtocolConversionHint: '默认关闭。开启后允许 Anthropic 协议族 <-> OpenAI 协议族互转；账号有原生端点时仍优先走原生转发，仅在没有原生端点时转换协议兜底。关闭时跨协议族请求返回 400。',
+      allowMessagesDispatchLabel: '允许 /v1/messages 调度',
+      allowMessagesDispatchHint: '仅 OpenAI 平台分组可开启，默认关闭。开启后，此分组的 API Key 可通过 /v1/messages 端点调度请求。',
       mediaPricing: {
         title: '图片与视频模型定价（可选）',
         subtitle: '留空沿用默认价，填 0 表示免费',
