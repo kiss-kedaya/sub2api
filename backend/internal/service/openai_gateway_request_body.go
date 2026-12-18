@@ -120,7 +120,7 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, requeste
 	// non-reasoning and non-OpenAI compatible models (e.g. gpt-4o, k3.1-pro).
 	if account.Platform == PlatformOpenAI {
 		if reqModel := strings.TrimSpace(requestedModel); reqModel != "" {
-			effectiveModel := strings.TrimSpace(account.GetMappedModel(reqModel))
+			effectiveModel := strings.TrimSpace(account.mappedModelForRequest(reqModel))
 			if effectiveModel == "" {
 				effectiveModel = reqModel
 			}
@@ -1162,7 +1162,7 @@ func deepSeekDuplicateCallIDRewriteForModel(account *Account, model string) bool
 	if strings.EqualFold(strings.TrimSpace(account.Platform), PlatformDeepseek) {
 		return true
 	}
-	mappedModel := strings.TrimSpace(account.GetMappedModel(model))
+	mappedModel := strings.TrimSpace(account.mappedModelForRequest(model))
 	if mappedModel != "" && !strings.EqualFold(mappedModel, model) {
 		// An explicit account model mapping is authoritative over the client alias.
 		return deepSeekDuplicateCallIDRewriteForResolvedModel(account, mappedModel)
@@ -2447,7 +2447,7 @@ func normalizeOpenAICodexCompactReasoningEffortForAccount(c *gin.Context, accoun
 	}
 
 	requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	effectiveModel := account.GetMappedModel(requestedModel)
+	effectiveModel := account.mappedModelForRequest(requestedModel)
 	return normalizeOpenAICodexCompactReasoningEffort(body, effectiveModel)
 }
 

@@ -844,4 +844,28 @@ func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t 
 		require.Equal(t, ownerID, liveCache3.setLowerUserID)
 		require.InDelta(t, ownerBalPos, liveCache3.setLowerBalance, 1e-9)
 	})
+
+	t.Run("P1-3 IdempotentReplay legacy mode invalidates positive owner refund instead of clamping", func(t *testing.T) {
+		ownerBalPos := 130.0
+		liveCache := &liveBalanceAdjustmentCacheStub{}
+		invalidator := &authCacheInvalidatorStub{}
+		repo := &optionAClawbackStubRepo{
+			balResult: &SubsiteBalanceClawbackResult{
+				UserID:           targetID,
+				DeductedAmount:   0,
+				OwnerBalance:     &ownerBalPos,
+				OwnerRefunded:    30,
+				IdempotentReplay: true,
+			},
+		}
+		consoleSvc := NewSubsiteConsoleService(NewSubsiteService(repo, nil, nil, nil, nil, nil), nil, nil, nil, nil, nil, nil, &BillingCacheService{cache: liveCache}, invalidator, nil)
+		_, err := consoleSvc.ClawbackUserBalance(ctx, sub, ownerID, targetID, SubsiteBalanceClawbackInput{
+			Amount: 30, Reason: "legacy replay pos", IdempotencyKey: "k-p13-legacy-pos",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.Equal(t, 1, liveCache.invalidateCalls, "legacy mode must invalidate owner balance cache so positive credit reloads from DB")
+		require.Equal(t, []int64{ownerID}, liveCache.invalidatedUserIDs)
+		require.Zero(t, liveCache.setLowerCalls)
+		require.Contains(t, invalidator.userIDs, ownerID)
+	})
 }

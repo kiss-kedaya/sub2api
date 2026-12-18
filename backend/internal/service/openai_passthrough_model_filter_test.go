@@ -345,4 +345,34 @@ func TestOpenAIPassthroughModelFilter_FullWiring(t *testing.T) {
 		}
 		require.Equal(t, "gpt-5.4", capturedModel, "WS ingress passthrough/filterOnly must NOT rename model via model_mapping")
 	})
+
+	t.Run("auxiliary consumers treat model_mapping as allowlist only when filterOnly enabled", func(t *testing.T) {
+		filterAcc := Account{
+			ID:       110,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-renamed"},
+			},
+			Extra: map[string]any{
+				"openai_passthrough":              true,
+				"openai_passthrough_model_filter": true,
+			},
+		}
+		normalAcc := Account{
+			ID:       111,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-renamed"},
+			},
+		}
+		require.Equal(t, "gpt-5.4", filterAcc.mappedModelForRequest("gpt-5.4"))
+		require.Empty(t, accountMappedModelsFrom([]Account{filterAcc}, "gpt-5.4"),
+			"filterOnly accounts must not contribute account-mapped fallback billing models")
+		require.Equal(t, []string{"gpt-5.4-renamed"}, accountMappedModelsFrom([]Account{normalAcc}, "gpt-5.4"),
+			"non-filter accounts must keep account-mapped fallback billing models")
+	})
 }

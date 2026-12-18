@@ -1124,6 +1124,17 @@ func (a *Account) GetMappedModel(requestedModel string) string {
 	return mappedModel
 }
 
+// mappedModelForRequest returns the account-level model rewrite used for
+// request behavior, billing and outbound routing. When
+// openai_passthrough_model_filter is enabled, model_mapping is an allowlist
+// only and the outbound model must stay the requested name.
+func (a *Account) mappedModelForRequest(requestedModel string) string {
+	if a != nil && a.IsOpenAIPassthroughModelFilterEnabled() {
+		return requestedModel
+	}
+	return a.GetMappedModel(requestedModel)
+}
+
 // ResolveMappedModel 获取映射后的模型名，并返回是否命中了账号级映射。
 // matched=true 表示命中了精确映射或通配符映射，即使映射结果与原模型名相同。
 func (a *Account) ResolveMappedModel(requestedModel string) (mappedModel string, matched bool) {

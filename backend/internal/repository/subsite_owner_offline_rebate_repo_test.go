@@ -130,7 +130,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_AntiArbitrageLocks(t *tes
 			WithArgs("sub_user_transfer", "subsite-xfer:7:101:refA").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
 		// External cash: payment_orders = 200 (with tightened crypto filter d.status <> 'credited'), main-site redeem_codes = 50, already rebated = 100 -> headroom = 150 >= 100.
-		mock.ExpectQuery(`(?s)FROM payment_orders po.*order_type = 'balance'.*IN \('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_FAILED'\).*deposit_transactions d.*d\.status <> 'credited' OR d\.revoked_at IS NOT NULL OR d\.provisional = TRUE`).
+		mock.ExpectQuery(`(?s)FROM payment_orders po.*order_type = 'balance'.*IN \('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED'\).*deposit_transactions d.*d\.status <> 'credited' OR d\.revoked_at IS NOT NULL OR d\.provisional = TRUE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("200.00000000"))
 		mock.ExpectQuery(`(?s)FROM redeem_codes.*subsite_id IS NULL.*type IN \('balance', 'admin_balance'\).*NOT LIKE 'pay-%'.*NOT LIKE 'crypto-%'`).

@@ -221,12 +221,12 @@ func groupCodexModelMetadata(
 			if !codexExplicitModelMappingClaims(*account, modelID) {
 				continue
 			}
-			lookupModel = account.GetMappedModel(modelID)
+			lookupModel = account.mappedModelForRequest(modelID)
 		} else {
 			if !account.IsModelSupported(upstreamModel) {
 				continue
 			}
-			lookupModel = account.GetMappedModel(upstreamModel)
+			lookupModel = account.mappedModelForRequest(upstreamModel)
 		}
 		if strings.TrimSpace(lookupModel) != modelID {
 			publicAlias = true
@@ -282,9 +282,12 @@ func codexExplicitModelTargetsConflict(accounts []Account, modelID string) bool 
 	targets := make(map[string]struct{})
 	for i := range accounts {
 		account := &accounts[i]
-		mappedModel, matched := account.ResolveMappedModel(modelID)
-		mappedModel = strings.TrimSpace(mappedModel)
-		if !matched || mappedModel == "" {
+		_, matched := account.ResolveMappedModel(modelID)
+		if !matched {
+			continue
+		}
+		mappedModel := strings.TrimSpace(account.mappedModelForRequest(modelID))
+		if mappedModel == "" {
 			continue
 		}
 		targets[strings.TrimSpace(account.Platform)+"\x00"+mappedModel] = struct{}{}
@@ -299,9 +302,12 @@ func codexExplicitModelTargetsConflictForPlatform(accounts []Account, platform, 
 		if account.Platform != platform {
 			continue
 		}
-		mappedModel, matched := account.ResolveMappedModel(modelID)
-		mappedModel = strings.TrimSpace(mappedModel)
-		if !matched || mappedModel == "" {
+		_, matched := account.ResolveMappedModel(modelID)
+		if !matched {
+			continue
+		}
+		mappedModel := strings.TrimSpace(account.mappedModelForRequest(modelID))
+		if mappedModel == "" {
 			continue
 		}
 		targets[mappedModel] = struct{}{}

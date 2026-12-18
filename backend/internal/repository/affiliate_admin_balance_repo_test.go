@@ -866,11 +866,13 @@ func TestAffiliateRepo_AdminBalanceRecordsAndThawSQLInvariants(t *testing.T) {
 	require.Contains(t, content, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
 }
 
-func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundFailedAndRefundRequested(t *testing.T) {
+func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundPendingFailedAndRequested(t *testing.T) {
 	normalized := strings.Join(strings.Fields(subsiteOwnerExternalPaymentCashSQL), " ")
-	require.Contains(t, normalized, "po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_FAILED')")
-	require.Contains(t, normalized, "WHEN po.status = 'REFUND_FAILED' THEN GREATEST(po.amount - COALESCE(refund_audit.settled_refunded, 0), 0)")
-	require.Contains(t, normalized, "WHEN po.status = 'REFUND_REQUESTED' THEN GREATEST(")
+	require.Contains(t, normalized, "po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED')")
+	require.Contains(t, normalized, "WHEN po.status = 'REFUND_FAILED' THEN CASE WHEN COALESCE(failed_audit.provider_failed, FALSE) THEN GREATEST(po.amount - COALESCE(refund_audit.settled_refunded, 0), 0) ELSE 0 END")
+	require.Contains(t, normalized, `"providerFailed"`)
+	require.Contains(t, normalized, "WHEN po.status IN ('REFUND_REQUESTED', 'REFUND_PENDING') THEN GREATEST(")
+	require.Contains(t, normalized, "WHEN po.status = 'REFUND_PENDING' THEN")
 	require.Contains(t, normalized, `"refundAmount"`)
 	require.Contains(t, normalized, `"cumulativeRefundAmount"`)
 	require.Contains(t, normalized, `"priorRefundedAmount"`)
@@ -880,7 +882,7 @@ func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundFailedAndRefundRequest
 	require.NotContains(t, strings.ToLower(normalized), "subsite_online_order_clawbacks")
 
 	// Verify ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop skips erroneous unwind when
-	// owner payment cash (including retained REFUND_REQUESTED/REFUND_FAILED principal) still covers active rebates.
+	// owner payment cash (including retained REFUND_REQUESTED/REFUND_PENDING/REFUND_FAILED principal) still covers active rebates.
 	repo, mock := newMockAffiliateRepo(t)
 	ctx := context.Background()
 	mock.ExpectBegin()
@@ -896,7 +898,7 @@ func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundFailedAndRefundRequest
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(21.0, 0.0, 21.0))
-	mock.ExpectQuery(`(?s)FROM payment_orders po.*IN \('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_FAILED'\)`).
+	mock.ExpectQuery(`(?s)FROM payment_orders po.*IN \('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED'\)`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"net"}).AddRow("700.00000000"))
 	mock.ExpectQuery(`(?s)FROM redeem_codes.*type IN \('balance', 'admin_balance'\)`).

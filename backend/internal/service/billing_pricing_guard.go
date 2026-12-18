@@ -537,7 +537,7 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 		platform = strings.TrimSpace(group.Platform)
 	}
 	if in.Account != nil {
-		if mapped := strings.TrimSpace(in.Account.GetMappedModel(forwardModel)); mapped != "" {
+		if mapped := strings.TrimSpace(in.Account.mappedModelForRequest(forwardModel)); mapped != "" {
 			accountMapped = mapped
 			upstreamModel = mapped
 		} else {

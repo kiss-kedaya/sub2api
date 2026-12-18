@@ -27,7 +27,7 @@ func TestRoutingHotpathAudit_ModelCandidatesKeepGroupScope(t *testing.T) {
 		{nil, true, 11},
 	}
 	for _, tc := range cases {
-		rows := modelAvailabilityCandidateRow().AddRow(tc.accountID, "openai", "api_key", 2, 80,
+		rows := modelAvailabilityCandidateRow().AddRow(tc.accountID, "openai", "api_key", 2, 80, "active", true,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		query := mock.ExpectQuery("model availability candidates")
 		if tc.group != nil {
