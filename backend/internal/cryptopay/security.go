@@ -375,7 +375,9 @@ func (s *Service) idleGuardTargetChains(ctx context.Context, cfg CryptoConfig) [
 }
 
 // hasResidualChainExposure checks whether a chain removed from crypto.config.chains
-// still has pending deposits, non-terminal sweeps, or unswept credited balances.
+// still has pending, ignored or dead-lettered deposits, non-terminal sweeps, or
+// unswept credited balances. Ignored/dead-lettered deposits remain on-chain even
+// though they were not credited, so they still need outflow monitoring.
 // Results are cached for idleGuardExposureCacheTTL; DB errors fail safe to true
 // so a transient outage never drops outflow monitoring for an exposed chain.
 func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, now time.Time) bool {
@@ -390,6 +392,9 @@ func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, no
 		SELECT EXISTS (
 			SELECT 1 FROM deposit_transactions
 			 WHERE chain = $1 AND status = 'pending'
+		) OR EXISTS (
+			SELECT 1 FROM deposit_transactions
+			 WHERE chain = $1 AND status IN ('ignored', 'dead_letter')
 		) OR EXISTS (
 			SELECT 1 FROM sweep_records
 			 WHERE chain = $1 AND status NOT IN ('swept', 'failed')
@@ -434,6 +439,23 @@ func (s *Service) activeGuardChains() map[string]bool {
 	return activeChains
 }
 
+// activeNativeGuardChains returns the chains whose native hot-wallet outflow is
+// already polled by the main worker's native poll. Shared-only chains are built
+// with Native=false there, so they must stay in the idle native poll.
+func (s *Service) activeNativeGuardChains() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	activeChains := map[string]bool{}
+	if s.worker != nil && s.config.Enabled && !s.securityPaused.Load() {
+		for _, chain := range s.config.Chains {
+			if IsEVMChain(chain) {
+				activeChains[chain] = true
+			}
+		}
+	}
+	return activeChains
+}
+
 // Existing wallet balances remain protected after recharge is turned off.
 // Reuse the scanner's batching, canonical verification and global lock, while
 // keeping an independent cursor and no deposit handler/recipient list.
@@ -442,6 +464,7 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	runtimePools := maps.Clone(s.pools)
 	s.mu.RUnlock()
 	activeChains := s.activeGuardChains()
+	nativeActiveChains := s.activeNativeGuardChains()
 	if s.settings == nil {
 		return nil
 	}
@@ -451,12 +474,18 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	}
 	targetChains := s.idleGuardTargetChains(ctx, cfg)
 	idleSet := make(map[string]bool, len(targetChains))
+	nativeIdleSet := make(map[string]bool, len(targetChains))
+	keepPools := make(map[string]bool, len(targetChains))
 	for _, chain := range targetChains {
+		keepPools[chain] = true
 		if !activeChains[chain] {
 			idleSet[chain] = true
 		}
+		if !nativeActiveChains[chain] {
+			nativeIdleSet[chain] = true
+		}
 	}
-	s.idleGuardPools.pruneExcept(idleSet)
+	s.idleGuardPools.pruneExcept(keepPools)
 	if pacer != nil {
 		for chain := range pacer.chains {
 			if !idleSet[chain] {
@@ -465,13 +494,17 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 		}
 	}
 	pools := map[string]*rpc.Pool{}
+	nativePools := map[string]*rpc.Pool{}
 	var chains []scanner.ChainConfig
 	for _, chain := range targetChains {
-		if !idleSet[chain] {
-			continue
-		}
 		pool := s.idleGuardPools.poolFor(chain, cfg.RPC[chain], uint64(chainlistIDs[chain]), runtimePools[chain])
 		if pool == nil {
+			continue
+		}
+		if nativeIdleSet[chain] {
+			nativePools[chain] = pool
+		}
+		if !idleSet[chain] {
 			continue
 		}
 		pools[chain] = pool
@@ -484,23 +517,23 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 			AddressBatchSize: cfg.GetLogsAddressBatchSize,
 		})
 	}
-	if len(chains) == 0 {
-		return nil
-	}
 	// One guard worker per chain that is due: a chain whose nodes keep refusing us
 	// is backed off on its own and must not delay the others (see idleGuardPacer).
 	// Each runs under the guard lock in turn, healthiest chain first.
-	guardErrs := runIdleGuardChains(ctx, pacer, chains, func(ctx context.Context, chain scanner.ChainConfig) error {
-		worker := s.idleGuardPools.workerFor(s.db, chain, pools[chain.Chain], s.scanWalletSecurityGuard, s.scanWalletOutflows)
-		return worker.RunGuardScan(ctx)
-	})
+	var guardErrs []error
+	if len(chains) > 0 {
+		guardErrs = runIdleGuardChains(ctx, pacer, chains, func(ctx context.Context, chain scanner.ChainConfig) error {
+			worker := s.idleGuardPools.workerFor(s.db, chain, pools[chain.Chain], s.scanWalletSecurityGuard, s.scanWalletOutflows)
+			return worker.RunGuardScan(ctx)
+		})
+	}
 	// ERC-20 outflows are covered by the block guards above; a native spend has
 	// no log, so the same idle window must poll the hot wallet through the
 	// address API or a drained ETH/BNB balance stays silent. It paces itself
 	// (NativePollSeconds) and is independent of a chain's log-scan backoff: it
 	// reads the explorer's address API, so a chain whose log scan is backed off
 	// must not also lose its native check for the rest of the interval.
-	nativeErr := s.pollNativeOutflowsIdle(ctx, cfg, pools)
+	nativeErr := s.pollNativeOutflowsIdle(ctx, cfg, nativePools)
 	return errors.Join(append(guardErrs, nativeErr)...)
 }
 

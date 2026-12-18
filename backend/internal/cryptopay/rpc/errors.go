@@ -307,6 +307,9 @@ func classifyRemoteDetails(message string) (string, uint64, int) {
 			return candidate.reason, limit, 0
 		}
 	}
+	if hasLimit {
+		return ReasonRangeLimit, limit, 0
+	}
 	if hasTopicLimit {
 		return ReasonTopicLimit, 0, topicLimit
 	}
@@ -314,9 +317,6 @@ func classifyRemoteDetails(message string) (string, uint64, int) {
 	// "requested range is over limit of 100", "limited to 0 - 50 blocks range").
 	// The needles above only know the common ones; a number next to a range or
 	// block phrase is the other tell-tale.
-	if hasLimit {
-		return ReasonRangeLimit, limit, 0
-	}
 	return "", 0, 0
 }
 

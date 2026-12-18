@@ -288,10 +288,21 @@ func (t *endpointHealthTracker) candidatesForCallFiltered(
 		if hasSpan {
 			bySpan := intersectEndpoints(narrowed, capableSpan)
 			if len(bySpan) == 0 {
-				// If endpoints exist that satisfy span alone (disjoint span vs topic
-				// capabilities), splitting topics requires fewer calls than splitting blocks.
-				if hasTopics && len(intersectEndpoints(pool, capableSpan)) > 0 {
-					return nil, 0, t.widestKnownTopicLimitLocked(pool, now), ReasonTopicLimit, true
+				// Disjoint capabilities: one split dimension is not automatically
+				// cheaper than the other. Compare the leaf call counts required to
+				// fit the other dimension's strongest endpoint and pick the smaller.
+				if hasTopics {
+					if spanOnly := intersectEndpoints(pool, capableSpan); len(spanOnly) > 0 {
+						topicCap := t.widestTopicLimitLocked(spanOnly, now)
+						spanCap := t.widestLimitLocked(narrowed, now)
+						if topicCap <= 0 {
+							return nil, spanCap, 0, ReasonRangeLimit, true
+						}
+						if spanCap > 0 && splitChunks(span, spanCap) < splitChunks(uint64(topicCount), uint64(topicCap)) {
+							return nil, spanCap, 0, ReasonRangeLimit, true
+						}
+						return nil, 0, topicCap, ReasonTopicLimit, true
+					}
 				}
 				return nil, t.widestLimitLocked(narrowed, now), 0, ReasonRangeLimit, true
 			}
@@ -881,15 +892,12 @@ func (t *endpointHealthTracker) widestTopicLimitLocked(endpoints []string, now t
 	return widest
 }
 
-func (t *endpointHealthTracker) widestKnownTopicLimitLocked(endpoints []string, now time.Time) int {
-	var widest int
-	for _, endpoint := range endpoints {
-		state := t.states[endpoint]
-		if state != nil && state.maxTopics > 0 && now.Before(state.topicsUntil) && state.maxTopics > widest {
-			widest = state.maxTopics
-		}
+// splitChunks returns how many leaf requests of at most limit units cover amount.
+func splitChunks(amount, limit uint64) uint64 {
+	if amount == 0 || limit == 0 {
+		return 0
 	}
-	return widest
+	return (amount-1)/limit + 1
 }
 
 // activeServingEndpoints returns eth_getLogs-serving endpoints not currently in

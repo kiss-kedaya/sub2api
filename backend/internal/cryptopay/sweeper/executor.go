@@ -1231,6 +1231,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 	}
 	if e.isNativeSweep(job.Chain, job.Token) && native.Cmp(nativeSweepGasReserveFor(job.Chain, price, gasLimit)) <= 0 {
+		if job.SweepRaw == "" && job.SweepHash == "" && job.GasRaw == "" && job.GasHash == "" {
+			return e.releaseReserveOnlyNativeJob(ctx, job)
+		}
 		return e.deferJob(ctx, job, atStep(StepBalanceRead, errNativeSweepBelowGasReserve))
 	}
 	if native.Cmp(requiredBudget) < 0 {
@@ -1393,6 +1396,23 @@ func (e *Executor) recordFailureReason(ctx context.Context, job *sweepJob, cause
 // starved address towards `failed` once per run and finally parked a payment
 // that was never wrong. Only the readable reason is updated; the durable
 // transaction state is left exactly as it was.
+// releaseReserveOnlyNativeJob frees an unsigned native job whose live balance
+// is at or below the resolved gas reserve. It is dust, not a failed payment,
+// and keeping its reservation would block token sweeps at the same address.
+func (e *Executor) releaseReserveOnlyNativeJob(ctx context.Context, job *sweepJob) (SweepEntry, error) {
+	job.Status = "failed"
+	job.Error = staleReleasePrefix + "native balance at or below gas reserve"
+	if _, err := e.queries().ExecContext(ctx,
+		`UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1`,
+		job.ID, job.Error); err != nil {
+		return pendingError(job, atStep(StepPersist, err))
+	}
+	out := job.outcome()
+	out.Status = "failed"
+	out.Error = job.Error
+	return out, nil
+}
+
 func (e *Executor) deferJob(ctx context.Context, job *sweepJob, cause error) (SweepEntry, error) {
 	preserveFeeTrigger := isFeeRejectionError(job.Error)
 	reason := rpc.SafeError(cause)

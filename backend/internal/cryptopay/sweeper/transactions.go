@@ -156,7 +156,15 @@ func isInsufficientFundsError(err error) bool {
 	return false
 }
 
-func hasContractCode(ctx context.Context, pool *rpc.Pool, address string) (bool, error) {
+// nativeSweepGasEstimator is the RPC surface the native gas estimator and the
+// planner need. *rpc.Pool implements it; planner tests with lighter fakes can
+// fall back to the intrinsic reserve.
+type nativeSweepGasEstimator interface {
+	EstimateGas(ctx context.Context, from, to string, data []byte, value *big.Int) (uint64, error)
+	Call(ctx context.Context, method string, params any) (json.RawMessage, error)
+}
+
+func hasContractCode(ctx context.Context, pool nativeSweepGasEstimator, address string) (bool, error) {
 	result, err := pool.Call(ctx, "eth_getCode", []any{address, "latest"})
 	if err != nil {
 		return false, err
@@ -176,23 +184,27 @@ func hasContractCode(ctx context.Context, pool *rpc.Pool, address string) (bool,
 // eth_estimateGas fails or the target carries bytecode/delegation, it fails
 // closed rather than blindly sending 21,000 to a guaranteed OOG revert.
 func (e *Executor) estimateNativeSweepGasLimit(ctx context.Context, pool *rpc.Pool, j *sweepJob) (uint64, error) {
-	maxLimit := maxNativeSweepGasLimitForChain(j.Chain)
-	fallback := nativeTopUpGasLimitForChain(j.Chain)
 	if pool == nil {
 		return 0, fmt.Errorf("sweep refused: no RPC pool for chain")
 	}
+	return estimateNativeSweepGasLimitFor(ctx, pool, j.Chain, j.Address, j.Destination, j.RawAmount)
+}
+
+func estimateNativeSweepGasLimitFor(ctx context.Context, pool nativeSweepGasEstimator, chain, from, destination string, rawAmount *big.Int) (uint64, error) {
+	maxLimit := maxNativeSweepGasLimitForChain(chain)
+	fallback := nativeTopUpGasLimitForChain(chain)
 	value := big.NewInt(1)
-	if j.RawAmount != nil && j.RawAmount.Sign() > 0 {
-		value = j.RawAmount
+	if rawAmount != nil && rawAmount.Sign() > 0 {
+		value = rawAmount
 	}
-	est, err := pool.EstimateGas(ctx, j.Address, j.Destination, nil, value)
+	est, err := pool.EstimateGas(ctx, from, destination, nil, value)
 	if err != nil && value.Cmp(big.NewInt(1)) > 0 && isInsufficientFundsError(err) {
 		// Pre-cap native jobs often hold RawAmount == liveBalance, so nodes
 		// checking balance >= value + gas * baseFee reject the full amount.
-		est, err = pool.EstimateGas(ctx, j.Address, j.Destination, nil, big.NewInt(1))
+		est, err = pool.EstimateGas(ctx, from, destination, nil, big.NewInt(1))
 	}
 	if err != nil || est == 0 {
-		hasCode, codeErr := hasContractCode(ctx, pool, j.Destination)
+		hasCode, codeErr := hasContractCode(ctx, pool, destination)
 		if codeErr != nil {
 			if rpc.IsTransient(codeErr) {
 				return 0, fmt.Errorf("sweep refused: native target code check failed: %w", codeErr)

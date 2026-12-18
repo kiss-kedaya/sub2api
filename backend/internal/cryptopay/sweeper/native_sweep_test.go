@@ -1,6 +1,7 @@
 package sweeper
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
@@ -462,6 +463,89 @@ func TestNativeSweepBalanceReadAllowsPartialGasBurnAndRejectsZero(t *testing.T) 
 	}
 	if job.RawAmount.Cmp(want) != 0 {
 		t.Fatalf("capped amount = %s, want %s", job.RawAmount, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlannerSkipsNativeDustBelowDynamicGasReserve(t *testing.T) {
+	price := big.NewInt(1_000_000_000) // 1 gwei
+	var estimates atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "eth_gasPrice":
+			result = "0x3b9aca00"
+		case "eth_estimateGas":
+			estimates.Add(1)
+			result = "0x52f0" // 21,232 -> buffered 26,540
+		case "eth_getBalance":
+			result = "0x" + new(big.Int).Mul(big.NewInt(200_000), price).Text(16)
+		default:
+			t.Errorf("unexpected method %s", req.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+
+	dust := new(big.Int).Mul(big.NewInt(45_000), price)    // above 21k reserve, below dynamic reserve
+	funded := new(big.Int).Mul(big.NewInt(200_000), price) // above worst-case 60k reserve
+	reader := &fakeReader{balances: map[string][]AddressBalance{
+		"bsc": {
+			{Chain: "bsc", Address: "0x1111111111111111111111111111111111111111", Token: NativeToken, Raw: dust, Decimals: 18},
+			{Chain: "bsc", Address: "0x2222222222222222222222222222222222222222", Token: NativeToken, Raw: funded, Decimals: 18},
+		},
+	}}
+	planner := NewPlanner(nil, reader, Config{
+		GlobalThreshold: 0,
+		MinPerAddress:   map[string]float64{"bsc": 0},
+		HotWalletEVM:    testDestination,
+		NativePriceUSD:  func(context.Context, string) (float64, error) { return 1, nil },
+	}, map[string]*rpc.Pool{"bsc": rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())})
+
+	plan, err := planner.BuildPlan(t.Context())
+	if err != nil {
+		t.Fatalf("BuildPlan failed: %v", err)
+	}
+	if len(plan.Entries) != 1 || plan.Entries[0].Address != "0x2222222222222222222222222222222222222222" {
+		t.Fatalf("expected only the funded native entry, got %+v", plan.Entries)
+	}
+	if estimates.Load() != 1 {
+		t.Fatalf("expected one gas estimate for the reserve-window entry, got %d", estimates.Load())
+	}
+}
+
+func TestReleaseReserveOnlyNativeJobFreesReservation(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	e := nativeExecutor(&mock)
+	e.db = db
+	job := nativeSweepJob(big.NewInt(1))
+	job.Status = "planned"
+	wantErr := "stale pending released: native balance at or below gas reserve"
+	if got := rpc.SafeRecordedError(wantErr); got != wantErr {
+		t.Fatalf("release error was redacted: %q", got)
+	}
+	mock.ExpectExec(`UPDATE sweep_records SET status='failed', error=\$2, updated_at=NOW\(\) WHERE id=\$1`).
+		WithArgs(int64(7), wantErr).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	out, err := e.releaseReserveOnlyNativeJob(t.Context(), job)
+	if err != nil || out.Status != "failed" || out.Error != wantErr {
+		t.Fatalf("release failed: out=%+v err=%v", out, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
