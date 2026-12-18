@@ -2963,11 +2963,11 @@ func (r *affiliateRepository) TransferQuotaToBalance(ctx context.Context, userID
 	var newBalance float64
 
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
-		// L1: Block active/suspended subsite owners from standalone affiliate transfers;
-		// their invite rebates unify into subsite_wallets.
-		if _, _, unified, err := resolveOwnerActiveSubsiteTx(txCtx, txClient, userID); err != nil {
+		// L1: Block any non-closed subsite owner (active/pending/suspended) from
+		// standalone affiliate transfers; their invite rebates unify into subsite_wallets.
+		if _, status, unified, err := resolveOwnerActiveSubsiteTx(txCtx, txClient, userID); err != nil {
 			return err
-		} else if unified {
+		} else if unified || status == service.SubsiteStatusPending {
 			return service.ErrAffiliateWalletUnifiedToSubsite
 		}
 

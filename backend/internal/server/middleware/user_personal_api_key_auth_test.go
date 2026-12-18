@@ -169,6 +169,15 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		{http.MethodPost, "/api/v1/user/security/passkey/verify/begin"},
 		{http.MethodPost, "/api/v1/user/security/key-rotation-risk-ack"},
 		{http.MethodPost, "/api/v1/user/aff/transfer"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/send-verify-code"},
+		{http.MethodPut, "/api/v1/user/aff/payout-account"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals/1/cancel"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals/1/alipay-qr"},
 		{http.MethodPost, "/api/v1/user/aff/codes"},
 		{http.MethodDelete, "/api/v1/user/aff/codes/12"},
 		{http.MethodPost, "/api/v1/keys"},
@@ -305,6 +314,13 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 	r.PUT("/api/v1/user", okHandler)
 	r.POST("/api/v1/user/aff/codes", okHandler)
 	r.POST("/api/v1/user/aff/transfer", okHandler)
+	r.GET("/api/v1/user/aff/payout-account", okHandler)
+	r.PUT("/api/v1/user/aff/payout-account", okHandler)
+	r.POST("/api/v1/user/aff/payout-account/alipay-qr", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals/:id/cancel", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals/:id/alipay-qr", okHandler)
 	r.POST("/api/v1/payment/orders", okHandler)
 	r.POST("/api/v1/redeem", okHandler)
 	r.POST("/api/v1/tickets", okHandler)
@@ -348,6 +364,13 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 		{http.MethodPut, "/api/v1/user"},
 		{http.MethodPost, "/api/v1/user/aff/codes"},
 		{http.MethodPost, "/api/v1/user/aff/transfer"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodPut, "/api/v1/user/aff/payout-account"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals/1/cancel"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals/1/alipay-qr"},
 		{http.MethodPost, "/api/v1/payment/orders"},
 		{http.MethodPost, "/api/v1/redeem"},
 		{http.MethodPost, "/api/v1/tickets"},

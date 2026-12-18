@@ -20,17 +20,45 @@ func RegisterUserRoutes(
 ) {
 	// Main-site-only user routes: mount NewMainSiteOnlyMiddleware BEFORE jwtAuth so
 	// unauthenticated requests on subsite hosts return a neutral 404 instead of 401.
-	if h.Subsite != nil {
+	if h.Subsite != nil || h.User != nil {
 		mainSiteUser := v1.Group("/user")
 		mainSiteUser.Use(middleware.NewMainSiteOnlyMiddleware())
 		mainSiteUser.Use(gin.HandlerFunc(jwtAuth))
 		mainSiteUser.Use(middleware.BackendModeUserGuard(settingService))
-		mainSiteUser.Use(panelRateLimiter.Global())
+		if panelRateLimiter != nil {
+			mainSiteUser.Use(panelRateLimiter.Global())
+		}
 		mainSiteUser.Use(middleware.TablePagination(settingService))
-		mainSiteUser.Use(gin.HandlerFunc(auditLog))
-		mainSiteUser.GET("/subsite-application", h.Subsite.GetMyApplication)
-		mainSiteUser.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
-		mainSiteUser.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
+		if auditLog != nil {
+			mainSiteUser.Use(gin.HandlerFunc(auditLog))
+		}
+		if h.Subsite != nil {
+			mainSiteUser.GET("/subsite-application", h.Subsite.GetMyApplication)
+			if panelRateLimiter != nil {
+				mainSiteUser.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+			} else {
+				mainSiteUser.POST("/subsite-application", h.Subsite.SubmitMyApplication)
+			}
+			mainSiteUser.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
+		}
+		if h.User != nil {
+			heavy := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+			if panelRateLimiter != nil {
+				heavy = panelRateLimiter.Heavy()
+			}
+			affPayout := mainSiteUser.Group("/aff")
+			affPayout.Use(middleware.NewForbidPersonalAPIKeyMiddleware())
+			affPayout.Use(middleware.NewForbidSubsiteAttributedUserMiddleware(h.User.SubsiteService()))
+			affPayout.GET("/payout-account", h.User.GetAffiliatePayoutAccount)
+			affPayout.GET("/payout-account/alipay-qr", h.User.GetAffiliatePayoutAlipayQR)
+			affPayout.POST("/payout-account/send-verify-code", heavy, h.User.SendAffiliatePayoutVerifyCode)
+			affPayout.PUT("/payout-account", heavy, h.User.UpdateAffiliatePayoutAccount)
+			affPayout.POST("/payout-account/alipay-qr", heavy, h.User.UploadAffiliatePayoutAlipayQR)
+			affPayout.GET("/withdrawals", heavy, h.User.ListAffiliateWithdrawals)
+			affPayout.POST("/withdrawals", heavy, h.User.CreateAffiliateWithdrawal)
+			affPayout.POST("/withdrawals/:id/cancel", heavy, h.User.CancelAffiliateWithdrawal)
+			affPayout.GET("/withdrawals/:id/alipay-qr", h.User.GetAffiliateWithdrawalAlipayQR)
+		}
 	}
 
 	authenticated := v1.Group("")

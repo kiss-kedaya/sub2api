@@ -148,6 +148,10 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 		return fmt.Errorf("init subsite wallet: %w", err)
 	}
 
+	if _, err := tx.ExecContext(ctx, inheritUserPayoutAccountToSubsiteSQL, subsite.ID, subsite.OwnerUserID); err != nil {
+		return fmt.Errorf("inherit user payout account to subsite: %w", err)
+	}
+
 	// H-3: Detach the new subsite owner from any prior subsite membership atomically,
 	// and block promotion if they own an active subsite-scoped team.
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
@@ -7938,6 +7942,10 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		sub.ID,
 	); err != nil {
 		return nil, nil, fmt.Errorf("init subsite wallet on approve: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, inheritUserPayoutAccountToSubsiteSQL, sub.ID, sub.OwnerUserID); err != nil {
+		return nil, nil, fmt.Errorf("inherit user payout account on approve: %w", err)
 	}
 
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, applicantID); err != nil {

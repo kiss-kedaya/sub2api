@@ -838,7 +838,7 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 			WithArgs("affiliate", 20, 0).
 			WillReturnRows(sqlmock.NewRows(withdrawalRowColumns).AddRow(
 				int64(501), "AW202612180001", "affiliate", nil, "", int64(42),
-				"affuser@example.test", "affuser", 30.0, "usdt",
+				"affuser@example.test", "affuser", 0.0, 30.0, "usdt",
 				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Aff",
 				"", false, "", "",
 				"affiliate cashout", "pending", nil, "", nil,
@@ -857,16 +857,16 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("MarkWithdrawalRequestPaidAtomic safely returns ErrSubsiteWithdrawalNotFound on NULL subsite_id", func(t *testing.T) {
+	t.Run("MarkWithdrawalRequestPaidAtomic safely returns ErrSubsiteWithdrawalNotFound on corrupted subsite row with NULL subsite_id", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(501)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(nil))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", nil, int64(42)))
 		mock.ExpectRollback()
 
 		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 501, 1, "tx-1", "note")
@@ -1109,14 +1109,14 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("P2-6: ApproveWithdrawalRequestAtomic and GetAdminWithdrawalSummary scope source_type=subsite AND subsite_id IS NOT NULL", func(t *testing.T) {
+	t.Run("P2-6: ApproveWithdrawalRequestAtomic locks wallet first for Gate B and GetAdminWithdrawalSummary scopes subsite", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`(?s)SELECT status\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'subsite'\s+AND subsite_id IS NOT NULL\s+FOR UPDATE`).
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(601)).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectRollback()

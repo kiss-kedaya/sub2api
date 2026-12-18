@@ -678,6 +678,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AffiliateEnabled != after.AffiliateEnabled {
 		changed = append(changed, "affiliate_enabled")
 	}
+	if before.AffiliateWithdrawalEnabled != after.AffiliateWithdrawalEnabled {
+		changed = append(changed, "affiliate_withdrawal_enabled")
+	}
+	if before.AffiliateMinWithdrawalAmount != after.AffiliateMinWithdrawalAmount {
+		changed = append(changed, "affiliate_min_withdrawal_amount")
+	}
 	if before.TeamsEnabled != after.TeamsEnabled {
 		changed = append(changed, "teams_enabled")
 	}

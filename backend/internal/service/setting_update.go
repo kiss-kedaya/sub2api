@@ -492,8 +492,16 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyModelPlazaRequireAuth] = strconv.FormatBool(settings.ModelPlazaRequireAuth)
 	updates[SettingKeyModelPlazaDescription] = settings.ModelPlazaDescription
 
-	// Affiliate (邀请返利) feature switch
+	// Affiliate (邀请返利) feature switch & withdrawal config
 	updates[SettingKeyAffiliateEnabled] = strconv.FormatBool(settings.AffiliateEnabled)
+	updates[SettingKeyAffiliateWithdrawalEnabled] = strconv.FormatBool(settings.AffiliateWithdrawalEnabled)
+	if settings.AffiliateMinWithdrawalAmount != 0 {
+		dec, err := validateMinWithdrawalThreshold(settings.AffiliateMinWithdrawalAmount, "affiliate_min_withdrawal_amount")
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeyAffiliateMinWithdrawalAmount] = dec.String()
+	}
 
 	// 风控中心功能开关
 	updates[SettingKeyRiskControlEnabled] = strconv.FormatBool(settings.RiskControlEnabled)

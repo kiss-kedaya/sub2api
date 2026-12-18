@@ -92,6 +92,7 @@ const (
 	ReasonChannelPricingWrite  Reason = "channel_pricing_and_operations_writes"
 	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
 	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
+	ReasonWithdrawalAdminWrite Reason = "withdrawal_settlement_and_config_writes"
 	ReasonTeamAdminWrite       Reason = "team_admin_mutations_and_wallet_adjustments"
 	ReasonUsageDataLifecycle   Reason = "usage_data_cleanup_and_bulk_export"
 	ReasonOpsSystemLogCleanup  Reason = "ops_system_log_cleanup"
@@ -187,6 +188,7 @@ const (
 	ReasonRedeemCodeReadsMasked    Reason = "redeem_code_reads_return_masked_values_only"
 	ReasonPromoUsageReadsNoCode    Reason = "promo_usage_reads_exclude_grant_code"
 	ReasonSubsiteAdminRead         Reason = "subsite_management_reads_no_secret_material"
+	ReasonWithdrawalAdminRead      Reason = "withdrawal_management_reads_no_secret_material"
 	ReasonTeamAdministration       Reason = "team_administration_no_secret_material"
 )
 
@@ -217,6 +219,7 @@ const (
 	ResourcePromptAudit       Resource = "prompt_audit"
 	ResourceSecurityPenalties Resource = "security_penalties"
 	ResourceSubsites          Resource = "subsites"
+	ResourceWithdrawals       Resource = "withdrawals"
 	ResourceTeams             Resource = "teams"
 	ResourceUsageData         Resource = "usage_data"
 	ResourceOpsSystemLogs     Resource = "ops_system_logs"
@@ -550,6 +553,7 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/channels", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelPricingWrite, ResourceChannels, "mutating:channels"}},
 	{prefix: "/api/v1/admin/security-penalties", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSecurityPenaltyWrite, ResourceSecurityPenalties, "mutating:security-penalties"}},
 	{prefix: "/api/v1/admin/subsites", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSubsiteAdminWrite, ResourceSubsites, "mutating:subsites"}},
+	{prefix: "/api/v1/admin/withdrawals", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonWithdrawalAdminWrite, ResourceWithdrawals, "mutating:withdrawals"}},
 	{prefix: "/api/v1/admin/teams", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonTeamAdminWrite, ResourceTeams, "mutating:teams"}},
 }
 
@@ -606,6 +610,7 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/excel-grants", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonExcelGrantSecrets, ResourceNone, "free:excel-grants"}},
 	{prefix: "/api/v1/admin/debug-dumps", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonDebugDumps, ResourceNone, "free:debug-dumps"}},
 	{prefix: "/api/v1/admin/subsites", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSubsiteAdminRead, ResourceNone, "free:subsites"}},
+	{prefix: "/api/v1/admin/withdrawals", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonWithdrawalAdminRead, ResourceNone, "free:withdrawals"}},
 	{prefix: "/api/v1/admin/teams", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTeamAdministration, ResourceNone, "free:teams"}},
 }
 

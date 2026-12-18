@@ -424,8 +424,10 @@ type SystemSettings struct {
 	CyberSessionBlockEnabled    bool `json:"cyber_session_block_enabled"`
 	CyberSessionBlockTTLSeconds int  `json:"cyber_session_block_ttl_seconds"`
 
-	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	// Affiliate (邀请返利) feature switch & withdrawal config
+	AffiliateEnabled             bool    `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled   bool    `json:"affiliate_withdrawal_enabled"`
+	AffiliateMinWithdrawalAmount float64 `json:"affiliate_min_withdrawal_amount"`
 
 	// OpenAI fast/flex policy
 	OpenAIFastPolicySettings *OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
@@ -560,7 +562,8 @@ type PublicSettings struct {
 	ModelPlazaEnabled     bool `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth bool `json:"model_plaza_require_auth"`
 
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled           bool `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled bool `json:"affiliate_withdrawal_enabled"`
 
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 

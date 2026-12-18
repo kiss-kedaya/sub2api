@@ -416,6 +416,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaRequireAuth,
 		SettingKeyAffiliateEnabled,
+		SettingKeyAffiliateWithdrawalEnabled,
 		SettingKeyRiskControlEnabled,
 		SettingKeyAllowUserViewErrorRequests,
 		SettingKeyUsageUserRankingEnabled,
@@ -575,7 +576,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		ModelPlazaEnabled:     settings[SettingKeyModelPlazaEnabled] == "true",
 		ModelPlazaRequireAuth: settings[SettingKeyModelPlazaRequireAuth] == "true",
 
-		AffiliateEnabled: settings[SettingKeyAffiliateEnabled] == "true",
+		AffiliateEnabled:           settings[SettingKeyAffiliateEnabled] == "true",
+		AffiliateWithdrawalEnabled: settings[SettingKeyAffiliateWithdrawalEnabled] == "true" || settings[SettingKeyAffiliateWithdrawalEnabled] == "1",
 
 		RiskControlEnabled: settings[SettingKeyRiskControlEnabled] == "true",
 
@@ -622,6 +624,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
 		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
+		pub.AffiliateWithdrawalEnabled = false
 		pub.SubsiteEnabled = false
 		pub.SubsiteSelfApplyEnabled = false
 		pub.DocURL = ""
@@ -1042,6 +1045,7 @@ type PublicSettingsInjectionPayload struct {
 	ModelPlazaEnabled               bool `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth           bool `json:"model_plaza_require_auth"`
 	AffiliateEnabled                bool `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled      bool `json:"affiliate_withdrawal_enabled"`
 	RiskControlEnabled              bool `json:"risk_control_enabled"`
 	AllowUserViewErrorRequests      bool `json:"allow_user_view_error_requests"`
 	UsageUserRankingEnabled         bool `json:"usage_user_ranking_enabled"`
@@ -1165,6 +1169,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ModelPlazaEnabled:               settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:           settings.ModelPlazaRequireAuth,
 		AffiliateEnabled:                settings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled:      settings.AffiliateWithdrawalEnabled,
 		RiskControlEnabled:              settings.RiskControlEnabled,
 		AllowUserViewErrorRequests:      settings.AllowUserViewErrorRequests,
 		UsageUserRankingEnabled:         settings.UsageUserRankingEnabled,

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -17,17 +16,7 @@ import (
 )
 
 func writeSubsiteAlipayQRBlob(c *gin.Context, blob *service.SubsitePayoutQRBlob) {
-	if blob == nil || len(blob.Data) == 0 || !service.IsAllowedSubsiteAlipayQRMIME(blob.MIME) {
-		_ = response.ErrorFrom(c, service.ErrSubsiteAlipayQRNotFound)
-		return
-	}
-	ext := service.SubsiteAlipayQRExtForMIME(blob.MIME)
-	c.Header("Cache-Control", "private, no-store")
-	c.Header("Vary", "Authorization, Cookie")
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
-	c.Header("Content-Disposition", fmt.Sprintf(`inline; filename="alipay-qr.%s"`, ext))
-	c.Data(http.StatusOK, blob.MIME, blob.Data)
+	writeAlipayQRBlob(c, blob, service.ErrSubsiteAlipayQRNotFound)
 }
 
 func toSubsiteWalletDTOFromResult(w *service.SubsiteWallet, ownerBalance float64) subsiteWalletDTO {
@@ -160,50 +149,10 @@ func (h *SubsiteAdminHandler) UploadPayoutAlipayQR(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.SubsiteAlipayQRMaxBytes+(512<<10))
-	if err := c.Request.ParseMultipartForm(service.SubsiteAlipayQRMaxBytes + (256 << 10)); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrSubsiteAlipayQRTooLarge)
-			return
-		}
-		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid multipart QR upload", "INVALID_REQUEST", nil)
+	upload, ok := parseMultipartAlipayQRUpload(c, service.ErrSubsiteAlipayQRTooLarge)
+	if !ok {
 		return
 	}
-	if c.Request.MultipartForm != nil {
-		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
-	}
-	file, _, err := c.Request.FormFile("file")
-	if err != nil {
-		response.ErrorWithDetails(c, http.StatusBadRequest, "Missing QR image file", "INVALID_REQUEST", nil)
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(file, service.SubsiteAlipayQRMaxBytes+1))
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrSubsiteAlipayQRTooLarge)
-			return
-		}
-		response.ErrorWithDetails(c, http.StatusBadRequest, "Failed to read QR image file", "INVALID_REQUEST", nil)
-		return
-	}
-	if len(data) > service.SubsiteAlipayQRMaxBytes {
-		_ = response.ErrorFrom(c, service.ErrSubsiteAlipayQRTooLarge)
-		return
-	}
-
-	var alipayAccountName *string
-	if c.Request.MultipartForm != nil {
-		if vals, exists := c.Request.MultipartForm.Value["alipay_account_name"]; exists && len(vals) > 0 {
-			v := vals[0]
-			alipayAccountName = &v
-		}
-	}
-	verifyMethod := c.PostForm("verify_method")
-	verifyCode := c.PostForm("verify_code")
 	sessionKey := middleware2.StepUpSessionKey(c, subsite.OwnerUserID)
 
 	view, err := h.consoleSvc.UploadOwnerPayoutAlipayQR(
@@ -211,10 +160,10 @@ func (h *SubsiteAdminHandler) UploadPayoutAlipayQR(c *gin.Context) {
 		subsite,
 		sessionKey,
 		service.SubsitePayoutAlipayQRUploadInput{
-			ImageData:         data,
-			AlipayAccountName: alipayAccountName,
-			VerifyMethod:      verifyMethod,
-			VerifyCode:        verifyCode,
+			ImageData:         upload.Data,
+			AlipayAccountName: upload.AlipayAccountName,
+			VerifyMethod:      upload.VerifyMethod,
+			VerifyCode:        upload.VerifyCode,
 		},
 		c.Request.Host,
 		c.GetHeader("Origin"),
@@ -232,74 +181,12 @@ func (h *SubsiteAdminHandler) UploadPayoutAlipayQR(c *gin.Context) {
 	response.Success(c, view)
 }
 
-// ownerSubsiteWithdrawalDTO is the owner-safe projection of SubsiteWithdrawalRequest.
-// It deliberately omits internal admin_note and platform operator identities
-// (reviewed_by, reviewed_by_email, paid_by, paid_by_email) for CWE-200 / white-label isolation.
-type ownerSubsiteWithdrawalDTO struct {
-	ID                        int64   `json:"id"`
-	RequestNo                 string  `json:"request_no"`
-	SubsiteID                 int64   `json:"subsite_id"`
-	SubsiteName               string  `json:"subsite_name"`
-	OwnerUserID               int64   `json:"owner_user_id"`
-	OwnerEmail                string  `json:"owner_email"`
-	OwnerUsername             string  `json:"owner_username"`
-	Amount                    float64 `json:"amount"`
-	PayoutMethod              string  `json:"payout_method"`
-	SnapshotUSDTNetwork       string  `json:"snapshot_usdt_network"`
-	SnapshotUSDTAddress       string  `json:"snapshot_usdt_address"`
-	SnapshotUSDTLabel         string  `json:"snapshot_usdt_label"`
-	SnapshotAlipayAccountName string  `json:"snapshot_alipay_account_name"`
-	HasSnapshotAlipayQR       bool    `json:"has_snapshot_alipay_qr"`
-	SnapshotAlipayQRMIME      string  `json:"snapshot_alipay_qr_mime"`
-	SnapshotAlipayQRSHA256    string  `json:"snapshot_alipay_qr_sha256"`
-	OwnerNote                 string  `json:"owner_note"`
-	Status                    string  `json:"status"`
-	ReviewedAt                any     `json:"reviewed_at"`
-	PaidAt                    any     `json:"paid_at"`
-	PayoutReference           string  `json:"payout_reference"`
-	RejectReason              string  `json:"reject_reason"`
-	CreatedAt                 any     `json:"created_at"`
-	UpdatedAt                 any     `json:"updated_at"`
+func toOwnerWithdrawalDTO(w *service.SubsiteWithdrawalRequest) *userSafeWithdrawalDTO {
+	return toUserSafeWithdrawalDTO(w, false)
 }
 
-func toOwnerWithdrawalDTO(w *service.SubsiteWithdrawalRequest) *ownerSubsiteWithdrawalDTO {
-	if w == nil {
-		return nil
-	}
-	return &ownerSubsiteWithdrawalDTO{
-		ID:                        w.ID,
-		RequestNo:                 w.RequestNo,
-		SubsiteID:                 w.SubsiteID,
-		SubsiteName:               w.SubsiteName,
-		OwnerUserID:               w.OwnerUserID,
-		OwnerEmail:                w.OwnerEmail,
-		OwnerUsername:             w.OwnerUsername,
-		Amount:                    w.Amount,
-		PayoutMethod:              w.PayoutMethod,
-		SnapshotUSDTNetwork:       w.SnapshotUSDTNetwork,
-		SnapshotUSDTAddress:       w.SnapshotUSDTAddress,
-		SnapshotUSDTLabel:         w.SnapshotUSDTLabel,
-		SnapshotAlipayAccountName: w.SnapshotAlipayAccountName,
-		HasSnapshotAlipayQR:       w.HasSnapshotAlipayQR,
-		SnapshotAlipayQRMIME:      w.SnapshotAlipayQRMIME,
-		SnapshotAlipayQRSHA256:    w.SnapshotAlipayQRSHA256,
-		OwnerNote:                 w.OwnerNote,
-		Status:                    w.Status,
-		ReviewedAt:                w.ReviewedAt,
-		PaidAt:                    w.PaidAt,
-		PayoutReference:           w.PayoutReference,
-		RejectReason:              w.RejectReason,
-		CreatedAt:                 w.CreatedAt,
-		UpdatedAt:                 w.UpdatedAt,
-	}
-}
-
-func toOwnerWithdrawalDTOs(items []service.SubsiteWithdrawalRequest) []ownerSubsiteWithdrawalDTO {
-	out := make([]ownerSubsiteWithdrawalDTO, 0, len(items))
-	for i := range items {
-		out = append(out, *toOwnerWithdrawalDTO(&items[i]))
-	}
-	return out
+func toOwnerWithdrawalDTOs(items []service.SubsiteWithdrawalRequest) []userSafeWithdrawalDTO {
+	return toUserSafeWithdrawalDTOs(items, false)
 }
 
 // ListWithdrawals GET /api/v1/subsite-admin/withdrawals
@@ -359,15 +246,9 @@ func (h *SubsiteAdminHandler) CreateWithdrawal(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	headerKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	bodyKey := strings.TrimSpace(req.IdempotencyKey)
-	if headerKey != "" && bodyKey != "" && headerKey != bodyKey {
-		response.ErrorWithDetails(c, http.StatusBadRequest, "Conflicting Idempotency-Key header and body field", "INVALID_REQUEST", nil)
+	idemKey, ok := resolveIdempotencyKey(c, req.IdempotencyKey)
+	if !ok {
 		return
-	}
-	idemKey := bodyKey
-	if idemKey == "" {
-		idemKey = headerKey
 	}
 
 	res, err := h.consoleSvc.CreateOwnerWithdrawal(c.Request.Context(), subsite, service.CreateSubsiteWithdrawalInput{

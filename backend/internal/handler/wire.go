@@ -391,12 +391,14 @@ func ProvideUserHandler(
 	affiliateService *service.AffiliateService,
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository,
 	totpService *service.TotpService,
+	subsiteConsoleSvc *service.SubsiteConsoleService,
 ) *UserHandler {
 	h := NewUserHandler(userService, authService, emailService, emailCache, affiliateService, userPlatformQuotaRepo)
 	if affiliateService != nil {
 		affiliateService.SetOnUserBalanceChanged(InvalidateCurrentUserCacheForUser)
 	}
 	h.SetTotpService(totpService)
+	h.SetSubsiteConsoleService(subsiteConsoleSvc)
 	return h
 }
 

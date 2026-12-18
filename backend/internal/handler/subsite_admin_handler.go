@@ -2353,7 +2353,13 @@ func (h *SubsiteAdminHandler) ListCommissionLedger(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
+	sourceType, err := service.ValidateSubsiteCommissionLedgerSourceType(c.Query("source_type"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	items, pageRes, err := h.consoleSvc.SubsiteService().Repository().ListCommissionLedger(c.Request.Context(), subsite.ID, service.SubsiteLedgerFilter{
+		SourceType:       sourceType,
 		Status:           strings.TrimSpace(c.Query("status")),
 		Search:           strings.TrimSpace(c.Query("search")),
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},

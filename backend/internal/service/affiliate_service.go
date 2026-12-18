@@ -137,8 +137,14 @@ type AffiliateDetail struct {
 	// WalletMode indicates whether invite rebates settle into the standalone
 	// main-site affiliate wallet ("affiliate") or are unified into the user's
 	// active/suspended subsite commission wallet ("subsite").
-	WalletMode       string `json:"wallet_mode,omitempty"`
-	UnifiedSubsiteID *int64 `json:"unified_subsite_id,omitempty"`
+	WalletMode                   string                         `json:"wallet_mode,omitempty"`
+	UnifiedSubsiteID             *int64                         `json:"unified_subsite_id,omitempty"`
+	WithdrawalEnabled            *bool                          `json:"withdrawal_enabled,omitempty"`
+	MinWithdrawalAmount          *float64                       `json:"min_withdrawal_amount,omitempty"`
+	HasWithdrawalHistory         *bool                          `json:"has_withdrawal_history,omitempty"`
+	DebtBalance                  *float64                       `json:"debt_balance,omitempty"`
+	LegacyPendingWithdrawalCount *int64                         `json:"legacy_pending_withdrawal_count,omitempty"`
+	UnifiedWalletSummary         *AffiliateUnifiedWalletSummary `json:"unified_wallet_summary,omitempty"`
 	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的返利比例：
 	// 优先用户自己的专属比例（aff_rebate_rate_percent），否则回退到全局比例。
 	// 用于在用户的 /affiliate 页面直观展示「分享后能拿到多少」。
@@ -488,6 +494,14 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	walletMode := ""
 	var unifiedSubsiteIDPtr *int64
 	var pendingWithdrawal, totalWithdrawn float64
+	var (
+		withdrawalEnabledPtr            *bool
+		minWithdrawalAmountPtr          *float64
+		hasWithdrawalHistoryPtr         *bool
+		debtBalancePtr                  *float64
+		legacyPendingWithdrawalCountPtr *int64
+		unifiedWalletSummary            *AffiliateUnifiedWalletSummary
+	)
 	if !isSubsiteEndUser {
 		walletMode = AffiliateWalletModeAffiliate
 		pendingWithdrawal = summary.AffPendingWithdrawal
@@ -497,25 +511,58 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 			idCopy := unifiedSubsiteID
 			unifiedSubsiteIDPtr = &idCopy
 		}
+		withdrawalEnabled := AffiliateWithdrawalEnabledDefault
+		minWithdrawalAmount := AffiliateMinWithdrawalAmountDefault
+		if s != nil && s.settingService != nil {
+			withdrawalEnabled = s.settingService.IsAffiliateWithdrawalEnabled(ctx)
+			minWithdrawalAmount = s.settingService.GetAffiliateMinWithdrawalAmount(ctx)
+		}
+		withdrawalEnabledPtr = &withdrawalEnabled
+		minWithdrawalAmountPtr = &minWithdrawalAmount
+
+		hasHistory := false
+		var debtBal float64
+		var legacyPending int64
+		if s != nil && s.subsiteService != nil && s.subsiteService.Repository() != nil {
+			if pRepo, ok := s.subsiteService.Repository().(PayoutWithdrawalRepository); ok && pRepo != nil {
+				if snap, sErr := pRepo.GetAffiliateWithdrawalSnapshot(ctx, userID, unifiedSubsiteID); sErr == nil && snap != nil {
+					hasHistory = snap.HasWithdrawalHistory
+					debtBal = snap.DebtBalance
+					legacyPending = snap.LegacyPendingWithdrawalCount
+					if walletMode == AffiliateWalletModeSubsite {
+						unifiedWalletSummary = snap.UnifiedWalletSummary
+					}
+				}
+			}
+		}
+		hasWithdrawalHistoryPtr = &hasHistory
+		debtBalancePtr = &debtBal
+		legacyPendingWithdrawalCountPtr = &legacyPending
 	}
 	return &AffiliateDetail{
-		UserID:                     summary.UserID,
-		AffCode:                    summary.AffCode,
-		InviterID:                  summary.InviterID,
-		AffCount:                   summary.AffCount,
-		AffQuota:                   summary.AffQuota,
-		AffFrozenQuota:             summary.AffFrozenQuota,
-		AffPendingWithdrawal:       pendingWithdrawal,
-		AffTotalWithdrawn:          totalWithdrawn,
-		AffHistoryQuota:            summary.AffHistoryQuota,
-		WalletMode:                 walletMode,
-		UnifiedSubsiteID:           unifiedSubsiteIDPtr,
-		EffectiveRebateRatePercent: effectiveRate,
-		Invitees:                   invitees,
-		AffCodeInviteCount:         defCount,
-		AffCodeRebateAmount:        defRebate,
-		CustomCodes:                customCodes,
-		CustomCodeQuota:            quota,
+		UserID:                       summary.UserID,
+		AffCode:                      summary.AffCode,
+		InviterID:                    summary.InviterID,
+		AffCount:                     summary.AffCount,
+		AffQuota:                     summary.AffQuota,
+		AffFrozenQuota:               summary.AffFrozenQuota,
+		AffPendingWithdrawal:         pendingWithdrawal,
+		AffTotalWithdrawn:            totalWithdrawn,
+		AffHistoryQuota:              summary.AffHistoryQuota,
+		WalletMode:                   walletMode,
+		UnifiedSubsiteID:             unifiedSubsiteIDPtr,
+		WithdrawalEnabled:            withdrawalEnabledPtr,
+		MinWithdrawalAmount:          minWithdrawalAmountPtr,
+		HasWithdrawalHistory:         hasWithdrawalHistoryPtr,
+		DebtBalance:                  debtBalancePtr,
+		LegacyPendingWithdrawalCount: legacyPendingWithdrawalCountPtr,
+		UnifiedWalletSummary:         unifiedWalletSummary,
+		EffectiveRebateRatePercent:   effectiveRate,
+		Invitees:                     invitees,
+		AffCodeInviteCount:           defCount,
+		AffCodeRebateAmount:          defRebate,
+		CustomCodes:                  customCodes,
+		CustomCodeQuota:              quota,
 	}, nil
 }
 

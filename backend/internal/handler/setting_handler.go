@@ -619,7 +619,8 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		ModelPlazaEnabled:     settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth: settings.ModelPlazaRequireAuth,
 
-		AffiliateEnabled: settings.AffiliateEnabled,
+		AffiliateEnabled:           settings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled: settings.AffiliateWithdrawalEnabled,
 
 		RiskControlEnabled: settings.RiskControlEnabled,
 
