@@ -29,6 +29,8 @@ func TestNodeRejectionIsReducedToOneOfOurOwnPhrases(t *testing.T) {
 		{"transaction underpriced: " + secret, "RPC node rejected request (code -32000): transaction underpriced"},
 		{"ALREADY KNOWN", "RPC node rejected request (code -32000): transaction already known"},
 		{"insufficient funds for gas * price + value: address " + secret, "RPC node rejected request (code -32000): insufficient funds for gas"},
+		{"upfront cost exceeds account balance", "RPC node rejected request (code -32000): insufficient funds for gas"},
+		{"sender does not have enough funds", "RPC node rejected request (code -32000): insufficient funds for gas"},
 		{"execution reverted: " + secret, "RPC node rejected request (code -32000): execution reverted"},
 		{"query exceeds max block range 5000", "RPC node rejected request (code -32000): query range or result limit exceeded"},
 		{"something the table has never seen " + secret, "RPC node rejected request (code -32000)"},

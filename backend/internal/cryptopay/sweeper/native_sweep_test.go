@@ -264,11 +264,15 @@ func TestNativeSweepGasEstimationEIP7702AndFailClosed(t *testing.T) {
 		switch req.Method {
 		case "eth_estimateGas":
 			if msg, _ := estErr.Load().(string); msg != "" {
-				if msg == "insufficient funds for retry" {
+				if msg == "insufficient funds for retry" || msg == "upfront cost exceeds for retry" {
 					var call map[string]string
 					_ = json.Unmarshal(req.Params[0], &call)
 					if call["value"] != "0x1" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "insufficient funds for gas * price + value"}})
+						nodeMsg := "insufficient funds for gas * price + value"
+						if msg == "upfront cost exceeds for retry" {
+							nodeMsg = "upfront cost exceeds account balance"
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": nodeMsg}})
 						return
 					}
 					retryHit.Store(true)
@@ -315,6 +319,17 @@ func TestNativeSweepGasEstimationEIP7702AndFailClosed(t *testing.T) {
 	limit, err = e.resolveSweepGasLimit(t.Context(), pool, job)
 	if err != nil || limit != 26_540 || !retryHit.Load() {
 		t.Fatalf("insufficient funds retry failed: limit=%d err=%v retryHit=%v", limit, err, retryHit.Load())
+	}
+
+	// Node-specific insufficiency wording must still trigger the value=1 retry.
+	retryHit.Store(false)
+	estErr.Store("upfront cost exceeds for retry")
+	limit, err = e.resolveSweepGasLimit(t.Context(), pool, job)
+	if err != nil || limit != 26_540 || !retryHit.Load() {
+		t.Fatalf("alternate insufficient funds wording retry failed: limit=%d err=%v retryHit=%v", limit, err, retryHit.Load())
+	}
+	if !isInsufficientFundsError(&rpc.Failure{Kind: "remote", Message: "upfront cost exceeds account balance"}) {
+		t.Fatal("sanitized node detail must be checked for insufficient funds")
 	}
 
 	// Estimate failure on EIP-7702 delegated target (0xef0100...) must fail closed (never fall back to 21000).

@@ -136,11 +136,24 @@ func isInsufficientFundsError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "insufficient funds") ||
-		strings.Contains(msg, "doesn't have enough funds") ||
-		strings.Contains(msg, "upfront cost exceeds") ||
-		strings.Contains(msg, "exceeds the balance")
+	var failure *rpc.Failure
+	if errors.As(err, &failure) && failure.Reason == "insufficient funds for gas" {
+		return true
+	}
+	// Failure.Error() is a fixed phrase and never carries node text: match the
+	// classified reason first, then the sanitized Detail() for wordings the
+	// classification table does not know yet.
+	for _, text := range []string{err.Error(), rpc.DetailOf(err)} {
+		msg := strings.ToLower(text)
+		if strings.Contains(msg, "insufficient funds") ||
+			strings.Contains(msg, "doesn't have enough funds") ||
+			strings.Contains(msg, "does not have enough funds") ||
+			strings.Contains(msg, "upfront cost exceeds") ||
+			strings.Contains(msg, "exceeds the balance") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasContractCode(ctx context.Context, pool *rpc.Pool, address string) (bool, error) {
