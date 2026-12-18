@@ -400,4 +400,88 @@ describe('AdminTicketsView main-site vs subsite isolation & mutation guard', () 
     expect(listSignal).toBeInstanceOf(AbortSignal)
     expect(mocks.stats).toHaveBeenCalledWith(expect.any(AbortSignal))
   })
+
+  it('skips automatic markRead while a subsite ticket is locked and marks read for unlocked main-site tickets', async () => {
+    const mainDetail = makeDetail({ id: 101, unread_count: 2 })
+    mocks.detail.mockResolvedValue(mainDetail)
+    const { wrapper: mainView } = await mountView(true, '/admin/tickets/101')
+    expect(mocks.read).toHaveBeenCalledWith(101, 10)
+    mainView.unmount()
+
+    mocks.read.mockClear()
+    const subDetail = makeDetail({
+      id: 484,
+      subsite_id: 12,
+      subsite_name: 'Alpha Station',
+      unread_count: 3,
+    })
+    mocks.detail.mockResolvedValue(subDetail)
+    const { wrapper: subView } = await mountView(true, '/admin/tickets/484')
+    expect(subView.find('[data-testid="ticket-subsite-reply-lock"]').exists()).toBe(true)
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it('calls back() when selectedSubsiteID changes and currentDetail belongs to another subsite', async () => {
+    const sub12 = makeDetail({ id: 484, subsite_id: 12, subsite_name: 'Alpha Station' })
+    mocks.list.mockResolvedValue({ items: [sub12.ticket], total: 1, page: 1, page_size: 20, pages: 1 })
+    mocks.detail.mockResolvedValue(sub12)
+
+    const { wrapper: view, router } = await mountView(true, '/admin/tickets/484')
+    await view.get('[data-testid="tickets-scope-subsite"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/admin/tickets/484')
+
+    // Selecting matching subsite #12 keeps the detail open
+    view.findComponent('[data-testid="tickets-subsite-filter"]').vm.$emit('update:modelValue', '12')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/admin/tickets/484')
+
+    // Selecting a different subsite #15 dismisses the mismatched detail via back()
+    view.findComponent('[data-testid="tickets-subsite-filter"]').vm.$emit('update:modelValue', '15')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/admin/tickets')
+  })
+
+  it('ignores out-of-order searchProactiveUsers responses with a monotonic sequence guard', async () => {
+    vi.useFakeTimers()
+    let resolveSlow!: (val: unknown) => void
+    let resolveFast!: (val: unknown) => void
+    mocks.listUsers
+      .mockImplementationOnce(() => new Promise((r) => { resolveSlow = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveFast = r }))
+
+    const { wrapper: view } = await mountView(true, '/admin/tickets')
+    await view.get('.tickets-heading-actions .ticket-button-primary').trigger('click')
+    await flushPromises()
+
+    const searchInput = view.get('#proactive-user')
+    await searchInput.setValue('alice')
+    await searchInput.trigger('input')
+    vi.advanceTimersByTime(350)
+
+    await searchInput.setValue('bob')
+    await searchInput.trigger('input')
+    vi.advanceTimersByTime(350)
+
+    resolveFast({
+      items: [{ id: 2, username: 'BobFresh', email: 'bob@example.test' }],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(view.text()).toContain('BobFresh')
+
+    resolveSlow({
+      items: [{ id: 1, username: 'AliceStale', email: 'alice@example.test' }],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(view.text()).toContain('BobFresh')
+    expect(view.text()).not.toContain('AliceStale')
+  })
 })

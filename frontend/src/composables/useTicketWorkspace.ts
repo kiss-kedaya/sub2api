@@ -44,6 +44,7 @@ export interface TicketWorkspaceOptions {
   getExtraListParams?: () => Record<string, string | number | undefined> | undefined
   getExtraStatsParams?: () => Record<string, string | number | undefined> | undefined
   matchesActiveScope?: (ticket: Ticket) => boolean
+  isReadOnly?: () => boolean
 }
 
 export function useTicketWorkspace(admin: Ref<boolean>, options?: TicketWorkspaceOptions) {
@@ -244,6 +245,7 @@ export function useTicketWorkspace(admin: Ref<boolean>, options?: TicketWorkspac
   }
 
   async function markRead() {
+    if (options?.isReadOnly?.()) return
     const last = detail.value?.messages.at(-1)?.id
     const key = draftKey.value
     const id = selectedID.value

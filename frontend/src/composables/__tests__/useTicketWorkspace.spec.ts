@@ -256,4 +256,32 @@ describe('ticket workspace', () => {
     ])
     expect(workspace.draftAttachments.value).toHaveLength(4)
   })
+
+  it('skips markRead while workspace isReadOnly returns true', async () => {
+    let locked = true
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:scope(admin/)?tickets/:id?', component: { template: '<div />' } }],
+    })
+    await router.push('/tickets/1')
+    await router.isReady()
+    let scoped!: ReturnType<typeof useTicketWorkspace>
+    const host = mount(
+      defineComponent({
+        setup() {
+          scoped = useTicketWorkspace(ref(false), { isReadOnly: () => locked })
+          return () => null
+        },
+      }),
+      { global: { plugins: [router] } },
+    )
+    await flushPromises()
+    await scoped.markRead()
+    expect(mocks.read).not.toHaveBeenCalled()
+
+    locked = false
+    await scoped.markRead()
+    expect(mocks.read).toHaveBeenCalledWith(1, 1)
+    host.unmount()
+  })
 })

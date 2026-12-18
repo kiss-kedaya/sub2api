@@ -153,6 +153,7 @@ export const useAuthStore = defineStore('auth', () => {
   const userSyncSeq = ref(0)
   // Opaque invalidation signal for component-local state, never a credential.
   const accountDataEpoch = ref(0)
+  const signingOut = ref(false)
   const lastUserSyncWalletChanged = ref(false)
   let lastRefreshAt = 0
   let inflightRefresh: Promise<User> | null = null
@@ -197,11 +198,54 @@ export const useAuthStore = defineStore('auth', () => {
   // A scope transition already invalidates viewCache via setViewCacheScope.
   // Explicit session replacement also clears it when the user has not changed.
   function clearAccountData(): void {
+    // A key-rotation block belongs to one account; never carry it to the next user.
+    resetKeyRotationGate()
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
     clearLoadedTeamsStore()
     resetRouteDataPrefetchCooldowns()
     accountDataEpoch.value += 1
+  }
+
+  /**
+   * Merge a partial profile update (PUT /user, notify-email toggles, identity bind/unbind)
+   * onto `user.value` while preserving `/auth/me`-only fields such as tenant scope,
+   * subsite ownership, and wallet balances. Rejects stale responses from an earlier
+   * session epoch or another user.
+   */
+  function mergeProfileUser(
+    updated: Partial<User>,
+    expectedUserId: number,
+    expectedEpoch: number,
+  ): boolean {
+    const current = user.value
+    if (!current || current.id !== expectedUserId || accountDataEpoch.value !== expectedEpoch) {
+      return false
+    }
+    if (updated.id !== undefined && updated.id !== expectedUserId) {
+      return false
+    }
+
+    const definedPatch: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(updated)) {
+      if (value !== undefined) {
+        definedPatch[key] = value
+      }
+    }
+
+    const merged: User = {
+      ...current,
+      ...(definedPatch as Partial<User>),
+    }
+    user.value = merged
+    if (token.value && !cookieSession.value && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(AUTH_USER_KEY, JSON.stringify(merged))
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+    }
+    return true
   }
 
   function syncViewCacheScope(currentUser: User | null): void {
@@ -577,6 +621,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    signingOut.value = false
     // Clear in-memory key plaintexts, today-spend cache, and view SWR cache before
     // adopting a fresh session payload (including the cookieSession early return below).
     clearAccountData()
@@ -656,6 +701,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function setToken(newToken: string): Promise<User> {
     if (getAppRuntimeContext()?.cookieSession) return adoptCookieSession()
+    signingOut.value = false
     clearAccountData()
     setViewCacheScope('')
     clearViewCache()
@@ -707,6 +753,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function adoptCookieSession(): Promise<User> {
+    signingOut.value = false
     clearAccountData()
     setViewCacheScope('')
     clearViewCache()
@@ -774,6 +821,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(options?: { revokeAllDevices?: boolean }): Promise<void> {
     // Clear local account data before waiting for remote revocation. Keep
     // the session itself intact until the existing sign-out flow finishes.
+    signingOut.value = true
     clearAccountData()
     clearViewCache()
     const signingOutUserId = user.value?.id ?? null
@@ -797,6 +845,7 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       // Always clear local state (tokens, user data, refresh timers)
       clearAuth()
+      signingOut.value = false
       clearUserDialogDrafts(signingOutUserId)
     }
   }
@@ -881,9 +930,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
     resetSessionRefreshState()
-    // A key-rotation block belongs to one account; never carry it to the next user.
-    resetKeyRotationGate()
-    // Created / rotated key plaintexts live in memory only; signing out drops them.
+    // Created / rotated key plaintexts and key-rotation gate live in memory only; signing out drops them.
     clearAccountData()
     setViewCacheScope('')
     clearViewCache()
@@ -928,6 +975,7 @@ export const useAuthStore = defineStore('auth', () => {
     userSyncState,
     userSyncSeq: readonly(userSyncSeq),
     accountDataEpoch: readonly(accountDataEpoch),
+    signingOut: readonly(signingOut),
     lastUserSyncWalletChanged: readonly(lastUserSyncWalletChanged),
 
     // Actions
@@ -943,6 +991,7 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     checkAuth,
     refreshUser,
+    mergeProfileUser,
     setPendingAuthSession,
     clearPendingAuthSession
   }

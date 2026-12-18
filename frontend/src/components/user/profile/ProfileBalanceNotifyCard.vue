@@ -243,23 +243,29 @@ onUnmounted(() => {
 })
 
 const handleToggle = async () => {
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   try {
     const updated = await userAPI.updateProfile({ balance_notify_enabled: notifyEnabled.value })
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
     notifyEnabled.value = !notifyEnabled.value
   }
 }
 
 const handleThresholdUpdate = async () => {
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   savingThreshold.value = true
   try {
     const threshold = customThreshold.value && customThreshold.value > 0 ? customThreshold.value : 0
     const updated = await userAPI.updateProfile({ balance_notify_threshold: threshold })
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
     appStore.showSuccess(t('common.saved'))
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
     savingThreshold.value = false
@@ -267,12 +273,15 @@ const handleThresholdUpdate = async () => {
 }
 
 async function handleEmailToggle(entry: NotifyEmailEntry, nextEnabled: boolean) {
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   const newDisabled = !nextEnabled
   try {
     const updated = await userAPI.toggleNotifyEmail(entry.email, newDisabled)
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
     emailEntries.value = [...updated.balance_notify_extra_emails]
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   }
 }
@@ -294,9 +303,11 @@ function addPendingEmail() {
 async function sendCodeFor(idx: number) {
   const pe = pendingEmails.value[idx]
   if (!pe) return
+  const epoch = authStore.accountDataEpoch
   pe.sending = true
   try {
     await userAPI.sendNotifyEmailCode(pe.email)
+    if (authStore.accountDataEpoch !== epoch) return
     pe.codeSent = true
     pe.countdown = 60
     pe.timer = setInterval(() => {
@@ -308,6 +319,7 @@ async function sendCodeFor(idx: number) {
     }, 1000)
     appStore.showSuccess(t('profile.balanceNotify.codeSent'))
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
     pe.sending = false
@@ -317,16 +329,23 @@ async function sendCodeFor(idx: number) {
 async function verifyPending(idx: number) {
   const pe = pendingEmails.value[idx]
   if (!pe || !pe.code || pe.code.length !== 6) return
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   pe.verifying = true
   try {
     await userAPI.verifyNotifyEmail(pe.email, pe.code)
-    if (pe.timer) clearInterval(pe.timer)
+    if (pe.timer) {
+      clearInterval(pe.timer)
+      pe.timer = null
+    }
+    if (authStore.accountDataEpoch !== epoch) return
     pendingEmails.value = pendingEmails.value.filter(entry => entry !== pe)
     appStore.showSuccess(t('profile.balanceNotify.verifySuccess'))
     const updated = await userAPI.getProfile()
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
     emailEntries.value = [...updated.balance_notify_extra_emails]
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
     pe.verifying = false
@@ -337,22 +356,28 @@ const handleRemoveEmail = async (email: string) => {
   if (emailEntries.value.some(entry => entry.primary && entry.email.toLowerCase() === email.toLowerCase())) {
     return
   }
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   try {
     await userAPI.removeNotifyEmail(email)
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showSuccess(t('profile.balanceNotify.removeSuccess'))
     const updated = await userAPI.getProfile()
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
     emailEntries.value = [...updated.balance_notify_extra_emails]
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   }
 }
 
 // Verify saved unverified emails
 async function sendCodeForSaved(email: string) {
+  const epoch = authStore.accountDataEpoch
   sendingSavedCode.value = true
   try {
     await userAPI.sendNotifyEmailCode(email)
+    if (authStore.accountDataEpoch !== epoch) return
     verifyingEmail.value = email
     verifyCode.value = ''
     verifyCountdown.value = 60
@@ -366,6 +391,7 @@ async function sendCodeForSaved(email: string) {
     }, 1000)
     appStore.showSuccess(t('profile.balanceNotify.codeSent'))
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
     sendingSavedCode.value = false
@@ -374,17 +400,21 @@ async function sendCodeForSaved(email: string) {
 
 async function verifySavedEmail(email: string) {
   if (!verifyCode.value || verifyCode.value.length !== 6) return
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   verifyingSaved.value = true
   try {
     await userAPI.verifyNotifyEmail(email, verifyCode.value)
+    if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null }
+    if (authStore.accountDataEpoch !== epoch) return
     verifyingEmail.value = ''
     verifyCode.value = ''
-    if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null }
     appStore.showSuccess(t('profile.balanceNotify.verifySuccess'))
     const updated = await userAPI.getProfile()
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) return
     emailEntries.value = [...updated.balance_notify_extra_emails]
   } catch (err: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
     verifyingSaved.value = false

@@ -130,7 +130,7 @@ describe('AnnouncementBell', () => {
     await rows[0].trigger('click')
     await flushPromises()
 
-    expect(api.getById).toHaveBeenCalledWith(9)
+    expect(api.getById).toHaveBeenCalledWith(9, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     await vi.waitFor(() => {
       expect(document.body.querySelector('.markdown-body strong')?.textContent).toBe('Full')
     })

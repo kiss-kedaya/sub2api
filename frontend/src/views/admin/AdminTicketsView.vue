@@ -336,6 +336,7 @@ const workspaceOptions: TicketWorkspaceOptions = {
     }
     return sid <= 0
   },
+  isReadOnly: () => isSubsiteActionLocked.value,
 }
 
 const subsiteFilterOptions = computed(() => [
@@ -443,6 +444,23 @@ function setAdminScope(scope: 'main' | 'subsite') {
   }
 }
 
+let suppressSubsiteDetailDismiss = false
+
+watch(
+  selectedSubsiteID,
+  () => {
+    if (suppressSubsiteDetailDismiss || activeScope.value !== 'subsite') return
+    const targetSubsiteID = parsedSubsiteID.value
+    if (!targetSubsiteID || !currentDetail.value) return
+    const detailSubsiteID = Number(currentDetail.value.ticket.subsite_id || 0)
+    if (detailSubsiteID !== targetSubsiteID) {
+      subsiteActionsUnlocked.value = false
+      void workspaceRef.value?.back()
+    }
+  },
+  { flush: 'sync' },
+)
+
 watch([activeScope, selectedSubsiteID], () => {
   void workspaceRef.value?.reloadList()
 })
@@ -459,6 +477,7 @@ const proactiveSubject = ref('')
 const proactiveContent = ref('')
 const proactiveSending = ref(false)
 let proactiveSearchTimer: number | undefined
+let proactiveSearchSeq = 0
 
 const proactiveUpload = useTicketImageUpload({
   upload: (file: File, signal: AbortSignal) => adminTicketsAPI.uploadAttachment(file, signal),
@@ -477,14 +496,20 @@ const canSubmitProactive = computed(() =>
 )
 
 function openProactive() {
+  window.clearTimeout(proactiveSearchTimer)
+  proactiveSearchSeq += 1
   proactiveOpen.value = true
   proactiveUsers.value = []
   proactiveSearched.value = false
+  proactiveSearching.value = false
 }
 
 function closeProactive() {
   if (!proactiveSending.value) {
+    window.clearTimeout(proactiveSearchTimer)
+    proactiveSearchSeq += 1
     proactiveOpen.value = false
+    proactiveSearching.value = false
     proactiveUpload.resetDrag()
   }
 }
@@ -492,33 +517,44 @@ function closeProactive() {
 function onProactiveSearchInput() {
   proactiveUser.value = null
   window.clearTimeout(proactiveSearchTimer)
+  proactiveSearchSeq += 1
+  proactiveSearching.value = false
   proactiveSearchTimer = window.setTimeout(() => void searchProactiveUsers(), 300)
 }
 
 async function searchProactiveUsers() {
+  const seq = ++proactiveSearchSeq
   const query = proactiveUserSearch.value.trim()
   proactiveSearched.value = false
   if (!query) {
     proactiveUsers.value = []
+    proactiveSearching.value = false
     return
   }
   proactiveSearching.value = true
   try {
     const result = await usersAPI.list(1, 10, { search: query })
+    if (seq !== proactiveSearchSeq || !proactiveOpen.value) return
     proactiveUsers.value = result.items || []
     proactiveSearched.value = true
   } catch {
+    if (seq !== proactiveSearchSeq || !proactiveOpen.value) return
     proactiveUsers.value = []
   } finally {
-    proactiveSearching.value = false
+    if (seq === proactiveSearchSeq) {
+      proactiveSearching.value = false
+    }
   }
 }
 
 function pickProactiveUser(user: AdminUser) {
+  window.clearTimeout(proactiveSearchTimer)
+  proactiveSearchSeq += 1
   proactiveUser.value = user
   proactiveUserSearch.value = `${user.username || '#' + user.id}${user.email ? ' · ' + user.email : ''}`
   proactiveUsers.value = []
   proactiveSearched.value = false
+  proactiveSearching.value = false
 }
 
 async function submitProactiveTicket() {
@@ -568,8 +604,13 @@ async function submitProactiveTicket() {
       void ensureAdminSubsitesLoaded()
     }
     if (scopeChanged) {
-      activeScope.value = nextScope
-      selectedSubsiteID.value = nextSubsiteFilter
+      suppressSubsiteDetailDismiss = true
+      try {
+        activeScope.value = nextScope
+        selectedSubsiteID.value = nextSubsiteFilter
+      } finally {
+        suppressSubsiteDetailDismiss = false
+      }
     } else {
       await workspaceRef.value?.refresh(true)
     }
@@ -585,6 +626,7 @@ async function submitProactiveTicket() {
 }
 
 onBeforeUnmount(() => {
+  proactiveSearchSeq += 1
   window.clearTimeout(proactiveSearchTimer)
 })
 </script>

@@ -318,6 +318,18 @@ export default {
         viewTempUnschedDetails: 'View temp unschedulable details',
         tempUnschedulableUntil: 'Resumes {time}'
       },
+      statusFilters: {
+        anomalous: 'Anomalous',
+        rateSyncEnabled: 'Rate Sync On',
+        rateSyncAnomaly: 'Rate Sync Blocked',
+        rateProbeFailed: 'Rate Probe Failed',
+        probeEnabled: 'Auto-Probe On',
+        rateGuardPaused: 'Rate Guard Paused',
+        balancePaused: 'Low-Balance Paused',
+        balanceAlerting: 'Low-Balance Alert',
+        qualityPaused: 'Quality Paused',
+        poolMode: 'Pool Mode'
+      },
       columns: {
         name: 'Name',
         id: 'Account ID',

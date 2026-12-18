@@ -379,6 +379,7 @@ watch([
 ], () => {
   recentPaths.value = []
   query.value = ''
+  open.value = false
 }, { flush: 'sync' })
 
 const searchIndex = computed(() => [...destinations.value, ...settingsDestinations.value].map(item => ({

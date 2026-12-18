@@ -28,8 +28,10 @@ export interface AcceptAdminComplianceRequest {
 }
 
 export const adminComplianceAPI = {
-  async getStatus(): Promise<AdminComplianceStatus> {
-    const { data } = await apiClient.get<AdminComplianceStatus>('/admin/compliance')
+  async getStatus(options?: { signal?: AbortSignal }): Promise<AdminComplianceStatus> {
+    const { data } = await apiClient.get<AdminComplianceStatus>('/admin/compliance', {
+      signal: options?.signal
+    })
     return data
   },
 

@@ -233,13 +233,18 @@ async function handleAvatarSave() {
     return
   }
 
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   avatarSaving.value = true
   try {
     const updated = await userAPI.updateProfile({ avatar_url: normalized })
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) {
+      return
+    }
     avatarDraft.value = updated.avatar_url?.trim() || ''
     appStore.showSuccess(t('profile.avatar.saveSuccess'))
   } catch (error: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(error, t('common.error')))
   } finally {
     avatarSaving.value = false
@@ -255,13 +260,18 @@ async function handleAvatarDelete() {
     return
   }
 
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   avatarSaving.value = true
   try {
     const updated = await userAPI.updateProfile({ avatar_url: '' })
-    authStore.user = updated
+    if (userId == null || !authStore.mergeProfileUser(updated, userId, epoch)) {
+      return
+    }
     avatarDraft.value = ''
     appStore.showSuccess(t('profile.avatar.deleteSuccess'))
   } catch (error: unknown) {
+    if (authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(error, t('common.error')))
   } finally {
     avatarSaving.value = false

@@ -114,7 +114,7 @@
                 </button>
               </span>
             </div>
-            <p v-if="row.error_message && caps.allowInlineStatusToggle" class="mt-0.5 line-clamp-2 text-xs text-error">
+            <p v-if="row.status === 'error' && row.error_message && caps.allowInlineStatusToggle" class="mt-0.5 line-clamp-2 text-xs text-error">
               {{ row.error_message }}
             </p>
           </div>

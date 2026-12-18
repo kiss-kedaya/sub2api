@@ -834,6 +834,7 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
       await wrapper.get('[data-testid="probe-billing-9101"]').trigger('click')
       await flushPromises()
       expect(wrapper.get('[data-testid="probe-billing-9101"]').attributes('data-synced-rate')).toBe('2.25')
+      expect(wrapper.emitted('accounts-mutated')).toHaveLength(1)
 
       // Stale poll #1 resolves late -> ignored
       resolveStalePoll({
@@ -1349,6 +1350,7 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     await wrapper.get('[data-testid="batch-probe-upstream-billing-btn"]').trigger('click')
     await flushPromises()
     expect(apiMock.probeSelfOperatedUpstreamBillingBatch).toHaveBeenCalledWith([9501, 9502])
+    expect(wrapper.emitted('accounts-mutated')).toHaveLength(1)
 
     // Quick toggle rate sync from action menu calls PUT /upstream-billing-probe and patches account in place
     apiMock.setSelfOperatedUpstreamBillingProbeConfig.mockResolvedValueOnce({

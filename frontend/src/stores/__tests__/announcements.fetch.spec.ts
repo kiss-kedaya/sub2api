@@ -157,6 +157,49 @@ describe('announcement detail', () => {
     expect(await store.fetchDetail(8)).toBeNull()
     expect(store.detailErrorFor(8)).toBe('gone')
   })
+
+  it('aborts and ignores in-flight detail fetches after reset()', async () => {
+    const store = useAnnouncementStore()
+    const stale = pending<UserAnnouncement>()
+    let capturedSignal: AbortSignal | undefined
+    api.getById.mockImplementationOnce((_id: number, opts?: { signal?: AbortSignal }) => {
+      capturedSignal = opts?.signal
+      return stale.promise
+    })
+
+    const req = store.fetchDetail(9)
+    expect(store.isDetailLoading(9)).toBe(true)
+    store.reset()
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(store.isDetailLoading(9)).toBe(false)
+
+    stale.resolve({ ...row(9), content: 'stale secret', read_at: null } as unknown as UserAnnouncement)
+    expect(await req).toBeNull()
+    expect(store.detailFor(9)).toBeNull()
+  })
+
+  it('allows concurrent detail fetches for distinct IDs while superseding duplicate forced fetches', async () => {
+    const store = useAnnouncementStore()
+    const first = pending<UserAnnouncement>()
+    const second = pending<UserAnnouncement>()
+    let firstSignal: AbortSignal | undefined
+    api.getById
+      .mockImplementationOnce((_id: number, opts?: { signal?: AbortSignal }) => {
+        firstSignal = opts?.signal
+        return first.promise
+      })
+      .mockReturnValueOnce(second.promise)
+
+    const reqA = store.fetchDetail(21)
+    const reqB = store.fetchDetail(22)
+    expect(firstSignal?.aborted).toBe(false)
+
+    first.resolve({ ...row(21), content: 'body 21', read_at: null } as unknown as UserAnnouncement)
+    second.resolve({ ...row(22), content: 'body 22', read_at: null } as unknown as UserAnnouncement)
+    await Promise.all([reqA, reqB])
+    expect(store.detailFor(21)?.content).toBe('body 21')
+    expect(store.detailFor(22)?.content).toBe('body 22')
+  })
 })
 
 describe('announcement popups', () => {
@@ -168,6 +211,24 @@ describe('announcement popups', () => {
     expect(store.currentPopup?.id).toBe(11)
     store.currentPopup = null
     await store.fetchPopups(true)
+    expect(store.currentPopup).toBeNull()
+  })
+
+  it('aborts and ignores in-flight popup fetches after reset()', async () => {
+    const store = useAnnouncementStore()
+    const stale = pending<UserAnnouncement[]>()
+    let capturedSignal: AbortSignal | undefined
+    api.popups.mockImplementationOnce((opts?: { signal?: AbortSignal }) => {
+      capturedSignal = opts?.signal
+      return stale.promise
+    })
+
+    const req = store.fetchPopups(true)
+    store.reset()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    stale.resolve([{ ...row(12), content: 'leaked popup', notify_mode: 'popup' } as unknown as UserAnnouncement])
+    await req
     expect(store.currentPopup).toBeNull()
   })
 })

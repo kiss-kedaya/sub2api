@@ -1089,4 +1089,52 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('emits updated when self-operated accounts or groups mutate (#1258)', async () => {
+    const groupRow = {
+      id: 8201,
+      name: 'Self Group',
+      platform: 'anthropic',
+      rate_multiplier: 1.2,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    }
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [groupRow],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.toggleSelfOperatedGroupStatus.mockResolvedValue({ ...groupRow, status: 'disabled' })
+    apiMock.deleteSelfOperatedGroup.mockResolvedValue(undefined)
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // 1. Account mutation from child tab bubbles up as 'updated'
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="emit-accounts-mutated"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+
+    // 2. Group delete emits 'updated'
+    await wrapper.get('[data-testid="self-operated-subtab-groups"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="delete-self-operated-group-8201"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.deleteSelfOperatedGroup).toHaveBeenCalledWith(8201)
+    expect(wrapper.emitted('updated')).toHaveLength(2)
+
+    wrapper.unmount()
+  })
 })

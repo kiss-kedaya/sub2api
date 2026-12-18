@@ -685,18 +685,32 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
   }
 }
 
-function applyUpdatedUser(user: User): void {
-  localUser.value = user
-  authStore.user = user
+function applyUpdatedUser(
+  user: User,
+  expectedUserId: number | undefined,
+  expectedEpoch: number,
+): boolean {
+  if (expectedUserId == null || !authStore.mergeProfileUser(user, expectedUserId, expectedEpoch)) {
+    return false
+  }
+  localUser.value = authStore.user
+  return true
 }
 
 async function handleUnbind(provider: BindableProvider, providerLabel: string): Promise<void> {
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   unbindingProvider.value = provider
   try {
     const user = await unbindAuthIdentity(provider)
-    applyUpdatedUser(user)
+    if (!applyUpdatedUser(user, userId, epoch)) {
+      return
+    }
     appStore.showSuccess(t('profile.authBindings.unbindSuccess', { providerName: providerLabel }))
   } catch (error) {
+    if (authStore.accountDataEpoch !== epoch) {
+      return
+    }
     if (isStepUpCancelled(error)) {
       return
     }
@@ -758,6 +772,8 @@ async function bindEmail(): Promise<void> {
     return
   }
 
+  const userId = authStore.user?.id
+  const epoch = authStore.accountDataEpoch
   isBindingEmail.value = true
   try {
     const user = await bindEmailIdentity({
@@ -766,7 +782,9 @@ async function bindEmail(): Promise<void> {
       password: emailBindingForm.password,
     })
     const replacingBoundEmail = emailBound.value
-    applyUpdatedUser(user)
+    if (!applyUpdatedUser(user, userId, epoch)) {
+      return
+    }
     emailBindingForm.verifyCode = ''
     emailBindingForm.password = ''
     if (compact.value) {
@@ -778,6 +796,9 @@ async function bindEmail(): Promise<void> {
         : t('profile.authBindings.bindSuccess')
     )
   } catch (error) {
+    if (authStore.accountDataEpoch !== epoch) {
+      return
+    }
     appStore.showError((error as { message?: string }).message || t('common.tryAgain'))
   } finally {
     isBindingEmail.value = false

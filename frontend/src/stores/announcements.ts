@@ -54,6 +54,8 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
   let summaryGeneration = 0
   let listGeneration = 0
+  let detailGeneration = 0
+  let popupsGeneration = 0
   let groupWatchListGeneration = 0
   let groupWatchMutationVersion = 0
   let locallyReadGroupWatchIds = new Set<number>()
@@ -65,6 +67,9 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
   let summaryAbort: AbortController | null = null
   let listAbort: AbortController | null = null
+  const detailAborts = new Map<number, AbortController>()
+  const detailRequestGenerations = new Map<number, number>()
+  let popupsAbort: AbortController | null = null
   let groupWatchAbort: AbortController | null = null
   let summaryInflight: Promise<void> | null = null
   let listInflight: Promise<void> | null = null
@@ -176,15 +181,22 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     const cached = detailCache.value[id]
     if (cached?.content && !force) return cached
 
+    const generation = ++detailGeneration
+    detailRequestGenerations.set(id, generation)
+    detailAborts.get(id)?.abort()
+    const controller = new AbortController()
+    detailAborts.set(id, controller)
     detailLoading.value = { ...detailLoading.value, [id]: true }
     try {
-      const data = await announcementsAPI.getById(id)
+      const data = await announcementsAPI.getById(id, { signal: controller.signal })
+      if (detailRequestGenerations.get(id) !== generation) return null
       detailCache.value = { ...detailCache.value, [id]: data }
       detailError.value = { ...detailError.value, [id]: null }
       const row = announcements.value.find((item) => item.id === id)
       if (row) row.read_at = data.read_at
       return data
     } catch (err: unknown) {
+      if (detailRequestGenerations.get(id) !== generation || isAbortError(err)) return null
       detailError.value = {
         ...detailError.value,
         [id]: err instanceof Error ? err.message : String(err)
@@ -192,7 +204,10 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       console.error('Failed to fetch announcement detail:', err)
       return null
     } finally {
-      detailLoading.value = { ...detailLoading.value, [id]: false }
+      if (detailAborts.get(id) === controller) detailAborts.delete(id)
+      if (detailRequestGenerations.get(id) === generation) {
+        detailLoading.value = { ...detailLoading.value, [id]: false }
+      }
     }
   }
 
@@ -216,16 +231,23 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       if (popupsInflight) return popupsInflight
       if (popupLastFetch > 0 && Date.now() - popupLastFetch < POPUP_THROTTLE_MS) return
     }
+    const generation = ++popupsGeneration
     popupLastFetch = Date.now()
+    popupsAbort?.abort()
+    const controller = new AbortController()
+    popupsAbort = controller
 
     const request = (async () => {
       try {
-        const items = await announcementsAPI.popups()
+        const items = await announcementsAPI.popups({ signal: controller.signal })
+        if (generation !== popupsGeneration) return
         enqueueNewPopups(items)
       } catch (err: unknown) {
-        if (isAbortError(err)) return
+        if (generation !== popupsGeneration || isAbortError(err)) return
         popupLastFetch = 0
         console.error('Failed to fetch announcement popups:', err)
+      } finally {
+        if (popupsAbort === controller) popupsAbort = null
       }
     })()
 
@@ -418,15 +440,22 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   function reset() {
     summaryGeneration++
     listGeneration++
+    detailGeneration++
+    popupsGeneration++
     groupWatchListGeneration++
     groupWatchMutationVersion++
     locallyReadGroupWatchIds = new Set<number>()
     locallyMarkedAllReadAt = null
     summaryAbort?.abort()
     listAbort?.abort()
+    for (const controller of detailAborts.values()) controller.abort()
+    detailAborts.clear()
+    detailRequestGenerations.clear()
+    popupsAbort?.abort()
     groupWatchAbort?.abort()
     summaryAbort = null
     listAbort = null
+    popupsAbort = null
     groupWatchAbort = null
     summaryInflight = null
     listInflight = null

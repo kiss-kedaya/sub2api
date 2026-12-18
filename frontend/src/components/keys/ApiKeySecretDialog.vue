@@ -241,6 +241,9 @@ const { copyToClipboard } = useClipboard()
 const accountUsername = computed(() =>
   getActivePinia() ? (useAuthStore().user?.email ?? '') : '',
 )
+const readAccountDataEpoch = (): number | null =>
+  getActivePinia() ? useAuthStore().accountDataEpoch : null
+let disposed = false
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -334,21 +337,27 @@ const saveSeal = async () => {
     sealError.value = t('keys.seal.passwordRequired')
     return
   }
+  const epoch = readAccountDataEpoch()
+  const isStale = () =>
+    disposed || !props.show || props.apiKey?.id !== id || readAccountDataEpoch() !== epoch
   sealing.value = true
   sealError.value = ''
   try {
     const payload = await sealApiKey(props.secret, password)
+    if (isStale()) return
     // 服务端会先 bcrypt 校验登录密码，再保存密文：密码错了以后就再也解不开，
     // 所以这里必须让它成为一次显式失败，而不是「保存成功、以后才报错」。
     await keysAPI.putSecretSeal(id, payload, {
       password,
       authFactor: props.authFactor || 'password',
     })
+    if (isStale()) return
     sealed.value = true
     sealPassword.value = ''
     emit('sealed')
     emit('close')
   } catch (error) {
+    if (isStale()) return
     // 密码错误有细分机器码；其它失败按浏览器不支持 / 保存失败处理，可重试或稍后再说。
     const reason =
       error && typeof error === 'object'
@@ -359,6 +368,7 @@ const saveSeal = async () => {
       if (hasVerifiedPassword.value) {
         typeItInstead.value = true
         await nextTick()
+        if (isStale()) return
         passwordInput.value?.inputRef?.focus()
       }
     } else if (reason === 'VERIFY_PASSWORD_RATE_LIMITED') {
@@ -370,7 +380,9 @@ const saveSeal = async () => {
         error instanceof ApiKeySealUnsupportedError ? t('keys.seal.unsupported') : t('keys.seal.failed')
     }
   } finally {
-    sealing.value = false
+    if (!isStale()) {
+      sealing.value = false
+    }
   }
 }
 
@@ -417,6 +429,7 @@ watch(sealEnabled, async (enabled) => {
 })
 
 onUnmounted(() => {
+  disposed = true
   clearUnlockTimer()
   clearCopiedTimer()
 })

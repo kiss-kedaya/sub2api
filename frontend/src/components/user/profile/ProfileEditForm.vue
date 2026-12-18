@@ -77,17 +77,7 @@ const handleUpdateProfile = async () => {
     const updatedUser = await userAPI.updateProfile({
       username: username.value
     })
-    const current = authStore.user
-    if (!current || current.id !== userId || updatedUser.id !== userId || authStore.accountDataEpoch !== epoch) return
-
-    // PUT /user omits the tenant scope supplied by /auth/me. Explicit response values win.
-    authStore.user = {
-      tenant_isolated: current.tenant_isolated,
-      is_subsite_user: current.is_subsite_user,
-      subsite_id: current.subsite_id,
-      tenant_profile: current.tenant_profile,
-      ...updatedUser,
-    }
+    if (userId == null || !authStore.mergeProfileUser(updatedUser, userId, epoch)) return
     appStore.showSuccess(t('profile.updateSuccess'))
   } catch (error: unknown) {
     if (authStore.accountDataEpoch !== epoch) return

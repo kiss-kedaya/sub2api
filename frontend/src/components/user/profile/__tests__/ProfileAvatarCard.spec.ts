@@ -13,7 +13,21 @@ const {
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   authStoreState: {
-    user: null as User | null
+    user: null as User | null,
+    accountDataEpoch: 0,
+    mergeProfileUser(updated: Partial<User>, expectedUserId: number, expectedEpoch: number) {
+      if (!this.user || this.user.id !== expectedUserId || this.accountDataEpoch !== expectedEpoch) {
+        return false
+      }
+      if (updated.id !== undefined && updated.id !== expectedUserId) {
+        return false
+      }
+      const definedPatch = Object.fromEntries(
+        Object.entries(updated).filter(([, value]) => value !== undefined),
+      ) as Partial<User>
+      this.user = { ...this.user, ...definedPatch }
+      return true
+    },
   }
 }))
 
@@ -150,6 +164,7 @@ describe('ProfileAvatarCard', () => {
     showSuccessMock.mockReset()
     showErrorMock.mockReset()
     authStoreState.user = null
+    authStoreState.accountDataEpoch = 0
   })
 
   afterEach(() => {
@@ -258,5 +273,66 @@ describe('ProfileAvatarCard', () => {
     expect(updateProfileMock).toHaveBeenCalledWith({ avatar_url: '' })
     expect(authStoreState.user?.avatar_url).toBeNull()
     expect(showSuccessMock).toHaveBeenCalledWith('Avatar removed')
+  })
+
+  it('preserves /auth/me-only fields on avatar save and ignores stale responses after epoch change', async () => {
+    installAvatarCompressionMocks()
+    let resolveSave!: (user: User) => void
+    updateProfileMock.mockReturnValueOnce(new Promise<User>((resolve) => { resolveSave = resolve }))
+    authStoreState.user = createUser({
+      tenant_isolated: true,
+      is_subsite_user: true,
+      subsite_id: 21,
+      owns_subsite: true,
+      owned_subsite_id: 21,
+      bonus_balance: 18,
+      frozen_balance: 3,
+      tenant_profile: {
+        site_name: 'Demo',
+        site_subtitle: '',
+        site_logo: '',
+        contact_url: '',
+        footer_text: '',
+        affiliate_enabled: false,
+        usage_user_ranking_enabled: false,
+        tenant_active: true,
+        profile_revision: 'rev-1',
+      },
+    })
+
+    const wrapper = mount(ProfileAvatarCard, {
+      props: { user: authStoreState.user },
+      global: { stubs: { Icon: true } },
+    })
+    const fileInput = wrapper.get('[data-testid="profile-avatar-file-input"]')
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [new File([new Uint8Array(220 * 1024)], 'avatar.png', { type: 'image/png' })],
+      configurable: true,
+    })
+    await fileInput.trigger('change')
+    await flushAsyncWork()
+    await wrapper.get('[data-testid="profile-avatar-save"]').trigger('click')
+
+    // Normal merge preserves /auth/me-only fields
+    resolveSave(createUser({ avatar_url: 'data:image/webp;base64,Y29tcHJlc3NlZC1hdmF0YXI=' }))
+    await flushAsyncWork()
+    expect(authStoreState.user?.subsite_id).toBe(21)
+    expect(authStoreState.user?.owns_subsite).toBe(true)
+    expect(authStoreState.user?.bonus_balance).toBe(18)
+    expect(authStoreState.user?.frozen_balance).toBe(3)
+    expect(authStoreState.user?.tenant_profile?.profile_revision).toBe('rev-1')
+
+    // Stale delete response after accountDataEpoch bump is ignored
+    let resolveDelete!: (user: User) => void
+    updateProfileMock.mockReturnValueOnce(new Promise<User>((resolve) => { resolveDelete = resolve }))
+    showSuccessMock.mockReset()
+    await wrapper.get('[data-testid="profile-avatar-delete"]').trigger('click')
+    authStoreState.accountDataEpoch += 1
+    authStoreState.user = createUser({ id: 9, avatar_url: 'https://cdn.example.com/other.png' })
+    resolveDelete(createUser({ id: 5, avatar_url: null }))
+    await flushAsyncWork()
+    expect(authStoreState.user?.id).toBe(9)
+    expect(authStoreState.user?.avatar_url).toBe('https://cdn.example.com/other.png')
+    expect(showSuccessMock).not.toHaveBeenCalled()
   })
 })

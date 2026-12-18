@@ -32,6 +32,7 @@ const state = reactive<KeyRotationGateState>({
 })
 
 let inflight: Promise<void> | null = null
+let gateGen = 0
 let listenerBound = false
 
 function bindBlockedEvent(): void {
@@ -55,6 +56,7 @@ export function keyRotationGateState(): Readonly<KeyRotationGateState> {
  * follows a different user in the same browser tab.
  */
 export function resetKeyRotationGate(): void {
+  gateGen += 1
   state.checked = false
   state.loading = false
   state.required = false
@@ -71,21 +73,29 @@ export async function ensureKeyRotationGate(force = false): Promise<void> {
   if (typeof window === 'undefined') return
   if (!force && state.checked) return
   if (inflight) return inflight
+  const gen = gateGen
   state.loading = true
-  inflight = (async () => {
+  let request: Promise<void> | null = null
+  request = (async () => {
     try {
       const status = await keyRotationGateAPI.getStatus()
+      if (gen !== gateGen) return
       state.status = status
       state.required = Boolean(status?.required)
     } catch {
       // Keep the previous decision; the blocked-request event will correct it.
     } finally {
-      state.checked = true
-      state.loading = false
-      inflight = null
+      if (gen === gateGen) {
+        state.checked = true
+        state.loading = false
+      }
+      if (inflight === request) {
+        inflight = null
+      }
     }
   })()
-  return inflight
+  inflight = request
+  return request
 }
 
 /**
