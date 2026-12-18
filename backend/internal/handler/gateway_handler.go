@@ -1665,6 +1665,17 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		h.writeModelsList(c, responsePlatform, availableModels)
 		return
 	}
+	// A group whose channel enables restrict_models must never fall back to the
+	// full static platform catalog when no allowed model remains.
+	if h != nil && h.gatewayService != nil && apiKey != nil {
+		for _, groupID := range apiKeyModelsListGroupIDs(apiKey) {
+			gid := groupID
+			if h.gatewayService.ChannelRestrictsModels(c.Request.Context(), &gid) {
+				h.writeModelsList(c, responsePlatform, []string{})
+				return
+			}
+		}
+	}
 
 	// Fallback to platform default models only for platforms that define a static catalog.
 	// CN providers (kimi/deepseek/zhipu/minimax), composite, and unknown platforms have no
@@ -1782,6 +1793,7 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 
 	if group != nil && group.ModelAllowlistEnabled() {
 		fallbackModels := defaultModelIDsForPlatform(platform)
+		fallbackModels = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, fallbackModels)
 		source := models
 		if platform == service.PlatformComposite {
 			if len(source) == 0 {
@@ -1796,19 +1808,26 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 	case len(models) > 0:
 		out = models
 	case platform == service.PlatformComposite:
-		out = defaultModelIDsForPlatform(platform)
+		out = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform))
 	case platform == "" && groupID != nil:
 		// Bound group with no hydrated policy: expose every mapped/default
 		// model the group's accounts can actually serve, without dumping the
 		// Claude catalog for a missing platform.
 		out = h.compositeAvailableModels(ctx, groupID, false, true)
 	case injectDefaults && platform != "":
-		out = defaultModelIDsForPlatform(platform)
+		out = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform))
 	}
 	if group != nil && group.HasSubsiteModelRestrictions() {
 		return group.FilterSubsiteDisabledModels(out)
 	}
 	return out
+}
+
+func (h *GatewayHandler) filterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	if h == nil || h.gatewayService == nil || groupID == nil || len(models) == 0 {
+		return models
+	}
+	return h.gatewayService.FilterListedModelsByChannelRestriction(ctx, groupID, platform, models)
 }
 
 // CodexModels returns the effective group model list using the manifest shape
@@ -1867,7 +1886,7 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 	}
 	if platform == service.PlatformComposite {
 		availableModels := h.compositeAvailableModels(ctx, groupID, true, false)
-		fallbackModels := defaultCodexModelIDsForPlatform(service.PlatformComposite)
+		fallbackModels := h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(service.PlatformComposite))
 		if group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
@@ -1882,7 +1901,7 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 	}
 
 	availableModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
-	fallbackModels := defaultCodexModelIDsForPlatform(platform)
+	fallbackModels := h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(platform))
 	if group.ModelAllowlistEnabled() {
 		return group.FilterModelsForListing(modelListingSource(platform, availableModels, fallbackModels))
 	}
@@ -1914,6 +1933,7 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 				platformModels = defaultModelIDsForPlatform(platform)
 			}
 		}
+		platformModels = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, platformModels)
 		for _, model := range platformModels {
 			model = strings.TrimSpace(model)
 			if model == "" {
@@ -2161,10 +2181,28 @@ func mergeModelIDs(primary, secondary []string) []string {
 // 分组级模型白名单开启时按白名单过滤。
 func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 	models := antigravity.DefaultModels()
-	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.HasModelRestrictions() {
-		filtered := make([]antigravity.ClaudeModel, 0, len(models))
+	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil {
+		if apiKey.Group.HasModelRestrictions() {
+			filtered := make([]antigravity.ClaudeModel, 0, len(models))
+			for _, model := range models {
+				if apiKey.Group.AllowsModel(model.ID) {
+					filtered = append(filtered, model)
+				}
+			}
+			models = filtered
+		}
+		ids := make([]string, 0, len(models))
 		for _, model := range models {
-			if apiKey.Group.AllowsModel(model.ID) {
+			ids = append(ids, model.ID)
+		}
+		allowed := h.gatewayService.FilterListedModelsByChannelRestriction(c.Request.Context(), &apiKey.Group.ID, service.PlatformAntigravity, ids)
+		allowedSet := make(map[string]struct{}, len(allowed))
+		for _, id := range allowed {
+			allowedSet[id] = struct{}{}
+		}
+		filtered := make([]antigravity.ClaudeModel, 0, len(allowed))
+		for _, model := range models {
+			if _, ok := allowedSet[model.ID]; ok {
 				filtered = append(filtered, model)
 			}
 		}

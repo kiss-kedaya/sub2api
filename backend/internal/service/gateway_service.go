@@ -2248,13 +2248,13 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
-				return cloneStringSlice(models)
+				return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(models))
 			}
 		}
 	}
 	modelsListCacheMissTotal.Add(1)
 	if s.modelsListCache == nil {
-		return cloneStringSlice(s.loadAvailableModels(ctx, groupID, platform))
+		return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(s.loadAvailableModels(ctx, groupID, platform)))
 	}
 	catalog := s.ensureGroupModelsCatalog(ctx, groupID)
 	if ctx.Err() != nil {
@@ -2263,7 +2263,30 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	models := catalog.modelsFor(platform)
 	s.modelsListCache.Set(cacheKey, storedModelList(models), s.modelsListCacheTTL)
 	modelsListCacheStoreTotal.Add(1)
-	return cloneStringSlice(models)
+	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(models))
+}
+
+// FilterListedModelsByChannelRestriction removes models disallowed by the
+// group's active channel restrict_models whitelist. Callers keep any fallback
+// static defaults out of the list when the group's channel restricts models.
+func (s *GatewayService) FilterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, models)
+}
+
+func (s *GatewayService) filterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	if s == nil || s.channelService == nil || groupID == nil || *groupID <= 0 || len(models) == 0 {
+		return models
+	}
+	return s.channelService.FilterModelsAllowedByRestriction(ctx, *groupID, platform, models)
+}
+
+// ChannelRestrictsModels reports whether the group's active channel enforces
+// restrict_models.
+func (s *GatewayService) ChannelRestrictsModels(ctx context.Context, groupID *int64) bool {
+	if s == nil || s.channelService == nil || groupID == nil || *groupID <= 0 {
+		return false
+	}
+	return s.channelService.ChannelRestrictsModels(ctx, *groupID)
 }
 
 // loadAvailableModels computes a model whitelist from the scheduler snapshot

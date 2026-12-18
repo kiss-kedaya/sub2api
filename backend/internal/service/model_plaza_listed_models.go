@@ -81,7 +81,9 @@ func ProvideModelPlazaService(
 // appendAccountListedModels adds models the public model list would return for
 // this group when the channel never priced or mapped them. Existing channel
 // rows win. A missing channel price is filled later from the official catalog.
-func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group) {
+// Models disallowed by the group's active channel restrict_models whitelist
+// are excluded even when an account maps them.
+func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group, ch *Channel) {
 	if s == nil || s.listedModels == nil || pg == nil || g == nil || g.ID <= 0 {
 		return
 	}
@@ -106,6 +108,9 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 				continue
 			}
 			if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(name) {
+				continue
+			}
+			if !channelModelAllowedForListing(ch, platform, name) {
 				continue
 			}
 			key := plazaModelKey(platform, name)
