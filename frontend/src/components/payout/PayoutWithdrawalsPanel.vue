@@ -2577,7 +2577,7 @@ async function executeWithdrawalSubmission(payload: {
         normalizedCode === 'PAYOUT_EMAIL_FORBIDDEN_WITH_2FA' ||
         normalizedCode === 'PAYOUT_PASSKEY_STEP_UP_REQUIRED')
     const isDefinitiveClientReject =
-      stepUpCancelled ||
+      (stepUpCancelled && !payload.isUnresolvedRetry) ||
       isDeterministic403 ||
       (status >= 400 &&
         status < 500 &&

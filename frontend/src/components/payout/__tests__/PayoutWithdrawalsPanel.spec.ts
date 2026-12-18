@@ -424,7 +424,8 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     await flushPromises()
 
     // 1. Step-Up cancel clears unresolved attempt without showing false unconfirmed banner or error toast
-    ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+    const createWithdrawalMock = adapter.createWithdrawal as ReturnType<typeof vi.fn>
+    createWithdrawalMock.mockRejectedValueOnce({
       code: 'STEP_UP_CANCELLED',
     })
     await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
@@ -442,7 +443,7 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
       'PAYOUT_EMAIL_FORBIDDEN_WITH_2FA',
       'PAYOUT_PASSKEY_STEP_UP_REQUIRED',
     ]) {
-      ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+      createWithdrawalMock.mockRejectedValueOnce({
         response: { status: 403, data: { reason } },
       })
       await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
@@ -451,7 +452,7 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     }
 
     // 3. AFFILIATE_WALLET_UNIFIED_TO_SUBSITE closes modal, clears unresolved attempt, and emits overview-changed
-    ;(adapter.createWithdrawal as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+    createWithdrawalMock.mockRejectedValueOnce({
       response: { status: 409, data: { reason: 'AFFILIATE_WALLET_UNIFIED_TO_SUBSITE' } },
     })
     await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
@@ -460,6 +461,54 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     expect(wrapper.find('[data-testid="withdrawal-apply-modal"]').exists()).toBe(false)
     expect(wrapper.emitted('overview-changed')).toHaveLength(1)
 
+    wrapper.unmount()
+  })
+
+  it('keeps an unresolved attempt when Step-Up is cancelled during retry', async () => {
+    const createWithdrawal = vi
+      .fn()
+      .mockRejectedValueOnce({
+        code: 'ECONNABORTED',
+        message: 'timeout of 30000ms exceeded',
+      })
+      .mockRejectedValueOnce({
+        code: 'STEP_UP_CANCELLED',
+      })
+    const adapter = createMockAdapter({
+      createWithdrawal,
+      getPayoutAccount: vi.fn().mockResolvedValue(
+        makeAccount({
+          verification: {
+            owner_email_masked: 'u***@example.test',
+            email_available: true,
+            totp_enabled: true,
+            passkey_enabled: false,
+          },
+        }),
+      ),
+    })
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'affiliate',
+      showHeaderSummary: false,
+      formIdPrefix: 'affiliate',
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('30')
+    await wrapper.get('#affiliate-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    expect(createWithdrawal).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="panel-unresolved-attempt-banner"]').exists()).toBe(true)
+
+    const errorCountBeforeRetry = showErrorMock.mock.calls.length
+    await wrapper.get('[data-testid^="panel-retry-unresolved-attempt-"]').trigger('click')
+    await flushPromises()
+    expect(createWithdrawal).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="panel-unresolved-attempt-banner"]').exists()).toBe(true)
+    expect(showErrorMock.mock.calls.length).toBe(errorCountBeforeRetry)
     wrapper.unmount()
   })
 
