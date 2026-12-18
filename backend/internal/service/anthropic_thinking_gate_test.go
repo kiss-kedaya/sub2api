@@ -277,3 +277,70 @@ func TestForwardAsChatCompletionsRewritesSynthesizedThinkingForOpus55(t *testing
 	require.False(t, gjson.GetBytes(wire, "thinking.budget_tokens").Exists())
 	require.Equal(t, "claude-opus-5-5", gjson.GetBytes(wire, "model").String())
 }
+
+// 端到端：非透传 Anthropic apikey 账号绝不自动吞掉空签名或缺失签名的 thinking 块，
+// 必须原样转发给上游并返回上游 400 错误。
+func TestForwardAnthropicAPIKeyPreservesEmptyAndMissingSignatureThinkingBlocks(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		expectSig bool
+		errMsg    string
+	}{
+		{
+			name:      "empty signature preserved and upstream 400 returned",
+			body:      `{"model":"claude-opus-4-6","max_tokens":64,"stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":""},{"type":"text","text":"a"}]},{"role":"user","content":[{"type":"text","text":"q2"}]}]}`,
+			expectSig: true,
+			errMsg:    `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid signature in thinking block"}}`,
+		},
+		{
+			name:      "missing signature field preserved and upstream 400 returned",
+			body:      `{"model":"claude-opus-4-6","max_tokens":64,"stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"t"},{"type":"text","text":"a"}]},{"role":"user","content":[{"type":"text","text":"q2"}]}]}`,
+			expectSig: false,
+			errMsg:    `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.thinking.signature: Field required"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			upstream := &anthropicHTTPUpstreamRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.errMsg)),
+				},
+			}
+			cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}
+			svc := &GatewayService{
+				cfg:                  cfg,
+				responseHeaderFilter: compileResponseHeaderFilter(cfg),
+				httpUpstream:         upstream,
+				rateLimitService:     &RateLimitService{},
+				deferredService:      &DeferredService{},
+			}
+			account := &Account{
+				ID: 8, Name: "anthropic-non-passthrough", Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+				Concurrency: 1,
+				Credentials: map[string]any{"api_key": "k", "base_url": "https://api.anthropic.com"},
+				Status:      StatusActive, Schedulable: true,
+			}
+
+			parsed := &ParsedRequest{Body: NewRequestBodyRef([]byte(tc.body)), Model: "claude-opus-4-6"}
+			_, err := svc.Forward(context.Background(), c, account, parsed)
+			require.Error(t, err)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+
+			wire := upstream.lastBody
+			require.NotEmpty(t, wire)
+			require.Equal(t, "thinking", gjson.GetBytes(wire, "messages.1.content.0.type").String(),
+				"empty/missing-signature thinking block must NOT be stripped before forwarding on Anthropic accounts")
+			require.Equal(t, tc.expectSig, gjson.GetBytes(wire, "messages.1.content.0.signature").Exists())
+		})
+	}
+}

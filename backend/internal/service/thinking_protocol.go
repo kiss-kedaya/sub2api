@@ -102,6 +102,16 @@ func ShouldPreFilterThinkingBlocks(modelID string) bool {
 	return ResolveThinkingProtocol(modelID) == ThinkingProtocolAnthropicStrict
 }
 
+// shouldPreFilterThinkingBlocksForAccount 判断给定账号在转发前是否允许执行 thinking 预过滤。
+// Anthropic 平台账号（apikey/oauth/setup-token/service_account 等）永远不自动吞掉
+// 空签名或缺失签名的 thinking 块，确保原样透传给上游进行严格 400 校验。
+func shouldPreFilterThinkingBlocksForAccount(account *Account, mappedModel string) bool {
+	if account != nil && account.Platform == PlatformAnthropic {
+		return false
+	}
+	return ShouldPreFilterThinkingBlocks(mappedModel)
+}
+
 // ShouldRectifyThinkingSignatureError 判断是否应在 400 后触发 thinking 签名整流 retry。
 // 仅 anthropic-strict 触发；passback-required 路径的 400 一般不是签名缺失问题，
 // retry 任何 thinking 变形都不会修好，反而会破坏契约。unknown 同理保守不 retry。

@@ -679,7 +679,7 @@ func filterBedrockBetaTokens(tokens []string) []string {
 
 // sanitizeBedrockFieldsForBetaTokens 与直连路径的 sanitizeAnthropicBodyForBetaTokens
 // 对称：按最终 Bedrock beta tokens 决定是否保留 body 中的 beta 字段。
-//   - context_management 缺 context-management beta → strip
+//   - context_management 缺 context-management-2025-06-27 与 compact-2026-01-12 → strip
 //   - fallbacks 缺 server-side-fallback beta → strip
 //   - fallback_credit_token 缺 server-side-fallback / 任一 fallback-credit beta → strip
 //
@@ -687,7 +687,7 @@ func filterBedrockBetaTokens(tokens []string) []string {
 // （会被 filterBedrockBetaTokens 过滤掉），因此条件 strip 实际总会剥除——这是预期：
 // Bedrock Invoke 不支持这些 beta 字段。
 func sanitizeBedrockFieldsForBetaTokens(body []byte, betaTokens []string) []byte {
-	if !containsBedrockBetaToken(betaTokens, bedrockContextManagementBetaToken) && gjson.GetBytes(body, "context_management").Exists() {
+	if !containsAnyBedrockBetaToken(betaTokens, bedrockContextManagementBetaToken, anthropicBetaCompactToken) && gjson.GetBytes(body, "context_management").Exists() {
 		body, _ = sjson.DeleteBytes(body, "context_management")
 	}
 	if !containsBedrockBetaToken(betaTokens, claude.BetaServerSideFallback) && gjson.GetBytes(body, "fallbacks").Exists() {

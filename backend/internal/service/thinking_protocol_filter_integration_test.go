@@ -78,3 +78,25 @@ func TestFilterSignatureSensitiveBlocksForRetry_SkipsForUnknownModel(t *testing.
 	out := FilterSignatureSensitiveBlocksForRetry(in, "gpt-5.1")
 	require.True(t, bytes.Equal(in, out), "unknown 协议族不应降级 thinking/tool block")
 }
+
+// Anthropic 平台账号永远不自动吞掉空签名/缺失签名的 thinking 块，确保原样透传上游严格 400 校验。
+func TestShouldPreFilterThinkingBlocksForAccount_NeverFiltersAnthropicAccounts(t *testing.T) {
+	for _, accType := range []string{
+		AccountTypeAPIKey,
+		AccountTypeOAuth,
+		AccountTypeSetupToken,
+		AccountTypeServiceAccount,
+		AccountTypeBedrock,
+	} {
+		acc := &Account{Platform: PlatformAnthropic, Type: accType}
+		require.False(t, shouldPreFilterThinkingBlocksForAccount(acc, "claude-sonnet-5-5"),
+			"Anthropic %s account must never pre-filter thinking blocks", accType)
+		require.False(t, shouldPreFilterThinkingBlocksForAccount(acc, "claude-opus-4-6"),
+			"Anthropic %s account must never pre-filter thinking blocks", accType)
+	}
+
+	// 非 Anthropic 平台仍遵循模型协议族规则
+	require.True(t, shouldPreFilterThinkingBlocksForAccount(&Account{Platform: PlatformAntigravity, Type: AccountTypeOAuth}, "claude-sonnet-4-6"))
+	require.False(t, shouldPreFilterThinkingBlocksForAccount(&Account{Platform: "deepseek", Type: AccountTypeAPIKey}, "deepseek-v4-pro"))
+	require.True(t, shouldPreFilterThinkingBlocksForAccount(nil, "claude-sonnet-4-6"))
+}

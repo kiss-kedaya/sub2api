@@ -192,3 +192,25 @@ func TestFilterVertexBetaTokens(t *testing.T) {
 		require.Empty(t, filterVertexBetaTokens("prompt-caching-scope-2026-01-05", nil))
 	})
 }
+
+func TestVertexBetaFilter_PreservesCompactBetaAndContextManagement(t *testing.T) {
+	c := newVertexBetaTestContext(t, "compact-2026-01-12,prompt-caching-scope-2026-01-05")
+	body := []byte(`{"model":"claude-sonnet-5-5","max_tokens":1024,"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000},"pause_after_compaction":true}]},"messages":[{"role":"user","content":"hi"}]}`)
+
+	svc := &GatewayService{}
+	req, _, err := svc.buildUpstreamRequest(
+		context.Background(), c, newVertexServiceAccount(405), body,
+		"vertex-token", "service_account", "claude-sonnet-5-5", false, false,
+	)
+	require.NoError(t, err)
+
+	outBeta := getHeaderRaw(req.Header, "anthropic-beta")
+	require.True(t, anthropicBetaTokensContains(outBeta, "compact-2026-01-12"),
+		"compact-2026-01-12 must pass Vertex whitelist; got=%q", outBeta)
+	require.False(t, anthropicBetaTokensContains(outBeta, "prompt-caching-scope-2026-01-05"))
+
+	got := readRequestBodyForTest(t, req)
+	require.True(t, gjson.GetBytes(got, "context_management").Exists(),
+		"context_management must be preserved when compact-2026-01-12 is kept on Vertex")
+	require.Equal(t, "compact_20260112", gjson.GetBytes(got, "context_management.edits.0.type").String())
+}

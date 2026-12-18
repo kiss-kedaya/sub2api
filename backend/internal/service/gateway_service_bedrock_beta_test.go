@@ -265,3 +265,43 @@ func TestResolveBedrockBetaTokensForRequest_PassesWhenNoBlockRuleMatches(t *test
 		t.Fatal("expected computer-use token to be present")
 	}
 }
+
+func TestBedrockCompactBetaPreservesContextManagement(t *testing.T) {
+	body := []byte(`{"model":"claude-opus-4-6","max_tokens":1024,"messages":[{"role":"user","content":"hi"}],"context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000},"pause_after_compaction":true}]}}`)
+
+	tokens := ResolveBedrockBetaTokens("compact-2026-01-12", body, "us.anthropic.claude-opus-4-6-v1")
+	prepared, err := PrepareBedrockRequestBodyWithTokens(body, "us.anthropic.claude-opus-4-6-v1", tokens, false)
+	if err != nil {
+		t.Fatalf("PrepareBedrockRequestBodyWithTokens failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(prepared, &parsed); err != nil {
+		t.Fatalf("unmarshal prepared body: %v", err)
+	}
+	if _, ok := parsed["context_management"]; !ok {
+		t.Fatalf("expected context_management to be preserved when compact-2026-01-12 beta is present, got: %s", string(prepared))
+	}
+	betas, _ := parsed["anthropic_beta"].([]any)
+	hasCompact := false
+	for _, b := range betas {
+		if s, _ := b.(string); s == "compact-2026-01-12" {
+			hasCompact = true
+		}
+	}
+	if !hasCompact {
+		t.Fatalf("expected anthropic_beta to include compact-2026-01-12, got: %v", betas)
+	}
+
+	// Without context-management or compact beta, context_management must still be stripped.
+	stripped, err := PrepareBedrockRequestBodyWithTokens(body, "us.anthropic.claude-opus-4-6-v1", nil, false)
+	if err != nil {
+		t.Fatalf("PrepareBedrockRequestBodyWithTokens (no beta) failed: %v", err)
+	}
+	var parsedStripped map[string]any
+	if err := json.Unmarshal(stripped, &parsedStripped); err != nil {
+		t.Fatalf("unmarshal stripped body: %v", err)
+	}
+	if _, ok := parsedStripped["context_management"]; ok {
+		t.Fatalf("expected context_management to be stripped without beta, got: %s", string(stripped))
+	}
+}
