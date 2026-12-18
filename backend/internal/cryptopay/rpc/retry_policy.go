@@ -35,6 +35,19 @@ var readOnlyMethods = map[string]struct{}{
 	"eth_getTransactionReceipt": {},
 	"eth_call":                  {},
 	"eth_estimateGas":           {},
+	// Solana read-only JSON-RPC methods (sendTransaction is deliberately excluded).
+	"getSlot":                 {},
+	"getBlockHeight":          {},
+	"getBalance":              {},
+	"getAccountInfo":          {},
+	"getMultipleAccounts":     {},
+	"getSignaturesForAddress": {},
+	"getTransaction":          {},
+	"getLatestBlockhash":      {},
+	"getSignatureStatuses":    {},
+	"getTokenAccountBalance":  {},
+	"getVersion":              {},
+	"getHealth":               {},
 }
 
 func isReadOnlyMethod(method string) bool {

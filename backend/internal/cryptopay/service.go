@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/notify"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
+	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
@@ -173,6 +174,11 @@ var watchedTokens = map[string][]TokenConfig{
 		{Contract: "0xb6ceceab302e2e4948951ee7843fc24e92933061", Decimals: 6, Symbol: "USDC"},   // Circle-issued native USDC
 		{Contract: "0x74b7f16337b8972027f6196a17a631ac6de26d22", Decimals: 6, Symbol: "USDC.e"}, // Existing bridged token remains accepted
 	},
+	ChainSolana: {
+		{Contract: scanner.NativeToken, Decimals: 9, Symbol: "SOL", Native: true},
+		{Contract: solrpc.USDTMint, Decimals: 6, Symbol: "USDT"}, // Tether USD (SPL)
+		{Contract: solrpc.USDCMint, Decimals: 6, Symbol: "USDC"}, // USD Coin (SPL)
+	},
 }
 
 func cryptoWorkersAllowed() bool {
@@ -183,7 +189,7 @@ func cryptoWorkersAllowed() bool {
 // back to the stablecoin default (6) for unknown contracts.
 func tokenDecimals(chain, contract string) int {
 	for _, t := range watchedTokens[chain] {
-		if strings.EqualFold(t.Contract, contract) {
+		if EqualToken(chain, t.Contract, contract) {
 			return t.Decimals
 		}
 	}
@@ -193,7 +199,7 @@ func tokenDecimals(chain, contract string) int {
 // tokenSymbol resolves a token contract's display symbol for a chain.
 func tokenSymbol(chain, contract string) string {
 	for _, t := range watchedTokens[chain] {
-		if strings.EqualFold(t.Contract, contract) {
+		if EqualToken(chain, t.Contract, contract) {
 			if t.Symbol != "" {
 				return t.Symbol
 			}
@@ -311,6 +317,7 @@ type Service struct {
 	reloadFailed      bool   // Retry transient load/guard failures without a config change.
 	pools             map[string]*rpc.Pool
 	worker            *scanner.Worker
+	solanaWorker      *scanner.SolanaWorker
 	planner           *sweeper.Planner
 	wallet            *wallet.Manager
 	executor          *sweeper.Executor
@@ -411,7 +418,7 @@ func (s *Service) lookupDepositUserID(ctx context.Context, chain, txHash string,
 		    ON ((a.chain IN ('evm', d.chain) AND d.chain <> 'solana' AND lower(a.address) = lower(d.to_address))
 		        OR (a.chain = 'solana' AND d.chain = 'solana' AND a.address = d.to_address))
 		 WHERE d.chain = $1 AND d.tx_hash = $2 AND d.log_index = $3
-		 LIMIT 1`, chain, strings.ToLower(txHash), logIndex).Scan(&uid); err != nil {
+		 LIMIT 1`, chain, NormalizeTxHash(chain, txHash), logIndex).Scan(&uid); err != nil {
 		return 0
 	}
 	return uid
@@ -585,6 +592,8 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// wait with mu held. sweepMu continues to serialize reloads and sweeps.
 	oldWorker := s.worker
 	s.worker = nil
+	oldSolanaWorker := s.solanaWorker
+	s.solanaWorker = nil
 	oldAutoGas := s.autoGas
 	s.autoGas = nil
 	discoveryCancel, nativeCancel, maintCancel := s.discoveryCancel, s.nativeCancel, s.maintCancel
@@ -598,6 +607,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	if oldWorker != nil {
 		oldWorker.Stop()
+	}
+	if oldSolanaWorker != nil {
+		oldSolanaWorker.Stop()
 	}
 	if oldAutoGas != nil {
 		oldAutoGas.Stop()
@@ -633,6 +645,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	if s.wallet != nil {
 		if err := s.wallet.SetDestination(cfg.HotWalletEVM); err != nil {
 			slog.Error("[cryptopay] invalid wallet destination", "error", err)
+		}
+		if err := s.wallet.SetSolanaDestination(cfg.HotWalletSolana); err != nil {
+			slog.Error("[cryptopay] invalid solana wallet destination", "error", err)
 		}
 		// Disabling proactive jobs must not disable an authenticated manual sweep.
 		// Read-only deployments still refuse both signing and wallet mutations.
@@ -845,6 +860,19 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	if cryptoWorkersAllowed() {
 		s.worker.Start()
 	}
+	if hdEnabled && slices.Contains(cfg.Chains, ChainSolana) && pools[ChainSolana] != nil {
+		solInterval := time.Duration(cfg.EffectiveScanIntervalSeconds(ChainSolana)) * time.Second
+		solWorker := scanner.NewSolanaWorker(s.db, pools[ChainSolana], cursor, depositHandler, addressLister, solInterval)
+		solWorker.SetOwnWallets(func(ctx context.Context, _ string) ([]string, error) {
+			return s.ownSolanaWalletAddresses(ctx), nil
+		})
+		solWorker.SetSecurityGuards(s.checkWalletActivity, s.handleSolanaOutflow)
+		solWorker.SetDepositScanObserver(s.depositNetworkStatus.observer(fingerprint))
+		s.solanaWorker = solWorker
+		if cryptoWorkersAllowed() {
+			s.solanaWorker.Start()
+		}
+	}
 
 	if cryptoWorkersAllowed() {
 		maintCtx, maintCancel := context.WithCancel(context.Background())
@@ -897,6 +925,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		MinPerAddress:    sweepMin,
 		GasTopUp:         cfg.GasTopUp,
 		HotWalletEVM:     cfg.HotWalletEVM,
+		HotWalletSolana:  cfg.HotWalletSolana,
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
 	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
@@ -950,10 +979,10 @@ func (s *Service) buildAddressLister(cfg CryptoConfig, hdEnabled, sharedEnabled 
 		seen := make(map[string]struct{})
 		var out []string
 		add := func(addr string) {
-			if lower := strings.ToLower(strings.TrimSpace(addr)); lower != "" {
-				if _, exists := seen[lower]; !exists {
-					seen[lower] = struct{}{}
-					out = append(out, lower)
+			if norm := NormalizeAddress(chain, addr); norm != "" {
+				if _, exists := seen[norm]; !exists {
+					seen[norm] = struct{}{}
+					out = append(out, norm)
 				}
 			}
 		}
@@ -1284,6 +1313,40 @@ func (s *Service) HotWalletStatuses(ctx context.Context) ([]HotWalletStatus, err
 	s.mu.RUnlock()
 	var out []HotWalletStatus
 	for _, chain := range cfg.Chains {
+		if chain == ChainSolana {
+			pool := pools[chain]
+			solWallet := strings.TrimSpace(addr.Solana)
+			st := HotWalletStatus{
+				Address: solWallet, Receiving: strings.TrimSpace(cfg.HotWalletSolana),
+				Chain: chain, Symbol: nativeSymbol(chain),
+				RPCSource: "configured",
+			}
+			if !validSolanaAddress(solWallet) {
+				st.Error = "Solana gas wallet address is not available"
+				st.ErrorCode = "WALLET_UNAVAILABLE"
+				out = append(out, st)
+				continue
+			}
+			if pool == nil || len(pool.Endpoints()) == 0 {
+				st.Error = "Solana RPC endpoints are not configured"
+				st.ErrorCode = "RPC_NOT_CONFIGURED"
+				out = append(out, st)
+				continue
+			}
+			lamports, balErr := solrpc.NewClient(pool).GetBalance(ctx, solWallet, solrpc.DefaultCommitment)
+			if balErr != nil {
+				st.Error = "RPC request failed; check endpoint configuration and server logs"
+				st.ErrorCode = "RPC_UNAVAILABLE"
+				out = append(out, st)
+				continue
+			}
+			st.Balance = toDisplayAmount(new(big.Int).SetUint64(lamports), 9)
+			st.RPCReady = true
+			// 0.01 SOL comfortably covers hundreds of sweep tx fees and several ATA creations.
+			st.Enough = lamports >= 10_000_000
+			out = append(out, st)
+			continue
+		}
 		if !IsEVMChain(chain) {
 			continue
 		}
@@ -2209,6 +2272,9 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 		}
 	}
 	info := buildDepositInfo(cfg, assigned)
+	if solAddr := strings.TrimSpace(assigned[addresses.FamilySolana]); solAddr != "" && slices.Contains(cfg.Chains, ChainSolana) {
+		s.MarkSolanaAddressHot(solAddr)
+	}
 	s.attachCreditRate(ctx, cfg, info)
 	s.attachNativeReferencePrices(ctx, info)
 	// ETA decoration is best effort: a missing measurement leaves the field
@@ -2328,6 +2394,9 @@ func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo
 		for _, chain := range cfg.Chains {
 			family := addresses.FamilyEVM
 			if chain == ChainSolana {
+				if !hasConfiguredRPCEndpoint(cfg.RPC[ChainSolana]) {
+					continue
+				}
 				family = addresses.FamilySolana
 			}
 			address := assigned[family]
@@ -2468,6 +2537,39 @@ const (
 	userDepositStatusRevoked     = "revoked"
 )
 
+// MarkSolanaAddressHot promotes a user's Solana deposit address to the 5s hot
+// polling tier for the next 30 minutes. Safe to call when Solana is disabled.
+func (s *Service) MarkSolanaAddressHot(address string) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	sw := s.solanaWorker
+	s.mu.RUnlock()
+	if sw != nil {
+		sw.MarkHot(address)
+	}
+}
+
+// ownSolanaWalletAddresses returns the operator's Solana wallet addresses
+// (HotWalletSolana + Vault Hot Solana pubkey) preserving exact Base58 casing.
+func (s *Service) ownSolanaWalletAddresses(ctx context.Context) []string {
+	var out []string
+	if hot := strings.TrimSpace(s.Config().HotWalletSolana); validSolanaAddress(hot) {
+		out = append(out, hot)
+	}
+	addr, err := s.HotAddresses(ctx)
+	if err != nil || addr == nil {
+		return out
+	}
+	if gas := strings.TrimSpace(addr.Solana); validSolanaAddress(gas) {
+		if len(out) == 0 || out[0] != gas {
+			out = append(out, gas)
+		}
+	}
+	return out
+}
+
 // ownWalletAddresses returns the operator's wallet addresses lowercased for
 // comparison. A lookup failure is reported as an empty list: the deposit list
 // must still render when the wallet service is having a bad minute.
@@ -2514,7 +2616,16 @@ func (s *Service) UserDepositHistory(ctx context.Context, userID int64, limit in
 			args = append(args, addr)
 			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
 		}
-		query += fmt.Sprintf(" AND NOT (d.token = 'native' AND lower(d.from_address) IN (%s))",
+		query += fmt.Sprintf(" AND NOT (d.chain <> 'solana' AND d.token = 'native' AND lower(d.from_address) IN (%s))",
+			strings.Join(placeholders, ", "))
+	}
+	if ownSol := s.ownSolanaWalletAddresses(ctx); len(ownSol) > 0 {
+		placeholders := make([]string, 0, len(ownSol))
+		for _, addr := range ownSol {
+			args = append(args, addr)
+			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
+		}
+		query += fmt.Sprintf(" AND NOT (d.chain = 'solana' AND d.token = 'native' AND d.from_address IN (%s))",
 			strings.Join(placeholders, ", "))
 	}
 	args = append(args, limit)

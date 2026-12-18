@@ -893,7 +893,11 @@ func (m *Manager) RecoverSecurity(ctx context.Context) error {
 	next.Acknowledged = old.Acknowledged
 	next.Legacy = old.Legacy
 	if old.IncidentChain != "" && old.IncidentTx != "" {
-		next.Acknowledged[old.IncidentChain+":"+strings.ToLower(old.IncidentTx)] = true
+		incidentTx := old.IncidentTx
+		if !strings.EqualFold(old.IncidentChain, "solana") {
+			incidentTx = strings.ToLower(incidentTx)
+		}
+		next.Acknowledged[old.IncidentChain+":"+incidentTx] = true
 	}
 	if err = m.storeSecurity(ctx, tx, next); err != nil {
 		return err

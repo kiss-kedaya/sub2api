@@ -13,7 +13,15 @@ type TransactionWallet interface {
 	HotAddresses(context.Context) (*HotAddress, error)
 }
 
+// SolanaSweepSigner is optionally implemented by TransactionWallet holders
+// that support offline multi-signer Solana sweep transactions (*wallet.Manager).
+type SolanaSweepSigner interface {
+	SignSolanaSweep(context.Context, SolanaSignRequest) (*SolanaSignResult, error)
+}
+
 type EVMSignRequest = wallet.EVMSignRequest
+type SolanaSignRequest = wallet.SolanaSignRequest
+type SolanaSignResult = wallet.SolanaSignResult
 type HotAddress = wallet.HotAddress
 type MnemonicExport = wallet.MnemonicExport
 

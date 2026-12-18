@@ -99,9 +99,16 @@ func (h *CryptoHandler) GetDepositAddresses(c *gin.Context) {
 		response.ErrorFrom(c, errCryptoDisabled)
 		return
 	}
+	activeChains := make([]string, 0, len(cfg.Chains))
+	for _, chain := range cfg.Chains {
+		if chain == cryptopay.ChainSolana && strings.TrimSpace(cfg.RPC[cryptopay.ChainSolana]) == "" {
+			continue
+		}
+		activeChains = append(activeChains, chain)
+	}
 	if h.addresses != nil {
 		families := make([]string, 0, 2)
-		for _, chain := range cfg.Chains {
+		for _, chain := range activeChains {
 			if chain == cryptopay.ChainSolana {
 				families = append(families, cryptopay.FamilySolana)
 				continue
@@ -117,10 +124,12 @@ func (h *CryptoHandler) GetDepositAddresses(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	// 只有真正会去扫的链才下发地址。当前 NormalizeConfig 只接受 EVM 链，扫描器
-	// 也会跳过非 EVM 链，所以 solana 地址转进去永远不会入账——宁可不给，免得
-	// 用户按这个地址转账后资金静默丢失。哪天扫描器支持了，这里会自动跟着开放。
-	c.JSON(http.StatusOK, gin.H{"data": buildDepositAddressResponse(cfg.Chains, assigned)})
+	if h.service != nil {
+		if solAddr := strings.TrimSpace(assigned[cryptopay.FamilySolana]); solAddr != "" {
+			h.service.MarkSolanaAddressHot(solAddr)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": buildDepositAddressResponse(activeChains, assigned)})
 }
 
 func buildDepositAddressResponse(chains []string, assigned map[string]string) gin.H {
@@ -158,7 +167,7 @@ func (h *CryptoHandler) AdminGetConfig(c *gin.Context) {
 	}
 	configured := make([]string, 0, len(cfg.RPC))
 	for chain, endpoints := range cfg.RPC {
-		if cryptopay.IsEVMChain(chain) && strings.TrimSpace(endpoints) != "" {
+		if cryptopay.KnownChain(chain) && strings.TrimSpace(endpoints) != "" {
 			configured = append(configured, chain)
 		}
 	}

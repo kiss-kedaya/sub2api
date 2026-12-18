@@ -144,6 +144,44 @@ func (p *Pool) Endpoints() []string {
 	return append([]string(nil), p.endpoints...)
 }
 
+// OrderedEndpoints returns eligible endpoints sorted by EWMA latency while
+// respecting cooldown windows. Returns an error if no endpoints are configured
+// or all endpoints are currently in hard cooldown.
+func (p *Pool) OrderedEndpoints() ([]string, error) {
+	p.mu.RLock()
+	endpoints := append([]string(nil), p.endpoints...)
+	p.mu.RUnlock()
+	if len(endpoints) == 0 {
+		return nil, fmt.Errorf("no rpc endpoints configured")
+	}
+	health := p.healthTracker()
+	candidates := health.eligible(endpoints)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+	}
+	return health.orderByLatency(candidates, p.next.Add(1)-1), nil
+}
+
+// CallSingle executes one JSON-RPC call against a specific endpoint using the
+// pool's SSRF-safe transport, pacing and timeouts without rotating or mutating
+// endpoint cooldown state. Callers own success/failure recording (used by
+// adaptive Solana getMultipleAccounts batch sizing).
+func (p *Pool) CallSingle(ctx context.Context, endpoint, method string, params any) (json.RawMessage, error) {
+	return p.callOne(ctx, endpoint, method, params)
+}
+
+// RecordEndpointSuccess marks endpoint healthy with the observed latency.
+func (p *Pool) RecordEndpointSuccess(endpoint string, latency time.Duration) {
+	health := p.healthTracker()
+	health.succeed(endpoint)
+	health.recordLatency(endpoint, latency)
+}
+
+// RecordEndpointFailure records an endpoint failure for cooldown backoff.
+func (p *Pool) RecordEndpointFailure(endpoint string, err error) {
+	p.healthTracker().fail(endpoint, err)
+}
+
 // MaxBlockNumber returns the highest head reported by any configured
 // endpoint. Confirmation checks must not stall because one node in the pool
 // lags behind the chain tip. Candidates are queried concurrently (bounded).

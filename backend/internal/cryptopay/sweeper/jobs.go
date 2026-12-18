@@ -222,19 +222,32 @@ func (e *Executor) loadUnfinished(ctx context.Context) ([]*sweepJob, error) {
 }
 
 func (e *Executor) createJob(ctx context.Context, entry PlanEntry) (*sweepJob, error) {
-	j := &sweepJob{PlanEntry: entry, Version: 1, Destination: e.config.HotWalletEVM,
+	j := &sweepJob{PlanEntry: entry, Version: 1, Destination: e.destinationForChain(entry.Chain),
 		Status: "planned", Confirmations: e.config.Confirmations[entry.Chain]}
 	// The lock covers planning and this reservation. The unique index is a
 	// second guard; legacy blockers are checked explicitly (no dedup of old rows).
-	err := e.queries().QueryRowContext(ctx, `INSERT INTO sweep_records
-		(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
-		 derivation_index, status, job_version, confirmations_required)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,'planned',1,$9
-		WHERE NOT EXISTS (SELECT 1 FROM sweep_records WHERE chain=$1
-		 AND lower(from_address)=lower($2) AND (`+reservedPredicate+`)) RETURNING id`,
-		entry.Chain, entry.Address, j.Destination, entry.Token, amountString(entry.RawAmount, entry.Decimals),
-		entry.RawAmount.String(), entry.Decimals, int64(entry.DerivationIndex),
-		strconv.FormatUint(j.Confirmations, 10)).Scan(&j.ID)
+	var err error
+	if isSolanaChain(entry.Chain) {
+		err = e.queries().QueryRowContext(ctx, `INSERT INTO sweep_records
+			(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
+			 derivation_index, status, job_version, confirmations_required)
+			SELECT $1,$2,$3,$4,$5,$6,$7,$8,'planned',1,$9
+			WHERE NOT EXISTS (SELECT 1 FROM sweep_records WHERE chain=$1
+			 AND from_address=$2 AND (`+reservedPredicate+`)) RETURNING id`,
+			entry.Chain, entry.Address, j.Destination, entry.Token, amountString(entry.RawAmount, entry.Decimals),
+			entry.RawAmount.String(), entry.Decimals, int64(entry.DerivationIndex),
+			strconv.FormatUint(j.Confirmations, 10)).Scan(&j.ID)
+	} else {
+		err = e.queries().QueryRowContext(ctx, `INSERT INTO sweep_records
+			(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
+			 derivation_index, status, job_version, confirmations_required)
+			SELECT $1,$2,$3,$4,$5,$6,$7,$8,'planned',1,$9
+			WHERE NOT EXISTS (SELECT 1 FROM sweep_records WHERE chain=$1
+			 AND lower(from_address)=lower($2) AND (`+reservedPredicate+`)) RETURNING id`,
+			entry.Chain, entry.Address, j.Destination, entry.Token, amountString(entry.RawAmount, entry.Decimals),
+			entry.RawAmount.String(), entry.Decimals, int64(entry.DerivationIndex),
+			strconv.FormatUint(j.Confirmations, 10)).Scan(&j.ID)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// The guard matched: another job still reserves this address. Returning
 		// a persistence error here made Run treat back-pressure as a broken
@@ -306,10 +319,18 @@ func (e *Executor) saveJob(ctx context.Context, j *sweepJob) error {
 
 func (e *Executor) addressBusy(ctx context.Context, j *sweepJob) (bool, error) {
 	var busy bool
-	err := e.queries().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sweep_records
-		WHERE chain=$1 AND lower(from_address)=lower($2) AND id<>$3
-		AND (`+reservedPredicate+`) AND
-		(gas_tx_hash<>'' OR sweep_tx_hash<>'' OR status='manual_review'))`, j.Chain, j.Address, j.ID).Scan(&busy)
+	var err error
+	if isSolanaChain(j.Chain) {
+		err = e.queries().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sweep_records
+			WHERE chain=$1 AND from_address=$2 AND id<>$3
+			AND (`+reservedPredicate+`) AND
+			(gas_tx_hash<>'' OR sweep_tx_hash<>'' OR status='manual_review'))`, j.Chain, j.Address, j.ID).Scan(&busy)
+	} else {
+		err = e.queries().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sweep_records
+			WHERE chain=$1 AND lower(from_address)=lower($2) AND id<>$3
+			AND (`+reservedPredicate+`) AND
+			(gas_tx_hash<>'' OR sweep_tx_hash<>'' OR status='manual_review'))`, j.Chain, j.Address, j.ID).Scan(&busy)
+	}
 	return busy, err
 }
 

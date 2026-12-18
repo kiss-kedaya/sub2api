@@ -88,6 +88,8 @@ func SymbolForChain(chain string) (string, bool) {
 		return "ETHUSDT", true
 	case "bsc":
 		return "BNBUSDT", true
+	case "solana":
+		return "SOLUSDT", true
 	}
 	return "", false
 }

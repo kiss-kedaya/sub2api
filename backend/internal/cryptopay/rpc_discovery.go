@@ -177,7 +177,7 @@ func poolsForConfig(cfg CryptoConfig, previous map[string]*rpc.Pool) map[string]
 	// Removed chains with configured nodes can still have signed jobs that
 	// require receipt reconciliation; they never receive new deposit work.
 	for chain, endpoints := range cfg.RPC {
-		if IsEVMChain(chain) && strings.TrimSpace(endpoints) != "" {
+		if KnownChain(chain) && strings.TrimSpace(endpoints) != "" {
 			chains[chain] = struct{}{}
 		}
 	}
@@ -230,6 +230,9 @@ func (s *Service) refreshAutomaticRPC(ctx context.Context) {
 	for _, chain := range chains {
 		if ctx.Err() != nil {
 			return
+		}
+		if !IsEVMChain(chain) {
+			continue
 		}
 		s.mu.RLock()
 		pool := s.pools[chain]

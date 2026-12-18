@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
@@ -63,11 +62,8 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 				reason = "Payment operation failed; reconcile transaction status before retrying"
 			}
 			chain := "未知链"
-			for _, known := range evmChains {
-				if entry.Chain == known {
-					chain = chainDisplayName(known)
-					break
-				}
+			if KnownChain(entry.Chain) {
+				chain = chainDisplayName(entry.Chain)
 			}
 			identity := fmt.Sprintf("job:%d", entry.JobID)
 			task := "未创建持久任务"
@@ -75,7 +71,7 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 				task = fmt.Sprintf("#%d", entry.JobID)
 			} else {
 				// Hash local identity only; none of these fields enter Bark.
-				identity = "unreserved:" + entry.Chain + ":" + strings.ToLower(entry.Address) + ":" + strings.ToLower(entry.Token)
+				identity = "unreserved:" + entry.Chain + ":" + NormalizeAddress(entry.Chain, entry.Address) + ":" + NormalizeToken(entry.Chain, entry.Token)
 			}
 			fingerprint := alertDigest(entry.Status + ":" + reason)
 			// Step and category are the sweeper's fixed words, never node text. The

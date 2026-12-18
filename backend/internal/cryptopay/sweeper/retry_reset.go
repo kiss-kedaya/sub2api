@@ -29,8 +29,8 @@ func (e *Executor) ResetRetryableFailures(ctx context.Context, limit int) (int, 
 			  AND NOT EXISTS (
 				SELECT 1 FROM sweep_records a
 				WHERE a.chain=f.chain
-				  AND lower(a.from_address)=lower(f.from_address)
-				  AND lower(a.token)=lower(f.token)
+				  AND ((a.chain <> 'solana' AND lower(a.from_address)=lower(f.from_address) AND lower(a.token)=lower(f.token))
+				       OR (a.chain = 'solana' AND a.from_address=f.from_address AND a.token=f.token))
 				  AND a.status NOT IN ('swept','failed')
 			  )
 			ORDER BY f.updated_at ASC

@@ -123,8 +123,22 @@ func EvaluateSweepGate(in SweepGateInput) SweepGate {
 // needs to render, and "wallet_unavailable" is the honest answer.
 func (s *Service) SweepGate(ctx context.Context) (*SweepGate, error) {
 	cfg := s.Config()
+	destConfigured := strings.TrimSpace(cfg.HotWalletEVM) != ""
+	if !destConfigured {
+		hasEVM, hasSolana := false, false
+		for _, ch := range cfg.Chains {
+			if IsEVMChain(ch) {
+				hasEVM = true
+			} else if ch == ChainSolana {
+				hasSolana = true
+			}
+		}
+		if !hasEVM && hasSolana {
+			destConfigured = strings.TrimSpace(cfg.HotWalletSolana) != ""
+		}
+	}
 	gate := &SweepGate{
-		DestinationConfigured: strings.TrimSpace(cfg.HotWalletEVM) != "",
+		DestinationConfigured: destConfigured,
 		DestinationLocked:     cfg.SweepDestinationLock.Active(),
 	}
 	in := SweepGateInput{

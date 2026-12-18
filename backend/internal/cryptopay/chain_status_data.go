@@ -62,11 +62,11 @@ func (s *Service) chainPlans() []chainPlan {
 		})
 	}
 	for _, chain := range chains {
-		if IsEVMChain(chain) && !seen[chain] {
+		if KnownChain(chain) && !seen[chain] {
 			add(chain, true)
 		}
 	}
-	for _, chain := range evmChains {
+	for _, chain := range append(slices.Clone(evmChains), ChainSolana) {
 		if !seen[chain] && len(chainEndpoints(pools, rpcCfg, chain)) > 0 {
 			add(chain, false)
 		}

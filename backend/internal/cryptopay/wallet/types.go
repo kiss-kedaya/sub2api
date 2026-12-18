@@ -42,6 +42,28 @@ type EVMSignRequest struct {
 	GasLimit  uint64  `json:"gas_limit"`
 }
 
+// SolanaSignRequest is the offline multi-signer sweep contract for Solana.
+// The Vault Hot Wallet (m.hot.SolanaKey(0)) is always the feePayer while the
+// HD deposit key (m.deposit.SolanaKey(Index)) authorizes the transfer.
+type SolanaSignRequest struct {
+	Index           uint32 `json:"index"`
+	Token           string `json:"token"` // "native" for SOL or Base58 SPL mint
+	Decimals        uint8  `json:"decimals"`
+	To              string `json:"to"`               // must match m.solanaDestination verbatim
+	Amount          uint64 `json:"amount"`           // lamports or raw SPL units (> 0)
+	RecentBlockhash string `json:"recent_blockhash"` // Base58 recent blockhash
+	CreateDestATA   bool   `json:"create_dest_ata,omitempty"`
+	CloseSourceATA  bool   `json:"close_source_ata,omitempty"`
+}
+
+// SolanaSignResult is the signed offline Solana sweep transaction and metadata.
+type SolanaSignResult struct {
+	SignedTxBase64 string `json:"signed_tx_base64"`
+	Signature      string `json:"signature"`
+	FeePayer       string `json:"fee_payer"`
+	From           string `json:"from"`
+}
+
 // MnemonicExport is plaintext for this explicit authenticated response only.
 type MnemonicExport struct {
 	DepositMnemonic string `json:"deposit_mnemonic"`

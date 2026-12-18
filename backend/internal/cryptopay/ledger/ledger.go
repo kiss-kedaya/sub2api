@@ -272,9 +272,8 @@ func (l *Ledger) process(ctx context.Context, t scanner.Transfer, decimals int, 
 	if err := mode.CheckWritable(); err != nil {
 		return false, err
 	}
-	// EVM hashes are bytes, not case-sensitive text. The DB unique key and
-	// fulfillment identity must use the same canonical representation.
-	t.TxHash = strings.ToLower(t.TxHash)
+	// EVM hashes are case-insensitive hex; Solana signatures are case-sensitive Base58.
+	t.TxHash = normalizeTxHash(t.Chain, t.TxHash)
 	if t.Amount == nil || t.Amount.Sign() <= 0 {
 		return false, nil
 	}
@@ -723,7 +722,7 @@ func (l *Ledger) ProcessPending(ctx context.Context, t scanner.Transfer, decimal
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
-	t.TxHash = strings.ToLower(t.TxHash)
+	t.TxHash = normalizeTxHash(t.Chain, t.TxHash)
 	if t.Amount == nil || t.Amount.Sign() <= 0 {
 		return nil
 	}

@@ -409,7 +409,7 @@ func depositReasonText(reason string, minAmount, maxAmount float64) string {
 // sweeper use (watchedTokens), with no fallback for unlisted contracts.
 func watchedTokenDecimals(chain, contract string) (int, bool) {
 	for _, token := range watchedTokens[chain] {
-		if strings.EqualFold(token.Contract, contract) {
+		if EqualToken(chain, token.Contract, contract) {
 			return token.Decimals, true
 		}
 	}

@@ -249,16 +249,24 @@ func (r *Repo) ListByUser(ctx context.Context, userID int64) ([]Assignment, erro
 }
 
 // LookupByAddress maps an on-chain address back to its owner. chain selects
-// the family; EVM comparisons are case-insensitive.
+// the family; EVM comparisons are case-insensitive while Solana Base58 is exact.
 func (r *Repo) LookupByAddress(ctx context.Context, chain, address string) (*Assignment, error) {
 	family, err := FamilyForChain(chain)
 	if err != nil {
 		return nil, err
 	}
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, user_id, chain, address, derivation_index, status
-		   FROM deposit_addresses
-		  WHERE chain = $1 AND lower(address) = lower($2)`, family, address)
+	var row *sql.Row
+	if family == FamilySolana {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT id, user_id, chain, address, derivation_index, status
+			   FROM deposit_addresses
+			  WHERE chain = $1 AND address = $2`, family, strings.TrimSpace(address))
+	} else {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT id, user_id, chain, address, derivation_index, status
+			   FROM deposit_addresses
+			  WHERE chain = $1 AND lower(address) = lower($2)`, family, address)
+	}
 	var a Assignment
 	err = row.Scan(&a.ID, &a.UserID, &a.Family, &a.Address, &a.DerivationIndex, &a.Status)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -322,10 +330,18 @@ func (r *Repo) CountAssignments(ctx context.Context) (total, active int64, err e
 // disabled) first, then the unassigned pool. Returns nil when the address
 // does not belong to us.
 func (r *Repo) LookupByFamily(ctx context.Context, family, address string) (*Assignment, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, user_id, chain, address, derivation_index, status
-		   FROM deposit_addresses
-		  WHERE chain = $1 AND lower(address) = lower($2)`, family, address)
+	var row *sql.Row
+	if family == FamilySolana {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT id, user_id, chain, address, derivation_index, status
+			   FROM deposit_addresses
+			  WHERE chain = $1 AND address = $2`, family, strings.TrimSpace(address))
+	} else {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT id, user_id, chain, address, derivation_index, status
+			   FROM deposit_addresses
+			  WHERE chain = $1 AND lower(address) = lower($2)`, family, address)
+	}
 	var a Assignment
 	err := row.Scan(&a.ID, &a.UserID, &a.Family, &a.Address, &a.DerivationIndex, &a.Status)
 	if err == nil {
@@ -337,9 +353,15 @@ func (r *Repo) LookupByFamily(ctx context.Context, family, address string) (*Ass
 	// Unassigned pool address: ours, no owner yet.
 	var poolID int64
 	var poolStatus string
-	err = r.db.QueryRowContext(ctx,
-		`SELECT id, status FROM crypto_address_pool
-		  WHERE chain_family = $1 AND lower(address) = lower($2)`, family, address).Scan(&poolID, &poolStatus)
+	if family == FamilySolana {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT id, status FROM crypto_address_pool
+			  WHERE chain_family = $1 AND address = $2`, family, strings.TrimSpace(address)).Scan(&poolID, &poolStatus)
+	} else {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT id, status FROM crypto_address_pool
+			  WHERE chain_family = $1 AND lower(address) = lower($2)`, family, address).Scan(&poolID, &poolStatus)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -416,12 +438,14 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 		        SELECT to_address, SUM(amount) AS credited, COUNT(*) AS cnt
 		          FROM deposit_transactions WHERE status = 'credited'
 		         GROUP BY to_address
-		  ) d ON lower(d.to_address) = lower(a.address)
+		  ) d ON ((a.chain = 'evm' AND lower(d.to_address) = lower(a.address))
+		          OR (a.chain = 'solana' AND d.to_address = a.address))
 		  LEFT JOIN (
 		        SELECT from_address, SUM(amount) AS swept
 		          FROM sweep_records WHERE status = 'swept'
 		         GROUP BY from_address
-		  ) s ON lower(s.from_address) = lower(a.address)` + where +
+		  ) s ON ((a.chain = 'evm' AND lower(s.from_address) = lower(a.address))
+		          OR (a.chain = 'solana' AND s.from_address = a.address))` + where +
 		orderByClause(sortBy, sortDir) +
 		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
@@ -481,12 +505,14 @@ func (r *Repo) AdminSummary(ctx context.Context, userID int64, family string) (*
 		        SELECT to_address, SUM(amount) AS credited, COUNT(*) AS cnt
 		          FROM deposit_transactions WHERE status = 'credited'
 		         GROUP BY to_address
-		  ) d ON lower(d.to_address) = lower(a.address)
+		  ) d ON ((a.chain = 'evm' AND lower(d.to_address) = lower(a.address))
+		          OR (a.chain = 'solana' AND d.to_address = a.address))
 		  LEFT JOIN (
 		        SELECT from_address, SUM(amount) AS swept
 		          FROM sweep_records WHERE status = 'swept'
 		         GROUP BY from_address
-		  ) s ON lower(s.from_address) = lower(a.address)`+where, args...).
+		  ) s ON ((a.chain = 'evm' AND lower(s.from_address) = lower(a.address))
+		          OR (a.chain = 'solana' AND s.from_address = a.address))`+where, args...).
 		Scan(&out.AddressCount, &out.DepositCount, &out.CreditedTotal, &out.SweptTotal)
 	if err != nil {
 		return nil, fmt.Errorf("address summary: %w", err)

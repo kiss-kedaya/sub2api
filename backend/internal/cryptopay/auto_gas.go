@@ -36,8 +36,8 @@ type autoGasItem struct {
 
 func autoGasKey(chain, address, token string) string {
 	return strings.ToLower(strings.TrimSpace(chain)) + "|" +
-		strings.ToLower(strings.TrimSpace(address)) + "|" +
-		strings.ToLower(strings.TrimSpace(token))
+		NormalizeAddress(chain, address) + "|" +
+		NormalizeToken(chain, token)
 }
 
 type autoGasBalanceReader interface {
@@ -110,9 +110,10 @@ func (d *autoGasDispatcher) Stop() {
 }
 
 // Enqueue schedules a non-blocking, deduplicated gas pre-top-up check for a
-// credited non-native deposit. Deposit scanning never waits on this call.
+// credited non-native EVM deposit. Solana sweeps use the Vault Hot Wallet as
+// feePayer so child deposit addresses never need gas top-ups.
 func (d *autoGasDispatcher) Enqueue(t scanner.Transfer, decimals int, userID int64) bool {
-	if d == nil || userID <= 0 || t.Token == scanner.NativeToken || strings.TrimSpace(t.Token) == "" {
+	if d == nil || userID <= 0 || t.Token == scanner.NativeToken || strings.TrimSpace(t.Token) == "" || !IsEVMChain(strings.ToLower(strings.TrimSpace(t.Chain))) {
 		return false
 	}
 	key := autoGasKey(t.Chain, t.To, t.Token)

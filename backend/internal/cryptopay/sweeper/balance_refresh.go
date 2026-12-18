@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 )
@@ -25,7 +24,7 @@ func (e *Executor) refreshUnsignedAmount(ctx context.Context, job *sweepJob) err
 		return err
 	}
 	if balance == nil || balance.Chain != job.Chain ||
-		!strings.EqualFold(balance.Address, job.Address) || !strings.EqualFold(balance.Token, job.Token) ||
+		!equalSweepAddress(job.Chain, balance.Address, job.Address) || !equalSweepToken(job.Chain, balance.Token, job.Token) ||
 		balance.Decimals != job.Decimals || balance.DerivationIndex != job.DerivationIndex ||
 		balance.Raw == nil || balance.Raw.Sign() <= 0 || balance.Raw.BitLen() > 256 {
 		return fmt.Errorf("%w: current credited balance or assignment is no longer valid", errStaleSweepPlan)

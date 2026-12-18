@@ -153,9 +153,16 @@ func TestNormalizeConfigSupportsAllRequestedNetworks(t *testing.T) {
 	}
 }
 
-func TestNormalizeConfigKeepsSolanaDepositsDisabled(t *testing.T) {
-	if _, err := NormalizeConfig(CryptoConfig{Enabled: true, Chains: []string{ChainSolana}}); err == nil {
-		t.Fatal("Solana deposits remain unavailable")
+func TestNormalizeConfigAcceptsSolanaAndRejectsUnknownChain(t *testing.T) {
+	cfg, err := NormalizeConfig(CryptoConfig{Enabled: true, Chains: []string{ChainSolana}})
+	if err != nil {
+		t.Fatalf("Solana deposits must be accepted: %v", err)
+	}
+	if len(cfg.Chains) != 1 || cfg.Chains[0] != ChainSolana {
+		t.Fatalf("unexpected chains: %v", cfg.Chains)
+	}
+	if _, err := NormalizeConfig(CryptoConfig{Enabled: true, Chains: []string{"tron"}}); err == nil {
+		t.Fatal("unsupported chain must remain rejected")
 	}
 }
 

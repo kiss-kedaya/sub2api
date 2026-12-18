@@ -209,10 +209,12 @@ func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 		// run: the operator's native budget cannot pay for one transfer at the
 		// chain's minimum gas price. That is a configuration fact, not a quote
 		// that moves, so report it once and leave the balances pending.
-		if err := GasBudgetCoversGasFloor(p.config, chain); err != nil {
-			slog.Error("[cryptopay] sweep planning skipped: chain cannot fund a transfer at the gas price floor",
-				"chain", chain, "error", err.Error())
-			continue
+		if !isSolanaChain(chain) {
+			if err := GasBudgetCoversGasFloor(p.config, chain); err != nil {
+				slog.Error("[cryptopay] sweep planning skipped: chain cannot fund a transfer at the gas price floor",
+					"chain", chain, "error", err.Error())
+				continue
+			}
 		}
 		chains = append(chains, chain)
 	}
@@ -266,9 +268,11 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 	// burns the public RPC budget and is what made whole runs fail with
 	// "all rpc endpoints failed". A failed quote is not retried per address.
 	var gasPrice *big.Int
-	if pool := p.pools[chain]; pool != nil {
-		if quote, err := pool.GasPrice(ctx); err == nil {
-			gasPrice = quote
+	if !isSolanaChain(chain) {
+		if pool := p.pools[chain]; pool != nil {
+			if quote, err := pool.GasPrice(ctx); err == nil {
+				gasPrice = quote
+			}
 		}
 	}
 	var entries []PlanEntry
@@ -281,11 +285,10 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 		if amountDecimal < minAmount {
 			continue
 		}
-		if isNativeToken(balance.Token) {
-			// A native sweep must leave the fee behind, so anything at or
-			// below that reserve cannot be swept at all. Planning it would
-			// create a job that defers forever (and, with a zero minimum,
-			// one per run).
+		if isNativeToken(balance.Token) && !isSolanaChain(chain) {
+			// A native EVM sweep must leave the fee behind, so anything at or
+			// below that reserve cannot be swept at all. Solana uses Vault Hot
+			// Wallet as feePayer so native SOL sweeps cleanly to 0 lamports.
 			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserve(gasPrice)) <= 0 {
 				continue
 			}
