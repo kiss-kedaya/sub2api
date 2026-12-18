@@ -118,7 +118,7 @@ func TestListModelAvailabilityCandidates_CacheExpiresAfterTTL(t *testing.T) {
 	mock.ExpectQuery("model availability candidates").
 		WillReturnRows(addOAuthCandidateRow(modelAvailabilityCandidateRow()))
 	rows := modelAvailabilityCandidateRow()
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
