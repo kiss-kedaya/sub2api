@@ -216,7 +216,7 @@ const updatedClock = computed(() => {
 
 const CHAIN_NAMES: Record<string, string> = {
   bsc: 'BSC', ethereum: 'Ethereum', polygon: 'Polygon', plasma: 'Plasma',
-  arbitrum: 'Arbitrum', base: 'Base', xlayer: 'X Layer'
+  arbitrum: 'Arbitrum', base: 'Base', xlayer: 'X Layer', solana: 'Solana'
 }
 const chainName = (chain: string) => CHAIN_NAMES[chain] ?? chain.toUpperCase()
 const fmt = (n: number) => n.toLocaleString('en-US')

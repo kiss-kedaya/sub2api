@@ -16,7 +16,7 @@ export function explorerTxURL(chain: string, txHash: string): string {
   const base = explorerBases[chain]
   if (!base) return ''
   const valid = chain === 'solana'
-    ? /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(txHash)
+    ? /^[1-9A-HJ-NP-Za-km-z]{64,96}$/.test(txHash)
     : /^0x[0-9a-fA-F]{64}$/.test(txHash)
   return valid ? base + txHash : ''
 }

@@ -74,10 +74,26 @@ describe('Gas wallet funding (read-only address and local QR)', () => {
     expect(mocks.getAddress).not.toHaveBeenCalled()
     expect(mocks.getStatus).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="crypto-gas-qr"]').exists()).toBe(false)
-    await wrapper.setProps({ available: true, chains: ['solana'] })
+    await wrapper.setProps({ available: true, chains: ['unsupported-chain'] })
     await flushPromises()
     expect(mocks.getAddress).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('admin.crypto.gasFundingNoNetworks')
+  })
+
+  it('displays the case-sensitive Base58 Solana Vault Hot Wallet address, QR, and SOL balance', async () => {
+    const solanaGasAddress = 'So1anaDemoHotWa11etAddr111111111111111111111'
+    mocks.getAddress.mockResolvedValue({ index: 0, evm: gasAddress, solana: solanaGasAddress })
+    mocks.getStatus.mockResolvedValue([
+      { address: solanaGasAddress.toLowerCase(), chain: 'solana', balance: '999', symbol: 'SOL', enough: true },
+      { address: solanaGasAddress, chain: 'solana', balance: '0.15', symbol: 'SOL', enough: true },
+    ])
+    const wrapper = await render({ available: true, chains: ['solana'], revision: 0 })
+    expect(wrapper.get('[data-testid="crypto-gas-address"]').text()).toBe(solanaGasAddress)
+    expect(wrapper.text()).toContain('0.15 SOL')
+    expect(wrapper.text()).not.toContain('999')
+    expect(mocks.qr).toHaveBeenCalledWith(solanaGasAddress, { type: 'image/png', width: 184, margin: 2 })
+    await wrapper.get('[data-testid="crypto-gas-copy"]').trigger('click')
+    expect(mocks.copy).toHaveBeenCalledWith(solanaGasAddress)
   })
 
   it('rejects invalid or zero addresses instead of generating an unsafe funding QR', async () => {
