@@ -251,7 +251,7 @@ func (s *PricingIntegrityService) PreviewBillingResolution(ctx context.Context, 
 		}
 		account = acct
 		if accountMappedModel == "" && account != nil {
-			if mapped := strings.TrimSpace(account.GetMappedModel(forwardModel)); mapped != "" {
+			if mapped := strings.TrimSpace(account.mappedModelForRequest(forwardModel)); mapped != "" {
 				accountMappedModel = mapped
 			}
 		}

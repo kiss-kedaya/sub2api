@@ -302,3 +302,94 @@ func TestOpenAIGatewayService_Forward_InvalidEncryptedContentFinalErrorIsRequest
 	require.ErrorIs(t, err, ErrOpenAIInvalidEncryptedContent,
 		"the exhausted invalid_encrypted_content failure must be marked request-scoped")
 }
+
+func TestOpenAIGatewayService_Forward_TwoStageMultiItemInvalidEncryptedContentRecovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	multiBody := `{"model":"gpt-5.4","stream":false,"input":[` +
+		`{"type":"compaction","id":"cmp_bad_1","encrypted_content":"BAD_CMP_1"},` +
+		`{"type":"reasoning","id":"rs_bad_2","encrypted_content":"BAD_RS_2","summary":[{"type":"summary_text","text":"keep"}]},` +
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}` +
+		`]}`
+
+	t.Run("HTTP non-WSv2 targeted strip then full-strip fallback poisons all remaining hashes", func(t *testing.T) {
+		svc, upstream, c := newEncryptedContentRetryService(t,
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_encrypted_content","type":"invalid_request_error","message":"The encrypted content for item cmp_bad_1 could not be verified."}}`)),
+			},
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_encrypted_content","type":"invalid_request_error","message":"The encrypted content for item rs_bad_2 could not be verified."}}`)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"resp_multi_ok","usage":{"input_tokens":1,"output_tokens":2}}`)),
+			},
+		)
+		svc.openaiWSStateStore = NewOpenAIWSStateStore(nil)
+
+		result, err := svc.Forward(context.Background(), c, newEncryptedContentRecoveryAccount(24), []byte(multiBody))
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Len(t, upstream.bodies, 3, "stage 1 strips cmp_bad_1, stage 2 strips remaining encrypted items")
+
+		// Attempt 2: only cmp_bad_1 stripped; rs_bad_2 encrypted_content is still preserved.
+		require.False(t, gjson.GetBytes(upstream.bodies[1], `input.#(id=="cmp_bad_1")`).Exists())
+		require.Equal(t, "BAD_RS_2", gjson.GetBytes(upstream.bodies[1], `input.#(id=="rs_bad_2").encrypted_content`).String())
+
+		// Attempt 3: full-strip fallback strips rs_bad_2 encrypted_content while preserving plaintext/summary.
+		require.False(t, gjson.GetBytes(upstream.bodies[2], `input.#(id=="cmp_bad_1")`).Exists())
+		require.False(t, gjson.GetBytes(upstream.bodies[2], `input.#(id=="rs_bad_2").encrypted_content`).Exists())
+		require.Equal(t, "hello", gjson.GetBytes(upstream.bodies[2], `input.#(type=="message").content.0.text`).String())
+
+		// Session lineage must have poisoned BOTH BAD_CMP_1 and BAD_RS_2 hashes.
+		sessHash := svc.GenerateSessionHash(c, []byte(multiBody))
+		digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_CMP_1"))
+		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_RS_2"))
+	})
+
+	t.Run("Passthrough targeted strip then full-strip fallback poisons all remaining hashes", func(t *testing.T) {
+		svc, upstream, c := newEncryptedContentRetryService(t,
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_encrypted_content","type":"invalid_request_error","message":"The encrypted content for item cmp_bad_1 could not be verified."}}`)),
+			},
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_encrypted_content","type":"invalid_request_error","message":"The encrypted content for item rs_bad_2 could not be verified."}}`)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"resp_pt_multi_ok","usage":{"input_tokens":1,"output_tokens":2}}`)),
+			},
+		)
+		svc.openaiWSStateStore = NewOpenAIWSStateStore(nil)
+		ptAcc := newEncryptedContentRecoveryAccount(25)
+		ptAcc.Extra["openai_passthrough"] = true
+
+		result, err := svc.Forward(context.Background(), c, ptAcc, []byte(multiBody))
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Len(t, upstream.bodies, 3)
+
+		// Attempt 2: only cmp_bad_1 removed; rs_bad_2 preserved.
+		require.False(t, gjson.GetBytes(upstream.bodies[1], `input.#(id=="cmp_bad_1")`).Exists())
+		require.Equal(t, "BAD_RS_2", gjson.GetBytes(upstream.bodies[1], `input.#(id=="rs_bad_2").encrypted_content`).String())
+
+		// Attempt 3: full-strip drops rs_bad_2 and preserves user message.
+		require.False(t, gjson.GetBytes(upstream.bodies[2], `input.#(id=="rs_bad_2")`).Exists())
+		require.Equal(t, "hello", gjson.GetBytes(upstream.bodies[2], `input.#(type=="message").content.0.text`).String())
+
+		sessHash := svc.GenerateSessionHash(c, []byte(multiBody))
+		digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_CMP_1"))
+		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_RS_2"))
+	})
+}

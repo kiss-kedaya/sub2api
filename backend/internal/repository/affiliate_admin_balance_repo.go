@@ -24,11 +24,93 @@ const (
 	adminBalanceRebateAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('admin_balance_rebate:' || $1::text, 0))`
 
 	subsiteOwnerExternalPaymentCashSQL = `
-SELECT COALESCE(SUM(GREATEST(po.amount - COALESCE(po.refund_amount, 0), 0)), 0)::text
+SELECT COALESCE(SUM(
+    CASE
+        WHEN po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED') THEN
+            GREATEST(po.amount - COALESCE(po.refund_amount, 0), 0)
+        WHEN po.status = 'REFUND_FAILED' THEN
+            CASE
+                WHEN COALESCE(failed_audit.provider_failed, FALSE) THEN
+                    GREATEST(po.amount - COALESCE(refund_audit.settled_refunded, 0), 0)
+                ELSE 0
+            END
+        WHEN po.status IN ('REFUND_REQUESTED', 'REFUND_PENDING') THEN
+            GREATEST(
+                po.amount
+                - COALESCE(refund_audit.settled_refunded, 0)
+                - CASE
+                    WHEN po.status = 'REFUND_PENDING' THEN
+                        CASE
+                            WHEN COALESCE(po.refund_amount, 0) > 0 THEN po.refund_amount
+                            ELSE po.amount
+                        END
+                    WHEN GREATEST(
+                        COALESCE(po.refund_amount, 0),
+                        COALESCE(req_audit.requested_hold, 0)
+                    ) > 0
+                    THEN GREATEST(
+                        COALESCE(po.refund_amount, 0),
+                        COALESCE(req_audit.requested_hold, 0)
+                    )
+                    ELSE po.amount
+                  END,
+                0
+            )
+        ELSE 0
+    END
+), 0)::text
 FROM payment_orders po
+LEFT JOIN LATERAL (
+    SELECT GREATEST(
+        COALESCE(SUM(CASE
+            WHEN pal.action = 'REFUND_SUCCESS' OR pal.action LIKE 'REFUND_SUCCESS\_%' ESCAPE '\'
+            THEN COALESCE(substring(pal.detail FROM '"refundAmount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0)
+            ELSE 0
+        END), 0),
+        COALESCE(MAX(CASE
+            WHEN pal.action = 'REFUND_SUCCESS' OR pal.action LIKE 'REFUND_SUCCESS\_%' ESCAPE '\'
+            THEN COALESCE(substring(pal.detail FROM '"cumulativeRefundAmount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0)
+            ELSE 0
+        END), 0),
+        COALESCE(MAX(CASE
+            WHEN pal.action IN ('REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED', 'REFUND_ROLLBACK_FAILED')
+              OR pal.action LIKE 'REFUND_REQUESTED\_%' ESCAPE '\'
+              OR pal.action LIKE 'REFUND_PENDING\_%' ESCAPE '\'
+              OR pal.action LIKE 'REFUND_FAILED\_%' ESCAPE '\'
+              OR pal.action LIKE 'REFUND_ROLLBACK_FAILED\_%' ESCAPE '\'
+            THEN COALESCE(substring(pal.detail FROM '"priorRefundedAmount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0)
+            ELSE 0
+        END), 0)
+    ) AS settled_refunded
+    FROM payment_audit_logs pal
+    WHERE po.status IN ('REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED')
+      AND pal.order_id = po.id::text
+) refund_audit ON TRUE
+LEFT JOIN LATERAL (
+    SELECT (pal.detail ~ '"providerFailed"[[:space:]]*:[[:space:]]*true') AS provider_failed
+    FROM payment_audit_logs pal
+    WHERE po.status = 'REFUND_FAILED'
+      AND pal.order_id = po.id::text
+      AND (pal.action = 'REFUND_FAILED' OR pal.action LIKE 'REFUND_FAILED\_%' ESCAPE '\')
+    ORDER BY pal.id DESC
+    LIMIT 1
+) failed_audit ON TRUE
+LEFT JOIN LATERAL (
+    SELECT GREATEST(
+        COALESCE(substring(pal.detail FROM '"heldBalanceAmount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0),
+        COALESCE(substring(pal.detail FROM '"requestedAmount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0),
+        COALESCE(substring(pal.detail FROM '"amount"[[:space:]]*:[[:space:]]*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')::numeric, 0)
+    ) AS requested_hold
+    FROM payment_audit_logs pal
+    WHERE po.status = 'REFUND_REQUESTED'
+      AND pal.order_id = po.id::text
+      AND (pal.action = 'REFUND_REQUESTED' OR pal.action LIKE 'REFUND_REQUESTED\_%' ESCAPE '\')
+    ORDER BY pal.id DESC
+    LIMIT 1
+) req_audit ON TRUE
 WHERE po.user_id = $1
   AND po.order_type = 'balance'
-  AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED')
+  AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_PENDING', 'REFUND_FAILED')
   AND NOT EXISTS (
       SELECT 1
       FROM deposit_transactions d

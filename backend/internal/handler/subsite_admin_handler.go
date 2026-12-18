@@ -1733,6 +1733,7 @@ func (h *SubsiteAdminHandler) UpdateUserStatus(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(userID)
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.status.update", "user", strconv.FormatInt(userID, 10), map[string]any{
 		"status": updated.Status,
 		"reason": req.Reason,
@@ -1764,6 +1765,7 @@ func (h *SubsiteAdminHandler) UpdateUserBalanceDisabled(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(userID)
 	response.Success(c, toSubsiteUserDTO(*updated))
 }
 
@@ -1787,6 +1789,20 @@ func (h *SubsiteAdminHandler) DisableUserAndReclaim(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	InvalidateCurrentUserCacheForUser(userID)
+	if res.OwnerRefunded > 0 || res.DebtOffset > 0 || res.RebateReversed > 0 {
+		InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
+	}
+	for _, delta := range res.OnlineRebateBalanceDeltas {
+		if delta.UserID > 0 {
+			InvalidateCurrentUserCacheForUser(delta.UserID)
+		}
+	}
+	for _, inviterID := range res.ReplayAffectedInviterIDs {
+		if inviterID > 0 {
+			InvalidateCurrentUserCacheForUser(inviterID)
+		}
 	}
 	payload := gin.H{
 		"user_id":              res.UserID,
@@ -1837,6 +1853,7 @@ func (h *SubsiteAdminHandler) UpdateUserAllowedGroups(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(userID)
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.allowed_groups.update", "user", strconv.FormatInt(userID, 10), map[string]any{
 		"restricted":     req.AllowedGroups != nil,
 		"allowed_groups": updated.AllowedGroups,
@@ -2287,6 +2304,7 @@ func (h *SubsiteAdminHandler) ClawbackUserBonus(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(userID)
 	response.Success(c, res)
 }
 
@@ -2310,6 +2328,20 @@ func (h *SubsiteAdminHandler) ClawbackUserBalance(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	InvalidateCurrentUserCacheForUser(userID)
+	if res.OwnerRefunded > 0 || res.DebtOffset > 0 || res.RebateReversed > 0 {
+		InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
+	}
+	for _, delta := range res.OnlineRebateBalanceDeltas {
+		if delta.UserID > 0 {
+			InvalidateCurrentUserCacheForUser(delta.UserID)
+		}
+	}
+	for _, inviterID := range res.ReplayAffectedInviterIDs {
+		if inviterID > 0 {
+			InvalidateCurrentUserCacheForUser(inviterID)
+		}
 	}
 	response.Success(c, res)
 }
@@ -2378,6 +2410,7 @@ func (h *SubsiteAdminHandler) TransferCommissionToBalance(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.commission.transfer_to_balance", "wallet", strconv.FormatInt(subsite.ID, 10), map[string]any{
 		"transferred_amount":   res.TransferredAmount,
 		"available_commission": res.AvailableCommission,
@@ -2484,6 +2517,7 @@ func (h *SubsiteAdminHandler) CreateRedeemCodes(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
 	// NEVER log plaintext redeem codes into audit logs!
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.redeem_codes.create", "redeem_code", strconv.FormatInt(subsite.ID, 10), map[string]any{
 		"count":          len(res.Codes),
@@ -2533,6 +2567,7 @@ func (h *SubsiteAdminHandler) RevokeRedeemCode(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.redeem_codes.revoke", "redeem_code", strconv.FormatInt(codeID, 10), map[string]any{
 		"refunded_amount": refunded,
 		"refund_target":   refundTarget,
@@ -2698,6 +2733,8 @@ func (h *SubsiteAdminHandler) CreateBalanceTransfer(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	InvalidateCurrentUserCacheForUser(res.UserID)
+	InvalidateCurrentUserCacheForUser(subsite.OwnerUserID)
 	userEmail := strings.TrimSpace(res.UserEmail)
 	if userEmail == "" {
 		userEmail = targetEmail

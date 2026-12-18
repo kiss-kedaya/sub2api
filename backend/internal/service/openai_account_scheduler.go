@@ -2752,7 +2752,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	// fail-open probe runs automatically so upgraded upstreams self-heal.
 	if reqMask&OpenAISIWCCapabilityVideoRead != 0 &&
 		openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx) &&
-		s.allOpenAISchedulableAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel) {
+		s.allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel) {
 		return nil, decision, ErrOpenAIVideoReadUnsupported
 	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)

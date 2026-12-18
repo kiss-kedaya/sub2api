@@ -244,6 +244,7 @@ var modelAvailabilityCredentialsSubKeys = []string{
 var modelAvailabilityExtraSubKeys = []string{
 	"privacy_mode",
 	"openai_passthrough",
+	"openai_passthrough_model_filter",
 	"mixed_scheduling",
 	"openai_compact_mode",
 	"openai_compact_supported",
@@ -286,8 +287,8 @@ func decodeProjectedJSONSubKeys(values []sql.NullString, keys []string) map[stri
 }
 
 // modelAvailabilityCandidateSelectList 生成投影 SELECT 列表：除 id/platform/type/
-// concurrency/priority 标量列外，credentials/extra 只以 JSONB 子键表达式出现。
-// 全量凭据列（access_token/refresh_token 等敏感字段）不进入扫描与解码。
+// concurrency/priority/status/schedulable 标量列外，credentials/extra 只以 JSONB
+// 子键表达式出现。全量凭据列（access_token/refresh_token 等敏感字段）不进入扫描与解码。
 func modelAvailabilityCandidateSelectList(alias string) string {
 	cols := []string{
 		alias + ".id",
@@ -295,6 +296,8 @@ func modelAvailabilityCandidateSelectList(alias string) string {
 		alias + ".type",
 		alias + ".concurrency",
 		alias + ".priority",
+		alias + ".status",
+		alias + ".schedulable",
 	}
 	cols = appendProjectedJSONColumns(cols, alias, "credentials", modelAvailabilityCredentialsSubKeys)
 	cols = appendProjectedJSONColumns(cols, alias, "extra", modelAvailabilityExtraSubKeys)
@@ -365,8 +368,8 @@ ORDER BY a.priority`, modelAvailabilityCandidateSelectList("a"), platformsClause
 	for rows.Next() {
 		var acc service.Account
 		subValues := make([]sql.NullString, subKeyCount)
-		dest := make([]any, 0, 5+subKeyCount)
-		dest = append(dest, &acc.ID, &acc.Platform, &acc.Type, &acc.Concurrency, &acc.Priority)
+		dest := make([]any, 0, 7+subKeyCount)
+		dest = append(dest, &acc.ID, &acc.Platform, &acc.Type, &acc.Concurrency, &acc.Priority, &acc.Status, &acc.Schedulable)
 		for i := range subValues {
 			dest = append(dest, &subValues[i])
 		}

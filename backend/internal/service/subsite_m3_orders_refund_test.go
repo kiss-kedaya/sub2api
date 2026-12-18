@@ -1049,7 +1049,9 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.Equal(t, "user_balance_clawback", h.subRepo.auditLogs[0].Action)
 
 	// Scenario 2 (post-commit cache already at $25): idempotent replay must NOT double-deduct (stays $25),
-	// and safely re-runs idempotent owner balance cache + auth cache invalidations.
+	// and under merge-settlement mode clamps ownerUserID monotonically via SetBalanceCacheAtMost instead
+	// of DEL-ing owner balance cache (which could resurrect unsettled queued charges when offline rebate
+	// deductions made the net delta negative).
 	replay, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         15,
 		Reason:         "wrong transfer",
@@ -1061,7 +1063,10 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
 	require.NoError(t, err)
 	require.InDelta(t, 25.0, cachedBal, 1e-9, "post-commit cache fill/replay must stay at $25 without double deduction")
-	require.Equal(t, 2, h.billingCache.invalidateCalls, "owner balance cache invalidation is idempotent and runs on replay")
+	require.Equal(t, 1, h.billingCache.invalidateCalls, "merge-settlement replay must clamp owner monotonically instead of DEL-ing owner balance cache")
+	require.Equal(t, 3, h.billingCache.setLowerCalls, "replay clamps target ($25) and owner ($210) via SetUserBalanceIfLower")
+	require.Equal(t, h.owner.ID, h.billingCache.setLowerUserID)
+	require.InDelta(t, 210.0, h.billingCache.setLowerBalance, 1e-9)
 	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID, "merge-settlement mode must never invalidate target legacy balance cache")
 	require.Len(t, h.subRepo.auditLogs, 1, "idempotent replay must not duplicate audit log")
 

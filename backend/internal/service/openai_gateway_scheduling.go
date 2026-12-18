@@ -1007,7 +1007,10 @@ func resolveOpenAIAccountUpstreamModelForRequest(account *Account, requestedMode
 	// These API-key accounts therefore apply normal account model_mapping and
 	// upstream normalization, but never compact_model_mapping.
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
-		upstreamModel := resolveOpenAIForwardModel(account, requestedModel, "")
+		upstreamModel := strings.TrimSpace(requestedModel)
+		if !account.IsOpenAIPassthroughModelFilterEnabled() {
+			upstreamModel = resolveOpenAIForwardModel(account, requestedModel, "")
+		}
 		return normalizeOpenAIModelForUpstream(account, upstreamModel)
 	}
 
@@ -1062,7 +1065,7 @@ func ResolveOpenAIAccountUpstreamModelForRequest(account *Account, requestedMode
 // accounting, while upstreamModel is the model the scheduler has admitted.
 func resolveOpenAIForwardMappedModels(account *Account, requestedModel string, requireCompact bool) (billingModel, upstreamModel string) {
 	requestedModel = strings.TrimSpace(requestedModel)
-	if account != nil && account.IsOpenAIPassthroughEnabled() {
+	if account != nil && (account.IsOpenAIPassthroughEnabled() || account.IsOpenAIPassthroughModelFilterEnabled()) {
 		billingModel = requestedModel
 	} else if account != nil {
 		billingModel = strings.TrimSpace(account.GetMappedModel(requestedModel))
@@ -1953,6 +1956,58 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 		}
 	}
 	return accounts, nil
+}
+
+// listConfiguredPoolAccounts returns every persistently configured active pool
+// account (status=active && schedulable=true) for (groupID, platform) WITHOUT
+// filtering transient runtime blocks (429 rate-limit, overload,
+// temp_unschedulable, expiry, quota, or scheduling-threshold pauses). Used by
+// video_read fast-reject checks so a transiently cooling capable account never
+// flips a group into a false HTTP 400.
+func (s *OpenAIGatewayService) listConfiguredPoolAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	platform = NormalizeOpenAICompatiblePlatform(platform)
+	if s.schedulerSnapshot != nil {
+		accounts, _, err := s.schedulerSnapshot.listConfiguredPoolAccountsForRequest(ctx, groupID, platform, false)
+		if err != nil {
+			return nil, err
+		}
+		return accounts, nil
+	}
+	if s.accountRepo == nil {
+		return nil, nil
+	}
+	queryGroupID := groupID
+	includeGrouped := false
+	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		queryGroupID = nil
+		includeGrouped = true
+	}
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, []string{platform}, includeGrouped)
+	if err != nil {
+		return nil, fmt.Errorf("query configured pool accounts failed: %w", err)
+	}
+	if len(accounts) == 0 {
+		// Fall back to the legacy group/platform query when ListModelAvailabilityCandidates
+		// returns no rows (e.g. partial AccountRepository stubs in unit tests); real DB
+		// queries with 0 active configured accounts remain empty on both paths.
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+		} else if groupID != nil {
+			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+		} else {
+			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query configured pool fallback accounts failed: %w", err)
+		}
+	}
+	out := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if accounts[i].IsActive() && accounts[i].Schedulable {
+			out = append(out, accounts[i])
+		}
+	}
+	return out, nil
 }
 
 func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {

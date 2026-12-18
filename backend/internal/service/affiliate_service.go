@@ -271,11 +271,25 @@ type AffiliateUserOverview struct {
 }
 
 type AffiliateService struct {
-	repo                 AffiliateRepository
-	settingService       *SettingService
-	authCacheInvalidator APIKeyAuthCacheInvalidator
-	billingCacheService  *BillingCacheService
-	subsiteService       *SubsiteService
+	repo                   AffiliateRepository
+	settingService         *SettingService
+	authCacheInvalidator   APIKeyAuthCacheInvalidator
+	billingCacheService    *BillingCacheService
+	subsiteService         *SubsiteService
+	onUserBalanceChangedMu sync.RWMutex
+	onUserBalanceChanged   func(userID int64)
+}
+
+// SetOnUserBalanceChanged registers a non-blocking callback invoked whenever
+// affiliate accruals, reversals, or quota transfers mutate an inviter's or
+// subsite owner's balance/quota so process-local /api/v1/auth/me caches refresh immediately.
+func (s *AffiliateService) SetOnUserBalanceChanged(fn func(userID int64)) {
+	if s == nil {
+		return
+	}
+	s.onUserBalanceChangedMu.Lock()
+	s.onUserBalanceChanged = fn
+	s.onUserBalanceChangedMu.Unlock()
 }
 
 // SetSubsiteService attaches SubsiteService for anti-arbitrage mutual exclusion
@@ -1310,8 +1324,17 @@ func maskSegment(s string) string {
 }
 
 func (s *AffiliateService) invalidateAffiliateCaches(ctx context.Context, userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
 	if s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+	s.onUserBalanceChangedMu.RLock()
+	fn := s.onUserBalanceChanged
+	s.onUserBalanceChangedMu.RUnlock()
+	if fn != nil {
+		fn(userID)
 	}
 }
 

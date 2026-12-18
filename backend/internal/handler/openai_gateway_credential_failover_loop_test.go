@@ -77,6 +77,28 @@ func (r *grokCredentialHandlerRepo) ListSchedulableUngroupedByPlatform(ctx conte
 	return r.ListSchedulableByPlatform(ctx, platform)
 }
 
+func (r *grokCredentialHandlerRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, platforms []string, _ bool) ([]service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	platformSet := make(map[string]struct{}, len(platforms))
+	for _, p := range platforms {
+		platformSet[p] = struct{}{}
+	}
+	out := make([]service.Account, 0, len(r.accounts))
+	for _, account := range r.accounts {
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if len(platformSet) > 0 {
+			if _, ok := platformSet[account.Platform]; !ok {
+				continue
+			}
+		}
+		out = append(out, account)
+	}
+	return out, nil
+}
+
 func (r *grokCredentialHandlerRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

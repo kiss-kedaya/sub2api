@@ -525,6 +525,9 @@ func accountMappedModelsFrom(accounts []Account, model string) []string {
 	var seen map[string]struct{}
 	var out []string
 	for i := range accounts {
+		if accounts[i].IsOpenAIPassthroughModelFilterEnabled() {
+			continue
+		}
 		mapped, matched := accounts[i].ResolveMappedModel(model)
 		mapped = strings.TrimSpace(mapped)
 		if !matched || mapped == "" || mapped == model {

@@ -424,6 +424,10 @@ func (s *SchedulerSnapshotService) listConfiguredPoolAccountsSnapshotReadOnly(ct
 	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, snapshotMaterializeConfiguredPoolReadOnly)
 }
 
+func (s *SchedulerSnapshotService) listConfiguredPoolAccountsForRequest(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, !schedulerSnapshotOnlyFromContext(ctx), snapshotMaterializeConfiguredPoolReadOnly)
+}
+
 // listSchedulableAccountsForRequest selects the strict snapshot path for a
 // normal request while preserving the legacy fallback for explicit callers
 // that did not opt into snapshot-only mode.
@@ -565,7 +569,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 		}
 		if !snapshotOnly {
 			useMixed := (item.platform == PlatformAnthropic || item.platform == PlatformGemini) && !hasForcePlatform
-			accounts, _, fallbackErr := s.listSchedulableAccountsFallback(ctx, item.bucket, useMixed, true)
+			accounts, _, fallbackErr := s.listSchedulableAccountsFallback(ctx, item.bucket, useMixed, snapshotMaterializeSchedulableReadOnly)
 			if fallbackErr == nil {
 				out[item.platform] = accounts
 			}
@@ -596,7 +600,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountPtrsForRequest(ctx cont
 	if schedulerSnapshotOnlyFromContext(ctx) {
 		return nil, useMixed, ErrSchedulerCacheNotReady
 	}
-	accounts, fallbackMixed, err := s.listSchedulableAccountsFallback(ctx, bucket, useMixed, true)
+	accounts, fallbackMixed, err := s.listSchedulableAccountsFallback(ctx, bucket, useMixed, snapshotMaterializeSchedulableReadOnly)
 	if err != nil {
 		return nil, fallbackMixed, err
 	}
@@ -707,10 +711,10 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, ErrSchedulerCacheNotReady
 	}
 
-	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed, materializeMode != snapshotMaterializeSchedulableClone)
+	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed, materializeMode)
 }
 
-func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool, readOnly bool) ([]Account, bool, error) {
+func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool, materializeMode snapshotMaterializeMode) ([]Account, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, useMixed, err
 	}
@@ -733,7 +737,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		// a second rebuild.
 		if s.cache != nil {
 			if cached, hit, cacheErr := s.cache.GetSnapshot(fallbackCtx, bucket); cacheErr == nil && hit {
-				return derefAccountsReadOnly(prepareDecodedSnapshotAccounts(cached)), nil
+				return derefConfiguredPoolAccountsReadOnly(prepareDecodedSnapshotAccounts(cached)), nil
 			}
 		}
 		// Only charge the fallback budget after the shared-cache recheck has
@@ -795,7 +799,16 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 	if len(accounts) == 0 {
 		return []Account{}, useMixed, nil
 	}
-	if readOnly {
+	switch materializeMode {
+	case snapshotMaterializeConfiguredPoolReadOnly:
+		out := make([]Account, 0, len(accounts))
+		for i := range accounts {
+			if accounts[i].IsActive() && accounts[i].Schedulable {
+				out = append(out, accounts[i])
+			}
+		}
+		return out, useMixed, nil
+	case snapshotMaterializeSchedulableReadOnly:
 		out := make([]Account, 0, len(accounts))
 		for i := range accounts {
 			if accounts[i].IsSchedulable() {

@@ -1366,3 +1366,108 @@ func TestRefundHold_MetaHydratesHeldBalanceOnRefundFailedAndDefensiveFallbackPre
 	require.NoError(t, err)
 	require.Zero(t, metaAfter[order.ID].HeldBalanceAmount)
 }
+
+func TestRefundHold_PartialRefundTimeoutKeepsFrozenHoldUntilConfirmedProviderFailed(t *testing.T) {
+	ctx := context.Background()
+	h := newRefundHoldTestHarness(t)
+	subID := int64(7)
+	user := h.createUser(t, "hold-part-timeout@example.com", 100, &subID)
+	order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_hold_part_timeout", 100, &subID)
+
+	// 1. First partial refund $40 succeeds -> balance=60, frozen=0, PARTIALLY_REFUNDED(40).
+	restore1 := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{{Status: payment.ProviderStatusSuccess, RefundID: "rf_pt_1"}},
+	})
+	p1, early, err := h.svc.PrepareRefund(ctx, order.ID, 40, "part 1", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res1, err := h.svc.ExecuteRefund(ctx, p1)
+	restore1()
+	require.NoError(t, err)
+	require.True(t, res1.Success)
+
+	// 2. Second request $30 freezes $30 -> balance=30, frozen=30, REFUND_REQUESTED(30).
+	_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 30, "part 2", "key-part-timeout")
+	require.NoError(t, err)
+	uHeld, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 30.0, uHeld.Balance, 1e-9)
+	require.InDelta(t, 30.0, uHeld.FrozenBalance, 1e-9)
+
+	// 3. Attempt 1 hits ambiguous transport timeout (!confirmedProviderFailed):
+	//    MUST stay REFUND_REQUESTED with frozen_balance=$30 still held (no double-spend release!).
+	prov := &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{
+			nil,
+			{Status: payment.ProviderStatusFailed},
+		},
+		errs: []error{
+			errors.New("context deadline exceeded after send"),
+			nil,
+		},
+	}
+	restore2 := replacePaymentProviderFactoryForTest(t, prov)
+	defer restore2()
+
+	p2, early, err := h.svc.PrepareRefund(ctx, order.ID, 30, "approve part 2 timeout", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res2, err := h.svc.ExecuteRefund(ctx, p2)
+	require.NoError(t, err)
+	require.False(t, res2.Success)
+
+	afterTimeout, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, afterTimeout.Status, "ambiguous timeout must NOT roll back to PARTIALLY_REFUNDED")
+	require.InDelta(t, 30.0, afterTimeout.RefundAmount, 1e-9, "requested installment amount must be preserved")
+
+	uAfterTimeout, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 30.0, uAfterTimeout.Balance, 1e-9, "balance must stay reduced while gateway outcome is unknown")
+	require.InDelta(t, 30.0, uAfterTimeout.FrozenBalance, 1e-9, "frozen_balance must stay held while gateway outcome is unknown")
+
+	// Rejecting while unresolved must still be blocked.
+	_, err = h.svc.RejectRefundRequest(ctx, order.ID, "cannot reject unresolved", 1)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
+
+	// 4. Retry reuses the same installment idempotency key; provider confirms FAILED (confirmedProviderFailed=true):
+	//    NOW rollback restores PARTIALLY_REFUNDED(40), releases $30 hold, and ends stale RefundDecision="pending".
+	p3, early, err := h.svc.PrepareRefund(ctx, order.ID, 30, "retry part 2", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res3, err := h.svc.ExecuteRefund(ctx, p3)
+	require.NoError(t, err)
+	require.False(t, res3.Success)
+	require.Len(t, prov.requests, 2)
+	require.Equal(t, prov.requests[0].IdempotencyKey, prov.requests[1].IdempotencyKey)
+
+	afterConfirmedFail, err := GetPaymentOrderByID(ctx, h.client, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, afterConfirmedFail.Status)
+	require.InDelta(t, 40.0, afterConfirmedFail.RefundAmount, 1e-9)
+
+	uFinal, err := GetUserByIDSQL(ctx, h.client, user.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 60.0, uFinal.Balance, 1e-9)
+	require.InDelta(t, 0.0, uFinal.FrozenBalance, 1e-9)
+
+	metaMap, err := h.svc.GetOrdersRefundMeta(ctx, []*PaymentOrder{afterConfirmedFail})
+	require.NoError(t, err)
+	meta := metaMap[order.ID]
+	require.InDelta(t, 40.0, meta.SettledRefundAmount, 1e-9)
+	require.Equal(t, "approved", meta.RefundDecision, "confirmed provider failure rollback must not leave stale RefundDecision=pending")
+	require.Zero(t, meta.ActiveRequestAuditID)
+	require.Zero(t, meta.HeldBalanceAmount)
+
+	// 5. Direct BuildOrderRefundMetaFromAuditLogs check for COMPLETED order after confirmed providerFailed.
+	completedOrder := &PaymentOrder{ID: 999, Status: OrderStatusCompleted, OrderType: payment.OrderTypeBalance, Amount: 100}
+	now := time.Now().UTC()
+	completedMeta := BuildOrderRefundMetaFromAuditLogs(completedOrder, []*PaymentAuditLog{
+		{ID: 1, OrderID: "999", Action: "REFUND_REQUESTED_1", Detail: `{"amount":40,"heldBalanceAmount":40}`, CreatedAt: now.Add(-time.Minute)},
+		{ID: 2, OrderID: "999", Action: "REFUND_GATEWAY_FAILED_1", Detail: `{"providerFailed":true,"heldBalanceReleased":40}`, CreatedAt: now},
+	})
+	require.Equal(t, "", completedMeta.RefundDecision, "confirmed provider failure on COMPLETED order must clear pending decision")
+	require.Zero(t, completedMeta.HeldBalanceAmount)
+	require.Zero(t, completedMeta.ActiveRequestAuditID)
+}

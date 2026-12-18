@@ -120,7 +120,7 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, requeste
 	// non-reasoning and non-OpenAI compatible models (e.g. gpt-4o, k3.1-pro).
 	if account.Platform == PlatformOpenAI {
 		if reqModel := strings.TrimSpace(requestedModel); reqModel != "" {
-			effectiveModel := strings.TrimSpace(account.GetMappedModel(reqModel))
+			effectiveModel := strings.TrimSpace(account.mappedModelForRequest(reqModel))
 			if effectiveModel == "" {
 				effectiveModel = reqModel
 			}
@@ -1162,7 +1162,7 @@ func deepSeekDuplicateCallIDRewriteForModel(account *Account, model string) bool
 	if strings.EqualFold(strings.TrimSpace(account.Platform), PlatformDeepseek) {
 		return true
 	}
-	mappedModel := strings.TrimSpace(account.GetMappedModel(model))
+	mappedModel := strings.TrimSpace(account.mappedModelForRequest(model))
 	if mappedModel != "" && !strings.EqualFold(mappedModel, model) {
 		// An explicit account model mapping is authoritative over the client alias.
 		return deepSeekDuplicateCallIDRewriteForResolvedModel(account, mappedModel)
@@ -1664,46 +1664,6 @@ func stripOpenAIEncryptedContentItemByID(reqBody map[string]any, targetID string
 	default:
 		return false
 	}
-}
-
-// sanitizeOpenAIPassthroughInvalidEncryptedRetryBody strips rejected encrypted
-// items for a single same-account passthrough retry: prefers targeted cmp_/rs_
-// removal when upstream names the item (#9391), then drops encrypted reasoning
-// items in full (#9418), and finally strips remaining unhydratable encrypted
-// items (such as unnamed compaction entries).
-func sanitizeOpenAIPassthroughInvalidEncryptedRetryBody(body []byte, upstreamMsg string) ([]byte, bool, error) {
-	if len(body) == 0 || !gjson.GetBytes(body, "input").Exists() {
-		return body, false, nil
-	}
-	if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
-		var decoded map[string]any
-		if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
-			return body, false, fmt.Errorf("decode passthrough invalid encrypted retry body: %w", err)
-		}
-		if stripOpenAIEncryptedContentItemByID(decoded, targetID, true) {
-			out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
-			if marshalErr != nil {
-				return body, false, fmt.Errorf("serialize passthrough invalid encrypted retry body: %w", marshalErr)
-			}
-			return out, true, nil
-		}
-	}
-	sanitized, changed, err := SanitizeOpenAICrossModeFailoverReasoning(body)
-	if err != nil || changed {
-		return sanitized, changed, err
-	}
-	var decoded map[string]any
-	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
-		return body, false, fmt.Errorf("decode passthrough invalid encrypted fallback body: %w", err)
-	}
-	if !stripOpenAIUnhydratableEncryptedContent(decoded) {
-		return body, false, nil
-	}
-	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
-	if marshalErr != nil {
-		return body, false, fmt.Errorf("serialize passthrough invalid encrypted fallback body: %w", marshalErr)
-	}
-	return out, true, nil
 }
 
 // SanitizeOpenAIAccountFailoverEncryptedContent derives a failover attempt body
@@ -2487,7 +2447,7 @@ func normalizeOpenAICodexCompactReasoningEffortForAccount(c *gin.Context, accoun
 	}
 
 	requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	effectiveModel := account.GetMappedModel(requestedModel)
+	effectiveModel := account.mappedModelForRequest(requestedModel)
 	return normalizeOpenAICodexCompactReasoningEffort(body, effectiveModel)
 }
 
@@ -3392,7 +3352,11 @@ func normalizeOpenAIResponsesCompatibilityBodyWithContext(
 	skipDuplicateOAuthPasses := alreadyOAuthNormalized && !legacyChanged
 	if !skipDuplicateOAuthPasses {
 		if account.IsOpenAI() && account.IsOAuth() {
-			if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningModeTop(normalized, account.GetMappedModel(top.Get("model").String()), top); err != nil {
+			reasoningModel := top.Get("model").String()
+			if !account.IsOpenAIPassthroughModelFilterEnabled() {
+				reasoningModel = account.GetMappedModel(reasoningModel)
+			}
+			if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningModeTop(normalized, reasoningModel, top); err != nil {
 				return body, false, err
 			} else if reasoningChanged {
 				normalized = reasoningBody

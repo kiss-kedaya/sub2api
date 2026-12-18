@@ -141,6 +141,7 @@ type SubsiteBalanceClawbackResult struct {
 	BeforeBalance               float64                       `json:"before_balance"`
 	AfterBalance                float64                       `json:"after_balance"`
 	TargetSpendableBalance      float64                       `json:"-"`
+	OwnerBalance                *float64                      `json:"-"`
 	ZeroOut                     bool                          `json:"zero_out"`
 	DebtOffset                  float64                       `json:"debt_offset"`
 	OwnerRefunded               float64                       `json:"owner_refunded"`
@@ -190,6 +191,7 @@ type SubsiteDisableAndReclaimResult struct {
 	BeforeBalance               float64                       `json:"before_balance"`
 	AfterBalance                float64                       `json:"after_balance"`
 	TargetSpendableBalance      float64                       `json:"-"`
+	OwnerBalance                *float64                      `json:"-"`
 	BonusDeducted               float64                       `json:"bonus_deducted"`
 	BeforeBonusBalance          float64                       `json:"before_bonus_balance"`
 	AfterBonusBalance           float64                       `json:"after_bonus_balance"`
@@ -468,18 +470,13 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		return nil, err
 	}
 
-	ownerOfflineRebateBalDeducted := 0.0
-	var extraBalanceDeltas []SubsiteClawbackBalanceDelta
-	if !res.IdempotentReplay {
-		ownerOfflineRebateBalDeducted = math.Max(0, res.RebateBalanceDeducted-res.OnlineRebateBalanceDeducted)
-		extraBalanceDeltas = res.OnlineRebateBalanceDeltas
-	}
-	s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded, ownerOfflineRebateBalDeducted, extraBalanceDeltas...)
 	if res.IdempotentReplay {
-		if res.DebtOffset > 0 {
-			s.invalidateAuthCache(ctx, subsite.OwnerUserID)
-		}
-		s.invalidateReplayAffectedInviterCaches(ctx, subsite.ID, targetUserID, res.ReplayAffectedInviterIDs)
+		s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, 0, 0)
+		s.syncReplayOwnerBalanceCache(ctx, subsite.ID, subsite.OwnerUserID, res.OwnerRefunded, res.DebtOffset, res.OwnerBalance)
+		s.invalidateReplayAffectedInviterCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, res.ReplayAffectedInviterIDs)
+	} else {
+		ownerOfflineRebateBalDeducted := math.Max(0, res.RebateBalanceDeducted-res.OnlineRebateBalanceDeducted)
+		s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded, ownerOfflineRebateBalDeducted, res.OnlineRebateBalanceDeltas...)
 	}
 	if !res.IdempotentReplay {
 		auditDetail := map[string]any{
@@ -642,14 +639,16 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		s.invalidateSubsiteBonusBalanceCache(ctx, subsite.ID, targetUserID)
 	}
 
-	ownerOfflineRebateBalDeducted := 0.0
-	var extraBalanceDeltas []SubsiteClawbackBalanceDelta
-	if !res.IdempotentReplay {
-		ownerOfflineRebateBalDeducted = math.Max(0, res.RebateBalanceDeducted-res.OnlineRebateBalanceDeducted)
-		extraBalanceDeltas = res.OnlineRebateBalanceDeltas
-	}
-	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 || ownerOfflineRebateBalDeducted > 0 || len(extraBalanceDeltas) > 0 {
-		s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded, ownerOfflineRebateBalDeducted, extraBalanceDeltas...)
+	if res.IdempotentReplay {
+		if res.BalanceDeducted > 0 {
+			s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, 0, 0)
+		}
+	} else {
+		ownerOfflineRebateBalDeducted := math.Max(0, res.RebateBalanceDeducted-res.OnlineRebateBalanceDeducted)
+		extraBalanceDeltas := res.OnlineRebateBalanceDeltas
+		if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 || ownerOfflineRebateBalDeducted > 0 || len(extraBalanceDeltas) > 0 {
+			s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded, ownerOfflineRebateBalDeducted, extraBalanceDeltas...)
+		}
 	}
 	// On delayed replay, never revoke sessions if the owner has already re-enabled
 	// the account; still revoke when the account remains disabled so a partial
@@ -661,11 +660,11 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		}
 		s.revokeUserAccessEverywhere(ctx, targetUserID, revokeReason)
 	}
-	if res.OwnerRefunded > 0 || ownerOfflineRebateBalDeducted > 0 || (res.IdempotentReplay && res.DebtOffset > 0) {
-		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
-	}
 	if res.IdempotentReplay {
-		s.invalidateReplayAffectedInviterCaches(ctx, subsite.ID, targetUserID, res.ReplayAffectedInviterIDs)
+		s.syncReplayOwnerBalanceCache(ctx, subsite.ID, subsite.OwnerUserID, res.OwnerRefunded, res.DebtOffset, res.OwnerBalance)
+		s.invalidateReplayAffectedInviterCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, res.ReplayAffectedInviterIDs)
+	} else if res.OwnerRefunded > 0 || math.Max(0, res.RebateBalanceDeducted-res.OnlineRebateBalanceDeducted) > 0 {
+		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
 	}
 	if !res.IdempotentReplay {
 		auditDetail := map[string]any{
@@ -801,13 +800,61 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 	}
 }
 
+// syncReplayOwnerBalanceCache reconciles ownerUserID's live balance and auth
+// caches on idempotent clawback replays without computing a relative ownerNetDelta
+// from res.OwnerRefunded alone (which drops offline rebate balance deductions).
+// Under merge-settlement mode it strictly uses monotonic SetBalanceCacheAtMost so
+// a replay heals crashed negative deductions without ever DEL-ing in-flight charges.
+func (s *SubsiteConsoleService) syncReplayOwnerBalanceCache(
+	ctx context.Context,
+	subsiteID, ownerUserID int64,
+	ownerRefunded, debtOffset float64,
+	ownerBalance *float64,
+) {
+	if s == nil || ownerUserID <= 0 {
+		return
+	}
+	if ownerRefunded <= 0 && debtOffset <= 0 {
+		return
+	}
+	if s.billingCache != nil {
+		if s.billingCache.mergeSettlementEnabled() {
+			var (
+				bal    float64
+				hasBal bool
+			)
+			if ownerBalance != nil && !math.IsNaN(*ownerBalance) && !math.IsInf(*ownerBalance, 0) {
+				bal = *ownerBalance
+				hasBal = true
+			} else if s.userRepo != nil {
+				if u, uErr := s.userRepo.GetByID(ctx, ownerUserID); uErr == nil && u != nil && !math.IsNaN(u.Balance) && !math.IsInf(u.Balance, 0) {
+					bal = u.Balance
+					hasBal = true
+				}
+			}
+			if hasBal {
+				if setErr := s.billingCache.SetBalanceCacheAtMost(ctx, ownerUserID, bal); setErr != nil {
+					slog.Warn("subsite clawback replay owner balance clamp failed",
+						"subsite_id", subsiteID, "owner_user_id", ownerUserID, "error", setErr)
+				}
+			}
+		} else if ownerRefunded > 0 {
+			if invErr := s.billingCache.InvalidateUserBalance(ctx, ownerUserID); invErr != nil {
+				slog.Warn("subsite clawback replay owner balance cache invalidation failed",
+					"subsite_id", subsiteID, "owner_user_id", ownerUserID, "error", invErr)
+			}
+		}
+	}
+	s.invalidateAuthCache(ctx, ownerUserID)
+}
+
 // invalidateReplayAffectedInviterCaches performs idempotent post-replay cache
 // invalidation/clamping for any third-party inviter whose affiliate balance may
 // have been debited during the original online clawback transaction, preventing
 // stale balance/auth caches if the original request crashed right after commit.
 func (s *SubsiteConsoleService) invalidateReplayAffectedInviterCaches(
 	ctx context.Context,
-	subsiteID, targetUserID int64,
+	subsiteID, ownerUserID, targetUserID int64,
 	inviterIDs []int64,
 ) {
 	if s == nil || len(inviterIDs) == 0 {
@@ -815,7 +862,7 @@ func (s *SubsiteConsoleService) invalidateReplayAffectedInviterCaches(
 	}
 	seen := make(map[int64]struct{}, len(inviterIDs))
 	for _, uid := range inviterIDs {
-		if uid <= 0 || uid == targetUserID {
+		if uid <= 0 || uid == targetUserID || uid == ownerUserID {
 			continue
 		}
 		if _, dup := seen[uid]; dup {

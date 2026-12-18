@@ -1019,6 +1019,10 @@ func buildCodexModelsManifestForAccounts(
 			compositeRoutesAvailable,
 		); ok {
 			modelMetadata[modelID] = metadata
+		} else if effectivePlatform == PlatformAnthropic {
+			modelMetadata[modelID] = codexModelMetadataOverride{
+				inputModalitiesConflict: true,
+			}
 		}
 	}
 	return buildCodexModelsManifest(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata)
@@ -1186,9 +1190,12 @@ func uniqueCodexMappedModel(accounts []Account, platform string, modelID string)
 		if account.Platform != platform {
 			continue
 		}
-		mappedModel, matched := account.ResolveMappedModel(modelID)
-		mappedModel = strings.TrimSpace(mappedModel)
-		if !matched || mappedModel == "" {
+		_, matched := account.ResolveMappedModel(modelID)
+		if !matched {
+			continue
+		}
+		mappedModel := strings.TrimSpace(account.mappedModelForRequest(modelID))
+		if mappedModel == "" {
 			continue
 		}
 		targets[mappedModel] = struct{}{}
@@ -1245,7 +1252,7 @@ func groupCodexModelSupportsImageInput(
 			continue
 		}
 		candidates++
-		if !accountCodexModelSupportsImageInput(account, account.GetMappedModel(upstreamModel)) {
+		if !accountCodexModelSupportsImageInput(account, account.mappedModelForRequest(upstreamModel)) {
 			return false
 		}
 	}
@@ -2394,7 +2401,7 @@ func adjustAPIKeyCodexModelsManifest(body []byte, account *Account) ([]byte, err
 		}
 		target := slug
 		if account != nil {
-			target = account.GetMappedModel(slug)
+			target = account.mappedModelForRequest(slug)
 		}
 		if base63 := openai.GPT63ModelID(target); base63 != "" {
 			target = base63
@@ -2475,7 +2482,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 		modelIDs = append(modelIDs, id)
 		capabilityModel := id
 		if account != nil {
-			capabilityModel = account.GetMappedModel(id)
+			capabilityModel = account.mappedModelForRequest(id)
 		}
 		metadataModels[id] = capabilityModel
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
@@ -2571,7 +2578,7 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 			continue
 		}
 		slug = strings.TrimSpace(slug)
-		lookupModel := account.GetMappedModel(slug)
+		lookupModel := account.mappedModelForRequest(slug)
 		metadata, ok := snapshot.Models[lookupModel]
 		if !ok {
 			continue
@@ -2709,7 +2716,7 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 
 		capabilityModel := slug
 		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
+			capabilityModel = account.mappedModelForRequest(slug)
 		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
 		// 别名按实际目标补齐模板，避免将 GPT-5.5 的默认提示词发给 Astra。

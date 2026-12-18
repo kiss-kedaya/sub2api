@@ -1200,16 +1200,18 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 	})
 
 	var (
-		sumSettled            float64
-		maxCumulative         float64
-		activeRequestPrior    float64
-		activeRequestAuditID  int64
-		heldBalanceAmount     float64
-		decision              string
-		rejectedAt            *time.Time
-		rejectReason          *string
-		latestMarkerEntry     *PaymentAuditLog
-		maxSettledOrPendingID int64
+		sumSettled                    float64
+		maxCumulative                 float64
+		activeRequestPrior            float64
+		activeRequestAuditID          int64
+		heldBalanceAmount             float64
+		decision                      string
+		rejectedAt                    *time.Time
+		rejectReason                  *string
+		latestMarkerEntry             *PaymentAuditLog
+		maxSettledOrPendingID         int64
+		seenPendingBeforeDecision     bool
+		confirmedFailedBeforeDecision bool
 	)
 	consumedMarkers := make(map[string]struct{})
 	settledAttempts := make(map[string]struct{})
@@ -1258,13 +1260,20 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 			if entry.ID > maxSettledOrPendingID {
 				maxSettledOrPendingID = entry.ID
 			}
+			if decision == "" {
+				seenPendingBeforeDecision = true
+			}
 		case isRefundActionFamily(entry.Action, "REFUND_GATEWAY_FAILED"), isRefundActionFamily(entry.Action, "REFUND_FAILED"):
 			var detail struct {
 				ConsumedRollbackMarker string `json:"consumedRollbackMarker"`
+				ProviderFailed         bool   `json:"providerFailed"`
 			}
 			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
 				if cm := strings.TrimSpace(detail.ConsumedRollbackMarker); cm != "" {
 					consumedMarkers[cm] = struct{}{}
+				}
+				if detail.ProviderFailed && decision == "" && !seenPendingBeforeDecision {
+					confirmedFailedBeforeDecision = true
 				}
 			}
 		case isRefundActionFamily(entry.Action, "REFUND_ROLLBACK_FAILED"):
@@ -1340,6 +1349,9 @@ func BuildOrderRefundMetaFromAuditLogs(order *PaymentOrder, logs []*PaymentAudit
 					}
 				}
 			}
+		}
+		if decision == "pending" && confirmedFailedBeforeDecision {
+			decision = ""
 		}
 		if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
 			decision = "approved"

@@ -1900,3 +1900,130 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentKeepsPreviousRe
 	require.Equal(t, "ok", gjson.GetBytes(requests[1], `input.0.output`).String())
 	require.Equal(t, "resp_prev_function_call", gjson.GetBytes(requests[1], "previous_response_id").String())
 }
+
+func TestOpenAIGatewayService_Forward_WSV2TwoStageMultiItemInvalidEncryptedContentRecovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var wsAttempts atomic.Int32
+	var wsRequestMu sync.Mutex
+	var wsRequestPayloads [][]byte
+
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt := wsAttempts.Add(1)
+		conn, err := acceptOpenAITestWS(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade websocket failed: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var req map[string]any
+		if err := conn.ReadJSON(&req); err != nil {
+			t.Errorf("read ws request failed: %v", err)
+			return
+		}
+		reqRaw, _ := json.Marshal(req)
+		wsRequestMu.Lock()
+		wsRequestPayloads = append(wsRequestPayloads, reqRaw)
+		wsRequestMu.Unlock()
+
+		switch attempt {
+		case 1:
+			_ = conn.WriteJSON(map[string]any{
+				"type": "error",
+				"error": map[string]any{
+					"code":    "invalid_encrypted_content",
+					"type":    "invalid_request_error",
+					"message": "The encrypted content for item cmp_ws_1 could not be verified.",
+				},
+			})
+			return
+		case 2:
+			_ = conn.WriteJSON(map[string]any{
+				"type": "error",
+				"error": map[string]any{
+					"code":    "invalid_encrypted_content",
+					"type":    "invalid_request_error",
+					"message": "The encrypted content for item rs_ws_2 could not be verified.",
+				},
+			})
+			return
+		default:
+			_ = conn.WriteJSON(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"id":    "resp_ws_two_stage_ok",
+					"model": "gpt-5.3-codex",
+					"usage": map[string]any{
+						"input_tokens":  1,
+						"output_tokens": 1,
+					},
+				},
+			})
+		}
+	}))
+	defer wsServer.Close()
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+	c.Request.Header.Set("User-Agent", "custom-client/1.0")
+
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Security.URLAllowlist.AllowPrivateHosts = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.FallbackCooldownSeconds = 1
+
+	svc := &OpenAIGatewayService{
+		cfg:                cfg,
+		openaiWSResolver:   NewOpenAIWSProtocolResolver(cfg),
+		openaiWSStateStore: NewOpenAIWSStateStore(nil),
+		toolCorrector:      NewCodexToolCorrector(),
+	}
+
+	account := &Account{
+		ID:          96,
+		Name:        "openai-ws-two-stage",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"api_key":  "sk-test",
+			"base_url": wsServer.URL,
+		},
+		Extra: map[string]any{
+			"responses_websockets_v2_enabled": true,
+		},
+	}
+
+	body := []byte(`{"model":"gpt-5.3-codex","stream":false,"input":[{"type":"compaction","id":"cmp_ws_1","encrypted_content":"WS_CMP_1"},{"type":"reasoning","id":"rs_ws_2","encrypted_content":"WS_RS_2","summary":[{"type":"summary_text","text":"keep"}]},{"type":"input_text","text":"hello"}]}`)
+	result, err := svc.Forward(context.Background(), c, account, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, "resp_ws_two_stage_ok", result.RequestID)
+	require.Equal(t, int32(3), wsAttempts.Load(), "WSv2 must perform stage-1 targeted strip then stage-2 full strip")
+
+	wsRequestMu.Lock()
+	requests := append([][]byte(nil), wsRequestPayloads...)
+	wsRequestMu.Unlock()
+	require.Len(t, requests, 3)
+
+	// Attempt 2: only cmp_ws_1 stripped; rs_ws_2 still retains encrypted_content.
+	require.False(t, gjson.GetBytes(requests[1], `input.#(id=="cmp_ws_1")`).Exists())
+	require.Equal(t, "WS_RS_2", gjson.GetBytes(requests[1], `input.#(id=="rs_ws_2").encrypted_content`).String())
+
+	// Attempt 3: full-strip fallback strips rs_ws_2 encrypted_content too.
+	require.False(t, gjson.GetBytes(requests[2], `input.#(id=="rs_ws_2").encrypted_content`).Exists())
+	require.Equal(t, "hello", gjson.GetBytes(requests[2], `input.#(type=="input_text").text`).String())
+
+	// Lineage poisoned BOTH WS_CMP_1 and WS_RS_2 hashes.
+	sessHash := svc.GenerateSessionHash(c, body)
+	digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+	require.Contains(t, digests, openAIEncryptedContentDigest("WS_CMP_1"))
+	require.Contains(t, digests, openAIEncryptedContentDigest("WS_RS_2"))
+}

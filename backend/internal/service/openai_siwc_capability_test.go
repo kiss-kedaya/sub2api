@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -1043,4 +1044,143 @@ func TestOpenAISIWCCapabilityAudioVideoIsolation(t *testing.T) {
 	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
 	svc.ObserveOpenAISIWCCapabilitySuccess(audioCtx, &acc)
 	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+}
+
+func TestOpenAIVideoReadFastFail_DoesNotFalse400WhenCapableAccountIsTransientlyBlocked(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	groupID := int64(229)
+	future := time.Now().Add(5 * time.Minute)
+	videoReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":"hi"}`)
+	videoCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), videoReqBody)
+	errBody := []byte(`{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`)
+
+	settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+		values: map[string]string{
+			SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+		},
+	}
+	baseNoVideo := Account{
+		ID:          801,
+		Name:        "no-video-read",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+
+	transientCases := []struct {
+		name    string
+		mutate  func(*Account)
+		want400 bool
+	}{
+		{
+			name: "rate_limited_429_capable_account_blocks_false_400",
+			mutate: func(a *Account) {
+				a.RateLimitResetAt = &future
+			},
+			want400: false,
+		},
+		{
+			name: "overloaded_529_capable_account_blocks_false_400",
+			mutate: func(a *Account) {
+				a.OverloadUntil = &future
+			},
+			want400: false,
+		},
+		{
+			name: "temp_unschedulable_capable_account_blocks_false_400",
+			mutate: func(a *Account) {
+				a.TempUnschedulableUntil = &future
+			},
+			want400: false,
+		},
+		{
+			name: "persistently_disabled_capable_account_still_fast_fails_400",
+			mutate: func(a *Account) {
+				a.Status = StatusDisabled
+			},
+			want400: true,
+		},
+	}
+
+	for _, tc := range transientCases {
+		t.Run(tc.name, func(t *testing.T) {
+			accCapable := Account{
+				ID:          802,
+				Name:        "video-capable",
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Priority:    2,
+				Concurrency: 10,
+				GroupIDs:    []int64{groupID},
+			}
+			tc.mutate(&accCapable)
+
+			// 1. Direct repo path (no schedulerSnapshot): uses ListModelAvailabilityCandidates.
+			svcNoSnap := &OpenAIGatewayService{
+				accountRepo: &multimodalSchedulerTestRepo{
+					schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{baseNoVideo, accCapable}},
+					extraRepo:                      newMultimodalProbeTestAccountRepo(baseNoVideo, accCapable),
+				},
+				cache:            newStubSIWCRedisGatewayCache(nil),
+				rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+			}
+			require.False(t, svcNoSnap.handleOpenAIAccountUpstreamError(videoCtx, &baseNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+			_, _, err := svcNoSnap.SelectAccountWithScheduler(videoCtx, &groupID, "", "sess-nosnap", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+			if tc.want400 {
+				require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
+			} else {
+				require.NotErrorIs(t, err, ErrOpenAIVideoReadUnsupported, "transiently blocked capable account must not cause false 400")
+			}
+
+			// 2. Snapshot path: uses derefConfiguredPoolAccountsReadOnly without dropping transient blocks.
+			snapCache := &stubVideoReadSnapshotCache{
+				buckets: map[SchedulerBucket][]*Account{
+					{GroupID: groupID, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}: {&baseNoVideo, &accCapable},
+				},
+			}
+			snapSvc := NewSchedulerSnapshotService(snapCache, nil, nil, nil, &config.Config{})
+			svcSnap := &OpenAIGatewayService{
+				schedulerSnapshot: snapSvc,
+				cache:             newStubSIWCRedisGatewayCache(nil),
+				rateLimitService:  &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+			}
+			require.False(t, svcSnap.handleOpenAIAccountUpstreamError(videoCtx, &baseNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+			_, _, errSnap := svcSnap.SelectAccountWithScheduler(videoCtx, &groupID, "", "sess-snap", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+			if tc.want400 {
+				require.ErrorIs(t, errSnap, ErrOpenAIVideoReadUnsupported)
+			} else {
+				require.NotErrorIs(t, errSnap, ErrOpenAIVideoReadUnsupported, "snapshot path must keep transiently blocked capable account in configured pool")
+			}
+		})
+	}
+}
+
+type stubVideoReadSnapshotCache struct {
+	SchedulerCache
+	buckets map[SchedulerBucket][]*Account
+}
+
+func (c *stubVideoReadSnapshotCache) GetSnapshot(_ context.Context, bucket SchedulerBucket) ([]*Account, bool, error) {
+	accs, ok := c.buckets[bucket]
+	return accs, ok, nil
+}
+
+func (c *stubVideoReadSnapshotCache) GetAccount(_ context.Context, accountID int64) (*Account, error) {
+	for _, accs := range c.buckets {
+		for _, acc := range accs {
+			if acc != nil && acc.ID == accountID {
+				cp := *acc
+				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
 }

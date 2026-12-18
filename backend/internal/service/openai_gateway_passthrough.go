@@ -29,6 +29,52 @@ import (
 
 const openAIResponsesClientToolMappingContextKey = "openai_responses_client_tool_mapping"
 
+type openAIInvalidEncryptedRecoveryStage uint8
+
+const (
+	openAIInvalidEncryptedRecoveryNone openAIInvalidEncryptedRecoveryStage = iota
+	openAIInvalidEncryptedRecoveryTargeted
+	openAIInvalidEncryptedRecoveryFull
+)
+
+func sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body []byte, targetID string) ([]byte, bool, error) {
+	if len(body) == 0 || targetID == "" || !gjson.GetBytes(body, "input").Exists() {
+		return body, false, nil
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode passthrough invalid encrypted targeted retry body: %w", err)
+	}
+	if !stripOpenAIEncryptedContentItemByID(decoded, targetID, true) {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize passthrough invalid encrypted targeted retry body: %w", marshalErr)
+	}
+	return out, true, nil
+}
+
+func sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body []byte) ([]byte, bool, error) {
+	if len(body) == 0 || !gjson.GetBytes(body, "input").Exists() {
+		return body, false, nil
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode passthrough invalid encrypted fallback body: %w", err)
+	}
+	droppedReasoning := dropOpenAIEncryptedReasoningInputItems(decoded)
+	strippedOther := stripOpenAIUnhydratableEncryptedContent(decoded)
+	if !droppedReasoning && !strippedOther {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize passthrough invalid encrypted fallback body: %w", marshalErr)
+	}
+	return out, true, nil
+}
+
 func hasOpenAIResponsesClientToolMapping(mapping apicompat.ResponsesClientToolMapping) bool {
 	return len(mapping.CustomTools) > 0 || mapping.ToolSearch || len(mapping.LocalShellTools) > 0 || len(mapping.NamespaceTools) > 0
 }
@@ -335,7 +381,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		mappedModel := ""
 		if account.IsOpenAI() && account.IsOAuth() {
-			mappedModel = account.GetMappedModel(RequestBodyTop(c, body).Get("model").String())
+			rawModel := RequestBodyTop(c, body).Get("model").String()
+			if account.IsOpenAIPassthroughModelFilterEnabled() {
+				mappedModel = rawModel
+			} else {
+				mappedModel = account.GetMappedModel(rawModel)
+			}
 		}
 		normalizedBody, normalized, err := normalizeOpenAIPassthroughOAuthBodyWithContext(c, body, mappedModel, isOpenAIResponsesCompactPath(c))
 		if err != nil {
@@ -528,7 +579,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
-	invalidEncryptedReasoningRetried := false
+	invalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
+	lineageGroupID := getOpenAIGroupIDFromContext(c)
+	lineageSessionHash := ""
+	lineageEntryBody := body
 	responsesLiteParallelToolCallsRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	// The upstream request runs detached from the client (billing and failover must
@@ -561,6 +615,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		body = nil
 		canonicalImageIntentBody = nil
+		lineageEntryBody = nil
 		if rejectedFieldRetryState != nil {
 			rejectedFieldRetryState.releasePendingBodies()
 		}
@@ -720,15 +775,51 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
 			// 会话在其他账号（如 OAuth）产生的 encrypted reasoning/compaction 被 failover
-			// 带到本透传账号时，上游无法解密并确定性返回 400；按上游点名 cmp_/rs_ 精准剥离
-			// 或剥离加密项后在同一账号重试一次，避免同一会话在粘性绑定下持续失败。
-			if !invalidEncryptedReasoningRetried && isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
-				if sanitized, changed, sanitizeErr := sanitizeOpenAIPassthroughInvalidEncryptedRetryBody(body, upstreamMsg); sanitizeErr == nil && changed {
-					invalidEncryptedReasoningRetried = true
+			// 带到本透传账号时，上游无法解密并确定性返回 400。采用两阶段恢复：
+			// 1) 上游点名 cmp_/rs_ 时先仅精准剥离并毒化该项，保护同轮健康密文项；
+			// 2) 若重试仍返回 invalid_encrypted_content（多坏项 failover），再做一次全量剥离并毒化全部剩余密文摘要。
+			if invalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull && isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
+				var (
+					sanitized      []byte
+					changed        bool
+					sanitizeErr    error
+					invalidDigests []string
+					nextStage      openAIInvalidEncryptedRecoveryStage
+				)
+				if invalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
+					if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+						sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body, targetID)
+						if sanitizeErr == nil && changed {
+							invalidDigests = collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, upstreamMsg)
+							nextStage = openAIInvalidEncryptedRecoveryTargeted
+						}
+					}
+				}
+				if !changed && sanitizeErr == nil {
+					sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body)
+					if sanitizeErr == nil && changed {
+						invalidDigests = collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
+						nextStage = openAIInvalidEncryptedRecoveryFull
+					}
+				}
+				if sanitizeErr == nil && changed {
+					if len(invalidDigests) > 0 {
+						if lineageSessionHash == "" {
+							lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+						}
+						s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+					}
+					invalidEncryptedRecoveryStage = nextStage
 					body = sanitized
-					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with encrypted items stripped (account: %s)", account.Name)
+					rejectedFieldRetryState.remember(body)
+					if nextStage == openAIInvalidEncryptedRecoveryTargeted {
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after targeted invalid encrypted item strip (account: %s)", account.Name)
+					} else {
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with all encrypted items stripped (account: %s)", account.Name)
+					}
 					continue
 				}
+				invalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
 			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, probeBody, compactModelFallbackRetried,
@@ -783,6 +874,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		serviceTier = extractOpenAIServiceTierFromBody(c, body)
+		lineageEntryBody = nil
 
 		compactFallbackArmed := isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried
 		if reqStream {

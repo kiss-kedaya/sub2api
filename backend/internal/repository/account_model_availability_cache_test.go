@@ -55,10 +55,11 @@ func newModelAvailabilityCandidateRepo(t *testing.T, counter *countingQueryMatch
 // modelAvailabilityCandidateRow 声明投影查询的固定列序（与实现 SELECT 列表一一对应）。
 func modelAvailabilityCandidateRow() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
-		"id", "platform", "type", "concurrency", "priority",
+		"id", "platform", "type", "concurrency", "priority", "status", "schedulable",
 		"model_mapping", "oauth_type", "compact_model_mapping", "openai_capabilities",
 		"aws_region", "aws_force_global",
-		"privacy_mode", "openai_passthrough", "mixed_scheduling",
+		"privacy_mode", "openai_passthrough", "openai_passthrough_model_filter",
+		"mixed_scheduling",
 		"openai_compact_mode", "openai_compact_supported",
 		"openai_ws_force_http", "openai_oauth_ws_mode",
 		"openai_apikey_responses_websockets_v2_mode",
@@ -72,10 +73,10 @@ func modelAvailabilityCandidateRow() *sqlmock.Rows {
 // openai_capabilities、privacy_mode、WS OAuth 模式等子键齐全。
 func addOAuthCandidateRow(rows *sqlmock.Rows) *sqlmock.Rows {
 	return rows.AddRow(
-		int64(7), "openai", "oauth", 3, 100,
+		int64(7), "openai", "oauth", 3, 100, "active", true,
 		`{"gpt-4o":"gpt-4o","codex-mini-latest":"codex-mini-latest"}`, nil, nil,
 		`["chat_completions"]`, nil, nil,
-		`"training_off"`, nil, nil,
+		`"training_off"`, nil, nil, nil,
 		`"auto"`, nil,
 		nil, `"managed_session"`, nil,
 		nil, nil, nil, nil,
@@ -117,7 +118,7 @@ func TestListModelAvailabilityCandidates_CacheExpiresAfterTTL(t *testing.T) {
 	mock.ExpectQuery("model availability candidates").
 		WillReturnRows(addOAuthCandidateRow(modelAvailabilityCandidateRow()))
 	rows := modelAvailabilityCandidateRow()
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
@@ -152,6 +153,8 @@ func TestListModelAvailabilityCandidates_ProjectionDecodesOnlySubset(t *testing.
 	require.Equal(t, "openai", acc.Platform)
 	require.Equal(t, "oauth", acc.Type)
 	require.Equal(t, 3, acc.Concurrency)
+	require.Equal(t, service.StatusActive, acc.Status)
+	require.True(t, acc.Schedulable)
 
 	require.Equal(t, map[string]any{"gpt-4o": "gpt-4o", "codex-mini-latest": "codex-mini-latest"}, acc.Credentials["model_mapping"])
 	require.Equal(t, []any{"chat_completions"}, acc.Credentials["openai_capabilities"])
@@ -242,12 +245,15 @@ func assertModelAvailabilityProjectionSelect(t *testing.T, normalized string) {
 			require.NotEqual(t, forbidden, item, "禁止全量选择 %s 列: %s", forbidden, normalized)
 		}
 	}
+	require.Contains(t, selectClause, "a.status")
+	require.Contains(t, selectClause, "a.schedulable")
 	require.Contains(t, selectClause, "credentials->'model_mapping'")
 	require.Contains(t, selectClause, "credentials->'oauth_type'")
 	require.Contains(t, selectClause, "credentials->'compact_model_mapping'")
 	require.Contains(t, selectClause, "credentials->'openai_capabilities'")
 	require.Contains(t, selectClause, "extra->'privacy_mode'")
 	require.Contains(t, selectClause, "extra->'openai_passthrough'")
+	require.Contains(t, selectClause, "extra->'openai_passthrough_model_filter'")
 	// 生图尺寸档位用于 400-vs-503 判别，未投影会让受限账号被当成不限档位。
 	require.Contains(t, selectClause, "extra->'openai_image_size_tiers'")
 }
@@ -261,24 +267,32 @@ func TestListModelAvailabilityCandidates_ProjectedAccountsPreserveSupportSemanti
 
 	rows := modelAvailabilityCandidateRow()
 	// OAuth：显式 model_mapping 决定支持集。
-	rows.AddRow(int64(7), "openai", "oauth", 3, 100,
+	rows.AddRow(int64(7), "openai", "oauth", 3, 100, "active", true,
 		`{"gpt-5.4-high":"gpt-5.4-high"}`, nil, nil, nil, nil, nil,
-		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`)
+		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`)
 	// APIKey：openai_passthrough=true → 任何模型都支持。
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80,
+	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true,
 		nil, nil, nil, nil, nil, nil,
-		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	// APIKey：filter-only 透传把 model_mapping 当 allowlist，投影必须保留该开关。
+	rows.AddRow(int64(11), "openai", "api_key", 2, 80, "active", true,
+		`{"gpt-5.4":"gpt-5.4-renamed"}`, nil, nil, nil, nil, nil,
+		nil, true, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
 	accounts, err := repo.ListModelAvailabilityCandidates(context.Background(), &groupID, []string{service.PlatformOpenAI}, false)
 	require.NoError(t, err)
-	require.Len(t, accounts, 2)
+	require.Len(t, accounts, 3)
 
 	require.True(t, accounts[0].IsModelSupported("gpt-5.4-high"), "mapping 内模型应受支持")
 	require.False(t, accounts[0].IsModelSupported("deepseek-v4"), "mapping 外模型应不受支持")
 	require.Equal(t, []string{service.ImageBillingSize1K, service.ImageBillingSize2K}, accounts[0].OpenAIImageSizeTiers(), "尺寸档位必须随投影进入判别账号")
 	require.True(t, accounts[1].IsModelSupported("anything-else"), "passthrough 账号应支持任意模型")
+	require.True(t, accounts[2].IsOpenAIPassthroughModelFilterEnabled(), "投影必须保留 openai_passthrough_model_filter")
+	require.True(t, accounts[2].IsModelSupported("gpt-5.4"), "filter-only allowlist 内模型应受支持")
+	require.False(t, accounts[2].IsModelSupported("gpt-5.6-sol"), "投影丢失 filter 开关会让白名单外模型被误判为受支持")
+	require.True(t, modelAvailabilityExtraUpdatesRelevant(map[string]any{"openai_passthrough_model_filter": true}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

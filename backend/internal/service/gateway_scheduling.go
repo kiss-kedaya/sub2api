@@ -3538,8 +3538,8 @@ func (s *GatewayService) isModelSupportedByAccountWithChecker(
 		_, ok := ResolveBedrockModelID(account, requestedModel)
 		return ok
 	}
-	// OpenAI 透传模式：仅替换认证，允许所有模型
-	if account.Platform == PlatformOpenAI && account.IsOpenAIPassthroughEnabled() {
+	// OpenAI 透传模式：仅替换认证，允许所有模型（除非显式启用白名单过滤）
+	if account.Platform == PlatformOpenAI && account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 		return true
 	}
 	// OAuth/SetupToken 账号使用 Anthropic 标准映射（短ID → 长ID）
