@@ -502,3 +502,75 @@ func TestEffectiveSpanForPoolPreventsOscillation(t *testing.T) {
 		t.Fatalf("wide-tier [10,1000] effectiveSpanForPool = %d, want 1000", got)
 	}
 }
+
+func TestGetLogsDisjointSpanAndTopicLimitsPicksCheaperBlockSplit(t *testing.T) {
+	recipients := splitRecipients(200)
+	logs := []evmLog{
+		splitLog(0, 100, recipients[0]),
+		splitLog(1, 299, recipients[199]),
+	}
+	var spanNodeCalls, topicNodeCalls atomic.Int64
+	makeNode := func(maxSpan uint64, maxTopics int, counter *atomic.Int64) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Method string          `json:"method"`
+				Params []getLogsParams `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "eth_blockNumber" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0xffffffff"}`))
+				return
+			}
+			filter := req.Params[0]
+			if len(filter.Topics) < 3 {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			counter.Add(1)
+			from, to := parseHexUint(filter.FromBlock), parseHexUint(filter.ToBlock)
+			span := to - from + 1
+			if span > maxSpan {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over %d blocks are not supported"}}`, maxSpan)
+				return
+			}
+			if len(filter.Topics[2]) > maxTopics {
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"topic list longer than %d"}}`, maxTopics)
+				return
+			}
+			watched := make(map[string]bool, len(filter.Topics[2]))
+			for _, topic := range filter.Topics[2] {
+				if s, ok := topic.(string); ok {
+					watched[s] = true
+				}
+			}
+			matched := []evmLog{}
+			for _, l := range logs {
+				blk := parseHexUint(l.BlockNumber)
+				if blk >= from && blk <= to && watched[l.Topics[2]] {
+					matched = append(matched, l)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": matched})
+		}))
+	}
+	// A accepts 100 blocks x 200 topics (2 calls for 200x200).
+	// B accepts 200 blocks x 5 topics (40 calls for 200x200).
+	nodeA := makeNode(100, 200, &spanNodeCalls)
+	defer nodeA.Close()
+	nodeB := makeNode(200, 5, &topicNodeCalls)
+	defer nodeB.Close()
+
+	sc := NewEVMScanner(rpc.NewPoolWithHTTPClient(nodeA.URL+","+nodeB.URL, nodeA.Client()))
+	got, err := sc.ScanRange(t.Context(), "polygon", 100, 299, []string{splitToken}, recipients)
+	if err != nil {
+		t.Fatalf("ScanRange disjoint limits failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 transfers, got %d", len(got))
+	}
+	if topicNodeCalls.Load() > 2 || spanNodeCalls.Load() < 2 {
+		t.Fatalf("expected block split onto span-limited node A, got nodeA=%d nodeB=%d", spanNodeCalls.Load(), topicNodeCalls.Load())
+	}
+}

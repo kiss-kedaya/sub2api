@@ -146,8 +146,8 @@ func TestIdleGuardTargetChainsExcludesUnusedRemovedChainsAndKeepsExposedOrConfig
 	// arbitrum has no pending/unresolved/unswept/ignored exposure -> excluded and cached.
 	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainArbitrum).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	// base has residual exposure -> kept under idle guard protection.
-	mock.ExpectQuery("SELECT EXISTS").WithArgs(ChainBase).
+	// base has residual exposure (e.g. funded ignored/dead_letter deposit) -> kept under idle guard protection.
+	mock.ExpectQuery("status IN \\('ignored', 'dead_letter'\\)").WithArgs(ChainBase).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 	got := svc.idleGuardTargetChains(t.Context(), cfg)

@@ -477,12 +477,14 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	nativeIdleSet := make(map[string]bool, len(targetChains))
 	keepPools := make(map[string]bool, len(targetChains))
 	for _, chain := range targetChains {
-		keepPools[chain] = true
 		if !activeChains[chain] {
 			idleSet[chain] = true
 		}
 		if !nativeActiveChains[chain] {
 			nativeIdleSet[chain] = true
+		}
+		if idleSet[chain] || nativeIdleSet[chain] {
+			keepPools[chain] = true
 		}
 	}
 	s.idleGuardPools.pruneExcept(keepPools)
@@ -497,6 +499,9 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	nativePools := map[string]*rpc.Pool{}
 	var chains []scanner.ChainConfig
 	for _, chain := range targetChains {
+		if !idleSet[chain] && !nativeIdleSet[chain] {
+			continue
+		}
 		pool := s.idleGuardPools.poolFor(chain, cfg.RPC[chain], uint64(chainlistIDs[chain]), runtimePools[chain])
 		if pool == nil {
 			continue
