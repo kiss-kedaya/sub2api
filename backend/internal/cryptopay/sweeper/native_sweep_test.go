@@ -1,6 +1,7 @@
 package sweeper
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
@@ -462,6 +463,116 @@ func TestNativeSweepBalanceReadAllowsPartialGasBurnAndRejectsZero(t *testing.T) 
 	}
 	if job.RawAmount.Cmp(want) != 0 {
 		t.Fatalf("capped amount = %s, want %s", job.RawAmount, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeSweepBorderlineDustReleasedWithoutBlockingTokenSweeps(t *testing.T) {
+	price := big.NewInt(1_000_000_000) // 1 gwei
+	// 50,000 * gasPrice lies between the old 21k reserve (42,000 * p) and the
+	// EIP-7702 26,540 reserve (53,080 * p).
+	borderline := new(big.Int).Mul(price, big.NewInt(50_000))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "eth_chainId":
+			res = "0x38"
+		case "eth_getBalance":
+			res = "0x" + borderline.Text(16)
+		case "eth_gasPrice":
+			res = "0x" + price.Text(16)
+		case "eth_estimateGas":
+			res = "0x52f0" // 21,232 -> buffered 26,540
+		default:
+			t.Errorf("unexpected RPC method %s", req.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	t.Cleanup(srv.Close)
+
+	e, mock, chain, entry := setupExecutor(t)
+	entry.Token = NativeToken
+	entry.Decimals = 18
+	entry.RawAmount = new(big.Int).Set(borderline)
+	e.tokens = map[string]TokenSpec{
+		"bsc|" + NativeToken: {Contract: NativeToken, Decimals: 18, Native: true},
+	}
+	e.pools["bsc"] = rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	e.config.GasTopUp = map[string]float64{"bsc": 0.01}
+
+	job := &sweepJob{
+		ID: 42, PlanEntry: entry, Version: 1, Revision: 0,
+		Destination: testDestination, Status: "planned", Confirmations: 2,
+	}
+	mock.ExpectQuery(`SELECT EXISTS .*lower\(from_address\)`).
+		WithArgs("bsc", entry.Address, int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	wantErr := staleReleasePrefix + "native balance does not exceed sweep gas reserve"
+	if got := rpc.SafeRecordedError(wantErr); got != wantErr {
+		t.Fatalf("release error redacted by SafeRecordedError: got=%q want=%q", got, wantErr)
+	}
+	if strings.Contains(wantErr, "reverted") {
+		t.Fatalf("release error must not contain reverted: %q", wantErr)
+	}
+	mock.ExpectExec(`(?s)UPDATE sweep_records SET status='failed', error=\$2, updated_at=NOW\(\).*WHERE id=\$1 AND job_version=1 AND status='planned'.*AND gas_raw_tx='' AND gas_tx_hash='' AND sweep_raw_tx='' AND sweep_tx_hash=''`).
+		WithArgs(int64(42), wantErr).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	out, err := e.resume(t.Context(), job)
+	if err != nil || out.Status != "failed" || out.Error != wantErr {
+		t.Fatalf("borderline unsigned native job must be released: out=%+v err=%v", out, err)
+	}
+	if len(chain.signs) != 0 || len(chain.raws) != 0 {
+		t.Fatalf("borderline native dust must not sign or broadcast: signs=%d raws=%d", len(chain.signs), len(chain.raws))
+	}
+
+	// A job that already carries a gas transaction must stay deferred instead of releasing.
+	fundedJob := &sweepJob{
+		ID: 43, PlanEntry: entry, Version: 1, Revision: 2,
+		Destination: testDestination, Status: "gas_confirmed", Confirmations: 2,
+		GasRaw: "0xdead", GasHash: "0xbeef", GasConfirmed: true,
+	}
+	mock.ExpectExec(`UPDATE sweep_records SET error=\$2, updated_at=NOW\(\)`).
+		WithArgs(int64(43), sqlmock.AnyArg(), int64(2)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	out2, err2 := e.releaseUnsignedNativeBelowReserve(t.Context(), fundedJob)
+	if err2 != nil || out2.Status != "pending" {
+		t.Fatalf("job with existing gas tx must stay deferred: out=%+v err=%v", out2, err2)
+	}
+
+	// Conflict (RowsAffected=0) must fail closed as a persistence error.
+	conflictJob := &sweepJob{
+		ID: 44, PlanEntry: entry, Version: 1, Revision: 1,
+		Destination: testDestination, Status: "planned", Confirmations: 2,
+	}
+	mock.ExpectExec(`(?s)UPDATE sweep_records SET status='failed', error=\$2, updated_at=NOW\(\)`).
+		WithArgs(int64(44), wantErr).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	out3, err3 := e.releaseUnsignedNativeBelowReserve(t.Context(), conflictJob)
+	if err3 == nil || out3.Status == "failed" {
+		t.Fatalf("RowsAffected=0 must not report failed release: out=%+v err=%v", out3, err3)
+	}
+
+	// Planner skips 50,000 * gasPrice (<= 26,250 * 2 * gasPrice) so no churn row is created.
+	e.reader = &fakeReader{balances: map[string][]AddressBalance{
+		"bsc": {{Chain: "bsc", Address: entry.Address, Token: NativeToken, Raw: borderline, Decimals: 18}},
+	}}
+	e.config.NativePriceUSD = func(_ context.Context, _ string) (float64, error) { return 1_000_000, nil }
+	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains([]string{"bsc"}).BuildPlan(t.Context())
+	if err != nil {
+		t.Fatalf("BuildPlan failed: %v", err)
+	}
+	if len(plan.Entries) != 0 {
+		t.Fatalf("planner must skip borderline dust below 26250*2*gasPrice, got %d entries", len(plan.Entries))
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

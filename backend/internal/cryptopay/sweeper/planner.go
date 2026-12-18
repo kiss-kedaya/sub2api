@@ -334,7 +334,10 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			// A native EVM sweep must leave the fee behind, so anything at or
 			// below that reserve cannot be swept at all. Solana uses Vault Hot
 			// Wallet as feePayer so native SOL sweeps cleanly to 0 lamports.
-			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserveFor(chain, gasPrice, nativeSweepGasLimit)) <= 0 {
+			// Match the executor's minimum buffered gas limit (21k * 1.25 = 26,250)
+			// so borderline dust is skipped at plan time instead of churning rows.
+			minBufferedGas := uint64(nativeSweepGasLimit + nativeSweepGasLimit/4)
+			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserveFor(chain, gasPrice, minBufferedGas)) <= 0 {
 				continue
 			}
 		}

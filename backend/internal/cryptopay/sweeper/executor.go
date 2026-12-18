@@ -1231,7 +1231,7 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 	}
 	if e.isNativeSweep(job.Chain, job.Token) && native.Cmp(nativeSweepGasReserveFor(job.Chain, price, gasLimit)) <= 0 {
-		return e.deferJob(ctx, job, atStep(StepBalanceRead, errNativeSweepBelowGasReserve))
+		return e.releaseUnsignedNativeBelowReserve(ctx, job)
 	}
 	if native.Cmp(requiredBudget) < 0 {
 		// A confirmed top-up that no longer covers the budget is not a reason to
@@ -1283,9 +1283,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		// signed amount must leave the gas reserve for the actual gasLimit behind.
 		if err := e.capNativeSweepAmountWithGasLimit(ctx, pool, job, price, gasLimit); err != nil {
 			if errors.Is(err, errNativeSweepBelowGasReserve) {
-				// Waiting for more native coin (or a cheaper quote) is not a
-				// failed payment: keep the bounded attempt counter untouched.
-				return e.deferJob(ctx, job, atStep(StepBalanceRead, err))
+				// Release unsigned native dust so it never reserves the address
+				// and blocks ERC-20 sweeps; jobs with gas/sweep hashes stay deferred.
+				return e.releaseUnsignedNativeBelowReserve(ctx, job)
 			}
 			return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 		}
@@ -1294,6 +1294,38 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		return e.jobError(ctx, job, atStep(StepSign, err))
 	}
 	return e.finishSweep(ctx, pool, job, required)
+}
+
+// releaseUnsignedNativeBelowReserve frees an unsigned native sweep job whose
+// on-chain balance cannot exceed the dynamic sweep gas reserve so it never
+// keeps reserving the address and blocking ERC-20 sweeps on the same address.
+// Jobs that already carry any gas or sweep transaction stay deferred instead.
+func (e *Executor) releaseUnsignedNativeBelowReserve(ctx context.Context, job *sweepJob) (SweepEntry, error) {
+	if job.SweepRaw != "" || job.SweepHash != "" || job.GasRaw != "" || job.GasHash != "" {
+		return e.deferJob(ctx, job, atStep(StepBalanceRead, errNativeSweepBelowGasReserve))
+	}
+	releaseErr := staleReleasePrefix + "native balance does not exceed sweep gas reserve"
+	result, err := e.queries().ExecContext(ctx,
+		`UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW()
+		 WHERE id=$1 AND job_version=1 AND status='planned'
+		   AND gas_raw_tx='' AND gas_tx_hash='' AND sweep_raw_tx='' AND sweep_tx_hash=''`,
+		job.ID, releaseErr)
+	if err == nil {
+		var changed int64
+		changed, err = result.RowsAffected()
+		if err == nil && changed != 1 {
+			err = fmt.Errorf("unsigned native sweep job changed before reserve release")
+		}
+	}
+	if err != nil {
+		return pendingError(job, atStep(StepPersist, err))
+	}
+	job.Status = "failed"
+	job.Error = releaseErr
+	out := job.outcome()
+	out.Status = "failed"
+	out.Error = releaseErr
+	return out, nil
 }
 
 func (e *Executor) finishSweep(ctx context.Context, pool *rpc.Pool, job *sweepJob, required uint64) (SweepEntry, error) {
