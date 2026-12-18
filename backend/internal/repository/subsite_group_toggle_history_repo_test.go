@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,4 +146,35 @@ func TestListSubsiteGroupToggleHistoryPropagatesErrors(t *testing.T) {
 		_, _, err = repo.ListSubsiteGroupToggleHistory(context.Background(), 55, service.SubsiteGroupToggleHistoryFilter{})
 		require.EqualError(t, err, "broken cursor")
 	})
+}
+
+func TestListSubsiteGroupToggleHistoryClampsPagePageSizeAndSearchBounds(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := &subsiteRepository{db: db}
+	longSearch := strings.Repeat("分", 140)
+	clampedSearch := strings.Repeat("分", service.SubsiteGroupToggleHistoryMaxSearchRunes)
+	expectedPattern := "%" + clampedSearch + "%"
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) `+subsiteGroupToggleHistoryFromJoin).
+		WithArgs(int64(77), expectedPattern, clampedSearch).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+	mock.ExpectQuery(`SELECT h\.id, h\.subsite_id,.*LIMIT \$4 OFFSET \$5`).
+		WithArgs(int64(77), expectedPattern, clampedSearch, 100, (500-1)*100).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id", "group_id", "group_name", "display_name", "old_enabled", "new_enabled", "changed_at"}))
+
+	items, pageRes, err := repo.ListSubsiteGroupToggleHistory(context.Background(), 77, service.SubsiteGroupToggleHistoryFilter{
+		Search: longSearch,
+		PaginationParams: pagination.PaginationParams{
+			Page:     99999,
+			PageSize: 5000,
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.Equal(t, 500, pageRes.Page)
+	require.Equal(t, 100, pageRes.PageSize)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -2802,13 +2802,44 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 
 	if result != nil && result.Success > 0 {
 		if h.upstreamBillingProbe != nil {
-			for _, id := range req.AccountIDs {
-				h.upstreamBillingProbe.InvalidateAccountCache(id)
+			targetIDs := result.SuccessIDs
+			if len(targetIDs) == 0 {
+				targetIDs = req.AccountIDs
+			}
+			probeDisabled := req.ProbeEnabled != nil && !*req.ProbeEnabled
+			shouldAutoProbe := !probeDisabled &&
+				(bulkCredentialsTouchProbeIdentity(req.Credentials) ||
+					req.ProxyID != nil ||
+					(req.ProbeEnabled != nil && *req.ProbeEnabled))
+			scheduled := make(map[int64]struct{})
+			if shouldAutoProbe && len(targetIDs) > 0 {
+				if accounts, getErr := h.adminService.GetAccountsByIDs(c.Request.Context(), targetIDs); getErr == nil {
+					for _, acc := range accounts {
+						if acc != nil && service.ShouldAutoProbeAccountAfterUpdate(acc) {
+							h.upstreamBillingProbe.ScheduleAccountProbeAsync(acc.ID)
+							scheduled[acc.ID] = struct{}{}
+						}
+					}
+				}
+			}
+			for _, id := range targetIDs {
+				if _, ok := scheduled[id]; !ok {
+					h.upstreamBillingProbe.InvalidateAccountCache(id)
+				}
 			}
 		}
 		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 	response.Success(c, result)
+}
+
+func bulkCredentialsTouchProbeIdentity(credentials map[string]any) bool {
+	for _, key := range []string{"api_key", "base_url", "api_base_urls", "header_override_enabled", "header_overrides"} {
+		if _, ok := credentials[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func toServiceBulkUpdateAccountFilters(filters *BulkUpdateAccountFilters) *service.BulkUpdateAccountFilters {

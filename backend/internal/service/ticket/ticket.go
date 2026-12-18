@@ -445,7 +445,10 @@ func normalizeTicketScope(actor TicketActor, rawScope string, subsiteID *int64) 
 	case TicketScopeSubsite:
 		return TicketScopeSubsite, subsiteID, nil
 	case TicketScopeAll:
-		return TicketScopeAll, subsiteID, nil
+		if subsiteID != nil {
+			return "", nil, ticketInvalid("subsite_id cannot be combined with scope=all")
+		}
+		return TicketScopeAll, nil, nil
 	default:
 		return "", nil, ticketInvalid("invalid scope parameter")
 	}

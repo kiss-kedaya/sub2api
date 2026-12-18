@@ -25,6 +25,7 @@ WITH src AS (
          a.extra->>'upstream_billing_rate_sync_enabled' AS rate_sync_text
   FROM accounts a
   WHERE a.deleted_at IS NULL
+    AND a.subsite_id IS NULL
     AND ($1 = '' OR a.platform = $1)
     AND ($2 = '' OR a.type = $2)
     AND ($3 = '' OR a.status = $3)
@@ -60,6 +61,24 @@ WITH src AS (
   FROM shaped
 )`
 
+const upstreamMonitorRawURLSQLExpr = `COALESCE(
+      NULLIF(BTRIM(credentials ->> 'base_url'), ''),
+      NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'chat_completions'), ''),
+      NULLIF(BTRIM(credentials -> 'api_base_urls' ->> 'responses'), ''),
+      NULLIF(BTRIM(extra ->> 'upstream_billing_site'), '')
+    )`
+
+const upstreamMonitorAuthoritySQLExpr = `LOWER(regexp_replace(regexp_replace(` + upstreamMonitorRawURLSQLExpr + `, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', ''))`
+
+const upstreamMonitorTrimmedDotSQLExpr = `regexp_replace(` + upstreamMonitorAuthoritySQLExpr + `, '\.(:[0-9]+)?$', '\1')`
+
+const upstreamMonitorSiteSQLExpr = `CASE
+      WHEN ` + upstreamMonitorRawURLSQLExpr + ` ~* '^https://' THEN regexp_replace(` + upstreamMonitorTrimmedDotSQLExpr + `, ':443$', '')
+      WHEN ` + upstreamMonitorRawURLSQLExpr + ` ~* '^http://' THEN regexp_replace(` + upstreamMonitorTrimmedDotSQLExpr + `, ':80$', '')
+      WHEN ` + upstreamMonitorRawURLSQLExpr + ` IS NOT NULL AND ` + upstreamMonitorRawURLSQLExpr + ` <> '' AND ` + upstreamMonitorRawURLSQLExpr + ` !~ '[/?#\\@[:space:]]' THEN LOWER(regexp_replace(` + upstreamMonitorRawURLSQLExpr + `, '\.(:[0-9]+)?$', '\1'))
+      ELSE ''
+    END`
+
 const upstreamMonitorOverviewCTE = `
 WITH shaped AS (
   SELECT id, name, COALESCE(notes, '') AS notes, platform, type, status,
@@ -80,9 +99,17 @@ WITH shaped AS (
     NULLIF(extra->'upstream_billing_probe'->>'last_error','') AS rate_error,
     NULLIF(extra->'upstream_billing_probe'->>'synced_rate_multiplier','') AS rate_synced_text,
     extra->>'upstream_billing_rate_sync_enabled' AS rate_sync_text,
-    extra->'upstream_billing_probe'->'balance' AS balance_json
+    extra->'upstream_billing_probe'->'balance' AS balance_json,
+    CASE
+      WHEN BTRIM(COALESCE(extra->>'upstream_billing_user_id', '')) IN ('', '0')
+        OR BTRIM(COALESCE(extra->>'upstream_billing_user_id', '')) ~ '^-[0-9]+$' THEN ''
+      ELSE BTRIM(extra->>'upstream_billing_user_id')
+    END AS upstream_user_id,
+    ` + upstreamMonitorSiteSQLExpr + ` AS upstream_site
   FROM accounts
   WHERE deleted_at IS NULL
+    AND subsite_id IS NULL
+    AND status <> 'disabled'
 ), valued AS (
   SELECT *,
     CASE WHEN balance_text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN balance_text::numeric END AS balance_num,
@@ -250,12 +277,72 @@ FROM valued v`).Scan(
 	}
 
 	currencyRows, err := r.db.QueryContext(ctx, upstreamMonitorOverviewCTE+`
-SELECT COALESCE(v.unit,''), SUM(v.effective_balance_num)::float8, COUNT(*)
-FROM valued v
-WHERE v.effective_balance_num IS NOT NULL
-  AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported', 'pending')
-GROUP BY COALESCE(v.unit,'')
-ORDER BY SUM(v.effective_balance_num) DESC`)
+, eligible AS (
+  SELECT
+    v.id,
+    v.effective_balance_num,
+    CASE
+      WHEN v.raw_unit IS NULL OR v.raw_unit = '' THEN 'USD'
+      WHEN v.raw_unit = 'RMB' THEN 'CNY'
+      ELSE v.raw_unit
+    END AS norm_unit,
+    CASE
+      WHEN (
+        v.balance_num IS NULL
+        OR LOWER(BTRIM(COALESCE(v.balance_json->'data'->>'mode', ''))) = 'unrestricted'
+        OR (v.wallet_balance_num IS NOT NULL AND ABS(v.balance_num - v.wallet_balance_num) <= 0.000001)
+      ) THEN
+        CASE
+          WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN
+            'site:' || v.upstream_site || '|uid:' || v.upstream_user_id
+          WHEN v.upstream_user_id = '' AND NULLIF(BTRIM(COALESCE(v.balance_json->'data'->>'wallet_route_identity', '')), '') IS NOT NULL THEN
+            'proof:' || BTRIM(v.balance_json->'data'->>'wallet_route_identity')
+          ELSE
+            'acct:' || v.id::text
+        END
+      ELSE
+        'acct:' || v.id::text
+    END AS wallet_dedup_key,
+    CASE
+      WHEN v.balance_received_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}' THEN v.balance_received_at::timestamptz
+    END AS received_ts
+  FROM (
+    SELECT v.*,
+      CASE
+        WHEN v.balance_num IS NOT NULL THEN
+          COALESCE(
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'unit', ''))), ''),
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'currency', ''))), ''),
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'wallet_unit', ''))), '')
+          )
+        ELSE
+          COALESCE(
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'wallet_unit', ''))), ''),
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'unit', ''))), ''),
+            NULLIF(UPPER(BTRIM(COALESCE(v.balance_json->'data'->>'currency', ''))), '')
+          )
+      END AS raw_unit
+    FROM valued v
+    WHERE v.effective_balance_num IS NOT NULL
+      AND COALESCE(v.balance_status, '') NOT IN ('', 'failed', 'unsupported', 'pending')
+  ) v
+), ranked AS (
+  SELECT
+    norm_unit,
+    effective_balance_num,
+    ROW_NUMBER() OVER (
+      PARTITION BY norm_unit, wallet_dedup_key
+      ORDER BY received_ts DESC NULLS LAST, id ASC
+    ) AS wallet_rn
+  FROM eligible
+)
+SELECT
+  norm_unit,
+  SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END)::float8,
+  COUNT(*)
+FROM ranked
+GROUP BY norm_unit
+ORDER BY SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END) DESC, norm_unit ASC`)
 	if err != nil {
 		return overview, err
 	}
@@ -401,7 +488,7 @@ SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier',''),''),
   COALESCE((a.extra->'upstream_billing_probe'->'balance')::text,'')
 FROM accounts a
-WHERE a.deleted_at IS NULL AND a.extra ? 'upstream_billing_probe'`)
+WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.extra ? 'upstream_billing_probe'`)
 	if err != nil {
 		return nil, err
 	}

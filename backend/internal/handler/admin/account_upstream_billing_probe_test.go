@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -316,4 +318,114 @@ func TestAccountHandlerProbeUpstreamBillingConfirmRateAnomalyRequiresStepUp(t *t
 
 type stubAdminProbeAccountRepo struct {
 	service.AccountRepository
+}
+
+type recordingAdminProbeAccountRepo struct {
+	service.AccountRepository
+	mu        sync.Mutex
+	probedIDs []int64
+	probedCh  chan int64
+}
+
+func (r *recordingAdminProbeAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	r.mu.Lock()
+	r.probedIDs = append(r.probedIDs, id)
+	ch := r.probedCh
+	r.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- id:
+		default:
+		}
+	}
+	return nil, service.ErrAccountNotFound
+}
+
+type bulkProbeAdminService struct {
+	*stubAdminService
+	accounts map[int64]*service.Account
+}
+
+func (s *bulkProbeAdminService) GetAccountsByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	out := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if acc, ok := s.accounts[id]; ok {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func TestAccountHandlerBulkUpdateSchedulesAsyncProbeForEligibleCredentialRotation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	adminSvc := &bulkProbeAdminService{
+		stubAdminService: newStubAdminService(),
+		accounts: map[int64]*service.Account{
+			101: {
+				ID:       101,
+				Platform: service.PlatformOpenAI,
+				Type:     service.AccountTypeAPIKey,
+				Status:   service.StatusActive,
+				Extra: map[string]any{
+					service.UpstreamBillingProbeEnabledExtraKey: true,
+				},
+			},
+			102: {
+				ID:       102,
+				Platform: service.PlatformOpenAI,
+				Type:     service.AccountTypeAPIKey,
+				Status:   service.StatusActive,
+				Extra: map[string]any{
+					service.UpstreamBillingProbeEnabledExtraKey: false,
+				},
+			},
+		},
+	}
+	probeRepo := &recordingAdminProbeAccountRepo{probedCh: make(chan int64, 4)}
+	settingSvc := service.NewSettingService(&upstreamProbeSettingsTestRepo{values: map[string]string{
+		service.SettingKeyStepUpEnabled: "false",
+	}}, &config.Config{})
+	probeSvc := service.NewUpstreamBillingProbeService(probeRepo, nil, settingSvc)
+	t.Cleanup(func() { probeSvc.Stop() })
+
+	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler.SetUpstreamBillingProbeService(probeSvc)
+
+	router := gin.New()
+	router.POST("/admin/accounts/bulk-update", handler.BulkUpdate)
+
+	// 1. Bulk api_key rotation schedules async probe ONLY for eligible probe-enabled account 101 (not opt-out 102).
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/admin/accounts/bulk-update", bytes.NewBufferString(`{"account_ids":[101,102],"credentials":{"api_key":"test-rotated-val"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	select {
+	case gotID := <-probeRepo.probedCh:
+		require.Equal(t, int64(101), gotID)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected ScheduleAccountProbeAsync to probe eligible account 101 after bulk credential update")
+	}
+
+	// Ensure opt-out account 102 was not scheduled.
+	probeSvc.Stop()
+	probeRepo.mu.Lock()
+	require.Equal(t, []int64{101}, probeRepo.probedIDs)
+	probeRepo.mu.Unlock()
+
+	// 2. Non-identity credential patch (pool_mode) must NOT schedule async probes.
+	probeRepo2 := &recordingAdminProbeAccountRepo{probedCh: make(chan int64, 4)}
+	probeSvc2 := service.NewUpstreamBillingProbeService(probeRepo2, nil, settingSvc)
+	handler.SetUpstreamBillingProbeService(probeSvc2)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/admin/accounts/bulk-update", bytes.NewBufferString(`{"account_ids":[101],"credentials":{"pool_mode":true}}`))
+	req2.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	probeSvc2.Stop()
+	probeRepo2.mu.Lock()
+	require.Empty(t, probeRepo2.probedIDs, "non-identity credential patch must not trigger async probes")
+	probeRepo2.mu.Unlock()
 }

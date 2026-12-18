@@ -12,6 +12,10 @@ import (
 const (
 	SubsiteGroupToggleActionListed   = "listed"
 	SubsiteGroupToggleActionUnlisted = "unlisted"
+
+	SubsiteGroupToggleHistoryMaxPage        = 500
+	SubsiteGroupToggleHistoryMaxPageSize    = 100
+	SubsiteGroupToggleHistoryMaxSearchRunes = 100
 )
 
 var ErrSubsiteGroupToggleHistoryInvalidAction = infraerrors.BadRequest(
@@ -50,11 +54,18 @@ func NormalizeSubsiteGroupToggleHistoryFilter(
 	}
 	filter.Action = action
 	filter.Search = strings.TrimSpace(filter.Search)
+	if runes := []rune(filter.Search); len(runes) > SubsiteGroupToggleHistoryMaxSearchRunes {
+		filter.Search = string(runes[:SubsiteGroupToggleHistoryMaxSearchRunes])
+	}
 	if filter.Page < 1 {
 		filter.Page = 1
+	} else if filter.Page > SubsiteGroupToggleHistoryMaxPage {
+		filter.Page = SubsiteGroupToggleHistoryMaxPage
 	}
 	if filter.PageSize < 1 {
 		filter.PageSize = pagination.DefaultPagination().PageSize
+	} else if filter.PageSize > SubsiteGroupToggleHistoryMaxPageSize {
+		filter.PageSize = SubsiteGroupToggleHistoryMaxPageSize
 	}
 	return filter, nil
 }

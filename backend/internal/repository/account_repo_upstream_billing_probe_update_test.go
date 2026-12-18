@@ -832,3 +832,110 @@ func TestLockAndMergeAccountProbeExtraRebaselineAndIntervalClamp(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestLockAndMergeAccountProbeExtra_NarrowsIdentityCheckToProbeFieldsOnly(t *testing.T) {
+	var capturedSQL string
+	matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		capturedSQL = normalizeSQLWhitespace(actual)
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectQuery("lock").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
+			"enabled", "rate_sync_enabled", "snapshot",
+			"ollama_session", "ollama_auto", "ollama_snapshot",
+			"current_extra", "custom_usage_secrets", "sealed", "credentials_cipher",
+		}).AddRow(true, false, true, []byte(`true`), []byte(`true`), []byte(`{"status":"ok"}`), nil, nil, nil, []byte(`{}`), nil, false, ""))
+
+	account := &service.Account{
+		ID:       91,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":       "test-key-val",
+			"base_url":      "https://relay.example.com/v1",
+			"model_mapping": map[string]any{"gpt-4": "gpt-4o"},
+			"pool_mode":     true,
+		},
+	}
+	got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Equal(t, map[string]any{"status": "ok"}, got[service.UpstreamBillingProbeExtraKey])
+
+	// Must compare ONLY probe-identity fields — NOT full `credentials = ...`!
+	require.NotContains(t, capturedSQL, "THEN credentials =")
+	require.NotContains(t, capturedSQL, "ELSE credentials =")
+	require.Contains(t, capturedSQL, "platform = $2 AND type = $3")
+	require.Contains(t, capturedSQL, "credentials -> '_id_api_key'")
+	require.Contains(t, capturedSQL, "credentials -> 'api_key'")
+	require.Contains(t, capturedSQL, "(credentials -> 'base_url') IS NOT DISTINCT FROM")
+	require.Contains(t, capturedSQL, "(credentials -> 'api_base_urls') IS NOT DISTINCT FROM")
+	require.Contains(t, capturedSQL, "(credentials -> 'header_override_enabled') IS NOT DISTINCT FROM")
+	require.Contains(t, capturedSQL, "(credentials -> 'header_overrides') IS NOT DISTINCT FROM")
+}
+
+func TestBulkUpdatePlaintext_WritesConditionalRebaselineOnIdentityChange(t *testing.T) {
+	t.Run("api_key or api_base_urls change stamps rebaseline when probe and rate sync are enabled", func(t *testing.T) {
+		for _, creds := range []map[string]any{
+			{"api_key": "test-rotated-key"},
+			{"api_base_urls": map[string]any{"chat_completions": "https://cn.example.com/v1"}},
+		} {
+			exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+			repo := newAccountRepositoryWithSQL(nil, exec, nil)
+			_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+				Credentials: creds,
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, exec.execQueries)
+			q := normalizeSQLWhitespace(exec.execQueries[0])
+			require.Contains(t, q, "- 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' - 'upstream_balance_pause'")
+			require.Contains(t, q, "'upstream_billing_probe_enabled', '') = 'true'")
+			require.Contains(t, q, "'upstream_billing_rate_sync_enabled', '') = 'true'")
+			require.Contains(t, q, "::jsonb")
+			foundRebaselineArg := false
+			for _, arg := range exec.execArgs[0] {
+				if raw, ok := arg.([]byte); ok && regexp.MustCompile(`"upstream_billing_rate_sync_rebaseline":"20[0-9]{2}-`).Match(raw) {
+					foundRebaselineArg = true
+				}
+			}
+			require.True(t, foundRebaselineArg, "expected rebaseline deadline JSONB arg for creds=%v", creds)
+		}
+	})
+
+	t.Run("manual rate multiplier or explicit probe disable suppresses rebaseline", func(t *testing.T) {
+		rate := 1.5
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+			Credentials:    map[string]any{"api_key": "test-rotated-key"},
+			RateMultiplier: &rate,
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, exec.execQueries)
+		for _, arg := range exec.execArgs[0] {
+			if raw, ok := arg.([]byte); ok {
+				require.NotContains(t, string(raw), service.UpstreamBillingRateSyncRebaselineExtraKey)
+			}
+		}
+	})
+
+	t.Run("non-identity credential patch (pool_mode / model_mapping) does not wipe probe or stamp rebaseline", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+			Credentials: map[string]any{"pool_mode": true, "model_mapping": map[string]any{"a": "b"}},
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, exec.execQueries)
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.NotContains(t, q, "- 'upstream_billing_probe'")
+		require.NotContains(t, q, service.UpstreamBillingRateSyncRebaselineExtraKey)
+	})
+}

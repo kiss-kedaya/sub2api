@@ -327,9 +327,9 @@ func TestBulkUpdateAtRest_ClearsBalancePauseAndResumesSchedulable(t *testing.T) 
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
-		// Stage 2: remaining BulkUpdate applies status = 'disabled'.
+		// Stage 2: remaining BulkUpdate applies status = 'disabled' (and clears stale error_message if leaving error).
 		mock.ExpectBegin()
-		mock.ExpectExec(`(?s)UPDATE accounts SET status = \$1, updated_at = NOW\(\) WHERE id = ANY\(\$2\) AND deleted_at IS NULL`).
+		mock.ExpectExec(`(?s)UPDATE accounts SET status = \$1, error_message = CASE WHEN status = 'error' THEN '' ELSE error_message END, updated_at = NOW\(\) WHERE id = ANY\(\$2\) AND deleted_at IS NULL`).
 			WithArgs(service.StatusDisabled, sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO scheduler_outbox`).

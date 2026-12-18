@@ -1166,3 +1166,174 @@ func TestAccountRepository_ListOverviewProjectionBySubsiteID_ZeroCredentialDecry
 	require.Equal(t, []int64{gOwned.ID}, got[0].GroupIDs, "must only include groups owned by subsite 77")
 	require.NotNil(t, got[0].Extra)
 }
+
+func TestSubsiteSelfOperatedFilters_BalanceProbeFailedAndDisabledExclusion(t *testing.T) {
+	ctx := context.Background()
+	client := newSelfOperatedSQLiteClient(t, "file:subsite_balance_probe_failed?mode=memory&cache=shared")
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+	sub1 := int64(88)
+
+	// 1. Rate probe OK, balance probe failed -> MUST match rate_probe_failed AND anomalous.
+	accBalanceFailed := &service.Account{
+		Name:        "sub88-balance-failed",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-bf1"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey: true,
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status": "ok",
+				"balance": map[string]any{
+					"status":     "failed",
+					"last_error": "balance timeout",
+				},
+			},
+		},
+	}
+	// 2. Stale probe failure when probe is explicitly disabled -> MUST NOT match rate_probe_failed or anomalous.
+	accProbeDisabled := &service.Account{
+		Name:        "sub88-probe-disabled-stale",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-bf2"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey: false,
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status": "failed",
+				"balance": map[string]any{
+					"status": "failed",
+				},
+			},
+		},
+	}
+	// 3. Disabled account with failed probe -> MUST NOT match rate_probe_failed or anomalous.
+	accDisabled := &service.Account{
+		Name:        "sub88-disabled",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusDisabled,
+		Schedulable: false,
+		Concurrency: 5,
+		Priority:    50,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "local-test-val-bf3"},
+		Extra: map[string]any{
+			service.UpstreamBillingProbeEnabledExtraKey: true,
+			service.UpstreamBillingProbeExtraKey: map[string]any{
+				"status": "failed",
+				"balance": map[string]any{
+					"status": "failed",
+				},
+			},
+		},
+	}
+	require.NoError(t, accountRepo.Create(ctx, accBalanceFailed))
+	require.NoError(t, accountRepo.Create(ctx, accProbeDisabled))
+	require.NoError(t, accountRepo.Create(ctx, accDisabled))
+
+	for _, filterStatus := range []string{"rate_probe_failed", "anomalous"} {
+		items, pageRes, err := accountRepo.ListBySubsiteIDWithFilters(
+			ctx,
+			sub1,
+			pagination.PaginationParams{Page: 1, PageSize: 20},
+			service.SubsiteAccountListFilter{Status: filterStatus},
+		)
+		require.NoError(t, err, "filter=%s", filterStatus)
+		require.Equal(t, int64(1), pageRes.Total, "filter=%s", filterStatus)
+		require.Len(t, items, 1, "filter=%s", filterStatus)
+		require.Equal(t, accBalanceFailed.ID, items[0].ID, "filter=%s", filterStatus)
+	}
+
+	// Verify PostgreSQL SQL clause generation covers balance status, probe_enabled guard, and disabled exclusion.
+	pgDB, _, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pgDB.Close() })
+	pgClient := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, pgDB)))
+	t.Cleanup(func() { _ = pgClient.Close() })
+	pgRepo := newAccountRepositoryWithSQL(pgClient, pgDB, nil)
+
+	wbProbe := pgRepo.accountListFilteredBuilder(ctx, "", "", "rate_probe_failed", "", 0, "")
+	sqlProbe := wbProbe.whereSQL()
+	require.Contains(t, sqlProbe, "status <> 'disabled'")
+	require.Contains(t, sqlProbe, "COALESCE(extra ->> 'upstream_billing_probe_enabled', '') <> 'false'")
+	require.Contains(t, sqlProbe, "extra -> 'upstream_billing_probe' -> 'balance' ->> 'status'")
+
+	wbAnom := pgRepo.accountListFilteredBuilder(ctx, "", "", "anomalous", "", 0, "")
+	sqlAnom := wbAnom.whereSQL()
+	require.Contains(t, sqlAnom, "status <> 'disabled'")
+	require.Contains(t, sqlAnom, "COALESCE(extra ->> 'upstream_billing_probe_enabled', '') <> 'false'")
+	require.Contains(t, sqlAnom, "extra -> 'upstream_billing_probe' -> 'balance' ->> 'status'")
+}
+
+func TestBatchUpdateForSubsite_ClearsErrorMessageOnEnableAndDisableFromError(t *testing.T) {
+	ctx := context.Background()
+	client := newSelfOperatedSQLiteClient(t, "file:subsite_batch_clear_error?mode=memory&cache=shared")
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+	sub1 := int64(89)
+
+	accErrEnable := &service.Account{
+		Name:         "err-enable",
+		Platform:     service.PlatformOpenAI,
+		Type:         service.AccountTypeAPIKey,
+		Status:       service.StatusError,
+		ErrorMessage: "401 invalid key",
+		Schedulable:  false,
+		Concurrency:  5,
+		Priority:     50,
+		SubsiteID:    &sub1,
+		Credentials:  map[string]any{"api_key": "local-test-val-e1"},
+	}
+	accErrDisable := &service.Account{
+		Name:         "err-disable",
+		Platform:     service.PlatformOpenAI,
+		Type:         service.AccountTypeAPIKey,
+		Status:       service.StatusError,
+		ErrorMessage: "403 forbidden",
+		Schedulable:  false,
+		Concurrency:  5,
+		Priority:     50,
+		SubsiteID:    &sub1,
+		Credentials:  map[string]any{"api_key": "local-test-val-e2"},
+	}
+	require.NoError(t, accountRepo.Create(ctx, accErrEnable))
+	require.NoError(t, accountRepo.Create(ctx, accErrDisable))
+
+	resEnable, err := accountRepo.BatchUpdateForSubsite(ctx, sub1, []int64{accErrEnable.ID}, "enable", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, resEnable.SuccessCount)
+	reloaded1, err := accountRepo.GetByIDForSubsite(ctx, accErrEnable.ID, sub1)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusActive, reloaded1.Status)
+	require.Empty(t, reloaded1.ErrorMessage)
+
+	resDisable, err := accountRepo.BatchUpdateForSubsite(ctx, sub1, []int64{accErrDisable.ID}, "disable", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, resDisable.SuccessCount)
+	reloaded2, err := accountRepo.GetByIDForSubsite(ctx, accErrDisable.ID, sub1)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusDisabled, reloaded2.Status)
+	require.Empty(t, reloaded2.ErrorMessage)
+
+	// Verify BulkUpdate SQL clears error_message when setting active or leaving error.
+	execActive := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	active := service.StatusActive
+	_, err = newAccountRepositoryWithSQL(nil, execActive, nil).BulkUpdate(ctx, []int64{10}, service.AccountBulkUpdate{Status: &active})
+	require.NoError(t, err)
+	require.Contains(t, normalizeSQLWhitespace(execActive.execQueries[0]), "error_message = ''")
+
+	execDisable := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	disabled := service.StatusDisabled
+	_, err = newAccountRepositoryWithSQL(nil, execDisable, nil).BulkUpdate(ctx, []int64{10}, service.AccountBulkUpdate{Status: &disabled})
+	require.NoError(t, err)
+	require.Contains(t, normalizeSQLWhitespace(execDisable.execQueries[0]), "error_message = CASE WHEN status = 'error' THEN '' ELSE error_message END")
+}

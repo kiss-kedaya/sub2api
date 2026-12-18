@@ -910,3 +910,44 @@ func TestBulkUpdateAccountsHardensRawExtraIntervalsAndClearsRebaseline(t *testin
 		require.Nil(t, repo.bulkUpdates[0].Extra[UpstreamBillingRateSyncRebaselineExtraKey])
 	})
 }
+
+func TestUpstreamBillingProbeIdentityIncludesAPIBaseURLsAndIgnoresNonIdentityCreds(t *testing.T) {
+	require.True(t, updatesUpstreamBillingProbeIdentity(map[string]any{
+		"api_base_urls": map[string]any{"chat_completions": "https://cn.example.com/v1"},
+	}))
+	require.False(t, updatesUpstreamBillingProbeIdentity(map[string]any{
+		"model_mapping": map[string]any{"gpt-4": "gpt-4o"},
+		"pool_mode":     true,
+	}))
+
+	a := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":       "test-k",
+			"api_base_urls": map[string]any{"chat_completions": "https://cn-a.example.com/v1"},
+			"model_mapping": map[string]any{"m1": "m2"},
+			"pool_mode":     true,
+		},
+	}
+	b := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":       "test-k",
+			"api_base_urls": map[string]any{"chat_completions": "https://cn-a.example.com/v1"},
+			"model_mapping": map[string]any{"m1": "m3"},
+			"pool_mode":     false,
+		},
+	}
+	c := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":       "test-k",
+			"api_base_urls": map[string]any{"chat_completions": "https://cn-b.example.com/v1"},
+		},
+	}
+	require.Equal(t, upstreamBillingProbeIdentity(a), upstreamBillingProbeIdentity(b))
+	require.NotEqual(t, upstreamBillingProbeIdentity(a), upstreamBillingProbeIdentity(c))
+}

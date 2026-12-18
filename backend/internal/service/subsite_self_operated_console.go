@@ -801,6 +801,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		extra,
 		input.ProbeEnabled,
 		input.RateSyncEnabled,
+		input.RateMultiplier,
 	)
 	if extra != nil {
 		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
@@ -1270,6 +1271,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if stErr != nil {
 			return nil, stErr
 		}
+		if shouldClearAccountErrorMessageOnStatusChange(account.Status, st) {
+			account.ErrorMessage = ""
+		}
 		account.Status = st
 	}
 	if input.Schedulable != nil {
@@ -1396,6 +1400,9 @@ func (s *SubsiteConsoleService) ToggleOwnerSelfOperatedAccountStatus(
 		st, stErr := normalizeSelfOperatedStatus(*status)
 		if stErr != nil {
 			return nil, stErr
+		}
+		if shouldClearAccountErrorMessageOnStatusChange(account.Status, st) {
+			account.ErrorMessage = ""
 		}
 		account.Status = st
 	}
@@ -1765,8 +1772,12 @@ func (s *SubsiteConsoleService) BatchOwnerSelfOperatedAccounts(
 		switch act {
 		case "enable":
 			acc.Status = StatusActive
+			acc.ErrorMessage = ""
 			opErr = s.accountRepo.Update(ctx, acc)
 		case "disable":
+			if shouldClearAccountErrorMessageOnStatusChange(acc.Status, StatusDisabled) {
+				acc.ErrorMessage = ""
+			}
 			acc.Status = StatusDisabled
 			opErr = s.accountRepo.Update(ctx, acc)
 		case "set_schedulable":
@@ -3211,6 +3222,9 @@ func (s *SubsiteConsoleService) AdminUpdateSelfOperatedAccountStatus(
 		st, stErr := normalizeSelfOperatedStatus(*status)
 		if stErr != nil {
 			return nil, stErr
+		}
+		if shouldClearAccountErrorMessageOnStatusChange(account.Status, st) {
+			account.ErrorMessage = ""
 		}
 		account.Status = st
 	}
