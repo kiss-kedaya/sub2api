@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
 )
 
 // A sweep record is a cache of a chain fact, and it can be stale in the safe
@@ -88,7 +89,13 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 					"job_id", job.ID, "chain", job.Chain)
 				continue
 			}
-			verified, chainErr := configured.ForChain(ctx, uint64(ChainIDs[job.Chain]))
+			var verified *rpc.Pool
+			var chainErr error
+			if isSolanaChain(job.Chain) {
+				verified, chainErr = verifySolanaPool(ctx, configured)
+			} else {
+				verified, chainErr = configured.ForChain(ctx, uint64(ChainIDs[job.Chain]))
+			}
 			if chainErr != nil {
 				broken[job.Chain] = true
 				errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, chainErr))
@@ -101,7 +108,13 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 		if required < job.Confirmations {
 			required = job.Confirmations
 		}
-		state, checkErr := checkReceipt(ctx, pool, job.Chain, job.SweepHash, required)
+		var state receiptState
+		var checkErr error
+		if isSolanaChain(job.Chain) {
+			state, checkErr = checkSolanaSignatureState(ctx, solrpc.NewClient(pool), job.SweepHash)
+		} else {
+			state, checkErr = checkReceipt(ctx, pool, job.Chain, job.SweepHash, required)
+		}
 		if checkErr != nil {
 			slog.Warn("[cryptopay] mined sweep recovery inconclusive",
 				"job_id", job.ID, "chain", job.Chain,

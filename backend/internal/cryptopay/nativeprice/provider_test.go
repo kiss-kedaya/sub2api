@@ -32,12 +32,13 @@ func tickerServer(t *testing.T, price string, failures int32) (*httptest.Server,
 			http.Error(w, "temporarily unavailable", http.StatusBadGateway)
 			return
 		}
-		if got := r.URL.Query().Get("symbol"); got == "" {
+		got := r.URL.Query().Get("symbol")
+		if got == "" {
 			http.Error(w, "missing symbol", http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"symbol":"ETHUSDT","price":"` + price + `"}`))
+		_, _ = w.Write([]byte(`{"symbol":"` + got + `","price":"` + price + `"}`))
 	}))
 	t.Cleanup(server.Close)
 	return server, &hits
@@ -223,5 +224,26 @@ func TestDefaultProviderBlocksSSRFRedirectsAndInvalidTemplateScheme(t *testing.T
 		_, err := p.Quote(t.Context(), "ethereum")
 		require.ErrorIs(t, err, ErrUnavailable)
 		require.NotContains(t, err.Error(), "test-mirror-secret-token")
+	})
+}
+
+func TestQuoteRejectsMismatchedSymbolAndOutOfBoundsPrice(t *testing.T) {
+	t.Run("symbol mismatch rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"symbol":"ETHUSDT","price":"180.50"}`))
+		}))
+		defer srv.Close()
+		p := testProvider(t, srv, time.Now)
+		_, err := p.Quote(t.Context(), "solana")
+		require.ErrorIs(t, err, ErrUnavailable)
+	})
+
+	t.Run("out of bounds prices rejected", func(t *testing.T) {
+		for _, bad := range []string{"0.00001", "5000000"} {
+			srv, _ := tickerServer(t, bad, 0)
+			p := testProvider(t, srv, time.Now)
+			_, err := p.Quote(t.Context(), "solana")
+			require.ErrorIs(t, err, ErrUnavailable, "price %s must be rejected", bad)
+		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -114,7 +115,7 @@ func (h *CryptoDepositHandler) VerifyDepositTx(c *gin.Context) {
 	}
 	res, err := verifier.VerifyUserDepositTx(c.Request.Context(), subject.UserID, payload)
 	if err != nil {
-		writeUserVerifyTxError(c, err)
+		writeUserVerifyTxError(c, payload.Chain, err)
 		return
 	}
 	if res != nil && (res.Status == cryptopay.UserTxVerifyStatusCredited ||
@@ -125,7 +126,7 @@ func (h *CryptoDepositHandler) VerifyDepositTx(c *gin.Context) {
 	response.Success(c, res)
 }
 
-func writeUserVerifyTxError(c *gin.Context, err error) {
+func writeUserVerifyTxError(c *gin.Context, chain string, err error) {
 	var rateErr *cryptopay.UserTxVerifyRateLimitError
 	if errors.As(err, &rateErr) {
 		retryAfter := rateErr.RetryAfterSeconds
@@ -141,7 +142,11 @@ func writeUserVerifyTxError(c *gin.Context, err error) {
 	case errors.Is(err, cryptopay.ErrUserTxVerifyInvalidChain):
 		response.ErrorWithDetails(c, http.StatusBadRequest, "不支持或未启用的充值网络", "INVALID_DEPOSIT_CHAIN", nil)
 	case errors.Is(err, cryptopay.ErrUserTxVerifyInvalidTxHash):
-		response.ErrorWithDetails(c, http.StatusBadRequest, "交易哈希格式无效，请输入 0x 开头的 64 位十六进制哈希", "INVALID_TX_HASH", nil)
+		msg := "交易哈希格式无效，请输入 0x 开头的 64 位十六进制哈希"
+		if strings.EqualFold(strings.TrimSpace(chain), cryptopay.ChainSolana) {
+			msg = "交易签名格式无效，请输入有效的 Solana Base58 交易签名"
+		}
+		response.ErrorWithDetails(c, http.StatusBadRequest, msg, "INVALID_TX_HASH", nil)
 	case errors.Is(err, cryptopay.ErrUserTxVerifyInvalid):
 		response.ErrorWithDetails(c, http.StatusBadRequest, "交易查账请求参数无效", "INVALID_VERIFY_TX_REQUEST", nil)
 	case errors.Is(err, cryptopay.ErrUserTxVerifyDisabled):

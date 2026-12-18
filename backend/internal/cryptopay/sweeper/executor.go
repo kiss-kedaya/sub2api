@@ -106,6 +106,10 @@ type Executor struct {
 	// gasSequencer coordinates per-chain gas payer nonces across concurrent
 	// sweep workers and deposit auto-gas dispatchers.
 	gasSequencer *GasSequencer
+	// onSolanaSwept notifies the Solana HD scanner to invalidate its cached
+	// balance snapshot for address right after a sweep lands so an immediate
+	// equal-value redeposit is never skipped.
+	onSolanaSwept func(address string)
 	// Run-scoped caches (initialized in Run, nil outside Run).
 	boundMu    *sync.Mutex
 	boundPools map[string]*rpc.Pool
@@ -115,6 +119,12 @@ type Executor struct {
 // SetGasSequencer attaches a shared per-chain gas payer nonce sequencer.
 func (e *Executor) SetGasSequencer(seq *GasSequencer) {
 	e.gasSequencer = seq
+}
+
+// SetOnSolanaSwept registers a post-sweep callback used by SolanaWorker to
+// invalidate balance snapshots immediately after a sweep confirms.
+func (e *Executor) SetOnSolanaSwept(fn func(address string)) {
+	e.onSolanaSwept = fn
 }
 
 // WithChains restricts this executor to the given chains. Empty keeps the
@@ -347,7 +357,7 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			job.promoteFromPreFund()
 		}
 		key := addressKey(job.Chain, job.Address)
-		seen[key+"|"+strings.ToLower(job.Token)] = true
+		seen[key+"|"+normalizeSweepToken(job.Chain, job.Token)] = true
 		before := markOf(job)
 		out, resumeErr := e.resume(ctx, job)
 		if out.Status != "swept" {
@@ -383,12 +393,12 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 	plannedPairs := make(map[string]bool)
 	if planErr == nil && plan != nil {
 		for _, entry := range plan.Entries {
-			plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+strings.ToLower(entry.Token)] = true
+			plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+normalizeSweepToken(entry.Chain, entry.Token)] = true
 		}
 	}
 	for _, job := range preFundDeferred {
 		key := addressKey(job.Chain, job.Address)
-		pair := key + "|" + strings.ToLower(job.Token)
+		pair := key + "|" + normalizeSweepToken(job.Chain, job.Token)
 		seen[pair] = true
 		before := markOf(job)
 		var (
@@ -435,7 +445,7 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 	summary.Planned = len(plan.Entries)
 	for _, entry := range plan.Entries {
 		key := addressKey(entry.Chain, entry.Address)
-		pair := key + "|" + strings.ToLower(entry.Token)
+		pair := key + "|" + normalizeSweepToken(entry.Chain, entry.Token)
 		if seen[pair] || blocked[key] {
 			// A silent skip is indistinguishable from a bug when the operator is
 			// asking why an address never got swept. Record which of the two it
@@ -501,7 +511,7 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 
 	plannedPairs := make(map[string]bool, len(plan.Entries))
 	for _, entry := range plan.Entries {
-		plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+strings.ToLower(entry.Token)] = true
+		plannedPairs[addressKey(entry.Chain, entry.Address)+"|"+normalizeSweepToken(entry.Chain, entry.Token)] = true
 	}
 
 	seen := make(map[string]bool)
@@ -513,7 +523,7 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 			lanes = make(map[string][]sweepWorkItem)
 			chainLanes[chain] = lanes
 		}
-		addrKey := strings.ToLower(address)
+		addrKey := normalizeSweepAddress(chain, address)
 		if _, exists := lanes[addrKey]; !exists {
 			chainLaneOrder[chain] = append(chainLaneOrder[chain], addrKey)
 		}
@@ -521,7 +531,7 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 	}
 
 	for _, job := range jobs {
-		pair := addressKey(job.Chain, job.Address) + "|" + strings.ToLower(job.Token)
+		pair := addressKey(job.Chain, job.Address) + "|" + normalizeSweepToken(job.Chain, job.Token)
 		seen[pair] = true
 		if job.isPreFundGas() && job.SweepRaw == "" && job.SweepHash == "" {
 			if !e.allowsChain(job.Chain) {
@@ -538,7 +548,7 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 	}
 	for i := range plan.Entries {
 		entry := plan.Entries[i]
-		pair := addressKey(entry.Chain, entry.Address) + "|" + strings.ToLower(entry.Token)
+		pair := addressKey(entry.Chain, entry.Address) + "|" + normalizeSweepToken(entry.Chain, entry.Token)
 		if seen[pair] {
 			slog.Info("[cryptopay] sweep entry skipped",
 				"chain", entry.Chain, "address", entry.Address,
@@ -675,12 +685,33 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 	return summary, runErrors
 }
 
-func addressKey(chain, address string) string { return chain + "|" + strings.ToLower(address) }
+func addressKey(chain, address string) string {
+	return strings.ToLower(strings.TrimSpace(chain)) + "|" + normalizeSweepAddress(chain, address)
+}
 
 func (e *Executor) validateEntry(entry PlanEntry) (TokenSpec, *rpc.Pool, error) {
-	spec, ok := e.tokens[entry.Chain+"|"+strings.ToLower(entry.Token)]
+	spec, ok := e.tokens[tokenSpecKey(entry.Chain, entry.Token)]
 	if !ok || spec.Decimals != entry.Decimals {
 		return spec, nil, fmt.Errorf("no matching token/decimals configured for chain/contract")
+	}
+	if isSolanaChain(entry.Chain) {
+		if spec.Native {
+			if !isNativeToken(entry.Token) {
+				return spec, nil, fmt.Errorf("native asset identifier does not match the configured asset")
+			}
+		} else if !validSolanaPubkey(spec.Contract) || spec.Contract != strings.TrimSpace(entry.Token) {
+			return spec, nil, fmt.Errorf("no matching token/decimals configured for chain/contract")
+		}
+		if !validSolanaPubkey(entry.Address) ||
+			entry.RawAmount == nil || entry.RawAmount.Sign() <= 0 || !entry.RawAmount.IsUint64() ||
+			entry.Decimals < 0 || entry.Decimals > 18 {
+			return spec, nil, fmt.Errorf("invalid sweep plan")
+		}
+		pool := e.pools[entry.Chain]
+		if pool == nil {
+			return spec, nil, fmt.Errorf("no rpc pool for chain")
+		}
+		return spec, pool, nil
 	}
 	if spec.Native {
 		// The native coin has no contract, so the ERC-20 shape checks below
@@ -708,7 +739,7 @@ func (e *Executor) validateEntry(entry PlanEntry) (TokenSpec, *rpc.Pool, error) 
 // asset map is the authority, so a hand-edited token string cannot make a
 // signed ERC-20 transfer out of a native one.
 func (e *Executor) isNativeSweep(chain, token string) bool {
-	spec, ok := e.tokens[chain+"|"+strings.ToLower(token)]
+	spec, ok := e.tokens[tokenSpecKey(chain, token)]
 	return ok && spec.Native
 }
 
@@ -745,7 +776,12 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 		out.Status = "planned"
 		return out, nil
 	}
-	if !common.IsHexAddress(e.config.HotWalletEVM) || isZeroAddress(e.config.HotWalletEVM) ||
+	if isSolanaChain(entry.Chain) {
+		dest := strings.TrimSpace(e.config.HotWalletSolana)
+		if !validSolanaPubkey(dest) || dest == strings.TrimSpace(entry.Address) {
+			return refuse(StepValidate, fmt.Errorf("sweep refused: invalid Solana receiving address"))
+		}
+	} else if !common.IsHexAddress(e.config.HotWalletEVM) || isZeroAddress(e.config.HotWalletEVM) ||
 		strings.EqualFold(e.config.HotWalletEVM, entry.Address) {
 		return refuse(StepValidate, fmt.Errorf("sweep refused: invalid receiving address"))
 	}
@@ -784,7 +820,15 @@ func (e *Executor) verifiedPool(ctx context.Context, chain string) (*rpc.Pool, e
 			return cached, nil
 		}
 	}
-	verified, err := base.ForChain(ctx, uint64(ChainIDs[chain]))
+	var (
+		verified *rpc.Pool
+		err      error
+	)
+	if isSolanaChain(chain) {
+		verified, err = verifySolanaPool(ctx, base)
+	} else {
+		verified, err = base.ForChain(ctx, uint64(ChainIDs[chain]))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -930,6 +974,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 			err = errChainUnverified
 		}
 		return e.jobError(ctx, job, atStep(StepValidate, err))
+	}
+	if isSolanaChain(job.Chain) {
+		return e.resumeSolana(ctx, pool, job)
 	}
 	required := e.config.Confirmations[job.Chain]
 	if required == 0 {

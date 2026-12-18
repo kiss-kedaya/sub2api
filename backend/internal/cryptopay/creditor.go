@@ -216,7 +216,7 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 	if c == nil || c.host == nil {
 		return fmt.Errorf("cryptopay credit: balance order host unavailable")
 	}
-	req.TxHash = strings.ToLower(req.TxHash)
+	req.TxHash = NormalizeTxHash(req.Chain, req.TxHash)
 	if req.CreditUSDT <= 0 || math.IsNaN(req.CreditUSDT) || math.IsInf(req.CreditUSDT, 0) || req.Amount == nil || req.Amount.Sign() <= 0 || req.Decimals < 0 || req.Decimals > 18 {
 		return fmt.Errorf("cryptopay credit: non-positive amount")
 	}
@@ -387,13 +387,21 @@ func depositOrderIdentity(chain, txHash string, logIndex int) (rechargeCode, out
 
 func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, order *BalanceOrder, rechargeCode string) error {
 	if order.UserID != req.UserID || order.PaymentType != BalanceOrderPaymentTypeCrypto || order.OrderType != BalanceOrderTypeBalance ||
-		order.RechargeCode != rechargeCode || !strings.EqualFold(order.PaymentTradeNo, req.TxHash) ||
+		order.RechargeCode != rechargeCode || !EqualTxHash(req.Chain, order.PaymentTradeNo, req.TxHash) ||
 		order.Amount <= 0 || math.IsNaN(order.Amount) || math.IsInf(order.Amount, 0) {
 		return fmt.Errorf("cryptopay credit: existing order identity mismatch")
 	}
 	for key, want := range map[string]string{"chain": req.Chain, "token": req.Token, "from": req.FromAddr, "to": req.ToAddr, "tx": req.TxHash} {
 		got, ok := order.ProviderSnapshot[key].(string)
-		if !ok || !strings.EqualFold(got, want) {
+		matched := ok && strings.EqualFold(got, want)
+		if ok && isSolanaChainOrFamily(req.Chain) && key != "chain" {
+			if key == "token" {
+				matched = EqualToken(req.Chain, got, want)
+			} else {
+				matched = strings.TrimSpace(got) == strings.TrimSpace(want)
+			}
+		}
+		if !matched {
 			return fmt.Errorf("cryptopay credit: existing order %s mismatch", key)
 		}
 	}
@@ -472,7 +480,7 @@ func (c *DepositCreditor) RevokeProvisionalDeposit(ctx context.Context, chain, t
 	// Notify asynchronously after the balance moved; a push that arrives first
 	// would send the user looking at a balance that has not changed yet.
 	if result.UserID > 0 {
-		body := fmt.Sprintf("一笔充值未最终确认，已回滚 %.3f（%s）。请重新转账或联系客服", result.Amount, strings.ToLower(txHash))
+		body := fmt.Sprintf("一笔充值未最终确认，已回滚 %.3f（%s）。请重新转账或联系客服", result.Amount, NormalizeTxHash(chain, txHash))
 		c.enqueueUserPush(result.UserID, "充值回滚", body, "deposit", "provisional revoke")
 	}
 	return true, nil

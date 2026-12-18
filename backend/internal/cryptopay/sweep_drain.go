@@ -253,7 +253,9 @@ func entryKey(e sweeper.SweepEntry) string {
 }
 
 func addressEntryKey(e sweeper.SweepEntry) string {
-	return "addr:" + strings.ToLower(e.Chain+"|"+e.Address+"|"+e.Token)
+	return "addr:" + strings.ToLower(strings.TrimSpace(e.Chain)) + "|" +
+		NormalizeAddress(e.Chain, e.Address) + "|" +
+		NormalizeToken(e.Chain, e.Token)
 }
 
 // put keeps the latest entry per job. Jobs are keyed by id, never by address:

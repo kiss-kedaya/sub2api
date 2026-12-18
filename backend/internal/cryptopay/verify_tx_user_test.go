@@ -34,6 +34,26 @@ func (s *stubVerifyAddressStore) ListByUser(_ context.Context, userID int64) ([]
 	return s.byUser[userID], nil
 }
 
+func (s *stubVerifyAddressStore) LookupByFamily(_ context.Context, family, address string) (*addresses.Assignment, error) {
+	for _, rows := range s.byUser {
+		for i := range rows {
+			if rows[i].Family != family {
+				continue
+			}
+			if family == addresses.FamilySolana {
+				if rows[i].Address == address {
+					cp := rows[i]
+					return &cp, nil
+				}
+			} else if strings.EqualFold(rows[i].Address, address) {
+				cp := rows[i]
+				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 type fakeVerifyProcessor struct {
 	mu               sync.Mutex
 	processCalls     int
@@ -146,12 +166,14 @@ func TestNormalizeUserVerifyTxHash(t *testing.T) {
 func TestVerifyUserDepositTxValidationRateOrderAndSecurityGates(t *testing.T) {
 	validHash := "0x" + strings.Repeat("a1", 32)
 
-	t.Run("rejects invalid tx hash and non-EVM chain before consuming rate limit or touching DB", func(t *testing.T) {
+	t.Run("rejects invalid tx hash and unsupported chain before consuming rate limit or touching DB", func(t *testing.T) {
 		s, mock := newVerifyTxTestService(t, nil, enabledVerifyConfig(true))
 		_, err := s.VerifyUserDepositTx(t.Context(), 10, UserDepositTxVerifyRequest{Chain: ChainBSC, TxHash: "not-a-hash"})
 		require.ErrorIs(t, err, ErrUserTxVerifyInvalidTxHash)
-		_, err = s.VerifyUserDepositTx(t.Context(), 10, UserDepositTxVerifyRequest{Chain: ChainSolana, TxHash: validHash})
+		_, err = s.VerifyUserDepositTx(t.Context(), 10, UserDepositTxVerifyRequest{Chain: "tron", TxHash: validHash})
 		require.ErrorIs(t, err, ErrUserTxVerifyInvalidChain)
+		_, err = s.VerifyUserDepositTx(t.Context(), 10, UserDepositTxVerifyRequest{Chain: ChainSolana, TxHash: validHash})
+		require.ErrorIs(t, err, ErrUserTxVerifyInvalidTxHash)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 

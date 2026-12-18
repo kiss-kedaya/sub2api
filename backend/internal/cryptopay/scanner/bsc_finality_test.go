@@ -128,7 +128,7 @@ func TestPendingRetryShortensOnlyBSCWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	mock.ExpectQuery(`(?s)status = 'pending'.*WHEN chain IN \('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer', 'solana'\) THEN INTERVAL '2 seconds'.*WHEN chain = 'ethereum' THEN INTERVAL '6 seconds'.*LIMIT 50`).WillReturnRows(observationRows())
+	mock.ExpectQuery(`(?s)status = 'pending'.*AND chain <> 'solana'.*WHEN chain IN \('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer'\) THEN INTERVAL '2 seconds'.*WHEN chain = 'ethereum' THEN INTERVAL '6 seconds'.*LIMIT 50`).WillReturnRows(observationRows())
 	worker := &Worker{db: db}
 	if err := worker.retryPending(t.Context()); err != nil {
 		t.Fatal(err)

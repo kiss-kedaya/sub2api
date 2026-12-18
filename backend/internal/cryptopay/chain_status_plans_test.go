@@ -32,12 +32,13 @@ func TestChainPlansPreferPoolsDedupeAndKeepConfiguredButDisabledChains(t *testin
 	want := []chainPlan{
 		{ChainPolygon, true, 5, 2000, []string{"https://pool.example/p1", "https://pool.example/p2"}},
 		{ChainBSC, true, 0, 2000, []string{"https://a.example/x", "https://b.example/y"}},
+		{ChainSolana, true, 1, 100, []string{}},
 		{ChainEthereum, true, 64, 2000, []string{}},
 		{ChainBase, true, 5, 123, []string{"https://base.example/z"}},
 		{ChainXLayer, false, 5, 100, []string{"https://xlayer.example/k"}},
 	}
 	require.Equal(t, want, s.chainPlans(),
-		"enabled chains first in configured order (once each, EVM only), then the other configured chains")
+		"enabled chains first in configured order (once each, EVM + Solana), then the other configured chains")
 }
 
 func TestChainEndpointsFallsBackToTheStoredSetting(t *testing.T) {

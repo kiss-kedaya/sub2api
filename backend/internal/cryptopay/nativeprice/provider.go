@@ -88,6 +88,8 @@ func SymbolForChain(chain string) (string, bool) {
 		return "ETHUSDT", true
 	case "bsc":
 		return "BNBUSDT", true
+	case "solana":
+		return "SOLUSDT", true
 	}
 	return "", false
 }
@@ -313,9 +315,17 @@ func (p *Provider) fetch(ctx context.Context, symbol string) (Quote, error) {
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return Quote{}, fmt.Errorf("decode body: %w", err)
 	}
+	if !strings.EqualFold(strings.TrimSpace(decoded.Symbol), strings.TrimSpace(symbol)) {
+		return Quote{}, fmt.Errorf("ticker symbol mismatch: got %q, want %q", decoded.Symbol, symbol)
+	}
 	price, err := decimal.NewFromString(strings.TrimSpace(decoded.Price))
 	if err != nil || price.Sign() <= 0 {
 		return Quote{}, fmt.Errorf("invalid price %q", decoded.Price)
+	}
+	minSanePrice := decimal.NewFromFloat(0.0001)
+	maxSanePrice := decimal.NewFromInt(1_000_000)
+	if price.LessThan(minSanePrice) || price.GreaterThan(maxSanePrice) {
+		return Quote{}, fmt.Errorf("price %s out of sane bounds for %s", price.String(), symbol)
 	}
 	return Quote{USD: price, At: p.now(), Source: p.sourceName(symbol)}, nil
 }

@@ -163,16 +163,16 @@ func TestNativePriceReferenceUsesOneSnapshotDuringReload(t *testing.T) {
 	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	oldFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	oldFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() { close(entered) })
 		<-release
-		if _, err := fmt.Fprint(w, `{"price":"100"}`); err != nil {
+		if _, err := fmt.Fprintf(w, `{"symbol":%q,"price":"100"}`, r.URL.Query().Get("symbol")); err != nil {
 			t.Error(err)
 		}
 	}))
 	t.Cleanup(oldFeed.Close)
-	newFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := fmt.Fprint(w, `{"price":"200"}`); err != nil {
+	newFeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := fmt.Fprintf(w, `{"symbol":%q,"price":"200"}`, r.URL.Query().Get("symbol")); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -220,8 +220,8 @@ func TestNativePriceReferenceConcurrentReload(t *testing.T) {
 	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
 	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
-	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := fmt.Fprint(w, `{"price":"100"}`); err != nil {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := fmt.Fprintf(w, `{"symbol":%q,"price":"100"}`, r.URL.Query().Get("symbol")); err != nil {
 			t.Error(err)
 		}
 	}))

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/shopspring/decimal"
@@ -22,7 +21,7 @@ func (l *Ledger) HasRecordedTransfer(ctx context.Context, transfer scanner.Trans
 	var block uint64
 	err := l.db.QueryRowContext(ctx, `SELECT from_address, to_address, token, amount, block_number, block_hash, status
 		FROM deposit_transactions WHERE chain = $1 AND tx_hash = $2 AND log_index = $3`,
-		transfer.Chain, strings.ToLower(transfer.TxHash), transfer.LogIndex).
+		transfer.Chain, normalizeTxHash(transfer.Chain, transfer.TxHash), transfer.LogIndex).
 		Scan(&from, &to, &token, &amount, &block, &blockHash, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -38,7 +37,8 @@ func (l *Ledger) HasRecordedTransfer(ctx context.Context, transfer scanner.Trans
 	// exact observation can never be verified or credited again.
 	known := status == "pending" || status == "credited" || status == "ignored" ||
 		status == "reverted" || status == "dead_letter"
-	return known && block == transfer.BlockNumber && strings.EqualFold(blockHash, transfer.BlockHash) &&
-		strings.EqualFold(from, transfer.From) && strings.EqualFold(to, transfer.To) && strings.EqualFold(token, transfer.Token) &&
+	return known && block == transfer.BlockNumber && equalChainValue(transfer.Chain, blockHash, transfer.BlockHash) &&
+		equalChainValue(transfer.Chain, from, transfer.From) && equalChainValue(transfer.Chain, to, transfer.To) &&
+		equalChainValue(transfer.Chain, token, transfer.Token) &&
 		value.Equal(decimal.NewFromBigInt(transfer.Amount, -int32(decimals))), nil
 }

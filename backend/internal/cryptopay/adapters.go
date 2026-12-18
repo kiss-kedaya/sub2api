@@ -68,10 +68,10 @@ func newBalanceReader(db *sql.DB, decimals map[string]int) *balanceReader {
 }
 
 // tokenDecimalsKey builds the balanceReader/executor lookup key for one
-// (chain, contract) pair. Contracts compare case-insensitively because the
-// scanner stores them lowercase while config may carry mixed case.
+// (chain, contract) pair. EVM contracts compare case-insensitively while
+// Solana SPL mints are Base58 and remain case-sensitive.
 func tokenDecimalsKey(chain, contract string) string {
-	return chain + "|" + strings.ToLower(contract)
+	return strings.ToLower(strings.TrimSpace(chain)) + "|" + NormalizeToken(chain, contract)
 }
 
 // UnsweptBalances returns (address, token, raw) for credited deposits with
@@ -97,18 +97,19 @@ func (b *balanceReader) UnsweptBalances(ctx context.Context, chain string) ([]sw
 		           AND s.status = 'swept'
 		           AND s.amount > 0
 		         GROUP BY s.from_address, s.token
-		       ) s ON lower(s.from_address) = lower(c.to_address) AND s.token = c.token
+		       ) s ON (($1 <> 'solana' AND lower(s.from_address) = lower(c.to_address) AND lower(s.token) = lower(c.token))
+		               OR ($1 = 'solana' AND s.from_address = c.to_address AND s.token = c.token))
 		  -- deposit_addresses.chain stores the FAMILY (evm/solana), not the
-		  -- chain id, so match on the address alone; one address belongs to
-		  -- exactly one assignment.
+		  -- chain id, so match on family + address with case-sensitive Solana Base58.
 		  LEFT JOIN deposit_addresses a
-		         ON lower(a.address) = lower(c.to_address)
+		         ON ((a.chain = 'evm' AND $1 <> 'solana' AND lower(a.address) = lower(c.to_address))
+		             OR (a.chain = 'solana' AND $1 = 'solana' AND a.address = c.to_address))
 		 WHERE c.credited - COALESCE(s.swept, 0) > 0
 		   AND NOT EXISTS (
 		       SELECT 1 FROM sweep_records pending
 		        WHERE pending.chain = $1
-		          AND lower(pending.from_address) = lower(c.to_address)
-		          AND lower(pending.token) = lower(c.token)
+		          AND (($1 <> 'solana' AND lower(pending.from_address) = lower(c.to_address) AND lower(pending.token) = lower(c.token))
+		               OR ($1 = 'solana' AND pending.from_address = c.to_address AND pending.token = c.token))
 		          AND ((pending.job_version = 1 AND pending.status NOT IN ('swept', 'failed')
 		                AND (pending.sweep_raw_tx <> '' OR pending.sweep_tx_hash <> ''
 		                     OR pending.status = 'manual_review'))
@@ -164,17 +165,33 @@ func (b *balanceReader) UnsweptBalances(ctx context.Context, chain string) ([]sw
 // payment does not freeze the later ERC-20 amount. The ledger remains the limit;
 // ignored deposits and arbitrary extra balance are never swept by this query.
 func (b *balanceReader) CurrentBalance(ctx context.Context, chain, address, token string) (*sweeper.AddressBalance, error) {
+	family, err := addresses.FamilyForChain(chain)
+	if err != nil {
+		return nil, fmt.Errorf("read current sweep balance: %w", err)
+	}
 	var amount string
 	var index sql.NullInt64
-	err := b.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
-		 WHERE d.chain=$1 AND lower(d.to_address)=lower($2) AND lower(d.token)=lower($3)
-		 AND d.status='credited'), 0)
-		- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
-		 WHERE s.chain=$1 AND lower(s.from_address)=lower($2)
-		 AND lower(s.token)=lower($3) AND s.status='swept' AND s.amount>0), 0),
-		MAX(a.derivation_index) FROM deposit_addresses a
-		WHERE a.chain='evm' AND lower(a.address)=lower($2)`, chain, address, token).Scan(&amount, &index)
+	if family == addresses.FamilySolana {
+		err = b.db.QueryRowContext(ctx, `SELECT
+			COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
+			 WHERE d.chain=$1 AND d.to_address=$2 AND d.token=$3
+			 AND d.status='credited'), 0)
+			- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+			 WHERE s.chain=$1 AND s.from_address=$2
+			 AND s.token=$3 AND s.status='swept' AND s.amount>0), 0),
+			MAX(a.derivation_index) FROM deposit_addresses a
+			WHERE a.chain='solana' AND a.address=$2`, chain, address, token).Scan(&amount, &index)
+	} else {
+		err = b.db.QueryRowContext(ctx, `SELECT
+			COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
+			 WHERE d.chain=$1 AND lower(d.to_address)=lower($2) AND lower(d.token)=lower($3)
+			 AND d.status='credited'), 0)
+			- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+			 WHERE s.chain=$1 AND lower(s.from_address)=lower($2)
+			 AND lower(s.token)=lower($3) AND s.status='swept' AND s.amount>0), 0),
+			MAX(a.derivation_index) FROM deposit_addresses a
+			WHERE a.chain='evm' AND lower(a.address)=lower($2)`, chain, address, token).Scan(&amount, &index)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read current sweep balance: %w", err)
 	}

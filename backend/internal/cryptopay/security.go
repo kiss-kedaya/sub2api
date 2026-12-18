@@ -709,6 +709,8 @@ func cryptoSecurityChainID(chain string) int64 {
 		return 8453
 	case ChainXLayer:
 		return 196
+	case ChainSolana:
+		return 501
 	}
 	return 0
 }
@@ -738,6 +740,30 @@ func (s *Service) RecoverWalletSecurity(ctx context.Context) (wallet.SecuritySta
 		return wallet.SecurityStatus{}, err
 	}
 	return s.WalletSecurity(ctx)
+}
+
+// handleSolanaOutflow checks whether an observed Solana deposit-address balance
+// decrease was produced by an authorized sweep signed by our wallet (HMAC-verified
+// crypto_signer_audit or admin-acknowledged incident). Unsigned DB rows such as
+// sweep_records are NEVER trusted. Unknown outflows lock the wallet security guard
+// and invoke handleSecurityIncident (disabling crypto.config.enabled) matching EVM.
+func (s *Service) handleSolanaOutflow(ctx context.Context, outflow scanner.SolanaOutflow) error {
+	if s == nil || s.wallet == nil || outflow.Amount == nil || outflow.Amount.Sign() <= 0 {
+		return nil
+	}
+	authorized, err := s.wallet.AuthorizedSolanaTransfer(
+		ctx, outflow.Signature, outflow.From, outflow.To, outflow.Token, outflow.Amount.String(),
+	)
+	if err == nil && authorized {
+		return nil
+	}
+	if err != nil && !errors.Is(err, wallet.ErrSecurityLocked) && !errors.Is(err, wallet.ErrWalletNotConfigured) {
+		slog.Warn("[cryptopay] solana outflow authorization check error", "sig", outflow.Signature, "error", rpc.SafeError(err))
+		return err
+	}
+	slog.Error("[cryptopay] unauthorized solana deposit outflow detected; locking wallet security",
+		"sig", outflow.Signature, "from", outflow.From, "to", outflow.To, "token", outflow.Token, "amount", outflow.Amount.String())
+	return s.lockOnOutflow(ctx, ChainSolana, outflow.Signature)
 }
 
 // Close stops this facade's loops; it never clears a persistent security lock.
@@ -772,6 +798,8 @@ func (s *Service) Close() {
 	}
 	w := s.worker
 	s.worker = nil
+	sw := s.solanaWorker
+	s.solanaWorker = nil
 	autoGas := s.autoGas
 	s.autoGas = nil
 	s.mu.Unlock()
@@ -780,6 +808,9 @@ func (s *Service) Close() {
 	}
 	if w != nil {
 		w.Stop()
+	}
+	if sw != nil {
+		sw.Stop()
 	}
 	if closer, ok := s.creditor.(interface{ Close() }); ok {
 		closer.Close()

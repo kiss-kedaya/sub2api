@@ -82,6 +82,49 @@ func ProbeRPCEndpoint(ctx context.Context, chain, endpoint string) *RPCTestResul
 	}
 	endpoint = validated
 	start := time.Now()
+	if chain == ChainSolana {
+		pool := rpc.NewPoolWithHTTPClient(endpoint, rpcHTTPClient)
+		slotRaw, err := pool.Call(ctx, "getSlot", []any{map[string]any{"commitment": "finalized"}})
+		if err != nil {
+			out.Error = rpc.SafeError(err)
+			out.LatencyMS = time.Since(start).Milliseconds()
+			return out
+		}
+		var slot uint64
+		if json.Unmarshal(slotRaw, &slot) != nil {
+			out.Error = "RPC response is invalid"
+			out.LatencyMS = time.Since(start).Milliseconds()
+			return out
+		}
+		// Verify getMultipleAccounts with dataSlice works on this Solana endpoint.
+		acctRaw, err := pool.Call(ctx, "getMultipleAccounts", []any{
+			[]string{"So11111111111111111111111111111111111111112"},
+			map[string]any{
+				"encoding":   "base64",
+				"commitment": "finalized",
+				"dataSlice":  map[string]int{"offset": 0, "length": 0},
+			},
+		})
+		if err != nil {
+			out.Error = rpc.SafeError(err)
+			out.LatencyMS = time.Since(start).Milliseconds()
+			return out
+		}
+		var acctResp struct {
+			Value []json.RawMessage `json:"value"`
+		}
+		if json.Unmarshal(acctRaw, &acctResp) != nil || len(acctResp.Value) != 1 {
+			out.Error = "RPC response is invalid"
+			out.LatencyMS = time.Since(start).Milliseconds()
+			return out
+		}
+		out.OK = true
+		out.ChainID = "solana-mainnet"
+		out.Block = slot
+		out.LatencyMS = time.Since(start).Milliseconds()
+		out.Endpoint = endpoint
+		return out
+	}
 	if !IsEVMChain(chain) {
 		out.Error = "unsupported chain"
 		return out

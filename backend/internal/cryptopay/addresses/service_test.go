@@ -322,6 +322,46 @@ func TestGetOrAssignConcurrentSameUser(t *testing.T) {
 	}
 }
 
+func TestGetOrAssignExplicitFamiliesAreRaceFree(t *testing.T) {
+	store := newFakeStore()
+	svc := NewService(store, &fakeDeriver{})
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				got, err := svc.GetOrAssign(ctx, int64(200+idx), FamilyEVM)
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				if got[FamilyEVM] == "" || got[FamilySolana] != "" {
+					errs[idx] = fmt.Errorf("expected evm-only assignment, got %v", got)
+				}
+			} else {
+				got, err := svc.GetOrAssign(ctx, int64(200+idx), FamilyEVM, FamilySolana)
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				if got[FamilyEVM] == "" || got[FamilySolana] == "" {
+					errs[idx] = fmt.Errorf("expected both families, got %v", got)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d failed: %v", i, err)
+		}
+	}
+}
+
 func TestEnsurePoolTopsUpBelowWatermark(t *testing.T) {
 	store := newFakeStore()
 	wallet := &fakeDeriver{}

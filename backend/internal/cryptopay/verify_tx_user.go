@@ -19,8 +19,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
+	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	solanago "github.com/gagliardetto/solana-go"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 )
@@ -96,14 +98,15 @@ type UserDepositTxVerifyResult struct {
 }
 
 type verifiedTxSnapshot struct {
-	notFound    bool
-	pool        *rpc.Pool
-	blockNumber uint64
-	blockHash   string
-	blockTime   time.Time
-	head        uint64
-	final       bool
-	transfers   []scanner.Transfer
+	notFound       bool
+	pool           *rpc.Pool
+	blockNumber    uint64
+	blockHash      string
+	blockTime      time.Time
+	head           uint64
+	final          bool
+	transfers      []scanner.Transfer
+	solanaOutflows []scanner.SolanaOutflow
 }
 
 type userTxVerifyRateEntry struct {
@@ -139,6 +142,7 @@ type userTxVerifyState struct {
 	now                func() time.Time
 	fetchVerifiedTx    func(ctx context.Context, chain string, chainCfg scanner.ChainConfig, txHash string) (*verifiedTxSnapshot, error)
 	securityRangeCheck func(ctx context.Context, pool *rpc.Pool, chainCfg scanner.ChainConfig, block uint64) error
+	solanaOutflowCheck func(ctx context.Context, out scanner.SolanaOutflow) error
 	newProcessor       func(cfg CryptoConfig) userTxVerifyProcessor
 }
 
@@ -323,6 +327,30 @@ func normalizeUserVerifyTxHash(raw string) (string, bool) {
 	return lowered, true
 }
 
+// normalizeUserVerifySolanaSignature strictly decodes a canonical Base58 Solana
+// transaction signature (exact 64 bytes, non-zero) and preserves original casing.
+func normalizeUserVerifySolanaSignature(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 64 || len(s) > 100 {
+		return "", false
+	}
+	sig, err := solanago.SignatureFromBase58(s)
+	if err != nil || sig.IsZero() {
+		return "", false
+	}
+	if sig.String() != s {
+		return "", false
+	}
+	return s, true
+}
+
+func normalizeUserVerifyTxHashForChain(chain, raw string) (string, bool) {
+	if chain == ChainSolana {
+		return normalizeUserVerifySolanaSignature(raw)
+	}
+	return normalizeUserVerifyTxHash(raw)
+}
+
 func userConfirmationsAt(head, block, required uint64) uint64 {
 	if head <= block {
 		return 0
@@ -367,12 +395,12 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 
 	// Pure in-memory format validation before consuming rate limit or touching locks/DB.
 	chain := strings.ToLower(strings.TrimSpace(req.Chain))
-	txHash, validHash := normalizeUserVerifyTxHash(req.TxHash)
+	if !KnownChain(chain) {
+		return nil, ErrUserTxVerifyInvalidChain
+	}
+	txHash, validHash := normalizeUserVerifyTxHashForChain(chain, req.TxHash)
 	if !validHash {
 		return nil, ErrUserTxVerifyInvalidTxHash
-	}
-	if !IsEVMChain(chain) {
-		return nil, ErrUserTxVerifyInvalidChain
 	}
 
 	// Enforce per-user throttling BEFORE wallet lock / PG security / config DB reads
@@ -406,8 +434,14 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 		return nil, ErrUserTxVerifyInvalidChain
 	}
 
-	// Strict ownership boundary: load only THIS caller's active HD EVM addresses.
-	ownAddrs, err := s.loadUserActiveEVMAddresses(ctx, userID)
+	// Strict ownership boundary: load only THIS caller's active HD addresses for the chain family.
+	var ownAddrs map[string]struct{}
+	var err error
+	if chain == ChainSolana {
+		ownAddrs, err = s.loadUserActiveSolanaAddresses(ctx, userID)
+	} else {
+		ownAddrs, err = s.loadUserActiveEVMAddresses(ctx, userID)
+	}
 	if err != nil {
 		slog.Warn("[cryptopay] user tx verify failed to load caller addresses", "user_id", userID, "cause", rpc.SafeError(err))
 		return nil, ErrUserTxVerifyUnavailable
@@ -464,10 +498,21 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	}
 
 	// Exclude platform own-wallet senders (sweeps/gas top-ups) and filter
-	// strictly to watched ERC-20 transfers destined for THIS user's active HD address.
+	// strictly to watched transfers destined for THIS user's active HD address.
 	ownSenders := make(map[string]struct{}, 4)
-	for _, addr := range s.ownWalletAddresses(ctx) {
-		ownSenders[strings.ToLower(addr)] = struct{}{}
+	if chain == ChainSolana {
+		ownList, ownErr := s.ownSolanaWalletAddressesStrict(ctx)
+		if ownErr != nil {
+			slog.Warn("[cryptopay] user tx verify failed to resolve own solana wallets", "tx", txHash, "cause", rpc.SafeError(ownErr))
+			return nil, ErrUserTxVerifyUnavailable
+		}
+		for _, addr := range ownList {
+			ownSenders[addr] = struct{}{}
+		}
+	} else {
+		for _, addr := range s.ownWalletAddresses(ctx) {
+			ownSenders[strings.ToLower(addr)] = struct{}{}
+		}
 	}
 	type matchedTransfer struct {
 		transfer scanner.Transfer
@@ -479,14 +524,19 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 		if tr.Amount == nil || tr.Amount.Sign() <= 0 {
 			continue
 		}
-		if _, isOwnSender := ownSenders[strings.ToLower(tr.From)]; isOwnSender {
+		if _, isOwnSender := ownSenders[NormalizeAddress(chain, tr.From)]; isOwnSender {
 			continue
 		}
 		decimals, watched := watchedTokenDecimals(chain, tr.Token)
-		if !watched || strings.EqualFold(tr.Token, scanner.NativeToken) {
+		if !watched {
 			continue
 		}
-		if _, ownedByCaller := ownAddrs[strings.ToLower(tr.To)]; !ownedByCaller {
+		// EVM verify-tx remains ERC-20 only (native ETH/BNB goes through block/txlist);
+		// Solana verify-tx supports SPL USDT/USDC AND native SOL.
+		if chain != ChainSolana && strings.EqualFold(tr.Token, scanner.NativeToken) {
+			continue
+		}
+		if _, ownedByCaller := ownAddrs[NormalizeAddress(chain, tr.To)]; !ownedByCaller {
 			continue
 		}
 		tr.BlockTimestamp = snapshot.blockTime
@@ -510,7 +560,7 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	for _, r := range existingRows {
 		if r.status == "credited" && !r.revokedAt.Valid {
 			settledByLog[r.logIndex] = r
-		} else if r.status == "ignored" && r.blockNumber == int64(snapshot.blockNumber) && strings.EqualFold(r.blockHash, snapshot.blockHash) {
+		} else if r.status == "ignored" && r.blockNumber == int64(snapshot.blockNumber) && EqualTxHash(chain, r.blockHash, snapshot.blockHash) {
 			settledByLog[r.logIndex] = r
 		}
 	}
@@ -540,15 +590,51 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	wantCredit := snapshot.final || cfg.InstantCreditOn()
 	securityOK := false
 	if wantCredit {
-		secErr := s.runUserVerifySingleBlockSecurity(ctx, snapshot.pool, chainCfg, snapshot.blockNumber, snapshot.blockHash)
-		if secErr != nil {
-			if errors.Is(secErr, wallet.ErrSecurityLocked) || errors.Is(secErr, ErrUserTxVerifySecurityLocked) || s.securityPaused.Load() {
+		if chain == ChainSolana {
+			// Solana tx is already fetched at finalized commitment with meta.err == nil.
+			if s.securityPaused.Load() {
 				return nil, ErrUserTxVerifySecurityLocked
 			}
-			slog.Warn("[cryptopay] user tx verify single-block security check unavailable; deferring to pending",
-				"user_id", userID, "chain", chain, "tx", txHash, "block", snapshot.blockNumber, "cause", rpc.SafeError(secErr))
+			solanaSecOK := true
+			for _, out := range snapshot.solanaOutflows {
+				if out.Amount == nil || out.Amount.Sign() <= 0 {
+					continue
+				}
+				_, isPlatformDeposit := ownAddrs[out.From]
+				if !isPlatformDeposit && s.addresses != nil {
+					if assigned, lookErr := s.addresses.LookupAny(ctx, addresses.FamilySolana, out.From); lookErr == nil && assigned != nil {
+						isPlatformDeposit = true
+					}
+				}
+				if !isPlatformDeposit {
+					continue
+				}
+				checkOutflow := s.handleSolanaOutflow
+				if s.userVerify.solanaOutflowCheck != nil {
+					checkOutflow = s.userVerify.solanaOutflowCheck
+				}
+				if outErr := checkOutflow(ctx, out); outErr != nil {
+					if errors.Is(outErr, wallet.ErrSecurityLocked) || s.securityPaused.Load() {
+						return nil, ErrUserTxVerifySecurityLocked
+					}
+					slog.Warn("[cryptopay] user tx verify solana outflow guard unavailable; deferring to pending",
+						"user_id", userID, "tx", txHash, "from", out.From, "cause", rpc.SafeError(outErr))
+					solanaSecOK = false
+					break
+				}
+			}
+			securityOK = solanaSecOK
 		} else {
-			securityOK = true
+			secErr := s.runUserVerifySingleBlockSecurity(ctx, snapshot.pool, chainCfg, snapshot.blockNumber, snapshot.blockHash)
+			if secErr != nil {
+				if errors.Is(secErr, wallet.ErrSecurityLocked) || errors.Is(secErr, ErrUserTxVerifySecurityLocked) || s.securityPaused.Load() {
+					return nil, ErrUserTxVerifySecurityLocked
+				}
+				slog.Warn("[cryptopay] user tx verify single-block security check unavailable; deferring to pending",
+					"user_id", userID, "chain", chain, "tx", txHash, "block", snapshot.blockNumber, "cause", rpc.SafeError(secErr))
+			} else {
+				securityOK = true
+			}
 		}
 	}
 
@@ -729,6 +815,20 @@ func (s *Service) loadUserActiveEVMAddresses(ctx context.Context, userID int64) 
 	return out, nil
 }
 
+func (s *Service) loadUserActiveSolanaAddresses(ctx context.Context, userID int64) (map[string]struct{}, error) {
+	rows, err := s.addresses.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if row.Family == addresses.FamilySolana && row.Status == "active" && strings.TrimSpace(row.Address) != "" {
+			out[strings.TrimSpace(row.Address)] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
 type userTxDepositRow struct {
 	logIndex      int
 	token         string
@@ -767,7 +867,18 @@ func (s *Service) loadUserTxDepositRows(
 		args = append(args, addr)
 		addrPlaceholders = append(addrPlaceholders, fmt.Sprintf("$%d", len(args)))
 	}
-	query := `
+	var query string
+	if chain == ChainSolana {
+		query = `
+		SELECT d.log_index, d.token, d.amount::text, d.status, COALESCE(d.reason, ''),
+		       d.confirmations, d.provisional, d.revoked_at, COALESCE(o.amount, 0),
+		       d.block_number, COALESCE(d.block_hash, ''), d.order_id,
+		       d.from_address, d.to_address
+		  FROM deposit_transactions d
+		  LEFT JOIN payment_orders o ON o.id = d.order_id AND o.user_id = $3
+		 WHERE d.chain = $1 AND d.tx_hash = $2 AND d.to_address IN (` + strings.Join(addrPlaceholders, ", ") + `)`
+	} else {
+		query = `
 		SELECT d.log_index, d.token, d.amount::text, d.status, COALESCE(d.reason, ''),
 		       d.confirmations, d.provisional, d.revoked_at, COALESCE(o.amount, 0),
 		       d.block_number, COALESCE(d.block_hash, ''), d.order_id,
@@ -775,6 +886,7 @@ func (s *Service) loadUserTxDepositRows(
 		  FROM deposit_transactions d
 		  LEFT JOIN payment_orders o ON o.id = d.order_id AND o.user_id = $3
 		 WHERE d.chain = $1 AND d.tx_hash = $2 AND lower(d.to_address) IN (` + strings.Join(addrPlaceholders, ", ") + `)`
+	}
 	if len(logIndices) > 0 {
 		logPlaceholders := make([]string, 0, len(logIndices))
 		for _, idx := range logIndices {
@@ -841,7 +953,7 @@ func (s *Service) syncReincludedPendingRow(
 			    AND status = 'pending' AND COALESCE(reason, '') = $6 AND order_id IS NULL
 			    AND block_number = $7 AND COALESCE(block_hash, '') = $8`,
 			int64(transfer.BlockNumber), transfer.BlockHash,
-			transfer.Chain, strings.ToLower(transfer.TxHash), r.logIndex,
+			transfer.Chain, NormalizeTxHash(transfer.Chain, transfer.TxHash), r.logIndex,
 			r.reason, r.blockNumber, r.blockHash,
 		)
 		if err != nil {
@@ -874,9 +986,9 @@ func (s *Service) syncReincludedPendingRow(
 		if r.blockNumber == int64(transfer.BlockNumber) && strings.EqualFold(r.blockHash, transfer.BlockHash) {
 			continue
 		}
-		if !strings.EqualFold(r.fromAddress, transfer.From) ||
-			!strings.EqualFold(r.toAddress, transfer.To) ||
-			!strings.EqualFold(r.token, transfer.Token) {
+		if !EqualAddress(transfer.Chain, r.fromAddress, transfer.From) ||
+			!EqualAddress(transfer.Chain, r.toAddress, transfer.To) ||
+			!EqualToken(transfer.Chain, r.token, transfer.Token) {
 			continue
 		}
 		rowDec, decErr := decimal.NewFromString(strings.TrimSpace(r.amount))
@@ -893,7 +1005,7 @@ func (s *Service) syncReincludedPendingRow(
 		// Ambiguous batch logs or already linked order: defer to reconcile.
 		return false, nil
 	}
-	_, oldTradeNo := ledger.OrderIdentity(transfer.Chain, strings.ToLower(transfer.TxHash), matchRow.logIndex)
+	_, oldTradeNo := ledger.OrderIdentity(transfer.Chain, NormalizeTxHash(transfer.Chain, transfer.TxHash), matchRow.logIndex)
 	var oldOrderExists bool
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM payment_orders WHERE out_trade_no = $1)`, oldTradeNo,
@@ -910,7 +1022,7 @@ func (s *Service) syncReincludedPendingRow(
 		    AND status = 'pending' AND COALESCE(reason, '') = $7 AND order_id IS NULL
 		    AND block_number = $8 AND COALESCE(block_hash, '') = $9`,
 		transfer.LogIndex, int64(transfer.BlockNumber), transfer.BlockHash,
-		transfer.Chain, strings.ToLower(transfer.TxHash), matchRow.logIndex,
+		transfer.Chain, NormalizeTxHash(transfer.Chain, transfer.TxHash), matchRow.logIndex,
 		matchRow.reason, matchRow.blockNumber, matchRow.blockHash,
 	)
 	if err != nil {
@@ -1178,6 +1290,51 @@ func (s *Service) fetchVerifiedTxOnChain(
 	if err != nil {
 		return nil, ErrUserTxVerifyRPCUnavailable
 	}
+	if chain == ChainSolana {
+		solClient := solrpc.NewClient(basePool)
+		tx, txErr := solClient.GetTransaction(ctx, txHash, solrpc.DefaultCommitment)
+		if txErr != nil {
+			slog.Warn("[cryptopay] user tx verify solana getTransaction failed", "tx", txHash, "cause", rpc.SafeError(txErr))
+			return nil, ErrUserTxVerifyRPCUnavailable
+		}
+		if tx == nil || tx.Meta == nil || tx.Meta.Err != nil {
+			return &verifiedTxSnapshot{notFound: true}, nil
+		}
+		watchedMints := make(map[string]int, 2)
+		for _, tok := range watchedTokens[ChainSolana] {
+			if !tok.Native && tok.Contract != "" {
+				watchedMints[tok.Contract] = tok.Decimals
+			}
+		}
+		ownList, ownErr := s.ownSolanaWalletAddressesStrict(ctx)
+		if ownErr != nil {
+			slog.Warn("[cryptopay] user tx verify failed to resolve own solana wallets", "tx", txHash, "cause", rpc.SafeError(ownErr))
+			return nil, ErrUserTxVerifyUnavailable
+		}
+		ownSet := make(map[string]struct{}, len(ownList))
+		for _, a := range ownList {
+			ownSet[a] = struct{}{}
+		}
+		transfers, outflows := scanner.ParseSolanaTransaction(tx, txHash, watchedMints, true, ownSet, nil)
+		var blockTime time.Time
+		if tx.BlockTime != nil && *tx.BlockTime > 0 {
+			blockTime = time.Unix(*tx.BlockTime, 0).UTC()
+		}
+		head := tx.Slot
+		if slot, slotErr := solClient.GetSlot(ctx, solrpc.DefaultCommitment); slotErr == nil && slot > head {
+			head = slot
+		}
+		return &verifiedTxSnapshot{
+			pool:           basePool,
+			blockNumber:    tx.Slot,
+			blockHash:      strings.TrimSpace(tx.Transaction.Message.RecentBlockhash),
+			blockTime:      blockTime,
+			head:           head,
+			final:          true,
+			transfers:      transfers,
+			solanaOutflows: outflows,
+		}, nil
+	}
 	pool, err := scanner.VerifiedChainPool(ctx, basePool, chain)
 	if err != nil {
 		slog.Warn("[cryptopay] user tx verify chain pool verification failed", "chain", chain, "cause", rpc.SafeError(err))
@@ -1306,7 +1463,7 @@ func (s *Service) updateUserVerifyConfirmations(ctx context.Context, chain, txHa
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE deposit_transactions SET confirmations = $1
 		WHERE chain = $2 AND tx_hash = $3 AND log_index = $4 AND status = $5 AND confirmations <> $1`,
-		int64(confirmations), chain, strings.ToLower(txHash), logIndex, status); err != nil {
+		int64(confirmations), chain, NormalizeTxHash(chain, txHash), logIndex, status); err != nil {
 		slog.Warn("[cryptopay] user tx verify confirmations update skipped",
 			"chain", chain, "tx", txHash, "log_index", logIndex, "cause", rpc.SafeError(err))
 	}

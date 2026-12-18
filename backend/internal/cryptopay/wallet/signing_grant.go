@@ -17,10 +17,11 @@ var ErrSigningAuthorizationRequired = errors.New("wallet signing requires an act
 
 type signingGrantContextKey struct{}
 type signingGrant struct {
-	nonce       [32]byte
-	expires     int64
-	destination string
-	mac         []byte
+	nonce             [32]byte
+	expires           int64
+	destination       string
+	solanaDestination string
+	mac               []byte
 }
 
 // This authority is random per process, independent of the seed-encryption
@@ -39,12 +40,18 @@ func (m *Manager) revokeSigningGrants() { clear(m.signingGrants) }
 
 func (m *Manager) grantMAC(grant *signingGrant) []byte {
 	mac := hmac.New(sha256.New, m.signingAuthority)
-	_, _ = mac.Write([]byte("sub2api/crypto-wallet/sweep-capability/v1:"))
+	_, _ = mac.Write([]byte("sub2api/crypto-wallet/sweep-capability/v2:"))
 	_, _ = mac.Write(grant.nonce[:])
 	var expires [8]byte
 	binary.BigEndian.PutUint64(expires[:], uint64(grant.expires))
 	_, _ = mac.Write(expires[:])
+	var fieldLen [4]byte
+	binary.BigEndian.PutUint32(fieldLen[:], uint32(len(grant.destination)))
+	_, _ = mac.Write(fieldLen[:])
 	_, _ = mac.Write([]byte(grant.destination))
+	binary.BigEndian.PutUint32(fieldLen[:], uint32(len(grant.solanaDestination)))
+	_, _ = mac.Write(fieldLen[:])
+	_, _ = mac.Write([]byte(grant.solanaDestination))
 	return mac.Sum(nil)
 }
 
@@ -66,7 +73,7 @@ func (m *Manager) AuthorizeSweep(ctx context.Context) (context.Context, func(), 
 	if m.vaultVersion == 3 && !m.dataKeyUsable() {
 		return nil, nil, ErrSignerShareRequired
 	}
-	if !m.enabled || m.destination == "" {
+	if !m.enabled || (m.destination == "" && m.solanaDestination == "") {
 		return nil, nil, ErrSigningDisabled
 	}
 	if m.securityEnabled && (m.securityIncident != nil || m.securityStatus.Locked || !m.securityStatus.Initialized) {
@@ -82,7 +89,11 @@ func (m *Manager) AuthorizeSweep(ctx context.Context) (context.Context, func(), 
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(expires) {
 		expires = deadline
 	}
-	grant := &signingGrant{expires: expires.UnixNano(), destination: m.destination}
+	grant := &signingGrant{
+		expires:           expires.UnixNano(),
+		destination:       m.destination,
+		solanaDestination: m.solanaDestination,
+	}
 	if _, err := rand.Read(grant.nonce[:]); err != nil {
 		return nil, nil, ErrVaultUnavailable
 	}
@@ -100,7 +111,10 @@ func (m *Manager) AuthorizeSweep(ctx context.Context) (context.Context, func(), 
 func (m *Manager) validSigningGrant(ctx context.Context) bool {
 	grant, ok := ctx.Value(signingGrantContextKey{}).(*signingGrant)
 	return ok && grant != nil && ctx.Err() == nil && len(m.signingAuthority) == 32 && m.signingGrants[grant.nonce] &&
-		grant.expires > time.Now().UnixNano() && grant.destination == m.destination && hmac.Equal(grant.mac, m.grantMAC(grant))
+		grant.expires > time.Now().UnixNano() &&
+		grant.destination == m.destination &&
+		grant.solanaDestination == m.solanaDestination &&
+		hmac.Equal(grant.mac, m.grantMAC(grant))
 }
 
 // ValidateSweepAuthorization also guards rebroadcast of bytes signed before

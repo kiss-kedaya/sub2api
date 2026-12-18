@@ -67,6 +67,7 @@ var depositChainBlockTime = map[string]time.Duration{
 	ChainArbitrum: 250 * time.Millisecond,
 	ChainBase:     2 * time.Second,
 	ChainXLayer:   3 * time.Second,
+	ChainSolana:   400 * time.Millisecond,
 }
 
 // depositChainBlockTimeDefault applies to a network without an entry above.
@@ -189,10 +190,11 @@ type depositNetworkMonitor struct {
 }
 
 func newDepositNetworkMonitor(store networkStatusStore, now func() time.Time) *depositNetworkMonitor {
-	m := &depositNetworkMonitor{store: store, now: now, writers: make(map[string]chan struct{}, len(evmChains))}
+	m := &depositNetworkMonitor{store: store, now: now, writers: make(map[string]chan struct{}, len(evmChains)+1)}
 	for _, chain := range evmChains {
 		m.writers[chain] = make(chan struct{}, 1)
 	}
+	m.writers[ChainSolana] = make(chan struct{}, 1)
 	return m
 }
 
@@ -403,6 +405,9 @@ func (s *Service) DepositNetworkStatus(ctx context.Context) DepositNetworkStatus
 	policy, ok := decodeNetworkStatusPolicy(raw, updatedAt)
 	if !ok || updatedAt.After(clock()) {
 		return report
+	}
+	if slices.Contains(policy.chains, ChainSolana) {
+		report.Networks = append(report.Networks, DepositNetworkStatusRow{Chain: ChainSolana, Status: depositStatusUnknown})
 	}
 	var snapshots map[string]networkStatusSnapshot
 	if m := s.depositNetworkStatus; policy.enabled && len(policy.chains) > 0 && m != nil && m.store != nil {

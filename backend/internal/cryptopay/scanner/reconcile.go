@@ -159,6 +159,7 @@ func (w *Worker) recheckCredited(ctx context.Context, scope ...string) error {
 		  FROM deposit_transactions d
 		  LEFT JOIN payment_orders o ON o.id = d.order_id
 		 WHERE d.status = 'credited'
+		   AND d.chain <> 'solana'
 		   AND (COALESCE(o.completed_at, d.created_at) > NOW() - `+windowExpr+`
 		        OR d.reason LIKE 'reorg_missing_receipt:%'
 		        OR d.provisional)`+intervalClause+filter+`
@@ -205,9 +206,10 @@ func (w *Worker) retryPending(ctx context.Context, scope ...string) error {
 		       (order_id IS NOT NULL)
 		  FROM deposit_transactions
 		 WHERE status = 'pending'
+		   AND chain <> 'solana'
 		   AND (last_attempt_at IS NULL OR last_attempt_at < NOW() -
 		       CASE
-		           WHEN chain IN ('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer', 'solana') THEN INTERVAL '2 seconds'
+		           WHEN chain IN ('bsc', 'polygon', 'plasma', 'arbitrum', 'base', 'xlayer') THEN INTERVAL '2 seconds'
 		           WHEN chain = 'ethereum' THEN INTERVAL '6 seconds'
 		           ELSE INTERVAL '15 seconds'
 		       END)`+filter+`
@@ -633,6 +635,11 @@ func (w *Worker) reconcileOne(
 		return err
 	}
 	if w.inReconcileRPCBackoff(p, w.now()) {
+		return nil
+	}
+	// Solana deposits are owned exclusively by SolanaWorker; the EVM reconciler
+	// must never inspect or dead-letter them.
+	if p.chain == solanaChainName {
 		return nil
 	}
 	pool := w.pools[p.chain]

@@ -98,7 +98,13 @@ func (e *Executor) AuditSweptRecent(ctx context.Context) (audited, rolledBack in
 				slog.Warn("[cryptopay] swept audit skipped: no RPC pool", "job_id", job.ID, "chain", job.Chain)
 				continue
 			}
-			verified, chainErr := configured.ForChain(ctx, uint64(ChainIDs[job.Chain]))
+			var verified *rpc.Pool
+			var chainErr error
+			if isSolanaChain(job.Chain) {
+				verified, chainErr = verifySolanaPool(ctx, configured)
+			} else {
+				verified, chainErr = configured.ForChain(ctx, uint64(ChainIDs[job.Chain]))
+			}
 			if chainErr != nil {
 				broken[job.Chain] = true
 				errs = append(errs, fmt.Errorf("swept audit %d: %w", job.ID, chainErr))
@@ -108,7 +114,14 @@ func (e *Executor) AuditSweptRecent(ctx context.Context) (audited, rolledBack in
 			pool = verified
 		}
 		audited++
-		observation, reason, checkErr := e.checkSwept(ctx, pool, job)
+		var observation sweptObservation
+		var reason string
+		var checkErr error
+		if isSolanaChain(job.Chain) {
+			observation, reason, checkErr = checkSolanaSweptAudit(ctx, pool, job)
+		} else {
+			observation, reason, checkErr = e.checkSwept(ctx, pool, job)
+		}
 		if checkErr != nil {
 			slog.Warn("[cryptopay] swept audit inconclusive", "job_id", job.ID, "chain", job.Chain,
 				"cause", rpc.SafeError(checkErr))

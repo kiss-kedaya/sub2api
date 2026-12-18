@@ -55,7 +55,7 @@ func (m *chainMonitor) probe(ctx context.Context, chain string, wantChainID uint
 		if probes, ok := m.cached(chain, signature); ok {
 			return probes, nil
 		}
-		probes := m.probeAll(wantChainID, endpoints)
+		probes := m.probeAll(chain, wantChainID, endpoints)
 		at := m.now()
 		m.mu.Lock()
 		m.cache[chain] = chainProbeEntry{signature: signature, at: at, probes: probes}
@@ -74,30 +74,51 @@ func (m *chainMonitor) probe(ctx context.Context, chain string, wantChainID uint
 	}
 }
 
-func (m *chainMonitor) probeAll(wantChainID uint64, endpoints []string) []nodeProbe {
+func (m *chainMonitor) probeAll(chain string, wantChainID uint64, endpoints []string) []nodeProbe {
 	probes := make([]nodeProbe, len(endpoints))
 	var wg sync.WaitGroup
 	for i, endpoint := range endpoints {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			probes[i] = m.probeNode(endpoint, wantChainID)
+			probes[i] = m.probeNodeForChain(chain, endpoint, wantChainID)
 		}()
 	}
 	wg.Wait()
 	return probes
 }
 
-// probeNode asks one node for eth_chainId and eth_blockNumber through a pool
-// holding only that node, so the existing per-endpoint throttle paces it with
-// scanner traffic. The whole probe has one nodeProbeTimeout budget. Failures are
-// reduced to a fixed category; the error value itself is dropped here.
 func (m *chainMonitor) probeNode(endpoint string, wantChainID uint64) nodeProbe {
+	return m.probeNodeForChain("", endpoint, wantChainID)
+}
+
+// probeNodeForChain asks one node for its chain health through a pool holding only
+// that node, so the existing per-endpoint throttle paces it with scanner traffic.
+// EVM chains check eth_chainId + eth_blockNumber; Solana checks getSlot (finalized).
+func (m *chainMonitor) probeNodeForChain(chain, endpoint string, wantChainID uint64) nodeProbe {
 	m.init()
 	ctx, cancel := context.WithTimeout(context.Background(), m.probeTimeout)
 	defer cancel()
 	pool := m.newPool(endpoint)
 	var out nodeProbe
+
+	if chain == ChainSolana {
+		start := time.Now()
+		raw, err := pool.Call(ctx, "getSlot", []any{map[string]any{"commitment": "finalized"}})
+		elapsed := time.Since(start)
+		if err != nil {
+			out.ErrorKind = classifyNodeError(err)
+			return out
+		}
+		var slot uint64
+		if json.Unmarshal(raw, &slot) != nil {
+			out.ErrorKind = NodeErrBadResp
+			return out
+		}
+		out.Answered, out.HasLatency, out.Latency = true, true, elapsed
+		out.HasHead, out.Head = true, slot
+		return out
+	}
 
 	start := time.Now()
 	raw, err := pool.Call(ctx, "eth_chainId", nil)

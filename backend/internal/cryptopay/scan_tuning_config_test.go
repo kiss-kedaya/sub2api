@@ -91,7 +91,7 @@ func TestScanTuningConfigValidationBounds(t *testing.T) {
 		{"node_status_tick above max", func(c *CryptoConfig) { c.NodeStatusTickSeconds = maxNodeStatusTickSeconds + 1 }},
 		{"node_status_cache_ttl negative", func(c *CryptoConfig) { c.NodeStatusCacheTTLSeconds = -1 }},
 		{"node_status_cache_ttl above max", func(c *CryptoConfig) { c.NodeStatusCacheTTLSeconds = maxNodeStatusCacheTTLSeconds + 1 }},
-		{"scan_interval_by_chain unsupported chain", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{"solana": 10} }},
+		{"scan_interval_by_chain unsupported chain", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{"tron": 10} }},
 		{"scan_interval_by_chain negative", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{ChainBSC: -1} }},
 		{"scan_interval_by_chain above max", func(c *CryptoConfig) { c.ScanIntervalByChain = map[string]int{ChainBSC: maxScanIntervalSeconds + 1} }},
 		{"credited_recheck_interval equals 1m window", func(c *CryptoConfig) {

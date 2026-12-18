@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/gagliardetto/solana-go"
 	"github.com/shopspring/decimal"
 )
 
@@ -405,11 +406,11 @@ func (cfg CryptoConfig) EnabledSharedChains() []string {
 // EffectiveScanChains returns the union of chains that need on-chain scanning
 // (HD chains when cfg.Enabled, plus enabled shared-address chains when SharedAddress.Enabled).
 func (cfg CryptoConfig) EffectiveScanChains() []string {
-	seen := make(map[string]bool, len(evmChains))
+	seen := make(map[string]bool, len(evmChains)+1)
 	var out []string
 	if cfg.Enabled {
 		for _, chain := range cfg.Chains {
-			if IsEVMChain(chain) && !seen[chain] {
+			if KnownChain(chain) && !seen[chain] {
 				seen[chain] = true
 				out = append(out, chain)
 			}
@@ -475,6 +476,7 @@ func DefaultCryptoConfig() CryptoConfig {
 		ScanRange: map[string]int{
 			ChainBSC: 2000, ChainEthereum: 2000, ChainPolygon: 2000, ChainPlasma: 2000,
 			ChainArbitrum: 2000, ChainBase: 2000, ChainXLayer: 100,
+			ChainSolana: 100,
 		},
 		ScanConcurrency:                   map[string]int{},
 		ScanIntervalSeconds:               DefaultScanIntervalSeconds,
@@ -632,7 +634,7 @@ func (cfg CryptoConfig) MinWorkerScanInterval() time.Duration {
 		chains = cfg.Chains
 	}
 	for _, chain := range chains {
-		if !IsEVMChain(chain) {
+		if !KnownChain(chain) {
 			continue
 		}
 		if sec := cfg.EffectiveScanIntervalSeconds(chain); sec > 0 && (best == 0 || sec < best) {
@@ -799,7 +801,7 @@ func normalizeScanTuning(cfg *CryptoConfig, def CryptoConfig) error {
 	byChain := make(map[string]int, len(cfg.ScanIntervalByChain))
 	for chain, sec := range cfg.ScanIntervalByChain {
 		key := strings.ToLower(strings.TrimSpace(chain))
-		if !IsEVMChain(key) {
+		if !KnownChain(key) {
 			return fmt.Errorf("crypto config: scan_interval_by_chain has unsupported chain %q", chain)
 		}
 		if sec < 0 || sec > maxScanIntervalSeconds {
@@ -930,7 +932,7 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	seen := make(map[string]bool, len(cfg.Chains))
 	chains := make([]string, 0, len(cfg.Chains))
 	for _, chain := range cfg.Chains {
-		if !IsEVMChain(chain) {
+		if !KnownChain(chain) {
 			return cfg, fmt.Errorf("crypto config: deposits are not implemented for chain %q", chain)
 		}
 		if !seen[chain] {
@@ -1235,6 +1237,24 @@ func (cfg CryptoConfig) ValidateSweepReady() error {
 	if err := cfg.EnforceSweepDestinationLock(); err != nil {
 		return fmt.Errorf("sweep disabled: %w", err)
 	}
+	hasEVM, hasSolana := false, false
+	for _, chain := range cfg.Chains {
+		if IsEVMChain(chain) {
+			hasEVM = true
+		} else if chain == ChainSolana {
+			hasSolana = true
+		}
+	}
+	if !hasEVM && hasSolana {
+		hotSol := strings.TrimSpace(cfg.HotWalletSolana)
+		if hotSol == "" {
+			return errSweepReadySolanaDestinationMissing
+		}
+		if !validSolanaAddress(hotSol) {
+			return errSweepReadySolanaDestinationInvalid
+		}
+		return nil
+	}
 	hot := strings.TrimSpace(cfg.HotWalletEVM)
 	if hot == "" {
 		return errSweepReadyDestinationMissing
@@ -1242,14 +1262,21 @@ func (cfg CryptoConfig) ValidateSweepReady() error {
 	if !validEVMAddress(hot) {
 		return errSweepReadyDestinationInvalid
 	}
+	if hasSolana {
+		if hotSol := strings.TrimSpace(cfg.HotWalletSolana); hotSol != "" && !validSolanaAddress(hotSol) {
+			return errSweepReadySolanaDestinationInvalid
+		}
+	}
 	return nil
 }
 
 // errSweepReadyDestinationMissing / errSweepReadyDestinationInvalid let the
 // readiness endpoint classify a blocked sweep without matching on message text.
 var (
-	errSweepReadyDestinationMissing = errors.New("sweep disabled: set the EVM hot wallet (receiving address) first")
-	errSweepReadyDestinationInvalid = errors.New("sweep disabled: the EVM hot wallet is not a valid 0x-prefixed 20-byte address")
+	errSweepReadyDestinationMissing       = errors.New("sweep disabled: set the EVM hot wallet (receiving address) first")
+	errSweepReadyDestinationInvalid       = errors.New("sweep disabled: the EVM hot wallet is not a valid 0x-prefixed 20-byte address")
+	errSweepReadySolanaDestinationMissing = errors.New("sweep disabled: set the Solana hot wallet (receiving address) first")
+	errSweepReadySolanaDestinationInvalid = errors.New("sweep disabled: the Solana hot wallet is not a valid 32-byte Base58 public key")
 )
 
 // isZeroAddress catches the all-zero placeholder: sending funds there burns
@@ -1289,25 +1316,17 @@ func validEVMAddress(address string) bool {
 	return !isZeroAddress(trimmed)
 }
 
-// validSolanaAddress is a length/charset sanity check for a base58 pubkey.
+// validSolanaAddress validates a canonical 32-byte non-zero Base58 Solana public key.
 func validSolanaAddress(address string) bool {
 	trimmed := strings.TrimSpace(address)
 	if len(trimmed) < 32 || len(trimmed) > 44 {
 		return false
 	}
-	for _, r := range trimmed {
-		switch {
-		case r >= '1' && r <= '9':
-		case r >= 'A' && r <= 'H':
-		case r >= 'J' && r <= 'N':
-		case r >= 'P' && r <= 'Z':
-		case r >= 'a' && r <= 'k':
-		case r >= 'm' && r <= 'z':
-		default:
-			return false
-		}
+	pub, err := solana.PublicKeyFromBase58(trimmed)
+	if err != nil || pub.IsZero() {
+		return false
 	}
-	return true
+	return pub.String() == trimmed
 }
 
 // clampInt bounds a configured integer so a negative or absurd value cannot
