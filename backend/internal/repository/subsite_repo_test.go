@@ -1022,13 +1022,13 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(10)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(10), service.StatusActive, nil, "5.00000000", "0.00000000", "1000.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(10)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
@@ -1066,13 +1066,13 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(11), service.StatusActive, nil, "300.00000000", "50.00000000", "250.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(11)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(11)).
 			WillReturnError(sql.ErrNoRows)
@@ -1119,13 +1119,13 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(12)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(12)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(12), service.StatusActive, nil, "150.00000000", "50.00000000", "0.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(12)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(12)).
 			WillReturnError(sql.ErrNoRows)
@@ -1156,13 +1156,13 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(14)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(14)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(14), service.StatusActive, nil, "500.00000000", "0.00000000", "900.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(14)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(14)).
 			WillReturnError(sql.ErrNoRows)
@@ -1189,13 +1189,13 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(13)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(13)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(13), service.StatusActive, nil, "500.00000000", "0.00000000", "100.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(13)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(13)).
 			WillReturnError(sql.ErrNoRows)
@@ -1294,12 +1294,15 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		mock.MatchExpectationsInOrder(true)
 		repo := NewSubsiteRepository(db)
 
-		// 1. Disabled user locks subsite teams->team_members before users (matching DepositToTeamAtomic)
-		// and is rejected with ErrUserNotActive before locking subsite_applications/subsites.
+		// 1. Disabled user locks L1 subsites -> subsite teams->team_members -> L6 users (matching UpdateSubsiteStatus)
+		// and is rejected with ErrUserNotActive before locking subsite_applications.
 		mock.ExpectBegin()
 		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
 			WithArgs(int64(73)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(15)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(15)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).
 			WithArgs(int64(15)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -1315,11 +1318,14 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		require.ErrorIs(t, err, service.ErrUserNotActive)
 		require.NoError(t, mock.ExpectationsWereMet())
 
-		// 2. Active user follows strict lock order: unlocked lookup -> teams FOR UPDATE -> team_members FOR UPDATE -> users FOR UPDATE -> subsite_applications FOR UPDATE -> subsites FOR UPDATE.
+		// 2. Active user follows strict lock order: unlocked lookup -> subsites FOR UPDATE -> teams FOR UPDATE -> team_members FOR UPDATE -> users FOR UPDATE -> subsite_applications FOR UPDATE.
 		mock.ExpectBegin()
 		mock.ExpectQuery(`^SELECT user_id FROM subsite_applications WHERE id = \$1$`).
 			WithArgs(int64(74)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(16)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(16)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).
 			WithArgs(int64(16)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -1333,14 +1339,14 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 			WithArgs(int64(74)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "site_name", "status"}).
 				AddRow(int64(16), "Active Partner", service.SubsiteApplicationStatusPending))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(16)).
-			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsites`)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(201), now, now))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(201)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_payout_accounts.*FROM user_payout_accounts upa.*ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(201), int64(16)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM teams WHERE owner_user_id = $1 AND subsite_id IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE`)).
 			WithArgs(int64(16)).
 			WillReturnError(sql.ErrNoRows)
@@ -2276,12 +2282,12 @@ func TestSubsiteRepo_BalanceDebitSubtractsUnsettledPersonalSettlements(t *testin
 		repo := NewSubsiteRepository(db)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 			WithArgs(int64(15)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 				AddRow(int64(15), service.StatusActive, nil, "100.00000000", "0.00000000", "0.00000000", false))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-			WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`(?s)FROM media_billing_jobs`).

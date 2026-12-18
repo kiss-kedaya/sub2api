@@ -589,6 +589,19 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 
 	// Affiliate (邀请返利) feature (default: disabled; strict true)
 	result.AffiliateEnabled = settings[SettingKeyAffiliateEnabled] == "true"
+	result.AffiliateWithdrawalEnabled = settings[SettingKeyAffiliateWithdrawalEnabled] == "true" || settings[SettingKeyAffiliateWithdrawalEnabled] == "1"
+	result.AffiliateMinWithdrawalAmount = AffiliateMinWithdrawalAmountDefault
+	if rawMin := strings.TrimSpace(settings[SettingKeyAffiliateMinWithdrawalAmount]); rawMin != "" {
+		if parsedMin, err := strconv.ParseFloat(rawMin, 64); err == nil && !math.IsNaN(parsedMin) && !math.IsInf(parsedMin, 0) {
+			if parsedMin < AffiliateMinWithdrawalAmountMin {
+				parsedMin = AffiliateMinWithdrawalAmountMin
+			}
+			if parsedMin > AffiliateMinWithdrawalAmountMax {
+				parsedMin = AffiliateMinWithdrawalAmountMax
+			}
+			result.AffiliateMinWithdrawalAmount = parsedMin
+		}
+	}
 
 	// 风控中心功能（默认关闭，严格 true 才启用）
 	result.RiskControlEnabled = settings[SettingKeyRiskControlEnabled] == "true"

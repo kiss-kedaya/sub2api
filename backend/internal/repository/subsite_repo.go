@@ -153,6 +153,9 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, inheritUserPayoutAccountToSubsiteSQL, subsite.ID, subsite.OwnerUserID); err != nil {
+		return fmt.Errorf("inherit user payout account to subsite: %w", err)
+	}
 	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return fmt.Errorf("clear owner prior subsite_id: %w", err)
 	} else if cleared {
@@ -7567,6 +7570,19 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// L1: Lock any existing owned subsites in deterministic ascending id order
+	// BEFORE locking L6 users so canonical DAG order (L1 subsites -> L6 users)
+	// is preserved and AB-BA deadlocks with withdrawal/merge transactions cannot occur.
+	var existingSubsiteID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`,
+		input.UserID,
+	).Scan(&existingSubsiteID); err == nil {
+		return nil, service.ErrSubsiteAlreadyExists
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("check existing owned subsite: %w", err)
+	}
+
 	var (
 		uid               int64
 		userStatus        string
@@ -7594,16 +7610,6 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 	}
 	if userSubsiteID.Valid && userSubsiteID.Int64 > 0 {
 		return nil, service.ErrSubsiteDownstreamUserForbidden
-	}
-
-	var existingSubsiteID int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`,
-		input.UserID,
-	).Scan(&existingSubsiteID); err == nil {
-		return nil, service.ErrSubsiteAlreadyExists
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("check existing owned subsite: %w", err)
 	}
 
 	var pendingAppID int64
@@ -7808,6 +7814,19 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		return nil, nil, fmt.Errorf("lookup subsite application applicant: %w", err)
 	}
 
+	// Lock order: L1 subsites -> teams -> team_members -> L6 users -> subsite_applications
+	// (matching UpdateSubsiteStatus and preventing AB-BA deadlocks with withdrawal/merge
+	// transactions that lock L1 subsites -> L6 users).
+	var existingSubsiteID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`,
+		applicantID,
+	).Scan(&existingSubsiteID); err == nil {
+		return nil, nil, service.ErrSubsiteAlreadyExists
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, fmt.Errorf("check existing subsite on approve: %w", err)
+	}
+
 	// Lock applicant's subsite teams & team_members BEFORE users to match
 	// DepositToTeamAtomic / team_repo lock order (teams -> team_members -> users)
 	// and prevent AB-BA deadlocks while keeping detachUserFromSubsiteTeamsTx inside
@@ -7853,16 +7872,6 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	}
 	if appStatus != service.SubsiteApplicationStatusPending {
 		return nil, nil, service.ErrSubsiteApplicationNotPending
-	}
-
-	var existingSubsiteID int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`,
-		applicantID,
-	).Scan(&existingSubsiteID); err == nil {
-		return nil, nil, service.ErrSubsiteAlreadyExists
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, fmt.Errorf("check existing subsite on approve: %w", err)
 	}
 
 	rebateMode := service.SubsiteDefaultRebateMode
@@ -7938,6 +7947,10 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		sub.ID,
 	); err != nil {
 		return nil, nil, fmt.Errorf("init subsite wallet on approve: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, inheritUserPayoutAccountToSubsiteSQL, sub.ID, sub.OwnerUserID); err != nil {
+		return nil, nil, fmt.Errorf("inherit user payout account on approve: %w", err)
 	}
 
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, applicantID); err != nil {

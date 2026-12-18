@@ -34,7 +34,9 @@ var (
 	ErrVerifyCodeMaxAttempts = infraerrors.TooManyRequests("VERIFY_CODE_MAX_ATTEMPTS", "too many failed attempts, please request a new code")
 
 	// Password reset errors
-	ErrInvalidResetToken = infraerrors.BadRequest("INVALID_RESET_TOKEN", "invalid or expired password reset token")
+	ErrInvalidResetToken          = infraerrors.BadRequest("INVALID_RESET_TOKEN", "invalid or expired password reset token")
+	ErrPayoutVerifyPurposeInvalid = infraerrors.BadRequest("PAYOUT_VERIFY_PURPOSE_INVALID", "invalid payout verification purpose")
+	ErrPayoutEmailUnavailable     = ErrSubsitePayoutEmailUnavailable
 )
 
 // EmailCache defines cache operations for email service
@@ -147,6 +149,13 @@ const (
 
 	SubsitePayoutVerifyCodeCooldownSeconds = int(subsitePayoutVerifyCodeCooldown / time.Second)
 	SubsitePayoutVerifyCodeTTLSeconds      = int(SubsitePayoutVerifyCodeTTL / time.Second)
+
+	PayoutVerifyCodeTTL             = SubsitePayoutVerifyCodeTTL
+	PayoutVerifyCodeCooldownSeconds = SubsitePayoutVerifyCodeCooldownSeconds
+	PayoutVerifyCodeTTLSeconds      = SubsitePayoutVerifyCodeTTLSeconds
+
+	PayoutVerifyPurposeAccount  = "payout_account"
+	PayoutVerifyPurposeWithdraw = "payout_withdraw"
 
 	// Password reset token settings
 	passwordResetTokenTTL = 30 * time.Minute
@@ -886,23 +895,55 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 	return s.verifyCodeWithCacheKey(ctx, email, email, code)
 }
 
-// SubsitePayoutVerifyCodeCacheKey returns the purpose-isolated cache key for subsite payout codes.
-func SubsitePayoutVerifyCodeCacheKey(userID int64, email string) string {
-	return "subsite_payout:" + strconv.FormatInt(userID, 10) + ":" + strings.ToLower(strings.TrimSpace(email))
+// NormalizePayoutVerifyPurpose validates and normalizes a payout verification
+// purpose ("payout_account" or "payout_withdraw"). Empty input defaults to
+// PayoutVerifyPurposeAccount for backward compatibility.
+func NormalizePayoutVerifyPurpose(purpose string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(purpose)) {
+	case "", PayoutVerifyPurposeAccount:
+		return PayoutVerifyPurposeAccount, true
+	case PayoutVerifyPurposeWithdraw:
+		return PayoutVerifyPurposeWithdraw, true
+	default:
+		return "", false
+	}
 }
 
-// SendSubsitePayoutVerifyCode sends a 6-digit email verification code bound to
-// the owner's userID and email using a purpose-isolated Redis cache key so
-// registration/login codes cannot be replayed against payout mutations.
-func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID int64, email, siteName string, locale ...string) error {
+// PayoutVerifyCodeCacheKey returns the purpose-isolated cache key for payout
+// security verification codes. "payout_account" preserves the legacy
+// "subsite_payout:<uid>:<email>" namespace for zero-disruption compatibility
+// while "payout_withdraw" uses an isolated "payout:payout_withdraw:<uid>:<email>"
+// namespace so codes can never cross-replay between account edits and withdrawals.
+func PayoutVerifyCodeCacheKey(purpose string, userID int64, email string) string {
+	normPurpose := strings.ToLower(strings.TrimSpace(purpose))
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if normPurpose == "" || normPurpose == PayoutVerifyPurposeAccount {
+		return "subsite_payout:" + strconv.FormatInt(userID, 10) + ":" + normEmail
+	}
+	return "payout:" + normPurpose + ":" + strconv.FormatInt(userID, 10) + ":" + normEmail
+}
+
+// SubsitePayoutVerifyCodeCacheKey returns the purpose-isolated cache key for subsite payout codes.
+func SubsitePayoutVerifyCodeCacheKey(userID int64, email string) string {
+	return PayoutVerifyCodeCacheKey(PayoutVerifyPurposeAccount, userID, email)
+}
+
+// SendPayoutVerifyCode sends a 6-digit email verification code bound to
+// (purpose, userID, email) using a purpose-isolated Redis cache key so
+// registration/login codes and cross-purpose payout codes can never replay.
+func (s *EmailService) SendPayoutVerifyCode(ctx context.Context, purpose string, userID int64, email, siteName string, locale ...string) error {
 	if s == nil || s.cache == nil {
 		return ErrEmailNotConfigured
 	}
+	normPurpose, ok := NormalizePayoutVerifyPurpose(purpose)
+	if !ok {
+		return ErrPayoutVerifyPurposeInvalid
+	}
 	cleanEmail := strings.TrimSpace(email)
 	if userID <= 0 || cleanEmail == "" {
-		return ErrSubsitePayoutEmailUnavailable
+		return ErrPayoutEmailUnavailable
 	}
-	cacheKey := SubsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+	cacheKey := PayoutVerifyCodeCacheKey(normPurpose, userID, cleanEmail)
 
 	existing, err := s.cache.GetVerificationCode(ctx, cacheKey)
 	if err == nil && existing != nil {
@@ -928,10 +969,10 @@ func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID i
 		Code:          code,
 		Attempts:      0,
 		CreatedAt:     now,
-		ExpiresAt:     now.Add(SubsitePayoutVerifyCodeTTL),
+		ExpiresAt:     now.Add(PayoutVerifyCodeTTL),
 		TriedRelayIDs: prevTried,
 	}
-	if err := s.cache.SetVerificationCode(ctx, cacheKey, data, SubsitePayoutVerifyCodeTTL); err != nil {
+	if err := s.cache.SetVerificationCode(ctx, cacheKey, data, PayoutVerifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
@@ -943,9 +984,13 @@ func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID i
 		fallbackSiteName = DefaultSiteName
 	}
 
-	expiresMinutes := int(SubsitePayoutVerifyCodeTTL / time.Minute)
+	expiresMinutes := int(PayoutVerifyCodeTTL / time.Minute)
 	var deliveredRelayID string
 	sendCtx := WithDeliveredRelayRecorder(WithDeprioritizedRelayIDs(WithCloudflareEligibleEmail(s.withoutSubsiteTenant(ctx)), prevTried), &deliveredRelayID)
+	fallbackSubject := fmt.Sprintf("[%s] Payout Security Verification Code", SanitizeEmailHeader(fallbackSiteName))
+	if normPurpose == PayoutVerifyPurposeWithdraw {
+		fallbackSubject = fmt.Sprintf("[%s] Withdrawal Confirmation Code", SanitizeEmailHeader(fallbackSiteName))
+	}
 	if _, err := SendTemplatedOrFallback(sendCtx, s, s.notificationSender, NotificationSendInput{
 		Event:          NotificationEmailEventAuthVerifyCode,
 		Locale:         FirstEmailLocale(locale),
@@ -956,9 +1001,9 @@ func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID i
 			"expires_in_minutes": strconv.Itoa(expiresMinutes),
 		},
 	}, TemplatedEmailFallback{
-		LogMsg: "failed to send templated subsite payout verification email, falling back to legacy template",
+		LogMsg: "failed to send templated payout verification email, falling back to legacy template",
 		Build: func() (string, string) {
-			return fmt.Sprintf("[%s] Payout Security Verification Code", SanitizeEmailHeader(fallbackSiteName)),
+			return fallbackSubject,
 				s.buildVerifyCodeEmailBodyWithMinutes(code, fallbackSiteName, expiresMinutes)
 		},
 	}); err != nil {
@@ -970,19 +1015,35 @@ func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID i
 	return nil
 }
 
-// VerifySubsitePayoutCode verifies and atomically consumes a subsite payout
-// verification code bound to userID + email.
-func (s *EmailService) VerifySubsitePayoutCode(ctx context.Context, userID int64, email, code string) error {
+// VerifyPayoutCode verifies and atomically consumes a purpose-isolated payout
+// verification code bound to (purpose, userID, email).
+func (s *EmailService) VerifyPayoutCode(ctx context.Context, purpose string, userID int64, email, code string) error {
 	if s == nil || s.cache == nil {
 		return ErrEmailNotConfigured
+	}
+	normPurpose, ok := NormalizePayoutVerifyPurpose(purpose)
+	if !ok {
+		return ErrPayoutVerifyPurposeInvalid
 	}
 	cleanEmail := strings.TrimSpace(email)
 	cleanCode := strings.TrimSpace(code)
 	if userID <= 0 || cleanEmail == "" || cleanCode == "" {
 		return ErrInvalidVerifyCode
 	}
-	cacheKey := SubsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+	cacheKey := PayoutVerifyCodeCacheKey(normPurpose, userID, cleanEmail)
 	return s.verifyCodeWithCacheKey(ctx, cacheKey, cleanEmail, cleanCode)
+}
+
+// SendSubsitePayoutVerifyCode sends a 6-digit email verification code bound to
+// the owner's userID and email using the payout_account purpose namespace.
+func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID int64, email, siteName string, locale ...string) error {
+	return s.SendPayoutVerifyCode(ctx, PayoutVerifyPurposeAccount, userID, email, siteName, locale...)
+}
+
+// VerifySubsitePayoutCode verifies and atomically consumes a subsite payout
+// verification code bound to userID + email under the payout_account purpose namespace.
+func (s *EmailService) VerifySubsitePayoutCode(ctx context.Context, userID int64, email, code string) error {
+	return s.VerifyPayoutCode(ctx, PayoutVerifyPurposeAccount, userID, email, code)
 }
 
 func (s *EmailService) verifyCodeWithCacheKey(ctx context.Context, cacheKey, logEmail, code string) error {

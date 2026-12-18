@@ -263,12 +263,12 @@ func TestP02_SubsiteRepo_AsyncBillingAndProvisionalDepositGuards(t *testing.T) {
 			repo := NewSubsiteRepository(db)
 
 			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR UPDATE`)).
+				WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 			mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled`)).
 				WithArgs(int64(15)).
 				WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged", "balance_disabled"}).
 					AddRow(int64(15), service.StatusActive, nil, "300.00000000", "0.00000000", "0.00000000", false))
-			mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
-				WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 			mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 				WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
 			mock.ExpectQuery(`(?s)FROM media_billing_jobs.*FROM gemini_cached_contents.*FROM batch_image_jobs.*FROM deposit_transactions`).

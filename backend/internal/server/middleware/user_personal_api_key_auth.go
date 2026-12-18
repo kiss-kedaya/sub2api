@@ -283,6 +283,17 @@ func authenticatePersonalAPIKey(
 	c.Set(ContextKeyPersonalAPIKeyPrefix, record.KeyPrefix)
 	c.Set(ContextKeyPersonalAPIKeyAllowWrite, record.AllowAPIKeyWrite)
 
+	// Strict white-label isolation: subsite-attributed users probing main-site
+	// affiliate payout/withdrawal endpoints with a personal API key must receive
+	// a neutral 404 (never 403 PERSONAL_API_KEY_FORBIDDEN) so endpoint existence
+	// is not leaked.
+	if user.SubsiteID != nil && *user.SubsiteID > 0 &&
+		(matchPersonalAPIKeyAffiliatePayoutPath(c.FullPath()) || matchPersonalAPIKeyAffiliatePayoutPath(c.Request.URL.Path)) {
+		c.Header("Cache-Control", "no-store")
+		AbortWithError(c, http.StatusNotFound, "NOT_FOUND", "Not found")
+		return
+	}
+
 	if forbidden, denyReason, denyMessage := checkPersonalAPIKeyRouteAccess(
 		c.Request.Method,
 		c.FullPath(),
@@ -424,6 +435,22 @@ func isPersonalAPIKeyAllowedReadOnlyWrite(method, fullPath, rawPath string) bool
 	return true
 }
 
+func matchPersonalAPIKeyAffiliatePayoutPath(target string) bool {
+	cleaned := normalizePersonalAPIKeyRoutePath(target)
+	if cleaned == "" {
+		return false
+	}
+	for _, prefix := range []string{
+		"/api/v1/user/aff/payout-account",
+		"/api/v1/user/aff/withdrawals",
+	} {
+		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func matchPersonalAPIKeyForbiddenPath(target string) bool {
 	cleaned := normalizePersonalAPIKeyRoutePath(target)
 	if cleaned == "" {
@@ -445,6 +472,8 @@ func matchPersonalAPIKeyForbiddenPath(target string) bool {
 		"/api/v1/user/notify-channels",
 		"/api/v1/user/security",
 		"/api/v1/user/aff/transfer",
+		"/api/v1/user/aff/payout-account",
+		"/api/v1/user/aff/withdrawals",
 		"/api/v1/auth/revoke-all-sessions",
 		"/api/v1/auth/oauth/bind-token",
 		"/api/v1/tickets",

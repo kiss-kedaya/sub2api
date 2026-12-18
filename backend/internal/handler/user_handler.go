@@ -27,7 +27,8 @@ type UserHandler struct {
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
 	// totpService 用于「校验当前密码」类入口的 5 分钟 2FA 凭证门控。
 	// 由 wire 装配（ProvideUserHandler）；为 nil 时保持门控引入前的行为。
-	totpService *service.TotpService
+	totpService       *service.TotpService
+	subsiteConsoleSvc *service.SubsiteConsoleService
 }
 
 // NewUserHandler creates a new UserHandler
@@ -55,6 +56,23 @@ func (h *UserHandler) SetTotpService(totpService *service.TotpService) {
 		return
 	}
 	h.totpService = totpService
+}
+
+// SetSubsiteConsoleService attaches the shared payout/withdrawal service for
+// main-site user affiliate payout account & withdrawal endpoints.
+func (h *UserHandler) SetSubsiteConsoleService(consoleSvc *service.SubsiteConsoleService) {
+	if h == nil {
+		return
+	}
+	h.subsiteConsoleSvc = consoleSvc
+}
+
+// SubsiteService exposes the attached SubsiteService for route middleware guards.
+func (h *UserHandler) SubsiteService() *service.SubsiteService {
+	if h == nil || h.subsiteConsoleSvc == nil {
+		return nil
+	}
+	return h.subsiteConsoleSvc.SubsiteService()
 }
 
 // requirePasswordVerificationTwoFactor 对「校验当前密码」类入口做 5 分钟 2FA

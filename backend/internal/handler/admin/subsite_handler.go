@@ -838,13 +838,32 @@ func (h *SubsiteHandler) BatchUpdateDistributableGroups(c *gin.Context) {
 
 // ListLedger GET /api/v1/admin/subsites/ledger
 func (h *SubsiteHandler) ListLedger(c *gin.Context) {
+	h.listAdminCommissionLedger(c, parseOptionalQueryInt64(c, "subsite_id"))
+}
+
+// ListSubsiteCommissionLedger GET /api/v1/admin/subsites/:id/commission-ledger
+func (h *SubsiteHandler) ListSubsiteCommissionLedger(c *gin.Context) {
+	subsiteID, ok := parseAdminSubsiteID(c, "id")
+	if !ok {
+		return
+	}
+	h.listAdminCommissionLedger(c, &subsiteID)
+}
+
+func (h *SubsiteHandler) listAdminCommissionLedger(c *gin.Context, subsiteID *int64) {
 	if h == nil || h.consoleSvc == nil || h.consoleSvc.SubsiteService() == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
 		return
 	}
+	sourceType, err := service.ValidateSubsiteCommissionLedgerSourceType(c.Query("source_type"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	page, pageSize := response.ParsePagination(c)
 	items, pageRes, err := h.consoleSvc.SubsiteService().Repository().ListAllCommissionLedger(c.Request.Context(), service.SubsiteLedgerFilter{
-		SubsiteID:        parseOptionalQueryInt64(c, "subsite_id"),
+		SubsiteID:        subsiteID,
+		SourceType:       sourceType,
 		Status:           strings.TrimSpace(c.Query("status")),
 		Search:           strings.TrimSpace(c.Query("search")),
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},

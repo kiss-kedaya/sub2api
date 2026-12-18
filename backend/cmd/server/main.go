@@ -103,6 +103,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "Show version information")
 	migrateOnly := flag.Bool("migrate-only", false, "Apply database migrations and exit")
 	checkMigrations := flag.Bool("check-migrations", false, "Validate database migrations without changing schema and exit")
+	mergeAffiliateSubsiteWallets := flag.Bool("merge-affiliate-subsite-wallets", false, "Batch-merge active/suspended subsite owners' residual affiliate wallets into unified subsite wallets and exit")
 	atRestMigrate := flag.Bool("atrest-migrate", false, "Encrypt plaintext credentials/proxy passwords/settings at rest in batches and exit")
 	atRestVerify := flag.Bool("atrest-verify", false, "Read-only report of remaining plaintext at-rest rows and exit")
 	atRestTables := flag.String("atrest-tables", atrestmigrate.DefaultTables, "Comma-separated tables for -atrest-migrate/-atrest-verify (accounts,proxies,settings)")
@@ -162,6 +163,10 @@ func main() {
 	}
 	if *migrateOnly || *checkMigrations {
 		runMigrationCommand(*checkMigrations)
+		return
+	}
+	if *mergeAffiliateSubsiteWallets {
+		runMergeAffiliateSubsiteWalletsCommand()
 		return
 	}
 

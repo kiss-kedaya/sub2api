@@ -384,8 +384,10 @@ type UpdateSettingsRequest struct {
 	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
 	ModelPlazaDescription *string `json:"model_plaza_description"`
 
-	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled *bool `json:"affiliate_enabled"`
+	// Affiliate (邀请返利) feature switch & withdrawal config
+	AffiliateEnabled             *bool    `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled   *bool    `json:"affiliate_withdrawal_enabled"`
+	AffiliateMinWithdrawalAmount *float64 `json:"affiliate_min_withdrawal_amount"`
 
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
@@ -523,6 +525,15 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	// from an explicit empty value that overrides the deployment proxy.
 	if _, sent := sentFields[service.SettingKeyOpenAICodexTicketHarvestProxyURL]; !sent {
 		omitted[service.SettingKeyOpenAICodexTicketHarvestProxyURL] = struct{}{}
+	}
+	// Withdrawal controls are pointer fields: an unrelated save that omits them
+	// must not write back the stale snapshot read at request start, which could
+	// silently revert a concurrent shutdown or minimum-threshold change.
+	if _, sent := sentFields[service.SettingKeyAffiliateWithdrawalEnabled]; !sent {
+		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if _, sent := sentFields[service.SettingKeyAffiliateMinWithdrawalAmount]; !sent {
+		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
 	}
 	return omitted
 }
@@ -690,6 +701,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	// Preserve concurrent /api/v1/admin/withdrawals/config mutations whenever an
+	// unrelated PUT /api/v1/admin/settings payload omits these pointer fields.
+	if req.AffiliateWithdrawalEnabled == nil {
+		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if req.AffiliateMinWithdrawalAmount == nil {
+		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1955,6 +1974,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
+	if req.AffiliateMinWithdrawalAmount != nil {
+		if _, err := service.ValidateMinWithdrawalAmount(*req.AffiliateMinWithdrawalAmount, "affiliate_min_withdrawal_amount"); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+
 	settings := &service.SystemSettings{
 		// 系统全局 platform quota 默认值（整体替换语义）
 		DefaultPlatformQuotas:       req.DefaultPlatformQuotas,
@@ -2563,6 +2589,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AffiliateEnabled
 		}(),
+		AffiliateWithdrawalEnabled: func() bool {
+			if req.AffiliateWithdrawalEnabled != nil {
+				return *req.AffiliateWithdrawalEnabled
+			}
+			return previousSettings.AffiliateWithdrawalEnabled
+		}(),
+		AffiliateMinWithdrawalAmount: func() float64 {
+			if req.AffiliateMinWithdrawalAmount != nil {
+				return *req.AffiliateMinWithdrawalAmount
+			}
+			return previousSettings.AffiliateMinWithdrawalAmount
+		}(),
 		RiskControlEnabled: func() bool {
 			if req.RiskControlEnabled != nil {
 				return *req.RiskControlEnabled
@@ -3067,7 +3105,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ModelPlazaRequireAuth: updatedSettings.ModelPlazaRequireAuth,
 		ModelPlazaDescription: updatedSettings.ModelPlazaDescription,
 
-		AffiliateEnabled: updatedSettings.AffiliateEnabled,
+		AffiliateEnabled:             updatedSettings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled:   updatedSettings.AffiliateWithdrawalEnabled,
+		AffiliateMinWithdrawalAmount: updatedSettings.AffiliateMinWithdrawalAmount,
 
 		RiskControlEnabled:              updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:        updatedSettings.CyberSessionBlockEnabled,

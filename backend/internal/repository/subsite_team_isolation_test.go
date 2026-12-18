@@ -147,6 +147,9 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE team_invitations ti`)).
 			WithArgs(int64(12)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_payout_accounts`)).
+			WithArgs(int64(302), int64(12)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`(?s)UPDATE users u\s+SET subsite_id = NULL, updated_at = NOW\(\).*RETURNING prev\.subsite_id`).
 			WithArgs(int64(12)).
 			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(9)))

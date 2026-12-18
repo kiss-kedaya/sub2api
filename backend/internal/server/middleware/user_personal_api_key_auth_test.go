@@ -169,6 +169,15 @@ func TestPersonalAPIKeyAuth_ForbiddenSecurityRoutesAndAllowedUserRoutes(t *testi
 		{http.MethodPost, "/api/v1/user/security/passkey/verify/begin"},
 		{http.MethodPost, "/api/v1/user/security/key-rotation-risk-ack"},
 		{http.MethodPost, "/api/v1/user/aff/transfer"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/send-verify-code"},
+		{http.MethodPut, "/api/v1/user/aff/payout-account"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals/1/cancel"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals/1/alipay-qr"},
 		{http.MethodPost, "/api/v1/user/aff/codes"},
 		{http.MethodDelete, "/api/v1/user/aff/codes/12"},
 		{http.MethodPost, "/api/v1/keys"},
@@ -305,6 +314,13 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 	r.PUT("/api/v1/user", okHandler)
 	r.POST("/api/v1/user/aff/codes", okHandler)
 	r.POST("/api/v1/user/aff/transfer", okHandler)
+	r.GET("/api/v1/user/aff/payout-account", okHandler)
+	r.PUT("/api/v1/user/aff/payout-account", okHandler)
+	r.POST("/api/v1/user/aff/payout-account/alipay-qr", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals/:id/cancel", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals/:id/alipay-qr", okHandler)
 	r.POST("/api/v1/payment/orders", okHandler)
 	r.POST("/api/v1/redeem", okHandler)
 	r.POST("/api/v1/tickets", okHandler)
@@ -348,6 +364,13 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 		{http.MethodPut, "/api/v1/user"},
 		{http.MethodPost, "/api/v1/user/aff/codes"},
 		{http.MethodPost, "/api/v1/user/aff/transfer"},
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodPut, "/api/v1/user/aff/payout-account"},
+		{http.MethodPost, "/api/v1/user/aff/payout-account/alipay-qr"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals/1/cancel"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals/1/alipay-qr"},
 		{http.MethodPost, "/api/v1/payment/orders"},
 		{http.MethodPost, "/api/v1/redeem"},
 		{http.MethodPost, "/api/v1/tickets"},
@@ -363,6 +386,46 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 		r.ServeHTTP(w, req)
 		require.Equal(t, http.StatusForbidden, w.Code, "expected 403 for %s %s", tc.method, tc.path)
 		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN", "route %s %s", tc.method, tc.path)
+	}
+}
+
+func TestPersonalAPIKeyAuth_SubsiteAttributedUserGetsNeutral404OnAffiliatePayoutRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subID := int64(9)
+	rawKey := service.UserPersonalAPIKeyPrefix + strings.Repeat("ef", 32)
+	authStub := &stubPersonalKeyAuth{
+		records: map[string]*service.UserPersonalAPIKey{
+			rawKey: {UserID: 21, KeyPrefix: service.MaskUserPersonalAPIKey(rawKey), AllowAPIKeyWrite: true},
+		},
+	}
+	users := &stubJWTUserReader{
+		users: map[int64]*service.User{
+			21: {ID: 21, Email: "sub21@example.com", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &subID},
+		},
+	}
+	r := gin.New()
+	r.Use(jwtAuthWithPersonalKey(nil, users, nil, nil, nil, authStub, nil))
+	okHandler := func(c *gin.Context) { c.Status(http.StatusOK) }
+	r.GET("/api/v1/user/aff/payout-account", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals", okHandler)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNotFound, w.Code, "subsite user uak_ on %s %s must return neutral 404", tc.method, tc.path)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		require.Contains(t, w.Body.String(), `"NOT_FOUND"`)
+		require.NotContains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
 	}
 }
 

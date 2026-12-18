@@ -17,7 +17,7 @@ import (
 
 var withdrawalRowColumns = []string{
 	"id", "request_no", "source_type", "subsite_id", "site_name", "owner_user_id",
-	"owner_email", "owner_username", "amount", "payout_method",
+	"owner_email", "owner_username", "owner_debt_balance", "amount", "payout_method",
 	"snapshot_usdt_network", "snapshot_usdt_address", "snapshot_usdt_label",
 	"snapshot_alipay_account_name", "has_snapshot_alipay_qr",
 	"snapshot_alipay_qr_mime", "snapshot_alipay_qr_sha256",
@@ -29,7 +29,7 @@ var withdrawalRowColumns = []string{
 func mockWithdrawalRow(now time.Time, status string) *sqlmock.Rows {
 	return sqlmock.NewRows(withdrawalRowColumns).AddRow(
 		int64(99), "SW202612080001", "subsite", int64(10), "Demo Site", int64(7),
-		"owner@example.test", "owner", 25.0, "usdt",
+		"owner@example.test", "owner", 0.0, 25.0, "usdt",
 		"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main",
 		"", false, "", "",
 		"please pay", status, nil, "", nil,
@@ -76,6 +76,9 @@ func TestSubsiteRepo_CreateWithdrawalRequestAtomic_CanonicalLockOrderAndSnapshot
 	mock.ExpectQuery(`SELECT usdt_network, usdt_address, usdt_label,\s+alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,\s+alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, updated_at\s+FROM subsite_payout_accounts\s+WHERE subsite_id = \$1\s+FOR SHARE`).
 		WithArgs(int64(10)).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("10.00000000"))
 	// Insert withdrawal request with snapshot
 	mock.ExpectQuery(`INSERT INTO subsite_withdrawal_requests`).
 		WithArgs(
@@ -192,6 +195,9 @@ func TestSubsiteRepo_CreateWithdrawalRequestAtomic_IdempotencyReplayAndConflict(
 		mock.ExpectQuery(`FROM subsite_payout_accounts\s+WHERE subsite_id = \$1\s+FOR SHARE`).
 			WithArgs(int64(10)).
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("10.00000000"))
 		mock.ExpectRollback()
 
 		_, err = repo.CreateWithdrawalRequestAtomic(context.Background(), service.CreateSubsiteWithdrawalAtomicInput{
@@ -273,6 +279,9 @@ func TestSubsiteRepo_CancelWithdrawalRequestAtomic_OffsetsDebtFirst(t *testing.T
 		WithArgs(int64(99), int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"request_no", "owner_user_id", "amount", "status"}).
 			AddRow("SW202612080001", int64(7), "25.00000000", "pending"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
 	mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 		WithArgs(int64(99)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -317,9 +326,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 
 		// Non-claiming admin (adminID=2 while reviewed_by=1) must be rejected.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(10)))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", int64(10), int64(7)))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -336,9 +345,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 
 		// Claiming admin (adminID=1) succeeds and moves pending_withdrawal -> total_withdrawn in canonical order.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(10)))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", int64(10), int64(7)))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -375,9 +384,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 
 		// Approved (claimed) request cannot be rejected/refunded.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(10)))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", int64(10), int64(7)))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -395,9 +404,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 
 		// Claiming admin CAN reject a confirmed-unpaid approved withdrawal and release funds via debt-first refund.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(10)))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", int64(10), int64(7)))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -407,6 +416,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 		mock.ExpectQuery(`SELECT request_no, owner_user_id, amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1 AND subsite_id = \$2\s+FOR UPDATE`).
 			WithArgs(int64(99), int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_no", "owner_user_id", "amount", "status", "reviewed_by"}).AddRow("SW202612080001", int64(7), "25.00000000", "approved", int64(1)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'rejected'`).
 			WithArgs(int64(1), "transfer bounced unpaid", "confirmed unpaid", int64(99)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -427,9 +439,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 
 		// Pending request can be rejected: refund 25 -> offsets 10 debt -> remaining 15 adds to 5 avail = 20.00000000.
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(10)))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", int64(10), int64(7)))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -439,6 +451,9 @@ func TestSubsiteRepo_AdminStateMachine_ApproveMarkPaidReject(t *testing.T) {
 		mock.ExpectQuery(`SELECT request_no, owner_user_id, amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1 AND subsite_id = \$2\s+FOR UPDATE`).
 			WithArgs(int64(99), int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_no", "owner_user_id", "amount", "status", "reviewed_by"}).AddRow("SW202612080001", int64(7), "25.00000000", "pending", nil))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'rejected'`).
 			WithArgs(int64(1), "invalid qr", "manual check", int64(99)).
 			WillReturnResult(sqlmock.NewResult(0, 1))

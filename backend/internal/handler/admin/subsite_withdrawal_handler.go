@@ -11,16 +11,17 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 func writeAdminSubsiteAlipayQRBlob(c *gin.Context, blob *service.SubsitePayoutQRBlob) {
-	if blob == nil || len(blob.Data) == 0 || !service.IsAllowedSubsiteAlipayQRMIME(blob.MIME) {
+	if blob == nil || len(blob.Data) == 0 || !service.IsAllowedAlipayQRMIME(blob.MIME) {
 		_ = response.ErrorFrom(c, service.ErrSubsiteAlipayQRNotFound)
 		return
 	}
-	ext := service.SubsiteAlipayQRExtForMIME(blob.MIME)
+	ext := service.AlipayQRExtForMIME(blob.MIME)
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("Vary", "Authorization, Cookie")
 	c.Header("X-Content-Type-Options", "nosniff")
@@ -29,15 +30,20 @@ func writeAdminSubsiteAlipayQRBlob(c *gin.Context, blob *service.SubsitePayoutQR
 	c.Data(http.StatusOK, blob.MIME, blob.Data)
 }
 
-// ListWithdrawals GET /api/v1/admin/subsites/withdrawals
-func (h *SubsiteHandler) ListWithdrawals(c *gin.Context) {
+func (h *SubsiteHandler) listWithdrawalsWithDefaultSource(c *gin.Context, defaultSourceType string) {
 	if h == nil || h.consoleSvc == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
-	res, err := h.consoleSvc.AdminListSubsiteWithdrawals(c.Request.Context(), service.SubsiteWithdrawalFilter{
+	rawSource := strings.TrimSpace(c.Query("source_type"))
+	if rawSource == "" {
+		rawSource = defaultSourceType
+	}
+	res, err := h.consoleSvc.AdminListWithdrawals(c.Request.Context(), service.SubsiteWithdrawalFilter{
+		SourceType:       rawSource,
 		SubsiteID:        parseOptionalQueryInt64(c, "subsite_id"),
+		UserID:           parseOptionalQueryInt64(c, "user_id"),
 		Status:           strings.TrimSpace(c.Query("status")),
 		PayoutMethod:     strings.TrimSpace(c.Query("payout_method")),
 		Search:           strings.TrimSpace(c.Query("search")),
@@ -70,7 +76,21 @@ func (h *SubsiteHandler) ListWithdrawals(c *gin.Context) {
 	})
 }
 
+// ListWithdrawals GET /api/v1/admin/subsites/withdrawals
+// Backward-compatible: defaults source_type to "subsite" when omitted, while
+// supporting explicit source_type=all|subsite|affiliate.
+func (h *SubsiteHandler) ListWithdrawals(c *gin.Context) {
+	h.listWithdrawalsWithDefaultSource(c, service.WithdrawalSourceSubsite)
+}
+
+// ListUnifiedWithdrawals GET /api/v1/admin/withdrawals
+// Unified workbench across both subsite and main-site affiliate withdrawals.
+func (h *SubsiteHandler) ListUnifiedWithdrawals(c *gin.Context) {
+	h.listWithdrawalsWithDefaultSource(c, "")
+}
+
 // GetWithdrawalAlipayQR GET /api/v1/admin/subsites/withdrawals/:id/alipay-qr
+// and GET /api/v1/admin/withdrawals/:id/alipay-qr
 func (h *SubsiteHandler) GetWithdrawalAlipayQR(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
@@ -87,7 +107,30 @@ func (h *SubsiteHandler) GetWithdrawalAlipayQR(c *gin.Context) {
 	writeAdminSubsiteAlipayQRBlob(c, blob)
 }
 
+func recordAdminWithdrawalAudit(c *gin.Context, consoleSvc *service.SubsiteConsoleService, actorID int64, globalAction, subsiteAction string, updated *service.SubsiteWithdrawalRequest, detail map[string]any) {
+	if updated == nil {
+		return
+	}
+	src := strings.TrimSpace(updated.SourceType)
+	if src == "" {
+		src = service.WithdrawalSourceSubsite
+	}
+	middleware.SetAuditAction(c, globalAction)
+	middleware.SetAuditExtra(c, map[string]any{
+		"withdrawal_id":     updated.ID,
+		"request_no":        updated.RequestNo,
+		"source_type":       src,
+		"payout_method":     updated.PayoutMethod,
+		"withdrawal_status": updated.Status,
+	})
+	// Only write subsite_audit_logs when subsite_id > 0 (affiliate withdrawals have NULL subsite_id).
+	if updated.SubsiteID > 0 && consoleSvc != nil {
+		consoleSvc.RecordAuditLog(c.Request.Context(), updated.SubsiteID, actorID, subsiteAction, "withdrawal_request", strconv.FormatInt(updated.ID, 10), detail, ip.GetClientIP(c))
+	}
+}
+
 // ApproveWithdrawal POST /api/v1/admin/subsites/withdrawals/:id/approve
+// and POST /api/v1/admin/withdrawals/:id/approve
 func (h *SubsiteHandler) ApproveWithdrawal(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
@@ -111,20 +154,22 @@ func (h *SubsiteHandler) ApproveWithdrawal(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	action := "admin.subsite.withdrawal.approve"
+	subsiteAction := "admin.subsite.withdrawal.approve"
 	if req.MarkPaid {
-		action = "admin.subsite.withdrawal.approve_and_pay"
+		subsiteAction = "admin.subsite.withdrawal.approve_and_pay"
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), updated.SubsiteID, actorID, action, "withdrawal_request", strconv.FormatInt(updated.ID, 10), map[string]any{
+	recordAdminWithdrawalAudit(c, h.consoleSvc, actorID, "admin.withdrawal.approve", subsiteAction, updated, map[string]any{
 		"request_no":       updated.RequestNo,
+		"source_type":      updated.SourceType,
 		"amount":           updated.Amount,
 		"status":           updated.Status,
 		"payout_reference": updated.PayoutReference,
-	}, ip.GetClientIP(c))
+	})
 	response.Success(c, updated)
 }
 
 // MarkWithdrawalPaid POST /api/v1/admin/subsites/withdrawals/:id/mark-paid
+// and POST /api/v1/admin/withdrawals/:id/mark-paid
 func (h *SubsiteHandler) MarkWithdrawalPaid(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
@@ -147,15 +192,17 @@ func (h *SubsiteHandler) MarkWithdrawalPaid(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), updated.SubsiteID, actorID, "admin.subsite.withdrawal.mark_paid", "withdrawal_request", strconv.FormatInt(updated.ID, 10), map[string]any{
+	recordAdminWithdrawalAudit(c, h.consoleSvc, actorID, "admin.withdrawal.mark_paid", "admin.subsite.withdrawal.mark_paid", updated, map[string]any{
 		"request_no":       updated.RequestNo,
+		"source_type":      updated.SourceType,
 		"amount":           updated.Amount,
 		"payout_reference": updated.PayoutReference,
-	}, ip.GetClientIP(c))
+	})
 	response.Success(c, updated)
 }
 
 // RejectWithdrawal POST /api/v1/admin/subsites/withdrawals/:id/reject
+// and POST /api/v1/admin/withdrawals/:id/reject
 func (h *SubsiteHandler) RejectWithdrawal(c *gin.Context) {
 	if h == nil || h.consoleSvc == nil {
 		response.ErrorFrom(c, service.ErrServiceUnavailable)
@@ -178,10 +225,54 @@ func (h *SubsiteHandler) RejectWithdrawal(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), updated.SubsiteID, actorID, "admin.subsite.withdrawal.reject", "withdrawal_request", strconv.FormatInt(updated.ID, 10), map[string]any{
+	recordAdminWithdrawalAudit(c, h.consoleSvc, actorID, "admin.withdrawal.reject", "admin.subsite.withdrawal.reject", updated, map[string]any{
 		"request_no":    updated.RequestNo,
+		"source_type":   updated.SourceType,
 		"amount":        updated.Amount,
 		"reject_reason": updated.RejectReason,
-	}, ip.GetClientIP(c))
+	})
 	response.Success(c, updated)
+}
+
+// GetWithdrawalConfig GET /api/v1/admin/withdrawals/config
+func (h *SubsiteHandler) GetWithdrawalConfig(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	cfg, err := h.consoleSvc.AdminGetWithdrawalConfig(c.Request.Context())
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, cfg)
+}
+
+// UpdateWithdrawalConfig PUT /api/v1/admin/withdrawals/config
+func (h *SubsiteHandler) UpdateWithdrawalConfig(c *gin.Context) {
+	if h == nil || h.consoleSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req struct {
+		AffiliateWithdrawalEnabled   *bool    `json:"affiliate_withdrawal_enabled"`
+		AffiliateMinWithdrawalAmount *float64 `json:"affiliate_min_withdrawal_amount"`
+		SubsiteMinWithdrawalAmount   *float64 `json:"subsite_min_withdrawal_amount"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	cfg, err := h.consoleSvc.AdminUpdateWithdrawalConfig(c.Request.Context(), service.AdminWithdrawalConfigUpdate{
+		AffiliateWithdrawalEnabled:   req.AffiliateWithdrawalEnabled,
+		AffiliateMinWithdrawalAmount: req.AffiliateMinWithdrawalAmount,
+		SubsiteMinWithdrawalAmount:   req.SubsiteMinWithdrawalAmount,
+	})
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	middleware.SetAuditAction(c, "admin.withdrawal.config.update")
+	middleware.SetAuditExtra(c, map[string]any{
+		"enabled": cfg.AffiliateWithdrawalEnabled,
+	})
+	response.Success(c, cfg)
 }

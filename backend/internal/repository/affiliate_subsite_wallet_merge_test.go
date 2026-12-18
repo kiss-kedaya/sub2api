@@ -642,6 +642,10 @@ func TestUnifiedLedger_MergeOwnerAffiliateWalletIntoSubsiteAtomic_IdempotentAndP
 		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
 			WithArgs(int64(7), service.SubsiteLedgerSourceAffiliateWalletMerge, "aff:merge:avail:10:7:9900", int64(10), service.SubsiteCommissionFundingScopeAffiliate, "12.00000000", service.SubsiteLedgerStatusThawed, sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		// L6 owner balance check (non-negative -> no balance offset)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
 		// Wallet update: frozen=1+9=10, debt 2->0, avail=5+(12-2)=15, earned=10+21=31
 		mock.ExpectExec(`(?s)UPDATE subsite_wallets\s+SET frozen_commission = \$1,\s+available_commission = \$2,\s+debt_balance = \$3,\s+total_earned = \$4`).
 			WithArgs("10.00000000", "15.00000000", "0.00000000", "31.00000000", int64(7)).
@@ -715,6 +719,9 @@ func TestUnifiedLedger_MergeOwnerAffiliateWalletIntoSubsiteAtomic_IdempotentAndP
 		mock.ExpectExec(`(?s)INSERT INTO subsite_commission_ledger`).
 			WithArgs(int64(7), service.SubsiteLedgerSourceAffiliateWalletMerge, "aff:merge:avail:10:7:9901", int64(10), service.SubsiteCommissionFundingScopeAffiliate, "15.50000000", service.SubsiteLedgerStatusThawed, sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("5.00000000"))
 		mock.ExpectExec(`(?s)UPDATE subsite_wallets\s+SET frozen_commission = \$1,\s+available_commission = \$2,\s+debt_balance = \$3,\s+total_earned = \$4`).
 			WithArgs("0.00000000", "15.50000000", "0.00000000", "15.50000000", int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -736,7 +743,7 @@ func TestUnifiedLedger_TransferQuotaToBalance_BlockedForActiveSubsiteOwner(t *te
 	repo, mock := newMockAffiliateRepo(t)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+ORDER BY id ASC\s+FOR SHARE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 	mock.ExpectRollback()
@@ -838,7 +845,7 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 			WithArgs("affiliate", 20, 0).
 			WillReturnRows(sqlmock.NewRows(withdrawalRowColumns).AddRow(
 				int64(501), "AW202612180001", "affiliate", nil, "", int64(42),
-				"affuser@example.test", "affuser", 30.0, "usdt",
+				"affuser@example.test", "affuser", 0.0, 30.0, "usdt",
 				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Aff",
 				"", false, "", "",
 				"affiliate cashout", "pending", nil, "", nil,
@@ -857,16 +864,16 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("MarkWithdrawalRequestPaidAtomic safely returns ErrSubsiteWithdrawalNotFound on NULL subsite_id", func(t *testing.T) {
+	t.Run("MarkWithdrawalRequestPaidAtomic safely returns ErrSubsiteWithdrawalNotFound on corrupted subsite row with NULL subsite_id", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`)).
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(501)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(nil))
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("subsite", nil, int64(42)))
 		mock.ExpectRollback()
 
 		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 501, 1, "tx-1", "note")
@@ -1081,6 +1088,9 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"n", "a", "l", "an", "qd", "qm", "qs", "qsz", "qw", "qh", "u"}).
 				AddRow("trc20", "TFRESH_CANARY_ADDR", "Fresh", "", nil, "", "", 0, 0, 0, newer))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
 		// Must snapshot TFRESH_CANARY_ADDR, NOT TSTALE_ADDR!
 		mock.ExpectQuery(`INSERT INTO subsite_withdrawal_requests`).
 			WithArgs("SW-CANARY-1", int64(10), int64(7), "", "20.00000000", "usdt", "trc20", "TFRESH_CANARY_ADDR", "Fresh", "", nil, "", "", 0, 0, "").
@@ -1109,14 +1119,14 @@ func TestUnifiedLedger_BlueGreenWithdrawalScanAndPayoutDualWrite(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("P2-6: ApproveWithdrawalRequestAtomic and GetAdminWithdrawalSummary scope source_type=subsite AND subsite_id IS NOT NULL", func(t *testing.T) {
+	t.Run("P2-6: ApproveWithdrawalRequestAtomic locks wallet first for Gate B and GetAdminWithdrawalSummary scopes subsite", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`(?s)SELECT status\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'subsite'\s+AND subsite_id IS NOT NULL\s+FOR UPDATE`).
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(601)).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectRollback()

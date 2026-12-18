@@ -1181,7 +1181,8 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 			}
 		}
 
-		// Apply wallet update (available offsets debt_balance first).
+		// Apply wallet update (available offsets subsite debt_balance first, then
+		// auto-offsets negative users.balance at L6 before crediting available_commission).
 		wFrozen := parseAffiliateDecimal(wFrozenRaw)
 		wAvail := parseAffiliateDecimal(wAvailRaw)
 		wDebt := parseAffiliateDecimal(wDebtRaw)
@@ -1189,7 +1190,70 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 
 		debtOffset := decimal.Min(wDebt, mergeAvail).Truncate(8)
 		newWDebt := wDebt.Sub(debtOffset).Truncate(8)
-		newWAvail := wAvail.Add(mergeAvail.Sub(debtOffset)).Truncate(8)
+		remainingForAvail := mergeAvail.Sub(debtOffset).Truncate(8)
+
+		userBalOffset := decimal.Zero
+		if remainingForAvail.IsPositive() {
+			uRows, uErr := txClient.QueryContext(txCtx,
+				`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`,
+				ownerUserID,
+			)
+			if uErr != nil {
+				return fmt.Errorf("lock owner user balance during affiliate merge: %w", uErr)
+			}
+			var userBalRaw string
+			hasUser := uRows.Next()
+			if hasUser {
+				if scanErr := uRows.Scan(&userBalRaw); scanErr != nil {
+					_ = uRows.Close()
+					return fmt.Errorf("scan owner user balance during affiliate merge: %w", scanErr)
+				}
+			}
+			if rErr := uRows.Err(); rErr != nil {
+				_ = uRows.Close()
+				return fmt.Errorf("iterate owner user balance during affiliate merge: %w", rErr)
+			}
+			if closeErr := uRows.Close(); closeErr != nil {
+				return fmt.Errorf("close owner user balance rows during affiliate merge: %w", closeErr)
+			}
+			if hasUser {
+				userBal := parseAffiliateDecimal(userBalRaw)
+				if userBal.IsNegative() {
+					userBalOffset = decimal.Min(userBal.Neg(), remainingForAvail).Truncate(8)
+					if userBalOffset.IsPositive() {
+						offsetF, _ := userBalOffset.Float64()
+						affected, addErr := service.AddUserBalanceSQL(txCtx, txClient, ownerUserID, offsetF, false)
+						if addErr != nil {
+							return fmt.Errorf("offset negative user balance during affiliate merge: %w", addErr)
+						}
+						if affected == 0 {
+							return service.ErrUserNotFound
+						}
+						remainingForAvail = remainingForAvail.Sub(userBalOffset).Truncate(8)
+						offsetRef := fmt.Sprintf("aff:merge:debt_offset:%d:%d:%d", ownerUserID, subsiteID, mergeLedgerID)
+						if _, err := txClient.ExecContext(txCtx, `
+INSERT INTO subsite_commission_ledger (
+    subsite_id, source_type, source_ref_id, user_id,
+    funding_scope, spread_amount, status, thaw_at, thawed_at, note
+) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW(), $8)
+ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
+							subsiteID,
+							service.SubsiteLedgerSourceTransferToBalance,
+							offsetRef,
+							ownerUserID,
+							service.SubsiteCommissionFundingScopeAffiliate,
+							userBalOffset.Neg().StringFixed(8),
+							service.SubsiteLedgerStatusSettled,
+							"auto-offset negative owner balance during affiliate wallet merge",
+						); err != nil {
+							return fmt.Errorf("insert negative user balance offset ledger during affiliate merge: %w", err)
+						}
+					}
+				}
+			}
+		}
+
+		newWAvail := wAvail.Add(remainingForAvail).Truncate(8)
 		if newWDebt.IsPositive() && newWAvail.IsPositive() {
 			extra := decimal.Min(newWDebt, newWAvail).Truncate(8)
 			newWDebt = newWDebt.Sub(extra).Truncate(8)
@@ -1235,6 +1299,7 @@ WHERE user_id = $1`, ownerUserID, curAvail.StringFixed(8), deductFrozen.StringFi
 		res.MergedFrozen, _ = migratedFrozen.Float64()
 		res.MigratedFrozenRows = migratedRowsCount
 		res.DebtOffset, _ = debtOffset.Float64()
+		res.BalanceOffset, _ = userBalOffset.Float64()
 		res.Merged = totalMerged.IsPositive()
 		return nil
 	})
@@ -1289,7 +1354,13 @@ ORDER BY s.owner_user_id ASC`)
 			batch.TotalMergedAvail = roundAffiliateQuota(batch.TotalMergedAvail + single.MergedAvailable)
 			batch.TotalMergedFrozen = roundAffiliateQuota(batch.TotalMergedFrozen + single.MergedFrozen)
 			batch.TotalMigratedRows += single.MigratedFrozenRows
-			batch.TotalDebtOffset = roundAffiliateQuota(batch.TotalDebtOffset + single.DebtOffset)
+			batch.TotalDebtOffset = roundAffiliateQuota(batch.TotalDebtOffset + single.DebtOffset + single.BalanceOffset)
+			if single.BalanceOffset > 0 {
+				if batch.BalanceOffsets == nil {
+					batch.BalanceOffsets = make(map[int64]float64)
+				}
+				batch.BalanceOffsets[uid] = roundAffiliateQuota(batch.BalanceOffsets[uid] + single.BalanceOffset)
+			}
 		}
 	}
 	return batch, nil

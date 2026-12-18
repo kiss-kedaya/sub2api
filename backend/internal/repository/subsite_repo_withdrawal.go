@@ -13,7 +13,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-var _ service.SubsiteWithdrawalRepository = (*subsiteRepository)(nil)
+var (
+	_ service.SubsiteWithdrawalRepository = (*subsiteRepository)(nil)
+	_ service.PayoutWithdrawalRepository  = (*subsiteRepository)(nil)
+)
 
 const subsiteWithdrawalSelectCols = `
 	SELECT w.id,
@@ -24,6 +27,18 @@ const subsiteWithdrawalSelectCols = `
 	       w.owner_user_id,
 	       COALESCE(ou.email, ''),
 	       COALESCE(ou.username, ''),
+	       CASE
+	           WHEN COALESCE(w.source_type, 'subsite') = 'affiliate' THEN
+	               (GREATEST(-COALESCE(ou.balance, 0), 0) + COALESCE((
+	                   SELECT SUM(cw.debt_balance)
+	                     FROM subsites cs
+	                     JOIN subsite_wallets cw ON cw.subsite_id = cs.id
+	                    WHERE cs.owner_user_id = w.owner_user_id
+	                      AND cw.debt_balance > 0
+	               ), 0))::double precision
+	           ELSE
+	               (COALESCE(sw.debt_balance, 0) + GREATEST(-COALESCE(ou.balance, 0), 0))::double precision
+	       END,
 	       w.amount::double precision,
 	       w.payout_method,
 	       w.snapshot_usdt_network,
@@ -48,6 +63,7 @@ const subsiteWithdrawalSelectCols = `
 	       w.updated_at
 	  FROM subsite_withdrawal_requests w
 	  LEFT JOIN subsites s ON s.id = w.subsite_id
+	  LEFT JOIN subsite_wallets sw ON sw.subsite_id = w.subsite_id
 	  LEFT JOIN users ou ON ou.id = w.owner_user_id
 	  LEFT JOIN users ru ON ru.id = w.reviewed_by
 	  LEFT JOIN users pu ON pu.id = w.paid_by`
@@ -65,6 +81,7 @@ func scanSubsiteWithdrawalRow(scanner interface{ Scan(...any) error }) (*service
 		&item.OwnerUserID,
 		&item.OwnerEmail,
 		&item.OwnerUsername,
+		&item.OwnerDebtBalance,
 		&item.Amount,
 		&item.PayoutMethod,
 		&item.SnapshotUSDTNetwork,
@@ -708,25 +725,6 @@ func buildWalletSnapshot(subsiteID int64, frozen, avail, pending, totalEarned, t
 	}
 }
 
-// applyWithdrawalRefundToWallet offsets debt_balance first, then credits remainder
-// to available_commission while decrementing pending_withdrawal.
-func applyWithdrawalRefundToWallet(avail, pending, debt, amount decimal.Decimal) (newAvail, newPending, newDebt decimal.Decimal, err error) {
-	newPending = subsiteTrunc8(pending.Sub(amount))
-	if newPending.IsNegative() {
-		return decimal.Zero, decimal.Zero, decimal.Zero, errors.New("pending_withdrawal underflow on withdrawal refund")
-	}
-	debtOffset := decimal.Min(debt, amount)
-	newDebt = subsiteTrunc8(debt.Sub(debtOffset))
-	remainder := subsiteTrunc8(amount.Sub(debtOffset))
-	newAvail = subsiteTrunc8(avail.Add(remainder))
-	if newDebt.IsPositive() && newAvail.IsPositive() {
-		settle := decimal.Min(newDebt, newAvail)
-		newAvail = subsiteTrunc8(newAvail.Sub(settle))
-		newDebt = subsiteTrunc8(newDebt.Sub(settle))
-	}
-	return newAvail, newPending, newDebt, nil
-}
-
 // CreateWithdrawalRequestAtomic locks in canonical order:
 // subsites FOR SHARE -> subsite_wallets FOR UPDATE -> subsite_withdrawal_requests / subsite_payout_accounts FOR SHARE.
 func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
@@ -887,6 +885,22 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 		subSnap.found = true
 	} else if !errors.Is(subPayoutErr, sql.ErrNoRows) {
 		return nil, subPayoutErr
+	}
+
+	// Lock 4 (L6): Lock users FOR SHARE to ensure negative user balance cannot
+	// bypass Gate A on subsite commission withdrawals.
+	var ownerBalRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`,
+		ownerUserID,
+	).Scan(&ownerBalRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		return nil, err
+	}
+	if subsiteTrunc8(subsiteParseDecimal(ownerBalRaw)).IsNegative() {
+		return nil, service.ErrSubsiteWithdrawalDebtExists
 	}
 
 	if !userSnap.found && !subSnap.found {
@@ -1083,6 +1097,23 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
 
+	// Lock 4 (L6): Lock users FOR UPDATE so any negative owner balance is
+	// auto-offset after subsite_wallets.debt_balance before crediting available_commission.
+	ledgerUserID := reqOwnerID
+	if ledgerUserID <= 0 {
+		ledgerUserID = ownerUserID
+	}
+	var userBalRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`,
+		ledgerUserID,
+	).Scan(&userBalRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		return nil, err
+	}
+
 	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
 	frozen := subsiteTrunc8(subsiteParseDecimal(frozenRaw))
 	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
@@ -1090,10 +1121,39 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 	earned := subsiteTrunc8(subsiteParseDecimal(earnedRaw))
 	withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
 	debt := subsiteTrunc8(subsiteParseDecimal(debtRaw))
+	userBal := subsiteTrunc8(subsiteParseDecimal(userBalRaw))
 
-	newAvail, newPending, newDebt, err := applyWithdrawalRefundToWallet(avail, pending, debt, amount)
-	if err != nil {
-		return nil, err
+	newPending := subsiteTrunc8(pending.Sub(amount))
+	if newPending.IsNegative() {
+		return nil, errors.New("pending_withdrawal underflow on withdrawal refund")
+	}
+	subDebtOffset := subsiteTrunc8(decimal.Min(debt, amount))
+	newDebt := subsiteTrunc8(debt.Sub(subDebtOffset))
+	remaining := subsiteTrunc8(amount.Sub(subDebtOffset))
+
+	balanceOffset := decimal.Zero
+	newUserBal := userBal
+	if userBal.IsNegative() && remaining.IsPositive() {
+		balanceOffset = subsiteTrunc8(decimal.Min(userBal.Neg(), remaining))
+		if balanceOffset.IsPositive() {
+			offsetF, _ := balanceOffset.Float64()
+			affected, addErr := service.AddUserBalanceSQL(ctx, tx, ledgerUserID, offsetF, false)
+			if addErr != nil {
+				return nil, fmt.Errorf("offset negative user balance on subsite withdrawal cancel: %w", addErr)
+			}
+			if affected == 0 {
+				return nil, service.ErrUserNotFound
+			}
+			newUserBal = subsiteTrunc8(userBal.Add(balanceOffset))
+			remaining = subsiteTrunc8(remaining.Sub(balanceOffset))
+		}
+	}
+
+	newAvail := subsiteTrunc8(avail.Add(remaining))
+	if newDebt.IsPositive() && newAvail.IsPositive() {
+		settle := subsiteTrunc8(decimal.Min(newDebt, newAvail))
+		newAvail = subsiteTrunc8(newAvail.Sub(settle))
+		newDebt = subsiteTrunc8(newDebt.Sub(settle))
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1123,10 +1183,6 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 		return nil, err
 	}
 
-	ledgerUserID := reqOwnerID
-	if ledgerUserID <= 0 {
-		ledgerUserID = ownerUserID
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_commission_ledger (
 			subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
@@ -1142,6 +1198,23 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 		return nil, err
 	}
 
+	if balanceOffset.IsPositive() {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO subsite_commission_ledger (
+				subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			subsiteID,
+			service.SubsiteLedgerSourceTransferToBalance,
+			requestNo+":cancel:debt_offset",
+			ledgerUserID,
+			balanceOffset.Neg().StringFixed(8),
+			service.SubsiteLedgerStatusSettled,
+			"auto-offset negative owner balance on withdrawal cancel",
+		); err != nil {
+			return nil, err
+		}
+	}
+
 	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
 	if err != nil {
 		return nil, err
@@ -1149,15 +1222,24 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	newUserBalF, _ := newUserBal.Float64()
+	offsetF, _ := balanceOffset.Float64()
 	return &service.CancelSubsiteWithdrawalAtomicResult{
-		Withdrawal: updated,
-		Wallet:     buildWalletSnapshot(subsiteID, frozen, newAvail, newPending, earned, withdrawn, newDebt, walletUpdatedAt),
+		Withdrawal:    updated,
+		Wallet:        buildWalletSnapshot(subsiteID, frozen, newAvail, newPending, earned, withdrawn, newDebt, walletUpdatedAt),
+		OwnerBalance:  newUserBalF,
+		BalanceOffset: offsetF,
 	}, nil
 }
 
 // ApproveWithdrawalRequestAtomic exclusively claims and locks a pending withdrawal
 // (pending -> approved) before finance transfers funds externally. Direct pending -> paid
 // shortcuts are forbidden so an owner cannot cancel while a manual payout is underway.
+//
+// Gate B (Anti-Arbitrage): locks the live wallet BEFORE locking subsite_withdrawal_requests
+// and rejects with 409 WITHDRAWAL_DEBT_EXISTS whenever outstanding debt exists:
+//   - source_type='subsite':   subsite_wallets.debt_balance > 0
+//   - source_type='affiliate': users.balance < 0 OR any owned subsite's subsite_wallets.debt_balance > 0
 func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	ctx context.Context,
 	withdrawalID, adminUserID int64,
@@ -1170,30 +1252,147 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	if markPaid {
 		return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
 	}
+	if adminUserID <= 0 {
+		return nil, service.ErrSubsiteWithdrawalClaimedByOther
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var status string
+	// Non-locking lookup of immutable routing fields so wallets are locked BEFORE the withdrawal row.
+	var sourceType string
+	var subsiteIDNull sql.NullInt64
+	var ownerUserID int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT status
+		`SELECT COALESCE(source_type, 'subsite'), subsite_id, owner_user_id
 		   FROM subsite_withdrawal_requests
-		  WHERE id = $1
-		    AND source_type = 'subsite'
-		    AND subsite_id IS NOT NULL
-		    FOR UPDATE`,
+		  WHERE id = $1`,
 		withdrawalID,
-	).Scan(&status); err != nil {
+	).Scan(&sourceType, &subsiteIDNull, &ownerUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
-	if status != service.SubsiteWithdrawalStatusPending {
-		return nil, service.ErrSubsiteWithdrawalStatusConflict
+
+	switch strings.ToLower(strings.TrimSpace(sourceType)) {
+	case service.SubsiteWithdrawalSourceAffiliate:
+		if subsiteIDNull.Valid {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		// Canonical lock order: L1 subsites(SHARE) -> L2 user_affiliates(UPDATE) ->
+		// L4 subsite_wallets(SHARE, if any) -> L5 subsite_withdrawal_requests(UPDATE) -> L6 users(SHARE).
+		ownedSubsiteIDs, err := lockOwnedSubsiteIDsShareTx(ctx, tx, ownerUserID)
+		if err != nil {
+			return nil, err
+		}
+		var affPendingRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT aff_pending_withdrawal::text
+			   FROM user_affiliates
+			  WHERE user_id = $1
+			    FOR UPDATE`,
+			ownerUserID,
+		).Scan(&affPendingRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		ownedSubsiteDebt, err := sumSubsiteWalletsDebtShareTx(ctx, tx, ownedSubsiteIDs)
+		if err != nil {
+			return nil, err
+		}
+
+		var status string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT status
+			   FROM subsite_withdrawal_requests
+			  WHERE id = $1
+			    AND source_type = 'affiliate'
+			    AND subsite_id IS NULL
+			    FOR UPDATE`,
+			withdrawalID,
+		).Scan(&status); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrSubsiteWithdrawalNotFound
+			}
+			return nil, err
+		}
+
+		var userBalRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`,
+			ownerUserID,
+		).Scan(&userBalRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrUserNotFound
+			}
+			return nil, err
+		}
+		if status != service.SubsiteWithdrawalStatusPending {
+			return nil, service.ErrSubsiteWithdrawalStatusConflict
+		}
+		userBal := subsiteTrunc8(subsiteParseDecimal(userBalRaw))
+		if userBal.IsNegative() || ownedSubsiteDebt.IsPositive() {
+			return nil, service.ErrWithdrawalApproveDebtExists
+		}
+
+	default:
+		if !subsiteIDNull.Valid || subsiteIDNull.Int64 <= 0 {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		subsiteID := subsiteIDNull.Int64
+		// L4: lock subsite_wallets BEFORE L5 subsite_withdrawal_requests.
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+			subsiteID,
+		); err != nil {
+			return nil, err
+		}
+		var debtRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT debt_balance::text
+			   FROM subsite_wallets
+			  WHERE subsite_id = $1
+			    FOR UPDATE`,
+			subsiteID,
+		).Scan(&debtRaw); err != nil {
+			return nil, err
+		}
+
+		var status string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT status
+			   FROM subsite_withdrawal_requests
+			  WHERE id = $1
+			    AND source_type = 'subsite'
+			    AND subsite_id = $2
+			    FOR UPDATE`,
+			withdrawalID, subsiteID,
+		).Scan(&status); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrSubsiteWithdrawalNotFound
+			}
+			return nil, err
+		}
+		if status != service.SubsiteWithdrawalStatusPending {
+			return nil, service.ErrSubsiteWithdrawalStatusConflict
+		}
+		var ownerBalRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`,
+			ownerUserID,
+		).Scan(&ownerBalRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrUserNotFound
+			}
+			return nil, err
+		}
+		if subsiteTrunc8(subsiteParseDecimal(debtRaw)).IsPositive() || subsiteTrunc8(subsiteParseDecimal(ownerBalRaw)).IsNegative() {
+			return nil, service.ErrWithdrawalApproveDebtExists
+		}
 	}
+
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE subsite_withdrawal_requests
 		    SET status = 'approved',
@@ -1201,9 +1400,7 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 		        reviewed_at = NOW(),
 		        admin_note = CASE WHEN $2 <> '' THEN $2 ELSE admin_note END,
 		        updated_at = NOW()
-		  WHERE id = $3
-		    AND source_type = 'subsite'
-		    AND subsite_id IS NOT NULL`,
+		  WHERE id = $3`,
 		adminUserID, adminNote, withdrawalID,
 	); err != nil {
 		return nil, err
@@ -1220,7 +1417,7 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 
 // MarkWithdrawalRequestPaidAtomic transitions approved -> paid (requiring exclusive
 // settlement claim ownership by reviewed_by) and moves pending_withdrawal -> total_withdrawn
-// under canonical lock order.
+// under canonical lock order for both subsite and affiliate withdrawals.
 func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	ctx context.Context,
 	withdrawalID, adminUserID int64,
@@ -1235,18 +1432,115 @@ func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
-	// Uses sql.NullInt64 for blue-green safety once source_type='affiliate' rows exist.
+	// Non-locking lookup of immutable routing fields so wallet/affiliate row is locked first.
+	var sourceType string
 	var subsiteIDNull sql.NullInt64
+	var ownerUserID int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
+		`SELECT COALESCE(source_type, 'subsite'), subsite_id, owner_user_id
+		   FROM subsite_withdrawal_requests
+		  WHERE id = $1`,
 		withdrawalID,
-	).Scan(&subsiteIDNull); err != nil {
+	).Scan(&sourceType, &subsiteIDNull, &ownerUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
+
+	if strings.EqualFold(strings.TrimSpace(sourceType), service.SubsiteWithdrawalSourceAffiliate) {
+		if subsiteIDNull.Valid {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		// L2: user_affiliates FOR UPDATE -> L5: subsite_withdrawal_requests FOR UPDATE.
+		var pendingRaw, withdrawnRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text
+			   FROM user_affiliates
+			  WHERE user_id = $1
+			    FOR UPDATE`,
+			ownerUserID,
+		).Scan(&pendingRaw, &withdrawnRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrSubsiteWithdrawalNotFound
+			}
+			return nil, err
+		}
+
+		var amtRaw, status string
+		var reviewedBy sql.NullInt64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT amount::text, status, reviewed_by
+			   FROM subsite_withdrawal_requests
+			  WHERE id = $1
+			    AND source_type = 'affiliate'
+			    AND subsite_id IS NULL
+			    FOR UPDATE`,
+			withdrawalID,
+		).Scan(&amtRaw, &status, &reviewedBy); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrSubsiteWithdrawalNotFound
+			}
+			return nil, err
+		}
+		if status == service.SubsiteWithdrawalStatusPending {
+			return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
+		}
+		if status != service.SubsiteWithdrawalStatusApproved {
+			return nil, service.ErrSubsiteWithdrawalStatusConflict
+		}
+		if adminUserID <= 0 || !reviewedBy.Valid || reviewedBy.Int64 <= 0 || reviewedBy.Int64 != adminUserID {
+			return nil, service.ErrSubsiteWithdrawalClaimedByOther
+		}
+
+		amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
+		pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
+		withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
+		newPending := subsiteTrunc8(pending.Sub(amount))
+		if newPending.IsNegative() {
+			return nil, errors.New("aff_pending_withdrawal underflow on affiliate withdrawal payout")
+		}
+		newWithdrawn := subsiteTrunc8(withdrawn.Add(amount))
+
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE subsite_withdrawal_requests
+			    SET status = 'paid',
+			        reviewed_by = COALESCE(reviewed_by, $1),
+			        reviewed_at = COALESCE(reviewed_at, NOW()),
+			        paid_by = $1,
+			        paid_at = NOW(),
+			        payout_reference = CASE WHEN $2 <> '' THEN $2 ELSE payout_reference END,
+			        admin_note = CASE WHEN $3 <> '' THEN $3 ELSE admin_note END,
+			        updated_at = NOW()
+			  WHERE id = $4`,
+			adminUserID, payoutReference, adminNote, withdrawalID,
+		); err != nil {
+			return nil, err
+		}
+
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE user_affiliates
+			    SET aff_pending_withdrawal = $1,
+			        aff_total_withdrawn = $2,
+			        updated_at = NOW()
+			  WHERE user_id = $3`,
+			newPending.StringFixed(8),
+			newWithdrawn.StringFixed(8),
+			ownerUserID,
+		); err != nil {
+			return nil, err
+		}
+
+		updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return updated, nil
+	}
+
 	if !subsiteIDNull.Valid || subsiteIDNull.Int64 <= 0 {
 		return nil, service.ErrSubsiteWithdrawalNotFound
 	}
@@ -1289,7 +1583,7 @@ func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	if status != service.SubsiteWithdrawalStatusApproved {
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
-	if reviewedBy.Valid && reviewedBy.Int64 > 0 && adminUserID > 0 && reviewedBy.Int64 != adminUserID {
+	if adminUserID <= 0 || !reviewedBy.Valid || reviewedBy.Int64 <= 0 || reviewedBy.Int64 != adminUserID {
 		return nil, service.ErrSubsiteWithdrawalClaimedByOther
 	}
 
@@ -1341,19 +1635,39 @@ func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	return updated, nil
 }
 
-// RejectWithdrawalRequestAtomic transitions pending|approved -> rejected, refunds
-// pending_withdrawal (offsetting debt_balance first, remainder to available_commission),
-// and records a withdrawal_refund ledger row under canonical lock order.
+// RejectWithdrawalRequestAtomic transitions pending|approved -> rejected and
+// executes Gate C refund accounting for both subsite and affiliate withdrawals.
 func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 	ctx context.Context,
 	withdrawalID, adminUserID int64,
 	rejectReason, adminNote string,
 ) (*service.SubsiteWithdrawalRequest, error) {
+	res, err := r.RejectWithdrawalRequestAtomicWithEffect(ctx, withdrawalID, adminUserID, rejectReason, adminNote)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, service.ErrSubsiteWithdrawalNotFound
+	}
+	return res.Withdrawal, nil
+}
+
+// RejectWithdrawalRequestAtomicWithEffect performs atomic rejection under Gate C
+// and returns any committed negative-balance offset so callers can synchronize
+// Redis live balance and invalidate auth caches via a detached context.
+func (r *subsiteRepository) RejectWithdrawalRequestAtomicWithEffect(
+	ctx context.Context,
+	withdrawalID, adminUserID int64,
+	rejectReason, adminNote string,
+) (*service.RejectWithdrawalAtomicResult, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
 	if strings.TrimSpace(rejectReason) == "" {
 		return nil, service.ErrSubsiteWithdrawalRejectReasonRequired
+	}
+	if adminUserID <= 0 {
+		return nil, service.ErrSubsiteWithdrawalClaimedByOther
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1361,18 +1675,46 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
-	// Uses sql.NullInt64 for blue-green safety once source_type='affiliate' rows exist.
+	var sourceType string
 	var subsiteIDNull sql.NullInt64
+	var ownerUserID int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
+		`SELECT COALESCE(source_type, 'subsite'), subsite_id, owner_user_id
+		   FROM subsite_withdrawal_requests
+		  WHERE id = $1`,
 		withdrawalID,
-	).Scan(&subsiteIDNull); err != nil {
+	).Scan(&sourceType, &subsiteIDNull, &ownerUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
+
+	if strings.EqualFold(strings.TrimSpace(sourceType), service.SubsiteWithdrawalSourceAffiliate) {
+		if subsiteIDNull.Valid {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		refundRes, err := r.refundAffiliateWithdrawalTx(ctx, tx, affiliateWithdrawalRefundParams{
+			withdrawalID: withdrawalID,
+			ownerUserID:  ownerUserID,
+			adminUserID:  adminUserID,
+			isAdmin:      true,
+			rejectReason: rejectReason,
+			adminNote:    adminNote,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return &service.RejectWithdrawalAtomicResult{
+			Withdrawal:        refundRes.Withdrawal,
+			BalanceOffset:     refundRes.BalanceOffset,
+			RoutedToSubsiteID: refundRes.RoutedToSubsiteID,
+		}, nil
+	}
+
 	if !subsiteIDNull.Valid || subsiteIDNull.Int64 <= 0 {
 		return nil, service.ErrSubsiteWithdrawalNotFound
 	}
@@ -1396,7 +1738,7 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 	}
 
 	var requestNo, amtRaw, status string
-	var ownerUserID int64
+	var reqOwnerUserID int64
 	var reviewedBy sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT request_no, owner_user_id, amount::text, status, reviewed_by
@@ -1404,34 +1746,73 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 		  WHERE id = $1 AND subsite_id = $2
 		    FOR UPDATE`,
 		withdrawalID, subsiteID,
-	).Scan(&requestNo, &ownerUserID, &amtRaw, &status, &reviewedBy); err != nil {
+	).Scan(&requestNo, &reqOwnerUserID, &amtRaw, &status, &reviewedBy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
-	// Pending (unclaimed) withdrawals may be rejected by any authorized admin.
-	// Once approved/claimed for manual transfer, only the claiming admin may reject
-	// after confirming no external transfer occurred (releasing frozen funds via
-	// debt-first refund while preventing other admins from double-refunding).
 	switch status {
 	case service.SubsiteWithdrawalStatusPending:
 	case service.SubsiteWithdrawalStatusApproved:
-		if !reviewedBy.Valid || reviewedBy.Int64 != adminUserID {
+		if !reviewedBy.Valid || reviewedBy.Int64 <= 0 || reviewedBy.Int64 != adminUserID {
 			return nil, service.ErrSubsiteWithdrawalClaimedByOther
 		}
 	default:
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
 
+	// L6: Lock owner users row FOR UPDATE to auto-offset negative balance after subsite debt_balance.
+	targetOwnerID := reqOwnerUserID
+	if targetOwnerID <= 0 {
+		targetOwnerID = ownerUserID
+	}
+	var userBalRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`,
+		targetOwnerID,
+	).Scan(&userBalRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		return nil, err
+	}
+
 	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
 	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
 	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
 	debt := subsiteTrunc8(subsiteParseDecimal(debtRaw))
+	userBal := subsiteTrunc8(subsiteParseDecimal(userBalRaw))
 
-	newAvail, newPending, newDebt, err := applyWithdrawalRefundToWallet(avail, pending, debt, amount)
-	if err != nil {
-		return nil, err
+	newPending := subsiteTrunc8(pending.Sub(amount))
+	if newPending.IsNegative() {
+		return nil, errors.New("pending_withdrawal underflow on withdrawal refund")
+	}
+	subDebtOffset := subsiteTrunc8(decimal.Min(debt, amount))
+	newDebt := subsiteTrunc8(debt.Sub(subDebtOffset))
+	remaining := subsiteTrunc8(amount.Sub(subDebtOffset))
+
+	balanceOffset := decimal.Zero
+	if userBal.IsNegative() && remaining.IsPositive() {
+		balanceOffset = subsiteTrunc8(decimal.Min(userBal.Neg(), remaining))
+		if balanceOffset.IsPositive() {
+			offsetF, _ := balanceOffset.Float64()
+			affected, addErr := service.AddUserBalanceSQL(ctx, tx, targetOwnerID, offsetF, false)
+			if addErr != nil {
+				return nil, fmt.Errorf("offset negative user balance on subsite withdrawal reject: %w", addErr)
+			}
+			if affected == 0 {
+				return nil, service.ErrUserNotFound
+			}
+			remaining = subsiteTrunc8(remaining.Sub(balanceOffset))
+		}
+	}
+
+	newAvail := subsiteTrunc8(avail.Add(remaining))
+	if newDebt.IsPositive() && newAvail.IsPositive() {
+		settle := subsiteTrunc8(decimal.Min(newDebt, newAvail))
+		newAvail = subsiteTrunc8(newAvail.Sub(settle))
+		newDebt = subsiteTrunc8(newDebt.Sub(settle))
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1471,12 +1852,29 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 		subsiteID,
 		service.SubsiteLedgerSourceWithdrawalRefund,
 		requestNo+":reject",
-		ownerUserID,
+		targetOwnerID,
 		amount.StringFixed(8),
 		service.SubsiteLedgerStatusSettled,
 		ledgerNote,
 	); err != nil {
 		return nil, err
+	}
+
+	if balanceOffset.IsPositive() {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO subsite_commission_ledger (
+				subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			subsiteID,
+			service.SubsiteLedgerSourceTransferToBalance,
+			requestNo+":reject:debt_offset",
+			targetOwnerID,
+			balanceOffset.Neg().StringFixed(8),
+			service.SubsiteLedgerStatusSettled,
+			"auto-offset negative owner balance on withdrawal reject",
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
@@ -1486,7 +1884,11 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return updated, nil
+	offsetF, _ := balanceOffset.Float64()
+	return &service.RejectWithdrawalAtomicResult{
+		Withdrawal:    updated,
+		BalanceOffset: offsetF,
+	}, nil
 }
 
 func (r *subsiteRepository) ListWithdrawalRequests(
@@ -1508,7 +1910,12 @@ func (r *subsiteRepository) ListWithdrawalRequests(
 		where = append(where, fmt.Sprintf("w.subsite_id = $%d", len(args)))
 	}
 
-	if sourceType := strings.ToLower(strings.TrimSpace(filter.SourceType)); sourceType != "" {
+	if filter.UserID != nil && *filter.UserID > 0 {
+		args = append(args, *filter.UserID)
+		where = append(where, fmt.Sprintf("w.owner_user_id = $%d", len(args)))
+	}
+
+	if sourceType := strings.ToLower(strings.TrimSpace(filter.SourceType)); sourceType != "" && sourceType != "all" {
 		args = append(args, sourceType)
 		where = append(where, fmt.Sprintf("COALESCE(w.source_type, 'subsite') = $%d", len(args)))
 	}

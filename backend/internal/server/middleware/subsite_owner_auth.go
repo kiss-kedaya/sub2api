@@ -110,6 +110,59 @@ func NewMainSiteOnlyMiddleware() gin.HandlerFunc {
 	}
 }
 
+// NewForbidPersonalAPIKeyMiddleware rejects personal API keys (uak_) and other
+// non-JWT machine credentials on sensitive interactive-only user routes.
+func NewForbidPersonalAPIKeyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c == nil {
+			return
+		}
+		authMethod := strings.TrimSpace(c.GetString("auth_method"))
+		if authMethod == service.AuditAuthMethodUserAPIKey || (authMethod != "" && authMethod != service.AuditAuthMethodJWT) {
+			AbortWithError(c, http.StatusForbidden, "PERSONAL_API_KEY_FORBIDDEN", "Personal API key cannot access this endpoint")
+			return
+		}
+		c.Next()
+	}
+}
+
+// NewForbidSubsiteAttributedUserMiddleware returns a neutral 404 Not Found
+// (+ Cache-Control: no-store) for any user attributed to a subsite (either on
+// the auth subject claim or in live DB via subsiteService), enforcing strict
+// white-label zero-trace isolation on main-site-only affiliate payout routes.
+func NewForbidSubsiteAttributedUserMiddleware(subsiteService *service.SubsiteService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c == nil || c.Request == nil {
+			return
+		}
+		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+			abortNeutralNotFound(c)
+			return
+		}
+		subject, ok := GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "User not authenticated")
+			return
+		}
+		if subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+			abortNeutralNotFound(c)
+			return
+		}
+		if subsiteService != nil {
+			subID, err := subsiteService.GetUserSubsiteIDCached(c.Request.Context(), subject.UserID)
+			if err != nil {
+				AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Failed to verify account scope")
+				return
+			}
+			if subID != nil && *subID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
 // NewSubsiteOwnerAuthMiddleware constructs the subsite owner authentication
 // and status-gating middleware.
 func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) SubsiteOwnerAuthMiddleware {
