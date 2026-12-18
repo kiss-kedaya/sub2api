@@ -1175,8 +1175,8 @@ func channelModelAllowedForListing(ch *Channel, platform, model string) bool {
 	case BillingModelSourceRequested, BillingModelSourceUpstream:
 		return channelModelAllowedByRestriction(ch, platform, model)
 	default:
-		target := channelMappedTargetForPlaza(ch, platform, model)
-		if target := strings.TrimSpace(target); target != "" && !strings.EqualFold(target, model) {
+		target := strings.TrimSpace(channelMappedTargetForPlaza(ch, platform, NormalizeModelNameDashes(model)))
+		if target != "" {
 			return channelModelAllowedByRestriction(ch, platform, target)
 		}
 		return channelModelAllowedByRestriction(ch, platform, model)

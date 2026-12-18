@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strings"
 )
 
@@ -146,37 +147,59 @@ func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string
 	if ch == nil || len(ch.ModelMapping) == 0 {
 		return ""
 	}
-	mapping := ch.ModelMapping[platform]
+	if target := channelMappedTargetInPlatformMapping(ch.ModelMapping[platform], modelName); target != "" {
+		return target
+	}
+	if strings.TrimSpace(platform) == PlatformComposite {
+		for _, concrete := range matchingPlatforms(PlatformComposite) {
+			if target := channelMappedTargetInPlatformMapping(ch.ModelMapping[concrete], modelName); target != "" {
+				return target
+			}
+		}
+	}
+	return ""
+}
+
+func channelMappedTargetInPlatformMapping(mapping map[string]string, modelName string) string {
 	if len(mapping) == 0 {
 		return ""
 	}
-	if target := strings.TrimSpace(mapping[modelName]); target != "" {
-		return target
+	trimmedModel := strings.TrimSpace(modelName)
+	normalizedModel := NormalizeModelNameDashes(trimmedModel)
+	if normalizedModel == "" {
+		return ""
 	}
-	for src, target := range mapping {
-		if strings.EqualFold(strings.TrimSpace(src), modelName) {
-			return strings.TrimSpace(target)
-		}
+	rawKeys := make([]string, 0, len(mapping))
+	for src := range mapping {
+		rawKeys = append(rawKeys, src)
 	}
-	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	sort.Strings(rawKeys)
+	modelLower := strings.ToLower(normalizedModel)
 	bestPrefixLen := -1
 	bestSrc := ""
 	bestTarget := ""
-	for src, target := range mapping {
+	for _, src := range rawKeys {
 		trimmedSrc := strings.TrimSpace(src)
-		prefix, isWild := splitWildcardSuffix(trimmedSrc)
-		if !isWild {
+		normalizedSrc := NormalizeModelNameDashes(trimmedSrc)
+		if _, isWild := splitWildcardSuffix(normalizedSrc); isWild {
+			trimmedPrefix := strings.TrimSuffix(normalizedSrc, wildcardSuffix)
+			trimmedTarget := strings.TrimSpace(mapping[src])
+			if trimmedTarget == "" {
+				continue
+			}
+			if strings.HasPrefix(modelLower, strings.ToLower(trimmedPrefix)) {
+				if len(trimmedPrefix) > bestPrefixLen ||
+					(len(trimmedPrefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
+					bestPrefixLen = len(trimmedPrefix)
+					bestSrc = trimmedSrc
+					bestTarget = trimmedTarget
+				}
+			}
 			continue
 		}
-		trimmedTarget := strings.TrimSpace(target)
-		if trimmedTarget == "" {
-			continue
-		}
-		if strings.HasPrefix(modelLower, strings.ToLower(prefix)) {
-			if len(prefix) > bestPrefixLen || (len(prefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
-				bestPrefixLen = len(prefix)
-				bestSrc = trimmedSrc
-				bestTarget = trimmedTarget
+		if strings.EqualFold(normalizedSrc, normalizedModel) {
+			if target := strings.TrimSpace(mapping[src]); target != "" {
+				return target
 			}
 		}
 	}

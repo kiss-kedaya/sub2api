@@ -166,6 +166,11 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 			return nil, false, fmt.Errorf("filter group configured Codex models: %w", err)
 		}
 	}
+	if filteredBody, channelChanged, filterErr := s.filterCodexManifestBodyByChannelRestriction(ctx, group, body); filterErr != nil {
+		return nil, false, fmt.Errorf("filter group configured Codex models by channel restriction: %w", filterErr)
+	} else if channelChanged {
+		body = filteredBody
+	}
 	manifest := &OpenAIModelsResponse{
 		Body: body,
 		ETag: codexModelsManifestBodyETag(body),
@@ -229,6 +234,12 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 			changed = true
 		}
 	}
+	if filteredBody, channelChanged, filterErr := s.filterCodexManifestBodyByChannelRestriction(ctx, group, body); filterErr != nil {
+		return fmt.Errorf("filter Codex models by channel restriction: %w", filterErr)
+	} else if channelChanged {
+		body = filteredBody
+		changed = true
+	}
 	if changed {
 		manifest.Body = body
 		manifest.ETag = codexModelsManifestBodyETag(body)
@@ -239,6 +250,76 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		manifest.NotModified = true
 	}
 	return nil
+}
+
+func (s *OpenAIGatewayService) filterCodexManifestBodyByChannelRestriction(ctx context.Context, group *Group, body []byte) ([]byte, bool, error) {
+	if s == nil || s.channelService == nil || group == nil || group.ID <= 0 || len(body) == 0 {
+		return body, false, nil
+	}
+	if !s.channelService.ChannelRestrictsModels(ctx, group.ID) {
+		return body, false, nil
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, false, err
+	}
+	rawModels, hasModels := envelope["models"]
+	if !hasModels {
+		return body, false, nil
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(rawModels, &models); err != nil {
+		return nil, false, err
+	}
+	slugs := make([]string, 0, len(models))
+	for _, rawModel := range models {
+		var descriptor struct {
+			Slug string `json:"slug"`
+		}
+		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+			continue
+		}
+		slugs = append(slugs, strings.TrimSpace(descriptor.Slug))
+	}
+	allowed := s.channelService.FilterModelsAllowedByRestriction(ctx, group.ID, PlatformOpenAI, slugs)
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, slug := range allowed {
+		slug = strings.TrimSpace(slug)
+		if slug == "" {
+			continue
+		}
+		allowedSet[strings.ToLower(slug)] = struct{}{}
+	}
+	kept := make([]json.RawMessage, 0, len(models))
+	for _, rawModel := range models {
+		var descriptor struct {
+			Slug string `json:"slug"`
+		}
+		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+			continue
+		}
+		slug := strings.TrimSpace(descriptor.Slug)
+		if slug == "" {
+			continue
+		}
+		if _, ok := allowedSet[strings.ToLower(slug)]; !ok {
+			continue
+		}
+		kept = append(kept, rawModel)
+	}
+	if len(kept) == len(models) {
+		return body, false, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false, err
+	}
+	envelope["models"] = encoded
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func filterCodexManifestBodyBySubsiteDisabledModels(body []byte, group *Group) ([]byte, bool, error) {
