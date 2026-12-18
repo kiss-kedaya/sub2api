@@ -389,6 +389,46 @@ func TestPersonalAPIKeyAuth_WriteEnabledAllowsOnlyKeysManagementAndBlocksEveryth
 	}
 }
 
+func TestPersonalAPIKeyAuth_SubsiteAttributedUserGetsNeutral404OnAffiliatePayoutRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subID := int64(9)
+	rawKey := service.UserPersonalAPIKeyPrefix + strings.Repeat("ef", 32)
+	authStub := &stubPersonalKeyAuth{
+		records: map[string]*service.UserPersonalAPIKey{
+			rawKey: {UserID: 21, KeyPrefix: service.MaskUserPersonalAPIKey(rawKey), AllowAPIKeyWrite: true},
+		},
+	}
+	users := &stubJWTUserReader{
+		users: map[int64]*service.User{
+			21: {ID: 21, Email: "sub21@example.com", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &subID},
+		},
+	}
+	r := gin.New()
+	r.Use(jwtAuthWithPersonalKey(nil, users, nil, nil, nil, authStub, nil))
+	okHandler := func(c *gin.Context) { c.Status(http.StatusOK) }
+	r.GET("/api/v1/user/aff/payout-account", okHandler)
+	r.POST("/api/v1/user/aff/withdrawals", okHandler)
+	r.GET("/api/v1/user/aff/withdrawals", okHandler)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/user/aff/payout-account"},
+		{http.MethodGet, "/api/v1/user/aff/withdrawals"},
+		{http.MethodPost, "/api/v1/user/aff/withdrawals"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNotFound, w.Code, "subsite user uak_ on %s %s must return neutral 404", tc.method, tc.path)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		require.Contains(t, w.Body.String(), `"NOT_FOUND"`)
+		require.NotContains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
+	}
+}
+
 func TestPersonalAPIKeyAuth_InvalidKeyBruteForceRateLimitedBeforeDB(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mr := miniredis.RunT(t)

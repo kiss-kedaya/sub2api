@@ -2963,11 +2963,42 @@ func (r *affiliateRepository) TransferQuotaToBalance(ctx context.Context, userID
 	var newBalance float64
 
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
-		// L1: Block any non-closed subsite owner (active/pending/suspended) from
-		// standalone affiliate transfers; their invite rebates unify into subsite_wallets.
-		if _, status, unified, err := resolveOwnerActiveSubsiteTx(txCtx, txClient, userID); err != nil {
-			return err
-		} else if unified || status == service.SubsiteStatusPending {
+		// L1: Lock ALL subsites owned by userID in ascending id order.
+		// Block any non-closed subsite owner (active/pending/suspended) from
+		// standalone affiliate transfers, and collect closed subsite IDs so
+		// closed-subsite wallet debt is auto-offset before any balance credit.
+		subRows, err := txClient.QueryContext(txCtx, `
+SELECT id, status
+FROM subsites
+WHERE owner_user_id = $1
+ORDER BY id ASC
+FOR SHARE`, userID)
+		if err != nil {
+			return fmt.Errorf("resolve owner subsites before transfer: %w", err)
+		}
+		var closedSubsiteIDs []int64
+		hasNonClosed := false
+		for subRows.Next() {
+			var sid int64
+			var st string
+			if scanErr := subRows.Scan(&sid, &st); scanErr != nil {
+				_ = subRows.Close()
+				return fmt.Errorf("scan owner subsite before transfer: %w", scanErr)
+			}
+			if st != service.SubsiteStatusClosed {
+				hasNonClosed = true
+			} else if sid > 0 {
+				closedSubsiteIDs = append(closedSubsiteIDs, sid)
+			}
+		}
+		if rErr := subRows.Err(); rErr != nil {
+			_ = subRows.Close()
+			return fmt.Errorf("iterate owner subsites before transfer: %w", rErr)
+		}
+		if closeErr := subRows.Close(); closeErr != nil {
+			return fmt.Errorf("close owner subsites before transfer: %w", closeErr)
+		}
+		if hasNonClosed {
 			return service.ErrAffiliateWalletUnifiedToSubsite
 		}
 
@@ -3002,6 +3033,7 @@ FROM cleared`, userID)
 			return fmt.Errorf("claim affiliate quota: %w", err)
 		}
 
+		var claimedAmount float64
 		if !rows.Next() {
 			_ = rows.Close()
 			if err := rows.Err(); err != nil {
@@ -3009,23 +3041,105 @@ FROM cleared`, userID)
 			}
 			return service.ErrAffiliateQuotaEmpty
 		}
-		if err := rows.Scan(&transferred); err != nil {
+		if err := rows.Scan(&claimedAmount); err != nil {
 			_ = rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		if transferred <= 0 {
+		if claimedAmount <= 0 {
 			return service.ErrAffiliateQuotaEmpty
 		}
 
-		affected, err := service.AddUserBalanceSQL(txCtx, txClient, userID, transferred, true)
-		if err != nil {
-			return fmt.Errorf("credit user balance by affiliate quota: %w", err)
+		// L4 (strictly L1 -> L2 -> L4 -> L6): If the user has closed subsites with
+		// outstanding debt_balance > 0, auto-offset that debt first so closed-subsite
+		// debt can never escape into consumable users.balance.
+		remainingDec := decimal.NewFromFloat(claimedAmount).Truncate(8)
+		closedDebtOffset := decimal.Zero
+		if len(closedSubsiteIDs) > 0 && remainingDec.IsPositive() {
+			cwRows, cwErr := txClient.QueryContext(txCtx, `
+SELECT subsite_id, debt_balance::text
+FROM subsite_wallets
+WHERE subsite_id = ANY($1)
+ORDER BY subsite_id ASC
+FOR UPDATE`, pq.Array(closedSubsiteIDs))
+			if cwErr != nil {
+				return fmt.Errorf("lock closed subsite wallets before affiliate transfer: %w", cwErr)
+			}
+			type closedWalletDebt struct {
+				subsiteID int64
+				debt      decimal.Decimal
+			}
+			var closedWallets []closedWalletDebt
+			for cwRows.Next() {
+				var cw closedWalletDebt
+				var debtRaw string
+				if scanErr := cwRows.Scan(&cw.subsiteID, &debtRaw); scanErr != nil {
+					_ = cwRows.Close()
+					return fmt.Errorf("scan closed subsite wallet debt before transfer: %w", scanErr)
+				}
+				cw.debt = parseAffiliateDecimal(debtRaw)
+				if cw.debt.IsPositive() {
+					closedWallets = append(closedWallets, cw)
+				}
+			}
+			if rErr := cwRows.Err(); rErr != nil {
+				_ = cwRows.Close()
+				return fmt.Errorf("iterate closed subsite wallets before transfer: %w", rErr)
+			}
+			if closeErr := cwRows.Close(); closeErr != nil {
+				return fmt.Errorf("close closed subsite wallets before transfer: %w", closeErr)
+			}
+
+			for _, cw := range closedWallets {
+				if !remainingDec.IsPositive() {
+					break
+				}
+				off := decimal.Min(cw.debt, remainingDec).Truncate(8)
+				if !off.IsPositive() {
+					continue
+				}
+				newDebt := cw.debt.Sub(off).Truncate(8)
+				if _, err := txClient.ExecContext(txCtx, `
+UPDATE subsite_wallets
+SET debt_balance = $1,
+    updated_at = NOW()
+WHERE subsite_id = $2`,
+					newDebt.StringFixed(8), cw.subsiteID,
+				); err != nil {
+					return fmt.Errorf("offset closed subsite debt during affiliate transfer: %w", err)
+				}
+				if _, err := txClient.ExecContext(txCtx, `
+INSERT INTO subsite_commission_ledger (
+    subsite_id, source_type, source_ref_id, user_id,
+    funding_scope, spread_amount, status, thaw_at, thawed_at, note
+) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW(), $8)`,
+					cw.subsiteID,
+					service.SubsiteLedgerSourceAffiliateWalletMerge,
+					fmt.Sprintf("aff:transfer:closed_debt:%d:%d:%d", userID, cw.subsiteID, time.Now().UTC().UnixNano()),
+					userID,
+					service.SubsiteCommissionFundingScopeAffiliate,
+					off.StringFixed(8),
+					service.SubsiteLedgerStatusSettled,
+					"affiliate transfer auto-offset closed subsite debt",
+				); err != nil {
+					return fmt.Errorf("record closed subsite debt offset ledger during affiliate transfer: %w", err)
+				}
+				closedDebtOffset = closedDebtOffset.Add(off).Truncate(8)
+				remainingDec = remainingDec.Sub(off).Truncate(8)
+			}
 		}
-		if affected == 0 {
-			return service.ErrUserNotFound
+
+		transferred, _ = remainingDec.Float64()
+		if transferred > 0 {
+			affected, err := service.AddUserBalanceSQL(txCtx, txClient, userID, transferred, true)
+			if err != nil {
+				return fmt.Errorf("credit user balance by affiliate quota: %w", err)
+			}
+			if affected == 0 {
+				return service.ErrUserNotFound
+			}
 		}
 
 		newBalance, err = queryUserBalance(txCtx, txClient, userID)
@@ -3038,7 +3152,37 @@ FROM cleared`, userID)
 			return err
 		}
 
-		if _, err = txClient.ExecContext(txCtx, `
+		if closedDebtOffset.IsPositive() {
+			if _, err = txClient.ExecContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id,
+    action,
+    amount,
+    source_user_id,
+    balance_after,
+    aff_quota_after,
+    aff_frozen_quota_after,
+    aff_history_quota_after,
+    wallet_target,
+    wallet_subsite_id,
+    created_at,
+    updated_at
+)
+VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
+				userID,
+				service.AffiliateLedgerActionWithdrawalDebtOffset,
+				closedDebtOffset.StringFixed(8),
+				snapshot.BalanceAfter,
+				snapshot.AvailableQuotaAfter,
+				snapshot.FrozenQuotaAfter,
+				snapshot.HistoryQuotaAfter,
+			); err != nil {
+				return fmt.Errorf("insert affiliate closed-debt offset ledger: %w", err)
+			}
+		}
+
+		if transferred > 0 {
+			if _, err = txClient.ExecContext(txCtx, `
 INSERT INTO user_affiliate_ledger (
     user_id,
     action,
@@ -3052,14 +3196,15 @@ INSERT INTO user_affiliate_ledger (
     updated_at
 )
 VALUES ($1, 'transfer', $2, NULL, $3, $4, $5, $6, NOW(), NOW())`,
-			userID,
-			transferred,
-			snapshot.BalanceAfter,
-			snapshot.AvailableQuotaAfter,
-			snapshot.FrozenQuotaAfter,
-			snapshot.HistoryQuotaAfter,
-		); err != nil {
-			return fmt.Errorf("insert affiliate transfer ledger: %w", err)
+				userID,
+				transferred,
+				snapshot.BalanceAfter,
+				snapshot.AvailableQuotaAfter,
+				snapshot.FrozenQuotaAfter,
+				snapshot.HistoryQuotaAfter,
+			); err != nil {
+				return fmt.Errorf("insert affiliate transfer ledger: %w", err)
+			}
 		}
 
 		return nil

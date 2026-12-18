@@ -320,9 +320,33 @@ func (s *SubsiteConsoleService) GetUserPayoutAlipayQR(ctx context.Context, userI
 	return blob, nil
 }
 
+// ensureNotNonClosedSubsiteOwner rejects any active/pending/suspended subsite
+// owner from mutating payout accounts through the standalone affiliate endpoints
+// so subsite write-freeze and dual-write parity cannot be bypassed.
+func (s *SubsiteConsoleService) ensureNotNonClosedSubsiteOwner(ctx context.Context, userID int64) error {
+	repo := s.repo()
+	if repo == nil {
+		return ErrServiceUnavailable
+	}
+	sub, err := repo.GetSubsiteByOwnerUserID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrSubsiteNotFound) {
+			return nil
+		}
+		return ErrServiceUnavailable.WithCause(err)
+	}
+	if sub != nil && sub.Status != SubsiteStatusClosed {
+		return ErrAffiliateWalletUnifiedToSubsite
+	}
+	return nil
+}
+
 func (s *SubsiteConsoleService) SendUserPayoutVerifyCode(ctx context.Context, userID int64, purpose, locale string) (*SubsitePayoutSendVerifyCodeResult, error) {
 	if s == nil || userID <= 0 {
 		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureNotNonClosedSubsiteOwner(ctx, userID); err != nil {
+		return nil, err
 	}
 	if s.emailService == nil {
 		return nil, subemail.ErrEmailNotConfigured
@@ -368,6 +392,9 @@ func (s *SubsiteConsoleService) UpdateUserPayoutAccount(
 	}
 	pRepo, err := s.payoutWithdrawalRepo()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureNotNonClosedSubsiteOwner(ctx, userID); err != nil {
 		return nil, err
 	}
 
@@ -461,6 +488,9 @@ func (s *SubsiteConsoleService) UploadUserPayoutAlipayQR(
 	}
 	pRepo, err := s.payoutWithdrawalRepo()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureNotNonClosedSubsiteOwner(ctx, userID); err != nil {
 		return nil, err
 	}
 

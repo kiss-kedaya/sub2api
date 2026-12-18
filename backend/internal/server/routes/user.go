@@ -47,8 +47,8 @@ func RegisterUserRoutes(
 				heavy = panelRateLimiter.Heavy()
 			}
 			affPayout := mainSiteUser.Group("/aff")
-			affPayout.Use(middleware.NewForbidPersonalAPIKeyMiddleware())
 			affPayout.Use(middleware.NewForbidSubsiteAttributedUserMiddleware(h.User.SubsiteService()))
+			affPayout.Use(middleware.NewForbidPersonalAPIKeyMiddleware())
 			affPayout.GET("/payout-account", h.User.GetAffiliatePayoutAccount)
 			affPayout.GET("/payout-account/alipay-qr", h.User.GetAffiliatePayoutAlipayQR)
 			affPayout.POST("/payout-account/send-verify-code", heavy, h.User.SendAffiliatePayoutVerifyCode)

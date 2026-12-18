@@ -82,14 +82,14 @@ LEFT JOIN LATERAL (
 	affiliateLedgerSourceTypeExpr = `CASE
     WHEN ual.action = 'transfer' THEN 'transfer'
     WHEN ual.action = 'merge_to_subsite' THEN 'merge_to_subsite'
-    WHEN ual.action IN ('withdrawal_request', 'withdrawal_refund', 'withdrawal_refund_to_subsite') THEN ual.action
+    WHEN ual.action IN ('withdrawal_request', 'withdrawal_refund', 'withdrawal_refund_to_subsite', 'withdrawal_debt_offset') THEN ual.action
     WHEN ual.source_order_id IS NOT NULL THEN 'payment_order'
     WHEN sofr.source_type IN ('redeem_code', 'sub_user_transfer') THEN sofr.source_type
     ELSE 'adjustment'
 END`
 
 	affiliateLedgerStatusExpr = `CASE
-    WHEN ual.action IN ('transfer', 'merge_to_subsite', 'withdrawal_request') THEN 'transferred'
+    WHEN ual.action IN ('transfer', 'merge_to_subsite', 'withdrawal_request', 'withdrawal_debt_offset') THEN 'transferred'
     WHEN ual.action IN ('withdrawal_refund', 'withdrawal_refund_to_subsite') THEN 'available'
     WHEN ual.action = 'refund_reversal' THEN 'reversed'
     WHEN ual.action = 'accrue' AND (

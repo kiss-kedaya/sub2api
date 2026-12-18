@@ -104,6 +104,31 @@ func (r *subsiteRepository) GetUserPayoutAlipayQRBlob(ctx context.Context, userI
 	return &blob, nil
 }
 
+// ensureNoNonClosedSubsiteShareTx acquires Level-1 SHARE locks on any non-closed
+// subsite owned by userID and rejects standalone affiliate payout account mutations
+// so subsite owners cannot bypass subsite write-freeze or dual-write parity.
+func ensureNoNonClosedSubsiteShareTx(ctx context.Context, tx *sql.Tx, userID int64) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM subsites WHERE owner_user_id = $1 AND status <> 'closed' ORDER BY id ASC FOR SHARE`,
+		userID,
+	)
+	if err != nil {
+		return err
+	}
+	hasNonClosed := rows.Next()
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return rErr
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return closeErr
+	}
+	if hasNonClosed {
+		return service.ErrAffiliateWalletUnifiedToSubsite
+	}
+	return nil
+}
+
 func (r *subsiteRepository) UpsertUserPayoutAccount(ctx context.Context, userID int64, patch service.SubsitePayoutAccountPatch) (*service.SubsitePayoutAccount, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
@@ -113,6 +138,10 @@ func (r *subsiteRepository) UpsertUserPayoutAccount(ctx context.Context, userID 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureNoNonClosedSubsiteShareTx(ctx, tx, userID); err != nil {
+		return nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO user_payout_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
@@ -218,6 +247,10 @@ func (r *subsiteRepository) UpsertUserPayoutAlipayQR(ctx context.Context, userID
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureNoNonClosedSubsiteShareTx(ctx, tx, userID); err != nil {
+		return nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO user_payout_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
@@ -430,19 +463,23 @@ func (r *subsiteRepository) PreflightAffiliateWithdrawal(ctx context.Context, ow
 	}
 	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
 	frozen := subsiteTrunc8(subsiteParseDecimal(frozenRaw))
-	// Include potentially matured frozen quota in preflight upper bound so a
-	// matured-but-unthawed user passes preflight and thaws inside the atomic tx.
+	// Compute exact reversal-aware matured frozen quota (matching affiliate_repo.go
+	// and affiliate_records_repo.go) so insufficient-balance users fail preflight
+	// without burning a one-time email verification code.
 	if frozen.IsPositive() {
-		var hasMatured bool
+		var maturedRaw string
 		if err := r.db.QueryRowContext(ctx,
-			`SELECT EXISTS(
-			     SELECT 1 FROM user_affiliate_ledger
-			      WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate'
-			        AND frozen_until IS NOT NULL AND frozen_until <= NOW()
-			 )`,
+			affiliateMaturedFrozenQuotaPreflightSQL,
 			ownerUserID,
-		).Scan(&hasMatured); err == nil && hasMatured {
-			avail = subsiteTrunc8(avail.Add(frozen))
+		).Scan(&maturedRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		matured := subsiteTrunc8(subsiteParseDecimal(maturedRaw))
+		if matured.IsPositive() {
+			if matured.GreaterThan(frozen) {
+				matured = frozen
+			}
+			avail = subsiteTrunc8(avail.Add(matured))
 		}
 	}
 	state.EffectiveAvailable = avail
@@ -454,6 +491,178 @@ func (r *subsiteRepository) PreflightAffiliateWithdrawal(ctx context.Context, ow
 	state.PayoutAccount = acc
 	return state, nil
 }
+
+// affiliateMaturedFrozenQuotaPreflightSQL computes exact reversal-aware matured
+// frozen quota for user_id=$1, mirroring affiliateUserOverviewSQL and
+// affiliate_records_repo.go so preflight neither overstates nor understates
+// withdrawable funds before consuming a one-time email verify code.
+const affiliateMaturedFrozenQuotaPreflightSQL = `
+SELECT LEAST(
+           GREATEST(ua_cap.aff_frozen_quota - COALESCE(locked.still_locked_net, 0), 0),
+           COALESCE(m.matured_net, 0)
+       )::text
+FROM user_affiliates ua_cap
+LEFT JOIN (
+    SELECT $1::bigint AS user_id,
+           (
+               COALESCE((
+                   SELECT SUM(GREATEST(a.matured_amount - COALESCE(rev.reversed_amount, 0), 0))
+                   FROM (
+                       SELECT source_order_id, SUM(amount) AS matured_amount
+                       FROM user_affiliate_ledger
+                       WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until <= NOW() AND source_order_id IS NOT NULL
+                       GROUP BY source_order_id
+                   ) a
+                   LEFT JOIN (
+                       SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
+                       FROM user_affiliate_ledger
+                       WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
+                       GROUP BY source_order_id
+                   ) rev ON rev.source_order_id = a.source_order_id
+               ), 0)
+               + COALESCE((
+                   SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
+                   FROM user_affiliate_ledger ual
+                   JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
+                   WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+               ), 0)
+               + COALESCE((
+                   SELECT SUM(GREATEST(
+                       ual.amount - COALESCE(
+                           CASE
+                               WHEN left(btrim(pal.detail), 1) = '{'
+                               THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
+                               ELSE NULL
+                           END,
+                           0
+                       ),
+                       0
+                   ))
+                   FROM user_affiliate_ledger ual
+                   JOIN payment_audit_logs pal
+                     ON pal.order_id = 'aff_ledger:' || ual.id::text
+                    AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                   WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                     )
+               ), 0)
+               + GREATEST(
+                   COALESCE((
+                       SELECT SUM(ual.amount)
+                       FROM user_affiliate_ledger ual
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM payment_audit_logs pal
+                             WHERE pal.order_id = 'aff_ledger:' || ual.id::text
+                               AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                         )
+                   ), 0) - GREATEST(
+                       COALESCE((
+                           SELECT SUM(ABS(amount))
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM payment_audit_logs pal
+                                 WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
+                                   AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
+                             )
+                       ), 0) - COALESCE((
+                           SELECT SUM(sofr.reversed_rebate)
+                           FROM subsite_owner_funding_rebates sofr
+                           JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+                           WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
+                       ), 0),
+                       0
+                   ),
+                   0
+               )
+           ) AS matured_net
+) m ON m.user_id = ua_cap.user_id
+LEFT JOIN (
+    SELECT $1::bigint AS user_id,
+           (
+               COALESCE((
+                   SELECT SUM(GREATEST(l.locked_amount - COALESCE(rev.reversed_amount, 0), 0))
+                   FROM (
+                       SELECT source_order_id, SUM(amount) AS locked_amount
+                       FROM user_affiliate_ledger
+                       WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until > NOW() AND source_order_id IS NOT NULL
+                       GROUP BY source_order_id
+                   ) l
+                   LEFT JOIN (
+                       SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
+                       FROM user_affiliate_ledger
+                       WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
+                       GROUP BY source_order_id
+                   ) rev ON rev.source_order_id = l.source_order_id
+               ), 0)
+               + COALESCE((
+                   SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
+                   FROM user_affiliate_ledger ual
+                   JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
+                   WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+               ), 0)
+               + COALESCE((
+                   SELECT SUM(GREATEST(
+                       ual.amount - COALESCE(
+                           CASE
+                               WHEN left(btrim(pal.detail), 1) = '{'
+                               THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
+                               ELSE NULL
+                           END,
+                           0
+                       ),
+                       0
+                   ))
+                   FROM user_affiliate_ledger ual
+                   JOIN payment_audit_logs pal
+                     ON pal.order_id = 'aff_ledger:' || ual.id::text
+                    AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                   WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                     )
+               ), 0)
+               + GREATEST(
+                   COALESCE((
+                       SELECT SUM(ual.amount)
+                       FROM user_affiliate_ledger ual
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM payment_audit_logs pal
+                             WHERE pal.order_id = 'aff_ledger:' || ual.id::text
+                               AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                         )
+                   ), 0) - GREATEST(
+                       COALESCE((
+                           SELECT SUM(ABS(amount))
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM payment_audit_logs pal
+                                 WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
+                                   AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
+                             )
+                       ), 0) - COALESCE((
+                           SELECT SUM(sofr.reversed_rebate)
+                           FROM subsite_owner_funding_rebates sofr
+                           JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+                           WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
+                       ), 0),
+                       0
+                   ),
+                   0
+               )
+           ) AS still_locked_net
+) locked ON locked.user_id = ua_cap.user_id
+WHERE ua_cap.user_id = $1`
 
 // CreateAffiliateWithdrawalRequestAtomic enforces Gate A in canonical lock order:
 // L1 subsites(FOR SHARE) -> L2 user_affiliates(FOR UPDATE) -> L3 thawFrozenQuotaTxLocked ->
@@ -789,18 +998,57 @@ type affiliateWithdrawalRefundParams struct {
 //
 // Canonical lock order:
 //
-//	L1 subsites(FOR SHARE) -> L2 user_affiliates(FOR UPDATE) ->
-//	L4 subsite_wallets(FOR UPDATE, if active/suspended subsite owner) ->
+//	L1 subsites(FOR SHARE, all owned subsites ASC) -> L2 user_affiliates(FOR UPDATE) ->
+//	L4 subsite_wallets(FOR UPDATE, active/suspended wallet OR closed wallets ASC) ->
 //	L5 subsite_withdrawal_requests(FOR UPDATE) -> L6 users(FOR UPDATE).
 func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	params affiliateWithdrawalRefundParams,
 ) (*service.CancelAffiliateWithdrawalAtomicResult, error) {
-	// L1: Resolve whether owner currently holds an active or suspended subsite.
-	activeSubsiteID, _, hasActiveSubsite, err := resolveOwnerActiveSubsiteTx(ctx, tx, params.ownerUserID)
+	if params.isAdmin && params.adminUserID <= 0 {
+		return nil, service.ErrSubsiteWithdrawalClaimedByOther
+	}
+
+	// L1: Lock ALL subsites owned by ownerUserID in ascending id order to find
+	// both an active/suspended subsite (if any) and all closed subsites.
+	subRows, err := tx.QueryContext(ctx,
+		`SELECT id, status FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`,
+		params.ownerUserID,
+	)
 	if err != nil {
 		return nil, err
+	}
+	var (
+		activeSubsiteID  int64
+		hasActiveSubsite bool
+		closedSubsiteIDs []int64
+	)
+	for subRows.Next() {
+		var sid int64
+		var st string
+		if scanErr := subRows.Scan(&sid, &st); scanErr != nil {
+			_ = subRows.Close()
+			return nil, scanErr
+		}
+		switch st {
+		case service.SubsiteStatusActive, service.SubsiteStatusSuspended:
+			if !hasActiveSubsite && sid > 0 {
+				activeSubsiteID = sid
+				hasActiveSubsite = true
+			}
+		case service.SubsiteStatusClosed:
+			if sid > 0 {
+				closedSubsiteIDs = append(closedSubsiteIDs, sid)
+			}
+		}
+	}
+	if rErr := subRows.Err(); rErr != nil {
+		_ = subRows.Close()
+		return nil, rErr
+	}
+	if closeErr := subRows.Close(); closeErr != nil {
+		return nil, closeErr
 	}
 
 	// L2: Lock user_affiliates FOR UPDATE.
@@ -820,8 +1068,16 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		return nil, err
 	}
 
-	// L4: If owner now has an active/suspended subsite, ensure & lock subsite_wallets FOR UPDATE.
-	var wFrozen, wAvail, wPending, wEarned, wWithdrawn, wDebt decimal.Decimal
+	// L4: Lock active/suspended subsite wallet (with updated_at) OR closed subsite wallets ASC.
+	type closedWalletRow struct {
+		subsiteID int64
+		debt      decimal.Decimal
+	}
+	var (
+		wFrozen, wAvail, wPending, wEarned, wWithdrawn, wDebt decimal.Decimal
+		wUpdatedAt                                            time.Time
+		closedWallets                                         []closedWalletRow
+	)
 	if hasActiveSubsite && activeSubsiteID > 0 {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
@@ -832,12 +1088,12 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		var wfRaw, waRaw, wpRaw, weRaw, wwRaw, wdRaw string
 		if err := tx.QueryRowContext(ctx,
 			`SELECT frozen_commission::text, available_commission::text, pending_withdrawal::text,
-			        total_earned::text, total_withdrawn::text, debt_balance::text
+			        total_earned::text, total_withdrawn::text, debt_balance::text, updated_at
 			   FROM subsite_wallets
 			  WHERE subsite_id = $1
 			    FOR UPDATE`,
 			activeSubsiteID,
-		).Scan(&wfRaw, &waRaw, &wpRaw, &weRaw, &wwRaw, &wdRaw); err != nil {
+		).Scan(&wfRaw, &waRaw, &wpRaw, &weRaw, &wwRaw, &wdRaw, &wUpdatedAt); err != nil {
 			return nil, err
 		}
 		wFrozen = subsiteTrunc8(subsiteParseDecimal(wfRaw))
@@ -846,6 +1102,31 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		wEarned = subsiteTrunc8(subsiteParseDecimal(weRaw))
 		wWithdrawn = subsiteTrunc8(subsiteParseDecimal(wwRaw))
 		wDebt = subsiteTrunc8(subsiteParseDecimal(wdRaw))
+	} else if len(closedSubsiteIDs) > 0 {
+		cwRows, cwErr := tx.QueryContext(ctx,
+			`SELECT subsite_id, debt_balance::text FROM subsite_wallets WHERE subsite_id = ANY($1) ORDER BY subsite_id ASC FOR UPDATE`,
+			pq.Array(closedSubsiteIDs),
+		)
+		if cwErr != nil {
+			return nil, cwErr
+		}
+		for cwRows.Next() {
+			var cw closedWalletRow
+			var dRaw string
+			if scanErr := cwRows.Scan(&cw.subsiteID, &dRaw); scanErr != nil {
+				_ = cwRows.Close()
+				return nil, scanErr
+			}
+			cw.debt = subsiteTrunc8(subsiteParseDecimal(dRaw))
+			closedWallets = append(closedWallets, cw)
+		}
+		if rErr := cwRows.Err(); rErr != nil {
+			_ = cwRows.Close()
+			return nil, rErr
+		}
+		if closeErr := cwRows.Close(); closeErr != nil {
+			return nil, closeErr
+		}
 	}
 
 	// L5: Lock subsite_withdrawal_requests FOR UPDATE.
@@ -873,7 +1154,7 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		switch status {
 		case service.SubsiteWithdrawalStatusPending:
 		case service.SubsiteWithdrawalStatusApproved:
-			if !reviewedBy.Valid || reviewedBy.Int64 != params.adminUserID {
+			if !reviewedBy.Valid || reviewedBy.Int64 <= 0 || reviewedBy.Int64 != params.adminUserID {
 				return nil, service.ErrSubsiteWithdrawalClaimedByOther
 			}
 		default:
@@ -932,7 +1213,9 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 	}
 
 	// Update withdrawal status.
+	actionTag := "cancel"
 	if params.isAdmin {
+		actionTag = "reject"
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE subsite_withdrawal_requests
 			    SET status = 'rejected',
@@ -958,14 +1241,13 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		}
 	}
 
-	// Gate C Step 2: route remainder to unified subsite wallet (if now active/suspended owner)
-	// or back to user_affiliates.aff_quota.
+	// Gate C Step 2: route remainder to unified subsite wallet (if active/suspended owner)
+	// or offset closed-subsite debt first before refunding to user_affiliates.aff_quota.
 	var (
 		outWallet         *service.SubsiteWallet
 		routedToSubsiteID int64
 	)
 	if hasActiveSubsite && activeSubsiteID > 0 {
-		routedToSubsiteID = activeSubsiteID
 		if err := tx.QueryRowContext(ctx,
 			`UPDATE user_affiliates
 			    SET aff_pending_withdrawal = $1,
@@ -978,11 +1260,32 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 			return nil, err
 		}
 
+		if balanceOffset.IsPositive() {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO user_affiliate_ledger (
+					user_id, action, amount, source_user_id, source_order_id,
+					balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
+					wallet_target, wallet_subsite_id,
+					created_at, updated_at
+				) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
+				params.ownerUserID,
+				service.AffiliateLedgerActionWithdrawalDebtOffset,
+				balanceOffset.StringFixed(8),
+				newUserBal.StringFixed(8),
+				avail.StringFixed(8),
+				frozen.StringFixed(8),
+				history.StringFixed(8),
+			); err != nil {
+				return nil, err
+			}
+		}
+
 		newWAvail := wAvail
 		newWDebt := wDebt
 		newWEarned := wEarned
-		var walletUpdatedAt time.Time
+		walletUpdatedAt := wUpdatedAt
 		if remaining.IsPositive() {
+			routedToSubsiteID = activeSubsiteID
 			debtOffset := subsiteTrunc8(decimal.Min(wDebt, remaining))
 			newWDebt = subsiteTrunc8(wDebt.Sub(debtOffset))
 			newWAvail = subsiteTrunc8(wAvail.Add(remaining.Sub(debtOffset)))
@@ -1009,10 +1312,8 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 				return nil, err
 			}
 
-			actionTag := "cancel"
 			note := "affiliate withdrawal cancelled and merged into subsite wallet"
 			if params.isAdmin {
-				actionTag = "reject"
 				note = "affiliate withdrawal rejected and merged into subsite wallet: " + params.rejectReason
 			}
 			sourceRef := fmt.Sprintf("aff:withdrawal:%s:%s", requestNo, actionTag)
@@ -1033,29 +1334,88 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 			); err != nil {
 				return nil, err
 			}
-		}
 
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_affiliate_ledger (
-				user_id, action, amount, source_user_id, source_order_id,
-				balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
-				wallet_target, wallet_subsite_id,
-				created_at, updated_at
-			) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'subsite', $8, NOW(), NOW())`,
-			params.ownerUserID,
-			service.AffiliateLedgerActionWithdrawalRefundToSubsite,
-			amount.StringFixed(8),
-			newUserBal.StringFixed(8),
-			avail.StringFixed(8),
-			frozen.StringFixed(8),
-			history.StringFixed(8),
-			activeSubsiteID,
-		); err != nil {
-			return nil, err
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO user_affiliate_ledger (
+					user_id, action, amount, source_user_id, source_order_id,
+					balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
+					wallet_target, wallet_subsite_id,
+					created_at, updated_at
+				) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'subsite', $8, NOW(), NOW())`,
+				params.ownerUserID,
+				service.AffiliateLedgerActionWithdrawalRefundToSubsite,
+				remaining.StringFixed(8),
+				newUserBal.StringFixed(8),
+				avail.StringFixed(8),
+				frozen.StringFixed(8),
+				history.StringFixed(8),
+				activeSubsiteID,
+			); err != nil {
+				return nil, err
+			}
 		}
 
 		outWallet = buildWalletSnapshot(activeSubsiteID, wFrozen, newWAvail, wPending, newWEarned, wWithdrawn, newWDebt, walletUpdatedAt)
 	} else {
+		// Offset any closed-subsite wallet debt_balance > 0 in ascending subsite_id order
+		// before refunding remainder back to user_affiliates.aff_quota.
+		closedDebtOffset := decimal.Zero
+		for i := range closedWallets {
+			if !remaining.IsPositive() {
+				break
+			}
+			if !closedWallets[i].debt.IsPositive() {
+				continue
+			}
+			off := subsiteTrunc8(decimal.Min(closedWallets[i].debt, remaining))
+			if !off.IsPositive() {
+				continue
+			}
+			newClosedDebt := subsiteTrunc8(closedWallets[i].debt.Sub(off))
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE subsite_wallets
+				    SET debt_balance = $1,
+				        updated_at = NOW()
+				  WHERE subsite_id = $2`,
+				newClosedDebt.StringFixed(8),
+				closedWallets[i].subsiteID,
+			); err != nil {
+				return nil, err
+			}
+			note := "affiliate withdrawal cancelled and auto-offset closed subsite debt"
+			if params.isAdmin {
+				note = "affiliate withdrawal rejected and auto-offset closed subsite debt: " + params.rejectReason
+			}
+			sourceRef := fmt.Sprintf("aff:withdrawal:%s:%s:closed_debt:%d", requestNo, actionTag, closedWallets[i].subsiteID)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO subsite_commission_ledger (
+					subsite_id, source_type, source_ref_id, user_id,
+					funding_scope, spread_amount, status, thaw_at, thawed_at, note
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW(), $8)
+				ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
+				closedWallets[i].subsiteID,
+				service.SubsiteLedgerSourceAffiliateWalletMerge,
+				sourceRef,
+				params.ownerUserID,
+				service.SubsiteCommissionFundingScopeAffiliate,
+				off.StringFixed(8),
+				service.SubsiteLedgerStatusSettled,
+				note,
+			); err != nil {
+				return nil, err
+			}
+			closedWallets[i].debt = newClosedDebt
+			closedDebtOffset = subsiteTrunc8(closedDebtOffset.Add(off))
+			remaining = subsiteTrunc8(remaining.Sub(off))
+		}
+
+		remainingClosedDebt := decimal.Zero
+		for i := range closedWallets {
+			if closedWallets[i].debt.IsPositive() {
+				remainingClosedDebt = subsiteTrunc8(remainingClosedDebt.Add(closedWallets[i].debt))
+			}
+		}
+
 		newAvail := subsiteTrunc8(avail.Add(remaining))
 		if err := tx.QueryRowContext(ctx,
 			`UPDATE user_affiliates
@@ -1071,29 +1431,71 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 			return nil, err
 		}
 
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_affiliate_ledger (
-				user_id, action, amount, source_user_id, source_order_id,
-				balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
-				wallet_target, wallet_subsite_id,
-				created_at, updated_at
-			) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
-			params.ownerUserID,
-			service.AffiliateLedgerActionWithdrawalRefund,
-			amount.StringFixed(8),
-			newUserBal.StringFixed(8),
-			newAvail.StringFixed(8),
-			frozen.StringFixed(8),
-			history.StringFixed(8),
-		); err != nil {
-			return nil, err
+		if balanceOffset.IsPositive() {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO user_affiliate_ledger (
+					user_id, action, amount, source_user_id, source_order_id,
+					balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
+					wallet_target, wallet_subsite_id,
+					created_at, updated_at
+				) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
+				params.ownerUserID,
+				service.AffiliateLedgerActionWithdrawalDebtOffset,
+				balanceOffset.StringFixed(8),
+				newUserBal.StringFixed(8),
+				avail.StringFixed(8),
+				frozen.StringFixed(8),
+				history.StringFixed(8),
+			); err != nil {
+				return nil, err
+			}
 		}
 
-		remainingUserDebt := decimal.Zero
-		if newUserBal.IsNegative() {
-			remainingUserDebt = newUserBal.Neg()
+		if closedDebtOffset.IsPositive() {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO user_affiliate_ledger (
+					user_id, action, amount, source_user_id, source_order_id,
+					balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
+					wallet_target, wallet_subsite_id,
+					created_at, updated_at
+				) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
+				params.ownerUserID,
+				service.AffiliateLedgerActionWithdrawalDebtOffset,
+				closedDebtOffset.StringFixed(8),
+				newUserBal.StringFixed(8),
+				avail.StringFixed(8),
+				frozen.StringFixed(8),
+				history.StringFixed(8),
+			); err != nil {
+				return nil, err
+			}
 		}
-		outWallet = buildAffiliateWalletSnapshot(frozen, newAvail, newPending, history, withdrawn, remainingUserDebt, affUpdatedAt)
+
+		if remaining.IsPositive() {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO user_affiliate_ledger (
+					user_id, action, amount, source_user_id, source_order_id,
+					balance_after, aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
+					wallet_target, wallet_subsite_id,
+					created_at, updated_at
+				) VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7, 'affiliate', NULL, NOW(), NOW())`,
+				params.ownerUserID,
+				service.AffiliateLedgerActionWithdrawalRefund,
+				remaining.StringFixed(8),
+				newUserBal.StringFixed(8),
+				newAvail.StringFixed(8),
+				frozen.StringFixed(8),
+				history.StringFixed(8),
+			); err != nil {
+				return nil, err
+			}
+		}
+
+		totalRemainingDebt := remainingClosedDebt
+		if newUserBal.IsNegative() {
+			totalRemainingDebt = subsiteTrunc8(totalRemainingDebt.Add(newUserBal.Neg()))
+		}
+		outWallet = buildAffiliateWalletSnapshot(frozen, newAvail, newPending, history, withdrawn, totalRemainingDebt, affUpdatedAt)
 	}
 
 	updated, err := getWithdrawalByIDTx(ctx, tx, params.withdrawalID)

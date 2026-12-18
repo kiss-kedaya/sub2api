@@ -232,9 +232,10 @@ type CreateSubsiteWithdrawalAtomicResult struct {
 }
 
 type CancelSubsiteWithdrawalAtomicResult struct {
-	Withdrawal   *SubsiteWithdrawalRequest
-	Wallet       *SubsiteWallet
-	OwnerBalance float64
+	Withdrawal    *SubsiteWithdrawalRequest
+	Wallet        *SubsiteWallet
+	OwnerBalance  float64
+	BalanceOffset float64
 }
 
 // SubsiteWithdrawalRepository is an optional SubsiteRepository extension for
@@ -884,6 +885,9 @@ func (s *SubsiteConsoleService) CancelOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
+	if res != nil && res.BalanceOffset > 0 {
+		s.syncAffiliateDebtOffsetPostCommit(ctx, subsite.OwnerUserID, "subsite-withdrawal-cancel-debt-offset", res.BalanceOffset)
+	}
 	if s.userRepo != nil {
 		if owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); ownerErr == nil && owner != nil {
 			res.OwnerBalance = owner.Balance
@@ -1069,7 +1073,7 @@ func (s *SubsiteConsoleService) AdminRejectSubsiteWithdrawal(
 			return nil, err
 		}
 		if res != nil && res.Withdrawal != nil && res.BalanceOffset > 0 {
-			s.syncAffiliateDebtOffsetPostCommit(ctx, res.Withdrawal.OwnerUserID, "affiliate-withdrawal-reject-debt-offset", res.BalanceOffset)
+			s.syncAffiliateDebtOffsetPostCommit(ctx, res.Withdrawal.OwnerUserID, "withdrawal-reject-debt-offset", res.BalanceOffset)
 		}
 		if res == nil {
 			return nil, ErrSubsiteWithdrawalNotFound

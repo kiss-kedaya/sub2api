@@ -18,6 +18,7 @@ const (
 	AffiliateLedgerActionWithdrawalRequest         = "withdrawal_request"
 	AffiliateLedgerActionWithdrawalRefund          = "withdrawal_refund"
 	AffiliateLedgerActionWithdrawalRefundToSubsite = "withdrawal_refund_to_subsite"
+	AffiliateLedgerActionWithdrawalDebtOffset      = "withdrawal_debt_offset"
 
 	AffiliateWalletTargetAffiliate = "affiliate"
 	AffiliateWalletTargetSubsite   = "subsite"

@@ -166,6 +166,7 @@ type AffiliateWalletMergeResult struct {
 	MergedFrozen       float64
 	MigratedFrozenRows int
 	DebtOffset         float64
+	BalanceOffset      float64
 	Merged             bool
 }
 
@@ -178,6 +179,7 @@ type AffiliateBatchWalletMergeResult struct {
 	TotalMergedFrozen float64
 	TotalMigratedRows int
 	TotalDebtOffset   float64
+	BalanceOffsets    map[int64]float64 `json:"-"`
 }
 
 // AffiliateSubsiteWalletMerger is an optional AffiliateRepository extension for
@@ -397,6 +399,24 @@ func (s *AffiliateService) EnsureUserAffiliate(ctx context.Context, userID int64
 	return s.repo.EnsureUserAffiliate(ctx, userID)
 }
 
+func (s *AffiliateService) syncBalanceDebtOffsetPostCommit(ctx context.Context, userID int64, eventTag string, balanceOffset float64) {
+	if s == nil || userID <= 0 || balanceOffset <= 0 {
+		return
+	}
+	syncCommittedLiveBalanceAdjustment(
+		s.billingCacheService,
+		userID,
+		newLiveBalanceAdjustmentEventID(eventTag),
+		balanceOffset,
+	)
+	detachCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByUserID(detachCtx, userID)
+	}
+	s.invalidateAffiliateCaches(detachCtx, userID)
+}
+
 // MergeOwnerAffiliateWallet idempotently merges an active/suspended subsite
 // owner's residual affiliate balances into their unified subsite commission wallet.
 func (s *AffiliateService) MergeOwnerAffiliateWallet(ctx context.Context, ownerUserID int64) (*AffiliateWalletMergeResult, error) {
@@ -407,7 +427,14 @@ func (s *AffiliateService) MergeOwnerAffiliateWallet(ctx context.Context, ownerU
 	if !ok || merger == nil {
 		return &AffiliateWalletMergeResult{OwnerUserID: ownerUserID}, nil
 	}
-	return merger.MergeOwnerAffiliateWalletIntoSubsiteAtomic(ctx, ownerUserID)
+	res, err := merger.MergeOwnerAffiliateWalletIntoSubsiteAtomic(ctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && res.BalanceOffset > 0 {
+		s.syncBalanceDebtOffsetPostCommit(ctx, ownerUserID, "affiliate-merge-debt-offset", res.BalanceOffset)
+	}
+	return res, nil
 }
 
 // MergeAllActiveSubsiteOwnerAffiliateWallets batch-merges residual affiliate
@@ -420,18 +447,31 @@ func (s *AffiliateService) MergeAllActiveSubsiteOwnerAffiliateWallets(ctx contex
 	if !ok || merger == nil {
 		return &AffiliateBatchWalletMergeResult{}, nil
 	}
-	return merger.MergeAllActiveSubsiteOwnerAffiliateWallets(ctx)
+	batch, err := merger.MergeAllActiveSubsiteOwnerAffiliateWallets(ctx)
+	if batch != nil && len(batch.BalanceOffsets) > 0 {
+		for uid, offset := range batch.BalanceOffsets {
+			if uid > 0 && offset > 0 {
+				s.syncBalanceDebtOffsetPostCommit(ctx, uid, "affiliate-batch-merge-debt-offset", offset)
+			}
+		}
+	}
+	return batch, err
 }
 
 func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64) (*AffiliateDetail, error) {
 	// Detect subsite end-users (active subsite host context OR bound to a subsite)
 	// upfront to preserve strict white-label isolation and skip main-site owner
-	// wallet unification / withdrawal fields.
+	// wallet unification / withdrawal fields. Fail closed if subsite membership
+	// cannot be resolved so transient store failures never leak main-site fields.
 	isSubsiteEndUser := false
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 {
 		isSubsiteEndUser = true
 	} else if s != nil && s.subsiteService != nil {
-		if subID, subErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID); subErr == nil && subID != nil && *subID > 0 {
+		subID, subErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+		if subErr != nil {
+			return nil, ErrServiceUnavailable.WithCause(subErr)
+		}
+		if subID != nil && *subID > 0 {
 			isSubsiteEndUser = true
 		}
 	}
@@ -1438,8 +1478,8 @@ func (s *AffiliateService) TransferAffiliateQuota(ctx context.Context, userID in
 			newLiveBalanceAdjustmentEventID("affiliate-transfer"),
 			transferred,
 		)
-		s.invalidateAffiliateCaches(ctx, userID)
 	}
+	s.invalidateAffiliateCaches(ctx, userID)
 	return transferred, balance, nil
 }
 

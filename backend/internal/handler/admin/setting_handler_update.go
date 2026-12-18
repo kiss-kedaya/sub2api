@@ -701,6 +701,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	// Preserve concurrent /api/v1/admin/withdrawals/config mutations whenever an
+	// unrelated PUT /api/v1/admin/settings payload omits these pointer fields.
+	if req.AffiliateWithdrawalEnabled == nil {
+		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if req.AffiliateMinWithdrawalAmount == nil {
+		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {

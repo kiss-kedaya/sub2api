@@ -486,3 +486,30 @@ func TestUpdateSettingsTicketMinBalanceAndDailyLimit(t *testing.T) {
 	require.Contains(t, changed, "ticket_min_balance")
 	require.Contains(t, changed, "ticket_daily_limit")
 }
+
+func TestUpdateSettingsAffiliateWithdrawalOmittedDoesNotClobberAndExplicitWrites(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyAffiliateWithdrawalEnabled:   "true",
+		service.SettingKeyAffiliateMinWithdrawalAmount: "25",
+	})
+
+	// 1. Unrelated PUT /api/v1/admin/settings omitting both pointer fields MUST NOT
+	// include either key in the persisted batch (never clobbers concurrent /admin/withdrawals/config writes).
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateWithdrawalEnabled)
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateMinWithdrawalAmount)
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "25", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+
+	// 2. Explicit false and valid min amount ARE written.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"affiliate_withdrawal_enabled":    false,
+		"affiliate_min_withdrawal_amount": 15.5,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.lastUpdates[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "15.5", repo.lastUpdates[service.SettingKeyAffiliateMinWithdrawalAmount])
+	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "15.5", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+}

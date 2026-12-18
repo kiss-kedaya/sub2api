@@ -36,6 +36,8 @@ type fakePayoutWithdrawalRepo struct {
 	rejectRoutedSubID  int64
 	createCallCount    int
 	rejectCallCount    int
+	getUserSubsiteErr  error
+	ownedSubsite       *Subsite
 	summaryFilterCalls []SubsiteWithdrawalFilter
 }
 
@@ -338,10 +340,17 @@ func (r *fakePayoutWithdrawalRepo) GetUserLiveDebtBalance(_ context.Context, _ i
 }
 
 func (r *fakePayoutWithdrawalRepo) GetUserSubsiteID(_ context.Context, _ int64) (*int64, error) {
+	if r.getUserSubsiteErr != nil {
+		return nil, r.getUserSubsiteErr
+	}
 	return nil, nil
 }
 
 func (r *fakePayoutWithdrawalRepo) GetSubsiteByOwnerUserID(_ context.Context, _ int64) (*Subsite, error) {
+	if r.ownedSubsite != nil {
+		cp := *r.ownedSubsite
+		return &cp, nil
+	}
 	return nil, ErrSubsiteNotFound
 }
 
@@ -686,6 +695,42 @@ func TestAffiliateDetailAndPublicSettings_StrictWhiteLabelOmission(t *testing.T)
 	} {
 		_, exists := subMap[forbiddenKey]
 		require.False(t, exists, "subsite end-user AffiliateDetail JSON must omit %q", forbiddenKey)
+	}
+
+	// P1-2: GetUserSubsiteIDCached error must fail closed (503) instead of falling through as main-site user!
+	pRepoErr := newFakePayoutWithdrawalRepo()
+	pRepoErr.getUserSubsiteErr = errors.New("db timeout")
+	subSvcErr := NewSubsiteService(pRepoErr, &config.Config{}, settingSvc, nil, nil, nil)
+	affSvcErr := NewAffiliateService(affRepo, settingSvc, nil, nil)
+	affSvcErr.SetSubsiteService(subSvcErr)
+	_, err = affSvcErr.GetAffiliateDetail(ctx, 88)
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+}
+
+func TestPayoutService_P1_SubsiteOwnerBlockedOnStandalonePayoutMutations(t *testing.T) {
+	ctx := context.Background()
+	emailCache := newTestPayoutEmailCache()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySMTPHost: "smtp.example.test",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	emailSvc := NewEmailService(settingRepo, emailCache)
+
+	for _, status := range []string{SubsiteStatusActive, SubsiteStatusPending, SubsiteStatusSuspended} {
+		pRepo := newFakePayoutWithdrawalRepo()
+		pRepo.ownedSubsite = &Subsite{ID: 55, OwnerUserID: 77, Status: status}
+		subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, emailSvc, nil, nil, nil, settingSvc)
+
+		_, err := consoleSvc.SendUserPayoutVerifyCode(ctx, 77, email.PayoutVerifyPurposeAccount, "en")
+		require.ErrorIs(t, err, ErrAffiliateWalletUnifiedToSubsite, "SendUserPayoutVerifyCode must block %s subsite owner", status)
+
+		_, err = consoleSvc.UpdateUserPayoutAccount(ctx, 77, "sess", SubsitePayoutAccountUpdateInput{ClearUSDT: true}, "", "")
+		require.ErrorIs(t, err, ErrAffiliateWalletUnifiedToSubsite, "UpdateUserPayoutAccount must block %s subsite owner", status)
+
+		_, err = consoleSvc.UploadUserPayoutAlipayQR(ctx, 77, "sess", SubsitePayoutAlipayQRUploadInput{ImageData: makeTestPNG(t, 16, 16)}, "", "")
+		require.ErrorIs(t, err, ErrAffiliateWalletUnifiedToSubsite, "UploadUserPayoutAlipayQR must block %s subsite owner", status)
 	}
 }
 

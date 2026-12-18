@@ -327,16 +327,20 @@ func TestAffiliatePayoutRoutes_PersonalAPIKeyForbiddenAndWhiteLabelNeutral404(t 
 		require.JSONEq(t, `{"code":"NOT_FOUND","message":"Not found"}`, w.Body.String())
 	}
 
-	// 3. Subsite-attributed user on main-site host (via claim OR DB) returns neutral 404 + Cache-Control: no-store
+	// 3. Subsite-attributed user on main-site host (via claim OR DB, JWT OR personal API key)
+	// returns neutral 404 + Cache-Control: no-store (never 403 PERSONAL_API_KEY_FORBIDDEN!)
 	for _, tc := range []struct {
 		name       string
+		authMethod string
 		uid        int64
 		claimSubID *int64
 	}{
-		{"claim_subsite_id", 101, &subID},
-		{"db_subsite_id_without_claim", 202, nil},
+		{"jwt_claim_subsite_id", service.AuditAuthMethodJWT, 101, &subID},
+		{"jwt_db_subsite_id_without_claim", service.AuditAuthMethodJWT, 202, nil},
+		{"uak_claim_subsite_id_neutral_404", service.AuditAuthMethodUserAPIKey, 101, &subID},
+		{"uak_db_subsite_id_neutral_404", service.AuditAuthMethodUserAPIKey, 202, nil},
 	} {
-		r := buildRouter(nil, service.AuditAuthMethodJWT, tc.uid, tc.claimSubID)
+		r := buildRouter(nil, tc.authMethod, tc.uid, tc.claimSubID)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/user/aff/withdrawals", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
