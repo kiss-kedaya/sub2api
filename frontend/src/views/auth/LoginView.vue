@@ -164,7 +164,7 @@
             :loading="isLoading"
             :disabled="authActionDisabled || (turnstileEnabled && !turnstileToken)"
             icon="i-lucide-log-in"
-            class="justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
+            class="h-10 justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
             :label="isLoading ? t('auth.signingIn') : t('auth.signIn')"
           />
 
@@ -180,9 +180,11 @@
             @open="showAgreementModal = true"
           />
 
-          <div v-if="showPasskeyLogin || showOAuthLogin" class="space-y-3 pt-1">
-            <div class="pt-2 text-center text-[13px] text-muted">
-              {{ t('auth.oauthOrContinue') }}
+          <div v-if="showPasskeyLogin || showOAuthLogin" class="space-y-2.5 pt-1">
+            <div class="flex items-center gap-3 pt-2">
+              <span class="h-px flex-1 bg-border" aria-hidden="true" />
+              <span class="text-xs text-muted">{{ t('auth.oauthOrContinue') }}</span>
+              <span class="h-px flex-1 bg-border" aria-hidden="true" />
             </div>
 
             <UButton
@@ -194,12 +196,19 @@
               block
               :loading="passkeyLoading"
               :disabled="authActionDisabled"
-              icon="i-lucide-key-round"
               data-testid="login-passkey-btn"
-              class="justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
-              :label="passkeyLoading ? t('auth.passkeySigningIn') : t('auth.passkeySignIn')"
+              :ui="{ base: 'auth-secondary-btn relative h-11 justify-center rounded-[10px]' }"
               @click="() => handlePasskeyLogin()"
-            />
+            >
+              <template v-if="!passkeyLoading" #leading>
+                <span class="pointer-events-none absolute inset-y-0 start-4 flex items-center">
+                  <UIcon name="i-lucide-key-round" class="size-5 text-muted" aria-hidden="true" />
+                </span>
+              </template>
+              <span class="w-full truncate text-center text-sm font-medium">
+                {{ passkeyLoading ? t('auth.passkeySigningIn') : t('auth.passkeySignIn') }}
+              </span>
+            </UButton>
 
             <EmailOAuthButtons
               :disabled="authActionDisabled"

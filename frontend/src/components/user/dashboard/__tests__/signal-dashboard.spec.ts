@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref } from 'vue'
@@ -498,6 +500,21 @@ describe('User dashboard data loading', () => {
     expect(getDashboardStats).toHaveBeenCalledTimes(2)
     expect(getDashboardStats).toHaveBeenNthCalledWith(2, { fresh: true })
     expect(useTodaySpendSummary().todayCost.value).toBe(2.9)
+    wrapper.unmount()
+  })
+
+  it('isolates KPI value sizing to .dashboard-stat-value so UBadge tabular-nums never blows up .signal-active', () => {
+    const wrapper = mount(Stats, { props: { stats, balance: 1234.56, isSimple: false } })
+    const valueNodes = wrapper.findAll('.dashboard-stat-value')
+    expect(valueNodes.length).toBeGreaterThanOrEqual(4)
+    const activeBadge = wrapper.get('.signal-active')
+    expect(activeBadge.classes()).not.toContain('dashboard-stat-value')
+    // UBadge size="md" renders legible 12px (`text-xs`) pill copy without inheriting KPI display size
+    expect(activeBadge.classes()).toContain('text-xs')
+
+    const source = readFileSync(resolve(__dirname, '../UserDashboardStats.vue'), 'utf8')
+    expect(source).toContain(':deep(.dashboard-stat-value)')
+    expect(source).not.toMatch(/:deep\([^)]*span\.tabular-nums/)
     wrapper.unmount()
   })
 })

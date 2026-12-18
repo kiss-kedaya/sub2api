@@ -7,6 +7,7 @@ import { deflateSync } from 'node:zlib'
 import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
 import type { InlineConfig, Plugin } from 'vite'
+import { nuxtUiOptions } from '../nuxt-ui.config'
 import { DEMO_TOKEN, DEMO_USER_ID, PREVIEW_LABEL, settings as fixtureSettings } from './fixtures'
 import { DEFAULT_SITE_THEME, normalizeSiteTheme, type SiteThemeSettings } from '../src/theme/settings'
 
@@ -855,13 +856,9 @@ export function consolePreviewConfig(): InlineConfig {
     // bare name, so Nuxt UI's raw .vue files would get the app's v10 copy (no `createRef`). Excluding both
     // packages lets each importer resolve its own version.
     optimizeDeps: { exclude: ['@vueuse/core', '@vueuse/shared'] },
-    // Same Nuxt UI options as vite.config.ts.
-    plugins: [consolePreviewPlugin(), vue(), ui({
-      colorMode: false,
-      ui: { colors: { primary: 'neutral', neutral: 'neutral' } },
-      icon: { clientBundle: { scan: true } },
-      components: { globs: [] },
-    })],
+    // Same Nuxt UI options as vite.config.ts (nuxt-ui.config.ts) so local preview renders
+    // the exact badge/card/modal/switch/input slot overrides shipped to production.
+    plugins: [consolePreviewPlugin(), vue(), ui(nuxtUiOptions)],
     resolve: { alias: { '@runtime/context': resolve(root, 'src/runtime/context.ts'), '@': resolve(root, 'src'), 'vue-i18n': 'vue-i18n/dist/vue-i18n.runtime.esm-bundler.js' } },
     define: { __INTLIFY_JIT_COMPILATION__: true, 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api/v1'),
       'import.meta.env.VITE_WS_BASE_URL': 'undefined', 'import.meta.env.VITE_INFINITE_CANVAS_URL': 'undefined' },

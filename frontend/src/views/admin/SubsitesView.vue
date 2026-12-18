@@ -169,7 +169,7 @@
           >
             <UFormField
               :label="t('admin.subsites.wildcardConfig.baseDomainsLabel')"
-              :hint="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              :description="t('admin.subsites.wildcardConfig.baseDomainsHint')"
             >
               <UTextarea
                 v-model="wildcardBaseDomainsInput"

@@ -28,7 +28,7 @@
         :disabled="disabled || provider.disabled"
         :aria-label="provider.ariaLabel || provider.label"
         :data-testid="provider.testId || `social-login-${provider.id}`"
-        :ui="{ base: 'social-auth-button relative h-12 justify-center' }"
+        :ui="{ base: 'social-auth-button relative h-11 justify-center rounded-[10px]' }"
         @click="emit('select', provider.id)"
       >
         <template #leading>
@@ -80,8 +80,12 @@ const gridClass = computed(() => [
    the raised surface and the visible edge are the whole point of this button. */
 .social-login-buttons :deep(.social-auth-button) {
   background-color: var(--ui-bg-elevated);
-  border-radius: calc(var(--ui-radius) * 2);
+  border-radius: 10px;
   --tw-ring-color: var(--app-control-border);
+}
+
+html.dark .social-login-buttons :deep(.social-auth-button) {
+  background-color: color-mix(in oklab, var(--ui-bg-accented) 58%, var(--ui-bg-elevated));
 }
 
 @media (hover: hover) and (pointer: fine) {

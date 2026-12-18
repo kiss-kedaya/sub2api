@@ -95,4 +95,19 @@ describe('TwoFactorSuggestionBanner', () => {
     expect(source).toContain('<UBanner')
     expect(source).not.toMatch(/\b(?:text|bg|border)-(?:blue|slate|gray|dark)-/)
   })
+
+  it('cancels UBanner desktop lg:flex-1 left/right spacer defaults so desktop copy fills full width', async () => {
+    getStatus.mockResolvedValueOnce({ feature_enabled: true, enabled: false })
+    const wrapper = await mountBanner('keys')
+    await flushPromises()
+
+    const banner = wrapper.get('[data-test="two-factor-suggestion"]')
+    const leftSlot = banner.get('[data-slot="left"]')
+    const rightSlot = banner.get('[data-slot="right"]')
+    expect(leftSlot.classes()).toContain('lg:hidden')
+    expect(leftSlot.classes()).not.toContain('lg:flex')
+    expect(rightSlot.classes()).toContain('lg:flex-none')
+    expect(rightSlot.classes()).not.toContain('lg:flex-1')
+    wrapper.unmount()
+  })
 })

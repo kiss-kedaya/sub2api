@@ -303,7 +303,12 @@
                                 :content="false"
                                 size="xs"
                                 color="neutral"
-                                :ui="{ root: 'gap-0', list: 'w-auto p-0.5', trigger: 'px-2 py-0.5 text-[11px]' }"
+                                :ui="{
+                                  root: 'gap-0',
+                                  list: 'w-auto bg-elevated p-0.5',
+                                  indicator: 'bg-default shadow-xs ring-1 ring-default',
+                                  trigger: 'px-2 py-0.5 text-[11px] data-[state=active]:text-highlighted',
+                                }"
                               />
                               <UButton
                                 color="neutral"

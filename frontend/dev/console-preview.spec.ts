@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createServer as createHttpServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
@@ -330,6 +331,12 @@ describe('preview server isolation', () => {
 
     const sseMissing = await http('/api/v1/subsite-admin/self-operated/accounts/999999/test', 'POST', { 'Content-Type': 'application/json' }, '{}')
     expect(sseMissing.status).toBe(404)
+  })
+
+  it('wires shared nuxtUiOptions from nuxt-ui.config.ts so preview matches production Nuxt UI slots', () => {
+    const source = readFileSync(fileURLToPath(new URL('./console-preview.ts', import.meta.url)), 'utf8')
+    expect(source).toContain("import { nuxtUiOptions } from '../nuxt-ui.config'")
+    expect(source).toContain('ui(nuxtUiOptions)')
   })
 
   it('refuses build and static preview before emitting backend assets', async () => {

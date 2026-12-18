@@ -12,12 +12,12 @@
     :ui="{
       root: 'relative z-auto w-full rounded-xl border border-info/25 bg-info/[0.08] text-default dark:bg-info/[0.12]',
       container: 'max-w-none flex flex-wrap items-start justify-between gap-3 h-auto px-4 sm:px-4 lg:px-4 py-3 sm:flex-nowrap sm:items-center',
-      left: 'hidden',
+      left: 'hidden lg:hidden',
       center: 'flex min-w-0 flex-1 flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center',
       icon: 'mt-0.5 size-5 shrink-0 text-info sm:mt-0',
-      title: 'min-w-0 flex-1 whitespace-normal text-sm text-default',
+      title: 'min-w-0 flex-1 whitespace-normal overflow-visible text-clip text-sm text-default',
       actions: 'flex shrink-0 items-center gap-2',
-      right: 'flex shrink-0 items-center self-start sm:self-center',
+      right: 'flex flex-none lg:flex-none shrink-0 items-center justify-end self-start sm:self-center',
       close: 'text-muted hover:text-highlighted',
     }"
     @close="dismiss"

@@ -331,7 +331,7 @@
             color="primary"
             variant="solid"
             size="md"
-            class="ml-auto rounded-full px-5 [@media(pointer:coarse)]:min-h-11"
+            class="ml-auto h-9 rounded-full px-5 [@media(pointer:coarse)]:min-h-11"
             data-testid="register-step-primary"
             :disabled="agreementGateActive && currentStepKey === 'verify'"
             :label="t('auth.continue')"
@@ -348,7 +348,7 @@
             :loading="isLoading"
             :disabled="registrationActionDisabled || (turnstileEnabled && !turnstileToken)"
             icon="i-lucide-user-plus"
-            class="ml-auto rounded-full px-5 [@media(pointer:coarse)]:min-h-11"
+            class="ml-auto h-9 rounded-full px-5 [@media(pointer:coarse)]:min-h-11"
             data-testid="register-step-primary"
             :label="submitLabel"
           />
@@ -356,9 +356,11 @@
 
       </form>
 
-      <div v-if="showOAuthLogin" class="space-y-3 pt-1">
-        <div class="pt-2 text-center text-[13px] text-muted">
-          {{ t('auth.oauthOrContinue') }}
+      <div v-if="showOAuthLogin" class="space-y-2.5 pt-1">
+        <div class="flex items-center gap-3 pt-2">
+          <span class="h-px flex-1 bg-border" aria-hidden="true" />
+          <span class="text-xs text-muted">{{ t('auth.oauthOrContinue') }}</span>
+          <span class="h-px flex-1 bg-border" aria-hidden="true" />
         </div>
 
         <EmailOAuthButtons

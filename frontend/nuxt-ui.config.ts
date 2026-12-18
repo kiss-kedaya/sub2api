@@ -76,6 +76,18 @@ export const nuxtUiOptions = {
       slots: {
         base: 'tabular-nums shadow-none',
       },
+      // Nuxt UI defaults `xs` to 8px (`text-[8px]/3`) and `sm` to 10px (`text-[10px]/3`),
+      // which renders CJK status pills illegible; lift both to crisp 11px/12px legibility.
+      variants: {
+        size: {
+          xs: {
+            base: 'text-[11px]/4 px-1.5 py-0.5 gap-1 rounded-sm',
+          },
+          sm: {
+            base: 'text-xs/4 px-2 py-0.5 gap-1 rounded-md',
+          },
+        },
+      },
     },
     input: {
       slots: {

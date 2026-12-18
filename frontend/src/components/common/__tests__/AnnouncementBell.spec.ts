@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -306,5 +308,16 @@ describe('AnnouncementBell', () => {
     retryBtn!.click()
     await flushPromises()
     expect(bodyFindAll('[data-test="announcement-row"]')).toHaveLength(2)
+  })
+
+  it('uses elevated segmented-control indicator instead of bg-inverted so unread badges retain contrast', async () => {
+    await open()
+    const trigger = document.body.querySelector('[data-test="bell-tabs"] [role="tab"]')
+    expect(trigger).not.toBeNull()
+    expect(trigger!.className).toContain('data-[state=active]:text-highlighted')
+    expect(trigger!.className).not.toContain('data-[state=active]:text-inverted')
+
+    const source = readFileSync(resolve(__dirname, '../AnnouncementBell.vue'), 'utf8')
+    expect(source).toContain("indicator: 'rounded-lg bg-default shadow-xs ring-1 ring-default'")
   })
 })
