@@ -10,12 +10,13 @@
         :columns="columns"
         :data="rows"
         :loading="loading"
+        :row-key="resolveErrorRowKey"
         clickable-rows
         server-side-sort
         default-sort-key="created_at"
         default-sort-order="desc"
         @sort="onSort"
-        @rowClick="(row) => openDetail(row.id)"
+        @rowClick="(row) => openDetail(row)"
       >
         <template #cell-user="{ row }">
           <div class="text-sm" @click.stop>
@@ -30,6 +31,34 @@
             <span v-else-if="row.user_email" class="text-highlighted">{{ row.user_email }}</span>
             <span v-else class="text-dimmed">-</span>
           </div>
+        </template>
+
+        <template #cell-request_id="{ row }">
+          <div v-if="row.request_id" class="flex max-w-[164px] items-center gap-1" @click.stop>
+            <span
+              class="min-w-0 truncate font-mono text-xs text-muted"
+              :title="row.request_id"
+              data-testid="error-row-request-id"
+            >{{ row.request_id }}</span>
+            <button
+              type="button"
+              data-testid="error-row-copy-request-id"
+              class="shrink-0 rounded-sm p-1 text-dimmed transition-colors hover:bg-elevated hover:text-default"
+              :class="copiedRequestId === row.request_id ? 'text-emerald-600 dark:text-emerald-400' : ''"
+              :title="copiedRequestId === row.request_id ? t('usage.errors.detail.copied') : t('usage.errors.detail.copy')"
+              :aria-label="copiedRequestId === row.request_id ? t('usage.errors.detail.copied') : t('usage.errors.detail.copy')"
+              @click="copyRequestId(row.request_id)"
+            >
+              <svg v-if="copiedRequestId === row.request_id" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <svg v-else class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+              </svg>
+            </button>
+          </div>
+          <span v-else class="text-sm text-dimmed">-</span>
         </template>
 
         <template #cell-model="{ row }">
@@ -57,13 +86,31 @@
         </template>
 
         <template #cell-status="{ row }">
+          <div class="inline-flex items-center gap-1.5">
+            <span
+              class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums"
+              :class="statusClass(row.status_code)"
+              :title="isClientDisconnectedStatus(row.status_code) ? t('usage.errors.status499Label') : undefined"
+            >
+              {{ formatStatusLabel(row.status_code) }}
+            </span>
+            <span
+              v-if="row.attempt_total && row.attempt_total > 1 && row.attempt_index"
+              data-testid="retry-attempt-badge"
+              class="inline-flex items-center whitespace-nowrap rounded-full bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium leading-none tabular-nums text-blue-700 ring-1 ring-inset ring-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:ring-blue-400/25"
+            >
+              {{ t('usage.errors.retryAttemptBadge', { index: row.attempt_index, total: row.attempt_total }) }}
+            </span>
+          </div>
+        </template>
+
+        <template #cell-duration="{ row }">
           <span
-            class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums"
-            :class="statusClass(row.status_code)"
-            :title="isClientDisconnectedStatus(row.status_code) ? t('usage.errors.status499Label') : undefined"
-          >
-            {{ formatStatusLabel(row.status_code) }}
-          </span>
+            v-if="row.duration_ms != null"
+            class="text-sm tabular-nums text-muted"
+            :title="`${row.duration_ms} ms`"
+          >{{ formatErrorDuration(row.duration_ms) }}</span>
+          <span v-else class="text-sm text-dimmed">-</span>
         </template>
 
         <template #cell-category="{ row }">
@@ -144,6 +191,7 @@
     <UserErrorDetailModal
       v-model:show="showDetail"
       :error-id="selectedId"
+      :attempt="selectedAttempt"
       :fetch-detail-fn="fetchDetailFn"
       :extra-labels="detailLabels"
     />
@@ -151,7 +199,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -164,7 +212,9 @@ import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import { formatDateTime } from '@/utils/format'
 import {
+  copyTextSafe,
   formatErrorCategoryLabel,
+  formatErrorDuration,
   formatErrorMessageForStatus,
   formatErrorStatusLabel,
   isClientDisconnectedStatus,
@@ -180,8 +230,6 @@ import type { Column } from '@/components/common/types'
 export interface ErrorRequestRow extends UserErrorRequest {
   user_id?: number
   user_email?: string
-  request_id?: string
-  duration_ms?: number
   is_self_operated?: boolean
   account_id?: number
   account_name?: string
@@ -202,7 +250,7 @@ const props = defineProps<{
   /** 是否在首列展示用户邮箱（用于多用户错误明细复用） */
   showUserColumn?: boolean
   userColumnLabel?: string
-  fetchDetailFn?: (id: number) => Promise<ErrorRequestDetailRecord>
+  fetchDetailFn?: (id: number, attempt?: number) => Promise<ErrorRequestDetailRecord>
   detailLabels?: ErrorDetailExtraLabels
   pageSizeOptions?: number[]
   flat?: boolean
@@ -222,10 +270,11 @@ function onSort(key: string, order: 'asc' | 'desc') {
 
 const { t } = useI18n()
 
-// 列序对齐用户端用量明细:(可选用户 →)Key → 模型 → 端点 → IP → 分组 → 类型 → 平台 → 分类
-// → 结果(状态→消息)→ 时间 → UA(用量明细 UA 同在时间之后的尾部)
+// 列序对齐用户端用量明细:(可选用户 →)请求ID → Key → 模型 → 端点 → IP → 分组 → 类型 → 平台 → 分类
+// → 结果(状态+重试次序→响应时间→消息)→ 时间 → UA
 const allColumns = computed<Column[]>(() => {
   const base: Column[] = [
+    { key: 'request_id', label: t('usage.errors.requestId') },
     { key: 'key_name', label: t('usage.errors.keyName') },
     { key: 'model', label: t('usage.errors.model'), sortable: true },
     { key: 'endpoint', label: t('usage.errors.endpoint') },
@@ -235,6 +284,7 @@ const allColumns = computed<Column[]>(() => {
     { key: 'platform', label: t('usage.errors.platform') },
     { key: 'category', label: t('usage.errors.category') },
     { key: 'status', label: t('usage.errors.status'), sortable: true },
+    { key: 'duration', label: t('usage.errors.duration') },
     { key: 'message', label: t('usage.errors.message') },
     { key: 'created_at', label: t('usage.errors.time'), sortable: true },
     { key: 'user_agent', label: t('usage.userAgent') },
@@ -251,6 +301,12 @@ const columns = computed<Column[]>(() =>
     : allColumns.value
 )
 
+function resolveErrorRowKey(row: ErrorRequestRow): string | number {
+  if (row.row_key) return row.row_key
+  if (row.attempt_index && row.attempt_index > 0) return `${row.id}:${row.attempt_index}`
+  return row.id
+}
+
 function requestTypeBadge(row: UserErrorRequest): { label: string; className: string } | null {
   const kind = numericRequestTypeKind(row.request_type, row.stream)
   if (!kind) return null
@@ -259,11 +315,34 @@ function requestTypeBadge(row: UserErrorRequest): { label: string; className: st
 
 const showDetail = ref(false)
 const selectedId = ref<number | null>(null)
+const selectedAttempt = ref<number | undefined>(undefined)
 
-function openDetail(id: number) {
-  selectedId.value = id
+function openDetail(row: ErrorRequestRow) {
+  selectedId.value = row.id
+  selectedAttempt.value = row.attempt_index && row.attempt_index > 0 ? row.attempt_index : undefined
   showDetail.value = true
 }
+
+const copiedRequestId = ref<string | null>(null)
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyRequestId(requestId: string) {
+  const ok = await copyTextSafe(requestId)
+  if (!ok) return
+  copiedRequestId.value = requestId
+  if (copyResetTimer) clearTimeout(copyResetTimer)
+  copyResetTimer = setTimeout(() => {
+    copiedRequestId.value = null
+    copyResetTimer = null
+  }, 1800)
+}
+
+onBeforeUnmount(() => {
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+})
 
 const statusClass = statusCodeBadgeClass
 

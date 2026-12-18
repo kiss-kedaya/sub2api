@@ -418,8 +418,13 @@ export async function listMyErrorRequests(
   return data
 }
 
-export async function getMyErrorDetail(id: number): Promise<UserErrorRequestDetail> {
-  const { data } = await apiClient.get<UserErrorRequestDetail>(`/usage/errors/${id}`)
+export async function getMyErrorDetail(
+  id: number,
+  attempt?: number
+): Promise<UserErrorRequestDetail> {
+  const { data } = await apiClient.get<UserErrorRequestDetail>(`/usage/errors/${id}`, {
+    params: attempt && attempt > 0 ? { attempt } : undefined
+  })
   return data
 }
 

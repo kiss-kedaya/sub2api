@@ -2897,6 +2897,11 @@ export interface UserErrorRequest {
   request_type?: number
   stream?: boolean
   user_agent?: string
+  request_id?: string
+  duration_ms?: number | null
+  attempt_index?: number
+  attempt_total?: number
+  row_key?: string
 }
 
 export interface UserErrorRequestDetail extends UserErrorRequest {

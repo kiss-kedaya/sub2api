@@ -379,6 +379,14 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 		countCh <- countResult{total: total, err: err}
 	}()
 
+	extraSelectCols := ""
+	if filter.IncludeUpstreamErrors {
+		extraSelectCols = `,
+  COALESCE(e.upstream_errors::text, ''),
+  e.status_code,
+  g.redact_upstream_errors`
+	}
+
 	selectSQL := `
 SELECT
   e.id,
@@ -421,7 +429,7 @@ SELECT
   COALESCE(e.provider_error_code, ''),
   COALESCE(e.network_error_type, ''),
   e.user_subsite_id,
-  a.subsite_id
+  a.subsite_id` + extraSelectCols + `
 FROM (
   SELECT e.id
   FROM ops_error_logs e
@@ -465,7 +473,10 @@ ORDER BY ` + orderBy
 		var durationMs sql.NullInt64
 		var userSubsiteID sql.NullInt64
 		var accountSubsiteID sql.NullInt64
-		if err := rows.Scan(
+		var upstreamErrorsText string
+		var clientStatusCode sql.NullInt64
+		var groupRedactUpstreamErrors sql.NullBool
+		scanDest := []any{
 			&item.ID,
 			&item.CreatedAt,
 			&item.Phase,
@@ -507,7 +518,11 @@ ORDER BY ` + orderBy
 			&item.NetworkErrorType,
 			&userSubsiteID,
 			&accountSubsiteID,
-		); err != nil {
+		}
+		if filter.IncludeUpstreamErrors {
+			scanDest = append(scanDest, &upstreamErrorsText, &clientStatusCode, &groupRedactUpstreamErrors)
+		}
+		if err := rows.Scan(scanDest...); err != nil {
 			return nil, err
 		}
 		if resolvedAt.Valid {
@@ -560,6 +575,21 @@ ORDER BY ` + orderBy
 		if accountSubsiteID.Valid {
 			v := accountSubsiteID.Int64
 			item.AccountSubsiteID = &v
+		}
+		if filter.IncludeUpstreamErrors {
+			trimmed := strings.TrimSpace(upstreamErrorsText)
+			if trimmed == "null" {
+				trimmed = ""
+			}
+			item.UpstreamErrors = trimmed
+			if clientStatusCode.Valid {
+				v := int(clientStatusCode.Int64)
+				item.ClientStatusCode = &v
+			}
+			if groupRedactUpstreamErrors.Valid {
+				v := groupRedactUpstreamErrors.Bool
+				item.GroupRedactUpstreamErrors = &v
+			}
 		}
 		out = append(out, &item)
 	}
