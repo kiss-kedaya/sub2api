@@ -526,6 +526,15 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	if _, sent := sentFields[service.SettingKeyOpenAICodexTicketHarvestProxyURL]; !sent {
 		omitted[service.SettingKeyOpenAICodexTicketHarvestProxyURL] = struct{}{}
 	}
+	// Withdrawal controls are pointer fields: an unrelated save that omits them
+	// must not write back the stale snapshot read at request start, which could
+	// silently revert a concurrent shutdown or minimum-threshold change.
+	if _, sent := sentFields[service.SettingKeyAffiliateWithdrawalEnabled]; !sent {
+		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if _, sent := sentFields[service.SettingKeyAffiliateMinWithdrawalAmount]; !sent {
+		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
+	}
 	return omitted
 }
 

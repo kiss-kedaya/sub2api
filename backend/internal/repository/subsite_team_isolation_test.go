@@ -95,6 +95,9 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(301)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_payout_accounts.*FROM user_payout_accounts upa.*ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(301), int64(11)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM teams WHERE owner_user_id = $1 AND subsite_id IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE`)).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))
@@ -135,6 +138,9 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(302)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_payout_accounts.*FROM user_payout_accounts upa.*ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(302), int64(12)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM teams WHERE owner_user_id = $1 AND subsite_id IS NOT NULL AND deleted_at IS NULL LIMIT 1 FOR UPDATE`)).
 			WithArgs(int64(12)).
 			WillReturnError(sql.ErrNoRows)

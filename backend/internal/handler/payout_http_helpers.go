@@ -44,17 +44,18 @@ func parseMultipartAlipayQRUpload(c *gin.Context, tooLargeErr error) (*parsedAli
 		tooLargeErr = service.ErrAlipayQRTooLarge
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.PayoutAlipayQRMaxBytes+(512<<10))
-	if err := c.Request.ParseMultipartForm(service.PayoutAlipayQRMaxBytes + (256 << 10)); err != nil {
+	parseErr := c.Request.ParseMultipartForm(service.PayoutAlipayQRMaxBytes + (256 << 10))
+	if form := c.Request.MultipartForm; form != nil {
+		defer func() { _ = form.RemoveAll() }()
+	}
+	if parseErr != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.As(parseErr, &maxErr) {
 			_ = response.ErrorFrom(c, tooLargeErr)
 			return nil, false
 		}
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid multipart QR upload", "INVALID_REQUEST", nil)
 		return nil, false
-	}
-	if c.Request.MultipartForm != nil {
-		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
 	}
 	file, _, err := c.Request.FormFile("file")
 	if err != nil {

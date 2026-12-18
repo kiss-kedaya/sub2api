@@ -418,6 +418,29 @@ func TestUpdateSettingsIssue953FeatureTogglesDefaultToggleAndPartialOmit(t *test
 	require.Contains(t, changed, "wecom_notify_enabled")
 }
 
+func TestUpdateSettingsWithdrawalSettingsPartialOmitAndExplicitWrite(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyAffiliateWithdrawalEnabled:   "true",
+		service.SettingKeyAffiliateMinWithdrawalAmount: "25",
+	})
+
+	// An unrelated save that omits both withdrawal fields must not write back
+	// the stale snapshot read at request start.
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Updated Site"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "25", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+
+	// Explicit values, including false, are still written.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"affiliate_withdrawal_enabled":    false,
+		"affiliate_min_withdrawal_amount": 12.5,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "12.5", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+}
+
 func TestUpdateSettingsTicketMinBalanceAndDailyLimit(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 
