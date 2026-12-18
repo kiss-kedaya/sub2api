@@ -5,6 +5,7 @@ package cryptopay
 import (
 	"context"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/require"
 )
@@ -267,4 +269,98 @@ func TestVerifyUserDepositTxSolanaValidInvalidAndIDOR(t *testing.T) {
 		require.Zero(t, proc.processCalls)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("verify-tx checks Solana outflows and fails closed when security locks", func(t *testing.T) {
+		s, mock := newVerifyTxTestService(t, byUser, cfg)
+		proc := &fakeVerifyProcessor{}
+		s.userVerify.newProcessor = func(CryptoConfig) userTxVerifyProcessor { return proc }
+		var seenOutflows []scanner.SolanaOutflow
+		s.userVerify.solanaOutflowCheck = func(_ context.Context, out scanner.SolanaOutflow) error {
+			seenOutflows = append(seenOutflows, out)
+			return wallet.ErrSecurityLocked
+		}
+		s.userVerify.fetchVerifiedTx = func(context.Context, string, scanner.ChainConfig, string) (*verifiedTxSnapshot, error) {
+			return &verifiedTxSnapshot{
+				blockNumber: 325_000_010,
+				blockHash:   blockhash,
+				head:        325_000_011,
+				final:       true,
+				transfers: []scanner.Transfer{{
+					Chain: ChainSolana, TxHash: txSig, LogIndex: 21,
+					From: extSender, To: userAAddr, Token: solrpc.USDTMint,
+					Amount: big.NewInt(20_000_000), BlockNumber: 325_000_010, BlockHash: blockhash,
+				}},
+				solanaOutflows: []scanner.SolanaOutflow{
+					// External sender outflow must NOT trigger our wallet outflow guard.
+					{
+						Signature: txSig, From: extSender, To: userAAddr,
+						Token: solrpc.USDTMint, Amount: big.NewInt(20_000_000), Slot: 325_000_010,
+					},
+					// Watched deposit address outflow MUST invoke outflow guard and lock!
+					{
+						Signature: txSig, From: userAAddr, To: backendTestSolPubkey(92),
+						Token: solrpc.USDTMint, Amount: big.NewInt(5_000_000), Slot: 325_000_010,
+					},
+				},
+			}, nil
+		}
+
+		expectSecurityUnlocked(mock)
+		mock.ExpectQuery(`SELECT d\.log_index, d\.token`).
+			WithArgs(ChainSolana, txSig, int64(10), userAAddr).
+			WillReturnRows(sqlmock.NewRows(depositTxRowsColumns()))
+
+		_, verifyErr := s.VerifyUserDepositTx(context.Background(), 10, UserDepositTxVerifyRequest{
+			Chain:  ChainSolana,
+			TxHash: txSig,
+		})
+		require.ErrorIs(t, verifyErr, ErrUserTxVerifySecurityLocked)
+		require.Len(t, seenOutflows, 1, "must invoke outflow guard only for watched deposit address")
+		require.Equal(t, userAAddr, seenOutflows[0].From)
+		require.Zero(t, proc.processCalls)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestOwnSolanaWalletAddressesStrictCachesAndFailsClosed(t *testing.T) {
+	hotCfg := backendTestSolPubkey(85)
+	gasPub := backendTestSolPubkey(86)
+
+	// Cached hotResolver returns HotWalletSolana + cached gas pubkey without querying DB/wallet.
+	s := &Service{
+		config: CryptoConfig{HotWalletSolana: hotCfg},
+		wallet: wallet.New(nil),
+	}
+	s.hotResolver = &hotAddressResolver{svc: s, solanaValue: gasPub}
+	got, err := s.ownSolanaWalletAddressesStrict(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{hotCfg, gasPub}, got)
+
+	// When hotResolver is uncached and wallet fails to resolve Solana address,
+	// ownSolanaWalletAddressesStrict MUST fail closed (non-nil error).
+	s.hotResolver.reset()
+	_, err = s.ownSolanaWalletAddressesStrict(context.Background())
+	require.Error(t, err)
+}
+
+func TestHandleSolanaOutflowNeverTrustsSweepRecordsAndDisablesChannel(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Even if sweep_records had a matching row, handleSolanaOutflow MUST NOT query
+	// sweep_records (sqlmock will fail immediately if any sweep_records query runs!).
+	w := wallet.New(db)
+	s := &Service{db: db, wallet: w}
+	outflow := scanner.SolanaOutflow{
+		Signature: backendTestSolSig(88),
+		From:      backendTestSolPubkey(89),
+		To:        backendTestSolPubkey(90),
+		Token:     solrpc.USDTMint,
+		Amount:    big.NewInt(10_000_000),
+		Slot:      350_000_001,
+	}
+	err = s.handleSolanaOutflow(context.Background(), outflow)
+	require.ErrorIs(t, err, wallet.ErrSecurityLocked)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -98,14 +98,15 @@ type UserDepositTxVerifyResult struct {
 }
 
 type verifiedTxSnapshot struct {
-	notFound    bool
-	pool        *rpc.Pool
-	blockNumber uint64
-	blockHash   string
-	blockTime   time.Time
-	head        uint64
-	final       bool
-	transfers   []scanner.Transfer
+	notFound       bool
+	pool           *rpc.Pool
+	blockNumber    uint64
+	blockHash      string
+	blockTime      time.Time
+	head           uint64
+	final          bool
+	transfers      []scanner.Transfer
+	solanaOutflows []scanner.SolanaOutflow
 }
 
 type userTxVerifyRateEntry struct {
@@ -141,6 +142,7 @@ type userTxVerifyState struct {
 	now                func() time.Time
 	fetchVerifiedTx    func(ctx context.Context, chain string, chainCfg scanner.ChainConfig, txHash string) (*verifiedTxSnapshot, error)
 	securityRangeCheck func(ctx context.Context, pool *rpc.Pool, chainCfg scanner.ChainConfig, block uint64) error
+	solanaOutflowCheck func(ctx context.Context, out scanner.SolanaOutflow) error
 	newProcessor       func(cfg CryptoConfig) userTxVerifyProcessor
 }
 
@@ -499,7 +501,12 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	// strictly to watched transfers destined for THIS user's active HD address.
 	ownSenders := make(map[string]struct{}, 4)
 	if chain == ChainSolana {
-		for _, addr := range s.ownSolanaWalletAddresses(ctx) {
+		ownList, ownErr := s.ownSolanaWalletAddressesStrict(ctx)
+		if ownErr != nil {
+			slog.Warn("[cryptopay] user tx verify failed to resolve own solana wallets", "tx", txHash, "cause", rpc.SafeError(ownErr))
+			return nil, ErrUserTxVerifyUnavailable
+		}
+		for _, addr := range ownList {
 			ownSenders[addr] = struct{}{}
 		}
 	} else {
@@ -585,10 +592,38 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	if wantCredit {
 		if chain == ChainSolana {
 			// Solana tx is already fetched at finalized commitment with meta.err == nil.
-			securityOK = !s.securityPaused.Load()
-			if !securityOK {
+			if s.securityPaused.Load() {
 				return nil, ErrUserTxVerifySecurityLocked
 			}
+			solanaSecOK := true
+			for _, out := range snapshot.solanaOutflows {
+				if out.Amount == nil || out.Amount.Sign() <= 0 {
+					continue
+				}
+				_, isPlatformDeposit := ownAddrs[out.From]
+				if !isPlatformDeposit && s.addresses != nil {
+					if assigned, lookErr := s.addresses.LookupAny(ctx, addresses.FamilySolana, out.From); lookErr == nil && assigned != nil {
+						isPlatformDeposit = true
+					}
+				}
+				if !isPlatformDeposit {
+					continue
+				}
+				checkOutflow := s.handleSolanaOutflow
+				if s.userVerify.solanaOutflowCheck != nil {
+					checkOutflow = s.userVerify.solanaOutflowCheck
+				}
+				if outErr := checkOutflow(ctx, out); outErr != nil {
+					if errors.Is(outErr, wallet.ErrSecurityLocked) || s.securityPaused.Load() {
+						return nil, ErrUserTxVerifySecurityLocked
+					}
+					slog.Warn("[cryptopay] user tx verify solana outflow guard unavailable; deferring to pending",
+						"user_id", userID, "tx", txHash, "from", out.From, "cause", rpc.SafeError(outErr))
+					solanaSecOK = false
+					break
+				}
+			}
+			securityOK = solanaSecOK
 		} else {
 			secErr := s.runUserVerifySingleBlockSecurity(ctx, snapshot.pool, chainCfg, snapshot.blockNumber, snapshot.blockHash)
 			if secErr != nil {
@@ -1271,11 +1306,16 @@ func (s *Service) fetchVerifiedTxOnChain(
 				watchedMints[tok.Contract] = tok.Decimals
 			}
 		}
-		ownSet := make(map[string]struct{}, 4)
-		for _, a := range s.ownSolanaWalletAddresses(ctx) {
+		ownList, ownErr := s.ownSolanaWalletAddressesStrict(ctx)
+		if ownErr != nil {
+			slog.Warn("[cryptopay] user tx verify failed to resolve own solana wallets", "tx", txHash, "cause", rpc.SafeError(ownErr))
+			return nil, ErrUserTxVerifyUnavailable
+		}
+		ownSet := make(map[string]struct{}, len(ownList))
+		for _, a := range ownList {
 			ownSet[a] = struct{}{}
 		}
-		transfers, _ := scanner.ParseSolanaTransaction(tx, txHash, watchedMints, true, ownSet, nil)
+		transfers, outflows := scanner.ParseSolanaTransaction(tx, txHash, watchedMints, true, ownSet, nil)
 		var blockTime time.Time
 		if tx.BlockTime != nil && *tx.BlockTime > 0 {
 			blockTime = time.Unix(*tx.BlockTime, 0).UTC()
@@ -1285,13 +1325,14 @@ func (s *Service) fetchVerifiedTxOnChain(
 			head = slot
 		}
 		return &verifiedTxSnapshot{
-			pool:        basePool,
-			blockNumber: tx.Slot,
-			blockHash:   strings.TrimSpace(tx.Transaction.Message.RecentBlockhash),
-			blockTime:   blockTime,
-			head:        head,
-			final:       true,
-			transfers:   transfers,
+			pool:           basePool,
+			blockNumber:    tx.Slot,
+			blockHash:      strings.TrimSpace(tx.Transaction.Message.RecentBlockhash),
+			blockTime:      blockTime,
+			head:           head,
+			final:          true,
+			transfers:      transfers,
+			solanaOutflows: outflows,
 		}, nil
 	}
 	pool, err := scanner.VerifiedChainPool(ctx, basePool, chain)

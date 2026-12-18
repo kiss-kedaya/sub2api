@@ -106,6 +106,10 @@ type Executor struct {
 	// gasSequencer coordinates per-chain gas payer nonces across concurrent
 	// sweep workers and deposit auto-gas dispatchers.
 	gasSequencer *GasSequencer
+	// onSolanaSwept notifies the Solana HD scanner to invalidate its cached
+	// balance snapshot for address right after a sweep lands so an immediate
+	// equal-value redeposit is never skipped.
+	onSolanaSwept func(address string)
 	// Run-scoped caches (initialized in Run, nil outside Run).
 	boundMu    *sync.Mutex
 	boundPools map[string]*rpc.Pool
@@ -115,6 +119,12 @@ type Executor struct {
 // SetGasSequencer attaches a shared per-chain gas payer nonce sequencer.
 func (e *Executor) SetGasSequencer(seq *GasSequencer) {
 	e.gasSequencer = seq
+}
+
+// SetOnSolanaSwept registers a post-sweep callback used by SolanaWorker to
+// invalidate balance snapshots immediately after a sweep confirms.
+func (e *Executor) SetOnSolanaSwept(fn func(address string)) {
+	e.onSolanaSwept = fn
 }
 
 // WithChains restricts this executor to the given chains. Empty keeps the

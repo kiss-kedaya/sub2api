@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -351,7 +353,7 @@ func TestSolanaWorkerTwoTierHotPollAndCursorSave(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	// Query for DB hot addresses returns empty; cursor save persists finalized slot 320_000_100.
-	mock.ExpectQuery(`SELECT DISTINCT addr FROM`).WillReturnRows(sqlmock.NewRows([]string{"addr"}))
+	mock.ExpectQuery(`SELECT addr, MAX\(sweep_at\) FROM`).WillReturnRows(sqlmock.NewRows([]string{"addr", "max"}))
 	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
 		WithArgs("solana", uint64(320_000_100)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
@@ -361,8 +363,18 @@ func TestSolanaWorkerTwoTierHotPollAndCursorSave(t *testing.T) {
 	worker := NewSolanaWorker(db, pool, NewCursorStore(db), handler, nil, 5*time.Second)
 	worker.MarkHot(userAddr)
 
+	var obs []DepositScanObservation
+	worker.SetDepositScanObserver(func(o DepositScanObservation) {
+		obs = append(obs, o)
+	})
+
 	require.NoError(t, worker.RunHotPass(context.Background()))
 	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Observation must report CursorBefore (0) < Cursor (320_000_100) so status never sticks at "unknown".
+	require.Len(t, obs, 1)
+	require.Equal(t, uint64(0), obs[0].CursorBefore)
+	require.Equal(t, uint64(320_000_100), obs[0].Cursor)
 
 	// Verified owner + USDT ATA + USDC ATA were all queried!
 	require.ElementsMatch(t, []string{userAddr, usdtATA, usdcATA}, sigQueriedTargets)
@@ -376,4 +388,348 @@ func TestSolanaWorkerTwoTierHotPollAndCursorSave(t *testing.T) {
 	require.Equal(t, solrpc.USDTMint, dep.Token)
 	require.Equal(t, big.NewInt(25_000_000), dep.Amount)
 	require.Equal(t, uint64(320_000_099), dep.BlockNumber)
+}
+
+func TestSolanaParserAuditInvariants(t *testing.T) {
+	sender := testSolPubkey(61)
+	userA := testSolPubkey(62)
+	nonATA := testSolPubkey(63)
+	hotWallet := testSolPubkey(64)
+	extWSOLAcct := testSolPubkey(65)
+	ataA, err := solrpc.DeriveATA(userA, solrpc.USDTMint)
+	require.NoError(t, err)
+	blockhash := testSolPubkey(66)
+	sig := testSolSig(67)
+	watchedMints := map[string]int{solrpc.USDTMint: 6, solrpc.USDCMint: 6}
+	ownWallets := map[string]struct{}{hotWallet: {}}
+
+	t.Run("rejects non-ATA SPL token account and non-TokenProgram balances", func(t *testing.T) {
+		tx := &solrpc.TransactionResult{
+			Slot: 330_000_001,
+			Meta: &solrpc.TransactionMeta{
+				PreBalances:  []uint64{10_000_000, 0, 0, 0},
+				PostBalances: []uint64{9_995_000, 0, 0, 0},
+				PreTokenBalances: []solrpc.TokenBalance{
+					{AccountIndex: 1, Mint: solrpc.USDTMint, Owner: sender, UITokenAmount: solrpc.UITokenAmount{Amount: "50000000", Decimals: 6}},
+				},
+				PostTokenBalances: []solrpc.TokenBalance{
+					{AccountIndex: 1, Mint: solrpc.USDTMint, Owner: sender, UITokenAmount: solrpc.UITokenAmount{Amount: "20000000", Decimals: 6}},
+					// Auxiliary non-ATA owned by userA -> MUST NOT credit (unsweepable)!
+					{AccountIndex: 2, Mint: solrpc.USDTMint, Owner: userA, ProgramID: solrpc.TokenProgramID, UITokenAmount: solrpc.UITokenAmount{Amount: "15000000", Decimals: 6}},
+					// Wrong token program (Token-2022) even at ATA -> MUST NOT credit!
+					{AccountIndex: 3, Mint: solrpc.USDTMint, Owner: userA, ProgramID: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", UITokenAmount: solrpc.UITokenAmount{Amount: "15000000", Decimals: 6}},
+				},
+			},
+			Transaction: solrpc.ParsedTxEnvelope{
+				Signatures: []string{sig},
+				Message: solrpc.ParsedTxMessage{
+					RecentBlockhash: blockhash,
+					AccountKeys: []solrpc.ParsedAccountKey{
+						{Pubkey: sender, Signer: true},
+						{Pubkey: testSolPubkey(68)},
+						{Pubkey: nonATA},
+						{Pubkey: ataA},
+					},
+				},
+			},
+		}
+		deps, outs := ParseSolanaTransaction(tx, sig, watchedMints, true, ownWallets, map[string]struct{}{userA: {}})
+		require.Empty(t, deps)
+		require.Empty(t, outs)
+	})
+
+	t.Run("credits legitimate external wSOL unwrap closeAccount to deposit address", func(t *testing.T) {
+		tx := &solrpc.TransactionResult{
+			Slot: 330_000_002,
+			Meta: &solrpc.TransactionMeta{
+				PreBalances:  []uint64{5_000_000, 0, 500_000_000},
+				PostBalances: []uint64{4_995_000, 500_000_000, 0},
+			},
+			Transaction: solrpc.ParsedTxEnvelope{
+				Signatures: []string{sig},
+				Message: solrpc.ParsedTxMessage{
+					RecentBlockhash: blockhash,
+					AccountKeys: []solrpc.ParsedAccountKey{
+						{Pubkey: sender, Signer: true},
+						{Pubkey: userA, Signer: false},
+						{Pubkey: extWSOLAcct, Signer: false},
+					},
+					Instructions: []solrpc.ParsedInstruction{
+						{
+							Program: "spl-token",
+							Parsed:  json.RawMessage(`{"type":"closeAccount","info":{"account":"` + extWSOLAcct + `","destination":"` + userA + `","owner":"` + sender + `"}}`),
+						},
+					},
+				},
+			},
+		}
+		deps, outs := ParseSolanaTransaction(tx, sig, watchedMints, true, ownWallets, map[string]struct{}{userA: {}})
+		require.Empty(t, outs)
+		require.Len(t, deps, 1)
+		require.Equal(t, NativeToken, deps[0].Token)
+		require.Equal(t, big.NewInt(500_000_000), deps[0].Amount)
+	})
+
+	t.Run("rejects mismatched transaction signature", func(t *testing.T) {
+		tx := &solrpc.TransactionResult{
+			Slot: 330_000_003,
+			Meta: &solrpc.TransactionMeta{
+				PreBalances:  []uint64{5_000_000_000, 0},
+				PostBalances: []uint64{3_999_995_000, 1_000_000_000},
+			},
+			Transaction: solrpc.ParsedTxEnvelope{
+				Signatures: []string{testSolSig(99)},
+				Message: solrpc.ParsedTxMessage{
+					RecentBlockhash: blockhash,
+					AccountKeys: []solrpc.ParsedAccountKey{
+						{Pubkey: sender, Signer: true},
+						{Pubkey: userA, Signer: false},
+					},
+				},
+			},
+		}
+		deps, outs := ParseSolanaTransaction(tx, sig, watchedMints, true, ownWallets, map[string]struct{}{userA: {}})
+		require.Empty(t, deps)
+		require.Empty(t, outs)
+	})
+}
+
+func TestEVMReconcilerNeverDeadLettersSolanaAndSolanaRetryPendingRecovers(t *testing.T) {
+	t.Run("EVM reconcileOne skips solana without dead-lettering", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		w := &Worker{db: db}
+		solObs := depositObservation{
+			chain: "solana", txHash: testSolSig(70), logIndex: 21,
+			from: testSolPubkey(71), to: testSolPubkey(72), token: solrpc.USDTMint,
+			amount: "25", blockNumber: 330_000_010, status: "pending",
+		}
+		// No UPDATE deposit_transactions SET status = 'dead_letter' may occur!
+		require.NoError(t, w.reconcile(context.Background(), []depositObservation{solObs}))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("SolanaWorker.RetryPending recovers pending deposit via finalized getTransaction", func(t *testing.T) {
+		userAddr := testSolPubkey(73)
+		extSender := testSolPubkey(74)
+		usdtATA, err := solrpc.DeriveATA(userAddr, solrpc.USDTMint)
+		require.NoError(t, err)
+		txSig := testSolSig(75)
+		blockhash := testSolPubkey(76)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if req.Method == "getTransaction" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"slot": 330_000_020,
+						"meta": map[string]any{
+							"err":          nil,
+							"preBalances":  []uint64{10_000_000, 0, 0},
+							"postBalances": []uint64{9_995_000, 0, 0},
+							"preTokenBalances": []map[string]any{
+								{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "40000000", "decimals": 6}},
+							},
+							"postTokenBalances": []map[string]any{
+								{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "25000000", "decimals": 6}},
+								{"accountIndex": 2, "mint": solrpc.USDTMint, "owner": userAddr, "uiTokenAmount": map[string]any{"amount": "15000000", "decimals": 6}},
+							},
+						},
+						"transaction": map[string]any{
+							"signatures": []string{txSig},
+							"message": map[string]any{
+								"recentBlockhash": blockhash,
+								"accountKeys": []map[string]any{
+									{"pubkey": extSender, "signer": true},
+									{"pubkey": testSolPubkey(77), "signer": false},
+									{"pubkey": usdtATA, "signer": false},
+								},
+							},
+						},
+					},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT tx_hash, log_index, to_address, token`).WillReturnRows(
+			sqlmock.NewRows([]string{"tx_hash", "log_index", "to_address", "token", "reason"}).
+				AddRow(txSig, 21, userAddr, solrpc.USDTMint, "rate_unavailable"),
+		)
+
+		handler := &recordingDepositHandler{}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		worker := NewSolanaWorker(db, pool, nil, handler, nil, 5*time.Second)
+
+		require.NoError(t, worker.RetryPending(context.Background()))
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, handler.credited, 1)
+		require.Equal(t, txSig, handler.credited[0].TxHash)
+		require.Equal(t, big.NewInt(15_000_000), handler.credited[0].Amount)
+	})
+}
+
+func TestSolanaWorkerNullGetTxRetriesPaginationAndSweepInvalidation(t *testing.T) {
+	userAddr := testSolPubkey(81)
+	extSender := testSolPubkey(82)
+	usdtATA, err := solrpc.DeriveATA(userAddr, solrpc.USDTMint)
+	require.NoError(t, err)
+	usdcATA, err := solrpc.DeriveATA(userAddr, solrpc.USDCMint)
+	require.NoError(t, err)
+	blockhash := testSolPubkey(83)
+
+	// Generate 52 distinct signatures (> solanaSignaturesPerQuery=50) to test Before pagination.
+	allSigs := make([]string, 52)
+	for i := range allSigs {
+		allSigs[i] = testSolSig(byte(100 + i))
+	}
+	targetSig := allSigs[51] // oldest tx on page 2!
+	var returnNull atomic.Bool
+	returnNull.Store(true)
+	var page2Queried atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		switch req.Method {
+		case "getSlot":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": uint64(340_000_100)})
+		case "getMultipleAccounts":
+			var keys []string
+			require.NoError(t, json.Unmarshal(req.Params[0], &keys))
+			vals := make([]any, len(keys))
+			for i, k := range keys {
+				switch k {
+				case userAddr:
+					vals[i] = map[string]any{"lamports": 0, "owner": solanago.SystemProgramID.String(), "data": []string{"", "base64"}}
+				case usdtATA:
+					buf := make([]byte, 8)
+					binary.LittleEndian.PutUint64(buf, 10_000_000)
+					vals[i] = map[string]any{
+						"lamports": 2039280, "owner": solanago.TokenProgramID.String(),
+						"data": []string{base64.StdEncoding.EncodeToString(buf), "base64"},
+					}
+				case usdcATA:
+					vals[i] = nil
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": vals}})
+		case "getSignaturesForAddress":
+			var target string
+			var cfg map[string]any
+			require.NoError(t, json.Unmarshal(req.Params[0], &target))
+			require.NoError(t, json.Unmarshal(req.Params[1], &cfg))
+			if target != usdtATA {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []any{}})
+				return
+			}
+			before, _ := cfg["before"].(string)
+			until, _ := cfg["until"].(string)
+			if until == allSigs[0] {
+				// After sweep invalidation: simulate equal-value redeposit!
+				redepSig := testSolSig(201)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": []map[string]any{{"signature": redepSig, "slot": 340_000_200, "err": nil}},
+				})
+				return
+			}
+			if before == "" {
+				page1 := make([]map[string]any, 50)
+				for i := 0; i < 50; i++ {
+					page1[i] = map[string]any{"signature": allSigs[i], "slot": uint64(340_000_099 - i), "err": map[string]any{"Err": "noop"}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": page1})
+				return
+			}
+			if before == allSigs[49] {
+				page2Queried.Store(true)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": []map[string]any{
+						{"signature": allSigs[50], "slot": 340_000_049, "err": map[string]any{"Err": "noop"}},
+						{"signature": targetSig, "slot": 340_000_048, "err": nil},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []any{}})
+		case "getTransaction":
+			var sig string
+			require.NoError(t, json.Unmarshal(req.Params[0], &sig))
+			if returnNull.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": nil})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"slot": 340_000_048,
+					"meta": map[string]any{
+						"err":          nil,
+						"preBalances":  []uint64{10_000_000, 0, 0},
+						"postBalances": []uint64{9_995_000, 0, 0},
+						"preTokenBalances": []map[string]any{
+							{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "50000000", "decimals": 6}},
+						},
+						"postTokenBalances": []map[string]any{
+							{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "40000000", "decimals": 6}},
+							{"accountIndex": 2, "mint": solrpc.USDTMint, "owner": userAddr, "uiTokenAmount": map[string]any{"amount": "10000000", "decimals": 6}},
+						},
+					},
+					"transaction": map[string]any{
+						"signatures": []string{sig},
+						"message": map[string]any{
+							"recentBlockhash": blockhash,
+							"accountKeys": []map[string]any{
+								{"pubkey": extSender, "signer": true},
+								{"pubkey": testSolPubkey(84), "signer": false},
+								{"pubkey": usdtATA, "signer": false},
+							},
+						},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	handler := &recordingDepositHandler{}
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	worker := NewSolanaWorker(nil, pool, nil, handler, nil, 5*time.Second)
+	worker.MarkHot(userAddr)
+
+	// Pass 1: lagging RPC returns JSON null for getTransaction -> MUST fail retryably
+	// and MUST NOT advance balances or lastSigByAddr!
+	err = worker.RunHotPass(context.Background())
+	require.Error(t, err, "null getTransaction must return retryable error")
+	require.True(t, page2Queried.Load(), "must paginate with Before across >50 signatures")
+	require.Empty(t, handler.credited)
+
+	// Pass 2: RPC now returns the finalized tx -> deposit on page 2 is recovered!
+	returnNull.Store(false)
+	require.NoError(t, worker.RunHotPass(context.Background()))
+	require.Len(t, handler.credited, 1)
+	require.Equal(t, targetSig, handler.credited[0].TxHash)
+
+	// Pass 3: Balance still reads 10 USDT (equal-sweep + equal-redeposit).
+	// After InvalidateAddressSnapshot, worker MUST inspect signatures and credit redeposit!
+	worker.InvalidateAddressSnapshot(userAddr)
+	require.NoError(t, worker.RunHotPass(context.Background()))
+	require.Len(t, handler.credited, 2, fmt.Sprintf("expected equal-value redeposit after sweep invalidation, got %d", len(handler.credited)))
 }

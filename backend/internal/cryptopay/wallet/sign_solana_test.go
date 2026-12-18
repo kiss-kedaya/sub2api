@@ -207,3 +207,54 @@ func TestSignSolanaSweepNativeSOLAndSPLDestinationLock(t *testing.T) {
 		require.Contains(t, err.Error(), "CloseAccount")
 	})
 }
+
+func TestVerifySolanaSweepRawAndPureSolanaSigningGrant(t *testing.T) {
+	m, mock, hotPub, depPub, blob := newTestSolanaWalletManager(t)
+	destA := testSolanaPubkey(31)
+	destB := testSolanaPubkey(32)
+	recentBH := testSolanaPubkey(41).String()
+
+	// Pure-Solana configuration: m.destination == "", m.solanaDestination == destA.
+	require.NoError(t, m.SetSolanaDestination(destA.String()))
+	require.Equal(t, destA.String(), m.SolanaDestination())
+
+	// AuthorizeSweep must succeed when only Solana destination is configured.
+	grantCtx, revoke, err := m.AuthorizeSweep(context.Background())
+	require.NoError(t, err)
+	defer revoke()
+
+	// Grant is valid while destination matches.
+	m.mu.Lock()
+	require.True(t, m.validSigningGrant(grantCtx))
+	m.mu.Unlock()
+
+	// Sign a real native SOL sweep and verify raw bytes cryptographically.
+	expectVaultSignAuditTx(t, mock, blob, destA.String(), "native", "250000000")
+	res, err := m.SignSolanaSweep(grantCtx, SolanaSignRequest{
+		Index:           5,
+		Token:           "native",
+		Decimals:        9,
+		To:              destA.String(),
+		Amount:          250_000_000,
+		RecentBlockhash: recentBH,
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Exact match verifies cleanly.
+	require.NoError(t, VerifySolanaSweepRaw(res.SignedTxBase64, res.Signature, hotPub.String(), depPub.String(), destA.String(), "native", 250_000_000, 9))
+	// Wrong destination, wrong amount, wrong signature, or corrupted bytes fail closed.
+	require.Error(t, VerifySolanaSweepRaw(res.SignedTxBase64, res.Signature, hotPub.String(), depPub.String(), destB.String(), "native", 250_000_000, 9))
+	require.Error(t, VerifySolanaSweepRaw(res.SignedTxBase64, res.Signature, hotPub.String(), depPub.String(), destA.String(), "native", 250_000_001, 9))
+	require.Error(t, VerifySolanaSweepRaw(res.SignedTxBase64, "WrongSig", hotPub.String(), depPub.String(), destA.String(), "native", 250_000_000, 9))
+	rawBytes, err := base64.StdEncoding.DecodeString(res.SignedTxBase64)
+	require.NoError(t, err)
+	rawBytes[len(rawBytes)-1] ^= 0xff
+	require.Error(t, VerifySolanaSweepRaw(base64.StdEncoding.EncodeToString(rawBytes), res.Signature, hotPub.String(), depPub.String(), destA.String(), "native", 250_000_000, 9))
+
+	// Changing Solana destination revokes active signing grant and invalidates MAC binding.
+	require.NoError(t, m.SetSolanaDestination(destB.String()))
+	m.mu.Lock()
+	require.False(t, m.validSigningGrant(grantCtx))
+	m.mu.Unlock()
+}

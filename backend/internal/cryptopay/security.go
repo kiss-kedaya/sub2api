@@ -709,6 +709,8 @@ func cryptoSecurityChainID(chain string) int64 {
 		return 8453
 	case ChainXLayer:
 		return 196
+	case ChainSolana:
+		return 501
 	}
 	return 0
 }
@@ -741,28 +743,19 @@ func (s *Service) RecoverWalletSecurity(ctx context.Context) (wallet.SecuritySta
 }
 
 // handleSolanaOutflow checks whether an observed Solana deposit-address balance
-// decrease was produced by an authorized sweep signed by our wallet or recorded
-// in sweep_records. Unknown outflows lock the wallet security guard just like EVM.
+// decrease was produced by an authorized sweep signed by our wallet (HMAC-verified
+// crypto_signer_audit or admin-acknowledged incident). Unsigned DB rows such as
+// sweep_records are NEVER trusted. Unknown outflows lock the wallet security guard
+// and invoke handleSecurityIncident (disabling crypto.config.enabled) matching EVM.
 func (s *Service) handleSolanaOutflow(ctx context.Context, outflow scanner.SolanaOutflow) error {
 	if s == nil || s.wallet == nil || outflow.Amount == nil || outflow.Amount.Sign() <= 0 {
 		return nil
 	}
-	// Check wallet HMAC audit authorization first.
 	authorized, err := s.wallet.AuthorizedSolanaTransfer(
 		ctx, outflow.Signature, outflow.From, outflow.To, outflow.Token, outflow.Amount.String(),
 	)
 	if err == nil && authorized {
 		return nil
-	}
-	// Also treat sweeps persisted in sweep_records targeting our configured hot wallet as authorized.
-	if s.db != nil {
-		var exists bool
-		qErr := s.db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM sweep_records WHERE chain = 'solana' AND sweep_tx_hash = $1 AND from_address = $2)`,
-			strings.TrimSpace(outflow.Signature), strings.TrimSpace(outflow.From)).Scan(&exists)
-		if qErr == nil && exists {
-			return nil
-		}
 	}
 	if err != nil && !errors.Is(err, wallet.ErrSecurityLocked) && !errors.Is(err, wallet.ErrWalletNotConfigured) {
 		slog.Warn("[cryptopay] solana outflow authorization check error", "sig", outflow.Signature, "error", rpc.SafeError(err))
@@ -770,17 +763,7 @@ func (s *Service) handleSolanaOutflow(ctx context.Context, outflow scanner.Solan
 	}
 	slog.Error("[cryptopay] unauthorized solana deposit outflow detected; locking wallet security",
 		"sig", outflow.Signature, "from", outflow.From, "to", outflow.To, "token", outflow.Token, "amount", outflow.Amount.String())
-	if lockErr := s.wallet.LockSecurity(ctx, "unauthorized_solana_outflow", ChainSolana, outflow.Signature); lockErr != nil {
-		slog.Error("[cryptopay] failed to persist solana security lock", "error", rpc.SafeError(lockErr))
-	}
-	s.securityPaused.Store(true)
-	if push := s.getPushNotifier(); push != nil {
-		_ = push.PushToAdmins(ctx, "安全告警：Solana 充值地址出现未授权转出",
-			fmt.Sprintf("地址 %s 出现未授权转出（交易 %s），已自动暂停通道并锁定签名器，请立即核查",
-				shortAddr(outflow.From), shortAddr(outflow.Signature)),
-			"security")
-	}
-	return wallet.ErrSecurityLocked
+	return s.lockOnOutflow(ctx, ChainSolana, outflow.Signature)
 }
 
 // Close stops this facade's loops; it never clears a persistent security lock.

@@ -864,7 +864,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		solInterval := time.Duration(cfg.EffectiveScanIntervalSeconds(ChainSolana)) * time.Second
 		solWorker := scanner.NewSolanaWorker(s.db, pools[ChainSolana], cursor, depositHandler, addressLister, solInterval)
 		solWorker.SetOwnWallets(func(ctx context.Context, _ string) ([]string, error) {
-			return s.ownSolanaWalletAddresses(ctx), nil
+			return s.ownSolanaWalletAddressesStrict(ctx)
 		})
 		solWorker.SetSecurityGuards(s.checkWalletActivity, s.handleSolanaOutflow)
 		solWorker.SetDepositScanObserver(s.depositNetworkStatus.observer(fingerprint))
@@ -909,6 +909,20 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		sweepConfirmations[chain] = uint64(depth)
 	}
 	sweepConc := cfg.EffectiveSweepConcurrency()
+	var nativePriceLookup sweeper.NativePriceLookup
+	if priceProvider != nil {
+		nativePriceLookup = func(ctx context.Context, chain string) (float64, error) {
+			q, qErr := priceProvider.Quote(ctx, chain)
+			if qErr != nil {
+				return 0, qErr
+			}
+			usd, _ := q.USD.Float64()
+			if usd <= 0 {
+				return 0, fmt.Errorf("non-positive native price for %s", chain)
+			}
+			return usd, nil
+		}
+	}
 	s.planner = sweeper.NewPlanner(s.db, newBalanceReader(s.db, sweepDecimals), sweeper.Config{
 		GlobalThreshold:  cfg.SweepGlobalThreshold,
 		MinPerAddress:    sweepMin,
@@ -917,6 +931,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		HotWalletSolana:  cfg.HotWalletSolana,
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
+		NativePriceUSD:   nativePriceLookup,
 	}, pools)
 	sweepTokens := sweepTokenSpecs()
 	s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
@@ -928,11 +943,15 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		HotWalletSolana:  cfg.HotWalletSolana,
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
+		NativePriceUSD:   nativePriceLookup,
 	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
 	if s.gasSequencer == nil {
 		s.gasSequencer = sweeper.NewGasSequencer(4)
 	}
 	s.executor.SetGasSequencer(s.gasSequencer)
+	s.executor.SetOnSolanaSwept(func(address string) {
+		s.invalidateSolanaAddressSnapshot(address)
+	})
 	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
 		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
 		disp.Start(context.Background())
@@ -1200,7 +1219,7 @@ func (s *Service) ResolveDepositAddress(ctx context.Context, userID int64) (stri
 	if !s.Config().Enabled {
 		return "", fmt.Errorf("crypto channel is disabled")
 	}
-	assigned, err := s.addresses.GetOrAssign(ctx, userID)
+	assigned, err := s.addresses.GetOrAssign(ctx, userID, addresses.FamilyEVM)
 	if err != nil {
 		return "", err
 	}
@@ -2259,7 +2278,19 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 		if s.addresses == nil {
 			err = errors.New("hd deposit address pool unavailable")
 		} else {
-			assigned, err = s.addresses.GetOrAssign(ctx, userID)
+			families := make([]string, 0, 2)
+			for _, chain := range cfg.Chains {
+				if chain == ChainSolana {
+					if strings.TrimSpace(cfg.RPC[ChainSolana]) != "" {
+						families = append(families, addresses.FamilySolana)
+					}
+					continue
+				}
+				if IsEVMChain(chain) {
+					families = append(families, addresses.FamilyEVM)
+				}
+			}
+			assigned, err = s.addresses.GetOrAssign(ctx, userID, families...)
 		}
 		if err != nil {
 			if !sharedEnabled {
@@ -2551,23 +2582,54 @@ func (s *Service) MarkSolanaAddressHot(address string) {
 	}
 }
 
-// ownSolanaWalletAddresses returns the operator's Solana wallet addresses
-// (HotWalletSolana + Vault Hot Solana pubkey) preserving exact Base58 casing.
-func (s *Service) ownSolanaWalletAddresses(ctx context.Context) []string {
+func (s *Service) invalidateSolanaAddressSnapshot(address string) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	sw := s.solanaWorker
+	s.mu.RUnlock()
+	if sw != nil {
+		sw.InvalidateAddressSnapshot(address)
+	}
+}
+
+// ownSolanaWalletAddressesStrict returns the operator's Solana wallet addresses
+// (HotWalletSolana + cached Vault Hot Solana pubkey via hotResolver) preserving
+// exact Base58 casing. Fails closed when a configured wallet cannot resolve its
+// Solana fee-payer pubkey so hot-wallet transfers are never miscredited as deposits.
+func (s *Service) ownSolanaWalletAddressesStrict(ctx context.Context) ([]string, error) {
 	var out []string
 	if hot := strings.TrimSpace(s.Config().HotWalletSolana); validSolanaAddress(hot) {
 		out = append(out, hot)
 	}
-	addr, err := s.HotAddresses(ctx)
-	if err != nil || addr == nil {
+	s.mu.RLock()
+	hasWallet := s.wallet != nil
+	s.mu.RUnlock()
+	if !hasWallet {
+		return out, nil
+	}
+	gas, err := s.hotSolanaAddress(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if validSolanaAddress(gas) && (len(out) == 0 || out[0] != gas) {
+		out = append(out, gas)
+	}
+	return out, nil
+}
+
+// ownSolanaWalletAddresses is the best-effort wrapper for read-only deposit
+// history display; scanning and verify-tx paths use ownSolanaWalletAddressesStrict.
+func (s *Service) ownSolanaWalletAddresses(ctx context.Context) []string {
+	out, err := s.ownSolanaWalletAddressesStrict(ctx)
+	if err == nil {
 		return out
 	}
-	if gas := strings.TrimSpace(addr.Solana); validSolanaAddress(gas) {
-		if len(out) == 0 || out[0] != gas {
-			out = append(out, gas)
-		}
+	if hot := strings.TrimSpace(s.Config().HotWalletSolana); validSolanaAddress(hot) {
+		return []string{hot}
 	}
-	return out
+	return nil
 }
 
 // ownWalletAddresses returns the operator's wallet addresses lowercased for

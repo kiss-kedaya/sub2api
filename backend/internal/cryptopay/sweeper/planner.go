@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"sort"
 	"strings"
@@ -45,7 +46,14 @@ type Config struct {
 	// defaults (45 minutes, 2 seconds); tests set them explicitly.
 	StalePendingAge              time.Duration
 	StalePendingRebroadcastDelay time.Duration
+	// NativePriceUSD resolves the live/cached USD price of a chain's native coin
+	// (SOL/ETH/BNB/POL/XPL/OKB) so min_per_address and plan.TotalUSD evaluate
+	// native balances in USD instead of 1 coin == $1. Fails closed when absent.
+	NativePriceUSD NativePriceLookup
 }
+
+// NativePriceLookup returns the USD price of chain's native coin.
+type NativePriceLookup func(ctx context.Context, chain string) (float64, error)
 
 // EffectiveSweepConcurrency returns the clamped worker count (1..8, default 4).
 func (c Config) EffectiveSweepConcurrency() int {
@@ -277,12 +285,49 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 	}
 	var entries []PlanEntry
 	var totalUSD float64
+	var nativePriceUSD float64
+	var nativePriceChecked bool
+	var nativePriceErr error
+	lookupNativeUSD := func() (float64, error) {
+		if nativePriceChecked {
+			return nativePriceUSD, nativePriceErr
+		}
+		nativePriceChecked = true
+		if p.config.NativePriceUSD == nil {
+			nativePriceErr = fmt.Errorf("native USD price lookup unavailable for %s", chain)
+			return 0, nativePriceErr
+		}
+		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		price, qErr := p.config.NativePriceUSD(qCtx, chain)
+		if qErr != nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+			if qErr == nil {
+				qErr = fmt.Errorf("invalid native USD price %v for %s", price, chain)
+			}
+			nativePriceErr = qErr
+			return 0, nativePriceErr
+		}
+		nativePriceUSD = price
+		return nativePriceUSD, nil
+	}
 	for _, balance := range balances {
 		if balance.Raw == nil || balance.Raw.Sign() <= 0 {
 			continue
 		}
 		amountDecimal := toDecimal(balance.Raw, balance.Decimals)
-		if amountDecimal < minAmount {
+		usdValue := amountDecimal // stablecoins ~= $1
+		if isNativeToken(balance.Token) {
+			price, priceErr := lookupNativeUSD()
+			if priceErr != nil {
+				// Fail closed: never treat 1 SOL / 1 ETH / 1 BNB as $1 when
+				// market price is unavailable.
+				slog.Warn("[cryptopay] sweep planning skipped native balance: USD price unavailable",
+					"chain", chain, "address", balance.Address, "error", rpc.SafeError(priceErr))
+				continue
+			}
+			usdValue = amountDecimal * price
+		}
+		if usdValue < minAmount {
 			continue
 		}
 		if isNativeToken(balance.Token) && !isSolanaChain(chain) {
@@ -302,7 +347,7 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			AmountDecimal:   amountDecimal,
 			Decimals:        balance.Decimals,
 		})
-		totalUSD += amountDecimal // stablecoin ~= USD
+		totalUSD += usdValue
 	}
 	if len(entries) > 0 && p.pools[chain] != nil && gasPrice != nil {
 		workers := min(p.config.EffectiveSweepConcurrency(), len(entries))

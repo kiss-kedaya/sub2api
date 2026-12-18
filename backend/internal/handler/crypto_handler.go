@@ -106,20 +106,17 @@ func (h *CryptoHandler) GetDepositAddresses(c *gin.Context) {
 		}
 		activeChains = append(activeChains, chain)
 	}
-	if h.addresses != nil {
-		families := make([]string, 0, 2)
-		for _, chain := range activeChains {
-			if chain == cryptopay.ChainSolana {
-				families = append(families, cryptopay.FamilySolana)
-				continue
-			}
-			if cryptopay.IsEVMChain(chain) {
-				families = append(families, cryptopay.FamilyEVM)
-			}
+	families := make([]string, 0, 2)
+	for _, chain := range activeChains {
+		if chain == cryptopay.ChainSolana {
+			families = append(families, cryptopay.FamilySolana)
+			continue
 		}
-		h.addresses.SetFamilies(families)
+		if cryptopay.IsEVMChain(chain) {
+			families = append(families, cryptopay.FamilyEVM)
+		}
 	}
-	assigned, err := h.addresses.GetOrAssign(c.Request.Context(), subject.UserID)
+	assigned, err := h.addresses.GetOrAssign(c.Request.Context(), subject.UserID, families...)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

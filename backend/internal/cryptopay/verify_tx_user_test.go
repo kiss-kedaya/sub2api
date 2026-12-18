@@ -34,6 +34,26 @@ func (s *stubVerifyAddressStore) ListByUser(_ context.Context, userID int64) ([]
 	return s.byUser[userID], nil
 }
 
+func (s *stubVerifyAddressStore) LookupByFamily(_ context.Context, family, address string) (*addresses.Assignment, error) {
+	for _, rows := range s.byUser {
+		for i := range rows {
+			if rows[i].Family != family {
+				continue
+			}
+			if family == addresses.FamilySolana {
+				if rows[i].Address == address {
+					cp := rows[i]
+					return &cp, nil
+				}
+			} else if strings.EqualFold(rows[i].Address, address) {
+				cp := rows[i]
+				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 type fakeVerifyProcessor struct {
 	mu               sync.Mutex
 	processCalls     int

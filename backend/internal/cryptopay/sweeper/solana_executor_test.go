@@ -4,12 +4,15 @@ package sweeper
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,32 +24,107 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func sweepTestSolPubkey(seed byte) string {
-	var b [32]byte
-	for i := range b {
-		b[i] = seed + byte(i*11+5)
+func sweepTestSolKeypair(seed byte) (solanago.PrivateKey, string) {
+	var s [ed25519.SeedSize]byte
+	for i := range s {
+		s[i] = seed + byte(i*17+3)
 	}
-	if b[0] == 0 {
-		b[0] = 3
-	}
-	return solanago.PublicKeyFromBytes(b[:]).String()
+	priv := solanago.PrivateKey(ed25519.NewKeyFromSeed(s[:]))
+	return priv, priv.PublicKey().String()
 }
 
-func sweepTestSolSig(seed byte) string {
-	var b [64]byte
-	for i := range b {
-		b[i] = seed + byte(i*13+2)
+func sweepTestSolPubkey(seed byte) string {
+	_, pub := sweepTestSolKeypair(seed)
+	return pub
+}
+
+func buildRealSignedSolanaSweepTx(
+	t *testing.T,
+	hotPriv, depPriv solanago.PrivateKey,
+	req SolanaSignRequest,
+) (rawB64, sig string) {
+	t.Helper()
+	hotPub := hotPriv.PublicKey()
+	depPub := depPriv.PublicKey()
+	destPub := solanago.MustPublicKeyFromBase58(req.To)
+	bh := solanago.MustHashFromBase58(req.RecentBlockhash)
+
+	var ixs []solanago.Instruction
+	if isNativeToken(req.Token) {
+		data := make([]byte, 12)
+		binary.LittleEndian.PutUint32(data[0:4], 2)
+		binary.LittleEndian.PutUint64(data[4:12], req.Amount)
+		ixs = append(ixs, solanago.NewInstruction(solanago.SystemProgramID, solanago.AccountMetaSlice{
+			solanago.Meta(depPub).WRITE().SIGNER(),
+			solanago.Meta(destPub).WRITE(),
+		}, data))
+	} else {
+		mintPub := solanago.MustPublicKeyFromBase58(req.Token)
+		srcATA, _, err := solanago.FindAssociatedTokenAddress(depPub, mintPub)
+		require.NoError(t, err)
+		destATA, _, err := solanago.FindAssociatedTokenAddress(destPub, mintPub)
+		require.NoError(t, err)
+		if req.CreateDestATA {
+			ixs = append(ixs, solanago.NewInstruction(solanago.SPLAssociatedTokenAccountProgramID, solanago.AccountMetaSlice{
+				solanago.Meta(hotPub).WRITE().SIGNER(),
+				solanago.Meta(destATA).WRITE(),
+				solanago.Meta(destPub),
+				solanago.Meta(mintPub),
+				solanago.Meta(solanago.SystemProgramID),
+				solanago.Meta(solanago.TokenProgramID),
+			}, []byte{1}))
+		}
+		data := make([]byte, 10)
+		data[0] = 12
+		binary.LittleEndian.PutUint64(data[1:9], req.Amount)
+		data[9] = req.Decimals
+		ixs = append(ixs, solanago.NewInstruction(solanago.TokenProgramID, solanago.AccountMetaSlice{
+			solanago.Meta(srcATA).WRITE(),
+			solanago.Meta(mintPub),
+			solanago.Meta(destATA).WRITE(),
+			solanago.Meta(depPub).SIGNER(),
+		}, data))
+		if req.CloseSourceATA {
+			ixs = append(ixs, solanago.NewInstruction(solanago.TokenProgramID, solanago.AccountMetaSlice{
+				solanago.Meta(srcATA).WRITE(),
+				solanago.Meta(hotPub).WRITE(),
+				solanago.Meta(depPub).SIGNER(),
+			}, []byte{9}))
+		}
 	}
-	return solanago.SignatureFromBytes(b[:]).String()
+
+	tx, err := solanago.NewTransaction(ixs, bh, solanago.TransactionPayer(hotPub))
+	require.NoError(t, err)
+	sigs, err := tx.Sign(func(key solanago.PublicKey) *solanago.PrivateKey {
+		switch key {
+		case hotPub:
+			k := hotPriv
+			return &k
+		case depPub:
+			k := depPriv
+			return &k
+		default:
+			return nil
+		}
+	})
+	require.NoError(t, err)
+	raw, err := tx.MarshalBinary()
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(raw), sigs[0].String()
 }
 
 type fakeSolanaWallet struct {
-	hotSolana string
-	signedTx  string
-	signedSig string
-	signCalls atomic.Int32
-	lastReq   SolanaSignRequest
-	mu        sync.Mutex
+	t             *testing.T
+	hotPriv       solanago.PrivateKey
+	depPriv       solanago.PrivateKey
+	destLock      string
+	signCalls     atomic.Int32
+	guardCalls    atomic.Int32
+	guardErr      error
+	lastReq       SolanaSignRequest
+	lastSignedRaw string
+	lastSignedSig string
+	mu            sync.Mutex
 }
 
 func (f *fakeSolanaWallet) SignEVM(context.Context, EVMSignRequest) (string, error) {
@@ -54,19 +132,34 @@ func (f *fakeSolanaWallet) SignEVM(context.Context, EVMSignRequest) (string, err
 }
 
 func (f *fakeSolanaWallet) HotAddresses(context.Context) (*HotAddress, error) {
-	return &HotAddress{Index: 0, EVM: "0x1111111111111111111111111111111111111111", Solana: f.hotSolana}, nil
+	return &HotAddress{Index: 0, EVM: "0x1111111111111111111111111111111111111111", Solana: f.hotPriv.PublicKey().String()}, nil
+}
+
+func (f *fakeSolanaWallet) SolanaDestination() string {
+	return f.destLock
+}
+
+func (f *fakeSolanaWallet) GuardSweepBroadcast(_ context.Context, send func() (string, error)) (string, error) {
+	f.guardCalls.Add(1)
+	if f.guardErr != nil {
+		return "", f.guardErr
+	}
+	return send()
 }
 
 func (f *fakeSolanaWallet) SignSolanaSweep(_ context.Context, req SolanaSignRequest) (*SolanaSignResult, error) {
 	f.signCalls.Add(1)
+	rawB64, sig := buildRealSignedSolanaSweepTx(f.t, f.hotPriv, f.depPriv, req)
 	f.mu.Lock()
 	f.lastReq = req
+	f.lastSignedRaw = rawB64
+	f.lastSignedSig = sig
 	f.mu.Unlock()
 	return &SolanaSignResult{
-		SignedTxBase64: f.signedTx,
-		Signature:      f.signedSig,
-		FeePayer:       f.hotSolana,
-		From:           sweepTestSolPubkey(1),
+		SignedTxBase64: rawB64,
+		Signature:      sig,
+		FeePayer:       f.hotPriv.PublicKey().String(),
+		From:           f.depPriv.PublicKey().String(),
 	}, nil
 }
 
@@ -88,20 +181,30 @@ func (r *staticSolBalanceReader) CurrentBalance(_ context.Context, chain, addres
 	return nil, nil
 }
 
+func encodeSPLSweepSlice(amount uint64, state byte) []string {
+	buf := make([]byte, solrpc.SPLTokenSweepSliceLength)
+	binary.LittleEndian.PutUint64(buf[:8], amount)
+	buf[solrpc.SPLTokenStateOffset-solrpc.SPLTokenSweepSliceOffset] = state
+	return []string{base64.StdEncoding.EncodeToString(buf), "base64"}
+}
+
 func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
 	t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "")
 
-	depAddr := sweepTestSolPubkey(1)
-	destAddr := sweepTestSolPubkey(2)
-	hotSol := sweepTestSolPubkey(3)
-	txSig := sweepTestSolSig(7)
-	rawB64 := base64.StdEncoding.EncodeToString([]byte("signed-solana-usdt-sweep-tx"))
+	depPriv, depAddr := sweepTestSolKeypair(1)
+	_, destAddr := sweepTestSolKeypair(2)
+	hotPriv, _ := sweepTestSolKeypair(3)
 	blockhash := sweepTestSolPubkey(9)
 	srcATA, err := solrpc.DeriveATA(depAddr, solrpc.USDTMint)
 	require.NoError(t, err)
 	destATA, err := solrpc.DeriveATA(destAddr, solrpc.USDTMint)
 	require.NoError(t, err)
+
+	expectedRaw, expectedSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+		Index: 7, Token: solrpc.USDTMint, Decimals: 6, To: destAddr,
+		Amount: 50_000_000, RecentBlockhash: blockhash, CreateDestATA: true, CloseSourceATA: true,
+	})
 
 	var sent atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,12 +223,10 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 			vals := make([]any, len(keys))
 			for i, k := range keys {
 				if k == srcATA {
-					buf := make([]byte, 8)
-					binary.LittleEndian.PutUint64(buf, 50_000_000) // exact 50 USDT -> closeSourceATA=true
 					vals[i] = map[string]any{
 						"lamports": 2039280,
 						"owner":    solanago.TokenProgramID.String(),
-						"data":     []string{base64.StdEncoding.EncodeToString(buf), "base64"},
+						"data":     encodeSPLSweepSlice(50_000_000, 1), // exact 50 USDT, initialized
 					}
 				} else if k == destATA {
 					vals[i] = nil // dest ATA missing -> createDestATA=true
@@ -141,7 +242,7 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 			})
 		case "sendTransaction":
 			sent.Store(true)
-			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": txSig})
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": expectedSig})
 		case "getSignatureStatuses":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
@@ -159,13 +260,13 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 
 	// Persist sweep_pending BEFORE sendTransaction, then promote to swept.
 	mock.ExpectExec(`UPDATE sweep_records SET`).
-		WithArgs(int64(77), "sweep_pending", "", "1", "", "", "", "", "", false, "310000500", rawB64, txSig, int64(0)).
+		WithArgs(int64(77), "sweep_pending", "", "1", "", "", "", "", "", false, "310000500", expectedRaw, expectedSig, int64(0)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).
-		WithArgs(int64(77), "swept", "", "1", "", "", "", "", "", false, "310000500", rawB64, txSig, int64(1)).
+		WithArgs(int64(77), "swept", "", "1", "", "", "", "", "", false, "310000500", expectedRaw, expectedSig, int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	walletFake := &fakeSolanaWallet{hotSolana: hotSol, signedTx: rawB64, signedSig: txSig}
+	walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
 	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
 	reader := &staticSolBalanceReader{
 		balances: []AddressBalance{{
@@ -181,6 +282,9 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 		tokenSpecKey("solana", solrpc.USDTMint): {Contract: solrpc.USDTMint, Decimals: 6, Native: false},
 	}, reader, 0)
 
+	var sweptAddr string
+	exec.SetOnSolanaSwept(func(addr string) { sweptAddr = addr })
+
 	job := &sweepJob{
 		PlanEntry: PlanEntry{
 			Chain: "solana", Address: depAddr, DerivationIndex: 7,
@@ -192,8 +296,10 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 	out, err := exec.resumeSolana(context.Background(), pool, job)
 	require.NoError(t, err)
 	require.True(t, sent.Load())
+	require.Equal(t, int32(1), walletFake.guardCalls.Load(), "broadcast MUST run inside GuardSweepBroadcast")
 	require.Equal(t, "swept", out.Status)
-	require.Equal(t, txSig, out.SweepTxHash)
+	require.Equal(t, expectedSig, out.SweepTxHash)
+	require.Equal(t, depAddr, sweptAddr, "onSolanaSwept callback must fire to invalidate scanner snapshot")
 	require.Equal(t, int32(1), walletFake.signCalls.Load())
 	require.True(t, walletFake.lastReq.CreateDestATA, "missing dest ATA should trigger CreateIdempotent")
 	require.True(t, walletFake.lastReq.CloseSourceATA, "full balance sweep should close source ATA to reclaim rent")
@@ -201,11 +307,14 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 }
 
 func TestSolanaSweeperCrashRecoveryNeverDoubleSigns(t *testing.T) {
-	depAddr := sweepTestSolPubkey(11)
-	destAddr := sweepTestSolPubkey(12)
-	hotSol := sweepTestSolPubkey(13)
-	txSig := sweepTestSolSig(14)
-	rawB64 := base64.StdEncoding.EncodeToString([]byte("persisted-before-crash"))
+	depPriv, depAddr := sweepTestSolKeypair(11)
+	_, destAddr := sweepTestSolKeypair(12)
+	hotPriv, _ := sweepTestSolKeypair(13)
+	blockhash := sweepTestSolPubkey(15)
+	rawB64, txSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+		Index: 1, Token: NativeToken, Decimals: 9, To: destAddr,
+		Amount: 1_000_000_000, RecentBlockhash: blockhash,
+	})
 
 	t.Run("resumes finalized sweep_pending to swept without re-signing or rebroadcasting", func(t *testing.T) {
 		var sendCalls atomic.Int32
@@ -234,7 +343,7 @@ func TestSolanaSweeperCrashRecoveryNeverDoubleSigns(t *testing.T) {
 			WithArgs(int64(88), "swept", "", "1", "", "", "", "", "", false, "310000100", rawB64, txSig, int64(1)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		walletFake := &fakeSolanaWallet{hotSolana: hotSol}
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
 		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
 		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{HotWalletSolana: destAddr}, nil, nil, 0)
 		job := &sweepJob{
@@ -282,7 +391,7 @@ func TestSolanaSweeperCrashRecoveryNeverDoubleSigns(t *testing.T) {
 			WithArgs(int64(89), "failed", "stale pending released: solana blockhash expired", "1", "", "", "", "", "", false, "310000100", rawB64, txSig, int64(1)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		walletFake := &fakeSolanaWallet{hotSolana: hotSol}
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
 		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
 		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{HotWalletSolana: destAddr}, nil, nil, 0)
 		job := &sweepJob{
@@ -297,6 +406,306 @@ func TestSolanaSweeperCrashRecoveryNeverDoubleSigns(t *testing.T) {
 		require.Contains(t, out.Error, "solana blockhash expired")
 		require.Equal(t, int32(2), statusChecks.Load(), "must re-verify signature status after proving block height passed")
 		require.Zero(t, walletFake.signCalls.Load())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("refuses replay of tampered persisted SweepRaw and marks manual_review without broadcasting", func(t *testing.T) {
+		var sendCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "getSignatureStatuses":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{nil}}})
+			case "getBlockHeight":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": uint64(310_000_050)})
+			case "sendTransaction":
+				sendCalls.Add(1)
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		tamperedRaw := base64.StdEncoding.EncodeToString([]byte("tampered-payload"))
+		mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{HotWalletSolana: destAddr}, map[string]TokenSpec{
+			tokenSpecKey("solana", NativeToken): {Contract: NativeToken, Decimals: 9, Native: true},
+		}, nil, 0)
+		job := &sweepJob{
+			PlanEntry: PlanEntry{Chain: "solana", Address: depAddr, Token: NativeToken, RawAmount: big.NewInt(1_000_000_000), Decimals: 9},
+			ID:        90, Revision: 1, Version: 1, Destination: destAddr, Status: "sweep_pending",
+			Confirmations: 1, SweepNonce: "310000100", SweepRaw: tamperedRaw, SweepHash: txSig,
+		}
+
+		out, err := exec.resumeSolana(context.Background(), pool, job)
+		require.Error(t, err)
+		require.Equal(t, "manual_review", out.Status)
+		require.Zero(t, sendCalls.Load(), "tampered bytes must NEVER be broadcast")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestSolanaSweeperRentDustFrozenSPLAndPlannerNativeUSD(t *testing.T) {
+	t.Run("native SOL rent-exempt dust trap adjusts unsigned amount to full liveLamports down to 0", func(t *testing.T) {
+		depPriv, depAddr := sweepTestSolKeypair(21)
+		_, destAddr := sweepTestSolKeypair(22)
+		hotPriv, _ := sweepTestSolKeypair(23)
+		blockhash := sweepTestSolPubkey(24)
+
+		planned := uint64(1_000_000_000)
+		live := uint64(1_000_500_000) // remainder 500,000 < 890,880 rent-exempt minimum!
+		expectedRaw, expectedSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+			Index: 4, Token: NativeToken, Decimals: 9, To: destAddr, Amount: live, RecentBlockhash: blockhash,
+		})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "getBalance":
+				var who string
+				require.NoError(t, json.Unmarshal(req.Params[0], &who))
+				bal := uint64(50_000_000) // hot wallet
+				if who == depAddr {
+					bal = live
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": bal}})
+			case "getLatestBlockhash":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"value": map[string]any{"blockhash": blockhash, "lastValidBlockHeight": uint64(310_000_999)}},
+				})
+			case "sendTransaction":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": expectedSig})
+			case "getSignatureStatuses":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"value": []any{map[string]any{"slot": 325_000_001, "err": nil, "confirmationStatus": "finalized"}}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		// 1. CAS UPDATE persists adjusted full liveLamports (1.0005 SOL) before signing.
+		mock.ExpectExec(`UPDATE sweep_records SET`).
+			WithArgs(int64(91), amountString(new(big.Int).SetUint64(live), 9), "1000500000", int64(0)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// 2. Persist sweep_pending with revision=1.
+		mock.ExpectExec(`UPDATE sweep_records SET`).
+			WithArgs(int64(91), "sweep_pending", "", "1", "", "", "", "", "", false, "310000999", expectedRaw, expectedSig, int64(1)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// 3. Promote to swept with revision=2.
+		mock.ExpectExec(`UPDATE sweep_records SET`).
+			WithArgs(int64(91), "swept", "", "1", "", "", "", "", "", false, "310000999", expectedRaw, expectedSig, int64(2)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		reader := &staticSolBalanceReader{
+			balances: []AddressBalance{{
+				Chain: "solana", Address: depAddr, DerivationIndex: 4,
+				Token: NativeToken, Raw: new(big.Int).SetUint64(planned), Decimals: 9,
+			}},
+		}
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{
+			HotWalletSolana: destAddr,
+			Confirmations:   map[string]uint64{"solana": 1},
+			MinPerAddress:   map[string]float64{"solana": 5},
+			NativePriceUSD:  func(context.Context, string) (float64, error) { return 150.0, nil },
+		}, map[string]TokenSpec{
+			tokenSpecKey("solana", NativeToken): {Contract: NativeToken, Decimals: 9, Native: true},
+		}, reader, 0)
+
+		job := &sweepJob{
+			PlanEntry: PlanEntry{
+				Chain: "solana", Address: depAddr, DerivationIndex: 4,
+				Token: NativeToken, RawAmount: new(big.Int).SetUint64(planned), Decimals: 9,
+			},
+			ID: 91, Version: 1, Destination: destAddr, Status: "planned", Confirmations: 1,
+		}
+		out, err := exec.resumeSolana(context.Background(), pool, job)
+		require.NoError(t, err)
+		require.Equal(t, "swept", out.Status)
+		require.Equal(t, live, walletFake.lastReq.Amount, "must sweep full liveLamports down to 0 to avoid rent trap")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("frozen SPL source ATA refused BEFORE signing or burning hot-wallet fees", func(t *testing.T) {
+		depPriv, depAddr := sweepTestSolKeypair(31)
+		_, destAddr := sweepTestSolKeypair(32)
+		hotPriv, _ := sweepTestSolKeypair(33)
+		srcATA, err := solrpc.DeriveATA(depAddr, solrpc.USDTMint)
+		require.NoError(t, err)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if req.Method == "getMultipleAccounts" {
+				var keys []string
+				require.NoError(t, json.Unmarshal(req.Params[0], &keys))
+				vals := make([]any, len(keys))
+				for i, k := range keys {
+					if k == srcATA {
+						vals[i] = map[string]any{
+							"lamports": 2039280,
+							"owner":    solanago.TokenProgramID.String(),
+							"data":     encodeSPLSweepSlice(20_000_000, solrpc.SPLTokenStateFrozen),
+						}
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": vals}})
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{
+			HotWalletSolana: destAddr,
+			Confirmations:   map[string]uint64{"solana": 1},
+			MinPerAddress:   map[string]float64{"solana": 1},
+		}, map[string]TokenSpec{
+			tokenSpecKey("solana", solrpc.USDTMint): {Contract: solrpc.USDTMint, Decimals: 6, Native: false},
+		}, nil, 0)
+
+		job := &sweepJob{
+			PlanEntry: PlanEntry{
+				Chain: "solana", Address: depAddr, DerivationIndex: 2,
+				Token: solrpc.USDTMint, RawAmount: big.NewInt(20_000_000), Decimals: 6,
+			},
+			ID: 92, Version: 1, Destination: destAddr, Status: "planned", Confirmations: 1,
+		}
+		out, err := exec.resumeSolana(context.Background(), pool, job)
+		require.Error(t, err)
+		require.Contains(t, strings.ToLower(err.Error()), "frozen")
+		require.Equal(t, "pending", out.Status)
+		require.Zero(t, walletFake.signCalls.Load(), "frozen account must never invoke signer")
+	})
+
+	t.Run("Planner converts native SOL to USD and fails closed when price unavailable", func(t *testing.T) {
+		depAddr := sweepTestSolPubkey(41)
+		reader := &staticSolBalanceReader{
+			balances: []AddressBalance{{
+				Chain: "solana", Address: depAddr, DerivationIndex: 1,
+				Token: NativeToken, Raw: big.NewInt(100_000_000), Decimals: 9, // 0.1 SOL
+			}},
+		}
+		// At $150/SOL, 0.1 SOL = $15 >= $5 min and >= $10 global threshold!
+		p := NewPlanner(nil, reader, Config{
+			GlobalThreshold: 10,
+			MinPerAddress:   map[string]float64{"solana": 5},
+			NativePriceUSD:  func(context.Context, string) (float64, error) { return 150.0, nil },
+		}, nil)
+		plan, err := p.BuildPlan(context.Background())
+		require.NoError(t, err)
+		require.Len(t, plan.Entries, 1)
+		require.InDelta(t, 15.0, plan.TotalUSD, 0.001)
+
+		// When NativePriceUSD fails or is nil, native balance is skipped safely (fail closed).
+		pFail := NewPlanner(nil, reader, Config{
+			GlobalThreshold: 10,
+			MinPerAddress:   map[string]float64{"solana": 5},
+			NativePriceUSD:  func(context.Context, string) (float64, error) { return 0, errors.New("feed down") },
+		}, nil)
+		planFail, err := pFail.BuildPlan(context.Background())
+		require.NoError(t, err)
+		require.Empty(t, planFail.Entries)
+		require.Zero(t, planFail.TotalUSD)
+	})
+}
+
+func TestExecutorReconcileSolanaPendingAndExpired(t *testing.T) {
+	depPriv, depAddr := sweepTestSolKeypair(51)
+	_, destAddr := sweepTestSolKeypair(52)
+	hotPriv, _ := sweepTestSolKeypair(53)
+	blockhash := sweepTestSolPubkey(54)
+	rawB64, txSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+		Index: 1, Token: NativeToken, Decimals: 9, To: destAddr,
+		Amount: 500_000_000, RecentBlockhash: blockhash,
+	})
+
+	t.Run("Reconcile confirms finalized Solana sweep_pending without calling eth_chainId", func(t *testing.T) {
+		var sawEthChainID atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "eth_chainId":
+				sawEthChainID.Store(true)
+				w.WriteHeader(http.StatusBadRequest)
+			case "getSlot":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": uint64(350_000_000)})
+			case "getSignatureStatuses":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"value": []any{map[string]any{"slot": 350_000_000, "err": nil, "confirmationStatus": "finalized"}}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock.ExpectQuery(`SELECT id, chain, from_address`).WithArgs(int64(101)).WillReturnRows(
+			sqlmock.NewRows([]string{
+				"id", "chain", "from_address", "to_address", "token", "raw_amount",
+				"decimals", "derivation_index", "status", "error", "job_version", "revision",
+				"required_confirmations", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
+				"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
+			}).AddRow(
+				int64(101), "solana", depAddr, destAddr, NativeToken, "500000000",
+				9, int64(1), "sweep_pending", "", 1, int64(1),
+				int64(1), "", "", "", "",
+				"", false, "350000050", rawB64, txSig,
+			),
+		)
+		mock.ExpectExec(`UPDATE sweep_records SET`).
+			WithArgs(int64(101), "swept", "", "1", "", "", "", "", "", false, "350000050", rawB64, txSig, int64(1)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}, Config{
+			HotWalletSolana: destAddr,
+			Confirmations:   map[string]uint64{"solana": 1},
+		}, nil, nil, 0)
+
+		res, err := exec.Reconcile(context.Background(), 101)
+		require.NoError(t, err)
+		require.False(t, sawEthChainID.Load(), "Solana reconcile MUST NEVER call EVM eth_chainId")
+		require.Equal(t, ReconcileConfirmed, res.Action)
+		require.Equal(t, "swept", res.Status)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

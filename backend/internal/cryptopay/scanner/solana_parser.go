@@ -69,18 +69,24 @@ func ParseSolanaTransaction(
 	if tx == nil || tx.Meta == nil || tx.Meta.Err != nil {
 		return nil, nil
 	}
-	sig := strings.TrimSpace(signature)
-	if sig == "" && len(tx.Transaction.Signatures) > 0 {
-		sig = strings.TrimSpace(tx.Transaction.Signatures[0])
-	}
-	if sig == "" {
+	if len(tx.Transaction.Signatures) == 0 {
 		return nil, nil
 	}
+	txSig := strings.TrimSpace(tx.Transaction.Signatures[0])
+	if txSig == "" {
+		return nil, nil
+	}
+	sig := strings.TrimSpace(signature)
+	if sig != "" && sig != txSig {
+		return nil, nil
+	}
+	sig = txSig
 	keys := tx.Transaction.Message.AccountKeys
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	feePayer := strings.TrimSpace(keys[0].Pubkey)
+	_, feePayerIsOwn := ownWallets[feePayer]
 	blockHash := strings.TrimSpace(tx.Transaction.Message.RecentBlockhash)
 	var blockTime time.Time
 	if tx.BlockTime != nil && *tx.BlockTime > 0 {
@@ -88,8 +94,11 @@ func ParseSolanaTransaction(
 	}
 
 	// Inspect parsed instructions for explicit system transfers and closeAccount
-	// rent-reclaim destinations so we never misclassify rent refunds as SOL deposits.
-	closeAccountDests := make(map[string]struct{})
+	// rent-reclaim destinations. Only exclude closeAccount rent refunds when the
+	// closed token account is owned by our own platform/deposit wallet (so
+	// legitimate external wSOL unwrap deposits to a user's deposit address are
+	// still credited).
+	closeAccountOwnDests := make(map[string]struct{})
 	systemTransfersByDest := make(map[string][]solanaSystemTransfer)
 	for _, ix := range tx.Transaction.Message.Instructions {
 		if len(ix.Parsed) == 0 {
@@ -105,10 +114,34 @@ func ParseSolanaTransaction(
 		switch parsed.Type {
 		case "closeAccount":
 			var info struct {
+				Account     string `json:"account"`
 				Destination string `json:"destination"`
+				Owner       string `json:"owner"`
 			}
-			if json.Unmarshal(parsed.Info, &info) == nil && strings.TrimSpace(info.Destination) != "" {
-				closeAccountDests[strings.TrimSpace(info.Destination)] = struct{}{}
+			if json.Unmarshal(parsed.Info, &info) == nil {
+				dst := strings.TrimSpace(info.Destination)
+				closeOwner := strings.TrimSpace(info.Owner)
+				closedAcct := strings.TrimSpace(info.Account)
+				if dst == "" {
+					continue
+				}
+				_, closeOwnerIsOwn := ownWallets[closeOwner]
+				_, closeOwnerIsWatched := watchedRecipients[closeOwner]
+				isOwnClose := feePayerIsOwn ||
+					(closeOwner != "" && (closeOwner == dst || closeOwnerIsOwn || closeOwnerIsWatched))
+				if !isOwnClose && closeOwner == "" && closedAcct != "" {
+					// Fallback for minimal closeAccount payloads lacking owner:
+					// check whether the closed account is a canonical watched ATA of dst.
+					for mint := range watchedMints {
+						if ata, err := solrpc.DeriveATA(dst, mint); err == nil && ata == closedAcct {
+							isOwnClose = true
+							break
+						}
+					}
+				}
+				if isOwnClose {
+					closeAccountOwnDests[dst] = struct{}{}
+				}
 			}
 		case "transfer", "transferWithSeed":
 			if ix.Program == "system" || ix.ProgramID == "11111111111111111111111111111111" {
@@ -133,13 +166,48 @@ func ParseSolanaTransaction(
 	}
 
 	// --- 1. SPL Token Balance Deltas (USDT / USDC) ---
-	tokenAggs := make(map[solanaBalanceKey]*solanaTokenAgg)
-	getAgg := func(owner, mint string, acctIdx int) *solanaTokenAgg {
+	// allTokenAggs tracks every token balance per (owner, mint) to infer the
+	// counterparty sender/receiver (exchanges frequently use auxiliary accounts).
+	// canonicalATAAggs strictly restricts credited deposits and watched-owner
+	// outflows to the canonical SPL Token Program Associated Token Account
+	// (DeriveATA(owner, mint)), guaranteeing every credited SPL token is sweepable.
+	allTokenAggs := make(map[solanaBalanceKey]*solanaTokenAgg)
+	canonicalATAAggs := make(map[solanaBalanceKey]*solanaTokenAgg)
+	ataCache := make(map[solanaBalanceKey]string)
+	isCanonicalWatchedATA := func(b solrpc.TokenBalance, owner, mint string) bool {
+		if b.AccountIndex < 0 || b.AccountIndex >= len(keys) {
+			return false
+		}
+		if prog := strings.TrimSpace(b.ProgramID); prog != "" && prog != solrpc.TokenProgramID {
+			return false
+		}
+		if _, watched := watchedMints[mint]; !watched {
+			return false
+		}
+		if watchedRecipients != nil {
+			if _, ok := watchedRecipients[owner]; !ok {
+				return false
+			}
+		}
 		k := solanaBalanceKey{owner: owner, mint: mint}
-		agg := tokenAggs[k]
+		expectedATA, cached := ataCache[k]
+		if !cached {
+			derived, err := solrpc.DeriveATA(owner, mint)
+			if err != nil {
+				ataCache[k] = ""
+				return false
+			}
+			expectedATA = derived
+			ataCache[k] = expectedATA
+		}
+		return expectedATA != "" && strings.TrimSpace(keys[b.AccountIndex].Pubkey) == expectedATA
+	}
+	getAgg := func(m map[solanaBalanceKey]*solanaTokenAgg, owner, mint string, acctIdx int) *solanaTokenAgg {
+		k := solanaBalanceKey{owner: owner, mint: mint}
+		agg := m[k]
 		if agg == nil {
 			agg = &solanaTokenAgg{pre: new(big.Int), post: new(big.Int)}
-			tokenAggs[k] = agg
+			m[k] = agg
 		}
 		if !agg.hasIndex || acctIdx < agg.accountIndex {
 			agg.accountIndex = acctIdx
@@ -157,8 +225,11 @@ func ParseSolanaTransaction(
 		if !ok || amt.Sign() < 0 {
 			continue
 		}
-		agg := getAgg(owner, mint, b.AccountIndex)
-		agg.pre.Add(agg.pre, amt)
+		getAgg(allTokenAggs, owner, mint, b.AccountIndex).pre.Add(getAgg(allTokenAggs, owner, mint, b.AccountIndex).pre, amt)
+		if isCanonicalWatchedATA(b, owner, mint) {
+			agg := getAgg(canonicalATAAggs, owner, mint, b.AccountIndex)
+			agg.pre.Add(agg.pre, amt)
+		}
 	}
 	for _, b := range tx.Meta.PostTokenBalances {
 		owner := strings.TrimSpace(b.Owner)
@@ -170,8 +241,11 @@ func ParseSolanaTransaction(
 		if !ok || amt.Sign() < 0 {
 			continue
 		}
-		agg := getAgg(owner, mint, b.AccountIndex)
-		agg.post.Add(agg.post, amt)
+		getAgg(allTokenAggs, owner, mint, b.AccountIndex).post.Add(getAgg(allTokenAggs, owner, mint, b.AccountIndex).post, amt)
+		if isCanonicalWatchedATA(b, owner, mint) {
+			agg := getAgg(canonicalATAAggs, owner, mint, b.AccountIndex)
+			agg.post.Add(agg.post, amt)
+		}
 	}
 
 	// Track primary senders (largest decrease) and receivers (largest increase) per mint.
@@ -179,7 +253,7 @@ func ParseSolanaTransaction(
 	mintSenderMax := make(map[string]*big.Int)
 	mintReceivers := make(map[string]string)
 	mintReceiverMax := make(map[string]*big.Int)
-	for k, agg := range tokenAggs {
+	for k, agg := range allTokenAggs {
 		diff := new(big.Int).Sub(agg.post, agg.pre)
 		if diff.Sign() < 0 {
 			dec := new(big.Int).Abs(diff)
@@ -200,8 +274,8 @@ func ParseSolanaTransaction(
 		key solanaBalanceKey
 		agg *solanaTokenAgg
 	}
-	sortedTokenAggs := make([]aggEntry, 0, len(tokenAggs))
-	for k, agg := range tokenAggs {
+	sortedTokenAggs := make([]aggEntry, 0, len(canonicalATAAggs))
+	for k, agg := range canonicalATAAggs {
 		sortedTokenAggs = append(sortedTokenAggs, aggEntry{key: k, agg: agg})
 	}
 	sort.Slice(sortedTokenAggs, func(i, j int) bool {
@@ -264,7 +338,6 @@ func ParseSolanaTransaction(
 
 	// --- 2. Native SOL Balance Deltas ---
 	if watchNative && len(tx.Meta.PreBalances) == len(keys) && len(tx.Meta.PostBalances) == len(keys) {
-		_, feePayerIsOwn := ownWallets[feePayer]
 		var primarySOLSender string
 		var primarySOLSenderDec uint64
 		var primarySOLReceiver string
@@ -314,7 +387,7 @@ func ParseSolanaTransaction(
 				if k.Signer || feePayerIsOwn {
 					continue
 				}
-				if _, isRentReclaim := closeAccountDests[pk]; isRentReclaim {
+				if _, isRentReclaim := closeAccountOwnDests[pk]; isRentReclaim {
 					continue
 				}
 				fromAddr := ""

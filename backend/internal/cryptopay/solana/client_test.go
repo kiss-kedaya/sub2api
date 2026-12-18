@@ -232,3 +232,61 @@ func TestDeriveATAAndDecodeSPLTokenAmount(t *testing.T) {
 	require.Equal(t, uint64(987_654_321), amt)
 	_ = fmt.Sprintf("verified %s", usdtATA)
 }
+
+func TestGetTransactionRejectsMismatchedSignature(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID int `json:"id"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"slot": 310000125,
+				"meta": map[string]any{"err": nil},
+				"transaction": map[string]any{
+					"signatures": []string{"DifferentSpoofedSignature"},
+					"message":    map[string]any{"recentBlockhash": makeSolanaPubkey(99), "accountKeys": []any{}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewClient(rpc.NewPoolWithHTTPClient(srv.URL, srv.Client()))
+	tx, err := client.GetTransaction(context.Background(), "RequestedBase58Sig", "finalized")
+	require.Error(t, err)
+	require.Nil(t, tx)
+}
+
+func TestDecodeSPLTokenAccountForSweepDetectsFrozenState(t *testing.T) {
+	// 45-byte slice covering [64..108] inclusive: [0:8] amount, [44] AccountState.
+	sliceBuf := make([]byte, SPLTokenSweepSliceLength)
+	binary.LittleEndian.PutUint64(sliceBuf[:8], 75_000_000)
+	sliceBuf[SPLTokenStateOffset-SPLTokenSweepSliceOffset] = SPLTokenStateFrozen
+	frozenJSON, _ := json.Marshal([]string{base64.StdEncoding.EncodeToString(sliceBuf), "base64"})
+
+	amt, frozen, ok := DecodeSPLTokenAccountForSweep(&AccountInfo{Owner: TokenProgramID, Data: frozenJSON})
+	require.True(t, ok)
+	require.Equal(t, uint64(75_000_000), amt)
+	require.True(t, frozen, "AccountState==2 at offset 108 must be flagged frozen")
+
+	// Initialized state (1) is not frozen.
+	sliceBuf[SPLTokenStateOffset-SPLTokenSweepSliceOffset] = 1
+	initJSON, _ := json.Marshal([]string{base64.StdEncoding.EncodeToString(sliceBuf), "base64"})
+	amt, frozen, ok = DecodeSPLTokenAccountForSweep(&AccountInfo{Owner: TokenProgramID, Data: initJSON})
+	require.True(t, ok)
+	require.Equal(t, uint64(75_000_000), amt)
+	require.False(t, frozen)
+
+	// Full 165-byte buffer also detects frozen byte at offset 108.
+	full := make([]byte, 165)
+	binary.LittleEndian.PutUint64(full[64:72], 12_345_678)
+	full[108] = SPLTokenStateFrozen
+	fullJSON, _ := json.Marshal([]string{base64.StdEncoding.EncodeToString(full), "base64"})
+	amt, frozen, ok = DecodeSPLTokenAccountForSweep(&AccountInfo{Owner: TokenProgramID, Data: fullJSON})
+	require.True(t, ok)
+	require.Equal(t, uint64(12_345_678), amt)
+	require.True(t, frozen)
+}

@@ -126,6 +126,14 @@ func (m *Manager) SetSolanaDestination(address string) error {
 	return nil
 }
 
+// SolanaDestination returns the currently locked Solana sweep destination
+// (empty if unset).
+func (m *Manager) SolanaDestination() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.solanaDestination
+}
+
 // SetEnabled controls signing without preventing address queries or exports.
 func (m *Manager) SetEnabled(enabled bool) {
 	m.mu.Lock()

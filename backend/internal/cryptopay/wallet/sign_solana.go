@@ -401,6 +401,80 @@ func verifySolanaSweepTransaction(
 	return nil
 }
 
+// VerifySolanaSweepRaw deserializes a base64-encoded signed Solana sweep
+// transaction and proves that:
+//   - Its wire format decodes cleanly and its primary signature equals expectedSig.
+//   - Every Ed25519 signature verifies cryptographically against the message signers.
+//   - Every compiled instruction strictly obeys the sweep invariants (feePayer == hotAddr,
+//     exact depositAddr source, exact destAddr / destATA recipient, exact token/mint/amount/decimals,
+//     and CloseAccount rent refund targeting only hotAddr or destAddr).
+func VerifySolanaSweepRaw(
+	rawBase64, expectedSig, hotAddr, depositAddr, destAddr, token string,
+	amount uint64,
+	decimals uint8,
+) error {
+	rawBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rawBase64))
+	if err != nil || len(rawBytes) == 0 {
+		return errors.New("invalid base64 solana sweep transaction")
+	}
+	tx, err := solana.TransactionFromBytes(rawBytes)
+	if err != nil {
+		return fmt.Errorf("decode solana sweep transaction: %w", err)
+	}
+	wantSig := strings.TrimSpace(expectedSig)
+	if wantSig == "" || len(tx.Signatures) == 0 || tx.Signatures[0].String() != wantSig {
+		return errors.New("solana sweep signature mismatch")
+	}
+	if err := tx.VerifySignatures(); err != nil {
+		return fmt.Errorf("solana sweep cryptographic signature verification failed: %w", err)
+	}
+	parsePub := func(label, raw string) (solana.PublicKey, error) {
+		trimmed := strings.TrimSpace(raw)
+		pub, parseErr := solana.PublicKeyFromBase58(trimmed)
+		if parseErr != nil || pub.IsZero() || pub.String() != trimmed {
+			return solana.PublicKey{}, fmt.Errorf("invalid %s solana address", label)
+		}
+		return pub, nil
+	}
+	hotPub, err := parsePub("hot", hotAddr)
+	if err != nil {
+		return err
+	}
+	depPub, err := parsePub("deposit", depositAddr)
+	if err != nil {
+		return err
+	}
+	destPub, err := parsePub("destination", destAddr)
+	if err != nil {
+		return err
+	}
+	if amount == 0 {
+		return errors.New("solana sweep amount must be positive")
+	}
+	tok := strings.TrimSpace(token)
+	isNative := tok == "" || strings.EqualFold(tok, "native")
+	var mintPub, srcATA, destATA solana.PublicKey
+	if isNative {
+		if decimals != 9 {
+			return errors.New("native SOL sweep requires 9 decimals")
+		}
+	} else {
+		mintPub, err = parsePub("mint", tok)
+		if err != nil {
+			return err
+		}
+		srcATA, _, err = solana.FindAssociatedTokenAddress(depPub, mintPub)
+		if err != nil {
+			return fmt.Errorf("derive source ATA: %w", err)
+		}
+		destATA, _, err = solana.FindAssociatedTokenAddress(destPub, mintPub)
+		if err != nil {
+			return fmt.Errorf("derive destination ATA: %w", err)
+		}
+	}
+	return verifySolanaSweepTransaction(tx, hotPub, depPub, destPub, mintPub, srcATA, destATA, amount, decimals, isNative)
+}
+
 func (m *Manager) solanaAuthorizationReason(txSig string) string {
 	mac := hmac.New(sha256.New, m.securityKey)
 	_, _ = mac.Write([]byte("sub2api/crypto-wallet/outgoing-authorization-solana/v1:" + strings.TrimSpace(txSig)))

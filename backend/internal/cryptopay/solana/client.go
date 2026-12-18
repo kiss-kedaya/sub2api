@@ -44,11 +44,18 @@ const (
 	// MaxSupportedTransactionVersion MUST be 1 because Solana mainnet carries v1 txs.
 	MaxSupportedTransactionVersion = 1
 
+	// TokenProgramID is the classic SPL Token Program ID (canonical Base58).
+	TokenProgramID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
 	// SPLTokenAmountOffset / Length target the little-endian u64 amount field
 	// inside the 165-byte SPL Token Account layout: [0:32] mint, [32:64] owner,
-	// [64:72] amount.
-	SPLTokenAmountOffset = 64
-	SPLTokenAmountLength = 8
+	// [64:72] amount, [108] AccountState (0=Uninitialized, 1=Initialized, 2=Frozen).
+	SPLTokenAmountOffset     = 64
+	SPLTokenAmountLength     = 8
+	SPLTokenStateOffset      = 108
+	SPLTokenStateFrozen      = 2
+	SPLTokenSweepSliceOffset = 64
+	SPLTokenSweepSliceLength = 45 // covers [64..108] inclusive (amount + delegate + state)
 )
 
 var (
@@ -140,6 +147,33 @@ func DecodeSPLTokenAmount(info *AccountInfo) (uint64, bool) {
 		return binary.LittleEndian.Uint64(raw[SPLTokenAmountOffset : SPLTokenAmountOffset+SPLTokenAmountLength]), true
 	}
 	return 0, false
+}
+
+// DecodeSPLTokenAccountForSweep extracts both the raw uint64 SPL token balance
+// and whether the token account is frozen (SPL AccountState byte at offset 108
+// equals 2). Supports full 165-byte account data as well as
+// DataSlice{Offset: 64, Length: 45} (and falls back gracefully for 8-byte
+// amount-only slices).
+func DecodeSPLTokenAccountForSweep(info *AccountInfo) (amount uint64, frozen bool, ok bool) {
+	if info == nil || info.Owner != TokenProgramID {
+		return 0, false, false
+	}
+	raw, err := info.RawData()
+	if err != nil {
+		return 0, false, false
+	}
+	switch {
+	case len(raw) >= SPLTokenStateOffset+1:
+		return binary.LittleEndian.Uint64(raw[SPLTokenAmountOffset : SPLTokenAmountOffset+SPLTokenAmountLength]),
+			raw[SPLTokenStateOffset] == SPLTokenStateFrozen, true
+	case len(raw) == SPLTokenSweepSliceLength:
+		return binary.LittleEndian.Uint64(raw[:SPLTokenAmountLength]),
+			raw[SPLTokenStateOffset-SPLTokenSweepSliceOffset] == SPLTokenStateFrozen, true
+	case len(raw) == SPLTokenAmountLength:
+		return binary.LittleEndian.Uint64(raw), false, true
+	default:
+		return 0, false, false
+	}
 }
 
 // SignaturesOptions configures getSignaturesForAddress.
@@ -576,6 +610,10 @@ func (c *Client) GetTransaction(ctx context.Context, signature, commitment strin
 	var out TransactionResult
 	if err := json.Unmarshal(trimmed, &out); err != nil {
 		return nil, fmt.Errorf("decode getTransaction: %w", err)
+	}
+	wantSig := strings.TrimSpace(signature)
+	if len(out.Transaction.Signatures) == 0 || strings.TrimSpace(out.Transaction.Signatures[0]) != wantSig {
+		return nil, &rpc.Failure{Kind: "response"}
 	}
 	return &out, nil
 }

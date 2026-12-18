@@ -24,7 +24,8 @@ const (
 	solanaMaxHotAddresses         = 4096
 	solanaDBHotRefreshInterval    = 30 * time.Second
 	solanaColdListRefreshInterval = 60 * time.Second
-	solanaSignaturesPerQuery      = 20
+	solanaSignaturesPerQuery      = 50
+	solanaMaxSigPages             = 20
 	solanaMaxProcessedSigs        = 10000
 	solanaHotOverlapSkipWindow    = 10 * time.Second
 	solanaPassTimeout             = 45 * time.Second
@@ -43,6 +44,7 @@ type solanaATAPair struct {
 
 type solanaAddrBalance struct {
 	initialized  bool
+	forceInspect bool
 	solLamports  uint64
 	usdtRaw      uint64
 	usdcRaw      uint64
@@ -78,19 +80,20 @@ type SolanaWorker struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu            sync.Mutex
-	hotUntil      map[string]time.Time
-	dbHotAddrs    []string
-	dbHotAt       time.Time
-	coldAddrs     []string
-	coldAddrsAt   time.Time
-	coldOffset    int
-	ataCache      map[string]solanaATAPair
-	balances      map[string]*solanaAddrBalance
-	lastSigByAddr map[string]string
-	processedSigs map[string]struct{}
-	round         uint64
-	lastCursor    uint64
+	mu              sync.Mutex
+	hotUntil        map[string]time.Time
+	dbHotAddrs      []string
+	dbHotAt         time.Time
+	coldAddrs       []string
+	coldAddrsAt     time.Time
+	coldOffset      int
+	ataCache        map[string]solanaATAPair
+	balances        map[string]*solanaAddrBalance
+	lastSigByAddr   map[string]string
+	lastSweepSeenAt map[string]time.Time
+	processedSigs   map[string]struct{}
+	round           uint64
+	lastCursor      uint64
 }
 
 // NewSolanaWorker builds a two-tier Solana HD scanner worker.
@@ -118,13 +121,14 @@ func NewSolanaWorker(
 			solrpc.USDTMint: 6,
 			solrpc.USDCMint: 6,
 		},
-		watchNative:   true,
-		now:           time.Now,
-		hotUntil:      make(map[string]time.Time),
-		ataCache:      make(map[string]solanaATAPair),
-		balances:      make(map[string]*solanaAddrBalance),
-		lastSigByAddr: make(map[string]string),
-		processedSigs: make(map[string]struct{}),
+		watchNative:     true,
+		now:             time.Now,
+		hotUntil:        make(map[string]time.Time),
+		ataCache:        make(map[string]solanaATAPair),
+		balances:        make(map[string]*solanaAddrBalance),
+		lastSigByAddr:   make(map[string]string),
+		lastSweepSeenAt: make(map[string]time.Time),
+		processedSigs:   make(map[string]struct{}),
 	}
 }
 
@@ -174,6 +178,31 @@ func (w *SolanaWorker) MarkHot(address string) {
 	w.hotUntil[addr] = now.Add(solanaHotAddressTTL)
 }
 
+// InvalidateAddressSnapshot forces a signature inspection on the next poll for
+// owner (and promotes it to the hot tier) even if the live on-chain balance
+// numerically matches the cached snapshot (preventing equal-sweep + equal-redeposit misses).
+func (w *SolanaWorker) InvalidateAddressSnapshot(address string) {
+	if w == nil {
+		return
+	}
+	addr := strings.TrimSpace(address)
+	if addr == "" {
+		return
+	}
+	w.MarkHot(addr)
+	w.mu.Lock()
+	if w.balances == nil {
+		w.balances = make(map[string]*solanaAddrBalance)
+	}
+	st := w.balances[addr]
+	if st == nil {
+		st = &solanaAddrBalance{}
+		w.balances[addr] = st
+	}
+	st.forceInspect = true
+	w.mu.Unlock()
+}
+
 // Start launches the hot-tier and cold-ring loops in a background goroutine.
 func (w *SolanaWorker) Start() {
 	if w == nil || w.client == nil || w.client.Pool() == nil {
@@ -208,6 +237,9 @@ func (w *SolanaWorker) loop(ctx context.Context) {
 		if err := w.RunHotPass(passCtx); err != nil && passCtx.Err() == nil {
 			slog.Warn("[cryptopay] solana hot scan pass failed", "error", rpc.SafeError(err))
 		}
+		if err := w.RetryPending(passCtx); err != nil && passCtx.Err() == nil {
+			slog.Warn("[cryptopay] solana pending deposit retry failed", "error", rpc.SafeError(err))
+		}
 	})
 
 	for {
@@ -218,6 +250,9 @@ func (w *SolanaWorker) loop(ctx context.Context) {
 			w.runGuardedPass(ctx, func(passCtx context.Context) {
 				if err := w.RunHotPass(passCtx); err != nil && passCtx.Err() == nil {
 					slog.Warn("[cryptopay] solana hot scan pass failed", "error", rpc.SafeError(err))
+				}
+				if err := w.RetryPending(passCtx); err != nil && passCtx.Err() == nil {
+					slog.Warn("[cryptopay] solana pending deposit retry failed", "error", rpc.SafeError(err))
 				}
 			})
 		case <-coldTicker.C:
@@ -289,7 +324,8 @@ func (w *SolanaWorker) RunHotPass(ctx context.Context) error {
 	}
 	slot, err := w.client.GetSlot(ctx, solrpc.DefaultCommitment)
 	if err != nil {
-		w.emitObservation(0, 0, true)
+		prevCursor := w.currentCursor()
+		w.emitObservation(0, prevCursor, prevCursor, true)
 		return fmt.Errorf("solana getSlot: %w", err)
 	}
 
@@ -298,19 +334,23 @@ func (w *SolanaWorker) RunHotPass(ctx context.Context) error {
 	if len(hotAddrs) > 0 {
 		pollErr = w.pollAddressBatch(ctx, hotAddrs, false)
 	}
+	prevCursor := w.currentCursor()
 	if pollErr != nil {
-		w.emitObservation(slot, w.currentCursor(), true)
+		w.emitObservation(slot, prevCursor, prevCursor, true)
 		return pollErr
 	}
-	prevCursor := w.currentCursor()
 	if w.cursor != nil && slot > 0 {
 		if saveErr := w.cursor.Save(ctx, solanaChainName, slot); saveErr != nil {
-			w.emitObservation(slot, prevCursor, true)
+			w.emitObservation(slot, prevCursor, prevCursor, true)
 			return fmt.Errorf("save solana cursor: %w", saveErr)
 		}
+	}
+	// Emit observation with prevCursor BEFORE updating w.lastCursor so
+	// DepositNetworkStatus observes Cursor > CursorBefore and leaves "unknown".
+	w.emitObservation(slot, prevCursor, slot, false)
+	if slot > 0 {
 		w.setCursor(slot)
 	}
-	w.emitObservation(slot, slot, false)
 	return nil
 }
 
@@ -341,24 +381,20 @@ func (w *SolanaWorker) setCursor(slot uint64) {
 	w.mu.Unlock()
 }
 
-func (w *SolanaWorker) emitObservation(head, cursor uint64, failed bool) {
+func (w *SolanaWorker) emitObservation(head, cursorBefore, cursor uint64, failed bool) {
 	if w.onScanObs == nil {
 		return
 	}
 	w.mu.Lock()
 	w.round++
 	round := w.round
-	before := w.lastCursor
-	if before == 0 {
-		before = cursor
-	}
 	w.mu.Unlock()
 	w.onScanObs(DepositScanObservation{
 		Chain:           solanaChainName,
 		Round:           round,
 		At:              w.now().UTC(),
 		ConfirmedHead:   head,
-		CursorBefore:    before,
+		CursorBefore:    cursorBefore,
 		Cursor:          cursor,
 		CanMeasure:      head > 0 && cursor > 0,
 		Failed:          failed,
@@ -395,11 +431,28 @@ func (w *SolanaWorker) collectHotAddresses(ctx context.Context) []string {
 	w.mu.Unlock()
 
 	if needDBRefresh {
-		refreshed, err := w.queryDBHotAddresses(ctx)
+		refreshed, sweptAt, err := w.queryDBHotAddresses(ctx)
 		if err == nil {
 			w.mu.Lock()
 			w.dbHotAddrs = refreshed
 			w.dbHotAt = now
+			if w.lastSweepSeenAt == nil {
+				w.lastSweepSeenAt = make(map[string]time.Time)
+			}
+			if w.balances == nil {
+				w.balances = make(map[string]*solanaAddrBalance)
+			}
+			for addr, ts := range sweptAt {
+				if ts.After(w.lastSweepSeenAt[addr]) {
+					w.lastSweepSeenAt[addr] = ts
+					st := w.balances[addr]
+					if st == nil {
+						st = &solanaAddrBalance{}
+						w.balances[addr] = st
+					}
+					st.forceInspect = true
+				}
+			}
 			w.mu.Unlock()
 			cachedDBHot = refreshed
 		}
@@ -411,35 +464,44 @@ func (w *SolanaWorker) collectHotAddresses(ctx context.Context) []string {
 	return out
 }
 
-func (w *SolanaWorker) queryDBHotAddresses(ctx context.Context) ([]string, error) {
+func (w *SolanaWorker) queryDBHotAddresses(ctx context.Context) ([]string, map[string]time.Time, error) {
 	if w.db == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows, err := w.db.QueryContext(ctx, `
-		SELECT DISTINCT addr FROM (
-			SELECT to_address AS addr
+		SELECT addr, MAX(sweep_at) FROM (
+			SELECT to_address AS addr, NULL::timestamptz AS sweep_at
 			  FROM deposit_transactions
 			 WHERE chain = 'solana' AND created_at > NOW() - INTERVAL '24 hours'
-			UNION
-			SELECT from_address AS addr
+			UNION ALL
+			SELECT from_address AS addr, updated_at AS sweep_at
 			  FROM sweep_records
 			 WHERE chain = 'solana' AND updated_at > NOW() - INTERVAL '15 minutes'
-		) h WHERE addr <> '' LIMIT 500`)
+			UNION ALL
+			SELECT address AS addr, NULL::timestamptz AS sweep_at
+			  FROM deposit_addresses
+			 WHERE chain = 'solana' AND status = 'active' AND created_at > NOW() - INTERVAL '30 minutes'
+		) h WHERE addr <> '' GROUP BY addr LIMIT 500`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var out []string
+	sweptAt := make(map[string]time.Time)
 	for rows.Next() {
 		var addr string
-		if err := rows.Scan(&addr); err != nil {
-			return nil, err
+		var sweepTS sql.NullTime
+		if err := rows.Scan(&addr, &sweepTS); err != nil {
+			return nil, nil, err
 		}
 		if trimmed := strings.TrimSpace(addr); trimmed != "" {
 			out = append(out, trimmed)
+			if sweepTS.Valid {
+				sweptAt[trimmed] = sweepTS.Time
+			}
 		}
 	}
-	return out, rows.Err()
+	return out, sweptAt, rows.Err()
 }
 
 func (w *SolanaWorker) nextColdBatch(ctx context.Context) []string {
@@ -606,7 +668,9 @@ func (w *SolanaWorker) pollAddressBatch(ctx context.Context, rawAddrs []string, 
 		}
 		needsInspect := false
 		decreased := false
-		if !st.initialized {
+		if st.forceInspect {
+			needsInspect = true
+		} else if !st.initialized {
 			if solBal > 0 || usdtBal > 0 || usdcBal > 0 {
 				needsInspect = true
 			} else {
@@ -641,7 +705,10 @@ func (w *SolanaWorker) pollAddressBatch(ctx context.Context, rawAddrs []string, 
 		return nil
 	}
 
-	ownSet := w.loadOwnWalletSet(ctx)
+	ownSet, err := w.loadOwnWalletSet(ctx)
+	if err != nil {
+		return fmt.Errorf("solana load own wallets: %w", err)
+	}
 	var firstErr error
 	for _, item := range toInspect {
 		if ctx.Err() != nil {
@@ -664,6 +731,7 @@ func (w *SolanaWorker) pollAddressBatch(ctx context.Context, rawAddrs []string, 
 			w.balances[item.owner] = st
 		}
 		st.initialized = true
+		st.forceInspect = false
 		st.solLamports = item.sol
 		st.usdtRaw = item.usdt
 		st.usdcRaw = item.usdc
@@ -673,21 +741,21 @@ func (w *SolanaWorker) pollAddressBatch(ctx context.Context, rawAddrs []string, 
 	return firstErr
 }
 
-func (w *SolanaWorker) loadOwnWalletSet(ctx context.Context) map[string]struct{} {
+func (w *SolanaWorker) loadOwnWalletSet(ctx context.Context) (map[string]struct{}, error) {
 	out := make(map[string]struct{}, 4)
 	if w.ownWallets == nil {
-		return out
+		return out, nil
 	}
 	addrs, err := w.ownWallets(ctx, solanaChainName)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for _, a := range addrs {
 		if trimmed := strings.TrimSpace(a); trimmed != "" {
 			out[trimmed] = struct{}{}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (w *SolanaWorker) inspectAddressTransactions(
@@ -706,25 +774,49 @@ func (w *SolanaWorker) inspectAddressTransactions(
 		w.mu.Lock()
 		until := w.lastSigByAddr[target]
 		w.mu.Unlock()
-		sigs, err := w.client.GetSignaturesForAddress(ctx, target, solrpc.SignaturesOptions{
-			Limit:      solanaSignaturesPerQuery,
-			Until:      until,
-			Commitment: solrpc.DefaultCommitment,
-		})
-		if err != nil {
-			return fmt.Errorf("getSignaturesForAddress(%s): %w", target, err)
-		}
-		if len(sigs) > 0 && strings.TrimSpace(sigs[0].Signature) != "" {
-			newestPerTarget[target] = strings.TrimSpace(sigs[0].Signature)
-		}
-		for _, info := range sigs {
-			sig := strings.TrimSpace(info.Signature)
-			if sig == "" || info.Err != nil {
-				continue
+
+		var before string
+		var firstNewest string
+		reachedEnd := false
+		for page := 0; page < solanaMaxSigPages; page++ {
+			sigs, err := w.client.GetSignaturesForAddress(ctx, target, solrpc.SignaturesOptions{
+				Limit:      solanaSignaturesPerQuery,
+				Before:     before,
+				Until:      until,
+				Commitment: solrpc.DefaultCommitment,
+			})
+			if err != nil {
+				return fmt.Errorf("getSignaturesForAddress(%s): %w", target, err)
 			}
-			if _, exists := bySig[sig]; !exists {
-				bySig[sig] = info
+			if page == 0 && len(sigs) > 0 && strings.TrimSpace(sigs[0].Signature) != "" {
+				firstNewest = strings.TrimSpace(sigs[0].Signature)
 			}
+			for _, info := range sigs {
+				sig := strings.TrimSpace(info.Signature)
+				if sig == "" || info.Err != nil {
+					continue
+				}
+				if _, exists := bySig[sig]; !exists {
+					bySig[sig] = info
+				}
+			}
+			if len(sigs) < solanaSignaturesPerQuery {
+				reachedEnd = true
+				break
+			}
+			nextBefore := strings.TrimSpace(sigs[len(sigs)-1].Signature)
+			if nextBefore == "" || nextBefore == before {
+				reachedEnd = true
+				break
+			}
+			before = nextBefore
+		}
+		// Only advance lastSigByAddr when pagination actually reached `until`
+		// (or initial history scan drained within cap), preventing gaps on busy addresses.
+		if firstNewest != "" && (reachedEnd || until == "") {
+			newestPerTarget[target] = firstNewest
+		} else if !reachedEnd && until != "" {
+			return fmt.Errorf("getSignaturesForAddress(%s): exceeded %d pages before reaching until cursor", target, solanaMaxSigPages)
 		}
 	}
 
@@ -752,7 +844,13 @@ func (w *SolanaWorker) inspectAddressTransactions(
 			if err != nil {
 				return fmt.Errorf("getTransaction(%s): %w", sig, err)
 			}
-			if tx == nil || tx.Meta == nil || tx.Meta.Err != nil {
+			if tx == nil || tx.Meta == nil {
+				// Lagging free RPC node returned JSON null for a known finalized signature.
+				// Return a retryable error so neither w.balances nor w.lastSigByAddr advances.
+				return fmt.Errorf("getTransaction(%s): transaction temporarily unavailable on rpc", sig)
+			}
+			if tx.Meta.Err != nil {
+				w.markSigProcessed(sigKey)
 				continue
 			}
 			deposits, outflows := ParseSolanaTransaction(tx, sig, w.watchedMint, w.watchNative, ownWallets, watched)
@@ -766,14 +864,7 @@ func (w *SolanaWorker) inspectAddressTransactions(
 			}
 			if w.handler != nil {
 				for _, dep := range deposits {
-					decimals := 9
-					if dep.Token != NativeToken {
-						if d, ok := w.watchedMint[dep.Token]; ok {
-							decimals = d
-						} else {
-							decimals = 6
-						}
-					}
+					decimals := w.tokenDecimals(dep.Token)
 					if _, err := w.handler.Process(ctx, dep, decimals); err != nil {
 						return fmt.Errorf("credit solana deposit %s: %w", sig, err)
 					}
@@ -792,6 +883,161 @@ func (w *SolanaWorker) inspectAddressTransactions(
 	}
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *SolanaWorker) tokenDecimals(token string) int {
+	if token == NativeToken {
+		return 9
+	}
+	if d, ok := w.watchedMint[token]; ok {
+		return d
+	}
+	return 6
+}
+
+func (w *SolanaWorker) isWatchedToken(token string) bool {
+	if token == NativeToken {
+		return w.watchNative
+	}
+	_, ok := w.watchedMint[token]
+	return ok
+}
+
+// RetryPending settles pending Solana deposit_transactions rows (for example,
+// rows paused by a transient SOLUSDT rate feed outage or DB lock) by re-fetching
+// the finalized v1 transaction and re-invoking DepositHandler.Process.
+func (w *SolanaWorker) RetryPending(ctx context.Context) error {
+	if w == nil || w.db == nil || w.client == nil || w.client.Pool() == nil || len(w.client.Pool().Endpoints()) == 0 {
+		return nil
+	}
+	if err := mode.CheckWritable(); err != nil {
+		return err
+	}
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT tx_hash, log_index, to_address, token, COALESCE(reason, '')
+		  FROM deposit_transactions
+		 WHERE chain = 'solana'
+		   AND status = 'pending'
+		   AND (last_attempt_at IS NULL OR last_attempt_at < NOW() - INTERVAL '3 seconds')
+		 ORDER BY COALESCE(last_attempt_at, created_at), id
+		 LIMIT 50`)
+	if err != nil {
+		return err
+	}
+	type pendingRow struct {
+		txHash   string
+		logIndex int
+		toAddr   string
+		token    string
+		reason   string
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var r pendingRow
+		if err := rows.Scan(&r.txHash, &r.logIndex, &r.toAddr, &r.token, &r.reason); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	ownSet, err := w.loadOwnWalletSet(ctx)
+	if err != nil {
+		return fmt.Errorf("solana retryPending load own wallets: %w", err)
+	}
+
+	rotateAttempt := func(r pendingRow) {
+		_, _ = w.db.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET last_attempt_at = NOW()
+			 WHERE chain = 'solana' AND tx_hash = $1 AND log_index = $2 AND status = 'pending'`,
+			r.txHash, r.logIndex)
+	}
+	deadLetter := func(r pendingRow, reason string) error {
+		_, err := w.db.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'dead_letter', reason = $1, last_attempt_at = NOW()
+			 WHERE chain = 'solana' AND tx_hash = $2 AND log_index = $3
+			   AND status = 'pending' AND COALESCE(reason, '') = $4`,
+			reason, r.txHash, r.logIndex, r.reason)
+		return err
+	}
+
+	var firstErr error
+	for _, r := range pending {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !w.isWatchedToken(r.token) {
+			if err := deadLetter(r, deadLetterTokenRemoved); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		tx, txErr := w.client.GetTransaction(ctx, r.txHash, solrpc.DefaultCommitment)
+		if txErr != nil || tx == nil || tx.Meta == nil {
+			rotateAttempt(r)
+			if txErr != nil && firstErr == nil {
+				firstErr = txErr
+			}
+			continue
+		}
+		if tx.Meta.Err != nil {
+			if err := deadLetter(r, "dead_letter:tx_failed"); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		watched := map[string]struct{}{r.toAddr: {}}
+		deposits, outflows := ParseSolanaTransaction(tx, r.txHash, w.watchedMint, w.watchNative, ownSet, watched)
+		if w.onOutflow != nil {
+			outflowFailed := false
+			for _, out := range outflows {
+				if err := w.onOutflow(ctx, out); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					outflowFailed = true
+					break
+				}
+			}
+			if outflowFailed {
+				rotateAttempt(r)
+				continue
+			}
+		}
+		matched := false
+		for _, dep := range deposits {
+			if dep.LogIndex != r.logIndex || dep.To != r.toAddr || dep.Token != r.token {
+				continue
+			}
+			matched = true
+			if w.handler != nil {
+				if _, err := w.handler.Process(ctx, dep, w.tokenDecimals(dep.Token)); err != nil {
+					rotateAttempt(r)
+					if firstErr == nil {
+						firstErr = err
+					}
+				}
+			}
+			break
+		}
+		if !matched {
+			if err := deadLetter(r, "dead_letter:transfer_not_in_tx"); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 func (w *SolanaWorker) isSigProcessed(sig string) bool {

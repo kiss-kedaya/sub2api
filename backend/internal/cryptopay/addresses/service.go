@@ -88,7 +88,9 @@ func (s *Service) familiesSnapshot() []string {
 
 // GetOrAssign returns the user's addresses, assigning from the pool (with a
 // synchronous top-up when empty) on first request. Idempotent.
-func (s *Service) GetOrAssign(ctx context.Context, userID int64) (map[string]string, error) {
+// Optional explicit families scope this call without mutating the shared
+// service singleton (avoiding SetFamilies data races across concurrent requests).
+func (s *Service) GetOrAssign(ctx context.Context, userID int64, families ...string) (map[string]string, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
 	}
@@ -100,8 +102,31 @@ func (s *Service) GetOrAssign(ctx context.Context, userID int64) (map[string]str
 			return nil, err
 		}
 	}
+	targetFamilies := families
+	if len(targetFamilies) == 0 {
+		targetFamilies = s.familiesSnapshot()
+	} else {
+		dedup := make([]string, 0, len(targetFamilies))
+		seen := make(map[string]struct{}, len(targetFamilies))
+		for _, f := range targetFamilies {
+			f = strings.TrimSpace(f)
+			if f == "" {
+				continue
+			}
+			if _, ok := seen[f]; ok {
+				continue
+			}
+			seen[f] = struct{}{}
+			dedup = append(dedup, f)
+		}
+		if len(dedup) == 0 {
+			targetFamilies = s.familiesSnapshot()
+		} else {
+			targetFamilies = dedup
+		}
+	}
 	out := map[string]string{}
-	for _, family := range s.familiesSnapshot() {
+	for _, family := range targetFamilies {
 		assignment, err := s.repo.ExistingAssignment(ctx, userID, family)
 		if err != nil {
 			return nil, err
