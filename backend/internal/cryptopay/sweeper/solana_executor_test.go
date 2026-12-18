@@ -222,13 +222,14 @@ func TestSolanaSweeperPersistsBeforeBroadcastAndSweepsSPLUSDT(t *testing.T) {
 			require.NoError(t, json.Unmarshal(req.Params[0], &keys))
 			vals := make([]any, len(keys))
 			for i, k := range keys {
-				if k == srcATA {
+				switch k {
+				case srcATA:
 					vals[i] = map[string]any{
 						"lamports": 2039280,
 						"owner":    solanago.TokenProgramID.String(),
 						"data":     encodeSPLSweepSlice(50_000_000, 1), // exact 50 USDT, initialized
 					}
-				} else if k == destATA {
+				case destATA:
 					vals[i] = nil // dest ATA missing -> createDestATA=true
 				}
 			}
