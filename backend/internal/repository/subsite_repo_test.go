@@ -296,13 +296,13 @@ func TestSubsiteRepo_P0_5_ReverseCommissionUpdatesThawedRowsPreventingDoubleDebt
 		WithArgs(int64(1), service.SubsiteLedgerSourceRefundReversal, "refund:ord-55:ev:1", int64(101), int64(55), "-15.00000000", "15.00000000", service.SubsiteLedgerStatusReversed, "partial refund").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(600)))
 
-	// Frozen rows -> empty (must filter created_at >= $3 and funding_scope = 'personal')
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	// Frozen rows -> empty (must filter created_at >= $3, funding_scope = 'personal', and usage source_types)
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}))
 
-	// Thawed rows -> row #20 has $15 unreversed (must filter created_at >= $3 and funding_scope = 'personal')
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	// Thawed rows -> row #20 has $15 unreversed (must filter created_at >= $3, funding_scope = 'personal', and usage source_types)
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}).
 			AddRow(int64(20), "15.00000000", "0.00000000"))
@@ -341,10 +341,10 @@ func TestSubsiteRepo_ReverseCommission_ConcurrentRefundCapsUnderLockAndSinceCuto
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
 		WithArgs(int64(1), service.SubsiteLedgerSourceRefundReversal, "refund:ord-56:ev:1", int64(101), int64(56), "-25.00000000", "25.00000000", service.SubsiteLedgerStatusReversed, "concurrent").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(601)))
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_commission_ledger SET spread_amount = $1, reversed_amount = $2 WHERE id = $3`)).
@@ -362,10 +362,10 @@ func TestSubsiteRepo_ReverseCommission_ConcurrentRefundCapsUnderLockAndSinceCuto
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
 		WithArgs(int64(1), service.SubsiteLedgerSourceRefundReversal, "refund:ord-57:ev:1", int64(101), int64(57), "-25.00000000", "25.00000000", service.SubsiteLedgerStatusReversed, "partial-remaining").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(602)))
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'frozen' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND status = 'thawed' AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(1), int64(101), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "spread_amount", "reversed_amount"}).
 			AddRow(int64(25), "15.00000000", "10.00000000"))
@@ -1560,7 +1560,7 @@ func TestSubsiteRepo_FundingScopeIsolatesTeamCreditsFromPersonalRefunds(t *testi
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM subsite_commission_ledger WHERE source_type = $1 AND source_ref_id = $2`)).
 		WithArgs(service.SubsiteLedgerSourceRefundReversal, "refund:ord-88:ratio").
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount AND created_at >= $3`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE subsite_id = $1 AND user_id = $2 AND funding_scope = 'personal' AND source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool') AND spread_amount > 0 AND status IN ('frozen', 'thawed') AND spread_amount > reversed_amount AND created_at >= $3`)).
 		WithArgs(int64(7), int64(50), since).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "spread_amount", "reversed_amount"}))
 	mock.ExpectRollback()

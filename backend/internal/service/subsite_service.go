@@ -2293,6 +2293,17 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 	// subsequent domain-promotion step fails and needs to be retried idempotently.
 	defer s.InvalidateCaches(ctx)
 
+	// Tx2 (independent of Tx1): merge owner's residual affiliate wallet into subsite_wallets.
+	if aff := s.AffiliateService(); aff != nil && existing.OwnerUserID > 0 {
+		if _, mergeErr := aff.MergeOwnerAffiliateWallet(ctx, existing.OwnerUserID); mergeErr != nil {
+			slog.Warn("subsite approve: best-effort owner affiliate wallet merge failed",
+				"subsite_id", subsiteID,
+				"owner_user_id", existing.OwnerUserID,
+				"error", mergeErr,
+			)
+		}
+	}
+
 	// Promote any DNS-verified domains submitted before approval to active so Caddy TLS
 	// and TenantContextMiddleware recognize them immediately, and ensure a primary domain exists.
 	domains, err := s.repo.ListDomainsBySubsiteID(ctx, subsiteID)

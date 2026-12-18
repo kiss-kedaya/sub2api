@@ -11,9 +11,16 @@ import (
 )
 
 const (
-	AffiliateLedgerActionAccrue         = "accrue"
-	AffiliateLedgerActionTransfer       = "transfer"
-	AffiliateLedgerActionRefundReversal = "refund_reversal"
+	AffiliateLedgerActionAccrue                    = "accrue"
+	AffiliateLedgerActionTransfer                  = "transfer"
+	AffiliateLedgerActionRefundReversal            = "refund_reversal"
+	AffiliateLedgerActionMergeToSubsite            = "merge_to_subsite"
+	AffiliateLedgerActionWithdrawalRequest         = "withdrawal_request"
+	AffiliateLedgerActionWithdrawalRefund          = "withdrawal_refund"
+	AffiliateLedgerActionWithdrawalRefundToSubsite = "withdrawal_refund_to_subsite"
+
+	AffiliateWalletTargetAffiliate = "affiliate"
+	AffiliateWalletTargetSubsite   = "subsite"
 
 	AffiliateSourceTypePaymentOrder    = "payment_order"
 	AffiliateSourceTypeRedeemCode      = "redeem_code"

@@ -18,6 +18,7 @@ var _ service.SubsiteWithdrawalRepository = (*subsiteRepository)(nil)
 const subsiteWithdrawalSelectCols = `
 	SELECT w.id,
 	       w.request_no,
+	       COALESCE(w.source_type, 'subsite'),
 	       w.subsite_id,
 	       COALESCE(s.site_name, ''),
 	       w.owner_user_id,
@@ -53,12 +54,13 @@ const subsiteWithdrawalSelectCols = `
 
 func scanSubsiteWithdrawalRow(scanner interface{ Scan(...any) error }) (*service.SubsiteWithdrawalRequest, error) {
 	var item service.SubsiteWithdrawalRequest
-	var reviewedBy, paidBy sql.NullInt64
+	var subsiteID, reviewedBy, paidBy sql.NullInt64
 	var reviewedAt, paidAt sql.NullTime
 	if err := scanner.Scan(
 		&item.ID,
 		&item.RequestNo,
-		&item.SubsiteID,
+		&item.SourceType,
+		&subsiteID,
 		&item.SubsiteName,
 		&item.OwnerUserID,
 		&item.OwnerEmail,
@@ -87,6 +89,12 @@ func scanSubsiteWithdrawalRow(scanner interface{ Scan(...any) error }) (*service
 		&item.UpdatedAt,
 	); err != nil {
 		return nil, err
+	}
+	if subsiteID.Valid {
+		item.SubsiteID = subsiteID.Int64
+	}
+	if strings.TrimSpace(item.SourceType) == "" {
+		item.SourceType = service.SubsiteWithdrawalSourceSubsite
 	}
 	if reviewedBy.Valid {
 		v := reviewedBy.Int64
@@ -158,11 +166,58 @@ const subsitePayoutAccountMetaSelectCols = `
 	       updated_at
 	  FROM subsite_payout_accounts`
 
+const userPayoutAccountMetaSelectCols = `
+	SELECT user_id,
+	       usdt_network,
+	       usdt_address,
+	       usdt_label,
+	       alipay_account_name,
+	       alipay_qr_mime,
+	       alipay_qr_sha256,
+	       alipay_qr_size_bytes,
+	       alipay_qr_width,
+	       alipay_qr_height,
+	       alipay_qr_updated_at,
+	       last_verified_method,
+	       last_verified_at,
+	       created_at,
+	       updated_at
+	  FROM user_payout_accounts`
+
 func (r *subsiteRepository) GetPayoutAccount(ctx context.Context, subsiteID int64) (*service.SubsitePayoutAccount, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
+	// Primary read from user_payout_accounts keyed by owner_user_id.
 	acc, err := scanSubsitePayoutAccountRow(r.db.QueryRowContext(ctx,
+		`SELECT s.id,
+		        upa.usdt_network,
+		        upa.usdt_address,
+		        upa.usdt_label,
+		        upa.alipay_account_name,
+		        upa.alipay_qr_mime,
+		        upa.alipay_qr_sha256,
+		        upa.alipay_qr_size_bytes,
+		        upa.alipay_qr_width,
+		        upa.alipay_qr_height,
+		        upa.alipay_qr_updated_at,
+		        upa.last_verified_method,
+		        upa.last_verified_at,
+		        upa.created_at,
+		        upa.updated_at
+		   FROM subsites s
+		   JOIN user_payout_accounts upa ON upa.user_id = s.owner_user_id
+		  WHERE s.id = $1`,
+		subsiteID,
+	))
+	if err == nil {
+		return acc, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	// Fallback to legacy subsite_payout_accounts for pre-backfill compatibility.
+	acc, err = scanSubsitePayoutAccountRow(r.db.QueryRowContext(ctx,
 		subsitePayoutAccountMetaSelectCols+` WHERE subsite_id = $1`,
 		subsiteID,
 	))
@@ -181,6 +236,21 @@ func (r *subsiteRepository) GetPayoutAlipayQRBlob(ctx context.Context, subsiteID
 	}
 	var blob service.SubsitePayoutQRBlob
 	err := r.db.QueryRowContext(ctx,
+		`SELECT upa.alipay_qr_data, upa.alipay_qr_mime, upa.alipay_qr_sha256, upa.alipay_qr_width, upa.alipay_qr_height
+		   FROM subsites s
+		   JOIN user_payout_accounts upa ON upa.user_id = s.owner_user_id
+		  WHERE s.id = $1`,
+		subsiteID,
+	).Scan(&blob.Data, &blob.MIME, &blob.SHA256, &blob.Width, &blob.Height)
+	if err == nil && len(blob.Data) > 0 && strings.TrimSpace(blob.MIME) != "" {
+		return &blob, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	blob = service.SubsitePayoutQRBlob{}
+	err = r.db.QueryRowContext(ctx,
 		`SELECT alipay_qr_data, alipay_qr_mime, alipay_qr_sha256, alipay_qr_width, alipay_qr_height
 		   FROM subsite_payout_accounts
 		  WHERE subsite_id = $1`,
@@ -208,19 +278,54 @@ func (r *subsiteRepository) UpsertPayoutAccount(ctx context.Context, subsiteID i
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// L1: Resolve owner_user_id under subsites FOR SHARE before payout account locks.
+	var ownerUserID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT owner_user_id FROM subsites WHERE id = $1 FOR SHARE`,
+		subsiteID,
+	).Scan(&ownerUserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteNotFound
+		}
+		return nil, err
+	}
+
+	// L5a: Ensure & lock user_payout_accounts first (canonical order: user_payout_accounts -> subsite_payout_accounts).
+	var curUser *service.SubsitePayoutAccount
+	if ownerUserID > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO user_payout_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`,
+			ownerUserID,
+		); err != nil {
+			return nil, err
+		}
+		curUser, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+			userPayoutAccountMetaSelectCols+` WHERE user_id = $1 FOR UPDATE`,
+			ownerUserID,
+		))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// L5b: Ensure & lock legacy subsite_payout_accounts for dual-write parity.
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_payout_accounts (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
 		subsiteID,
 	); err != nil {
 		return nil, err
 	}
-
-	cur, err := scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+	curSub, err := scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
 		subsitePayoutAccountMetaSelectCols+` WHERE subsite_id = $1 FOR UPDATE`,
 		subsiteID,
 	))
 	if err != nil {
 		return nil, err
+	}
+
+	cur := curSub
+	if curUser != nil && (curUser.LastVerifiedAt != nil || curUser.USDTAddress != "" || curUser.AlipayAccountName != "" || curUser.AlipayQRSHA256 != "") {
+		cur = curUser
 	}
 
 	usdtNetwork := cur.USDTNetwork
@@ -251,8 +356,60 @@ func (r *subsiteRepository) UpsertPayoutAccount(ctx context.Context, subsiteID i
 	}
 
 	var updated *service.SubsitePayoutAccount
+	if ownerUserID > 0 {
+		if patch.ClearAlipayQR {
+			updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+				`UPDATE user_payout_accounts
+				    SET usdt_network = $1,
+				        usdt_address = $2,
+				        usdt_label = $3,
+				        alipay_account_name = $4,
+				        alipay_qr_data = NULL,
+				        alipay_qr_mime = '',
+				        alipay_qr_sha256 = '',
+				        alipay_qr_size_bytes = 0,
+				        alipay_qr_width = 0,
+				        alipay_qr_height = 0,
+				        alipay_qr_updated_at = NULL,
+				        last_verified_method = $5,
+				        last_verified_at = $6,
+				        updated_at = NOW()
+				  WHERE user_id = $7
+				  RETURNING user_id, usdt_network, usdt_address, usdt_label,
+				            alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+				            alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+				            alipay_qr_updated_at, last_verified_method, last_verified_at,
+				            created_at, updated_at`,
+				usdtNetwork, usdtAddress, usdtLabel, alipayName, patch.VerifiedMethod, verifiedAt, ownerUserID,
+			))
+		} else {
+			updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+				`UPDATE user_payout_accounts
+				    SET usdt_network = $1,
+				        usdt_address = $2,
+				        usdt_label = $3,
+				        alipay_account_name = $4,
+				        last_verified_method = $5,
+				        last_verified_at = $6,
+				        updated_at = NOW()
+				  WHERE user_id = $7
+				  RETURNING user_id, usdt_network, usdt_address, usdt_label,
+				            alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+				            alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+				            alipay_qr_updated_at, last_verified_method, last_verified_at,
+				            created_at, updated_at`,
+				usdtNetwork, usdtAddress, usdtLabel, alipayName, patch.VerifiedMethod, verifiedAt, ownerUserID,
+			))
+		}
+		if err != nil {
+			return nil, err
+		}
+		updated.SubsiteID = subsiteID
+	}
+
+	var updatedSub *service.SubsitePayoutAccount
 	if patch.ClearAlipayQR {
-		updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+		updatedSub, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
 			`UPDATE subsite_payout_accounts
 			    SET usdt_network = $1,
 			        usdt_address = $2,
@@ -277,7 +434,7 @@ func (r *subsiteRepository) UpsertPayoutAccount(ctx context.Context, subsiteID i
 			usdtNetwork, usdtAddress, usdtLabel, alipayName, patch.VerifiedMethod, verifiedAt, subsiteID,
 		))
 	} else {
-		updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+		updatedSub, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
 			`UPDATE subsite_payout_accounts
 			    SET usdt_network = $1,
 			        usdt_address = $2,
@@ -298,6 +455,9 @@ func (r *subsiteRepository) UpsertPayoutAccount(ctx context.Context, subsiteID i
 	if err != nil {
 		return nil, err
 	}
+	if updated == nil {
+		updated = updatedSub
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -308,11 +468,72 @@ func (r *subsiteRepository) UpsertPayoutAlipayQR(ctx context.Context, subsiteID 
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var ownerUserID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT owner_user_id FROM subsites WHERE id = $1 FOR SHARE`,
+		subsiteID,
+	).Scan(&ownerUserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteNotFound
+		}
+		return nil, err
+	}
+
 	verifiedAt := update.VerifiedAt
 	if verifiedAt.IsZero() {
 		verifiedAt = r.now().UTC()
 	}
-	acc, err := scanSubsitePayoutAccountRow(r.db.QueryRowContext(ctx,
+
+	var userAcc *service.SubsitePayoutAccount
+	if ownerUserID > 0 {
+		userAcc, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+			`INSERT INTO user_payout_accounts (
+				user_id, alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
+				alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, alipay_qr_updated_at,
+				last_verified_method, last_verified_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10)
+			ON CONFLICT (user_id) DO UPDATE SET
+				alipay_account_name = CASE WHEN $11 THEN EXCLUDED.alipay_account_name ELSE user_payout_accounts.alipay_account_name END,
+				alipay_qr_data = EXCLUDED.alipay_qr_data,
+				alipay_qr_mime = EXCLUDED.alipay_qr_mime,
+				alipay_qr_sha256 = EXCLUDED.alipay_qr_sha256,
+				alipay_qr_size_bytes = EXCLUDED.alipay_qr_size_bytes,
+				alipay_qr_width = EXCLUDED.alipay_qr_width,
+				alipay_qr_height = EXCLUDED.alipay_qr_height,
+				alipay_qr_updated_at = NOW(),
+				last_verified_method = EXCLUDED.last_verified_method,
+				last_verified_at = EXCLUDED.last_verified_at,
+				updated_at = NOW()
+			RETURNING user_id, usdt_network, usdt_address, usdt_label,
+			          alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+			          alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+			          alipay_qr_updated_at, last_verified_method, last_verified_at,
+			          created_at, updated_at`,
+			ownerUserID,
+			update.AlipayAccountName,
+			update.QR.Data,
+			update.QR.MIME,
+			update.QR.SHA256,
+			update.QR.SizeBytes,
+			update.QR.Width,
+			update.QR.Height,
+			update.VerifiedMethod,
+			verifiedAt,
+			update.SetAlipayName,
+		))
+		if err != nil {
+			return nil, err
+		}
+		userAcc.SubsiteID = subsiteID
+	}
+
+	subAcc, err := scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
 		`INSERT INTO subsite_payout_accounts (
 			subsite_id, alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
 			alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, alipay_qr_updated_at,
@@ -350,7 +571,13 @@ func (r *subsiteRepository) UpsertPayoutAlipayQR(ctx context.Context, subsiteID 
 	if err != nil {
 		return nil, err
 	}
-	return acc, nil
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if userAcc != nil {
+		return userAcc, nil
+	}
+	return subAcc, nil
 }
 
 func getWithdrawalByIDTx(ctx context.Context, tx *sql.Tx, withdrawalID int64) (*service.SubsiteWithdrawalRequest, error) {
@@ -515,27 +742,43 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 		return nil, service.ErrSubsiteInsufficientBalance
 	}
 
-	// Lock 3b: subsite_payout_accounts FOR SHARE (anti-TOCTOU immutable snapshot)
+	// Lock 3b: user_payout_accounts FOR SHARE (fallback subsite_payout_accounts FOR SHARE) for anti-TOCTOU immutable snapshot.
 	var usdtNet, usdtAddr, usdtLabel, alipayName, alipayMIME, alipaySHA string
 	var alipayQRData []byte
 	var alipayQRSize, alipayQRW, alipayQRH int
-	if err := tx.QueryRowContext(ctx,
+	payoutErr := tx.QueryRowContext(ctx,
 		`SELECT usdt_network, usdt_address, usdt_label,
 		        alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
 		        alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height
-		   FROM subsite_payout_accounts
-		  WHERE subsite_id = $1
+		   FROM user_payout_accounts
+		  WHERE user_id = $1
 		    FOR SHARE`,
-		input.SubsiteID,
+		ownerUserID,
 	).Scan(
 		&usdtNet, &usdtAddr, &usdtLabel,
 		&alipayName, &alipayQRData, &alipayMIME, &alipaySHA,
 		&alipayQRSize, &alipayQRW, &alipayQRH,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	)
+	if errors.Is(payoutErr, sql.ErrNoRows) {
+		payoutErr = tx.QueryRowContext(ctx,
+			`SELECT usdt_network, usdt_address, usdt_label,
+			        alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
+			        alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height
+			   FROM subsite_payout_accounts
+			  WHERE subsite_id = $1
+			    FOR SHARE`,
+			input.SubsiteID,
+		).Scan(
+			&usdtNet, &usdtAddr, &usdtLabel,
+			&alipayName, &alipayQRData, &alipayMIME, &alipaySHA,
+			&alipayQRSize, &alipayQRW, &alipayQRH,
+		)
+	}
+	if payoutErr != nil {
+		if errors.Is(payoutErr, sql.ErrNoRows) {
 			return nil, service.ErrSubsitePayoutMethodNotConfigured
 		}
-		return nil, err
+		return nil, payoutErr
 	}
 
 	var snapUSDTNet, snapUSDTAddr, snapUSDTLabel string
@@ -867,16 +1110,21 @@ func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	defer func() { _ = tx.Rollback() }()
 
 	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
-	var subsiteID int64
+	// Uses sql.NullInt64 for blue-green safety once source_type='affiliate' rows exist.
+	var subsiteIDNull sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
 		withdrawalID,
-	).Scan(&subsiteID); err != nil {
+	).Scan(&subsiteIDNull); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
+	if !subsiteIDNull.Valid || subsiteIDNull.Int64 <= 0 {
+		return nil, service.ErrSubsiteWithdrawalNotFound
+	}
+	subsiteID := subsiteIDNull.Int64
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
@@ -988,16 +1236,21 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 	defer func() { _ = tx.Rollback() }()
 
 	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
-	var subsiteID int64
+	// Uses sql.NullInt64 for blue-green safety once source_type='affiliate' rows exist.
+	var subsiteIDNull sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
 		withdrawalID,
-	).Scan(&subsiteID); err != nil {
+	).Scan(&subsiteIDNull); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
+	if !subsiteIDNull.Valid || subsiteIDNull.Int64 <= 0 {
+		return nil, service.ErrSubsiteWithdrawalNotFound
+	}
+	subsiteID := subsiteIDNull.Int64
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
@@ -1127,6 +1380,11 @@ func (r *subsiteRepository) ListWithdrawalRequests(
 	} else if filter.SubsiteID != nil && *filter.SubsiteID > 0 {
 		args = append(args, *filter.SubsiteID)
 		where = append(where, fmt.Sprintf("w.subsite_id = $%d", len(args)))
+	}
+
+	if sourceType := strings.ToLower(strings.TrimSpace(filter.SourceType)); sourceType != "" {
+		args = append(args, sourceType)
+		where = append(where, fmt.Sprintf("COALESCE(w.source_type, 'subsite') = $%d", len(args)))
 	}
 
 	if status := strings.ToLower(strings.TrimSpace(filter.Status)); status != "" {

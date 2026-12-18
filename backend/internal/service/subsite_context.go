@@ -54,23 +54,35 @@ const (
 	SubsiteMaxRateMultiplier   = 1000.0
 	subsiteMaxDBRateMultiplier = 999999.0
 
-	SubsiteLedgerSourceUsage                = "usage"
-	SubsiteLedgerSourceMedia                = "media"
-	SubsiteLedgerSourceBatchImage           = "batch_image"
-	SubsiteLedgerSourceVideo                = "video"
-	SubsiteLedgerSourceWS                   = "ws"
-	SubsiteLedgerSourceTool                 = "tool"
-	SubsiteLedgerSourceRefundReversal       = "refund_reversal"
-	SubsiteLedgerSourceThaw                 = "thaw"
-	SubsiteLedgerSourceTransferToBalance    = "transfer_to_balance"
-	SubsiteLedgerSourceRedeemCodeIssue      = "redeem_code_issue"
-	SubsiteLedgerSourceRedeemCodeRevoke     = "redeem_code_revoke"
-	SubsiteLedgerSourceSubUserTransfer      = "sub_user_transfer"
-	SubsiteLedgerSourceAdminAdjust          = "admin_adjust"
-	SubsiteLedgerSourceInviteRebateExcess   = "invite_rebate_excess"
-	SubsiteLedgerSourceInviteRebateReversal = "invite_rebate_reversal"
-	SubsiteLedgerSourceWithdrawalRequest    = "withdrawal_request"
-	SubsiteLedgerSourceWithdrawalRefund     = "withdrawal_refund"
+	SubsiteLedgerSourceUsage                   = "usage"
+	SubsiteLedgerSourceMedia                   = "media"
+	SubsiteLedgerSourceBatchImage              = "batch_image"
+	SubsiteLedgerSourceVideo                   = "video"
+	SubsiteLedgerSourceWS                      = "ws"
+	SubsiteLedgerSourceTool                    = "tool"
+	SubsiteLedgerSourceRefundReversal          = "refund_reversal"
+	SubsiteLedgerSourceThaw                    = "thaw"
+	SubsiteLedgerSourceTransferToBalance       = "transfer_to_balance"
+	SubsiteLedgerSourceRedeemCodeIssue         = "redeem_code_issue"
+	SubsiteLedgerSourceRedeemCodeRevoke        = "redeem_code_revoke"
+	SubsiteLedgerSourceSubUserTransfer         = "sub_user_transfer"
+	SubsiteLedgerSourceAdminAdjust             = "admin_adjust"
+	SubsiteLedgerSourceInviteRebateExcess      = "invite_rebate_excess"
+	SubsiteLedgerSourceInviteRebateReversal    = "invite_rebate_reversal"
+	SubsiteLedgerSourceWithdrawalRequest       = "withdrawal_request"
+	SubsiteLedgerSourceWithdrawalRefund        = "withdrawal_refund"
+	SubsiteLedgerSourceMainSiteInviteRebate    = "main_site_invite_rebate"
+	SubsiteLedgerSourceSubsiteInviteRebate     = "subsite_invite_rebate"
+	SubsiteLedgerSourceAffiliateWalletMerge    = "affiliate_wallet_merge"
+	SubsiteLedgerSourceAffiliateRebateReversal = "affiliate_rebate_reversal"
+
+	// SubsiteCommissionFundingScopeAffiliate tags affiliate-rebate rows written
+	// into subsite_commission_ledger so usage-spread clawbacks (personal/team)
+	// can never misattribute or reverse invite rebates.
+	SubsiteCommissionFundingScopeAffiliate = "affiliate"
+
+	SubsiteWithdrawalSourceSubsite   = "subsite"
+	SubsiteWithdrawalSourceAffiliate = "affiliate"
 
 	SubsitePayoutMethodUSDT   = "usdt"
 	SubsitePayoutMethodAlipay = "alipay"

@@ -626,12 +626,14 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 
 	const maxOnlineClawbackInviterLockRetries = 3
 	var extraInviterIDs []int64
+	var extraSubsiteIDs []int64
 	for attempt := 0; attempt <= maxOnlineClawbackInviterLockRetries; attempt++ {
-		res, err := r.clawbackUserBalanceAtomicAttempt(ctx, input, normalizedReqAmt, extraInviterIDs)
+		res, err := r.clawbackUserBalanceAtomicAttempt(ctx, input, normalizedReqAmt, extraInviterIDs, extraSubsiteIDs)
 		var missingLock errOnlineClawbackMissingInviterLock
 		if err != nil && errors.As(err, &missingLock) {
 			if attempt < maxOnlineClawbackInviterLockRetries {
 				extraInviterIDs = uniqueSortedPositiveIDs(append(extraInviterIDs, missingLock.inviterIDs...)...)
+				extraSubsiteIDs = uniqueSortedPositiveIDs(append(extraSubsiteIDs, missingLock.subsiteIDs...)...)
 				continue
 			}
 			return nil, service.ErrServiceUnavailable
@@ -646,6 +648,7 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 	input service.SubsiteBalanceClawbackAtomicInput,
 	normalizedReqAmt decimal.Decimal,
 	extraInviterIDs []int64,
+	extraSubsiteIDs []int64,
 ) (*service.SubsiteBalanceClawbackResult, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -659,16 +662,17 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 	}
 
 	var discoveredInviterIDs []int64
+	var discoveredWalletSubsiteIDs []int64
 	if allowOnline {
-		discoveredInviterIDs, err = discoverOnlineOrderInviterIDs(ctx, tx, input.SubsiteID, input.TargetUserID)
+		discoveredInviterIDs, discoveredWalletSubsiteIDs, err = discoverOnlineOrderInviterIDs(ctx, tx, input.SubsiteID, input.TargetUserID)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	// Advisory lock FIRST: serialize with concurrent AccrueSubsiteOwnerOfflineRebate
+	// L0 Advisory lock FIRST: serialize with concurrent AccrueSubsiteOwnerOfflineRebate
 	// even if the owner has no user_affiliates row yet (canonical order:
-	// advisory_lock(owner) -> user_affiliates(ASC) -> subsite_wallets -> users(ASC) -> payment_orders(ASC)).
+	// L0 advisory(owner) -> L1 subsites(SHARE) -> L2 user_affiliates(ASC) -> L3 frozen affiliate SCL(ASC) -> L4 subsite_wallets(ASC) -> L6 users(ASC) -> L7 payment_orders(ASC)).
 	if _, err := tx.ExecContext(ctx, subsiteOwnerOfflineRebateAdvisoryLockSQL, input.OwnerUserID); err != nil {
 		return nil, err
 	}
@@ -682,9 +686,41 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		}
 	}
 
-	// Lock 0: user_affiliates FOR UPDATE BEFORE subsite_wallets & users
-	// to strictly obey canonical lock order (user_affiliates -> subsite_wallets -> users)
-	// and serialize with affiliate accruals, thaws, transfers, and order reversals.
+	// L1: subsites FOR SHARE BEFORE L2 user_affiliates.
+	var (
+		ownerActiveSubsiteID      int64
+		prelockedOwnerSubsites    = make(map[int64]int64)
+		prelockedWalletSubsiteIDs = make(map[int64]bool)
+		allSubsiteIDs             []int64
+	)
+	if !allowOnline {
+		oSubID, _, oHasSub, oSubErr := resolveOwnerActiveSubsiteTx(ctx, tx, input.OwnerUserID)
+		if oSubErr != nil {
+			return nil, oSubErr
+		}
+		if oHasSub && oSubID > 0 {
+			ownerActiveSubsiteID = oSubID
+			prelockedOwnerSubsites[input.OwnerUserID] = oSubID
+		}
+		allSubsiteIDs = uniqueSortedPositiveIDs(input.SubsiteID, ownerActiveSubsiteID)
+	} else {
+		affIDsForSub := uniqueSortedPositiveIDs(append(append([]int64{input.OwnerUserID}, discoveredInviterIDs...), extraInviterIDs...)...)
+		ownerSubMap, ownerSubIDs, oSubErr := lockActiveSubsitesByOwnerIDsTx(ctx, tx, affIDsForSub)
+		if oSubErr != nil {
+			return nil, oSubErr
+		}
+		prelockedOwnerSubsites = ownerSubMap
+		ownerActiveSubsiteID = ownerSubMap[input.OwnerUserID]
+		combinedSubsites := make([]int64, 0, 1+len(ownerSubIDs)+len(discoveredWalletSubsiteIDs)+len(extraSubsiteIDs))
+		combinedSubsites = append(combinedSubsites, input.SubsiteID)
+		combinedSubsites = append(combinedSubsites, ownerSubIDs...)
+		combinedSubsites = append(combinedSubsites, discoveredWalletSubsiteIDs...)
+		combinedSubsites = append(combinedSubsites, extraSubsiteIDs...)
+		allSubsiteIDs = uniqueSortedPositiveIDs(combinedSubsites...)
+	}
+
+	// L2: user_affiliates FOR UPDATE BEFORE L3 ledger rows, L4 subsite_wallets, and L6 users
+	// to strictly obey canonical lock order and serialize with affiliate accruals, thaws, transfers, and order reversals.
 	var (
 		hasOwnerAffiliate bool
 		ownerAffAvail     float64
@@ -721,19 +757,68 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		}
 	}
 
-	// Lock 1: subsite_wallets FOR UPDATE (matches TransferFromOwnerToSubUserAtomic lock order).
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
-		input.SubsiteID,
-	); err != nil {
+	// L3: Pre-lock frozen affiliate commission ledger rows BEFORE L4 subsite_wallets
+	// so reversals inside this tx can never AB-BA deadlock with ThawDueCommissionsAtomic (L3 -> L4).
+	if err := prelockSubsiteFrozenAffiliateLedgerRowsTx(ctx, tx, allSubsiteIDs); err != nil {
 		return nil, err
 	}
+
+	// L4: subsite_wallets ASC FOR UPDATE (matches TransferFromOwnerToSubUserAtomic lock order).
 	var debtStr string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
-		input.SubsiteID,
-	).Scan(&debtStr); err != nil {
-		return nil, err
+	if len(allSubsiteIDs) <= 1 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+			input.SubsiteID,
+		); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+			input.SubsiteID,
+		).Scan(&debtStr); err != nil {
+			return nil, err
+		}
+		prelockedWalletSubsiteIDs[input.SubsiteID] = true
+	} else {
+		for _, sid := range allSubsiteIDs {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+				sid,
+			); err != nil {
+				return nil, err
+			}
+		}
+		wRows, wErr := tx.QueryContext(ctx,
+			`SELECT subsite_id, debt_balance::text FROM subsite_wallets WHERE subsite_id = ANY($1) ORDER BY subsite_id ASC FOR UPDATE`,
+			pq.Array(allSubsiteIDs),
+		)
+		if wErr != nil {
+			return nil, wErr
+		}
+		foundPrimary := false
+		for wRows.Next() {
+			var sid int64
+			var dRaw string
+			if scanErr := wRows.Scan(&sid, &dRaw); scanErr != nil {
+				_ = wRows.Close()
+				return nil, scanErr
+			}
+			prelockedWalletSubsiteIDs[sid] = true
+			if sid == input.SubsiteID {
+				debtStr = dRaw
+				foundPrimary = true
+			}
+		}
+		if rErr := wRows.Err(); rErr != nil {
+			_ = wRows.Close()
+			return nil, rErr
+		}
+		if closeErr := wRows.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+		if !foundPrimary {
+			return nil, fmt.Errorf("subsite wallet %d not found", input.SubsiteID)
+		}
 	}
 	debtBalance := subsiteTrunc8(subsiteParseDecimal(debtStr))
 	if debtBalance.IsNegative() {
@@ -1077,7 +1162,7 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 	if hasOwnerAffiliate && tier1aTake.GreaterThan(decimal.Zero) {
 		revAmt, revBalDed, revErr := reverseSubsiteOwnerOfflineRebatesTx(
 			ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID,
-			tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory,
+			tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory, ownerActiveSubsiteID,
 		)
 		if revErr != nil {
 			return nil, revErr
@@ -1092,6 +1177,7 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		onlineRevAmt, onlineRevBalDed, deltas, allocErr := applyOnlineClawbackAllocationsTx(
 			ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID, clawbackID,
 			tier1bTake, onlineSources, prelockedAffIDs, prelockedUserIDs,
+			prelockedOwnerSubsites, prelockedWalletSubsiteIDs,
 		)
 		if allocErr != nil {
 			return nil, allocErr
@@ -1194,12 +1280,14 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 
 	const maxOnlineClawbackInviterLockRetries = 3
 	var extraInviterIDs []int64
+	var extraSubsiteIDs []int64
 	for attempt := 0; attempt <= maxOnlineClawbackInviterLockRetries; attempt++ {
-		res, err := r.disableSubsiteUserAndReclaimAtomicAttempt(ctx, input, extraInviterIDs)
+		res, err := r.disableSubsiteUserAndReclaimAtomicAttempt(ctx, input, extraInviterIDs, extraSubsiteIDs)
 		var missingLock errOnlineClawbackMissingInviterLock
 		if err != nil && errors.As(err, &missingLock) {
 			if attempt < maxOnlineClawbackInviterLockRetries {
 				extraInviterIDs = uniqueSortedPositiveIDs(append(extraInviterIDs, missingLock.inviterIDs...)...)
+				extraSubsiteIDs = uniqueSortedPositiveIDs(append(extraSubsiteIDs, missingLock.subsiteIDs...)...)
 				continue
 			}
 			return nil, service.ErrServiceUnavailable
@@ -1213,6 +1301,7 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 	ctx context.Context,
 	input service.SubsiteDisableAndReclaimAtomicInput,
 	extraInviterIDs []int64,
+	extraSubsiteIDs []int64,
 ) (*service.SubsiteDisableAndReclaimResult, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1224,28 +1313,33 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 	// reclaims Tier 1a (owner transfers / subsite redeem codes) only.
 	allowOnline := false
 	var discoveredInviterIDs []int64
+	var discoveredWalletSubsiteIDs []int64
 	if input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
 		allowOnline, err = querySubsiteAllowOnlineClawback(ctx, tx, input.SubsiteID)
 		if err != nil {
 			return nil, err
 		}
 		if allowOnline {
-			discoveredInviterIDs, err = discoverOnlineOrderInviterIDs(ctx, tx, input.SubsiteID, input.TargetUserID)
+			discoveredInviterIDs, discoveredWalletSubsiteIDs, err = discoverOnlineOrderInviterIDs(ctx, tx, input.SubsiteID, input.TargetUserID)
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	// Advisory lock + Lock 0: serialize with concurrent AccrueSubsiteOwnerOfflineRebate
-	// and lock user_affiliates(ASC) BEFORE subsite_wallets & users when reclaiming main balance.
+	// L0 advisory + L1 subsites(SHARE) + L2 user_affiliates(ASC) + L3 frozen affiliate SCL(ASC)
+	// BEFORE L4 subsite_wallets(ASC) & L6 users(ASC) when reclaiming main balance.
 	var (
-		hasOwnerAffiliate bool
-		ownerAffAvail     float64
-		ownerAffFrozen    float64
-		ownerAffHistory   float64
-		prelockedAffIDs   = make(map[int64]bool)
-		prelockedUserIDs  = make(map[int64]bool)
+		hasOwnerAffiliate         bool
+		ownerAffAvail             float64
+		ownerAffFrozen            float64
+		ownerAffHistory           float64
+		ownerActiveSubsiteID      int64
+		prelockedAffIDs           = make(map[int64]bool)
+		prelockedUserIDs          = make(map[int64]bool)
+		prelockedOwnerSubsites    = make(map[int64]int64)
+		prelockedWalletSubsiteIDs = make(map[int64]bool)
+		allSubsiteIDs             = []int64{input.SubsiteID}
 	)
 	if input.ReclaimMode == service.SubsiteDisableReclaimModeOwnerFunded || input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
 		if _, err := tx.ExecContext(ctx, subsiteOwnerOfflineRebateAdvisoryLockSQL, input.OwnerUserID); err != nil {
@@ -1256,6 +1350,31 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 			if err != nil {
 				return nil, err
 			}
+		}
+		if !allowOnline {
+			oSubID, _, oHasSub, oSubErr := resolveOwnerActiveSubsiteTx(ctx, tx, input.OwnerUserID)
+			if oSubErr != nil {
+				return nil, oSubErr
+			}
+			if oHasSub && oSubID > 0 {
+				ownerActiveSubsiteID = oSubID
+				prelockedOwnerSubsites[input.OwnerUserID] = oSubID
+			}
+			allSubsiteIDs = uniqueSortedPositiveIDs(input.SubsiteID, ownerActiveSubsiteID)
+		} else {
+			affIDsForSub := uniqueSortedPositiveIDs(append(append([]int64{input.OwnerUserID}, discoveredInviterIDs...), extraInviterIDs...)...)
+			ownerSubMap, ownerSubIDs, oSubErr := lockActiveSubsitesByOwnerIDsTx(ctx, tx, affIDsForSub)
+			if oSubErr != nil {
+				return nil, oSubErr
+			}
+			prelockedOwnerSubsites = ownerSubMap
+			ownerActiveSubsiteID = ownerSubMap[input.OwnerUserID]
+			combinedSubsites := make([]int64, 0, 1+len(ownerSubIDs)+len(discoveredWalletSubsiteIDs)+len(extraSubsiteIDs))
+			combinedSubsites = append(combinedSubsites, input.SubsiteID)
+			combinedSubsites = append(combinedSubsites, ownerSubIDs...)
+			combinedSubsites = append(combinedSubsites, discoveredWalletSubsiteIDs...)
+			combinedSubsites = append(combinedSubsites, extraSubsiteIDs...)
+			allSubsiteIDs = uniqueSortedPositiveIDs(combinedSubsites...)
 		}
 		if !allowOnline {
 			affLockErr := tx.QueryRowContext(ctx,
@@ -1284,21 +1403,67 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 				ownerAffHistory = snap.history
 			}
 		}
+		if err := prelockSubsiteFrozenAffiliateLedgerRowsTx(ctx, tx, allSubsiteIDs); err != nil {
+			return nil, err
+		}
 	}
 
-	// Lock 1: subsite_wallets FOR UPDATE.
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
-		input.SubsiteID,
-	); err != nil {
-		return nil, err
-	}
+	// L4: subsite_wallets ASC FOR UPDATE.
 	var debtStr string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
-		input.SubsiteID,
-	).Scan(&debtStr); err != nil {
-		return nil, err
+	if len(allSubsiteIDs) <= 1 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+			input.SubsiteID,
+		); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+			input.SubsiteID,
+		).Scan(&debtStr); err != nil {
+			return nil, err
+		}
+		prelockedWalletSubsiteIDs[input.SubsiteID] = true
+	} else {
+		for _, sid := range allSubsiteIDs {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+				sid,
+			); err != nil {
+				return nil, err
+			}
+		}
+		wRows, wErr := tx.QueryContext(ctx,
+			`SELECT subsite_id, debt_balance::text FROM subsite_wallets WHERE subsite_id = ANY($1) ORDER BY subsite_id ASC FOR UPDATE`,
+			pq.Array(allSubsiteIDs),
+		)
+		if wErr != nil {
+			return nil, wErr
+		}
+		foundPrimary := false
+		for wRows.Next() {
+			var sid int64
+			var dRaw string
+			if scanErr := wRows.Scan(&sid, &dRaw); scanErr != nil {
+				_ = wRows.Close()
+				return nil, scanErr
+			}
+			prelockedWalletSubsiteIDs[sid] = true
+			if sid == input.SubsiteID {
+				debtStr = dRaw
+				foundPrimary = true
+			}
+		}
+		if rErr := wRows.Err(); rErr != nil {
+			_ = wRows.Close()
+			return nil, rErr
+		}
+		if closeErr := wRows.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+		if !foundPrimary {
+			return nil, fmt.Errorf("subsite wallet %d not found", input.SubsiteID)
+		}
 	}
 	debtBalance := subsiteTrunc8(subsiteParseDecimal(debtStr))
 	if debtBalance.IsNegative() {
@@ -1654,7 +1819,7 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 			if hasOwnerAffiliate && tier1aTake.GreaterThan(decimal.Zero) {
 				revAmt, revBalDed, revErr := reverseSubsiteOwnerOfflineRebatesTx(
 					ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID,
-					tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory,
+					tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory, ownerActiveSubsiteID,
 				)
 				if revErr != nil {
 					return nil, revErr
@@ -1667,6 +1832,7 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 				onlineRevAmt, onlineRevBalDed, deltas, allocErr := applyOnlineClawbackAllocationsTx(
 					ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID, balClawbackID,
 					tier1bTake, onlineSources, prelockedAffIDs, prelockedUserIDs,
+					prelockedOwnerSubsites, prelockedWalletSubsiteIDs,
 				)
 				if allocErr != nil {
 					return nil, allocErr
