@@ -51,7 +51,7 @@ func TestAffiliateRepo_AccrueAdminBalanceRebate_IdempotentAndSubsiteSplit(t *tes
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
 			WithArgs(pq.Array([]string{"admin_balance:501"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9001), "admin_balance:501", `{"status":"reserved"}`))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -182,7 +182,7 @@ func TestAffiliateRepo_AccrueAdminBalanceRebate_IdempotentAndSubsiteSplit(t *tes
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).
 				AddRow(int64(9006), "admin_balance:506", `{"status":"reserved"}`).
 				AddRow(int64(9000), "admin_balance:500", priorDetail))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -262,7 +262,7 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs\s+WHERE order_id = ANY\(\$1\)\s+AND action = \$2`).
 			WithArgs(pq.Array([]string{"admin_balance:501"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9001), "admin_balance:501", origDetail))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -345,7 +345,7 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
 			WithArgs(pq.Array([]string{"admin_balance:510"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9010), "admin_balance:510", origDetail))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -462,7 +462,7 @@ func TestAffiliateRepo_ReverseAdminBalanceRebateDetailed_ProportionalWaterfallCa
 		mock.ExpectQuery(`(?s)SELECT id, order_id, detail\s+FROM payment_audit_logs`).
 			WithArgs(pq.Array([]string{"admin_balance:ledger:7099"}), service.AdminBalanceRebateAuditActionApplied).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9099), "admin_balance:ledger:7099", legacyDetail))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -633,7 +633,7 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 		mock.ExpectQuery(`SELECT inviter_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -715,7 +715,7 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 		mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"already"}).AddRow("500.00000000"))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -796,7 +796,7 @@ func TestAffiliateRepo_Path2_OwnerAdminAdd500ThenSubtract300_EndToEndMath(t *tes
 		mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"already"}).AddRow("500.00000000"))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -931,7 +931,7 @@ func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundPendingFailedAndReques
 	mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"already"}).AddRow("700.00000000"))
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).

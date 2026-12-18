@@ -3721,8 +3721,6 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	}
 	defer s.subsiteService.InvalidateCaches(ctx)
 	s.invalidateAuthCache(ctx, owner.ID)
-	// Tx2 (independent of Tx1): auto-merge owner's residual affiliate wallet into subsite_wallets.
-	s.mergeOwnerAffiliateWalletBestEffort(ctx, owner.ID)
 
 	if initialDom != "" {
 		dom, domErr := s.subsiteService.AddDomain(ctx, sub.ID, initialDom)
@@ -3731,6 +3729,8 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		}
 		_ = repo.SetPrimaryDomain(ctx, sub.ID, dom.ID)
 	}
+	// Tx2 (independent of Tx1): auto-merge owner's residual affiliate wallet after required domain work.
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, owner.ID)
 	return s.AdminGetSubsite(ctx, sub.ID)
 }
 

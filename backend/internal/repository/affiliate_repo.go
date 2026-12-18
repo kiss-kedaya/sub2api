@@ -2623,9 +2623,9 @@ WHERE source_order_id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_unt
 		}
 
 		subsiteFrozenF, _ := subsiteRevRes.FrozenDeducted.Float64()
-		subsiteNonFrozenF := roundAffiliateQuota(math.Max(subsiteReversedFloat-subsiteFrozenF, 0))
+		subsiteAvailF, _ := subsiteRevRes.AvailDeducted.Float64()
 		detail.TotalReversed = totalReversed
-		detail.QuotaDeducted = roundAffiliateQuota(availableTake + subsiteNonFrozenF)
+		detail.QuotaDeducted = roundAffiliateQuota(availableTake + subsiteAvailF)
 		detail.FrozenDeducted = roundAffiliateQuota(frozenTake + subsiteFrozenF)
 		detail.BalanceDeducted = balanceTake
 		if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 {

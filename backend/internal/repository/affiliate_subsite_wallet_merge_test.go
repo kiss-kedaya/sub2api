@@ -12,6 +12,7 @@ import (
 	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -28,7 +29,7 @@ func TestUnifiedLedger_AccrueQuotaWithCap_ActiveAndSuspendedOwnerRouteToSubsiteW
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		// L1: subsites(SHARE) identifies active owned subsite #10
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(10), "active"))
 		// L2: user_affiliates(FOR UPDATE)
@@ -67,7 +68,7 @@ func TestUnifiedLedger_AccrueQuotaWithCap_ActiveAndSuspendedOwnerRouteToSubsiteW
 	t.Run("suspended owner with 0 freeze hours routes to subsite_wallets and offsets debt_balance first", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(10), "suspended"))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -109,7 +110,7 @@ func TestUnifiedLedger_AccrueSubsiteSplitQuotaWithCap_OwnerInviterRoutesToSubsit
 	repo, mock := newMockAffiliateRepo(t)
 	mock.ExpectBegin()
 	// L1: inviter 900 IS the owner of subsite 10
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(900)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(10), "active"))
 	// L2: user_affiliates
@@ -198,7 +199,7 @@ func TestUnifiedLedger_AccrueAdminBalanceRebate_ActiveOwnerRoutesToSubsiteWallet
 		WithArgs(pq.Array([]string{"admin_balance:801"}), service.AdminBalanceRebateAuditActionApplied).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9801), "admin_balance:801", `{"status":"reserved"}`))
 	// L1: inviter 7 owns active subsite #15
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(15), "active"))
 	// L2: user_affiliates
 	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -251,7 +252,7 @@ func TestUnifiedLedger_ReverseQuotaForOrderDetailed_CaseA_And_CaseB_CrossMerge(t
 			WithArgs(int64(9201)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
 		// L1: subsites(SHARE)
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(10), "active"))
 		// L2: user_affiliates (zero avail/frozen, history=10)
@@ -309,7 +310,7 @@ func TestUnifiedLedger_ReverseQuotaForOrderDetailed_CaseA_And_CaseB_CrossMerge(t
 		require.NoError(t, err)
 		require.InDelta(t, 10.0, detail.TotalReversed, 1e-9)
 		require.InDelta(t, 4.0, detail.FrozenDeducted, 1e-9)
-		require.InDelta(t, 6.0, detail.QuotaDeducted, 1e-9)
+		require.InDelta(t, 3.0, detail.QuotaDeducted, 1e-9)
 		require.Zero(t, detail.BalanceDeducted)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -321,7 +322,7 @@ func TestUnifiedLedger_ReverseQuotaForOrderDetailed_CaseA_And_CaseB_CrossMerge(t
 			WithArgs(int64(9202)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
 		// Inviter 7 now owns active subsite 10 (funds were merged into subsite_wallets)
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(10), "active"))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -400,7 +401,7 @@ func TestUnifiedLedger_ReverseAdminBalanceRebateDetailed_SubsiteWalletRouted(t *
 		WithArgs(pq.Array([]string{"admin_balance:850"}), service.AdminBalanceRebateAuditActionApplied).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "detail"}).AddRow(int64(9850), "admin_balance:850", string(origBytes)))
 	// L1: inviter 7 owns active subsite 15
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(15), "active"))
 	// L2: user_affiliates
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
@@ -483,9 +484,9 @@ func TestUnifiedLedger_OnlineClawback_R5_SubsiteWalletRoutedAndPrelocked(t *test
 		WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT allow_online_balance_clawback FROM subsites WHERE id = $1`)).
 		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow"}).AddRow(true))
-	mock.ExpectQuery(`(?s)SELECT id, owner_user_id\s+FROM subsites\s+WHERE owner_user_id = ANY\(\$1\)`).
+	mock.ExpectQuery(`(?s)SELECT id, owner_user_id, status\s+FROM subsites\s+WHERE owner_user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]int64{10, 55})).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "owner_user_id"}).AddRow(int64(7), int64(10)).AddRow(int64(20), int64(55)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "owner_user_id", "status"}).AddRow(int64(7), int64(10), "active").AddRow(int64(20), int64(55), "active"))
 	mock.ExpectQuery(`(?s)FROM user_affiliates\s+WHERE user_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]int64{10, 55})).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "q", "f", "h"}).AddRow(int64(55), 0.0, 0.0, 3.0))
@@ -600,7 +601,7 @@ func TestUnifiedLedger_MergeOwnerAffiliateWalletIntoSubsiteAtomic_IdempotentAndP
 		// L0 advisory -> L1 subsites(SHARE) -> L2 user_affiliates -> L3 ual -> L4 subsite_wallets
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 		mock.ExpectQuery(`SELECT aff_quota::text, aff_frozen_quota::text, aff_history_quota::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
 			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"q", "f", "h"}).AddRow("12.00000000", "9.00000000", "30.00000000"))
@@ -666,7 +667,7 @@ func TestUnifiedLedger_MergeOwnerAffiliateWalletIntoSubsiteAtomic_IdempotentAndP
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 		mock.ExpectQuery(`SELECT aff_quota::text, aff_frozen_quota::text, aff_history_quota::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
 			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"q", "f", "h"}).AddRow("0.00000000", "0.00000000", "30.00000000"))
@@ -684,7 +685,7 @@ func TestUnifiedLedger_MergeOwnerAffiliateWalletIntoSubsiteAtomic_IdempotentAndP
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 			WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 		// curAvail=0, curFrozen=15.50000000
 		mock.ExpectQuery(`SELECT aff_quota::text, aff_frozen_quota::text, aff_history_quota::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
@@ -735,7 +736,7 @@ func TestUnifiedLedger_TransferQuotaToBalance_BlockedForActiveSubsiteOwner(t *te
 	repo, mock := newMockAffiliateRepo(t)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 	mock.ExpectRollback()
@@ -1152,7 +1153,7 @@ func TestUnifiedLedger_P0_ChannelBClawbackRebateDebtArbitrageEliminated(t *testi
 		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"allow"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta(subsiteOwnerOfflineRebateAdvisoryLockSQL)).
 		WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended'\)\s+LIMIT 1\s+FOR SHARE`).
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
 		WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "active"))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"q", "f", "h"}).AddRow(0.0, 0.0, 500.0))
@@ -1337,4 +1338,22 @@ func TestUnifiedLedger_SQLGuards_WalletTargetAndSpreadSourceTypes(t *testing.T) 
 	require.Contains(t, affiliateLedgerSourceTypeExpr, "withdrawal_request")
 	require.Contains(t, affiliateUserSignedAmountExpr, "-ABS(ual.amount)")
 	require.Contains(t, affiliateUserSignedAmountExpr, "merge_to_subsite")
+}
+
+func TestUnifiedLedger_ResolveOwnerActiveSubsiteLocksPendingWithoutRouting(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	defer func() { _ = client.Close() }()
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(7), "pending"))
+	subsiteID, status, found, err := resolveOwnerActiveSubsiteTx(ctx, client, 9)
+	require.NoError(t, err)
+	require.Zero(t, subsiteID)
+	require.Equal(t, "pending", status)
+	require.False(t, found)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

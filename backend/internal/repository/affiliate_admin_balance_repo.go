@@ -1442,6 +1442,7 @@ FOR UPDATE`, pq.Array(ledgerIDs), inviterID)
 		// Step 10b: Execute subsite-wallet rebate reversals (3-tier waterfall: own frozen -> avail -> debt).
 		subsiteTotalReversed := decimal.Zero
 		subsiteFrozenDeducted := decimal.Zero
+		subsiteAvailDeducted := decimal.Zero
 		subsiteActualCashRecovered := decimal.Zero
 		for _, sid := range sortedSubsiteIDs {
 			subAmt := subsiteRebatesBySubsite[sid]
@@ -1463,6 +1464,7 @@ FOR UPDATE`, pq.Array(ledgerIDs), inviterID)
 			}
 			subsiteTotalReversed = subsiteTotalReversed.Add(subRes.TotalReversed).Truncate(8)
 			subsiteFrozenDeducted = subsiteFrozenDeducted.Add(subRes.FrozenDeducted).Truncate(8)
+			subsiteAvailDeducted = subsiteAvailDeducted.Add(subRes.AvailDeducted).Truncate(8)
 			subsiteActualCashRecovered = subsiteActualCashRecovered.Add(subRes.ActualCashRecovered).Truncate(8)
 		}
 
@@ -1758,9 +1760,18 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 			effWalletSubsiteID := p.walletSubsiteID
 			if effWalletTarget != service.AffiliateWalletTargetSubsite && remOverflow.IsPositive() && ownerActiveSubsiteID > 0 {
 				// Attribute overflow from merged affiliate rows onto subsite_wallets(ownerActiveSubsiteID).
-				overflowForRow := decimal.Min(remOverflow, p.takeRebate).Truncate(8)
-				affForRow := p.takeRebate.Sub(overflowForRow).Truncate(8)
+				originalTake := p.takeRebate
+				overflowForRow := decimal.Min(remOverflow, originalTake).Truncate(8)
+				affForRow := originalTake.Sub(overflowForRow).Truncate(8)
 				remOverflow = remOverflow.Sub(overflowForRow).Truncate(8)
+				overflowPrincipal := decimal.Zero
+				if originalTake.IsPositive() && overflowForRow.IsPositive() && p.takePrincipal.IsPositive() {
+					overflowPrincipal = p.takePrincipal.Mul(overflowForRow).Div(originalTake).Truncate(8)
+					if overflowPrincipal.GreaterThan(p.takePrincipal) {
+						overflowPrincipal = p.takePrincipal
+					}
+				}
+				affPrincipal := p.takePrincipal.Sub(overflowPrincipal).Truncate(8)
 				if affForRow.IsPositive() {
 					affKey := subsiteReversalGroupKey{inviteeSubsiteID: inviteeSid, walletTarget: service.AffiliateWalletTargetAffiliate}
 					g, ok := groupBySubsite[affKey]
@@ -1769,11 +1780,13 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 						groupBySubsite[affKey] = g
 						groupOrder = append(groupOrder, affKey)
 					}
+					g.principal = g.principal.Add(affPrincipal).Truncate(8)
 					g.rebate = g.rebate.Add(affForRow).Truncate(8)
 				}
 				effWalletTarget = service.AffiliateWalletTargetSubsite
 				effWalletSubsiteID = ownerActiveSubsiteID
 				p.takeRebate = overflowForRow
+				p.takePrincipal = overflowPrincipal
 			}
 
 			gKey := subsiteReversalGroupKey{
@@ -1951,7 +1964,7 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 
 		// Step 17: Record idempotency audit row for this admin_balance_revoke:<adjustmentID>.
 		totalFrozenReport := frozenTake.Add(subsiteFrozenDeducted).Truncate(8)
-		totalQuotaReport := availTake.Add(subsiteTotalReversed.Sub(subsiteFrozenDeducted)).Truncate(8)
+		totalQuotaReport := availTake.Add(subsiteAvailDeducted).Truncate(8)
 		if totalQuotaReport.IsNegative() {
 			totalQuotaReport = decimal.Zero
 		}
@@ -2371,6 +2384,7 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 
 		subsiteTotalReversed := decimal.Zero
 		subsiteFrozenDeducted := decimal.Zero
+		subsiteAvailDeducted := decimal.Zero
 		for _, sid := range allSubsiteIDs {
 			subRes, sErr := reverseAffiliateRebateFromSubsiteWalletTx(txCtx, txClient, affiliateSubsiteReversalInput{
 				SubsiteID:            sid,
@@ -2385,6 +2399,7 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 			}
 			subsiteTotalReversed = subsiteTotalReversed.Add(subRes.TotalReversed).Truncate(8)
 			subsiteFrozenDeducted = subsiteFrozenDeducted.Add(subRes.FrozenDeducted).Truncate(8)
+			subsiteAvailDeducted = subsiteAvailDeducted.Add(subRes.AvailDeducted).Truncate(8)
 		}
 
 		// Step 8c (L6): Execute Tier 4 users.balance deduction only if subsite is closed.
@@ -2603,7 +2618,7 @@ VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '
 
 		// Step 10: Persist idempotency audit row for admin_balance_owner_revoke:<adjustmentID>.
 		totalFrozenReport := frozenTake.Add(subsiteFrozenDeducted).Truncate(8)
-		totalQuotaReport := availTake.Add(subsiteTotalReversed.Sub(subsiteFrozenDeducted)).Truncate(8)
+		totalQuotaReport := availTake.Add(subsiteAvailDeducted).Truncate(8)
 		if totalQuotaReport.IsNegative() {
 			totalQuotaReport = decimal.Zero
 		}

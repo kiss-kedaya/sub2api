@@ -34,6 +34,10 @@ func (e errOnlineClawbackMissingInviterLock) Error() string {
 	return fmt.Sprintf("online clawback inviters %v / subsites %v were not pre-locked", e.inviterIDs, e.subsiteIDs)
 }
 
+// lockActiveSubsitesByOwnerIDsTx acquires L1 SHARE locks on owners' active,
+// suspended and pending subsite rows. Pending rows are locked to serialize
+// routing with approval/merge, but are not returned in ownerMap/subsiteIDs
+// because funds must not route to an unapproved site.
 func lockActiveSubsitesByOwnerIDsTx(ctx context.Context, tx *sql.Tx, ownerUserIDs []int64) (map[int64]int64, []int64, error) {
 	sorted := uniqueSortedPositiveIDs(ownerUserIDs...)
 	ownerMap := make(map[int64]int64, len(sorted))
@@ -41,10 +45,10 @@ func lockActiveSubsitesByOwnerIDsTx(ctx context.Context, tx *sql.Tx, ownerUserID
 		return ownerMap, nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, owner_user_id
+		SELECT id, owner_user_id, status
 		FROM subsites
 		WHERE owner_user_id = ANY($1)
-		  AND status IN ('active', 'suspended')
+		  AND status IN ('active', 'suspended', 'pending')
 		ORDER BY id ASC
 		FOR SHARE
 	`, pq.Array(sorted))
@@ -54,11 +58,12 @@ func lockActiveSubsitesByOwnerIDsTx(ctx context.Context, tx *sql.Tx, ownerUserID
 	var subsiteIDs []int64
 	for rows.Next() {
 		var sid, oid int64
-		if scanErr := rows.Scan(&sid, &oid); scanErr != nil {
+		var status string
+		if scanErr := rows.Scan(&sid, &oid, &status); scanErr != nil {
 			_ = rows.Close()
 			return nil, nil, fmt.Errorf("scan active subsite by owner id: %w", scanErr)
 		}
-		if sid > 0 && oid > 0 {
+		if sid > 0 && oid > 0 && (status == service.SubsiteStatusActive || status == service.SubsiteStatusSuspended) {
 			if _, exists := ownerMap[oid]; !exists {
 				ownerMap[oid] = sid
 			}
@@ -1426,9 +1431,9 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	}
 
 	subsiteFrozenF, _ := subsiteRevRes.FrozenDeducted.Float64()
-	subsiteNonFrozenF := roundAffiliateQuota(math.Max(subsiteReversedFloat-subsiteFrozenF, 0))
+	subsiteAvailF, _ := subsiteRevRes.AvailDeducted.Float64()
 	detail.TotalReversed = totalReversed
-	detail.QuotaDeducted = roundAffiliateQuota(availableTake + subsiteNonFrozenF)
+	detail.QuotaDeducted = roundAffiliateQuota(availableTake + subsiteAvailF)
 	detail.FrozenDeducted = roundAffiliateQuota(frozenTake + subsiteFrozenF)
 	detail.BalanceDeducted = balanceTake
 	if accruedSubsiteID.Valid && accruedSubsiteID.Int64 > 0 {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -18,11 +17,14 @@ import (
 var _ service.AffiliateSubsiteWalletMerger = (*affiliateRepository)(nil)
 
 // resolveOwnerActiveSubsiteTx acquires a Level-1 SHARE lock on the owner's
-// active or suspended subsite (if any). Callers MUST invoke this BEFORE
-// acquiring Level-2 user_affiliates or higher locks to preserve the global
-// deadlock-free DAG lock order:
+// active, suspended or pending subsite (if any). Callers MUST invoke this
+// BEFORE acquiring Level-2 user_affiliates or higher locks to preserve the
+// global deadlock-free DAG lock order:
 //
 //	L0 advisory -> L1 subsites(SHARE) -> L2 user_affiliates -> L3 ledger rows -> L4 subsite_wallets -> L5 withdrawals/payout -> L6 users -> L7 debt/orders.
+//
+// Pending rows are locked to serialize routing decisions with approval, but
+// are reported as not found so callers never route funds into an unapproved site.
 func resolveOwnerActiveSubsiteTx(ctx context.Context, q affiliateQueryExecer, ownerUserID int64) (subsiteID int64, status string, found bool, err error) {
 	if ownerUserID <= 0 {
 		return 0, "", false, nil
@@ -31,7 +33,7 @@ func resolveOwnerActiveSubsiteTx(ctx context.Context, q affiliateQueryExecer, ow
 SELECT id, status
 FROM subsites
 WHERE owner_user_id = $1
-  AND status IN ('active', 'suspended')
+  AND status IN ('active', 'suspended', 'pending')
 LIMIT 1
 FOR SHARE`, ownerUserID)
 	if err != nil {
@@ -42,7 +44,10 @@ FOR SHARE`, ownerUserID)
 			_ = rows.Close()
 			return 0, "", false, fmt.Errorf("scan owner active subsite: %w", scanErr)
 		}
-		found = subsiteID > 0
+		found = subsiteID > 0 && (status == service.SubsiteStatusActive || status == service.SubsiteStatusSuspended)
+		if !found {
+			subsiteID = 0
+		}
 	}
 	if rErr := rows.Err(); rErr != nil {
 		_ = rows.Close()
@@ -1288,13 +1293,4 @@ ORDER BY s.owner_user_id ASC`)
 		}
 	}
 	return batch, nil
-}
-
-// roundNonNegAffiliateQuota avoids tiny -0.0 float artifacts.
-func roundNonNegAffiliateQuota(v float64) float64 {
-	r := roundAffiliateQuota(v)
-	if r <= 0 || math.IsNaN(r) || math.IsInf(r, 0) {
-		return 0
-	}
-	return r
 }
