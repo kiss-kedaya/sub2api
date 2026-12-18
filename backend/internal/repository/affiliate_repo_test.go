@@ -56,6 +56,9 @@ func TestAffiliateRepository_ReverseQuotaForOrder_FullFrozenRefundClearsFrozenUn
 	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\).*FROM user_affiliate_ledger.*source_order_id = \$1 AND action = 'accrue'`).
 		WithArgs(int64(100)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 10.0, 10.0))
@@ -64,9 +67,9 @@ func TestAffiliateRepository_ReverseQuotaForOrder_FullFrozenRefundClearsFrozenUn
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 	// Lock this order's accrue rows (10.0, still frozen).
-	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\).*FROM user_affiliate_ledger.*FOR UPDATE`).
+	mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\).*FROM user_affiliate_ledger.*FOR UPDATE`).
 		WithArgs(int64(100), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(1001), 10.0, true, nil, "affiliate", nil, "0", "0"))
 	// Prior reversals = 0.
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision.*action = 'refund_reversal'`).
 		WithArgs(int64(100), int64(7)).
@@ -126,15 +129,18 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 		WithArgs(int64(200)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 10.0, 10.0))
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+	mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(2001), 10.0, true, nil, "affiliate", nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -158,15 +164,18 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 		WithArgs(int64(200)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 6.0, 6.0))
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+	mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(2001), 10.0, true, nil, "affiliate", nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(4.0, "0", "0"))
@@ -181,15 +190,18 @@ func TestAffiliateRepository_ReverseQuotaForOrder_TwoPartialRefundsAndIdempotent
 	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 		WithArgs(int64(200)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 6.0, 6.0))
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+	mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(200), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(10.0, true, nil, "0", "0"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(2001), 10.0, true, nil, "affiliate", nil, "0", "0"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(200), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(4.0, "0", "0"))
@@ -264,6 +276,9 @@ func TestAffiliateRepository_AccrueQuotaWithCap_LocksInviterAndClampsInsideTx(t 
 	orderID := int64(300)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -285,6 +300,9 @@ func TestAffiliateRepository_AccrueQuotaWithCap_LocksInviterAndClampsInsideTx(t 
 
 	// Already at cap -> no UPDATE or INSERT executed.
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -299,6 +317,9 @@ func TestAffiliateRepository_AccrueQuotaWithCap_LocksInviterAndClampsInsideTx(t 
 
 	// Sub-precision remainder (0.000000006) must round DOWN to 0, never UP above cap.
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -333,15 +354,18 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(401)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 2.0))
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(401), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(2.0, false, nil, "0", "0"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(4011), 2.0, false, nil, "affiliate", nil, "0", "0"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(401), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -377,6 +401,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(402)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		// Inviter has 1.5 in aff_quota, 0.5 in aff_frozen_quota, history 5.0; delta is 5.0 -> 3.0 must hit users.balance (0.5 -> -2.5).
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
@@ -384,9 +411,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(402), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(5.0, false, nil, "0", "0"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).AddRow(int64(4021), 5.0, false, nil, "affiliate", nil, "0", "0"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(402), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -419,16 +446,19 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(403)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 10.0))
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(403), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(10.0, false, int64(10), "5.00000000", "5.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(int64(4031), 10.0, false, int64(10), "affiliate", nil, "5.00000000", "5.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(403), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -485,6 +515,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(404)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 10.0))
@@ -493,10 +526,10 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
 		// Inviter already spent/withdrew all balance (0.0); 50% refund must debit -5.0 debt
 		// on inviter while refunding 0 to subsite owner (zero cash recovered).
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(404), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(10.0, false, int64(10), "5.00000000", "5.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(int64(4041), 10.0, false, int64(10), "affiliate", nil, "5.00000000", "5.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(404), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -542,6 +575,9 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(405)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		// Stage 1 already reversed 5.0 via negative balance debt with 0 owner refund.
 		// In Stage 2 (cumulative 100%, delta=5.0), inviter has 5.0 in aff_quota (cash recovery = 5.0).
 		// Owner must receive ONLY Stage 2's proportional 2.5 comm + 2.5 bal (not 5.0 + 5.0).
@@ -551,10 +587,10 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(405), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(10.0, false, int64(10), "5.00000000", "5.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(int64(4051), 10.0, false, int64(10), "affiliate", nil, "5.00000000", "5.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(405), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(5.0, "0.00000000", "0.00000000"))
@@ -609,16 +645,19 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(406)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(3.0, 0.0, 3.0))
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(406), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(3.0, false, int64(10), "1.50000000", "0.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(int64(4061), 3.0, false, int64(10), "affiliate", nil, "1.50000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(406), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0.00000000", "0.00000000"))
@@ -659,16 +698,19 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_ClawsBackFromUsersBala
 		mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 			WithArgs(int64(406)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(1.0, 0.0, 1.0))
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-		mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+		mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 			WithArgs(int64(406), int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-				AddRow(3.0, false, int64(10), "1.50000000", "0.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+				AddRow(int64(4061), 3.0, false, int64(10), "affiliate", nil, "1.50000000", "0.00000000"))
 		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 			WithArgs(int64(406), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(2.0, "1.00000000", "0.00000000"))

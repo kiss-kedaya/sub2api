@@ -30,12 +30,12 @@ func TestAffiliateRepository_BindInviter_AntiAbuseCyclesAndBoundary(t *testing.T
 		mock.ExpectBegin()
 		// ensureUserAffiliateWithClient(10)
 		mock.ExpectQuery(`SELECT user_id, aff_code`).WithArgs(int64(10)).
-			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "created_at", "updated_at"}).
-				AddRow(int64(10), "CODE000010", false, nil, nil, 0, 0.0, 0.0, 0.0, now, now))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "aff_pending_withdrawal", "aff_total_withdrawn", "created_at", "updated_at"}).
+				AddRow(int64(10), "CODE000010", false, nil, nil, 0, 0.0, 0.0, 0.0, 0.0, 0.0, now, now))
 		// ensureUserAffiliateWithClient(20)
 		mock.ExpectQuery(`SELECT user_id, aff_code`).WithArgs(int64(20)).
-			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "created_at", "updated_at"}).
-				AddRow(int64(20), "CODE000020", false, nil, int64(30), 0, 0.0, 0.0, 0.0, now, now))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "aff_pending_withdrawal", "aff_total_withdrawn", "created_at", "updated_at"}).
+				AddRow(int64(20), "CODE000020", false, nil, int64(30), 0, 0.0, 0.0, 0.0, 0.0, 0.0, now, now))
 		// lock invitee
 		mock.ExpectQuery(`SELECT inviter_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
@@ -64,11 +64,11 @@ func TestAffiliateRepository_BindInviter_AntiAbuseCyclesAndBoundary(t *testing.T
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT user_id, aff_code`).WithArgs(int64(11)).
-			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "created_at", "updated_at"}).
-				AddRow(int64(11), "CODE000011", false, nil, nil, 0, 0.0, 0.0, 0.0, now, now))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "aff_pending_withdrawal", "aff_total_withdrawn", "created_at", "updated_at"}).
+				AddRow(int64(11), "CODE000011", false, nil, nil, 0, 0.0, 0.0, 0.0, 0.0, 0.0, now, now))
 		mock.ExpectQuery(`SELECT user_id, aff_code`).WithArgs(int64(22)).
-			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "created_at", "updated_at"}).
-				AddRow(int64(22), "CODE000022", false, nil, nil, 0, 0.0, 0.0, 0.0, now, now))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "aff_code", "aff_code_custom", "aff_rebate_rate_percent", "inviter_id", "aff_count", "aff_quota", "aff_frozen_quota", "aff_history_quota", "aff_pending_withdrawal", "aff_total_withdrawn", "created_at", "updated_at"}).
+				AddRow(int64(22), "CODE000022", false, nil, nil, 0, 0.0, 0.0, 0.0, 0.0, 0.0, now, now))
 		mock.ExpectQuery(`SELECT inviter_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"inviter_id"}).AddRow(nil))
@@ -94,6 +94,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 	t.Run("mixed_commission_first_then_owner_balance", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -150,6 +153,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 	t.Run("insufficient_owner_funds_accrues_only_platform_and_audits", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -200,6 +206,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 	t.Run("unsettled_personal_settlements_blocks_owner_balance_overdraft", func(t *testing.T) {
 		repo, mock := newMockAffiliateRepo(t)
 		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
@@ -257,16 +266,19 @@ func TestAffiliateRepository_ReverseQuotaForOrderDetailed_SubsiteSplitRefund(t *
 	mock.ExpectQuery(`(?s)SELECT user_id, COALESCE\(source_user_id, 0\)`).
 		WithArgs(int64(601)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "source_user_id"}).AddRow(int64(7), int64(8)))
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(12.0, 0.0, 12.0))
 	mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))
-	mock.ExpectQuery(`(?s)SELECT amount::double precision, \(frozen_until IS NOT NULL\)`).
+	mock.ExpectQuery(`(?s)SELECT id, amount::double precision, \(frozen_until IS NOT NULL\)`).
 		WithArgs(int64(601), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"amount", "is_frozen", "subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
-			AddRow(12.0, false, int64(10), "5.00000000", "4.00000000"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "is_frozen", "subsite_id", "wallet_target", "wallet_subsite_id", "owner_commission_deducted", "owner_balance_deducted"}).
+			AddRow(int64(6001), 12.0, false, int64(10), "affiliate", nil, "5.00000000", "4.00000000"))
 	mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(ABS\(amount\)\), 0\)::double precision`).
 		WithArgs(int64(601), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"already_reversed", "already_comm", "already_bal"}).AddRow(0.0, "0", "0"))
@@ -379,6 +391,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_IgnoresFrozenBalance
 	orderID := int64(509)
 	repo, mock := newMockAffiliateRepo(t)
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, status\s+FROM subsites\s+WHERE owner_user_id = \$1\s+AND status IN \('active', 'suspended', 'pending'\)\s+LIMIT 1\s+FOR SHARE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
 	mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))

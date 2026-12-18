@@ -2336,6 +2336,17 @@ func (s *SubsiteService) ApproveSubsite(ctx context.Context, subsiteID, adminUse
 			return nil, fmt.Errorf("set primary domain %d on approve: %w", firstActiveID, err)
 		}
 	}
+
+	// Tx2 (independent of Tx1): merge owner's residual affiliate wallet after required domain work.
+	if aff := s.AffiliateService(); aff != nil && existing.OwnerUserID > 0 {
+		if _, mergeErr := aff.MergeOwnerAffiliateWallet(ctx, existing.OwnerUserID); mergeErr != nil {
+			slog.Warn("subsite approve: best-effort owner affiliate wallet merge failed",
+				"subsite_id", subsiteID,
+				"owner_user_id", existing.OwnerUserID,
+				"error", mergeErr,
+			)
+		}
+	}
 	return sub, nil
 }
 

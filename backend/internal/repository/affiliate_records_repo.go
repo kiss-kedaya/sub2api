@@ -81,13 +81,16 @@ LEFT JOIN LATERAL (
 
 	affiliateLedgerSourceTypeExpr = `CASE
     WHEN ual.action = 'transfer' THEN 'transfer'
+    WHEN ual.action = 'merge_to_subsite' THEN 'merge_to_subsite'
+    WHEN ual.action IN ('withdrawal_request', 'withdrawal_refund', 'withdrawal_refund_to_subsite') THEN ual.action
     WHEN ual.source_order_id IS NOT NULL THEN 'payment_order'
     WHEN sofr.source_type IN ('redeem_code', 'sub_user_transfer') THEN sofr.source_type
     ELSE 'adjustment'
 END`
 
 	affiliateLedgerStatusExpr = `CASE
-    WHEN ual.action = 'transfer' THEN 'transferred'
+    WHEN ual.action IN ('transfer', 'merge_to_subsite', 'withdrawal_request') THEN 'transferred'
+    WHEN ual.action IN ('withdrawal_refund', 'withdrawal_refund_to_subsite') THEN 'available'
     WHEN ual.action = 'refund_reversal' THEN 'reversed'
     WHEN ual.action = 'accrue' AND (
         (ual.source_order_id IS NOT NULL AND ord_rev.reversed_amount > 0 AND ord_rev.reversed_amount >= GREATEST(ual.amount, 0) - 0.00000001)
@@ -120,9 +123,9 @@ END`
 
 	// Signed ledger amount from the user's perspective:
 	//   accrue: positive (+X)
-	//   transfer: negative (-ABS(X), DB stores positive transfer amount)
+	//   transfer / merge_to_subsite / withdrawal_request: negative (-ABS(X))
 	//   refund_reversal: negative (-X, DB stores negative reversal amount)
-	affiliateUserSignedAmountExpr = `CASE WHEN ual.action = 'transfer' THEN -ABS(ual.amount) ELSE ual.amount END`
+	affiliateUserSignedAmountExpr = `CASE WHEN ual.action IN ('transfer', 'merge_to_subsite', 'withdrawal_request') THEN -ABS(ual.amount) ELSE ual.amount END`
 
 	affiliateLedgerPrincipalAmountExpr = `COALESCE(po.amount, sofr.principal_amount, adm_pal.principal_amount)`
 
@@ -181,13 +184,13 @@ LEFT JOIN (
                        FROM (
                            SELECT source_order_id, SUM(amount) AS matured_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= $2::timestamptz AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until <= $2::timestamptz AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) a
                        LEFT JOIN (
                            SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) rev ON rev.source_order_id = a.source_order_id
                    ), 0)
@@ -195,7 +198,7 @@ LEFT JOIN (
                        SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
                        FROM user_affiliate_ledger ual
                        JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
                    ), 0)
                    + COALESCE((
                        SELECT SUM(GREATEST(
@@ -213,7 +216,7 @@ LEFT JOIN (
                        JOIN payment_audit_logs pal
                          ON pal.order_id = 'aff_ledger:' || ual.id::text
                         AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
                          AND NOT EXISTS (
                              SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                          )
@@ -222,7 +225,7 @@ LEFT JOIN (
                        COALESCE((
                            SELECT SUM(ual.amount)
                            FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= $2::timestamptz AND ual.source_order_id IS NULL
                              AND NOT EXISTS (
                                  SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                              )
@@ -235,16 +238,17 @@ LEFT JOIN (
                            COALESCE((
                                SELECT SUM(ABS(amount))
                                FROM user_affiliate_ledger
-                               WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+                               WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
                                  AND NOT EXISTS (
                                      SELECT 1 FROM payment_audit_logs pal
                                      WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
                                        AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
                                  )
                            ), 0) - COALESCE((
-                               SELECT SUM(reversed_rebate)
-                               FROM subsite_owner_funding_rebates
-                               WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+                               SELECT SUM(sofr.reversed_rebate)
+                               FROM subsite_owner_funding_rebates sofr
+                               JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+                               WHERE sofr.owner_user_id = $1 AND sofr.affiliate_ledger_id IS NOT NULL AND ual_s.wallet_target = 'affiliate'
                            ), 0),
                            0
                        ),
@@ -260,13 +264,13 @@ LEFT JOIN (
                        FROM (
                            SELECT source_order_id, SUM(amount) AS locked_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until > $2::timestamptz AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until > $2::timestamptz AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) l
                        LEFT JOIN (
                            SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
                            FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NOT NULL
+                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
                            GROUP BY source_order_id
                        ) rev ON rev.source_order_id = l.source_order_id
                    ), 0)
@@ -274,7 +278,7 @@ LEFT JOIN (
                        SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
                        FROM user_affiliate_ledger ual
                        JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
                    ), 0)
                    + COALESCE((
                        SELECT SUM(GREATEST(
@@ -292,7 +296,7 @@ LEFT JOIN (
                        JOIN payment_audit_logs pal
                          ON pal.order_id = 'aff_ledger:' || ual.id::text
                         AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
                          AND NOT EXISTS (
                              SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                          )
@@ -301,7 +305,7 @@ LEFT JOIN (
                        COALESCE((
                            SELECT SUM(ual.amount)
                            FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > $2::timestamptz AND ual.source_order_id IS NULL
                              AND NOT EXISTS (
                                  SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
                              )
@@ -314,16 +318,17 @@ LEFT JOIN (
                            COALESCE((
                                SELECT SUM(ABS(amount))
                                FROM user_affiliate_ledger
-                               WHERE user_id = $1 AND action = 'refund_reversal' AND source_order_id IS NULL
+                               WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
                                  AND NOT EXISTS (
                                      SELECT 1 FROM payment_audit_logs pal
                                      WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
                                        AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
                                  )
                            ), 0) - COALESCE((
-                               SELECT SUM(reversed_rebate)
-                               FROM subsite_owner_funding_rebates
-                               WHERE owner_user_id = $1 AND affiliate_ledger_id IS NOT NULL
+                               SELECT SUM(sofr.reversed_rebate)
+                               FROM subsite_owner_funding_rebates sofr
+                               JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+                               WHERE sofr.owner_user_id = $1 AND sofr.affiliate_ledger_id IS NOT NULL AND ual_s.wallet_target = 'affiliate'
                            ), 0),
                            0
                        ),

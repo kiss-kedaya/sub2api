@@ -861,6 +861,79 @@ func TestApplyMigrationsFS_NonTransactionalMigration_PG18P0V252Indexes(t *testin
 	}
 }
 
+func TestApplyMigrationsFS_NonTransactionalMigration_UnifiedAffiliateSubsiteIndexes(t *testing.T) {
+	cases := []struct {
+		filename   string
+		indexNames []string
+	}{
+		{
+			filename:   ualWalletTargetIndexMigration,
+			indexNames: []string{ualAffiliateFrozenThawIndex},
+		},
+		{
+			filename:   sclAffiliateFrozenIndexMigration,
+			indexNames: []string{sclSubsiteAffiliateFrozenIndex},
+		},
+		{
+			filename: swrAffiliateIndexesMigration,
+			indexNames: []string{
+				swrAffiliateIdempotencyIndex,
+				swrOwnerSourceCreatedIndex,
+				swrSourceStatusCreatedIndex,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.filename, func(t *testing.T) {
+			content, err := migrations.FS.ReadFile(tc.filename)
+			require.NoError(t, err)
+
+			nonTx, err := validateMigrationExecutionMode(tc.filename, string(content))
+			require.NoError(t, err)
+			require.True(t, nonTx)
+
+			stmts := splitSQLStatements(string(content))
+			require.Len(t, stmts, len(tc.indexNames))
+
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			db.SetMaxOpenConns(1)
+
+			prepareMigrationsBootstrapExpectations(mock)
+			mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+				WithArgs(tc.filename).
+				WillReturnError(sql.ErrNoRows)
+			expectNonTransactionalTimeoutsDisabled(mock)
+			for _, idx := range tc.indexNames {
+				mock.ExpectQuery("SELECT EXISTS \\(").
+					WithArgs(idx).
+					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+				mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS " + idx).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+			for _, stmt := range stmts {
+				mock.ExpectExec(regexp.QuoteMeta(strings.TrimSpace(stmt))).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+			expectNonTransactionalTimeoutsReset(mock)
+			mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+				WithArgs(tc.filename, migrationChecksum(string(content))).
+				WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+				WithArgs(migrationsAdvisoryLockID).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+
+			err = applyMigrationsFS(context.Background(), db, fstest.MapFS{
+				tc.filename: &fstest.MapFile{Data: content},
+			})
+			require.NoError(t, err)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func expectNonTransactionalTimeoutsDisabled(mock sqlmock.Sqlmock) {
 	mock.ExpectExec("SET statement_timeout = 0").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("SET lock_timeout = 0").WillReturnResult(sqlmock.NewResult(0, 0))

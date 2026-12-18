@@ -121,6 +121,14 @@ const supportTicketsUserDayIndexMigration = "489_support_tickets_user_day_index_
 const supportTicketsUserDayIndex = "idx_support_tickets_user_creation_day"
 const usageDashboardHourlyUsersUserIDIndexMigration = "495_usage_dashboard_hourly_users_user_id_index_notx.sql"
 const usageDashboardHourlyUsersUserIDIndex = "idx_usage_dashboard_hourly_users_user_id"
+const ualWalletTargetIndexMigration = "505_ual_wallet_target_index_notx.sql"
+const ualAffiliateFrozenThawIndex = "idx_ual_affiliate_frozen_thaw"
+const sclAffiliateFrozenIndexMigration = "506_scl_affiliate_frozen_index_notx.sql"
+const sclSubsiteAffiliateFrozenIndex = "idx_scl_subsite_affiliate_frozen"
+const swrAffiliateIndexesMigration = "507_swr_affiliate_indexes_notx.sql"
+const swrAffiliateIdempotencyIndex = "idx_swr_affiliate_idempotency"
+const swrOwnerSourceCreatedIndex = "idx_swr_owner_source_created"
+const swrSourceStatusCreatedIndex = "idx_swr_source_status_created"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -635,6 +643,21 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, supportTicketsUserDayIndex)
 	case usageDashboardHourlyUsersUserIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, usageDashboardHourlyUsersUserIDIndex)
+	case ualWalletTargetIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, ualAffiliateFrozenThawIndex)
+	case sclAffiliateFrozenIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, sclSubsiteAffiliateFrozenIndex)
+	case swrAffiliateIndexesMigration:
+		for _, indexName := range []string{
+			swrAffiliateIdempotencyIndex,
+			swrOwnerSourceCreatedIndex,
+			swrSourceStatusCreatedIndex,
+		} {
+			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return nil
 	}

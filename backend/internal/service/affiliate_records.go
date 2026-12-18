@@ -11,15 +11,23 @@ import (
 )
 
 const (
-	AffiliateLedgerActionAccrue         = "accrue"
-	AffiliateLedgerActionTransfer       = "transfer"
-	AffiliateLedgerActionRefundReversal = "refund_reversal"
+	AffiliateLedgerActionAccrue                    = "accrue"
+	AffiliateLedgerActionTransfer                  = "transfer"
+	AffiliateLedgerActionRefundReversal            = "refund_reversal"
+	AffiliateLedgerActionMergeToSubsite            = "merge_to_subsite"
+	AffiliateLedgerActionWithdrawalRequest         = "withdrawal_request"
+	AffiliateLedgerActionWithdrawalRefund          = "withdrawal_refund"
+	AffiliateLedgerActionWithdrawalRefundToSubsite = "withdrawal_refund_to_subsite"
+
+	AffiliateWalletTargetAffiliate = "affiliate"
+	AffiliateWalletTargetSubsite   = "subsite"
 
 	AffiliateSourceTypePaymentOrder    = "payment_order"
 	AffiliateSourceTypeRedeemCode      = "redeem_code"
 	AffiliateSourceTypeSubUserTransfer = "sub_user_transfer"
 	AffiliateSourceTypeAdjustment      = "adjustment"
 	AffiliateSourceTypeTransfer        = "transfer"
+	AffiliateSourceTypeMergeToSubsite  = "merge_to_subsite"
 
 	AffiliateRecordStatusFrozen      = "frozen"
 	AffiliateRecordStatusAvailable   = "available"
@@ -248,7 +256,7 @@ func ValidateAffiliateRecordAction(raw string, allowTransfer bool) (string, erro
 		return "", nil
 	case AffiliateLedgerActionAccrue, AffiliateLedgerActionRefundReversal:
 		return v, nil
-	case AffiliateLedgerActionTransfer:
+	case AffiliateLedgerActionTransfer, AffiliateLedgerActionMergeToSubsite:
 		if allowTransfer {
 			return v, nil
 		}
@@ -269,7 +277,7 @@ func ValidateAffiliateRecordSourceType(raw string, allowTransfer bool) (string, 
 		AffiliateSourceTypeSubUserTransfer,
 		AffiliateSourceTypeAdjustment:
 		return v, nil
-	case AffiliateSourceTypeTransfer:
+	case AffiliateSourceTypeTransfer, AffiliateSourceTypeMergeToSubsite:
 		if allowTransfer {
 			return v, nil
 		}

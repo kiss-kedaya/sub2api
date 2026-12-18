@@ -331,11 +331,45 @@ type SubsiteOverviewResult struct {
 	SelfOperatedSummary *SubsiteSelfOperatedOverviewSummary
 }
 
+func (s *SubsiteConsoleService) mergeOwnerAffiliateWalletBestEffort(ctx context.Context, ownerUserID int64) {
+	if s == nil || ownerUserID <= 0 {
+		return
+	}
+	aff := s.affiliate()
+	if aff == nil {
+		return
+	}
+	if _, err := aff.MergeOwnerAffiliateWallet(ctx, ownerUserID); err != nil {
+		slog.Warn("subsite console: best-effort owner affiliate wallet merge failed",
+			"owner_user_id", ownerUserID,
+			"error", err,
+		)
+	}
+}
+
+func (s *SubsiteConsoleService) thawSubsiteCommissionsBestEffort(ctx context.Context, subsiteID int64) {
+	if s == nil || subsiteID <= 0 {
+		return
+	}
+	thawer, ok := s.repo().(SubsiteCommissionSubsiteThawer)
+	if !ok || thawer == nil {
+		return
+	}
+	if _, err := thawer.ThawDueCommissionsForSubsiteAtomic(ctx, subsiteID, time.Now().UTC(), 200); err != nil {
+		slog.Warn("subsite console: best-effort subsite commission thaw failed",
+			"subsite_id", subsiteID,
+			"error", err,
+		)
+	}
+}
+
 func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *Subsite) (*SubsiteOverviewResult, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
+	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	now := time.Now().UTC()
 
 	wallet, err := repo.EnsureWallet(ctx, subsite.ID)
@@ -2546,6 +2580,8 @@ func (s *SubsiteConsoleService) TransferCommissionToOwnerBalance(ctx context.Con
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
+	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	wallet, err := repo.EnsureWallet(ctx, subsite.ID)
 	if err != nil {
 		return nil, err
@@ -3693,6 +3729,8 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		}
 		_ = repo.SetPrimaryDomain(ctx, sub.ID, dom.ID)
 	}
+	// Tx2 (independent of Tx1): auto-merge owner's residual affiliate wallet after required domain work.
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, owner.ID)
 	return s.AdminGetSubsite(ctx, sub.ID)
 }
 
@@ -3714,6 +3752,7 @@ func (s *SubsiteConsoleService) AdminResumeSubsite(ctx context.Context, subsiteI
 	}
 	s.invalidateAuthCache(ctx, existing.OwnerUserID)
 	s.subsiteService.InvalidateCaches(ctx)
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, existing.OwnerUserID)
 	return s.AdminGetSubsite(ctx, subsiteID)
 }
 
@@ -4181,6 +4220,8 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 			autoApprovedSub = createdSub
 			s.subsiteService.InvalidateCaches(ctx)
 			s.invalidateAuthCache(ctx, userID)
+			// Tx2 (independent of Tx1): auto-merge owner's residual affiliate wallet into subsite_wallets.
+			s.mergeOwnerAffiliateWalletBestEffort(ctx, userID)
 			s.dispatchSubsiteApplicationApprovedEmail(app, createdSub)
 			if createdSub != nil {
 				s.RecordAuditLog(ctx, createdSub.ID, userID, "subsite_application.auto_approve", "subsite_application", strconv.FormatInt(app.ID, 10), map[string]any{
@@ -4242,6 +4283,8 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteApplication(ctx context.Conte
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 	s.invalidateAuthCache(ctx, app.UserID)
+	// Tx2 (independent of Tx1): auto-merge owner's residual affiliate wallet into subsite_wallets.
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, app.UserID)
 	s.dispatchSubsiteApplicationApprovedEmail(app, sub)
 
 	view, viewErr := s.AdminGetSubsite(ctx, sub.ID)
@@ -4482,6 +4525,8 @@ func (s *SubsiteConsoleService) GetOwnerAffiliateConfig(ctx context.Context, sub
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
+	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	var availComm, debtBalance float64
 	if wallet, err := repo.EnsureWallet(ctx, subsite.ID); err != nil {
 		return nil, err

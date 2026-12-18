@@ -16,12 +16,18 @@ import (
 )
 
 var (
-	ErrAffiliateProfileNotFound = infraerrors.NotFound("AFFILIATE_PROFILE_NOT_FOUND", "affiliate profile not found")
-	ErrAffiliateCodeInvalid     = infraerrors.BadRequest("AFFILIATE_CODE_INVALID", "invalid affiliate code")
-	ErrAffiliateCodeTaken       = infraerrors.Conflict("AFFILIATE_CODE_TAKEN", "affiliate code already in use")
-	ErrAffiliateCodeLimit       = infraerrors.BadRequest("AFFILIATE_CODE_LIMIT_REACHED", "custom affiliate code limit reached")
-	ErrAffiliateAlreadyBound    = infraerrors.Conflict("AFFILIATE_ALREADY_BOUND", "affiliate inviter already bound")
-	ErrAffiliateQuotaEmpty      = infraerrors.BadRequest("AFFILIATE_QUOTA_EMPTY", "no affiliate quota available to transfer")
+	ErrAffiliateProfileNotFound        = infraerrors.NotFound("AFFILIATE_PROFILE_NOT_FOUND", "affiliate profile not found")
+	ErrAffiliateCodeInvalid            = infraerrors.BadRequest("AFFILIATE_CODE_INVALID", "invalid affiliate code")
+	ErrAffiliateCodeTaken              = infraerrors.Conflict("AFFILIATE_CODE_TAKEN", "affiliate code already in use")
+	ErrAffiliateCodeLimit              = infraerrors.BadRequest("AFFILIATE_CODE_LIMIT_REACHED", "custom affiliate code limit reached")
+	ErrAffiliateAlreadyBound           = infraerrors.Conflict("AFFILIATE_ALREADY_BOUND", "affiliate inviter already bound")
+	ErrAffiliateQuotaEmpty             = infraerrors.BadRequest("AFFILIATE_QUOTA_EMPTY", "no affiliate quota available to transfer")
+	ErrAffiliateWalletUnifiedToSubsite = infraerrors.Conflict("AFFILIATE_WALLET_UNIFIED_TO_SUBSITE", "affiliate rebate wallet is unified into your subsite commission wallet")
+)
+
+const (
+	AffiliateWalletModeAffiliate = "affiliate"
+	AffiliateWalletModeSubsite   = "subsite"
 )
 
 const (
@@ -104,6 +110,8 @@ type AffiliateSummary struct {
 	AffQuota             float64   `json:"aff_quota"`
 	AffFrozenQuota       float64   `json:"aff_frozen_quota"`
 	AffHistoryQuota      float64   `json:"aff_history_quota"`
+	AffPendingWithdrawal float64   `json:"aff_pending_withdrawal"`
+	AffTotalWithdrawn    float64   `json:"aff_total_withdrawn"`
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
 }
@@ -117,13 +125,20 @@ type AffiliateInvitee struct {
 }
 
 type AffiliateDetail struct {
-	UserID          int64   `json:"user_id"`
-	AffCode         string  `json:"aff_code"`
-	InviterID       *int64  `json:"inviter_id,omitempty"`
-	AffCount        int     `json:"aff_count"`
-	AffQuota        float64 `json:"aff_quota"`
-	AffFrozenQuota  float64 `json:"aff_frozen_quota"`
-	AffHistoryQuota float64 `json:"aff_history_quota"`
+	UserID               int64   `json:"user_id"`
+	AffCode              string  `json:"aff_code"`
+	InviterID            *int64  `json:"inviter_id,omitempty"`
+	AffCount             int     `json:"aff_count"`
+	AffQuota             float64 `json:"aff_quota"`
+	AffFrozenQuota       float64 `json:"aff_frozen_quota"`
+	AffHistoryQuota      float64 `json:"aff_history_quota"`
+	AffPendingWithdrawal float64 `json:"aff_pending_withdrawal,omitempty"`
+	AffTotalWithdrawn    float64 `json:"aff_total_withdrawn,omitempty"`
+	// WalletMode indicates whether invite rebates settle into the standalone
+	// main-site affiliate wallet ("affiliate") or are unified into the user's
+	// active/suspended subsite commission wallet ("subsite").
+	WalletMode       string `json:"wallet_mode,omitempty"`
+	UnifiedSubsiteID *int64 `json:"unified_subsite_id,omitempty"`
 	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的返利比例：
 	// 优先用户自己的专属比例（aff_rebate_rate_percent），否则回退到全局比例。
 	// 用于在用户的 /affiliate 页面直观展示「分享后能拿到多少」。
@@ -134,6 +149,42 @@ type AffiliateDetail struct {
 	// CustomCodes 是默认码之外、用户自建或管理员代建的邀请码。
 	CustomCodes     []UserAffiliateCode    `json:"custom_codes"`
 	CustomCodeQuota UserAffiliateCodeQuota `json:"custom_code_quota"`
+}
+
+// AffiliateWalletMergeResult describes the outcome of atomically merging an
+// active/suspended subsite owner's affiliate quota into their subsite wallet.
+type AffiliateWalletMergeResult struct {
+	OwnerUserID        int64
+	SubsiteID          int64
+	MergedAvailable    float64
+	MergedFrozen       float64
+	MigratedFrozenRows int
+	DebtOffset         float64
+	Merged             bool
+}
+
+// AffiliateBatchWalletMergeResult summarizes a batch idempotent convergence
+// across all active/suspended subsite owners with residual affiliate balances.
+type AffiliateBatchWalletMergeResult struct {
+	ScannedOwners     int
+	MergedOwners      int
+	TotalMergedAvail  float64
+	TotalMergedFrozen float64
+	TotalMigratedRows int
+	TotalDebtOffset   float64
+}
+
+// AffiliateSubsiteWalletMerger is an optional AffiliateRepository extension for
+// idempotently merging a subsite owner's affiliate wallet into subsite_wallets.
+type AffiliateSubsiteWalletMerger interface {
+	MergeOwnerAffiliateWalletIntoSubsiteAtomic(ctx context.Context, ownerUserID int64) (*AffiliateWalletMergeResult, error)
+	MergeAllActiveSubsiteOwnerAffiliateWallets(ctx context.Context) (*AffiliateBatchWalletMergeResult, error)
+}
+
+// SubsiteCommissionSubsiteThawer is an optional SubsiteRepository extension
+// allowing per-subsite lazy commission thaw before wallet reads/transfers/withdrawals.
+type SubsiteCommissionSubsiteThawer interface {
+	ThawDueCommissionsForSubsiteAtomic(ctx context.Context, subsiteID int64, now time.Time, batchLimit int) (*SubsiteThawResult, error)
 }
 
 type AffiliateRepository interface {
@@ -340,17 +391,87 @@ func (s *AffiliateService) EnsureUserAffiliate(ctx context.Context, userID int64
 	return s.repo.EnsureUserAffiliate(ctx, userID)
 }
 
+// MergeOwnerAffiliateWallet idempotently merges an active/suspended subsite
+// owner's residual affiliate balances into their unified subsite commission wallet.
+func (s *AffiliateService) MergeOwnerAffiliateWallet(ctx context.Context, ownerUserID int64) (*AffiliateWalletMergeResult, error) {
+	if s == nil || s.repo == nil || ownerUserID <= 0 {
+		return &AffiliateWalletMergeResult{OwnerUserID: ownerUserID}, nil
+	}
+	merger, ok := s.repo.(AffiliateSubsiteWalletMerger)
+	if !ok || merger == nil {
+		return &AffiliateWalletMergeResult{OwnerUserID: ownerUserID}, nil
+	}
+	return merger.MergeOwnerAffiliateWalletIntoSubsiteAtomic(ctx, ownerUserID)
+}
+
+// MergeAllActiveSubsiteOwnerAffiliateWallets batch-merges residual affiliate
+// balances for active/suspended subsite owners in independent short transactions.
+func (s *AffiliateService) MergeAllActiveSubsiteOwnerAffiliateWallets(ctx context.Context) (*AffiliateBatchWalletMergeResult, error) {
+	if s == nil || s.repo == nil {
+		return &AffiliateBatchWalletMergeResult{}, nil
+	}
+	merger, ok := s.repo.(AffiliateSubsiteWalletMerger)
+	if !ok || merger == nil {
+		return &AffiliateBatchWalletMergeResult{}, nil
+	}
+	return merger.MergeAllActiveSubsiteOwnerAffiliateWallets(ctx)
+}
+
 func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64) (*AffiliateDetail, error) {
-	// Lazy thaw: move any matured frozen quota to available before reading.
-	if s != nil && s.repo != nil {
-		// best-effort: thaw failure is non-fatal
-		_, _ = s.repo.ThawFrozenQuota(ctx, userID)
+	// Detect subsite end-users (active subsite host context OR bound to a subsite)
+	// upfront to preserve strict white-label isolation and skip main-site owner
+	// wallet unification / withdrawal fields.
+	isSubsiteEndUser := false
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 {
+		isSubsiteEndUser = true
+	} else if s != nil && s.subsiteService != nil {
+		if subID, subErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID); subErr == nil && subID != nil && *subID > 0 {
+			isSubsiteEndUser = true
+		}
+	}
+
+	var unifiedSubsiteID int64
+	if !isSubsiteEndUser && s != nil && s.subsiteService != nil && s.subsiteService.Repository() != nil {
+		// Lightweight read-only ownership check FIRST so normal main-site users
+		// never open a write tx + advisory lock on the read hot path.
+		if sub, subErr := s.subsiteService.Repository().GetSubsiteByOwnerUserID(ctx, userID); subErr == nil && sub != nil &&
+			(sub.Status == SubsiteStatusActive || sub.Status == SubsiteStatusSuspended) {
+			unifiedSubsiteID = sub.ID
+		}
 	}
 
 	summary, err := s.EnsureUserAffiliate(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
+
+	if s != nil && s.repo != nil {
+		if unifiedSubsiteID > 0 {
+			// Only open the write merge tx + advisory lock when residual balance exists.
+			if summary.AffQuota > 0 || summary.AffFrozenQuota > 0 {
+				if mergeRes, mErr := s.MergeOwnerAffiliateWallet(ctx, userID); mErr == nil && mergeRes != nil && mergeRes.Merged {
+					if refreshed, rErr := s.EnsureUserAffiliate(ctx, userID); rErr == nil && refreshed != nil {
+						summary = refreshed
+					}
+				}
+			}
+			// Best-effort lazy thaw on the unified subsite commission wallet.
+			if s.subsiteService != nil && s.subsiteService.Repository() != nil {
+				if thawer, ok := s.subsiteService.Repository().(SubsiteCommissionSubsiteThawer); ok && thawer != nil {
+					_, _ = thawer.ThawDueCommissionsForSubsiteAtomic(ctx, unifiedSubsiteID, time.Now().UTC(), 200)
+				}
+			}
+		} else if summary.AffFrozenQuota > 0 {
+			// Lazy thaw: move any matured frozen quota to available before reading
+			// (only open write tx when frozen quota > 0).
+			if thawed, tErr := s.repo.ThawFrozenQuota(ctx, userID); tErr == nil && thawed > 0 {
+				if refreshed, rErr := s.EnsureUserAffiliate(ctx, userID); rErr == nil && refreshed != nil {
+					summary = refreshed
+				}
+			}
+		}
+	}
+
 	invitees, err := s.listInvitees(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -364,6 +485,19 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	if err != nil {
 		return nil, err
 	}
+	walletMode := ""
+	var unifiedSubsiteIDPtr *int64
+	var pendingWithdrawal, totalWithdrawn float64
+	if !isSubsiteEndUser {
+		walletMode = AffiliateWalletModeAffiliate
+		pendingWithdrawal = summary.AffPendingWithdrawal
+		totalWithdrawn = summary.AffTotalWithdrawn
+		if unifiedSubsiteID > 0 {
+			walletMode = AffiliateWalletModeSubsite
+			idCopy := unifiedSubsiteID
+			unifiedSubsiteIDPtr = &idCopy
+		}
+	}
 	return &AffiliateDetail{
 		UserID:                     summary.UserID,
 		AffCode:                    summary.AffCode,
@@ -371,7 +505,11 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		AffCount:                   summary.AffCount,
 		AffQuota:                   summary.AffQuota,
 		AffFrozenQuota:             summary.AffFrozenQuota,
+		AffPendingWithdrawal:       pendingWithdrawal,
+		AffTotalWithdrawn:          totalWithdrawn,
 		AffHistoryQuota:            summary.AffHistoryQuota,
+		WalletMode:                 walletMode,
+		UnifiedSubsiteID:           unifiedSubsiteIDPtr,
 		EffectiveRebateRatePercent: effectiveRate,
 		Invitees:                   invitees,
 		AffCodeInviteCount:         defCount,
@@ -1240,6 +1378,10 @@ func (s *AffiliateService) TransferAffiliateQuota(ctx context.Context, userID in
 
 	transferred, balance, err := s.repo.TransferQuotaToBalance(ctx, userID)
 	if err != nil {
+		if errors.Is(err, ErrAffiliateWalletUnifiedToSubsite) {
+			// Best-effort lazy self-heal merge so any residual affiliate balance moves into subsite wallet.
+			_, _ = s.MergeOwnerAffiliateWallet(ctx, userID)
+		}
 		return 0, 0, err
 	}
 	if transferred > 0 {
