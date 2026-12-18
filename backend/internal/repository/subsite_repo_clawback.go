@@ -1160,7 +1160,7 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		onlineBalanceDeltas            []service.SubsiteClawbackBalanceDelta
 	)
 	if hasOwnerAffiliate && tier1aTake.GreaterThan(decimal.Zero) {
-		revAmt, revBalDed, revErr := reverseSubsiteOwnerOfflineRebatesTx(
+		revAmt, revBalDed, revSubDebt, revDebtSubID, revErr := reverseSubsiteOwnerOfflineRebatesTx(
 			ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID,
 			tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory, ownerActiveSubsiteID,
 		)
@@ -1169,12 +1169,23 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		}
 		rebateReversedDec = revAmt
 		rebateBalanceDeductedDec = revBalDed
+		if revSubDebt.IsPositive() && revDebtSubID > 0 && ownerRefunded.IsPositive() {
+			extraDebtOffset, offErr := offsetOwnerClawbackRebateDebtTx(
+				ctx, tx, revDebtSubID, input.OwnerUserID, input.SubsiteID, input.IdempotencyKey, ownerRefunded, revSubDebt,
+			)
+			if offErr != nil {
+				return nil, offErr
+			}
+			debtOffset = subsiteTrunc8(debtOffset.Add(extraDebtOffset))
+			ownerRefunded = subsiteTrunc8(ownerRefunded.Sub(extraDebtOffset))
+			rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(extraDebtOffset))
+		}
 	}
 
 	// Guardrail 2: Record per-order/per-deposit online clawback allocations and
 	// atomically reverse proportional online invite rebates in the same transaction.
 	if tier1bTake.IsPositive() {
-		onlineRevAmt, onlineRevBalDed, deltas, allocErr := applyOnlineClawbackAllocationsTx(
+		onlineRevAmt, onlineRevBalDed, onlineOwnerDebt, deltas, allocErr := applyOnlineClawbackAllocationsTx(
 			ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID, clawbackID,
 			tier1bTake, onlineSources, prelockedAffIDs, prelockedUserIDs,
 			prelockedOwnerSubsites, prelockedWalletSubsiteIDs,
@@ -1186,6 +1197,18 @@ func (r *subsiteRepository) clawbackUserBalanceAtomicAttempt(
 		onlineRebateBalanceDeductedDec = subsiteTrunc8(onlineRebateBalanceDeductedDec.Add(onlineRevBalDed))
 		rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(onlineRevBalDed))
 		onlineBalanceDeltas = deltas
+		if onlineOwnerDebt.IsPositive() && ownerRefunded.IsPositive() {
+			extraDebtOffset, offErr := offsetOwnerClawbackRebateDebtTx(
+				ctx, tx, input.SubsiteID, input.OwnerUserID, input.SubsiteID, input.IdempotencyKey, ownerRefunded, onlineOwnerDebt,
+			)
+			if offErr != nil {
+				return nil, offErr
+			}
+			debtOffset = subsiteTrunc8(debtOffset.Add(extraDebtOffset))
+			ownerRefunded = subsiteTrunc8(ownerRefunded.Sub(extraDebtOffset))
+			onlineRebateBalanceDeductedDec = subsiteTrunc8(onlineRebateBalanceDeductedDec.Add(extraDebtOffset))
+			rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(extraDebtOffset))
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1817,7 +1840,7 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 			// Lock #3: Atomically reverse proportional Option A offline funding rebates
 			// strictly for Tier 1a (tier1aTake), NEVER Tier 1b online orders or Tier 2 forfeited amount.
 			if hasOwnerAffiliate && tier1aTake.GreaterThan(decimal.Zero) {
-				revAmt, revBalDed, revErr := reverseSubsiteOwnerOfflineRebatesTx(
+				revAmt, revBalDed, revSubDebt, revDebtSubID, revErr := reverseSubsiteOwnerOfflineRebatesTx(
 					ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID,
 					tier1aTake, ownerAffAvail, ownerAffFrozen, ownerAffHistory, ownerActiveSubsiteID,
 				)
@@ -1826,10 +1849,21 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 				}
 				rebateReversedDec = revAmt
 				rebateBalanceDeductedDec = revBalDed
+				if revSubDebt.IsPositive() && revDebtSubID > 0 && ownerRefunded.IsPositive() {
+					extraDebtOffset, offErr := offsetOwnerClawbackRebateDebtTx(
+						ctx, tx, revDebtSubID, input.OwnerUserID, input.SubsiteID, balClawbackKey, ownerRefunded, revSubDebt,
+					)
+					if offErr != nil {
+						return nil, offErr
+					}
+					debtOffset = subsiteTrunc8(debtOffset.Add(extraDebtOffset))
+					ownerRefunded = subsiteTrunc8(ownerRefunded.Sub(extraDebtOffset))
+					rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(extraDebtOffset))
+				}
 			}
 
 			if tier1bTake.IsPositive() {
-				onlineRevAmt, onlineRevBalDed, deltas, allocErr := applyOnlineClawbackAllocationsTx(
+				onlineRevAmt, onlineRevBalDed, onlineOwnerDebt, deltas, allocErr := applyOnlineClawbackAllocationsTx(
 					ctx, tx, input.SubsiteID, input.OwnerUserID, input.TargetUserID, balClawbackID,
 					tier1bTake, onlineSources, prelockedAffIDs, prelockedUserIDs,
 					prelockedOwnerSubsites, prelockedWalletSubsiteIDs,
@@ -1841,6 +1875,18 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 				onlineRebateBalanceDeductedDec = subsiteTrunc8(onlineRebateBalanceDeductedDec.Add(onlineRevBalDed))
 				rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(onlineRevBalDed))
 				onlineBalanceDeltas = deltas
+				if onlineOwnerDebt.IsPositive() && ownerRefunded.IsPositive() {
+					extraDebtOffset, offErr := offsetOwnerClawbackRebateDebtTx(
+						ctx, tx, input.SubsiteID, input.OwnerUserID, input.SubsiteID, balClawbackKey, ownerRefunded, onlineOwnerDebt,
+					)
+					if offErr != nil {
+						return nil, offErr
+					}
+					debtOffset = subsiteTrunc8(debtOffset.Add(extraDebtOffset))
+					ownerRefunded = subsiteTrunc8(ownerRefunded.Sub(extraDebtOffset))
+					onlineRebateBalanceDeductedDec = subsiteTrunc8(onlineRebateBalanceDeductedDec.Add(extraDebtOffset))
+					rebateBalanceDeductedDec = subsiteTrunc8(rebateBalanceDeductedDec.Add(extraDebtOffset))
+				}
 			}
 		}
 	}
@@ -2011,4 +2057,51 @@ func (r *subsiteRepository) disableSubsiteUserAndReclaimAtomicAttempt(
 		OnlineRebateBalanceDeltas:   onlineBalanceDeltas,
 		IdempotentReplay:            false,
 	}, nil
+}
+
+// offsetOwnerClawbackRebateDebtTx atomically offsets any subsite_wallets.debt_balance
+// created by reversing an already-withdrawn rebate during a balance clawback or
+// disable-and-reclaim against the ownerRefunded principal credited to the owner's
+// users.balance in the same transaction. This closes the risk-free rebate arbitrage
+// attack (fund sub-user -> withdraw 5% rebate -> clawback 100% principal -> abandon subsite)
+// while keeping (debt_offset + owner_refunded) invariant for owner_net_funded accounting.
+func offsetOwnerClawbackRebateDebtTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	debtSubsiteID, ownerUserID, clawbackSubsiteID int64,
+	clawbackIdempKey string,
+	ownerRefunded, debtAdded decimal.Decimal,
+) (decimal.Decimal, error) {
+	if debtSubsiteID <= 0 || ownerUserID <= 0 || !ownerRefunded.IsPositive() || !debtAdded.IsPositive() {
+		return decimal.Zero, nil
+	}
+	offset := decimal.Min(ownerRefunded, debtAdded).Truncate(8)
+	if !offset.IsPositive() {
+		return decimal.Zero, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE subsite_wallets
+		SET debt_balance = GREATEST(debt_balance - $1, 0), updated_at = NOW()
+		WHERE subsite_id = $2
+	`, offset.StringFixed(8), debtSubsiteID); err != nil {
+		return decimal.Zero, fmt.Errorf("offset clawback rebate debt from subsite wallet: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users
+		SET balance = balance - $1, updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL
+	`, offset.StringFixed(8), ownerUserID); err != nil {
+		return decimal.Zero, fmt.Errorf("offset clawback rebate debt from owner balance: %w", err)
+	}
+	if clawbackSubsiteID > 0 && strings.TrimSpace(clawbackIdempKey) != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE subsite_offline_clawbacks
+			SET debt_offset = debt_offset + $1,
+			    owner_refunded = GREATEST(owner_refunded - $1, 0)
+			WHERE subsite_id = $2 AND channel = 'balance' AND idempotency_key = $3
+		`, offset.StringFixed(8), clawbackSubsiteID, clawbackIdempKey); err != nil {
+			return decimal.Zero, fmt.Errorf("sync clawback audit row after rebate debt offset: %w", err)
+		}
+	}
+	return offset, nil
 }

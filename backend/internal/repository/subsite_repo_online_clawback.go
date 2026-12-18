@@ -937,9 +937,9 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	prelockedOwnerSubsites map[int64]int64,
 	prelockedWalletSubsiteIDs map[int64]bool,
 	lockedSubsiteID, lockedOwnerUserID int64,
-) (service.AffiliateRebateReversalDetail, error) {
+) (service.AffiliateRebateReversalDetail, decimal.Decimal, error) {
 	if sourceOrderID <= 0 || ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
-		return service.AffiliateRebateReversalDetail{}, nil
+		return service.AffiliateRebateReversalDetail{}, decimal.Zero, nil
 	}
 	if ratio > 1 {
 		ratio = 1
@@ -955,17 +955,17 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			LIMIT 1
 		`, sourceOrderID).Scan(&inviterID, &inviteeID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return detail, nil
+			return detail, decimal.Zero, nil
 		}
 		if err != nil {
-			return detail, fmt.Errorf("load online order affiliate accrual owner: %w", err)
+			return detail, decimal.Zero, fmt.Errorf("load online order affiliate accrual owner: %w", err)
 		}
 	}
 	if inviterID <= 0 {
-		return detail, nil
+		return detail, decimal.Zero, nil
 	}
 	if !prelockedAffIDs[inviterID] || !prelockedUserIDs[inviterID] {
-		return detail, errOnlineClawbackMissingInviterLock{inviterIDs: []int64{inviterID}}
+		return detail, decimal.Zero, errOnlineClawbackMissingInviterLock{inviterIDs: []int64{inviterID}}
 	}
 	detail.InviterID = inviterID
 
@@ -976,13 +976,13 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		WHERE user_id = $1
 	`, inviterID).Scan(&available, &frozenQuota, &historyQuota); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return detail, nil
+			return detail, decimal.Zero, nil
 		}
-		return detail, fmt.Errorf("read locked affiliate quota for online clawback: %w", err)
+		return detail, decimal.Zero, fmt.Errorf("read locked affiliate quota for online clawback: %w", err)
 	}
 
 	if thawed, tErr := thawFrozenQuotaTxLocked(ctx, tx, inviterID, frozenQuota); tErr != nil {
-		return detail, fmt.Errorf("thaw matured quota before online clawback reversal: %w", tErr)
+		return detail, decimal.Zero, fmt.Errorf("thaw matured quota before online clawback reversal: %w", tErr)
 	} else if thawed > 0 {
 		available = roundAffiliateQuota(available + thawed)
 		frozenQuota = roundAffiliateQuota(math.Max(frozenQuota-thawed, 0))
@@ -1003,7 +1003,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		FOR UPDATE
 	`, sourceOrderID, inviterID)
 	if err != nil {
-		return detail, fmt.Errorf("load online order affiliate accrual rows: %w", err)
+		return detail, decimal.Zero, fmt.Errorf("load online order affiliate accrual rows: %w", err)
 	}
 	var (
 		accrued, frozenAccrued float64
@@ -1026,7 +1026,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		)
 		if scanErr := accrueRows.Scan(&id, &amt, &isFrozen, &sid, &walletTarget, &walletSubsiteID, &commRaw, &balRaw); scanErr != nil {
 			_ = accrueRows.Close()
-			return detail, fmt.Errorf("scan online order affiliate accrual row: %w", scanErr)
+			return detail, decimal.Zero, fmt.Errorf("scan online order affiliate accrual row: %w", scanErr)
 		}
 		if id > 0 {
 			accrueLedgerIDs = append(accrueLedgerIDs, id)
@@ -1051,16 +1051,16 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	}
 	if rErr := accrueRows.Err(); rErr != nil {
 		_ = accrueRows.Close()
-		return detail, fmt.Errorf("iterate online order affiliate accrual rows: %w", rErr)
+		return detail, decimal.Zero, fmt.Errorf("iterate online order affiliate accrual rows: %w", rErr)
 	}
 	if closeErr := accrueRows.Close(); closeErr != nil {
-		return detail, fmt.Errorf("close online order affiliate accrual rows: %w", closeErr)
+		return detail, decimal.Zero, fmt.Errorf("close online order affiliate accrual rows: %w", closeErr)
 	}
 	accrued = roundAffiliateQuota(accrued)
 	frozenAccrued = roundAffiliateQuota(frozenAccrued)
 	detail.Accrued = accrued
 	if accrued <= 0 {
-		return detail, nil
+		return detail, decimal.Zero, nil
 	}
 
 	var (
@@ -1074,7 +1074,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		FROM user_affiliate_ledger
 		WHERE source_order_id = $1 AND user_id = $2 AND action = 'refund_reversal'
 	`, sourceOrderID, inviterID).Scan(&alreadyReversed, &alreadyCommRaw, &alreadyBalRaw); err != nil {
-		return detail, fmt.Errorf("query prior online order affiliate reversals: %w", err)
+		return detail, decimal.Zero, fmt.Errorf("query prior online order affiliate reversals: %w", err)
 	}
 	alreadyReversed = roundAffiliateQuota(alreadyReversed)
 	detail.AlreadyReversed = alreadyReversed
@@ -1084,7 +1084,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	targetTotal := math.Min(accrued, roundAffiliateQuota(accrued*ratio))
 	delta := roundAffiliateQuota(targetTotal - alreadyReversed)
 	if delta <= 0 {
-		return detail, nil
+		return detail, decimal.Zero, nil
 	}
 
 	inviterActiveSubsiteID := prelockedOwnerSubsites[inviterID]
@@ -1134,7 +1134,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	if hasSubsiteTarget && walletTargetSubsiteID > 0 {
 		// Case A: Accrual routed to (or merged into) subsite_wallets.
 		if !prelockedWalletSubsiteIDs[walletTargetSubsiteID] {
-			return detail, errOnlineClawbackMissingInviterLock{subsiteIDs: []int64{walletTargetSubsiteID}}
+			return detail, decimal.Zero, errOnlineClawbackMissingInviterLock{subsiteIDs: []int64{walletTargetSubsiteID}}
 		}
 		subsiteReversalTargetID = walletTargetSubsiteID
 		subsiteReversalAmt = decimal.NewFromFloat(delta).Truncate(8)
@@ -1149,7 +1149,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			WalletAlreadyLocked: true,
 		})
 		if subErr != nil {
-			return detail, subErr
+			return detail, decimal.Zero, subErr
 		}
 		subsiteReversedFloat, _ = subsiteRevRes.TotalReversed.Float64()
 		subsiteReversedFloat = roundAffiliateQuota(subsiteReversedFloat)
@@ -1169,7 +1169,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		if remaining > 0 && inviterActiveSubsiteID > 0 {
 			// Case B: overflow routes to unified subsite_wallets instead of users.balance.
 			if !prelockedWalletSubsiteIDs[inviterActiveSubsiteID] {
-				return detail, errOnlineClawbackMissingInviterLock{subsiteIDs: []int64{inviterActiveSubsiteID}}
+				return detail, decimal.Zero, errOnlineClawbackMissingInviterLock{subsiteIDs: []int64{inviterActiveSubsiteID}}
 			}
 			subsiteReversalTargetID = inviterActiveSubsiteID
 			subsiteReversalAmt = decimal.NewFromFloat(remaining).Truncate(8)
@@ -1184,7 +1184,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 				WalletAlreadyLocked: true,
 			})
 			if subErr != nil {
-				return detail, subErr
+				return detail, decimal.Zero, subErr
 			}
 			subsiteReversedFloat, _ = subsiteRevRes.TotalReversed.Float64()
 			subsiteReversedFloat = roundAffiliateQuota(subsiteReversedFloat)
@@ -1202,7 +1202,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 					WHERE id = $2
 					RETURNING balance::double precision
 				`, remaining, inviterID).Scan(&nextBal); uErr != nil {
-					return detail, fmt.Errorf("deduct affiliate inviter balance for online clawback: %w", uErr)
+					return detail, decimal.Zero, fmt.Errorf("deduct affiliate inviter balance for online clawback: %w", uErr)
 				}
 				balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
 				balanceTake = remaining
@@ -1210,7 +1210,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 					cashBalanceRecovered = roundAffiliateQuota(math.Min(remaining, curBal))
 				}
 			} else if !errors.Is(bErr, sql.ErrNoRows) {
-				return detail, fmt.Errorf("read locked inviter balance: %w", bErr)
+				return detail, decimal.Zero, fmt.Errorf("read locked inviter balance: %w", bErr)
 			}
 		}
 		affWalletReversed = roundAffiliateQuota(availableTake + frozenTake + balanceTake)
@@ -1218,7 +1218,11 @@ func reverseOnlineOrderAffiliateRebateInTx(
 
 	totalReversed := roundAffiliateQuota(affWalletReversed + subsiteReversedFloat)
 	if totalReversed <= 0 {
-		return detail, nil
+		return detail, decimal.Zero, nil
+	}
+	ownerSubsiteDebtAdded := decimal.Zero
+	if inviterID == lockedOwnerUserID && subsiteReversalTargetID == lockedSubsiteID && subsiteRevRes.DebtAdded.IsPositive() {
+		ownerSubsiteDebtAdded = subsiteRevRes.DebtAdded
 	}
 	subsiteCashRecoveredF, _ := subsiteRevRes.ActualCashRecovered.Float64()
 	actualCashRecovered := roundAffiliateQuota(availableTake + frozenTake + cashBalanceRecovered + subsiteCashRecoveredF)
@@ -1242,7 +1246,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1`,
 			lockedSubsiteID,
 		).Scan(&availRaw, &withdrawnRaw, &debtRaw); wErr != nil {
-			return detail, fmt.Errorf("read locked subsite wallet for online rebate reversal: %w", wErr)
+			return detail, decimal.Zero, fmt.Errorf("read locked subsite wallet for online rebate reversal: %w", wErr)
 		}
 		walletAvailDec := subsiteParseDecimal(availRaw)
 		walletWithdrawnDec := subsiteParseDecimal(withdrawnRaw)
@@ -1254,6 +1258,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			settle := decimal.Min(newAvail, newDebt)
 			newAvail = newAvail.Sub(settle).Truncate(8)
 			newDebt = newDebt.Sub(settle).Truncate(8)
+			debtOffset = debtOffset.Add(settle).Truncate(8)
 		}
 		newWithdrawn := walletWithdrawnDec.Sub(commRefundDec).Truncate(8)
 		if newWithdrawn.IsNegative() {
@@ -1264,9 +1269,15 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			SET available_commission = $1, total_withdrawn = $2, debt_balance = $3, updated_at = NOW()
 			WHERE subsite_id = $4
 		`, newAvail.StringFixed(8), newWithdrawn.StringFixed(8), newDebt.StringFixed(8), lockedSubsiteID); wUpdErr != nil {
-			return detail, fmt.Errorf("refund subsite wallet commission on online clawback reversal: %w", wUpdErr)
+			return detail, decimal.Zero, fmt.Errorf("refund subsite wallet commission on online clawback reversal: %w", wUpdErr)
 		}
 		actualCommRefundDec = commRefundDec
+		if ownerSubsiteDebtAdded.IsPositive() && debtOffset.IsPositive() {
+			ownerSubsiteDebtAdded = ownerSubsiteDebtAdded.Sub(debtOffset).Truncate(8)
+			if ownerSubsiteDebtAdded.IsNegative() {
+				ownerSubsiteDebtAdded = decimal.Zero
+			}
+		}
 	}
 
 	if balRefundDec.IsPositive() && ownerUserID > 0 {
@@ -1278,7 +1289,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			RETURNING balance::double precision
 		`, balRefundDec.StringFixed(8), ownerUserID).Scan(&nextOwnerBal); oErr != nil {
 			if !errors.Is(oErr, sql.ErrNoRows) {
-				return detail, fmt.Errorf("refund subsite owner balance on online clawback reversal: %w", oErr)
+				return detail, decimal.Zero, fmt.Errorf("refund subsite owner balance on online clawback reversal: %w", oErr)
 			}
 		} else {
 			if ownerUserID == inviterID {
@@ -1296,7 +1307,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		).Scan(&curBal); balErr == nil {
 			balanceAfter = sql.NullFloat64{Float64: curBal, Valid: true}
 		} else if !errors.Is(balErr, sql.ErrNoRows) {
-			return detail, fmt.Errorf("query affiliate inviter balance snapshot: %w", balErr)
+			return detail, decimal.Zero, fmt.Errorf("query affiliate inviter balance snapshot: %w", balErr)
 		}
 	}
 
@@ -1309,7 +1320,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 		    aff_history_quota = GREATEST(aff_history_quota - $4, 0), updated_at = NOW()
 		WHERE user_id = $1
 	`, inviterID, nextAvailable, nextFrozen, totalReversed); err != nil {
-		return detail, fmt.Errorf("deduct affiliate quota on online clawback reversal: %w", err)
+		return detail, decimal.Zero, fmt.Errorf("deduct affiliate quota on online clawback reversal: %w", err)
 	}
 
 	var sourceUserArg any
@@ -1338,7 +1349,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 				inviterID, -affWalletReversed, sourceUserArg, sourceOrderID, balanceAfterArg,
 				nextAvailable, nextFrozen, nextHistory, subsiteIDArg,
 			); aErr != nil {
-				return detail, fmt.Errorf("insert online clawback affiliate reversal ledger (residual): %w", aErr)
+				return detail, decimal.Zero, fmt.Errorf("insert online clawback affiliate reversal ledger (residual): %w", aErr)
 			}
 		}
 		if err := tx.QueryRowContext(ctx, `
@@ -1355,7 +1366,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			actualCommRefundDec.Neg().StringFixed(8), actualBalRefundDec.Neg().StringFixed(8),
 			subsiteReversalTargetID,
 		).Scan(&revLedgerID); err != nil {
-			return detail, fmt.Errorf("insert online clawback affiliate reversal ledger (subsite wallet): %w", err)
+			return detail, decimal.Zero, fmt.Errorf("insert online clawback affiliate reversal ledger (subsite wallet): %w", err)
 		}
 
 		orderIDCopy := sourceOrderID
@@ -1368,7 +1379,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			subsiteRevRes.TotalReversed,
 			fmt.Sprintf("invite rebate reversal for online clawback order #%d", sourceOrderID),
 		); err != nil {
-			return detail, err
+			return detail, decimal.Zero, err
 		}
 	} else {
 		if err := tx.QueryRowContext(ctx, `
@@ -1384,7 +1395,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			nextAvailable, nextFrozen, nextHistory, subsiteIDArg,
 			actualCommRefundDec.Neg().StringFixed(8), actualBalRefundDec.Neg().StringFixed(8),
 		).Scan(&revLedgerID); err != nil {
-			return detail, fmt.Errorf("insert online clawback affiliate reversal ledger: %w", err)
+			return detail, decimal.Zero, fmt.Errorf("insert online clawback affiliate reversal ledger: %w", err)
 		}
 	}
 
@@ -1400,7 +1411,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			lockedSubsiteID, service.SubsiteLedgerSourceInviteRebateReversal, sourceRef,
 			inviterID, sourceOrderID, actualCommRefundDec.StringFixed(8), service.SubsiteLedgerStatusSettled, note,
 		); cErr != nil {
-			return detail, fmt.Errorf("insert subsite commission reversal ledger: %w", cErr)
+			return detail, decimal.Zero, fmt.Errorf("insert subsite commission reversal ledger: %w", cErr)
 		}
 	}
 
@@ -1410,7 +1421,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 			SET frozen_until = NULL, updated_at = NOW()
 			WHERE source_order_id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NULL
 		`, sourceOrderID, inviterID); err != nil {
-			return detail, fmt.Errorf("clear reversed online frozen accrual: %w", err)
+			return detail, decimal.Zero, fmt.Errorf("clear reversed online frozen accrual: %w", err)
 		}
 	}
 
@@ -1427,7 +1438,7 @@ func reverseOnlineOrderAffiliateRebateInTx(
 	detail.OwnerUserID = ownerUserID
 	detail.OwnerCommissionRefunded, _ = actualCommRefundDec.Float64()
 	detail.OwnerBalanceRefunded, _ = actualBalRefundDec.Float64()
-	return detail, nil
+	return detail, ownerSubsiteDebtAdded, nil
 }
 
 type onlineOrderAccrualOwner struct {
@@ -1496,10 +1507,10 @@ func applyOnlineClawbackAllocationsTx(
 	prelockedAffIDs, prelockedUserIDs map[int64]bool,
 	prelockedOwnerSubsites map[int64]int64,
 	prelockedWalletSubsiteIDs map[int64]bool,
-) (decimal.Decimal, decimal.Decimal, []service.SubsiteClawbackBalanceDelta, error) {
+) (decimal.Decimal, decimal.Decimal, decimal.Decimal, []service.SubsiteClawbackBalanceDelta, error) {
 	rem := subsiteTrunc8(tier1bTake)
 	if !rem.IsPositive() || len(sources) == 0 {
-		return decimal.Zero, decimal.Zero, nil, nil
+		return decimal.Zero, decimal.Zero, decimal.Zero, nil, nil
 	}
 
 	type plannedAllocation struct {
@@ -1526,7 +1537,7 @@ func applyOnlineClawbackAllocationsTx(
 		planRem = subsiteTrunc8(planRem.Sub(take))
 	}
 	if planRem.IsPositive() {
-		return decimal.Zero, decimal.Zero, nil, fmt.Errorf("online clawback allocation shortfall: remaining %s exceeds locked online sources", planRem.StringFixed(8))
+		return decimal.Zero, decimal.Zero, decimal.Zero, nil, fmt.Errorf("online clawback allocation shortfall: remaining %s exceeds locked online sources", planRem.StringFixed(8))
 	}
 
 	// Single-pass pre-check of all accrual inviters & routed subsite wallets across
@@ -1534,7 +1545,7 @@ func applyOnlineClawbackAllocationsTx(
 	// concurrently after discovery, collect ALL missing IDs in one pass so retry converges.
 	orderOwners, ownerErr := loadOnlineOrderAccrualOwnersTx(ctx, tx, plannedOrderIDs)
 	if ownerErr != nil {
-		return decimal.Zero, decimal.Zero, nil, ownerErr
+		return decimal.Zero, decimal.Zero, decimal.Zero, nil, ownerErr
 	}
 	var missingInviters []int64
 	var missingSubsites []int64
@@ -1554,7 +1565,7 @@ func applyOnlineClawbackAllocationsTx(
 		}
 	}
 	if len(missingInviters) > 0 || len(missingSubsites) > 0 {
-		return decimal.Zero, decimal.Zero, nil, errOnlineClawbackMissingInviterLock{
+		return decimal.Zero, decimal.Zero, decimal.Zero, nil, errOnlineClawbackMissingInviterLock{
 			inviterIDs: uniqueSortedPositiveIDs(missingInviters...),
 			subsiteIDs: uniqueSortedPositiveIDs(missingSubsites...),
 		}
@@ -1562,6 +1573,7 @@ func applyOnlineClawbackAllocationsTx(
 
 	totalRebateReversed := decimal.Zero
 	totalRebateBalDeducted := decimal.Zero
+	totalOwnerSubsiteDebtAdded := decimal.Zero
 	var balanceDeltas []service.SubsiteClawbackBalanceDelta
 
 	for _, item := range planned {
@@ -1576,7 +1588,7 @@ func applyOnlineClawbackAllocationsTx(
 				if ratio > 1 {
 					ratio = 1
 				}
-				revDetail, revErr := reverseOnlineOrderAffiliateRebateInTx(
+				revDetail, ownerDebtAdded, revErr := reverseOnlineOrderAffiliateRebateInTx(
 					ctx, tx, src.sourceID, ratio,
 					owner.inviterID, owner.inviteeID,
 					prelockedAffIDs, prelockedUserIDs,
@@ -1584,7 +1596,10 @@ func applyOnlineClawbackAllocationsTx(
 					subsiteID, ownerUserID,
 				)
 				if revErr != nil {
-					return decimal.Zero, decimal.Zero, nil, revErr
+					return decimal.Zero, decimal.Zero, decimal.Zero, nil, revErr
+				}
+				if ownerDebtAdded.IsPositive() {
+					totalOwnerSubsiteDebtAdded = totalOwnerSubsiteDebtAdded.Add(ownerDebtAdded).Truncate(8)
 				}
 				if revDetail.TotalReversed > 0 {
 					orderRebateReversed = decimal.NewFromFloat(revDetail.TotalReversed).Truncate(8)
@@ -1621,9 +1636,9 @@ func applyOnlineClawbackAllocationsTx(
 			take.StringFixed(8),
 			orderRebateReversed.StringFixed(8),
 		); err != nil {
-			return decimal.Zero, decimal.Zero, nil, fmt.Errorf("insert subsite_online_order_clawbacks (%s:%d): %w", src.sourceType, src.sourceID, err)
+			return decimal.Zero, decimal.Zero, decimal.Zero, nil, fmt.Errorf("insert subsite_online_order_clawbacks (%s:%d): %w", src.sourceType, src.sourceID, err)
 		}
 	}
 
-	return totalRebateReversed, totalRebateBalDeducted, balanceDeltas, nil
+	return totalRebateReversed, totalRebateBalDeducted, totalOwnerSubsiteDebtAdded, balanceDeltas, nil
 }

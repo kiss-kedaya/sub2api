@@ -1169,6 +1169,7 @@ FOR UPDATE`, pq.Array(ledgerIDs), inviterID)
 		affOwnFrozenToClawback := decimal.Zero
 		subsiteRebatesBySubsite := make(map[int64]decimal.Decimal)
 		subsiteAccrueIDsBySubsite := make(map[int64][]int64)
+		subsiteAccrueCapsBySubsite := make(map[int64]map[int64]decimal.Decimal)
 		var plan []plannedAdminBalanceReversal
 
 		for _, row := range active {
@@ -1253,6 +1254,10 @@ FOR UPDATE`, pq.Array(ledgerIDs), inviterID)
 				subsiteRebatesBySubsite[wSubsiteID] = subsiteRebatesBySubsite[wSubsiteID].Add(takeReb).Truncate(8)
 				if row.detail.AffiliateLedgerID > 0 {
 					subsiteAccrueIDsBySubsite[wSubsiteID] = append(subsiteAccrueIDsBySubsite[wSubsiteID], row.detail.AffiliateLedgerID)
+					if subsiteAccrueCapsBySubsite[wSubsiteID] == nil {
+						subsiteAccrueCapsBySubsite[wSubsiteID] = make(map[int64]decimal.Decimal)
+					}
+					subsiteAccrueCapsBySubsite[wSubsiteID][row.detail.AffiliateLedgerID] = subsiteAccrueCapsBySubsite[wSubsiteID][row.detail.AffiliateLedgerID].Add(takeReb).Truncate(8)
 				}
 			} else {
 				affRebateToClawback = affRebateToClawback.Add(takeReb).Truncate(8)
@@ -1444,13 +1449,14 @@ FOR UPDATE`, pq.Array(ledgerIDs), inviterID)
 				continue
 			}
 			subRes, sErr := reverseAffiliateRebateFromSubsiteWalletTx(txCtx, txClient, affiliateSubsiteReversalInput{
-				SubsiteID:           sid,
-				InviteeUserID:       inviteeUserID,
-				Amount:              subAmt,
-				AccrueLedgerIDs:     subsiteAccrueIDsBySubsite[sid],
-				PrelockedSCLRows:    prelockedSCLBySubsite[sid],
-				SCLRowsPreloaded:    true,
-				WalletAlreadyLocked: true,
+				SubsiteID:            sid,
+				InviteeUserID:        inviteeUserID,
+				Amount:               subAmt,
+				AccrueLedgerIDs:      subsiteAccrueIDsBySubsite[sid],
+				AccrueCapsByLedgerID: subsiteAccrueCapsBySubsite[sid],
+				PrelockedSCLRows:     prelockedSCLBySubsite[sid],
+				SCLRowsPreloaded:     true,
+				WalletAlreadyLocked:  true,
 			})
 			if sErr != nil {
 				return sErr
@@ -2202,6 +2208,7 @@ FOR UPDATE OF sofr`, ownerUserID)
 		affOwnFrozenToClawback := decimal.Zero
 		subsiteRebatesBySubsite := make(map[int64]decimal.Decimal)
 		subsiteAccrueIDsBySubsite := make(map[int64][]int64)
+		subsiteAccrueCapsBySubsite := make(map[int64]map[int64]decimal.Decimal)
 		groupRebates := make(map[ownerOfflineReversalGroupKey]decimal.Decimal)
 		var groupOrder []ownerOfflineReversalGroupKey
 
@@ -2268,6 +2275,10 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 				subsiteRebatesBySubsite[wSubsiteID] = subsiteRebatesBySubsite[wSubsiteID].Add(takeReb).Truncate(8)
 				if row.affiliateLedgerID > 0 {
 					subsiteAccrueIDsBySubsite[wSubsiteID] = append(subsiteAccrueIDsBySubsite[wSubsiteID], row.affiliateLedgerID)
+					if subsiteAccrueCapsBySubsite[wSubsiteID] == nil {
+						subsiteAccrueCapsBySubsite[wSubsiteID] = make(map[int64]decimal.Decimal)
+					}
+					subsiteAccrueCapsBySubsite[wSubsiteID][row.affiliateLedgerID] = subsiteAccrueCapsBySubsite[wSubsiteID][row.affiliateLedgerID].Add(takeReb).Truncate(8)
 				}
 			} else {
 				affRebateToClawback = affRebateToClawback.Add(takeReb).Truncate(8)
@@ -2362,11 +2373,12 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 		subsiteFrozenDeducted := decimal.Zero
 		for _, sid := range allSubsiteIDs {
 			subRes, sErr := reverseAffiliateRebateFromSubsiteWalletTx(txCtx, txClient, affiliateSubsiteReversalInput{
-				SubsiteID:        sid,
-				Amount:           subsiteRebatesBySubsite[sid],
-				AccrueLedgerIDs:  subsiteAccrueIDsBySubsite[sid],
-				PrelockedSCLRows: prelockedSCLBySubsite[sid],
-				SCLRowsPreloaded: true,
+				SubsiteID:            sid,
+				Amount:               subsiteRebatesBySubsite[sid],
+				AccrueLedgerIDs:      subsiteAccrueIDsBySubsite[sid],
+				AccrueCapsByLedgerID: subsiteAccrueCapsBySubsite[sid],
+				PrelockedSCLRows:     prelockedSCLBySubsite[sid],
+				SCLRowsPreloaded:     true,
 			})
 			if sErr != nil {
 				return sErr

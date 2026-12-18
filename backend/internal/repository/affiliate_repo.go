@@ -1527,10 +1527,10 @@ func reverseSubsiteOwnerOfflineRebatesTx(
 	returnedAmount decimal.Decimal,
 	ownerAvailQuota, ownerFrozenQuota, ownerHistoryQuota float64,
 	ownerActiveSubsiteID int64,
-) (rebateReversed decimal.Decimal, balanceDeducted decimal.Decimal, err error) {
+) (rebateReversed decimal.Decimal, balanceDeducted decimal.Decimal, subsiteDebtAdded decimal.Decimal, debtSubsiteID int64, err error) {
 	returned := returnedAmount.Truncate(8)
 	if subsiteID <= 0 || ownerUserID <= 0 || targetUserID <= 0 || !returned.IsPositive() {
-		return decimal.Zero, decimal.Zero, nil
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, nil
 	}
 
 	// Lock active unreversed offline rebate rows in deterministic LIFO order (id DESC)
@@ -1555,7 +1555,7 @@ WHERE sofr.subsite_id = $1
 ORDER BY sofr.id DESC
 FOR UPDATE OF sofr`, subsiteID, ownerUserID, targetUserID)
 	if err != nil {
-		return decimal.Zero, decimal.Zero, fmt.Errorf("lock active subsite owner funding rebates: %w", err)
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("lock active subsite owner funding rebates: %w", err)
 	}
 	var active []activeSubsiteOwnerFundingRebateRow
 	for rows.Next() {
@@ -1568,7 +1568,7 @@ FOR UPDATE OF sofr`, subsiteID, ownerUserID, targetUserID)
 			&r.affiliateLedgerID, &r.isStillFrozen, &r.walletTarget, &r.walletSubsiteID,
 		); scanErr != nil {
 			_ = rows.Close()
-			return decimal.Zero, decimal.Zero, fmt.Errorf("scan subsite owner funding rebate: %w", scanErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("scan subsite owner funding rebate: %w", scanErr)
 		}
 		r.principalAmount = parseAffiliateDecimal(prinStr)
 		r.rebateAmount = parseAffiliateDecimal(rebStr)
@@ -1578,19 +1578,19 @@ FOR UPDATE OF sofr`, subsiteID, ownerUserID, targetUserID)
 	}
 	if rErr := rows.Err(); rErr != nil {
 		_ = rows.Close()
-		return decimal.Zero, decimal.Zero, fmt.Errorf("iterate subsite owner funding rebates: %w", rErr)
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("iterate subsite owner funding rebates: %w", rErr)
 	}
 	if closeErr := rows.Close(); closeErr != nil {
-		return decimal.Zero, decimal.Zero, fmt.Errorf("close subsite owner funding rebate rows: %w", closeErr)
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("close subsite owner funding rebate rows: %w", closeErr)
 	}
 	if len(active) == 0 {
-		return decimal.Zero, decimal.Zero, nil
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, nil
 	}
 
 	// Settle already-matured affiliate-wallet frozen accruals before reversing so
 	// every remaining affiliate frozen row is strictly unmatured.
 	if thawed, tErr := thawFrozenQuotaTxLocked(ctx, tx, ownerUserID, ownerFrozenQuota); tErr != nil {
-		return decimal.Zero, decimal.Zero, fmt.Errorf("thaw matured quota before offline rebate reversal: %w", tErr)
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("thaw matured quota before offline rebate reversal: %w", tErr)
 	} else if thawed > 0 {
 		ownerAvailQuota = roundAffiliateQuota(ownerAvailQuota + thawed)
 		ownerFrozenQuota = roundAffiliateQuota(math.Max(ownerFrozenQuota-thawed, 0))
@@ -1603,6 +1603,7 @@ FOR UPDATE OF sofr`, subsiteID, ownerUserID, targetUserID)
 	subsiteRebateToClawback := decimal.Zero
 	var subsiteTargetID int64
 	var subsiteAccrueLedgerIDs []int64
+	subsiteAccrueCaps := make(map[int64]decimal.Decimal)
 
 	for _, row := range active {
 		if !remainingPrincipal.IsPositive() {
@@ -1646,7 +1647,7 @@ WHERE id = $3`,
 			newReversedRebate.StringFixed(8),
 			row.id,
 		); err != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("update subsite owner funding rebate reversal: %w", err)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("update subsite owner funding rebate reversal: %w", err)
 		}
 
 		// Once a row's entire rebate has been reversed, clear frozen_until immediately
@@ -1658,7 +1659,7 @@ SET frozen_until = NULL, updated_at = NOW()
 WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NULL`,
 				row.affiliateLedgerID, ownerUserID,
 			); err != nil {
-				return decimal.Zero, decimal.Zero, fmt.Errorf("clear reversed offline frozen accrual: %w", err)
+				return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("clear reversed offline frozen accrual: %w", err)
 			}
 		}
 
@@ -1667,6 +1668,7 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 			subsiteRebateToClawback = subsiteRebateToClawback.Add(takeRebate).Truncate(8)
 			if row.affiliateLedgerID > 0 {
 				subsiteAccrueLedgerIDs = append(subsiteAccrueLedgerIDs, row.affiliateLedgerID)
+				subsiteAccrueCaps[row.affiliateLedgerID] = subsiteAccrueCaps[row.affiliateLedgerID].Add(takeRebate).Truncate(8)
 			}
 		} else {
 			affRebateToClawback = affRebateToClawback.Add(takeRebate).Truncate(8)
@@ -1679,7 +1681,7 @@ WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NUL
 	}
 
 	if !totalRebateToClawback.IsPositive() {
-		return decimal.Zero, decimal.Zero, nil
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, nil
 	}
 
 	ownerFrozenDec := decimal.NewFromFloat(ownerFrozenQuota).Truncate(8)
@@ -1735,13 +1737,13 @@ RETURNING balance::double precision`,
 			affRem.StringFixed(8), ownerUserID,
 		)
 		if uErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", uErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", uErr)
 		}
 		if uRows.Next() {
 			var nextBal float64
 			if scanErr := uRows.Scan(&nextBal); scanErr != nil {
 				_ = uRows.Close()
-				return decimal.Zero, decimal.Zero, fmt.Errorf("scan owner balance after offline rebate reversal: %w", scanErr)
+				return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("scan owner balance after offline rebate reversal: %w", scanErr)
 			}
 			balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
 			balanceTake = affRem
@@ -1749,16 +1751,16 @@ RETURNING balance::double precision`,
 			rErr := uRows.Err()
 			_ = uRows.Close()
 			if rErr != nil {
-				return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
+				return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
 			}
-			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: owner %d not found", ownerUserID)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("deduct owner balance for offline rebate reversal: owner %d not found", ownerUserID)
 		}
 		if rErr := uRows.Err(); rErr != nil {
 			_ = uRows.Close()
-			return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("deduct owner balance for offline rebate reversal: %w", rErr)
 		}
 		if closeErr := uRows.Close(); closeErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("close owner balance rows after offline rebate reversal: %w", closeErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("close owner balance rows after offline rebate reversal: %w", closeErr)
 		}
 	} else {
 		balRows, bErr := tx.QueryContext(ctx,
@@ -1766,29 +1768,29 @@ RETURNING balance::double precision`,
 			ownerUserID,
 		)
 		if bErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", bErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", bErr)
 		}
 		if balRows.Next() {
 			var curBal float64
 			if scanErr := balRows.Scan(&curBal); scanErr != nil {
 				_ = balRows.Close()
-				return decimal.Zero, decimal.Zero, fmt.Errorf("scan owner balance snapshot for offline rebate reversal: %w", scanErr)
+				return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("scan owner balance snapshot for offline rebate reversal: %w", scanErr)
 			}
 			balanceAfter = sql.NullFloat64{Float64: curBal, Valid: true}
 		}
 		if rErr := balRows.Err(); rErr != nil {
 			_ = balRows.Close()
-			return decimal.Zero, decimal.Zero, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", rErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("query owner balance snapshot for offline rebate reversal: %w", rErr)
 		}
 		if closeErr := balRows.Close(); closeErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("close owner balance snapshot rows: %w", closeErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("close owner balance snapshot rows: %w", closeErr)
 		}
 	}
 
 	affWalletTotalReversed := frozenTake.Add(availTake).Add(balanceTake).Truncate(8)
 	totalReversed := affWalletTotalReversed.Add(totalSubsiteReversal).Truncate(8)
 	if !totalReversed.IsPositive() {
-		return decimal.Zero, decimal.Zero, nil
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, nil
 	}
 
 	nextAvail := ownerAvailDec.Sub(availTake).Truncate(8)
@@ -1816,7 +1818,7 @@ WHERE user_id = $1`,
 		nextFrozen.StringFixed(8),
 		totalReversed.StringFixed(8),
 	); err != nil {
-		return decimal.Zero, decimal.Zero, fmt.Errorf("deduct owner affiliate quota on offline rebate reversal: %w", err)
+		return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("deduct owner affiliate quota on offline rebate reversal: %w", err)
 	}
 
 	var balanceAfterArg any
@@ -1851,7 +1853,7 @@ VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '
 			nextHistory.StringFixed(8),
 			subsiteID,
 		); err != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("insert owner offline affiliate reversal ledger: %w", err)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("insert owner offline affiliate reversal ledger: %w", err)
 		}
 	}
 
@@ -1889,36 +1891,42 @@ RETURNING id`,
 			subsiteTargetID,
 		)
 		if subRevErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("insert owner offline affiliate reversal ledger (subsite wallet): %w", subRevErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("insert owner offline affiliate reversal ledger (subsite wallet): %w", subRevErr)
 		}
 		if subRevRows.Next() {
 			if scanErr := subRevRows.Scan(&subRevLedgerID); scanErr != nil {
 				_ = subRevRows.Close()
-				return decimal.Zero, decimal.Zero, fmt.Errorf("scan owner offline affiliate reversal ledger id: %w", scanErr)
+				return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("scan owner offline affiliate reversal ledger id: %w", scanErr)
 			}
 		}
 		if rErr := subRevRows.Err(); rErr != nil {
 			_ = subRevRows.Close()
-			return decimal.Zero, decimal.Zero, fmt.Errorf("insert owner offline affiliate reversal ledger (subsite wallet): %w", rErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("insert owner offline affiliate reversal ledger (subsite wallet): %w", rErr)
 		}
 		if closeErr := subRevRows.Close(); closeErr != nil {
-			return decimal.Zero, decimal.Zero, fmt.Errorf("close owner offline affiliate reversal ledger rows: %w", closeErr)
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, fmt.Errorf("close owner offline affiliate reversal ledger rows: %w", closeErr)
 		}
 
-		if _, err := reverseAffiliateRebateFromSubsiteWalletTx(ctx, tx, affiliateSubsiteReversalInput{
-			SubsiteID:           subsiteTargetID,
-			InviteeUserID:       targetUserID,
-			Amount:              totalSubsiteReversal,
-			AccrueLedgerIDs:     subsiteAccrueLedgerIDs,
-			ReversalSourceRefID: fmt.Sprintf("aff:rev:%d", subRevLedgerID),
-			Note:                fmt.Sprintf("offline funding invite rebate reversal for user #%d", targetUserID),
-			WalletAlreadyLocked: subsiteTargetID == subsiteID,
-		}); err != nil {
-			return decimal.Zero, decimal.Zero, err
+		subRevRes, revErr := reverseAffiliateRebateFromSubsiteWalletTx(ctx, tx, affiliateSubsiteReversalInput{
+			SubsiteID:            subsiteTargetID,
+			InviteeUserID:        targetUserID,
+			Amount:               totalSubsiteReversal,
+			AccrueLedgerIDs:      subsiteAccrueLedgerIDs,
+			AccrueCapsByLedgerID: subsiteAccrueCaps,
+			ReversalSourceRefID:  fmt.Sprintf("aff:rev:%d", subRevLedgerID),
+			Note:                 fmt.Sprintf("offline funding invite rebate reversal for user #%d", targetUserID),
+			WalletAlreadyLocked:  subsiteTargetID == subsiteID,
+		})
+		if revErr != nil {
+			return decimal.Zero, decimal.Zero, decimal.Zero, 0, revErr
+		}
+		if subRevRes.DebtAdded.IsPositive() {
+			subsiteDebtAdded = subRevRes.DebtAdded
+			debtSubsiteID = subsiteTargetID
 		}
 	}
 
-	return totalReversed, balanceTake, nil
+	return totalReversed, balanceTake, subsiteDebtAdded, debtSubsiteID, nil
 }
 
 // ReverseQuotaForOrder claws back the rebate accrued for one payment order.

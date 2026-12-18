@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -381,16 +382,35 @@ FOR UPDATE`, pq.Array(sorted))
 }
 
 type affiliateSubsiteReversalInput struct {
-	SubsiteID           int64
-	InviteeUserID       int64
-	SourceOrderID       *int64
-	Amount              decimal.Decimal
-	AccrueLedgerIDs     []int64
-	ReversalSourceRefID string
-	Note                string
-	PrelockedSCLRows    []lockedSubsiteAffiliateSCLRow
-	SCLRowsPreloaded    bool
-	WalletAlreadyLocked bool
+	SubsiteID            int64
+	InviteeUserID        int64
+	SourceOrderID        *int64
+	Amount               decimal.Decimal
+	AccrueLedgerIDs      []int64
+	AccrueCapsByLedgerID map[int64]decimal.Decimal
+	ReversalSourceRefID  string
+	Note                 string
+	PrelockedSCLRows     []lockedSubsiteAffiliateSCLRow
+	SCLRowsPreloaded     bool
+	WalletAlreadyLocked  bool
+}
+
+func parseAffiliateSCLLedgerID(sourceRefID string) (int64, bool) {
+	ref := strings.TrimSpace(sourceRefID)
+	var raw string
+	switch {
+	case strings.HasPrefix(ref, "aff:accrue:"):
+		raw = strings.TrimPrefix(ref, "aff:accrue:")
+	case strings.HasPrefix(ref, "aff:merge:frozen:"):
+		raw = strings.TrimPrefix(ref, "aff:merge:frozen:")
+	default:
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
 }
 
 type affiliateSubsiteReversalResult struct {
@@ -489,7 +509,23 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 
 	rem := delta
 	ownFrozenTake := decimal.Zero
+	enforcePerLedgerCap := len(input.AccrueCapsByLedgerID) > 0
+	var remainingFrozenCapByLedger map[int64]decimal.Decimal
+	var remainingThawedCapByLedger map[int64]decimal.Decimal
+	if enforcePerLedgerCap {
+		remainingFrozenCapByLedger = make(map[int64]decimal.Decimal, len(input.AccrueCapsByLedgerID))
+		remainingThawedCapByLedger = make(map[int64]decimal.Decimal, len(input.AccrueCapsByLedgerID))
+		for lid, capAmt := range input.AccrueCapsByLedgerID {
+			if lid > 0 && capAmt.IsPositive() {
+				c := capAmt.Truncate(8)
+				remainingFrozenCapByLedger[lid] = c
+				remainingThawedCapByLedger[lid] = c
+			}
+		}
+	}
 	// Tier 1: deduct from this accrual's own still-frozen subsite_commission_ledger rows.
+	// When AccrueCapsByLedgerID is provided, strictly cap each row to its own reversal
+	// share so thawed/overflow reversals cannot cannibalize another frozen row's 72h lock.
 	for i := range sclRows {
 		if !rem.IsPositive() {
 			break
@@ -503,6 +539,22 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 			continue
 		}
 		take := decimal.Min(rem, availInRow).Truncate(8)
+		var matchedLedgerID int64
+		if enforcePerLedgerCap {
+			lid, ok := parseAffiliateSCLLedgerID(row.refID)
+			if !ok {
+				continue
+			}
+			capLeft := remainingFrozenCapByLedger[lid]
+			if !capLeft.IsPositive() {
+				continue
+			}
+			take = decimal.Min(take, capLeft).Truncate(8)
+			if !take.IsPositive() {
+				continue
+			}
+			matchedLedgerID = lid
+		}
 		newRev := row.reversed.Add(take).Truncate(8)
 		newStatus := service.SubsiteLedgerStatusFrozen
 		if newRev.GreaterThanOrEqual(row.spread) {
@@ -516,6 +568,10 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 		}
 		row.reversed = newRev
 		row.status = newStatus
+		if enforcePerLedgerCap && matchedLedgerID > 0 {
+			remainingFrozenCapByLedger[matchedLedgerID] = remainingFrozenCapByLedger[matchedLedgerID].Sub(take).Truncate(8)
+			remainingThawedCapByLedger[matchedLedgerID] = remainingThawedCapByLedger[matchedLedgerID].Sub(take).Truncate(8)
+		}
 		ownFrozenTake = ownFrozenTake.Add(take).Truncate(8)
 		rem = rem.Sub(take).Truncate(8)
 	}
@@ -536,6 +592,22 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 				continue
 			}
 			take := decimal.Min(thawedMarkRem, availInRow).Truncate(8)
+			var matchedLedgerID int64
+			if enforcePerLedgerCap {
+				lid, ok := parseAffiliateSCLLedgerID(row.refID)
+				if !ok {
+					continue
+				}
+				capLeft := remainingThawedCapByLedger[lid]
+				if !capLeft.IsPositive() {
+					continue
+				}
+				take = decimal.Min(take, capLeft).Truncate(8)
+				if !take.IsPositive() {
+					continue
+				}
+				matchedLedgerID = lid
+			}
 			newRev := row.reversed.Add(take).Truncate(8)
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE subsite_commission_ledger SET reversed_amount = $1 WHERE id = $2`,
@@ -544,6 +616,9 @@ func reverseAffiliateRebateFromSubsiteWalletTx(
 				return affiliateSubsiteReversalResult{}, fmt.Errorf("update thawed affiliate commission ledger reversal: %w", err)
 			}
 			row.reversed = newRev
+			if enforcePerLedgerCap && matchedLedgerID > 0 {
+				remainingThawedCapByLedger[matchedLedgerID] = remainingThawedCapByLedger[matchedLedgerID].Sub(take).Truncate(8)
+			}
 			thawedMarkRem = thawedMarkRem.Sub(take).Truncate(8)
 		}
 	}
@@ -586,7 +661,7 @@ WHERE subsite_id = $4`,
 
 	return affiliateSubsiteReversalResult{
 		TotalReversed:       delta,
-		FrozenDeducted:      ownFrozenTake,
+		FrozenDeducted:      walletFrozenDeduct,
 		AvailDeducted:       availTake,
 		DebtAdded:           debtAdd,
 		ActualCashRecovered: walletFrozenDeduct.Add(availTake).Truncate(8),
@@ -715,7 +790,8 @@ FOR UPDATE`, ownerUserID)
 			curHistory = decimal.Zero
 		}
 
-		// Thaw any already-matured affiliate-targeted frozen rows first.
+		// Thaw any already-matured affiliate-targeted frozen rows first, then re-read
+		// exact decimal balances from PostgreSQL (eliminating float64 rounding drift).
 		curFrozenFloat, _ := curFrozen.Float64()
 		if curFrozen.IsPositive() {
 			thawed, tErr := thawFrozenQuotaTxLocked(txCtx, txClient, ownerUserID, curFrozenFloat)
@@ -723,11 +799,34 @@ FOR UPDATE`, ownerUserID)
 				return fmt.Errorf("thaw matured quota before subsite merge: %w", tErr)
 			}
 			if thawed > 0 {
-				thawedDec := decimal.NewFromFloat(thawed).Truncate(8)
-				curAvail = curAvail.Add(thawedDec).Truncate(8)
-				curFrozen = curFrozen.Sub(thawedDec).Truncate(8)
-				if curFrozen.IsNegative() {
-					curFrozen = decimal.Zero
+				reRows, reErr := txClient.QueryContext(txCtx, `
+SELECT aff_quota::text, aff_frozen_quota::text
+FROM user_affiliates
+WHERE user_id = $1`, ownerUserID)
+				if reErr != nil {
+					return fmt.Errorf("reread user_affiliates decimal balances after thaw: %w", reErr)
+				}
+				if reRows.Next() {
+					var nextAvailRaw, nextFrozenRaw string
+					if scanErr := reRows.Scan(&nextAvailRaw, &nextFrozenRaw); scanErr != nil {
+						_ = reRows.Close()
+						return fmt.Errorf("scan user_affiliates decimal balances after thaw: %w", scanErr)
+					}
+					curAvail = parseAffiliateDecimal(nextAvailRaw)
+					if curAvail.IsNegative() {
+						curAvail = decimal.Zero
+					}
+					curFrozen = parseAffiliateDecimal(nextFrozenRaw)
+					if curFrozen.IsNegative() {
+						curFrozen = decimal.Zero
+					}
+				}
+				if rErr := reRows.Err(); rErr != nil {
+					_ = reRows.Close()
+					return fmt.Errorf("reread user_affiliates decimal balances after thaw: %w", rErr)
+				}
+				if closeErr := reRows.Close(); closeErr != nil {
+					return fmt.Errorf("close user_affiliates reread rows: %w", closeErr)
 				}
 			}
 		}
@@ -940,6 +1039,7 @@ FOR UPDATE`, subsiteID)
 
 		// Migrate unmatured frozen rows preserving exact frozen_until -> thaw_at.
 		migratedFrozen := decimal.Zero
+		conflictFrozen := decimal.Zero
 		migratedRowsCount := 0
 		for _, row := range frozenList {
 			if !row.netAmount.IsPositive() {
@@ -999,10 +1099,27 @@ WHERE id = $2`, subsiteID, row.id); err != nil {
 			if inserted {
 				migratedFrozen = migratedFrozen.Add(row.netAmount).Truncate(8)
 				migratedRowsCount++
+			} else {
+				conflictFrozen = conflictFrozen.Add(row.netAmount).Truncate(8)
 			}
 		}
 
-		totalMerged := curAvail.Add(migratedFrozen).Truncate(8)
+		// Strict fund conservation: any residual aff_frozen_quota not backed by
+		// unmatured user_affiliate_ledger rows (and not skipped by ON CONFLICT)
+		// is rolled into the thawed available merge transfer so no cent is ever
+		// silently destroyed when converging user_affiliates balances.
+		unmatchedFrozen := curFrozen.Sub(migratedFrozen).Sub(conflictFrozen).Truncate(8)
+		if unmatchedFrozen.IsNegative() {
+			unmatchedFrozen = decimal.Zero
+		}
+		mergeAvail := curAvail.Add(unmatchedFrozen).Truncate(8)
+		deductFrozen := migratedFrozen.Add(unmatchedFrozen).Truncate(8)
+		totalMerged := mergeAvail.Add(migratedFrozen).Truncate(8)
+		nextAffFrozen := curFrozen.Sub(deductFrozen).Truncate(8)
+		if nextAffFrozen.IsNegative() {
+			nextAffFrozen = decimal.Zero
+		}
+
 		var mergeLedgerID int64
 		if totalMerged.IsPositive() {
 			mRows, mErr := txClient.QueryContext(txCtx, `
@@ -1011,11 +1128,12 @@ INSERT INTO user_affiliate_ledger (
     aff_quota_after, aff_frozen_quota_after, aff_history_quota_after,
     wallet_target, wallet_subsite_id,
     created_at, updated_at
-) VALUES ($1, $2, $3, NULL, NULL, '0.00000000', '0.00000000', $4, 'subsite', $5, NOW(), NOW())
+) VALUES ($1, $2, $3, NULL, NULL, '0.00000000', $4, $5, 'subsite', $6, NOW(), NOW())
 RETURNING id`,
 				ownerUserID,
 				service.AffiliateLedgerActionMergeToSubsite,
 				totalMerged.Neg().StringFixed(8),
+				nextAffFrozen.StringFixed(8),
 				curHistory.StringFixed(8),
 				subsiteID,
 			)
@@ -1037,7 +1155,7 @@ RETURNING id`,
 			}
 		}
 
-		if curAvail.IsPositive() {
+		if mergeAvail.IsPositive() {
 			availRef := fmt.Sprintf("aff:merge:avail:%d:%d:%d", ownerUserID, subsiteID, mergeLedgerID)
 			if _, err := txClient.ExecContext(txCtx, `
 INSERT INTO subsite_commission_ledger (
@@ -1050,7 +1168,7 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 				availRef,
 				ownerUserID,
 				service.SubsiteCommissionFundingScopeAffiliate,
-				curAvail.StringFixed(8),
+				mergeAvail.StringFixed(8),
 				service.SubsiteLedgerStatusThawed,
 				"merged available affiliate rebate balance into subsite wallet",
 			); err != nil {
@@ -1064,9 +1182,9 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 		wDebt := parseAffiliateDecimal(wDebtRaw)
 		wEarned := parseAffiliateDecimal(wEarnedRaw)
 
-		debtOffset := decimal.Min(wDebt, curAvail).Truncate(8)
+		debtOffset := decimal.Min(wDebt, mergeAvail).Truncate(8)
 		newWDebt := wDebt.Sub(debtOffset).Truncate(8)
-		newWAvail := wAvail.Add(curAvail.Sub(debtOffset)).Truncate(8)
+		newWAvail := wAvail.Add(mergeAvail.Sub(debtOffset)).Truncate(8)
 		if newWDebt.IsPositive() && newWAvail.IsPositive() {
 			extra := decimal.Min(newWDebt, newWAvail).Truncate(8)
 			newWDebt = newWDebt.Sub(extra).Truncate(8)
@@ -1095,17 +1213,20 @@ WHERE subsite_id = $5`,
 			}
 		}
 
-		// Zero out residual affiliate wallet balances while preserving aff_history_quota.
-		if _, err := txClient.ExecContext(txCtx, `
+		// Deduct ONLY the exact merged amounts from user_affiliates (preserving aff_history_quota
+		// and never destroying unmerged funds).
+		if curAvail.IsPositive() || deductFrozen.IsPositive() {
+			if _, err := txClient.ExecContext(txCtx, `
 UPDATE user_affiliates
-SET aff_quota = 0,
-    aff_frozen_quota = 0,
+SET aff_quota = GREATEST(aff_quota - $2, 0),
+    aff_frozen_quota = GREATEST(aff_frozen_quota - $3, 0),
     updated_at = NOW()
-WHERE user_id = $1`, ownerUserID); err != nil {
-			return fmt.Errorf("zero user_affiliates balances after subsite merge: %w", err)
+WHERE user_id = $1`, ownerUserID, curAvail.StringFixed(8), deductFrozen.StringFixed(8)); err != nil {
+				return fmt.Errorf("deduct user_affiliates balances after subsite merge: %w", err)
+			}
 		}
 
-		res.MergedAvailable, _ = curAvail.Float64()
+		res.MergedAvailable, _ = mergeAvail.Float64()
 		res.MergedFrozen, _ = migratedFrozen.Float64()
 		res.MigratedFrozenRows = migratedRowsCount
 		res.DebtOffset, _ = debtOffset.Float64()

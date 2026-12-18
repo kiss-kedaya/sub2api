@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 type stubUnifiedAffiliateRepo struct {
 	AffiliateRepository
 	summary          *AffiliateSummary
+	afterMerge       *AffiliateSummary
 	mergeResult      *AffiliateWalletMergeResult
 	mergeCalls       []int64
 	thawCalls        []int64
@@ -22,6 +24,9 @@ type stubUnifiedAffiliateRepo struct {
 }
 
 func (s *stubUnifiedAffiliateRepo) EnsureUserAffiliate(_ context.Context, userID int64) (*AffiliateSummary, error) {
+	if len(s.mergeCalls) > 0 && s.afterMerge != nil {
+		return s.afterMerge, nil
+	}
 	if s.summary != nil {
 		return s.summary, nil
 	}
@@ -70,17 +75,20 @@ func (s *stubUnifiedAffiliateRepo) MergeAllActiveSubsiteOwnerAffiliateWallets(_ 
 
 type stubSubsiteThawRepo struct {
 	SubsiteRepository
-	subsite      *Subsite
-	wallet       *SubsiteWallet
-	thawCalls    []int64
-	approvedSubs []int64
+	subsite          *Subsite
+	wallet           *SubsiteWallet
+	userSubsiteID    *int64
+	ownerLookupCalls []int64
+	thawCalls        []int64
+	approvedSubs     []int64
 }
 
 func (s *stubSubsiteThawRepo) GetSubsiteByID(_ context.Context, _ int64) (*Subsite, error) {
 	return s.subsite, nil
 }
 
-func (s *stubSubsiteThawRepo) GetSubsiteByOwnerUserID(_ context.Context, _ int64) (*Subsite, error) {
+func (s *stubSubsiteThawRepo) GetSubsiteByOwnerUserID(_ context.Context, ownerUserID int64) (*Subsite, error) {
+	s.ownerLookupCalls = append(s.ownerLookupCalls, ownerUserID)
 	if s.subsite == nil {
 		return nil, ErrSubsiteNotFound
 	}
@@ -88,7 +96,7 @@ func (s *stubSubsiteThawRepo) GetSubsiteByOwnerUserID(_ context.Context, _ int64
 }
 
 func (s *stubSubsiteThawRepo) GetUserSubsiteID(_ context.Context, _ int64) (*int64, error) {
-	return nil, nil
+	return s.userSubsiteID, nil
 }
 
 func (s *stubSubsiteThawRepo) CreateAuditLog(_ context.Context, _ *SubsiteAuditLog) error {
@@ -121,14 +129,56 @@ func (s *stubSubsiteThawRepo) ThawDueCommissionsForSubsiteAtomic(_ context.Conte
 func TestAffiliateService_GetAffiliateDetail_UnifiedModeAndLazyMergeThaw(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("active subsite owner gets wallet_mode=subsite, runs lazy merge and subsite thaw", func(t *testing.T) {
+	t.Run("active subsite owner with zero residual balance skips merge write tx on read hot path", func(t *testing.T) {
 		affRepo := &stubUnifiedAffiliateRepo{
 			summary: &AffiliateSummary{
 				UserID:               10,
 				AffCode:              "OWNER10",
+				AffQuota:             0,
+				AffFrozenQuota:       0,
 				AffHistoryQuota:      42.5,
 				AffPendingWithdrawal: 0,
 				AffTotalWithdrawn:    0,
+			},
+			mergeResult: &AffiliateWalletMergeResult{
+				OwnerUserID: 10,
+				SubsiteID:   7,
+				Merged:      false,
+			},
+		}
+		subRepo := &stubSubsiteThawRepo{
+			subsite: &Subsite{ID: 7, OwnerUserID: 10, Status: SubsiteStatusActive},
+		}
+		affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, affSvc)
+		affSvc.SetSubsiteService(subSvc)
+
+		detail, err := affSvc.GetAffiliateDetail(ctx, 10)
+		require.NoError(t, err)
+		require.Equal(t, AffiliateWalletModeSubsite, detail.WalletMode)
+		require.NotNil(t, detail.UnifiedSubsiteID)
+		require.Equal(t, int64(7), *detail.UnifiedSubsiteID)
+		require.Equal(t, []int64{10}, subRepo.ownerLookupCalls)
+		require.Empty(t, affRepo.mergeCalls, "must skip merge write tx + advisory lock when aff_quota and aff_frozen_quota are zero")
+		require.Empty(t, affRepo.thawCalls, "unified subsite owner must thaw via subsite thawer, not user_affiliates")
+		require.Equal(t, []int64{7}, subRepo.thawCalls)
+	})
+
+	t.Run("active subsite owner with residual aff_quota runs lazy merge and refreshes summary", func(t *testing.T) {
+		affRepo := &stubUnifiedAffiliateRepo{
+			summary: &AffiliateSummary{
+				UserID:          10,
+				AffCode:         "OWNER10",
+				AffQuota:        12.5,
+				AffFrozenQuota:  0,
+				AffHistoryQuota: 42.5,
+			},
+			afterMerge: &AffiliateSummary{
+				UserID:          10,
+				AffCode:         "OWNER10",
+				AffQuota:        0,
+				AffFrozenQuota:  0,
+				AffHistoryQuota: 42.5,
 			},
 			mergeResult: &AffiliateWalletMergeResult{
 				OwnerUserID: 10,
@@ -149,22 +199,25 @@ func TestAffiliateService_GetAffiliateDetail_UnifiedModeAndLazyMergeThaw(t *test
 		require.NotNil(t, detail.UnifiedSubsiteID)
 		require.Equal(t, int64(7), *detail.UnifiedSubsiteID)
 		require.Equal(t, []int64{10}, affRepo.mergeCalls)
-		require.Empty(t, affRepo.thawCalls, "unified subsite owner must thaw via subsite thawer, not user_affiliates")
+		require.Zero(t, detail.AffQuota, "post-merge refreshed summary must show 0 aff_quota")
 		require.Equal(t, []int64{7}, subRepo.thawCalls)
 	})
 
-	t.Run("normal user gets wallet_mode=affiliate, omits unified_subsite_id, and runs user_affiliates thaw", func(t *testing.T) {
+	t.Run("normal main-site user with zero frozen skips both merge and thaw write txs", func(t *testing.T) {
 		affRepo := &stubUnifiedAffiliateRepo{
 			summary: &AffiliateSummary{
 				UserID:               20,
 				AffCode:              "USER20",
 				AffQuota:             12.0,
+				AffFrozenQuota:       0,
 				AffPendingWithdrawal: 5.0,
 				AffTotalWithdrawn:    10.0,
 			},
-			mergeResult: &AffiliateWalletMergeResult{OwnerUserID: 20, SubsiteID: 0},
 		}
+		subRepo := &stubSubsiteThawRepo{subsite: nil}
 		affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, affSvc)
+		affSvc.SetSubsiteService(subSvc)
 
 		detail, err := affSvc.GetAffiliateDetail(ctx, 20)
 		require.NoError(t, err)
@@ -172,7 +225,86 @@ func TestAffiliateService_GetAffiliateDetail_UnifiedModeAndLazyMergeThaw(t *test
 		require.Nil(t, detail.UnifiedSubsiteID)
 		require.InDelta(t, 5.0, detail.AffPendingWithdrawal, 1e-9)
 		require.InDelta(t, 10.0, detail.AffTotalWithdrawn, 1e-9)
-		require.Equal(t, []int64{20}, affRepo.thawCalls)
+		require.Empty(t, affRepo.mergeCalls, "normal main-site user must never open merge write tx")
+		require.Empty(t, affRepo.thawCalls, "normal user with zero frozen quota must skip thaw write tx")
+	})
+
+	t.Run("normal main-site user with frozen quota runs user_affiliates thaw without merge", func(t *testing.T) {
+		affRepo := &stubUnifiedAffiliateRepo{
+			summary: &AffiliateSummary{
+				UserID:         21,
+				AffCode:        "USER21",
+				AffQuota:       2.0,
+				AffFrozenQuota: 8.0,
+			},
+		}
+		affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+
+		detail, err := affSvc.GetAffiliateDetail(ctx, 21)
+		require.NoError(t, err)
+		require.Equal(t, AffiliateWalletModeAffiliate, detail.WalletMode)
+		require.Empty(t, affRepo.mergeCalls)
+		require.Equal(t, []int64{21}, affRepo.thawCalls)
+	})
+
+	t.Run("subsite end-user via tenant context or subsite_id binding hides main-site wallet/withdrawal fields (white-label)", func(t *testing.T) {
+		subID := int64(7)
+		cases := []struct {
+			name   string
+			reqCtx context.Context
+			bound  *int64
+		}{
+			{
+				name:   "active subsite tenant context",
+				reqCtx: WithSubsiteTenant(ctx, &SubsiteTenant{ID: 7, OwnerUserID: 10, Status: SubsiteStatusActive}),
+				bound:  nil,
+			},
+			{
+				name:   "user bound to subsite_id on main host",
+				reqCtx: ctx,
+				bound:  &subID,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				affRepo := &stubUnifiedAffiliateRepo{
+					summary: &AffiliateSummary{
+						UserID:               30,
+						AffCode:              "SUBUSER30",
+						AffQuota:             5.0,
+						AffFrozenQuota:       3.0,
+						AffPendingWithdrawal: 99.0,
+						AffTotalWithdrawn:    88.0,
+					},
+				}
+				subRepo := &stubSubsiteThawRepo{
+					subsite:       &Subsite{ID: 7, OwnerUserID: 10, Status: SubsiteStatusActive},
+					userSubsiteID: tc.bound,
+				}
+				affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+				subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, affSvc)
+				affSvc.SetSubsiteService(subSvc)
+
+				detail, err := affSvc.GetAffiliateDetail(tc.reqCtx, 30)
+				require.NoError(t, err)
+				require.Empty(t, detail.WalletMode)
+				require.Nil(t, detail.UnifiedSubsiteID)
+				require.Zero(t, detail.AffPendingWithdrawal)
+				require.Zero(t, detail.AffTotalWithdrawn)
+				require.Empty(t, subRepo.ownerLookupCalls, "subsite end-user must skip GetSubsiteByOwnerUserID")
+				require.Empty(t, affRepo.mergeCalls, "subsite end-user must never invoke MergeOwnerAffiliateWallet")
+				require.Equal(t, []int64{30}, affRepo.thawCalls)
+
+				rawJSON, jErr := json.Marshal(detail)
+				require.NoError(t, jErr)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal(rawJSON, &payload))
+				require.NotContains(t, payload, "wallet_mode")
+				require.NotContains(t, payload, "unified_subsite_id")
+				require.NotContains(t, payload, "aff_pending_withdrawal")
+				require.NotContains(t, payload, "aff_total_withdrawn")
+			})
+		}
 	})
 }
 

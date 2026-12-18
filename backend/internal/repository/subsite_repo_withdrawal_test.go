@@ -65,14 +65,17 @@ func TestSubsiteRepo_CreateWithdrawalRequestAtomic_CanonicalLockOrderAndSnapshot
 	mock.ExpectQuery(`SELECT id, amount::text, payout_method\s+FROM subsite_withdrawal_requests\s+WHERE subsite_id = \$1 AND idempotency_key = \$2\s+FOR UPDATE`).
 		WithArgs(int64(10), "idem-key-1").
 		WillReturnError(sql.ErrNoRows)
-	// Lock 3b: user_payout_accounts FOR SHARE (primary)
-	mock.ExpectQuery(`SELECT usdt_network, usdt_address, usdt_label,\s+alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,\s+alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height\s+FROM user_payout_accounts\s+WHERE user_id = \$1\s+FOR SHARE`).
+	// Lock 3b (L5a -> L5b): user_payout_accounts FOR SHARE then subsite_payout_accounts FOR SHARE
+	mock.ExpectQuery(`SELECT usdt_network, usdt_address, usdt_label,\s+alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,\s+alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, updated_at\s+FROM user_payout_accounts\s+WHERE user_id = \$1\s+FOR SHARE`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"usdt_network", "usdt_address", "usdt_label",
 			"alipay_account_name", "alipay_qr_data", "alipay_qr_mime", "alipay_qr_sha256",
-			"alipay_qr_size_bytes", "alipay_qr_width", "alipay_qr_height",
-		}).AddRow("trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main", "", nil, "", "", 0, 0, 0))
+			"alipay_qr_size_bytes", "alipay_qr_width", "alipay_qr_height", "updated_at",
+		}).AddRow("trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main", "", nil, "", "", 0, 0, 0, now))
+	mock.ExpectQuery(`SELECT usdt_network, usdt_address, usdt_label,\s+alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,\s+alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, updated_at\s+FROM subsite_payout_accounts\s+WHERE subsite_id = \$1\s+FOR SHARE`).
+		WithArgs(int64(10)).
+		WillReturnError(sql.ErrNoRows)
 	// Insert withdrawal request with snapshot
 	mock.ExpectQuery(`INSERT INTO subsite_withdrawal_requests`).
 		WithArgs(
@@ -184,8 +187,11 @@ func TestSubsiteRepo_CreateWithdrawalRequestAtomic_IdempotencyReplayAndConflict(
 			WillReturnRows(sqlmock.NewRows([]string{
 				"usdt_network", "usdt_address", "usdt_label",
 				"alipay_account_name", "alipay_qr_data", "alipay_qr_mime", "alipay_qr_sha256",
-				"alipay_qr_size_bytes", "alipay_qr_width", "alipay_qr_height",
-			}).AddRow("trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Updated Label", "", nil, "", "", 0, 0, 0))
+				"alipay_qr_size_bytes", "alipay_qr_width", "alipay_qr_height", "updated_at",
+			}).AddRow("trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Updated Label", "", nil, "", "", 0, 0, 0, now))
+		mock.ExpectQuery(`FROM subsite_payout_accounts\s+WHERE subsite_id = \$1\s+FOR SHARE`).
+			WithArgs(int64(10)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectRollback()
 
 		_, err = repo.CreateWithdrawalRequestAtomic(context.Background(), service.CreateSubsiteWithdrawalAtomicInput{
