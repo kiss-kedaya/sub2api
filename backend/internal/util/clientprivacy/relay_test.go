@@ -62,3 +62,24 @@ func TestRelayErrorSSEUsesHTTPStatus(t *testing.T) {
 		t.Fatalf("unexpected error stream: %q", output)
 	}
 }
+
+func TestErrorSSEPreservesDoneAndAdjacentStandaloneJSONFrames(t *testing.T) {
+	doneStream := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"new_api_error\",\"message\":\"https://private-upstream.example failed\"}}\n\ndata: [DONE]\n"
+	gotDone := ErrorSSEWithStatus(doneStream, 429)
+	if strings.Contains(gotDone, "private-upstream") {
+		t.Fatalf("SSE error stream leaked upstream URL: %q", gotDone)
+	}
+	if !strings.Contains(gotDone, `"type":"rate_limit_error"`) || !strings.Contains(gotDone, "data: [DONE]") {
+		t.Fatalf("SSE error stream lost status mapping or [DONE]: %q", gotDone)
+	}
+
+	adjacent := "data: {\"error\":{\"message\":\"first err https://private-a.example\"}}\n" +
+		"data: {\"error\":{\"message\":\"second err\"}}\n"
+	gotAdj := ErrorSSEWithStatus(adjacent, 502)
+	if strings.Contains(gotAdj, "private-a.example") {
+		t.Fatalf("adjacent SSE frames leaked URL: %q", gotAdj)
+	}
+	if !strings.Contains(gotAdj, "first err") || !strings.Contains(gotAdj, "second err") {
+		t.Fatalf("adjacent SSE frames dropped safe messages: %q", gotAdj)
+	}
+}

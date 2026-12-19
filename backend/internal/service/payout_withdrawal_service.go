@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -576,7 +577,9 @@ func (s *SubsiteConsoleService) ListAffiliateWithdrawals(
 	}
 	if aff := s.affiliate(); aff != nil && aff.repo != nil {
 		// Best-effort thaw before computing available summary so matured rebates show accurately.
-		_, _ = aff.repo.ThawFrozenQuota(ctx, userID)
+		if _, thawErr := aff.repo.ThawFrozenQuota(ctx, userID); thawErr != nil {
+			slog.Warn("affiliate frozen quota thaw failed during withdrawal list", "user_id", userID, "error", thawErr)
+		}
 	}
 	items, pageRes, err := pRepo.ListAffiliateWithdrawals(ctx, userID, filter)
 	if err != nil {
@@ -655,7 +658,10 @@ func (s *SubsiteConsoleService) buildAffiliateReplayResult(
 	existing *SubsiteWithdrawalRequest,
 ) (*CreateAffiliateWithdrawalAtomicResult, error) {
 	minAmount := s.resolveAffiliateMinWithdrawalAmount(ctx)
-	summary, _ := pRepo.GetAffiliateWithdrawalSummary(ctx, owner.ID, minAmount)
+	summary, err := pRepo.GetAffiliateWithdrawalSummary(ctx, owner.ID, minAmount)
+	if err != nil {
+		return nil, mapPayoutErrorToNeutral(err)
+	}
 	var w *SubsiteWallet
 	if summary != nil {
 		w = &SubsiteWallet{

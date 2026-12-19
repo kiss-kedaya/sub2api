@@ -44,7 +44,7 @@ SECRET_PATTERNS = [
 # 2. Operator identifiers. Scanned in prose and config only (see is_prose).
 INFRA_PATTERNS = [
     ("account id reference", re.compile(r"(?:account|acct|\u8d26\u53f7)\s*#?\s*\d{4,6}\b", re.I)),
-    ("ssh host alias", re.compile(r"\bkedaya-(?:old|new|friend|small|pay)\b", re.I)),
+    ("ssh host alias", re.compile(r"\bkedaya-(?:old|new|friend|small|pay|scale|112|standalone)\b", re.I)),
     ("ssh alias path", re.compile(r"\.ssh/kedaya-ops")),
     ("personal mailbox", re.compile(r"\b[1-9][0-9]{4,}@(qq|163|126)\.com\b", re.I)),
     ("personal Windows profile path", re.compile(

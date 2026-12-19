@@ -734,11 +734,14 @@ func hydrateAPIKeyGroup(ctx context.Context, apiKey *APIKey, groupID int64, getG
 }
 
 func normalizeAPIKeyGroupIDs(groupID *int64, groupIDs []int64) ([]int64, *int64, error) {
+	if groupID != nil && *groupID <= 0 {
+		return nil, nil, infraerrors.BadRequest("API_KEY_GROUP_ID_INVALID", "group_id must be a positive integer")
+	}
 	cleaned := make([]int64, 0, len(groupIDs))
 	seen := make(map[int64]struct{}, len(groupIDs))
 	for _, id := range groupIDs {
 		if id <= 0 {
-			continue
+			return nil, nil, infraerrors.BadRequest("API_KEY_GROUP_ID_INVALID", "group_ids must contain positive integers")
 		}
 		if _, ok := seen[id]; ok {
 			return nil, nil, infraerrors.BadRequest("API_KEY_GROUP_IDS_DUPLICATE", "group_ids must not contain duplicates")
@@ -747,12 +750,12 @@ func normalizeAPIKeyGroupIDs(groupID *int64, groupIDs []int64) ([]int64, *int64,
 		cleaned = append(cleaned, id)
 	}
 	if len(cleaned) == 0 {
-		if groupID != nil && *groupID > 0 {
+		if groupID != nil {
 			return []int64{*groupID}, groupID, nil
 		}
-		return nil, groupID, nil
+		return nil, nil, nil
 	}
-	if groupID != nil && *groupID > 0 && *groupID != cleaned[0] {
+	if groupID != nil && *groupID != cleaned[0] {
 		return nil, nil, infraerrors.BadRequest("API_KEY_GROUP_ID_MISMATCH", "group_id must match the first group_ids entry")
 	}
 	first := cleaned[0]

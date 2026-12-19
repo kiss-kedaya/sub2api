@@ -37,6 +37,7 @@ type fakePayoutWithdrawalRepo struct {
 	createCallCount    int
 	rejectCallCount    int
 	getUserSubsiteErr  error
+	summaryErr         error
 	ownedSubsite       *Subsite
 	summaryFilterCalls []SubsiteWithdrawalFilter
 }
@@ -305,6 +306,9 @@ func (r *fakePayoutWithdrawalRepo) GetAffiliateWithdrawalAlipayQRBlob(_ context.
 func (r *fakePayoutWithdrawalRepo) GetAffiliateWithdrawalSummary(_ context.Context, _ int64, minAmount float64) (*SubsiteOwnerWithdrawalSummary, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.summaryErr != nil {
+		return nil, r.summaryErr
+	}
 	availF, _ := r.availQuota.Float64()
 	pendF, _ := r.pendingWithdrawal.Float64()
 	return &SubsiteOwnerWithdrawalSummary{
@@ -797,4 +801,57 @@ func TestValidateSubsiteCommissionLedgerSourceType_AllMigration498Values(t *test
 	_, err := ValidateSubsiteCommissionLedgerSourceType("invalid_source")
 	require.Error(t, err)
 	require.True(t, errors.Is(err, err))
+}
+
+type failingThawAffiliateRepo struct {
+	AffiliateRepository
+	thawErr error
+}
+
+func (r *failingThawAffiliateRepo) ThawFrozenQuota(context.Context, int64) (float64, error) {
+	return 0, r.thawErr
+}
+
+func TestAffiliateWithdrawal_ReplaySurfacesSummaryErrorAndListSurvivesThawError(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeyAffiliateWithdrawalEnabled:   "true",
+		SettingKeyAffiliateMinWithdrawalAmount: "10",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpUserRepo.user.ID = 77
+	totpUserRepo.user.Email = "affuser@example.test"
+	totpUserRepo.user.TotpEnabled = false
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	pRepo := newFakePayoutWithdrawalRepo()
+	pRepo.affiliateRequests[1001] = &SubsiteWithdrawalRequest{
+		ID:           1001,
+		RequestNo:    "AW202612190001",
+		SourceType:   WithdrawalSourceAffiliate,
+		OwnerUserID:  77,
+		Amount:       25,
+		PayoutMethod: PayoutMethodUSDT,
+		Status:       WithdrawalStatusPending,
+	}
+	pRepo.idempotencyIndex["idem-summary-err"] = 1001
+	subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, nil, totpSvc, nil, &payoutAuthCacheRecorder{}, settingSvc)
+	consoleSvc.SetAffiliateService(&AffiliateService{
+		repo: &failingThawAffiliateRepo{thawErr: errors.New("thaw transient db error")},
+	})
+
+	// List stays available (degraded) when ThawFrozenQuota fails.
+	listRes, err := consoleSvc.ListAffiliateWithdrawals(ctx, 77, SubsiteWithdrawalFilter{})
+	require.NoError(t, err)
+	require.Len(t, listRes.Items, 1)
+
+	// Idempotent replay surfaces GetAffiliateWithdrawalSummary error instead of returning Wallet: nil.
+	summaryErr := errors.New("summary db unavailable")
+	pRepo.summaryErr = summaryErr
+	replay, err := consoleSvc.buildAffiliateReplayResult(ctx, pRepo, &totpUserRepo.user, pRepo.affiliateRequests[1001])
+	require.Nil(t, replay)
+	require.Error(t, err)
 }

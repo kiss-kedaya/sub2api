@@ -193,7 +193,7 @@ func ExpandUserErrorRequestsOrdered(e *OpsErrorLog, redactUpstream bool, isSubsi
 	if e == nil {
 		return nil
 	}
-	attempts := buildUserErrorAttempts(e, "", nil, e.UpstreamErrors, redactUpstream, isSubsiteUser)
+	attempts := buildUserErrorAttempts(e, "", nil, e.UpstreamErrors, redactUpstream, isSubsiteUser, false)
 	if len(attempts) == 0 {
 		return nil
 	}
@@ -264,6 +264,7 @@ func ToUserErrorRequestDetailForAttempt(
 		upstreamJSON,
 		redactUpstream,
 		isSubsiteUser,
+		true,
 	)
 	total := len(attempts)
 	if total == 0 {
@@ -376,6 +377,7 @@ func buildUserErrorAttempts(
 	upstreamErrorsJSON string,
 	redactUpstream bool,
 	isSubsiteUser bool,
+	includeBody bool,
 ) []userErrorAttempt {
 	if e == nil {
 		return nil
@@ -393,6 +395,7 @@ func buildUserErrorAttempts(
 			false,
 			redactUpstream,
 			isSubsiteUser,
+			includeBody,
 		)
 		upStatus := copyOpsIntPtr(finalUpstreamStatus)
 		if shielded {
@@ -442,6 +445,7 @@ func buildUserErrorAttempts(
 			parentShieldedBudget,
 			redactUpstream,
 			isSubsiteUser,
+			includeBody,
 		)
 
 		createdAt := e.CreatedAt
@@ -504,6 +508,7 @@ func buildUserErrorAttempts(
 			false,
 			redactUpstream,
 			isSubsiteUser,
+			includeBody,
 		)
 		attempts = append(attempts, userErrorAttempt{
 			createdAt:          e.CreatedAt,
@@ -708,6 +713,7 @@ func sanitizeUserErrorAttemptPayload(
 	forceShieldBudget bool,
 	redactUpstream bool,
 	isSubsiteUser bool,
+	includeBody bool,
 ) (outStatus int, shielded bool, outMsg string, outBody string) {
 	outStatus = status
 	trimmedMsg := strings.TrimSpace(rawMsg)
@@ -720,12 +726,14 @@ func sanitizeUserErrorAttemptPayload(
 			outStatus = http.StatusBadGateway
 			shielded = true
 			outMsg = UpstreamUnavailableMessage
-			if trimmedBody != "" || trimmedMsg != "" {
+			if includeBody && (trimmedBody != "" || trimmedMsg != "") {
 				outBody = buildRedactedJSONErrorBody(outStatus, outMsg)
 			}
 			if isSubsiteUser {
 				outMsg = SanitizeSubsiteErrorMessage(outMsg)
-				outBody = SanitizeSubsiteErrorBody(outBody)
+				if outBody != "" {
+					outBody = subsiteMainBrandTokenRe.ReplaceAllString(outBody, "[redacted]")
+				}
 			}
 			return outStatus, shielded, outMsg, outBody
 		}
@@ -733,43 +741,52 @@ func sanitizeUserErrorAttemptPayload(
 			outStatus = http.StatusServiceUnavailable
 			shielded = true
 			outMsg = UpstreamRequestBodyBudgetClientMessage
-			if trimmedBody != "" || trimmedMsg != "" {
+			if includeBody && (trimmedBody != "" || trimmedMsg != "") {
 				outBody = buildRedactedJSONErrorBody(outStatus, outMsg)
 			}
 			if isSubsiteUser {
 				outMsg = SanitizeSubsiteErrorMessage(outMsg)
-				outBody = SanitizeSubsiteErrorBody(outBody)
+				if outBody != "" {
+					outBody = subsiteMainBrandTokenRe.ReplaceAllString(outBody, "[redacted]")
+				}
 			}
 			return outStatus, shielded, outMsg, outBody
 		}
 		if redactUpstream {
 			safeMsg := safeRedactedUpstreamMessage(outStatus)
 			outMsg = safeMsg
-			if outStatus != 499 && (trimmedBody != "" || trimmedMsg != "") {
+			if includeBody && outStatus != 499 && (trimmedBody != "" || trimmedMsg != "") {
 				outBody = buildRedactedJSONErrorBody(outStatus, safeMsg)
 			}
 			if isSubsiteUser {
 				outMsg = SanitizeSubsiteErrorMessage(outMsg)
-				outBody = SanitizeSubsiteErrorBody(outBody)
+				if outBody != "" {
+					outBody = subsiteMainBrandTokenRe.ReplaceAllString(outBody, "[redacted]")
+				}
 			}
 			return outStatus, false, outMsg, outBody
 		}
 	}
 
 	if trimmedMsg != "" {
-		outMsg = ClientUpstreamErrorMessage(clientprivacy.Text(trimmedMsg))
+		if isSubsiteUser {
+			outMsg = SanitizeSubsiteErrorMessage(trimmedMsg)
+		} else {
+			outMsg = ClientUpstreamErrorMessage(clientprivacy.Text(trimmedMsg))
+		}
 	}
-	if trimmedBody != "" {
+	if includeBody && trimmedBody != "" {
 		bodyBytes := []byte(trimmedBody)
 		if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(bodyBytes); changed {
 			bodyBytes = stripped
 		}
 		if isSubsiteUser {
-			// Strip distributed forbidden keys (including SSE data: JSON frames)
-			// BEFORE clientprivacy text/JSON passes so SSE JSON remains parseable.
+			// Distributed forbidden keys are a strict superset of user forbidden keys;
+			// strip once before clientprivacy so SSE data: JSON frames remain parseable.
 			bodyBytes = stripDistributedErrorBodyJSONFields(bodyBytes)
+		} else {
+			bodyBytes = stripUserForbiddenErrorBodyJSONFields(bodyBytes)
 		}
-		bodyBytes = stripUserForbiddenErrorBodyJSONFields(bodyBytes)
 		// Unconditionally redact JSON and SSE frames regardless of outStatus
 		// (e.g. HTTP 200 cyber_policy error bodies must still be scrubbed).
 		if bodyHasSSEFraming(bodyBytes) {
@@ -777,10 +794,9 @@ func sanitizeUserErrorAttemptPayload(
 		} else {
 			outBody = string(clientprivacy.JSONWithStatus(bodyBytes, outStatus))
 		}
-	}
-	if isSubsiteUser {
-		outMsg = SanitizeSubsiteErrorMessage(outMsg)
-		outBody = SanitizeSubsiteErrorBody(outBody)
+		if isSubsiteUser {
+			outBody = subsiteMainBrandTokenRe.ReplaceAllString(outBody, "[redacted]")
+		}
 	}
 	return outStatus, false, outMsg, outBody
 }
@@ -873,28 +889,37 @@ func SanitizeSubsiteErrorMessage(message string) string {
 // For distributed (non-self-operated) rows, upstream diagnostic fields such as
 // upstream_request_id and provider_error_code are also recursively stripped.
 func SanitizeSubsiteErrorBody(body string) string {
-	return SanitizeSubsiteErrorBodyForTenant(body, false)
+	return SanitizeSubsiteErrorBodyForTenantWithStatus(body, false, 0)
 }
 
 // SanitizeSubsiteErrorBodyForTenant scrubs upstream error response bodies for
 // subsite owners. Distributed rows additionally strip upstream diagnostic JSON
-// keys that clientprivacy.JSON intentionally retains for general clients.
+// keys that clientprivacy intentionally retains for general clients.
 func SanitizeSubsiteErrorBodyForTenant(body string, isSelfOperated bool) string {
+	return SanitizeSubsiteErrorBodyForTenantWithStatus(body, isSelfOperated, 0)
+}
+
+// SanitizeSubsiteErrorBodyForTenantWithStatus scrubs upstream error response
+// bodies for subsite owners using status-aware SSE or JSON redaction in a
+// single clientprivacy pass.
+func SanitizeSubsiteErrorBodyForTenantWithStatus(body string, isSelfOperated bool, status int) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
 	raw := []byte(body)
 	if !isSelfOperated {
-		// Strip forbidden JSON keys BEFORE clientprivacy.JSON so SSE "data:" JSON
+		// Strip forbidden JSON keys BEFORE clientprivacy passes so SSE "data:" JSON
 		// frames remain parseable even when clientprivacy.Text would otherwise
 		// replace non-string assignment values (e.g. "account_id":99 -> [redacted]).
 		raw = stripDistributedErrorBodyJSONFields(raw)
 	}
-	cleaned := clientprivacy.JSON(raw)
-	if !isSelfOperated {
-		cleaned = stripDistributedErrorBodyJSONFields(cleaned)
+	var cleaned string
+	if bodyHasSSEFraming(raw) {
+		cleaned = clientprivacy.ErrorSSEWithStatus(string(raw), status)
+	} else {
+		cleaned = string(clientprivacy.JSONWithStatus(raw, status))
 	}
-	return subsiteMainBrandTokenRe.ReplaceAllString(string(cleaned), "[redacted]")
+	return subsiteMainBrandTokenRe.ReplaceAllString(cleaned, "[redacted]")
 }
 
 func isDistributedForbiddenErrorBodyKey(key string) bool {
@@ -1222,7 +1247,7 @@ func ToSubsiteUsageErrorDetail(e *OpsErrorLogDetail, subsiteID int64, groupNameM
 	base := ToSubsiteUsageError(&e.OpsErrorLog, subsiteID, groupNameMap)
 	return &SubsiteUsageErrorDetail{
 		SubsiteUsageError:  *base,
-		ErrorBody:          SanitizeSubsiteErrorBodyForTenant(e.ErrorBody, base.IsSelfOperated),
+		ErrorBody:          SanitizeSubsiteErrorBodyForTenantWithStatus(e.ErrorBody, base.IsSelfOperated, base.StatusCode),
 		UpstreamStatusCode: copyOpsIntPtr(e.UpstreamStatusCode),
 	}
 }

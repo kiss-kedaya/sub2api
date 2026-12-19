@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"regexp"
 	"testing"
 	"time"
@@ -799,5 +800,49 @@ func TestPayoutRepo_MarkPaidAffiliate_MovesPendingToTotalWithdrawn(t *testing.T)
 	item, err := repo.MarkWithdrawalRequestPaidAtomic(ctx, 701, 1, "tx-aff-001", "paid ok")
 	require.NoError(t, err)
 	require.Equal(t, "paid", item.Status)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPayoutRepo_GateA_CreateAffiliateWithdrawal_IdempotentReplaySurfacesBalanceQueryError(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := &subsiteRepository{db: db}
+
+	balErr := errors.New("balance query timeout")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
+	mock.ExpectQuery(`FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"aff_quota", "aff_frozen_quota", "aff_history_quota",
+			"aff_pending_withdrawal", "aff_total_withdrawn", "updated_at",
+		}).AddRow("80.00000000", "0.00000000", "100.00000000", "0.00000000", "20.00000000", now))
+	mock.ExpectQuery(`FROM subsite_withdrawal_requests\s+WHERE owner_user_id = \$1\s+AND source_type = 'affiliate'\s+AND idempotency_key = \$2\s+FOR UPDATE`).
+		WithArgs(int64(42), "idem-aff-replay").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "payout_method"}).AddRow(int64(701), "25.00000000", service.PayoutMethodUSDT))
+	mock.ExpectQuery(`FROM subsite_withdrawal_requests w`).
+		WithArgs(int64(701)).
+		WillReturnRows(mockAffiliateWithdrawalRow(now, "pending"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+		WithArgs(int64(42)).
+		WillReturnError(balErr)
+	mock.ExpectRollback()
+
+	res, err := repo.CreateAffiliateWithdrawalRequestAtomic(ctx, service.CreateAffiliateWithdrawalAtomicInput{
+		OwnerUserID:    42,
+		RequestNo:      "AW202612180001",
+		IdempotencyKey: "idem-aff-replay",
+		Amount:         decimal.NewFromInt(25),
+		MinAmount:      decimal.NewFromInt(10),
+		PayoutMethod:   service.PayoutMethodUSDT,
+	})
+	require.Nil(t, res)
+	require.ErrorIs(t, err, balErr)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

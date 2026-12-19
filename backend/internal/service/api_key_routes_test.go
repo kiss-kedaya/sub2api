@@ -123,6 +123,40 @@ func TestNormalizeAPIKeyGroupIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, many, ids)
 	require.Equal(t, int64(1), *primary)
+
+	// Unbinding via nil group_id and empty group_ids remains valid.
+	ids, primary, err = normalizeAPIKeyGroupIDs(nil, []int64{})
+	require.NoError(t, err)
+	require.Nil(t, ids)
+	require.Nil(t, primary)
+
+	// Single group_id with empty group_ids binds that group.
+	ids, primary, err = normalizeAPIKeyGroupIDs(&first, []int64{})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1}, ids)
+	require.Equal(t, int64(1), *primary)
+
+	// Non-positive group_id or group_ids entries must be rejected with 400.
+	zero := int64(0)
+	neg := int64(-1)
+	for _, tc := range []struct {
+		name     string
+		groupID  *int64
+		groupIDs []int64
+	}{
+		{name: "group_id zero", groupID: &zero},
+		{name: "group_id negative", groupID: &neg},
+		{name: "group_id zero with valid group_ids", groupID: &zero, groupIDs: []int64{1, 2}},
+		{name: "group_ids contains zero only", groupIDs: []int64{0}},
+		{name: "group_ids contains negative only", groupIDs: []int64{-1}},
+		{name: "group_ids contains valid and zero", groupIDs: []int64{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := normalizeAPIKeyGroupIDs(tc.groupID, tc.groupIDs)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "API_KEY_GROUP_ID_INVALID")
+		})
+	}
 }
 
 func TestShouldContinueAlongKeyRoutes(t *testing.T) {

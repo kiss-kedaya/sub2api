@@ -791,7 +791,9 @@ func (r *subsiteRepository) CreateAffiliateWithdrawalRequestAtomic(
 				return nil, getErr
 			}
 			var balRaw string
-			_ = tx.QueryRowContext(ctx, `SELECT balance::text FROM users WHERE id = $1 FOR SHARE`, input.OwnerUserID).Scan(&balRaw)
+			if balErr := tx.QueryRowContext(ctx, `SELECT balance::text FROM users WHERE id = $1 FOR SHARE`, input.OwnerUserID).Scan(&balRaw); balErr != nil {
+				return nil, balErr
+			}
 			ownerBal := subsiteTrunc8(subsiteParseDecimal(balRaw))
 			liveDebt := closedDebt
 			if ownerBal.IsNegative() {
