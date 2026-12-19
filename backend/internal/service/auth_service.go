@@ -141,6 +141,10 @@ type AuthService struct {
 	subsiteService        *SubsiteService
 	loginLockout          LoginLockoutStore
 
+	// passwordTimingEqualizer 仅供单测注入，用来断言「账号不存在」等分支确实做了
+	// 等成本比对；为 nil 时走默认的占位哈希 bcrypt 比对。
+	passwordTimingEqualizer func(password string)
+
 	// stats 是登录会话的进程内计数（refresh 结果、会话绑定、登录发令牌兜底），按需创建。
 	statsOnce sync.Once
 	stats     *authSessionStats
@@ -890,9 +894,36 @@ func (s *AuthService) IsEmailVerifyEnabled(ctx context.Context) bool {
 	return s.settingService.IsEmailVerifyEnabled(ctx)
 }
 
-// loginTimingDummyHash 是「账号不存在」时用来做等成本 bcrypt 比对的占位哈希。
-// 它对应一个随机口令，不属于任何账号，只用于抹平登录响应时间差（防账号枚举）。
-const loginTimingDummyHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+// passwordHashCost 是 HashPassword 与登录防枚举占位哈希共用的 bcrypt cost。
+// 二者必须一致，否则「账号不存在」与「密码错误」的响应耗时会重新拉开差距。
+const passwordHashCost = bcrypt.DefaultCost
+
+// loginTimingFallbackHash 仅在进程内生成占位哈希失败时兜底（cost 与
+// passwordHashCost 一致，由单测校验）。它不属于任何账号，比对结果总被丢弃。
+const loginTimingFallbackHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+
+var (
+	loginTimingDummyHashOnce  sync.Once
+	loginTimingDummyHashValue []byte
+)
+
+// loginTimingDummyHash 返回进程级占位 bcrypt 哈希：首次调用时用随机口令按
+// passwordHashCost 生成一次并缓存，之后每次请求只做比对、绝不重新生成。
+func loginTimingDummyHash() []byte {
+	loginTimingDummyHashOnce.Do(func() {
+		loginTimingDummyHashValue = []byte(loginTimingFallbackHash)
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return
+		}
+		hashed, err := bcrypt.GenerateFromPassword(secret, passwordHashCost)
+		if err != nil {
+			return
+		}
+		loginTimingDummyHashValue = hashed
+	})
+	return loginTimingDummyHashValue
+}
 
 // Login 用户登录，返回JWT token
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, *User, error) {
@@ -912,6 +943,11 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (string
 
 	// 验证密码
 	if !s.CheckPassword(password, user.PasswordHash) {
+		// 库里哈希缺失/损坏（bcrypt 立即返回）或 cost 低于现行值时，比对耗时短于
+		// 「账号不存在」分支，同样可被用来区分账号是否存在：补一次等成本比对。
+		if cost, costErr := bcrypt.Cost([]byte(user.PasswordHash)); costErr != nil || cost < passwordHashCost {
+			s.EqualizePasswordTiming(password)
+		}
 		return "", nil, ErrInvalidCredentials
 	}
 
@@ -1948,7 +1984,7 @@ func (s *AuthService) GetAccessTokenExpiresIn() int {
 
 // HashPassword 使用bcrypt加密密码
 func (s *AuthService) HashPassword(password string) (string, error) {
-	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(password), passwordHashCost)
 	if err != nil {
 		return "", err
 	}
@@ -1964,7 +2000,11 @@ func (s *AuthService) CheckPassword(password, hashedPassword string) bool {
 // EqualizePasswordTiming 执行一次等成本的 bcrypt 比对，用于「账号不存在」分支
 // 抹平响应时间差。结果固定为 false，不参与任何判断。
 func (s *AuthService) EqualizePasswordTiming(password string) {
-	_ = bcrypt.CompareHashAndPassword([]byte(loginTimingDummyHash), []byte(password))
+	if s != nil && s.passwordTimingEqualizer != nil {
+		s.passwordTimingEqualizer(password)
+		return
+	}
+	_ = bcrypt.CompareHashAndPassword(loginTimingDummyHash(), []byte(password))
 }
 
 // RefreshToken 刷新token
