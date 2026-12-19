@@ -12,8 +12,8 @@ export default {
       audit: '操作审计'
     },
     selfApplyConfig: {
-      title: '自助开通申请门槛配置',
-      description: '配置主站用户自助申请开通分站的开关、提交后自动审核开关、开通门槛及分站佣金最低提现门槛。',
+      title: '自助开通与新分站默认规则',
+      description: '配置主站用户自助申请开通分站的开关、自动审核开关、开通门槛、最低提现门槛，以及新分站的默认分润模式和佣金冻结天数。',
       enabledLabel: '允许主站自助申请',
       autoApproveLabel: '提交后自动审核开通',
       autoApproveOnBadge: '自动审核 · 即时开通',
@@ -21,10 +21,15 @@ export default {
       minTotalRechargedLabel: '累充免开通费门槛 ($)',
       balanceFeeLabel: '未达标余额开通费 ($)',
       minWithdrawalAmountLabel: '分站最低提现门槛 ($)',
+      defaultRebateModeLabel: '新分站默认分润模式',
+      defaultFreezeDaysLabel: '新分站默认冻结天数（天）',
+      newSubsiteDefaultsHint: '默认分润模式与冻结天数仅对保存后新开通的分站生效（后台新建、人工审核通过、自动审核通过），不影响已有分站；个别分站仍可单独调整。',
       save: '保存门槛配置',
-      saveSuccess: '自助开通配置已更新',
+      saveSuccess: '分站默认规则与门槛配置已更新',
       validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字',
-      minWithdrawalValidationError: '分站最低提现门槛须为 1 至 100000 之间的有效数字'
+      minWithdrawalValidationError: '分站最低提现门槛须为 1 至 100000 之间的有效数字',
+      defaultRebateModeValidationError: '请选择有效的新分站默认分润模式',
+      defaultFreezeDaysValidationError: '新分站默认冻结天数须为 0 至 365 之间的整数'
     },
     cnameConfig: {
       title: '接入 CNAME 目标',
@@ -141,7 +146,7 @@ export default {
       freezeDaysLabel: '冻结周期（天）',
       save: '保存',
       success: '分站配置已更新',
-      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–90 整数'
+      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–365 整数'
     },
     domainsDialog: {
       wildcardBadge: '平台泛解析子域',

@@ -807,11 +807,13 @@ const (
 
 // Subsite self-application configuration keys and defaults.
 const (
-	SettingKeySubsiteSelfApplyEnabled       = "subsite_self_apply_enabled"
-	SettingKeySubsiteApplyAutoApprove       = "subsite_apply_auto_approve"
-	SettingKeySubsiteApplyMinTotalRecharged = "subsite_apply_min_total_recharged"
-	SettingKeySubsiteApplyBalanceFee        = "subsite_apply_balance_fee"
-	SettingKeySubsiteMinWithdrawalAmount    = "subsite_min_withdrawal_amount"
+	SettingKeySubsiteSelfApplyEnabled            = "subsite_self_apply_enabled"
+	SettingKeySubsiteApplyAutoApprove            = "subsite_apply_auto_approve"
+	SettingKeySubsiteApplyMinTotalRecharged      = "subsite_apply_min_total_recharged"
+	SettingKeySubsiteApplyBalanceFee             = "subsite_apply_balance_fee"
+	SettingKeySubsiteMinWithdrawalAmount         = "subsite_min_withdrawal_amount"
+	SettingKeySubsiteDefaultRebateMode           = "subsite_default_rebate_mode"
+	SettingKeySubsiteDefaultCommissionFreezeDays = "subsite_default_commission_freeze_days"
 )
 
 const (
@@ -822,6 +824,8 @@ const (
 	SubsiteDefaultMinWithdrawalAmount    = 10.0
 	SubsiteMinWithdrawalAmountMin        = 1.0
 	SubsiteMinWithdrawalAmountMax        = 100000.0
+	SubsiteCommissionFreezeDaysMin       = 0
+	SubsiteCommissionFreezeDaysMax       = 365
 )
 
 // Teams feature flag key and default.

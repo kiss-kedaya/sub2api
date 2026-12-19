@@ -18,6 +18,7 @@ import type {
   SubsiteOrderItem,
   SubsiteOrderRefundRequestResult,
   SubsiteOverview,
+  SubsiteRebateMode,
   SubsiteRedeemCode,
   SubsiteSecurityConfigDTO,
   SubsiteSelfOperatedAccount,
@@ -101,6 +102,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   let minTotalRecharged = 1000
   let balanceFee = 188
   let minWithdrawalAmount = 10
+  let defaultRebateMode: SubsiteRebateMode = 'hybrid'
+  let defaultCommissionFreezeDays = 7
   let affiliateWithdrawalEnabled = true
   let affiliateMinWithdrawalAmount = 10
   const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
@@ -118,6 +121,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     min_total_recharged: minTotalRecharged,
     balance_fee: balanceFee,
     min_withdrawal_amount: minWithdrawalAmount,
+    default_rebate_mode: defaultRebateMode,
+    default_commission_freeze_days: defaultCommissionFreezeDays,
   })
 
   const makeDomain = (
@@ -2452,9 +2457,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             owner_username: ownerUser.username,
             status: 'active',
             site_name: newApp.site_name,
-            rebate_mode: 'hybrid',
+            rebate_mode: defaultRebateMode,
             max_markup_ratio: 3,
-            commission_freeze_days: 7,
+            commission_freeze_days: defaultCommissionFreezeDays,
             auto_approve_domains: true,
             domains: [],
             downstream_users_count: 0,
@@ -5109,48 +5114,94 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           const hasMinRecharged = 'min_total_recharged' in body
           const hasBalanceFee = 'balance_fee' in body
           const hasMinWithdrawal = 'min_withdrawal_amount' in body
-          if (!hasCname && !hasSelfApplyEnabled && !hasAutoApprove && !hasMinRecharged && !hasBalanceFee && !hasMinWithdrawal) {
+          const hasDefaultRebateMode = 'default_rebate_mode' in body
+          const hasDefaultFreezeDays = 'default_commission_freeze_days' in body
+          if (
+            !hasCname &&
+            !hasSelfApplyEnabled &&
+            !hasAutoApprove &&
+            !hasMinRecharged &&
+            !hasBalanceFee &&
+            !hasMinWithdrawal &&
+            !hasDefaultRebateMode &&
+            !hasDefaultFreezeDays
+          ) {
             throw new PreviewError(400, '至少需要提供一个配置字段', 'INVALID_REQUEST')
           }
+          let nextDbCnameTarget = dbCnameTarget
+          let nextSelfApplyEnabled = selfApplyEnabled
+          let nextAutoApprove = autoApprove
+          let nextMinTotalRecharged = minTotalRecharged
+          let nextBalanceFee = balanceFee
+          let nextMinWithdrawalAmount = minWithdrawalAmount
+          let nextDefaultRebateMode = defaultRebateMode
+          let nextDefaultCommissionFreezeDays = defaultCommissionFreezeDays
           if (hasCname) {
             const raw = typeof body.cname_target === 'string' ? body.cname_target.trim() : ''
             if (!raw) {
-              dbCnameTarget = ''
+              nextDbCnameTarget = ''
             } else {
               const normalized = normalizeAndValidateSubsiteDomain(raw)
               if (!normalized) {
                 throw new PreviewError(400, '请输入合法的 CNAME 目标域名')
               }
-              dbCnameTarget = normalized
+              nextDbCnameTarget = normalized
             }
           }
           if (hasSelfApplyEnabled) {
-            selfApplyEnabled = Boolean(body.self_apply_enabled)
+            nextSelfApplyEnabled = Boolean(body.self_apply_enabled)
           }
           if (hasAutoApprove) {
-            autoApprove = Boolean(body.auto_approve)
+            nextAutoApprove = Boolean(body.auto_approve)
           }
           if (hasMinRecharged) {
             const v = Number(body.min_total_recharged)
             if (!Number.isFinite(v) || v < 0 || v > 1e9) {
               throw new PreviewError(400, '累充门槛数值无效', 'INVALID_MIN_TOTAL_RECHARGED')
             }
-            minTotalRecharged = v
+            nextMinTotalRecharged = v
           }
           if (hasBalanceFee) {
             const v = Number(body.balance_fee)
             if (!Number.isFinite(v) || v < 0 || v > 1e9) {
               throw new PreviewError(400, '余额开通费数值无效', 'INVALID_BALANCE_FEE')
             }
-            balanceFee = v
+            nextBalanceFee = v
           }
           if (hasMinWithdrawal) {
             const v = Number(body.min_withdrawal_amount)
             if (!Number.isFinite(v) || v < 1 || v > 100000) {
               throw new PreviewError(400, '最低提现门槛须为 1 至 100000 之间的数字', 'INVALID_MIN_WITHDRAWAL_AMOUNT')
             }
-            minWithdrawalAmount = v
+            nextMinWithdrawalAmount = v
           }
+          if (hasDefaultRebateMode) {
+            const mode = typeof body.default_rebate_mode === 'string' ? body.default_rebate_mode.trim() : ''
+            if (mode !== 'spread_only' && mode !== 'hybrid') {
+              throw new PreviewError(400, '默认分润模式无效', 'INVALID_DEFAULT_REBATE_MODE')
+            }
+            nextDefaultRebateMode = mode
+          }
+          if (hasDefaultFreezeDays) {
+            const rawFreezeDays = body.default_commission_freeze_days
+            if (
+              typeof rawFreezeDays !== 'number' ||
+              !Number.isInteger(rawFreezeDays) ||
+              rawFreezeDays < 0 ||
+              rawFreezeDays > 365
+            ) {
+              throw new PreviewError(400, '默认冻结天数须为 0 至 365 之间的整数', 'INVALID_DEFAULT_FREEZE_DAYS')
+            }
+            nextDefaultCommissionFreezeDays = rawFreezeDays
+          }
+          dbCnameTarget = nextDbCnameTarget
+          selfApplyEnabled = nextSelfApplyEnabled
+          autoApprove = nextAutoApprove
+          minTotalRecharged = nextMinTotalRecharged
+          balanceFee = nextBalanceFee
+          minWithdrawalAmount = nextMinWithdrawalAmount
+          defaultRebateMode = nextDefaultRebateMode
+          defaultCommissionFreezeDays = nextDefaultCommissionFreezeDays
           return buildAdminConfig()
         }
       }
@@ -5247,8 +5298,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const subId = nextId++
         const created: AdminSubsiteItem = {
           id: subId, owner_user_id: app.user_id, owner_email: app.user_email, owner_username: app.user_username,
-          status: 'active', site_name: app.site_name, rebate_mode: 'hybrid', max_markup_ratio: 3,
-          commission_freeze_days: 7, auto_approve_domains: true, domains: [], downstream_users_count: 0,
+          status: 'active', site_name: app.site_name, rebate_mode: defaultRebateMode, max_markup_ratio: 3,
+          commission_freeze_days: defaultCommissionFreezeDays, auto_approve_domains: true, domains: [], downstream_users_count: 0,
           available_commission: 0, frozen_commission: 0, total_earned: 0, debt_balance: 0, created_at: nowIso, updated_at: nowIso,
         }
         subsites.unshift(created)
@@ -5288,8 +5339,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           const created: AdminSubsiteItem = {
             id, owner_user_id: Number(body.owner_user_id), owner_email: `owner-${body.owner_user_id}@example.test`,
             owner_username: `Partner #${body.owner_user_id}`, status: 'active', site_name: bodyTrim(body, 'site_name') || `Subsite ${id}`,
-            rebate_mode: body.rebate_mode === 'spread_only' ? 'spread_only' : 'hybrid', max_markup_ratio: Number(body.max_markup_ratio || 3),
-            commission_freeze_days: Number(body.commission_freeze_days ?? 7), auto_approve_domains: true,
+            rebate_mode: body.rebate_mode === 'spread_only' || body.rebate_mode === 'hybrid' ? body.rebate_mode : defaultRebateMode,
+            max_markup_ratio: Number(body.max_markup_ratio || 3),
+            commission_freeze_days: Number(body.commission_freeze_days ?? defaultCommissionFreezeDays), auto_approve_domains: true,
             domains: domainStr ? [makeDomain(nextId++, id, domainStr, { verify_token: `verify-demo-${id}`, cert_status: 'pending_dns', is_primary: true, status: 'pending', created_at: nowIso, updated_at: nowIso })] : [],
             downstream_users_count: 0, available_commission: 0, frozen_commission: 0, total_earned: 0, debt_balance: 0,
             created_at: nowIso, updated_at: nowIso,
