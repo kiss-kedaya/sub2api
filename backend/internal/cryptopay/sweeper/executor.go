@@ -958,6 +958,14 @@ func (e *Executor) reconcilePreFundedGas(ctx context.Context, job *sweepJob) (Sw
 	return out, false, nil
 }
 
+// revertedTransferPredicateSQL matches only confirmed on-chain transfer reverts
+// (and records released by handleRevertedManualReview), excluding pre-broadcast
+// estimateGas failures such as "sweep refused: native gas estimation reverted".
+const revertedTransferPredicateSQL = `(
+				COALESCE(error,'') LIKE '%confirmed transaction reverted%'
+				OR COALESCE(error,'') LIKE '%stale pending released: reverted transfer released for replan%'
+			  )`
+
 // handleRevertedManualReview bounds automatic release of confirmed reverted
 // transfers so a persistent revert (such as an under-gassed EIP-7702 hot
 // wallet) pauses in manual_review instead of replanning and burning gas forever.
@@ -973,7 +981,7 @@ func (e *Executor) handleRevertedManualReview(ctx context.Context, job *sweepJob
 				WHERE chain=$1 AND from_address=$2 AND token=$3 AND status='swept' AND id < $4
 			  ), 0)
 			  AND status IN ('failed','manual_review')
-			  AND COALESCE(error,'') LIKE '%reverted%'`
+			  AND ` + revertedTransferPredicateSQL
 	} else {
 		query = `SELECT COUNT(*) FROM sweep_records
 			WHERE chain=$1 AND lower(from_address)=lower($2) AND lower(token)=lower($3)
@@ -983,7 +991,7 @@ func (e *Executor) handleRevertedManualReview(ctx context.Context, job *sweepJob
 				WHERE chain=$1 AND lower(from_address)=lower($2) AND lower(token)=lower($3) AND status='swept' AND id < $4
 			  ), 0)
 			  AND status IN ('failed','manual_review')
-			  AND COALESCE(error,'') LIKE '%reverted%'`
+			  AND ` + revertedTransferPredicateSQL
 	}
 	var count int
 	if err := e.queries().QueryRowContext(ctx, query, job.Chain, job.Address, job.Token, job.ID).Scan(&count); err != nil {

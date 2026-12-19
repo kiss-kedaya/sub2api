@@ -375,9 +375,11 @@ func (s *Service) idleGuardTargetChains(ctx context.Context, cfg CryptoConfig) [
 }
 
 // hasResidualChainExposure checks whether a chain removed from crypto.config.chains
-// still has pending, ignored or dead-lettered deposits, non-terminal sweeps, or
-// unswept credited balances. Ignored/dead-lettered deposits remain on-chain even
-// though they were not credited, so they still need outflow monitoring.
+// still has pending, non-dust ignored or dead-lettered deposits, non-terminal
+// sweeps, or unswept credited balances. Non-dust ignored/dead-lettered deposits
+// (such as above_max or address_unassigned) remain on-chain even though they
+// were not credited, so they still need outflow monitoring; below_min dust rows
+// are excluded so removed chains do not poll idle guards forever.
 // Results are cached for idleGuardExposureCacheTTL; DB errors fail safe to true
 // so a transient outage never drops outflow monitoring for an exposed chain.
 func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, now time.Time) bool {
@@ -394,7 +396,7 @@ func (s *Service) hasResidualChainExposure(ctx context.Context, chain string, no
 			 WHERE chain = $1 AND status = 'pending'
 		) OR EXISTS (
 			SELECT 1 FROM deposit_transactions
-			 WHERE chain = $1 AND status IN ('ignored', 'dead_letter')
+			 WHERE chain = $1 AND status IN ('ignored', 'dead_letter') AND `+hideBelowMinIgnoredSQL+`
 		) OR EXISTS (
 			SELECT 1 FROM sweep_records
 			 WHERE chain = $1 AND status NOT IN ('swept', 'failed')

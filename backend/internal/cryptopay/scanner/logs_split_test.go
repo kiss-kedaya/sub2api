@@ -574,3 +574,155 @@ func TestGetLogsDisjointSpanAndTopicLimitsPicksCheaperBlockSplit(t *testing.T) {
 		t.Fatalf("expected block split onto span-limited node A, got nodeA=%d nodeB=%d", spanNodeCalls.Load(), topicNodeCalls.Load())
 	}
 }
+
+func TestScanRangeShardedMultiBatchSpanLimitDoesNotExhaustBudget(t *testing.T) {
+	// 16 batches x 200 addresses = 3,200 addresses over 500 blocks with span_limit=100.
+	// Previously, 16 batches shared one 64-unit budget and peeled 100 blocks at a time
+	// (6-8 budget units per batch), failing batches 8..15 outright.
+	const batches = 16
+	recipients := splitRecipients(batches * batchSize)
+	wantLogs := []evmLog{
+		splitLog(0, 1, recipients[0]),
+		splitLog(1, 250, recipients[len(recipients)/2]),
+		splitLog(2, 500, recipients[len(recipients)-1]),
+	}
+	var rejectedCalls, acceptedCalls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string          `json:"method"`
+			Params []getLogsParams `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "eth_blockNumber" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0xffffffff"}`))
+			return
+		}
+		filter := req.Params[0]
+		from, to := parseHexUint(filter.FromBlock), parseHexUint(filter.ToBlock)
+		if to-from+1 > 100 {
+			rejectedCalls.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 100 blocks are not supported"}}`))
+			return
+		}
+		acceptedCalls.Add(1)
+		watched := make(map[string]bool, len(filter.Topics[2]))
+		for _, topic := range filter.Topics[2] {
+			if s, ok := topic.(string); ok {
+				watched[s] = true
+			}
+		}
+		matched := []evmLog{}
+		for _, l := range wantLogs {
+			blk := parseHexUint(l.BlockNumber)
+			if blk >= from && blk <= to && watched[l.Topics[2]] {
+				matched = append(matched, l)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": matched})
+	}))
+	t.Cleanup(server.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(server.URL, server.Client())
+	sc := NewEVMScanner(pool)
+
+	// Pass 1 (cold pool): deterministic per-batch SpanLimit loop completes all 16 batches.
+	got1, err := sc.scanRangeSharded(t.Context(), "polygon", 1, 500, []string{splitToken}, recipients, false)
+	if err != nil {
+		t.Fatalf("cold multi-batch scanRangeSharded failed: %v", err)
+	}
+	if len(got1) != len(wantLogs) {
+		t.Fatalf("cold pass transfers = %d, want %d", len(got1), len(wantLogs))
+	}
+	if acceptedCalls.Load() != batches*5 {
+		t.Fatalf("cold pass accepted calls = %d, want %d (16 batches x 5 chunks)", acceptedCalls.Load(), batches*5)
+	}
+
+	// Pass 2 (warm pool with learned span_limit=100): scanRangeSharded pre-slices up front
+	// with zero rejected 500-block requests.
+	rejectedCalls.Store(0)
+	acceptedCalls.Store(0)
+	got2, err := sc.scanRangeSharded(t.Context(), "polygon", 1, 500, []string{splitToken}, recipients, false)
+	if err != nil {
+		t.Fatalf("warm multi-batch scanRangeSharded failed: %v", err)
+	}
+	if len(got2) != len(wantLogs) {
+		t.Fatalf("warm pass transfers = %d, want %d", len(got2), len(wantLogs))
+	}
+	if rejectedCalls.Load() != 0 || acceptedCalls.Load() != batches*5 {
+		t.Fatalf("warm pass rejected=%d accepted=%d, want rejected=0 accepted=%d", rejectedCalls.Load(), acceptedCalls.Load(), batches*5)
+	}
+}
+
+func TestGetLogsAdaptiveDeterministicSpanLimitHardCap(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 1 blocks are not supported"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(server.URL, server.Client())
+	sc := NewEVMScanner(pool)
+	_, err := sc.getLogsAdaptive(t.Context(), "polygon", 1, 500, []string{splitToken}, splitRecipients(1), false, 0, newGetLogsBudget(maxGetLogsSplitRequests), newSyncWitness(pool))
+	var logsErr *LogsError
+	if err == nil || !errors.As(err, &logsErr) {
+		t.Fatalf("expected LogsError when span_limit=1 exceeds per-batch cap, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 RPC call before hard-cap refusal, got %d", calls.Load())
+	}
+}
+
+func TestHeadSecurityWindowClampsToEffectiveSpanForPool(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x38"}`))
+		case "eth_blockNumber":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x3e8"}`)) // 1000
+		case "eth_getLogs":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 100 blocks are not supported"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":null}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(server.URL, server.Client())
+	// Teach the pool a 100-block span limit.
+	_, _, _ = pool.CallEndpoint(t.Context(), "eth_getLogs", []any{map[string]any{"fromBlock": "0x1", "toBlock": "0x1f4"}})
+	if minSpan, maxSpan, ok := pool.LearnedSpanRange(); !ok || minSpan != 100 || maxSpan != 100 {
+		t.Fatalf("expected learned span (100,100,true), got (%d,%d,%v)", minSpan, maxSpan, ok)
+	}
+
+	fixture := newRPCFixture(testTransfer())
+	w, mock, _ := workerFixture(t, fixture)
+	w.pools["bsc"] = pool
+	w.chains[0].MaxRange = 500
+	w.liveProgress = false
+	w.recentReplay = false
+
+	var secRanges [][2]uint64
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, from, to uint64) error {
+		secRanges = append(secRanges, [2]uint64{from, to})
+		return nil
+	})
+	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(995))
+
+	if err := w.scanChain(t.Context(), w.chains[0]); err != nil {
+		t.Fatalf("scanChain failed: %v", err)
+	}
+	if len(secRanges) == 0 || secRanges[0] != [2]uint64{901, 1000} {
+		t.Fatalf("head security window = %v, want first window [901, 1000] (clamped to learned span 100)", secRanges)
+	}
+}

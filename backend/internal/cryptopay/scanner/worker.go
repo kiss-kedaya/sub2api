@@ -2403,6 +2403,12 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		} else if w.maxRange > 0 {
 			span = min(span, w.maxRange)
 		}
+		if pool != nil {
+			if limits, ok := pool.TightestLimits(); ok && limits.MaxBlocks > 0 {
+				span = min(span, limits.MaxBlocks)
+			}
+			span = effectiveSpanForPool(pool, span)
+		}
 		span = min(span, head)
 		wantFrom := head - span + 1
 		if err := w.runHeadSecurityWindow(ctx, passScanner, pool, chain, wantFrom, head, now); err != nil {
