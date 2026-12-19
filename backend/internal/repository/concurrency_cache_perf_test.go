@@ -482,8 +482,8 @@ func TestConcurrencyCache_BatchConcurrencyAndLoadSingleRTT(t *testing.T) {
 	rtts, _, _ = hook.snapshot()
 	require.Equal(t, 0, rtts)
 
-	// 超过单块上限（>500）自动分块，所有结果完整返回。
-	manyIDs := make([]int64, concurrencyBatchLuaChunkSize+5)
+	// 超过单块上限（>16）自动拆成多个 Lua evalsha 并经单个 Pipeline 发送（保持 1 RTT）。
+	manyIDs := make([]int64, concurrencyBatchLuaChunkSize*2+5)
 	for i := range manyIDs {
 		manyIDs[i] = int64(1000 + i)
 	}
@@ -496,6 +496,57 @@ func TestConcurrencyCache_BatchConcurrencyAndLoadSingleRTT(t *testing.T) {
 	require.Len(t, manyCounts, len(manyIDs))
 	require.Equal(t, 1, manyCounts[manyIDs[len(manyIDs)-1]])
 	require.Equal(t, 0, manyCounts[manyIDs[0]])
-	rtts, _, _ = hook.snapshot()
-	require.Equal(t, 2, rtts, "505 IDs should split into 2 Lua chunks of 500+5")
+	rtts, cmds, _ = hook.snapshot()
+	require.Equal(t, 1, rtts, "37 IDs should pipeline into 1 RTT, cmds=%v", cmds)
+	require.Equal(t, []string{"evalsha", "evalsha", "evalsha"}, cmds, "37 IDs should split into 3 Lua chunks of 16+16+5")
+
+	// GetAccountsLoadBatch / GetUsersLoadBatch 多块 Pipeline 与冷启动 NOSCRIPT 自动 SCRIPT LOAD 重试。
+	coldMR := miniredis.RunT(t)
+	coldRDB := redis.NewClient(&redis.Options{Addr: coldMR.Addr()})
+	t.Cleanup(func() { _ = coldRDB.Close() })
+	coldHook := &redisCommandRecorderHook{}
+	coldRDB.AddHook(coldHook)
+	coldCache, ok := NewConcurrencyCache(coldRDB, 15, 900).(*concurrencyCache)
+	require.True(t, ok)
+
+	coldAccounts := make([]service.AccountWithConcurrency, concurrencyBatchLuaChunkSize+5)
+	for i := range coldAccounts {
+		coldAccounts[i] = service.AccountWithConcurrency{ID: int64(2000 + i), MaxConcurrency: 4}
+	}
+	require.NoError(t, coldRDB.ZAdd(ctx, accountSlotKey(coldAccounts[len(coldAccounts)-1].ID), redis.Z{
+		Score:  float64(time.Now().Unix()),
+		Member: "cold-acc-slot",
+	}).Err())
+	require.NoError(t, coldRDB.Set(ctx, accountWaitKey(coldAccounts[len(coldAccounts)-1].ID), "1", time.Minute).Err())
+
+	coldHook.reset()
+	coldAccLoads, err := coldCache.GetAccountsLoadBatch(ctx, coldAccounts)
+	require.NoError(t, err)
+	require.Len(t, coldAccLoads, len(coldAccounts))
+	require.Equal(t, 1, coldHook.countCommand("script"), "cold multi-chunk pipeline must recover from NOSCRIPT with one SCRIPT LOAD")
+	tailAcc := coldAccLoads[coldAccounts[len(coldAccounts)-1].ID]
+	require.Equal(t, 1, tailAcc.CurrentConcurrency)
+	require.Equal(t, 1, tailAcc.WaitingCount)
+	require.Equal(t, 50, tailAcc.LoadRate)
+	require.Equal(t, 0, coldAccLoads[coldAccounts[0].ID].CurrentConcurrency)
+
+	// 脚本已加载后，再次多块查询严格 1 Pipeline RTT 且无 script load。
+	coldHook.reset()
+	coldUsers := make([]service.UserWithConcurrency, concurrencyBatchLuaChunkSize+3)
+	for i := range coldUsers {
+		coldUsers[i] = service.UserWithConcurrency{ID: int64(3000 + i), MaxConcurrency: 2}
+	}
+	require.NoError(t, coldRDB.ZAdd(ctx, userSlotKey(coldUsers[len(coldUsers)-1].ID), redis.Z{
+		Score:  float64(time.Now().Unix()),
+		Member: "cold-usr-slot",
+	}).Err())
+	coldHook.reset()
+	coldUserLoads, err := coldCache.GetUsersLoadBatch(ctx, coldUsers)
+	require.NoError(t, err)
+	require.Len(t, coldUserLoads, len(coldUsers))
+	require.Equal(t, 1, coldUserLoads[coldUsers[len(coldUsers)-1].ID].CurrentConcurrency)
+	require.Equal(t, 50, coldUserLoads[coldUsers[len(coldUsers)-1].ID].LoadRate)
+	rtts, cmds, _ = coldHook.snapshot()
+	require.Equal(t, 1, rtts, "warm multi-chunk GetUsersLoadBatch must take 1 pipelined RTT, cmds=%v", cmds)
+	require.Equal(t, []string{"evalsha", "evalsha"}, cmds)
 }

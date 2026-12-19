@@ -439,3 +439,47 @@ func TestSubsiteBonusHold_ChunksOver1000ExpiredMembersInLua(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), hlen)
 }
+
+func TestReserveInflightBalance_EmptyZSetSkipsOrphanHashSum(t *testing.T) {
+	_, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := context.Background()
+	const userID int64 = 301
+	_, hkey := billingInflightKeys(userID)
+	require.NoError(t, cache.rdb.HSet(ctx, hkey, "orphan-req", "99.5").Err())
+
+	allowed, sum, err := cache.ReserveInflightBalance(ctx, userID, "first-live", 1.0, 2.0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.Equal(t, 0.0, sum, "empty zset must skip HVALS and report zero inflight sum")
+	require.Equal(t, int64(1), inflightCount(t, cache, userID))
+}
+
+func TestSubsiteBonusHold_NewHoldAndOverwritePreserveExactOtherSum(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := &billingCache{rdb: rdb}
+	ctx := context.Background()
+
+	const subsiteID int64 = 13
+	const userID int64 = 203
+	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
+
+	// New hold (HEXISTS==0 -> HVALS fast path) adds cleanly.
+	allowed, held, err := cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "small", 0.3, 1e12+0.3, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.InDelta(t, 0.3, held, 1e-12)
+
+	// Seed a large existing hold (1e12, float64 ULP ~2.4e-4) so naive (HVALS - existing)
+	// suffers ~4.9e-5 cancellation drift on sibling 0.3.
+	futureScore := float64(time.Now().Add(time.Minute).UnixMilli())
+	require.NoError(t, rdb.ZAdd(ctx, zkey, redis.Z{Score: futureScore, Member: "huge"}).Err())
+	require.NoError(t, rdb.HSet(ctx, hkey, "huge", "1e12").Err())
+
+	// Overwriting "huge" must take the HEXISTS==1 -> HGETALL fallback and report exact 0.3 sibling hold.
+	allowed, otherSum, err := cache.ReserveSubsiteBonusHold(ctx, subsiteID, userID, "huge", 1e12, 1e12, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed, "overwrite must still reject when balance cannot cover sibling 0.3 hold")
+	require.InDelta(t, 0.3, otherSum, 1e-12, "HEXISTS==1 fallback must avoid IEEE-754 cancellation drift")
+}
