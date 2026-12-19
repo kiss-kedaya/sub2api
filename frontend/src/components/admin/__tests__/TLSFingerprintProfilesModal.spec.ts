@@ -2,8 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TLSFingerprintProfilesModal from '../TLSFingerprintProfilesModal.vue'
 
-const { list, showError } = vi.hoisted(() => ({ list: vi.fn(), showError: vi.fn() }))
-vi.mock('@/api/admin', () => ({ adminAPI: { tlsFingerprintProfiles: { list } } }))
+const { list, create, update, showError } = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), showError: vi.fn() }))
+vi.mock('@/api/admin', () => ({ adminAPI: { tlsFingerprintProfiles: { list, create, update } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess: vi.fn() }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }),
@@ -28,6 +28,8 @@ const open = (show = true) => mount(TLSFingerprintProfilesModal, {
 })
 beforeEach(() => {
   list.mockReset().mockResolvedValue([fixture('initial-row')])
+  create.mockReset().mockResolvedValue(fixture('created-row'))
+  update.mockReset().mockResolvedValue(fixture('updated-row'))
   showError.mockReset()
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -110,5 +112,60 @@ describe('TLSFingerprintProfilesModal conditional mounting', () => {
     await flushPromises()
     expect(showError).toHaveBeenCalledTimes(1)
     expect(wrapper.find('.animate-spin').exists()).toBe(false)
+  })
+})
+
+describe('TLSFingerprintProfilesModal description payload', () => {
+  const openWithDialogs = async (profileDescription: string | null = 'Old description') => {
+    list.mockResolvedValue([{ ...fixture('profile-row'), id: 9, description: profileDescription }])
+    const wrapper = mount(TLSFingerprintProfilesModal, {
+      props: { show: false },
+      global: { stubs: {
+        BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+        ConfirmDialog: true, Icon: { template: '<span />' },
+      } },
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  it.each(['', '   '])('sends empty string when clearing description on edit (%j)', async (value) => {
+    const wrapper = await openWithDialogs('Old description')
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    const input = wrapper.get('input[placeholder="admin.tlsFingerprintProfiles.form.descriptionPlaceholder"]')
+    expect((input.element as HTMLInputElement).value).toBe('Old description')
+    await input.setValue(value)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledOnce()
+    expect(update.mock.calls[0][0]).toBe(9)
+    expect(update.mock.calls[0][1]).toHaveProperty('description', '')
+  })
+
+  it('sends trimmed description when updating on edit', async () => {
+    const wrapper = await openWithDialogs('Old description')
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    await wrapper.get('input[placeholder="admin.tlsFingerprintProfiles.form.descriptionPlaceholder"]').setValue('  New description  ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledOnce()
+    expect(update.mock.calls[0][1]).toHaveProperty('description', 'New description')
+  })
+
+  it('still sends null for a blank description on create', async () => {
+    const wrapper = await openWithDialogs()
+    const createBtn = wrapper.findAll('button').find(b => b.text() === 'admin.tlsFingerprintProfiles.createProfile')
+    expect(createBtn).toBeDefined()
+    await createBtn!.trigger('click')
+    await wrapper.get('input[placeholder="admin.tlsFingerprintProfiles.form.namePlaceholder"]').setValue('Firefox')
+    await wrapper.get('input[placeholder="admin.tlsFingerprintProfiles.form.descriptionPlaceholder"]').setValue('   ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledOnce()
+    expect(create.mock.calls[0][0]).toHaveProperty('description', null)
   })
 })

@@ -503,7 +503,8 @@ const handleSubmit = async () => {
   try {
     const data = {
       name: form.name.trim(),
-      description: form.description?.trim() || null,
+      // On edit, '' clears the description; null keeps the existing value.
+      description: form.description?.trim() || (showEditModal.value && editingProfile.value ? '' : null),
       enable_grease: form.enable_grease,
       cipher_suites: parseNumericArray(fieldInputs.cipher_suites),
       curves: parseNumericArray(fieldInputs.curves),
