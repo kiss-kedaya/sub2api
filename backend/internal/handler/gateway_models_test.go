@@ -1720,3 +1720,182 @@ func TestGatewayModels_GPT6SolLunaDiscoveryRespectsGroupAndAccountRestrictions(t
 		})
 	}
 }
+
+type gatewayModelsChannelRepoStub struct {
+	service.ChannelRepository
+	channels       []service.Channel
+	groupPlatforms map[int64]string
+}
+
+func (s *gatewayModelsChannelRepoStub) ListAll(context.Context) ([]service.Channel, error) {
+	return append([]service.Channel(nil), s.channels...), nil
+}
+
+func (s *gatewayModelsChannelRepoStub) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(s.groupPlatforms))
+	for groupID, platform := range s.groupPlatforms {
+		out[groupID] = platform
+	}
+	return out, nil
+}
+
+func newGatewayModelsHandlerForTestWithChannelService(repo service.AccountRepository, channelSvc *service.ChannelService) *GatewayHandler {
+	return &GatewayHandler{
+		gatewayService: service.NewGatewayService(
+			repo,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			channelSvc,
+			nil, nil, nil, nil,
+		),
+	}
+}
+
+func TestGatewayModels_RestrictModelsChannelFiltersAccountAndFallbackModels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(10)
+	channelRepo := &gatewayModelsChannelRepoStub{
+		channels: []service.Channel{{
+			ID:             1,
+			Name:           "self-op",
+			Status:         service.StatusActive,
+			GroupIDs:       []int64{groupID},
+			RestrictModels: true,
+			ModelPricing: []service.ChannelModelPricing{{
+				Platform: service.PlatformOpenAI,
+				Models:   []string{"gpt-5.5", "gpt-6"},
+			}},
+		}},
+		groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
+	}
+	channelSvc := service.NewChannelService(channelRepo, nil, nil, nil, nil)
+
+	t.Run("filters account mapped models", func(t *testing.T) {
+		accountRepo := &gatewayModelsAccountRepoStub{
+			byGroup: map[int64][]service.Account{
+				groupID: {{
+					ID:       1,
+					Platform: service.PlatformOpenAI,
+					Credentials: map[string]any{
+						"model_mapping": map[string]any{
+							"gpt-5.5":     "gpt-5.5",
+							"gpt-5.6":     "gpt-5.6",
+							"gpt-6":       "gpt-6",
+							"gpt-6-sol":   "gpt-6-sol",
+							"gpt-6.2-sol": "gpt-6.2-sol",
+						},
+					},
+				}},
+			},
+		}
+		h := newGatewayModelsHandlerForTestWithChannelService(accountRepo, channelSvc)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}})
+
+		h.Models(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.ElementsMatch(t, []string{"gpt-5.5", "gpt-6"}, modelIDsForTest(got.Data))
+	})
+
+	t.Run("filters static default fallback", func(t *testing.T) {
+		h := newGatewayModelsHandlerForTestWithChannelService(&gatewayModelsAccountRepoStub{}, channelSvc)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}})
+
+		h.Models(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.ElementsMatch(t, []string{"gpt-5.5", "gpt-6"}, modelIDsForTest(got.Data))
+	})
+}
+
+func TestGatewayModels_RestrictModelsChannelNeverFallsBackToFullPlatformCatalog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(10)
+	channelRepo := &gatewayModelsChannelRepoStub{
+		channels: []service.Channel{{
+			ID:             1,
+			Name:           "self-op",
+			Status:         service.StatusActive,
+			GroupIDs:       []int64{groupID},
+			RestrictModels: true,
+			ModelPricing: []service.ChannelModelPricing{{
+				Platform: service.PlatformOpenAI,
+				Models:   []string{"custom-priced-model"},
+			}},
+		}},
+		groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
+	}
+	channelSvc := service.NewChannelService(channelRepo, nil, nil, nil, nil)
+	h := newGatewayModelsHandlerForTestWithChannelService(&gatewayModelsAccountRepoStub{}, channelSvc)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}})
+
+	h.Models(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Empty(t, modelIDsForTest(got.Data))
+}
+
+func TestGatewayModels_RestrictModelsEmptyPricingFailsClosed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(10)
+	channelRepo := &gatewayModelsChannelRepoStub{
+		channels: []service.Channel{{
+			ID:             1,
+			Name:           "self-op",
+			Status:         service.StatusActive,
+			GroupIDs:       []int64{groupID},
+			RestrictModels: true,
+		}},
+		groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
+	}
+	channelSvc := service.NewChannelService(channelRepo, nil, nil, nil, nil)
+	accountRepo := &gatewayModelsAccountRepoStub{
+		byGroup: map[int64][]service.Account{
+			groupID: {{
+				ID:       1,
+				Platform: service.PlatformOpenAI,
+				Credentials: map[string]any{
+					"model_mapping": map[string]any{"gpt-5.5": "gpt-5.5"},
+				},
+			}},
+		},
+	}
+	h := newGatewayModelsHandlerForTestWithChannelService(accountRepo, channelSvc)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}})
+
+	h.Models(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Empty(t, modelIDsForTest(got.Data))
+}
+
+func TestAntigravityModels_NilGatewayServiceDoesNotPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &GatewayHandler{}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/antigravity/models", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: 10, Platform: service.PlatformAntigravity}})
+
+	require.NotPanics(t, func() { h.AntigravityModels(c) })
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.NotEmpty(t, modelIDsForTest(got.Data))
+}

@@ -81,7 +81,9 @@ func ProvideModelPlazaService(
 // appendAccountListedModels adds models the public model list would return for
 // this group when the channel never priced or mapped them. Existing channel
 // rows win. A missing channel price is filled later from the official catalog.
-func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group) {
+// Models disallowed by the group's active channel restrict_models whitelist
+// are excluded even when an account maps them.
+func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group, ch *Channel, restrictCache *channelCache) {
 	if s == nil || s.listedModels == nil || pg == nil || g == nil || g.ID <= 0 {
 		return
 	}
@@ -106,6 +108,9 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 				continue
 			}
 			if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(name) {
+				continue
+			}
+			if !channelModelAllowedForListingWithCache(restrictCache, ch, gid, platform, name) {
 				continue
 			}
 			key := plazaModelKey(platform, name)
@@ -141,39 +146,72 @@ func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string
 	if ch == nil || len(ch.ModelMapping) == 0 {
 		return ""
 	}
-	mapping := ch.ModelMapping[platform]
-	if len(mapping) == 0 {
-		return ""
-	}
-	if target := strings.TrimSpace(mapping[modelName]); target != "" {
+	if target := channelMappedTargetInPlatformMapping(ch.ModelMapping[platform], modelName); target != "" {
 		return target
 	}
-	for src, target := range mapping {
-		if strings.EqualFold(strings.TrimSpace(src), modelName) {
-			return strings.TrimSpace(target)
+	if strings.TrimSpace(platform) == PlatformComposite {
+		wildcardFallback := ""
+		for _, concrete := range matchingPlatforms(PlatformComposite) {
+			exact, wildcard := channelMappedTargetsInPlatformMapping(ch.ModelMapping[concrete], modelName)
+			if exact != "" {
+				return exact
+			}
+			if wildcardFallback == "" && wildcard != "" {
+				wildcardFallback = wildcard
+			}
 		}
+		return wildcardFallback
 	}
-	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	return ""
+}
+
+func channelMappedTargetInPlatformMapping(mapping map[string]string, modelName string) string {
+	exact, wildcard := channelMappedTargetsInPlatformMapping(mapping, modelName)
+	if exact != "" {
+		return exact
+	}
+	return wildcard
+}
+
+func channelMappedTargetsInPlatformMapping(mapping map[string]string, modelName string) (exactTarget, wildcardTarget string) {
+	if len(mapping) == 0 {
+		return "", ""
+	}
+	trimmedModel := strings.TrimSpace(modelName)
+	normalizedModel := NormalizeModelNameDashes(trimmedModel)
+	if normalizedModel == "" {
+		return "", ""
+	}
+	modelLower := strings.ToLower(normalizedModel)
+	hasExact := false
+	bestExactSrc := ""
 	bestPrefixLen := -1
-	bestSrc := ""
-	bestTarget := ""
+	bestWildSrc := ""
 	for src, target := range mapping {
-		trimmedSrc := strings.TrimSpace(src)
-		prefix, isWild := splitWildcardSuffix(trimmedSrc)
-		if !isWild {
-			continue
-		}
 		trimmedTarget := strings.TrimSpace(target)
 		if trimmedTarget == "" {
 			continue
 		}
-		if strings.HasPrefix(modelLower, strings.ToLower(prefix)) {
-			if len(prefix) > bestPrefixLen || (len(prefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
-				bestPrefixLen = len(prefix)
-				bestSrc = trimmedSrc
-				bestTarget = trimmedTarget
+		normalizedSrc := NormalizeModelNameDashes(strings.TrimSpace(src))
+		if _, isWild := splitWildcardSuffix(normalizedSrc); isWild {
+			trimmedPrefix := strings.TrimSuffix(normalizedSrc, wildcardSuffix)
+			if strings.HasPrefix(modelLower, strings.ToLower(trimmedPrefix)) {
+				if len(trimmedPrefix) > bestPrefixLen ||
+					(len(trimmedPrefix) == bestPrefixLen && (bestWildSrc == "" || preferMappingSourceKey(src, bestWildSrc))) {
+					bestPrefixLen = len(trimmedPrefix)
+					bestWildSrc = src
+					wildcardTarget = trimmedTarget
+				}
+			}
+			continue
+		}
+		if strings.EqualFold(normalizedSrc, normalizedModel) {
+			if !hasExact || preferMappingSourceKey(src, bestExactSrc) {
+				hasExact = true
+				bestExactSrc = src
+				exactTarget = trimmedTarget
 			}
 		}
 	}
-	return bestTarget
+	return exactTarget, wildcardTarget
 }

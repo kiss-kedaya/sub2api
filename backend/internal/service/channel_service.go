@@ -284,6 +284,8 @@ type ChannelService struct {
 
 	onInvalidateMu sync.RWMutex
 	onInvalidate   []func()
+
+	cacheVersion atomic.Uint64
 }
 
 // SetAccountRepository attaches AccountRepository for validating account_stats_pricing_rules
@@ -580,6 +582,7 @@ func (s *ChannelService) buildCache(ctx context.Context) (*channelCache, error) 
 	}
 
 	cache := populateChannelCache(channels, groupPlatforms)
+	s.cacheVersion.Add(1)
 	s.cache.Store(cache)
 	return cache, nil
 }
@@ -737,8 +740,18 @@ func (s *ChannelService) NotifyCacheInvalidated() {
 // published again in a loop.
 func (s *ChannelService) clearCache() {
 	s.cache.Store((*channelCache)(nil))
+	s.cacheVersion.Add(1)
 	s.cacheSF.Forget("channel_cache")
 	s.notifyInvalidateListeners()
+}
+
+// CacheVersion returns a monotonically increasing counter bumped whenever the
+// in-process channel cache snapshot is rebuilt or cleared.
+func (s *ChannelService) CacheVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.cacheVersion.Load()
 }
 
 func (s *ChannelService) notifyCacheUpdate() {
@@ -1050,6 +1063,119 @@ func (s *ChannelService) IsModelRestricted(ctx context.Context, groupID int64, m
 		return false
 	}
 	return checkRestricted(lk, groupID, model)
+}
+
+// ChannelRestrictsModels reports whether groupID has an active channel with
+// RestrictModels enabled.
+func (s *ChannelService) ChannelRestrictsModels(ctx context.Context, groupID int64) bool {
+	if s == nil || groupID <= 0 {
+		return false
+	}
+	lk, err := s.lookupGroupChannel(ctx, groupID)
+	if err != nil {
+		slog.Warn("failed to load channel cache for model restriction check", "group_id", groupID, "error", err)
+	}
+	return lk != nil && lk.channel.RestrictModels
+}
+
+// FilterModelsAllowedByRestriction filters listed model names through the
+// group's active channel restrict_models whitelist using the same channelCache
+// lookup rules as dispatch (resolveMapping + checkRestricted). No active
+// channel or RestrictModels=false returns models unchanged. When every input
+// model is filtered out, nil is returned so callers checking models == nil do
+// not mistake a filtered-empty result for a closed empty catalog.
+func (s *ChannelService) FilterModelsAllowedByRestriction(ctx context.Context, groupID int64, platform string, models []string) []string {
+	if s == nil || groupID <= 0 || len(models) == 0 {
+		return models
+	}
+	cache, err := s.loadCache(ctx)
+	if err != nil {
+		slog.Warn("failed to load channel cache for model list restriction", "group_id", groupID, "error", err)
+		return models
+	}
+	if cache == nil {
+		return models
+	}
+	ch, ok := cache.channelByGroupID[groupID]
+	if !ok || ch == nil || !ch.IsActive() || !ch.RestrictModels {
+		return models
+	}
+	platform = strings.TrimSpace(platform)
+	if platform == "" {
+		platform = cache.groupPlatform[groupID]
+	}
+	lk := &channelLookup{
+		cache:    cache,
+		channel:  ch,
+		platform: platform,
+	}
+	filtered := make([]string, 0, len(models))
+	for _, model := range models {
+		if channelModelAllowedForListingWithLookup(lk, groupID, model) {
+			filtered = append(filtered, model)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	if len(filtered) == len(models) {
+		return models
+	}
+	return filtered
+}
+
+func newChannelRestrictionCache(ch *Channel, groupID int64, groupPlatform string) *channelCache {
+	if ch == nil || !ch.RestrictModels || groupID <= 0 {
+		return nil
+	}
+	cache := newEmptyChannelCache()
+	expandPricingToCache(cache, ch, groupID, groupPlatform)
+	expandMappingToCache(cache, ch, groupID, groupPlatform)
+	return cache
+}
+
+// channelModelAllowedForListingWithCache evaluates restrict_models for a listed
+// user-facing model name using a pre-expanded channelCache built via
+// newChannelRestrictionCache, guaranteeing exact parity with dispatch.
+func channelModelAllowedForListingWithCache(cache *channelCache, ch *Channel, groupID int64, platform, model string) bool {
+	if cache == nil || ch == nil || !ch.RestrictModels {
+		return true
+	}
+	return channelModelAllowedForListingWithLookup(&channelLookup{
+		cache:    cache,
+		channel:  ch,
+		platform: strings.TrimSpace(platform),
+	}, groupID, model)
+}
+
+// channelModelAllowedForListingWithLookup evaluates restrict_models for a listed
+// user-facing model name via resolveMapping + checkRestricted so wildcard
+// ordering, composite cross-platform priority, unicode dash/case collision
+// handling, and pricing whitespace semantics stay identical to dispatch.
+// Empty billing source defaults to channel_mapped, matching
+// normalizeBillingModelSource.
+func channelModelAllowedForListingWithLookup(lk *channelLookup, groupID int64, model string) bool {
+	if lk == nil || lk.channel == nil || !lk.channel.RestrictModels {
+		return true
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return true
+	}
+	source := strings.TrimSpace(lk.channel.BillingModelSource)
+	if source == "" {
+		source = BillingModelSourceChannelMapped
+	}
+	switch source {
+	case BillingModelSourceRequested, BillingModelSourceUpstream:
+		return !checkRestricted(lk, groupID, model)
+	default:
+		res := resolveMapping(lk, groupID, model)
+		if res.Mapped && strings.TrimSpace(res.MappedModel) != "" {
+			return !checkRestricted(lk, groupID, res.MappedModel)
+		}
+		return !checkRestricted(lk, groupID, model)
+	}
 }
 
 // ResolveChannelMappingAndRestrict 解析渠道映射。
