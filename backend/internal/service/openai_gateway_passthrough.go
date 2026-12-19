@@ -1617,12 +1617,27 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
+	accountScopedRejection := isOpenAIAccountScopedRejection(resp.StatusCode, upstreamMsg, body)
+	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !accountScopedRejection
+	modelUnavailable := !accountScopedRejection &&
+		(isUpstreamModelNotFoundError(resp.StatusCode, body) ||
+			isOpenAICodexPlanGatedModelError(resp.StatusCode, body) ||
+			ClassifyUpstreamFailure(resp.StatusCode, resp.Header, body, nil).Kind == UpstreamFailureModelMissing)
 	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
 	// 刚被限流的账号。cyber 例外：不冷却账号。
 	if !cyberHit {
 		reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
 		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
+	}
+	// 确定性请求参数错误与模型缺失只属于当前请求/模型：保留请求级标记，
+	// 让后续 InvalidateUpstreamAffinity 不写跨会话的 upstream_failed_user，
+	// 也不清除其他会话健康的粘性绑定。模型缺失仍由上面的账号-模型冷却承接。
+	if !IsUpstreamFinancialError(resp.StatusCode, body) &&
+		(clientFailure || modelUnavailable ||
+			isOpenAIContextWindowError(upstreamMsg, body) ||
+			isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body)) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 	}
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:              opsUpstreamProxyID(account),

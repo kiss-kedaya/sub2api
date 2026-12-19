@@ -925,6 +925,25 @@ func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstre
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
 
+func isOpenAIAccountScopedRejection(statusCode int, upstreamMessage string, body []byte) bool {
+	return isOpenAIStrongSessionRequiredError(body) ||
+		isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMessage, body) ||
+		isUpstreamBillingAccountFrozen(body) ||
+		isUpstreamUsageLimitExhausted(body) ||
+		openAIStreamCredentialAuthFailure(body)
+}
+
+func isOpenAIModelMissingFailure(statusCode int, responseBody []byte) bool {
+	if IsUpstreamFinancialError(statusCode, responseBody) ||
+		isOpenAIAccountScopedRejection(statusCode, "", responseBody) {
+		return false
+	}
+	if isUpstreamModelNotFoundError(statusCode, responseBody) || isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+		return true
+	}
+	return ClassifyUpstreamFailure(statusCode, nil, responseBody, nil).Kind == UpstreamFailureModelMissing
+}
+
 func newOpenAIUpstreamFailoverError(
 	statusCode int,
 	responseHeaders http.Header,
@@ -1017,6 +1036,17 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = "Upstream service temporarily unavailable"
+	} else if class.Kind == UpstreamFailureModelMissing ||
+		isUpstreamModelNotFoundError(statusCode, responseBody) ||
+		isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+		// A missing model is an account/model compatibility gap, not an account
+		// outage. The per-(account, model) cooldown keeps other models routable,
+		// while affinity/account-health bookkeeping must stay scoped to this request.
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageRequestCompatibility
+		failoverErr.Scope = GatewayFailureScopeRequest
+		failoverErr.NextAccountAction = NextAccountRetry
 	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -1417,6 +1447,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			truncateForLog(body, s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes),
 		)
 	}
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	if isOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1530,11 +1563,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)
@@ -1688,6 +1727,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		upstreamDetail = truncateString(string(body), maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	// Apply error passthrough rules
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(
@@ -1753,11 +1795,17 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)

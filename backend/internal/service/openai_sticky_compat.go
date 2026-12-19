@@ -301,18 +301,25 @@ func (s *OpenAIGatewayService) getLiveStickySessionAccountID(ctx context.Context
 	return accountID, err
 }
 
-func openAIStickyReplaceableAccountIDs(stickyAccountID int64, excludedIDs map[int64]struct{}) []int64 {
+func openAIStickyReplaceableAccountIDs(ctx context.Context, stickyAccountID int64, excludedIDs map[int64]struct{}) []int64 {
 	if stickyAccountID <= 0 && len(excludedIDs) == 0 {
 		return nil
 	}
+	preserve := requestScopedFailedAccounts(ctx)
 	replaceable := make([]int64, 0, len(excludedIDs)+1)
 	if stickyAccountID > 0 {
-		replaceable = append(replaceable, stickyAccountID)
+		if _, keep := preserve[stickyAccountID]; !keep {
+			replaceable = append(replaceable, stickyAccountID)
+		}
 	}
 	for id := range excludedIDs {
-		if id > 0 && id != stickyAccountID {
-			replaceable = append(replaceable, id)
+		if id <= 0 || id == stickyAccountID {
+			continue
 		}
+		if _, keep := preserve[id]; keep {
+			continue
+		}
+		replaceable = append(replaceable, id)
 	}
 	return replaceable
 }
@@ -381,7 +388,9 @@ func (s *OpenAIGatewayService) setStickySessionAccountIDUnlessRebound(
 
 // BindStickySessionUnlessRebound writes the session -> account binding using
 // compare-and-bind semantics unless another request already bound a different
-// account not listed in replaceableAccountIDs.
+// account not listed in replaceableAccountIDs. Accounts recorded as
+// request-scoped failures in ctx are excluded from replaceableAccountIDs so
+// healthy bindings are preserved across request/model/capability retries.
 func (s *OpenAIGatewayService) BindStickySessionUnlessRebound(
 	ctx context.Context,
 	groupID *int64,
@@ -395,7 +404,17 @@ func (s *OpenAIGatewayService) BindStickySessionUnlessRebound(
 	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
 		return nil
 	}
-	return s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, accountID, replaceableAccountIDs, s.openAIStickySessionTTL())
+	filteredReplaceable := replaceableAccountIDs
+	if preserve := requestScopedFailedAccounts(ctx); len(preserve) > 0 && len(replaceableAccountIDs) > 0 {
+		filteredReplaceable = make([]int64, 0, len(replaceableAccountIDs))
+		for _, id := range replaceableAccountIDs {
+			if _, keep := preserve[id]; keep {
+				continue
+			}
+			filteredReplaceable = append(filteredReplaceable, id)
+		}
+	}
+	return s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, accountID, filteredReplaceable, s.openAIStickySessionTTL())
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
