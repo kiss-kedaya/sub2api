@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -470,4 +471,40 @@ func TestDashboardHandler_StatsOnlySnapshotV2BypassesReportCacheAndReflectsAccou
 	require.Equal(t, "miss", cacheHdr)
 	require.Equal(t, int64(19), total)
 	require.Equal(t, int64(0), errCount)
+}
+
+func TestDashboardHandler_BatchUsagePOSTs_SkipAuditAndNeutralBadRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewDashboardHandler(nil, nil)
+
+	for _, tc := range []struct {
+		path string
+		fn   gin.HandlerFunc
+	}{
+		{path: "/admin/dashboard/users-usage", fn: handler.GetBatchUsersUsage},
+		{path: "/admin/dashboard/api-keys-usage", fn: handler.GetBatchAPIKeysUsage},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			var auditSkipped bool
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Next()
+				auditSkipped = middleware.IsAuditSkipped(c)
+			})
+			router.POST(tc.path, tc.fn)
+
+			req := httptest.NewRequest(http.MethodPost, tc.path, http.NoBody)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.True(t, auditSkipped, "%s must call middleware.SkipAudit", tc.path)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var body struct {
+				Message string `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "Invalid request", body.Message)
+		})
+	}
 }

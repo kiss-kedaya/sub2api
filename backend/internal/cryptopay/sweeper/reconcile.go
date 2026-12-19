@@ -289,30 +289,34 @@ func (e *Executor) reconcileSolanaSweep(ctx context.Context, pool *rpc.Pool, job
 	// receiptAbsent: only release when finalized block height strictly exceeds
 	// lastValidBlockHeight AND a post-height signature re-check still reports absent.
 	if job.Status == "sweep_pending" {
-		if lastValid, parseErr := strconv.ParseUint(strings.TrimSpace(job.SweepNonce), 10, 64); parseErr == nil && lastValid > 0 {
-			curHeight, heightErr := solClient.GetBlockHeight(ctx, solrpc.DefaultCommitment)
-			if heightErr != nil {
-				return nil, heightErr
+		lastValid, parseErr := strconv.ParseUint(strings.TrimSpace(job.SweepNonce), 10, 64)
+		if parseErr != nil || lastValid == 0 {
+			return e.finishReconcile(ctx, job, out, "manual_review",
+				"invalid solana lastValidBlockHeight in sweep_nonce; reconcile manually before releasing address",
+				ReconcileObserved, "invalid solana lastValidBlockHeight; reservation retained for manual review")
+		}
+		curHeight, heightErr := solClient.GetBlockHeight(ctx, solrpc.DefaultCommitment)
+		if heightErr != nil {
+			return nil, heightErr
+		}
+		if curHeight > lastValid {
+			recheck, recheckErr := checkSolanaSignatureState(ctx, solClient, job.SweepHash)
+			if recheckErr != nil {
+				return nil, recheckErr
 			}
-			if curHeight > lastValid {
-				recheck, recheckErr := checkSolanaSignatureState(ctx, solClient, job.SweepHash)
-				if recheckErr != nil {
-					return nil, recheckErr
-				}
-				switch recheck {
-				case receiptConfirmed:
-					return confirmSwept("solana sweep transaction finalized on chain")
-				case receiptReverted:
-					return e.finishReconcile(ctx, job, out, "failed",
-						"stale pending released: solana transaction failed on-chain",
-						ReconcileReleased, "solana sweep transaction failed on chain; address released for a new plan")
-				case receiptWaiting:
-					return e.retainUnconfirmed(ctx, job, out, false, "solana sweep transaction is not finalized yet")
-				case receiptAbsent:
-					return e.finishReconcile(ctx, job, out, "failed",
-						"stale pending released: solana blockhash expired",
-						ReconcileReleased, "solana blockhash expired without landing; address released for a new plan")
-				}
+			switch recheck {
+			case receiptConfirmed:
+				return confirmSwept("solana sweep transaction finalized on chain")
+			case receiptReverted:
+				return e.finishReconcile(ctx, job, out, "failed",
+					"stale pending released: solana transaction failed on-chain",
+					ReconcileReleased, "solana sweep transaction failed on chain; address released for a new plan")
+			case receiptWaiting:
+				return e.retainUnconfirmed(ctx, job, out, false, "solana sweep transaction is not finalized yet")
+			case receiptAbsent:
+				return e.finishReconcile(ctx, job, out, "failed",
+					"stale pending released: solana blockhash expired",
+					ReconcileReleased, "solana blockhash expired without landing; address released for a new plan")
 			}
 		}
 	}

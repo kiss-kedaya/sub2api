@@ -1479,6 +1479,62 @@ func TestLoadCacheSnapshotOnlyRefreshFailureBacksOff(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestLoadCache_ReloadFailureServesStalePopulatedSnapshot(t *testing.T) {
+	failDB := false
+	repo := &mockChannelRepository{
+		listAllFn: func(_ context.Context) ([]Channel, error) {
+			if failDB {
+				return nil, errors.New("db transient outage")
+			}
+			return []Channel{{
+				ID:             1,
+				Status:         StatusActive,
+				GroupIDs:       []int64{10},
+				RestrictModels: true,
+				ModelPricing: []ChannelModelPricing{
+					{Platform: PlatformAnthropic, Models: []string{"claude-opus-4"}},
+				},
+			}}, nil
+		},
+		getGroupPlatformsFn: func(_ context.Context, _ []int64) (map[int64]string, error) {
+			return map[int64]string{10: PlatformAnthropic}, nil
+		},
+	}
+	svc := newTestChannelService(repo)
+	ctx := context.Background()
+
+	// Populate a real snapshot first.
+	require.True(t, svc.IsModelRestricted(ctx, 10, "gpt-5.1"))
+
+	// Force TTL expiry and simulate a DB failure during reload.
+	loaded, ok := svc.cache.Load().(*channelCache)
+	require.True(t, ok)
+	require.True(t, loaded.populated)
+	expired := *loaded
+	expired.loadedAt = time.Now().Add(-2 * channelCacheTTL)
+	svc.cache.Store(&expired)
+	failDB = true
+
+	// loadCache must serve the stale populated snapshot instead of failing open.
+	got, err := svc.loadCache(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.True(t, got.populated)
+	require.True(t, svc.IsModelRestricted(ctx, 10, "gpt-5.1"))
+	require.False(t, svc.IsModelRestricted(ctx, 10, "claude-opus-4"))
+
+	// Cold-start failure (no populated snapshot) must still return the error.
+	coldRepo := &mockChannelRepository{
+		listAllFn: func(_ context.Context) ([]Channel, error) {
+			return nil, errors.New("cold db outage")
+		},
+	}
+	coldSvc := newTestChannelService(coldRepo)
+	coldGot, coldErr := coldSvc.loadCache(ctx)
+	require.Error(t, coldErr)
+	require.Nil(t, coldGot)
+}
+
 func TestInvalidateCachePublishesToOtherInstances(t *testing.T) {
 	cachePubSub := &mockChannelCachePubSub{}
 	publisher := NewChannelService(&mockChannelRepository{}, nil, nil, nil, cachePubSub)

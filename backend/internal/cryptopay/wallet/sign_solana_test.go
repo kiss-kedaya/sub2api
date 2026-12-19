@@ -258,3 +258,53 @@ func TestVerifySolanaSweepRawAndPureSolanaSigningGrant(t *testing.T) {
 	require.False(t, m.validSigningGrant(grantCtx))
 	m.mu.Unlock()
 }
+
+func TestVerifySolanaSweepTransaction_CreateATAIdempotentAccounts(t *testing.T) {
+	hotPub := testSolanaPubkey(51)
+	depPub := testSolanaPubkey(52)
+	destPub := testSolanaPubkey(53)
+	mintPub := testSolanaPubkey(54)
+	bogusProg := testSolanaPubkey(55)
+	srcATA, _, err := solana.FindAssociatedTokenAddress(depPub, mintPub)
+	require.NoError(t, err)
+	destATA, _, err := solana.FindAssociatedTokenAddress(destPub, mintPub)
+	require.NoError(t, err)
+	bh := solana.Hash(testSolanaPubkey(56))
+
+	buildTx := func(ataAccounts solana.AccountMetaSlice) *solana.Transaction {
+		ixs := []solana.Instruction{
+			solana.NewInstruction(solana.SPLAssociatedTokenAccountProgramID, ataAccounts, []byte{1}),
+			buildSolanaTransferCheckedIx(srcATA, mintPub, destATA, depPub, 1000, 6),
+		}
+		tx, buildErr := solana.NewTransaction(ixs, bh, solana.TransactionPayer(hotPub))
+		require.NoError(t, buildErr)
+		return tx
+	}
+
+	validAccounts := solana.AccountMetaSlice{
+		solana.Meta(hotPub).WRITE().SIGNER(),
+		solana.Meta(destATA).WRITE(),
+		solana.Meta(destPub),
+		solana.Meta(mintPub),
+		solana.Meta(solana.SystemProgramID),
+		solana.Meta(solana.TokenProgramID),
+	}
+	require.NoError(t, verifySolanaSweepTransaction(buildTx(validAccounts), hotPub, depPub, destPub, mintPub, srcATA, destATA, 1000, 6, false))
+
+	// Fewer than 6 accounts must fail.
+	require.Error(t, verifySolanaSweepTransaction(buildTx(validAccounts[:4]), hotPub, depPub, destPub, mintPub, srcATA, destATA, 1000, 6, false))
+
+	// More than 6 accounts must fail.
+	extra := append(append(solana.AccountMetaSlice{}, validAccounts...), solana.Meta(bogusProg))
+	require.Error(t, verifySolanaSweepTransaction(buildTx(extra), hotPub, depPub, destPub, mintPub, srcATA, destATA, 1000, 6, false))
+
+	// Wrong SystemProgramID at index 4 must fail.
+	wrongSys := append(solana.AccountMetaSlice{}, validAccounts...)
+	wrongSys[4] = solana.Meta(bogusProg)
+	require.Error(t, verifySolanaSweepTransaction(buildTx(wrongSys), hotPub, depPub, destPub, mintPub, srcATA, destATA, 1000, 6, false))
+
+	// Wrong TokenProgramID at index 5 must fail.
+	wrongTok := append(solana.AccountMetaSlice{}, validAccounts...)
+	wrongTok[5] = solana.Meta(bogusProg)
+	require.Error(t, verifySolanaSweepTransaction(buildTx(wrongTok), hotPub, depPub, destPub, mintPub, srcATA, destATA, 1000, 6, false))
+}

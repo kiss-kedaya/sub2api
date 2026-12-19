@@ -404,20 +404,21 @@ func LogBillingPricingMissing(component string, groupID, accountID, apiKeyID int
 
 // PreRequestPricingGuardInput holds context for pre-request missing-price evaluation.
 type PreRequestPricingGuardInput struct {
-	APIKey          *APIKey
-	Subscription    *UserSubscription
-	Mapping         ChannelMappingResult
-	Account         *Account // nil pre-selection; non-nil post-selection
-	RequestedModel  string
-	RequestKind     BillingRequestKind
-	SizeTier        string
-	VideoResolution string
-	Protocol        string
-	RateMultiplier  *float64
-	SettingService  *SettingService
-	ChannelService  *ChannelService
-	BillingService  *BillingService
-	PricingResolver *ModelPricingResolver
+	APIKey             *APIKey
+	Subscription       *UserSubscription
+	Mapping            ChannelMappingResult
+	Account            *Account // nil pre-selection; non-nil post-selection
+	RequestedModel     string
+	DefaultMappedModel string // optional cross-protocol dispatch fallback when channel mapping is absent
+	RequestKind        BillingRequestKind
+	SizeTier           string
+	VideoResolution    string
+	Protocol           string
+	RateMultiplier     *float64
+	SettingService     *SettingService
+	ChannelService     *ChannelService
+	BillingService     *BillingService
+	PricingResolver    *ModelPricingResolver
 }
 
 // PreRequestPricingGuardDecision reports whether the request is allowed,
@@ -526,9 +527,13 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 	}
 
 	reqModel := strings.TrimSpace(in.RequestedModel)
+	defaultMappedModel := strings.TrimSpace(in.DefaultMappedModel)
+	channelMapped := in.Mapping.Mapped && strings.TrimSpace(in.Mapping.MappedModel) != ""
 	forwardModel := reqModel
-	if in.Mapping.Mapped && strings.TrimSpace(in.Mapping.MappedModel) != "" {
+	if channelMapped {
 		forwardModel = strings.TrimSpace(in.Mapping.MappedModel)
+	} else if defaultMappedModel != "" {
+		forwardModel = defaultMappedModel
 	}
 	accountMapped := ""
 	upstreamModel := ""
@@ -537,7 +542,24 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 		platform = strings.TrimSpace(group.Platform)
 	}
 	if in.Account != nil {
-		if mapped := strings.TrimSpace(in.Account.mappedModelForRequest(forwardModel)); mapped != "" {
+		if !channelMapped && defaultMappedModel != "" {
+			if in.Account.IsOpenAIPassthroughModelFilterEnabled() {
+				if _, matched := in.Account.ResolveMappedModel(reqModel); matched {
+					upstreamModel = reqModel
+				} else {
+					upstreamModel = defaultMappedModel
+				}
+			} else if mapped, matched := in.Account.ResolveMappedModel(reqModel); matched && strings.TrimSpace(mapped) != "" {
+				accountMapped = strings.TrimSpace(mapped)
+				upstreamModel = accountMapped
+			} else {
+				upstreamModel = defaultMappedModel
+			}
+			// resolveOpenAIForwardModel rewrites the forwarded/billed model to this
+			// account-level result, so ForwardModel must follow it rather than the
+			// dispatch default for default/channel_mapped billing sources.
+			forwardModel = upstreamModel
+		} else if mapped := strings.TrimSpace(in.Account.mappedModelForRequest(forwardModel)); mapped != "" {
 			accountMapped = mapped
 			upstreamModel = mapped
 		} else {
@@ -575,6 +597,17 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 	})
 
 	if isPricingStatusAcceptable(res.PricingStatus) {
+		if in.Account == nil && !channelMapped && defaultMappedModel != "" {
+			// Account mapping or passthrough filtering can still replace the
+			// dispatch default, so re-evaluate once the account is selected.
+			return PreRequestPricingGuardDecision{
+				Allow:                true,
+				DeferToPostSelection: true,
+				Action:               "defer",
+				Reason:               "default_mapped_model_awaits_account",
+				Resolution:           res,
+			}
+		}
 		return PreRequestPricingGuardDecision{
 			Allow:      true,
 			Action:     "allow",

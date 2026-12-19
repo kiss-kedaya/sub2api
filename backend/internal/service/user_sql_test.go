@@ -14,6 +14,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 )
@@ -80,6 +81,14 @@ func TestUserSQL_CRUDSoftDeleteAndProjections(t *testing.T) {
 	n, err := AddUserBalanceSQL(ctx, client, u1.ID, 10.0, true)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
+	n, err = AddUserBalanceDecimalSQL(ctx, client, u1.ID, decimal.RequireFromString("1.23456789"), false)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+	n, err = AddUserBalanceDecimalSQL(ctx, client, u1.ID, decimal.RequireFromString("2.00000001"), true)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+	_, err = AddUserBalanceDecimalSQL(ctx, nil, u1.ID, decimal.NewFromInt(1), false)
+	require.Error(t, err)
 	n, err = AddUserConcurrencySQL(ctx, client, u1.ID, 3)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
@@ -91,8 +100,8 @@ func TestUserSQL_CRUDSoftDeleteAndProjections(t *testing.T) {
 
 	reloaded, err := GetUserByIDSQL(ctx, client, u1.ID)
 	require.NoError(t, err)
-	require.InDelta(t, 22.5, reloaded.Balance, 1e-9)
-	require.InDelta(t, 10.0, reloaded.TotalRecharged, 1e-9)
+	require.InDelta(t, 25.7345679, reloaded.Balance, 1e-8)
+	require.InDelta(t, 12.00000001, reloaded.TotalRecharged, 1e-8)
 	require.Equal(t, 8, reloaded.Concurrency)
 	require.Equal(t, "alice_v2", reloaded.Username)
 	require.Equal(t, "wechat", reloaded.SignupSource)

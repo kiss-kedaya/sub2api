@@ -1595,6 +1595,25 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 	sizeTier string,
 	videoResolution string,
 ) PreRequestPricingGuardDecision {
+	return s.CheckPreRequestPricingGuardWithDefaultModel(
+		ctx, apiKey, subscription, mapping, account, requestedModel, "", requestKind, sizeTier, videoResolution,
+	)
+}
+
+// CheckPreRequestPricingGuardWithDefaultModel evaluates the opt-in missing-price guard
+// with an optional cross-protocol dispatch fallback model used when channel mapping is absent.
+func (s *OpenAIGatewayService) CheckPreRequestPricingGuardWithDefaultModel(
+	ctx context.Context,
+	apiKey *APIKey,
+	subscription *UserSubscription,
+	mapping ChannelMappingResult,
+	account *Account,
+	requestedModel string,
+	defaultMappedModel string,
+	requestKind BillingRequestKind,
+	sizeTier string,
+	videoResolution string,
+) PreRequestPricingGuardDecision {
 	if s == nil {
 		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
 	}
@@ -1604,20 +1623,21 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 		effRatePtr = &effRate
 	}
 	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
-		APIKey:          apiKey,
-		Subscription:    subscription,
-		Mapping:         mapping,
-		Account:         account,
-		RequestedModel:  requestedModel,
-		RequestKind:     requestKind,
-		SizeTier:        sizeTier,
-		VideoResolution: videoResolution,
-		Protocol:        PlatformOpenAI,
-		RateMultiplier:  effRatePtr,
-		SettingService:  s.settingService,
-		ChannelService:  s.channelService,
-		BillingService:  s.billingService,
-		PricingResolver: s.resolver,
+		APIKey:             apiKey,
+		Subscription:       subscription,
+		Mapping:            mapping,
+		Account:            account,
+		RequestedModel:     requestedModel,
+		DefaultMappedModel: defaultMappedModel,
+		RequestKind:        requestKind,
+		SizeTier:           sizeTier,
+		VideoResolution:    videoResolution,
+		Protocol:           PlatformOpenAI,
+		RateMultiplier:     effRatePtr,
+		SettingService:     s.settingService,
+		ChannelService:     s.channelService,
+		BillingService:     s.billingService,
+		PricingResolver:    s.resolver,
 	})
 }
 

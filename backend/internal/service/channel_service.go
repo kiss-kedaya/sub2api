@@ -201,8 +201,9 @@ type channelCache struct {
 	groupPlatform           map[int64]string                                    // groupID → platform
 
 	// 冷路径（CRUD 操作）
-	byID     map[int64]*Channel
-	loadedAt time.Time
+	byID      map[int64]*Channel
+	loadedAt  time.Time
+	populated bool
 }
 
 // ChannelMappingResult 渠道映射查找结果
@@ -342,6 +343,7 @@ func (s *ChannelService) loadCache(ctx context.Context) (*channelCache, error) {
 		return newEmptyChannelCache(), nil
 	}
 
+	stale, _ := s.cache.Load().(*channelCache)
 	result, err, _ := s.cacheSF.Do("channel_cache", func() (any, error) {
 		// 双重检查
 		if cached, ok := s.cache.Load().(*channelCache); ok && cached != nil {
@@ -352,6 +354,14 @@ func (s *ChannelService) loadCache(ctx context.Context) (*channelCache, error) {
 		return s.buildCache(ctx)
 	})
 	if err != nil {
+		if stale != nil && stale.populated {
+			slog.Warn("channel cache reload failed; serving stale snapshot", "error", err)
+			return stale, nil
+		}
+		if latest, ok := s.cache.Load().(*channelCache); ok && latest != nil && latest.populated {
+			slog.Warn("channel cache reload failed; serving stale snapshot", "error", err)
+			return latest, nil
+		}
 		return nil, err
 	}
 	cache, ok := result.(*channelCache)
@@ -622,6 +632,7 @@ func populateChannelCache(channels []Channel, groupPlatforms map[int64]string) *
 	cache.groupPlatform = groupPlatforms
 	cache.byID = make(map[int64]*Channel, len(channels))
 	cache.loadedAt = time.Now()
+	cache.populated = true
 
 	for i := range channels {
 		channels[i].normalizeBillingModelSource()

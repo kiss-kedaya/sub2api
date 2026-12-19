@@ -259,6 +259,9 @@ func (e *Executor) resumeSolana(ctx context.Context, pool *rpc.Pool, job *sweepJ
 	if err != nil {
 		return e.jobError(ctx, job, atStep(StepSign, err))
 	}
+	if bh.LastValidBlockHeight == 0 {
+		return e.jobError(ctx, job, atStep(StepSign, fmt.Errorf("invalid Solana lastValidBlockHeight: 0")))
+	}
 	signToken := spec.Contract
 	if spec.Native {
 		signToken = NativeToken
@@ -440,28 +443,40 @@ func (e *Executor) settleSolanaSweep(ctx context.Context, solClient *solrpc.Clie
 
 	// receiptAbsent: check whether lastValidBlockHeight has passed at finalized commitment.
 	lastValid, parseErr := strconv.ParseUint(strings.TrimSpace(job.SweepNonce), 10, 64)
-	if parseErr == nil && lastValid > 0 {
-		curHeight, heightErr := solClient.GetBlockHeight(ctx, solrpc.DefaultCommitment)
-		if heightErr != nil {
-			return pendingError(job, atStep(StepReceipt, heightErr))
+	if parseErr != nil || lastValid == 0 {
+		job.Status = "manual_review"
+		job.Error = rpc.SafeRecordedError("invalid solana lastValidBlockHeight in sweep_nonce; manual review required before replay or release")
+		if saveErr := e.saveJob(ctx, job); saveErr != nil {
+			return pendingError(job, saveErr)
 		}
-		if curHeight > lastValid {
-			// Re-verify signature status AFTER proving block height exceeded
-			// lastValidBlockHeight so a boundary-slot landing is never misclassified.
-			recheck, recheckErr := checkSolanaSignatureState(ctx, solClient, job.SweepHash)
-			if recheckErr != nil {
-				return pendingError(job, atStep(StepReceipt, recheckErr))
-			}
-			switch recheck {
-			case receiptConfirmed:
-				return e.markSolanaSwept(ctx, job)
-			case receiptReverted:
-				return e.releaseSolanaJob(ctx, job, "stale pending released: solana transaction failed on-chain")
-			case receiptWaiting:
-				return e.observeSolanaSweep(ctx, solClient, job)
-			case receiptAbsent:
-				return e.releaseSolanaJob(ctx, job, "stale pending released: solana blockhash expired")
-			}
+		out := job.outcome()
+		out.Status = "manual_review"
+		out.Error = job.Error
+		if parseErr == nil {
+			parseErr = fmt.Errorf("invalid solana lastValidBlockHeight: 0")
+		}
+		return out, atStep(StepReceipt, parseErr)
+	}
+	curHeight, heightErr := solClient.GetBlockHeight(ctx, solrpc.DefaultCommitment)
+	if heightErr != nil {
+		return pendingError(job, atStep(StepReceipt, heightErr))
+	}
+	if curHeight > lastValid {
+		// Re-verify signature status AFTER proving block height exceeded
+		// lastValidBlockHeight so a boundary-slot landing is never misclassified.
+		recheck, recheckErr := checkSolanaSignatureState(ctx, solClient, job.SweepHash)
+		if recheckErr != nil {
+			return pendingError(job, atStep(StepReceipt, recheckErr))
+		}
+		switch recheck {
+		case receiptConfirmed:
+			return e.markSolanaSwept(ctx, job)
+		case receiptReverted:
+			return e.releaseSolanaJob(ctx, job, "stale pending released: solana transaction failed on-chain")
+		case receiptWaiting:
+			return e.observeSolanaSweep(ctx, solClient, job)
+		case receiptAbsent:
+			return e.releaseSolanaJob(ctx, job, "stale pending released: solana blockhash expired")
 		}
 	}
 

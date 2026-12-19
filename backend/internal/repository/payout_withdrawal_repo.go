@@ -1201,8 +1201,7 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		deficit := userBal.Neg()
 		balanceOffset = subsiteTrunc8(decimal.Min(deficit, remaining))
 		if balanceOffset.IsPositive() {
-			offsetF, _ := balanceOffset.Float64()
-			affected, err := service.AddUserBalanceSQL(ctx, tx, params.ownerUserID, offsetF, false)
+			affected, err := service.AddUserBalanceDecimalSQL(ctx, tx, params.ownerUserID, balanceOffset, false)
 			if err != nil {
 				return nil, fmt.Errorf("offset negative user balance on affiliate withdrawal refund: %w", err)
 			}
