@@ -551,7 +551,7 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
       if (origExecCommand === undefined) {
         delete (document as any).execCommand
       } else {
-        ;(document as any).execCommand = origExecCommand
+        (document as any).execCommand = origExecCommand
       }
     }
   })
