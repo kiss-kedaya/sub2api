@@ -573,6 +573,144 @@ func TestHandleChatStreamingResponse_SilentRefusalReasoningSummaryExempt(t *test
 	require.Contains(t, rec.Body.String(), "data: [DONE]")
 }
 
+func TestHandleChatStreamingResponse_SilentRefusalKeepaliveBeforeDelayedOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reader, writer := io.Pipe()
+	go func() {
+		defer func() { _ = writer.Close() }()
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_delayed\"}}\n\n")
+		time.Sleep(2200 * time.Millisecond)
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_delayed\",\"status\":\"completed\"}}\n\n")
+	}()
+
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_delayed"}},
+		Body:       reader,
+	}
+	svc := &OpenAIGatewayService{cfg: cfg}
+
+	result, err := svc.handleChatStreamingResponse(
+		resp,
+		c,
+		rawChatCompletionsTestAccount(),
+		"gpt-5.5",
+		"gpt-5.5",
+		"gpt-5.5",
+		time.Now(),
+		openAISilentRefusalMinRequestBodyBytes,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	body := rec.Body.String()
+	require.Contains(t, body, ":\n\n")
+	require.Contains(t, body, `"content":"hello"`)
+	require.Less(t, strings.Index(body, ":\n\n"), strings.Index(body, `"content":"hello"`))
+}
+
+func TestHandleChatStreamingResponse_SilentRefusalKeepaliveDoesNotCountAsOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reader, writer := io.Pipe()
+	go func() {
+		defer func() { _ = writer.Close() }()
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_silent\"}}\n\n")
+		time.Sleep(2200 * time.Millisecond)
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_silent\",\"status\":\"completed\"}}\n\n")
+	}()
+
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_silent_keepalive"}},
+		Body:       reader,
+	}
+	svc := &OpenAIGatewayService{cfg: cfg}
+
+	result, err := svc.handleChatStreamingResponse(
+		resp,
+		c,
+		rawChatCompletionsTestAccount(),
+		"gpt-5.5",
+		"gpt-5.5",
+		"gpt-5.5",
+		time.Now(),
+		openAISilentRefusalMinRequestBodyBytes,
+	)
+	var failoverErr *UpstreamFailoverError
+	require.Nil(t, result)
+	require.ErrorAs(t, err, &failoverErr)
+	require.Contains(t, rec.Body.String(), ":\n\n")
+	require.Greater(t, rec.Body.Len(), 0)
+	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+}
+
+func TestHandleChatStreamingResponse_SilentRefusalKeepalivePreservesHeartbeatManager(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	stop := StartOpenAIStreamSSEKeepalive(c, time.Hour)
+	defer stop()
+
+	value, ok := c.Get(openAICompactSSEKeepaliveKey)
+	require.True(t, ok)
+	k, ok := value.(*openAICompactSSEKeepalive)
+	require.True(t, ok)
+
+	reader, writer := io.Pipe()
+	go func() {
+		defer func() { _ = writer.Close() }()
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_silent_mgr\"}}\n\n")
+		time.Sleep(1300 * time.Millisecond)
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_silent_mgr\",\"status\":\"completed\"}}\n\n")
+	}()
+
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.StreamKeepaliveInterval = 1
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_silent_mgr"}},
+		Body:       reader,
+	}
+	svc := &OpenAIGatewayService{cfg: cfg}
+
+	result, err := svc.handleChatStreamingResponse(
+		resp,
+		c,
+		rawChatCompletionsTestAccount(),
+		"gpt-5.5",
+		"gpt-5.5",
+		"gpt-5.5",
+		time.Now(),
+		openAISilentRefusalMinRequestBodyBytes,
+	)
+	var failoverErr *UpstreamFailoverError
+	require.Nil(t, result)
+	require.ErrorAs(t, err, &failoverErr)
+	k.mu.Lock()
+	stopped := k.stopped
+	started := k.started
+	k.mu.Unlock()
+	require.False(t, stopped, "stream keepalive comment must not suspend the pre-header heartbeat manager")
+	require.True(t, started, "heartbeat manager must record header commitment for terminal SSE error handling")
+	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+	require.True(t, StopOpenAICompactSSEKeepaliveCommitted(c))
+	require.Contains(t, rec.Body.String(), ":\n\n")
+}
+
 func TestForwardAsRawChatCompletions_SilentRefusalNormalContentExempt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
