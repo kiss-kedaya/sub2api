@@ -555,6 +555,10 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 			} else {
 				upstreamModel = defaultMappedModel
 			}
+			// resolveOpenAIForwardModel rewrites the forwarded/billed model to this
+			// account-level result, so ForwardModel must follow it rather than the
+			// dispatch default for default/channel_mapped billing sources.
+			forwardModel = upstreamModel
 		} else if mapped := strings.TrimSpace(in.Account.mappedModelForRequest(forwardModel)); mapped != "" {
 			accountMapped = mapped
 			upstreamModel = mapped
@@ -593,6 +597,17 @@ func EvaluatePreRequestPricingGuard(ctx context.Context, in PreRequestPricingGua
 	})
 
 	if isPricingStatusAcceptable(res.PricingStatus) {
+		if in.Account == nil && !channelMapped && defaultMappedModel != "" {
+			// Account mapping or passthrough filtering can still replace the
+			// dispatch default, so re-evaluate once the account is selected.
+			return PreRequestPricingGuardDecision{
+				Allow:                true,
+				DeferToPostSelection: true,
+				Action:               "defer",
+				Reason:               "default_mapped_model_awaits_account",
+				Resolution:           res,
+			}
+		}
 		return PreRequestPricingGuardDecision{
 			Allow:      true,
 			Action:     "allow",

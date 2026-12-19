@@ -673,6 +673,7 @@ func TestPreRequestPricingGuard_DefaultMappedModelFallback(t *testing.T) {
 	})
 	require.True(t, dPre.Allow)
 	require.False(t, dPre.Reject)
+	require.True(t, dPre.DeferToPostSelection, "pre-selection default must be re-checked after account selection")
 	require.Equal(t, "gpt-5.4", dPre.Resolution.BillingModel)
 
 	// Post-selection with account having no mapping: defaultMappedModel still applies.
@@ -683,6 +684,51 @@ func TestPreRequestPricingGuard_DefaultMappedModelFallback(t *testing.T) {
 	})
 	require.True(t, dNoAcctMap.Allow)
 	require.False(t, dNoAcctMap.Reject)
+	require.False(t, dNoAcctMap.DeferToPostSelection)
+
+	// Post-selection account mapping to an unpriced model must reject for both
+	// channel_mapped and empty (no channel association) billing sources.
+	for _, source := range []string{BillingModelSourceChannelMapped, ""} {
+		mapping := ChannelMappingResult{Mapped: false, MappedModel: "unpriced-alias", BillingModelSource: source}
+		dAcctMapUnpriced := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+			APIKey: key,
+			Account: &Account{
+				ID: 2, Platform: PlatformOpenAI,
+				Credentials: map[string]any{"model_mapping": map[string]any{"unpriced-alias": "still-unpriced"}},
+			},
+			Mapping: mapping, RequestedModel: "unpriced-alias", DefaultMappedModel: "gpt-5.4",
+			Protocol: PlatformOpenAI, SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+		})
+		require.True(t, dAcctMapUnpriced.Reject, "source=%q", source)
+		require.Equal(t, "still-unpriced", dAcctMapUnpriced.Resolution.BillingModel, "source=%q", source)
+
+		// Matching account mapping to a priced model still resolves as priced.
+		dAcctMapPriced := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+			APIKey: key,
+			Account: &Account{
+				ID: 4, Platform: PlatformOpenAI,
+				Credentials: map[string]any{"model_mapping": map[string]any{"unpriced-alias": "gpt-5.4"}},
+			},
+			Mapping: mapping, RequestedModel: "unpriced-alias", DefaultMappedModel: "gpt-5.4",
+			Protocol: PlatformOpenAI, SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+		})
+		require.True(t, dAcctMapPriced.Allow, "source=%q", source)
+		require.False(t, dAcctMapPriced.Reject, "source=%q", source)
+
+		// Passthrough filter matching reqModel keeps the requested model for billing.
+		dPassthroughDefaultSource := EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
+			APIKey: key,
+			Account: &Account{
+				ID: 5, Platform: PlatformOpenAI,
+				Credentials: map[string]any{"model_mapping": map[string]any{"unpriced-alias": "gpt-5.4"}},
+				Extra:       map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true},
+			},
+			Mapping: mapping, RequestedModel: "unpriced-alias", DefaultMappedModel: "gpt-5.4",
+			Protocol: PlatformOpenAI, SettingService: settingSvc, BillingService: billingSvc, PricingResolver: deps.PricingResolver,
+		})
+		require.True(t, dPassthroughDefaultSource.Reject, "source=%q", source)
+		require.Equal(t, "unpriced-alias", dPassthroughDefaultSource.Resolution.BillingModel, "source=%q", source)
+	}
 
 	// Post-selection with upstream billing source: account mapping takes precedence over defaultMappedModel.
 	upstreamMapping := ChannelMappingResult{Mapped: false, MappedModel: "unpriced-alias", BillingModelSource: BillingModelSourceUpstream}
