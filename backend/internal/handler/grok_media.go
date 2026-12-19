@@ -1230,6 +1230,10 @@ func recordGrokMediaUsage(
 		ChannelUsageFields: channelUsageFields,
 	}
 	if h.gatewayService.HasDurableMediaBilling() || mediaSettlementRequired(c) {
+		if err := runMediaSettlementPreflight(c); err != nil {
+			recordMediaSettlementResult(c, err)
+			return err
+		}
 		err := h.gatewayService.RecordMediaUsage(c.Request.Context(), input)
 		recordMediaSettlementResult(c, err)
 		return err

@@ -420,3 +420,66 @@ func TestAsyncImageHandlerDisabledReturns404(t *testing.T) {
 	// No task was created / persisted.
 	require.Empty(t, store.tasks)
 }
+
+func TestAsyncImageHandlerPrepareSettlementSkipsBillingWhenStorageDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	storageEnabled := true
+	tasks := service.NewImageTaskServiceWithResolver(store, func() (*service.ImageResultUploader, bool) {
+		if !storageEnabled {
+			return nil, false
+		}
+		return &service.ImageResultUploader{}, true
+	}, time.Hour, time.Minute)
+	owner := service.ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	created, err := tasks.Create(context.Background(), owner)
+	require.NoError(t, err)
+	storageEnabled = false
+
+	billed := false
+	h := &AsyncImageHandler{tasks: tasks}
+	h.execute = func(_ string, c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"url": "https://example.test/disabled.png"}}})
+		dispatchMediaSettlement(c, func(context.Context) error {
+			billed = true
+			return nil
+		}, nil)
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := []byte(`{"model":"gpt-image-1","prompt":"cat"}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations/async", strings.NewReader(string(body)))
+	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, time.Minute)
+	require.NoError(t, err)
+
+	h.run(created.ID, service.PlatformOpenAI, taskCtx, recorder, cancel)
+	require.False(t, billed, "billing must not run when runtime storage is disabled before settlement")
+	got, err := tasks.Get(context.Background(), owner, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.ImageTaskStatusFailed, got.Status)
+	require.Equal(t, http.StatusServiceUnavailable, got.HTTPStatus)
+}
+
+func TestAsyncImageHandlerPersistRetriesWithSharedState(t *testing.T) {
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	tasks := service.NewImageTaskServiceWithUploader(store, nil, time.Hour, time.Minute)
+	owner := service.ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	created, err := tasks.Create(context.Background(), owner)
+	require.NoError(t, err)
+
+	store.saveErr = errors.New("redis blip")
+	attempts := 0
+	err = persistAsyncImageResult(func(ctx context.Context) error {
+		attempts++
+		if attempts == 2 {
+			store.mu.Lock()
+			store.saveErr = nil
+			store.mu.Unlock()
+		}
+		return tasks.Complete(ctx, created.ID, http.StatusOK, json.RawMessage(`{"data":[{"url":"https://example.test/ok.png"}]}`))
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, attempts)
+	got, err := tasks.Get(context.Background(), owner, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.ImageTaskStatusCompleted, got.Status)
+}

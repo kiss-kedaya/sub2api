@@ -314,6 +314,8 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 	h.openAI.Images(c)
 }
 
+const imageTaskSettlementGrace = 30 * time.Second
+
 func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 	defer cancel()
 	defer func() {
@@ -322,6 +324,11 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			h.failTask(taskID, http.StatusInternalServerError, imageTaskErrorPayload("api_error", "image generation task panicked"))
 		}
 	}()
+	if h.tasks != nil {
+		setMediaSettlementPreflight(taskCtx, func(ctx context.Context) error {
+			return h.tasks.PrepareSettlement(ctx, taskID, imageTaskSettlementGrace)
+		})
+	}
 
 	h.execute(platform, taskCtx)
 	body := bytes.TrimSpace(recorder.Body.Bytes())
@@ -347,6 +354,11 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 				}
 				return
 			}
+			if errors.Is(settlementErr, service.ErrImageStorageUnavailable) {
+				logger.L().Error("image_task.storage_unavailable_before_settlement", zap.String("task_id", taskID), zap.Error(settlementErr))
+				h.failTask(taskID, http.StatusServiceUnavailable, imageTaskErrorPayload("api_error", "image storage unavailable"))
+				return
+			}
 			logger.L().Error("image_task.media_settlement_failed", zap.String("task_id", taskID), zap.Error(settlementErr))
 			h.failTask(taskID, http.StatusServiceUnavailable, imageTaskErrorPayload("billing_error", "image result settlement failed"))
 			return
@@ -364,6 +376,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 func persistAsyncImageResult(save func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	ctx = service.ContextWithImageTaskRetryState(ctx)
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if err = save(ctx); err == nil || errors.Is(err, service.ErrImageTaskNotFound) {

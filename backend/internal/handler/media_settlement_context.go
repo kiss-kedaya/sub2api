@@ -12,14 +12,33 @@ var errMediaSettlementNotRecorded = errors.New("media settlement was not recorde
 const mediaSettlementContextKey = "handler.media_settlement"
 
 type mediaSettlementState struct {
-	recorded bool
-	err      error
+	recorded  bool
+	err       error
+	preflight func(context.Context) error
 }
 
 func requireMediaSettlement(c *gin.Context) {
 	if c != nil {
 		c.Set(mediaSettlementContextKey, &mediaSettlementState{})
 	}
+}
+
+func setMediaSettlementPreflight(c *gin.Context, fn func(context.Context) error) {
+	if state, ok := mediaSettlementStateFromContext(c); ok {
+		state.preflight = fn
+	}
+}
+
+func runMediaSettlementPreflight(c *gin.Context) error {
+	state, ok := mediaSettlementStateFromContext(c)
+	if !ok || state.preflight == nil {
+		return nil
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	return state.preflight(ctx)
 }
 
 func mediaSettlementRequired(c *gin.Context) bool {
@@ -51,6 +70,10 @@ func dispatchMediaSettlement(c *gin.Context, settle func(context.Context) error,
 	}
 	if settle == nil {
 		recordMediaSettlementResult(c, errMediaSettlementNotRecorded)
+		return
+	}
+	if err := runMediaSettlementPreflight(c); err != nil {
+		recordMediaSettlementResult(c, err)
 		return
 	}
 	ctx := context.Background()
