@@ -39,15 +39,17 @@ type cmv2LegacyImpl struct{ repo *channelMonitorV2Repository }
 
 func (l cmv2LegacyImpl) RecomputeRange(ctx context.Context, start, end time.Time) error {
 	return l.repo.recomputeRangeLegacy(ctx, start, end, channelMonitorV2RecomputeOpts{
-		errorLookback: channelMonitorV2ErrorLookbackBackfill,
-		prune:         true,
+		errorLookback:          channelMonitorV2ErrorLookbackBackfill,
+		prune:                  true,
+		rebuildBoundaryAligned: true,
 	})
 }
 
 func (l cmv2LegacyImpl) RecomputeLiveRange(ctx context.Context, start, end time.Time) error {
 	return l.repo.recomputeRangeLegacy(ctx, start, end, channelMonitorV2RecomputeOpts{
-		errorLookback: channelMonitorV2ErrorLookbackLive,
-		prune:         false,
+		errorLookback:          channelMonitorV2ErrorLookbackLive,
+		prune:                  false,
+		rebuildBoundaryAligned: false,
 	})
 }
 

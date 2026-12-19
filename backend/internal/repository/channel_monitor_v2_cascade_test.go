@@ -111,7 +111,7 @@ func TestChannelMonitorV2GetUsersHistogramQueryAlignsWithMigration424PartialInde
 
 func TestChannelMonitorV2CascadeTopologyOrderingAndRetentionInvariants(t *testing.T) {
 	// 1. Exact cascade chain: 1m -> 300 -> 3600 -> (43200, 86400).
-	// 86400 MUST read from 3600, NEVER 43200 (mid-day 43200 can be skipped/unmaterialized).
+	// 86400 MUST read from 3600, NEVER 43200 (dropCoarseRollupsStartingIn drops in-progress 43200).
 	require.Equal(t, []channelMonitorV2FixedRollupTier{
 		{seconds: 300, parentSeconds: 0},
 		{seconds: 3600, parentSeconds: 300},
@@ -249,7 +249,7 @@ func TestChannelMonitorV2CascadeBoundaryWindows(t *testing.T) {
 		} {
 			tx, mock := newChannelMonitorV2CascadeRollupTx(t)
 			repo := &channelMonitorV2Repository{}
-			require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, rng[0], rng[1]))
+			require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, rng[0], rng[1], rng[1], false))
 			require.NoError(t, mock.ExpectationsWereMet())
 		}
 	})
@@ -260,7 +260,7 @@ func TestChannelMonitorV2CascadeBoundaryWindows(t *testing.T) {
 		expectTierSQL(mock, 300, 0, start, end)
 		expectTierSQL(mock, 3600, 300, start, end)
 		repo := &channelMonitorV2Repository{}
-		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end))
+		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end, end, false))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -271,7 +271,7 @@ func TestChannelMonitorV2CascadeBoundaryWindows(t *testing.T) {
 		expectTierSQL(mock, 3600, 300, start, end)
 		expectTierSQL(mock, 43200, 3600, start, end)
 		repo := &channelMonitorV2Repository{}
-		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end))
+		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end, end, false))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -283,7 +283,7 @@ func TestChannelMonitorV2CascadeBoundaryWindows(t *testing.T) {
 		expectTierSQL(mock, 43200, 3600, start, end)
 		expectTierSQL(mock, 86400, 3600, start, end)
 		repo := &channelMonitorV2Repository{}
-		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end))
+		require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, start, end, end, false))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -698,9 +698,44 @@ func aggregateCMV2Tier(src, dst *cmv2TierState, seconds int, start, end time.Tim
 	}
 }
 
-func recomputeCMV2Model(facts1m *cmv2TierState, rollups map[int]*cmv2TierState, start, end time.Time, cascade bool) {
+func dropCMV2TierRange(dst *cmv2TierState, seconds int, start, end time.Time) {
+	size := time.Duration(seconds) * time.Second
+	first := start.Truncate(size)
+	if first.Before(start) {
+		first = first.Add(size)
+	}
+	if !first.Before(end) {
+		return
+	}
+	inRange := func(t time.Time) bool {
+		return !t.Before(start) && t.Before(end)
+	}
+	for k := range dst.metrics {
+		if inRange(k.bucket) {
+			delete(dst.metrics, k)
+		}
+	}
+	for k := range dst.users {
+		if inRange(k.bucket) {
+			delete(dst.users, k)
+		}
+	}
+	for k := range dst.hists {
+		if inRange(k.bucket) {
+			delete(dst.hists, k)
+		}
+	}
+	for k := range dst.errs {
+		if inRange(k.bucket) {
+			delete(dst.errs, k)
+		}
+	}
+}
+
+func recomputeCMV2Model(facts1m *cmv2TierState, rollups map[int]*cmv2TierState, start, end, now time.Time, cascade, rebuildBoundaryAligned bool) {
 	for _, tier := range channelMonitorV2FixedRollupTiers {
-		if tier.seconds >= 43200 && canSkipFixedRollup(start, end, tier.seconds) {
+		if tier.seconds >= 43200 && shouldSkipFixedRollup(start, end, now, tier.seconds, rebuildBoundaryAligned) {
+			dropCMV2TierRange(rollups[tier.seconds], tier.seconds, start, end)
 			continue
 		}
 		src := facts1m
@@ -840,8 +875,8 @@ func TestChannelMonitorV2CascadeMathematicalEquivalence(t *testing.T) {
 		casc := newCMV2RollupMap()
 		// Window crosses midnight so 300, 3600, 43200, and 86400 all compute.
 		start, end := day.Add(10*time.Hour), day.Add(25*time.Hour)
-		recomputeCMV2Model(facts, flat, start, end, false)
-		recomputeCMV2Model(facts, casc, start, end, true)
+		recomputeCMV2Model(facts, flat, start, end, day.Add(48*time.Hour), false, false)
+		recomputeCMV2Model(facts, casc, start, end, day.Add(48*time.Hour), true, false)
 		assertCMV2RollupsEqual(t, flat, casc, "tricky_outliers")
 
 		// Explicitly assert the emergence/recovery behaviors on the cascaded 3600s tier.
@@ -872,21 +907,19 @@ func TestChannelMonitorV2CascadeMathematicalEquivalence(t *testing.T) {
 		flat := newCMV2RollupMap()
 		casc := newCMV2RollupMap()
 
-		// Process morning [00:00, 12:00): boundary-aligned start rebuilds 43200
-		// and 86400 via 3600 instead of dropping them (upstream #9540 / #9532).
+		// Process morning [00:00, 12:00) on the live path: sameFixedRollupBucket=true
+		// for 43200 and 86400, so 43200 at 00:00 is DROPPED while 3600 for 00:00..11:00 is built.
 		syncCMV2FactsWindow(source, facts, day, day.Add(12*time.Hour))
-		recomputeCMV2Model(facts, flat, day, day.Add(12*time.Hour), false)
-		recomputeCMV2Model(facts, casc, day, day.Add(12*time.Hour), true)
-		require.Len(t, casc[43200].metrics, 1, "boundary-aligned morning rebuilds 43200 bucket")
+		recomputeCMV2Model(facts, flat, day, day.Add(12*time.Hour), day.Add(12*time.Hour), false, false)
+		recomputeCMV2Model(facts, casc, day, day.Add(12*time.Hour), day.Add(12*time.Hour), true, false)
+		require.Empty(t, casc[43200].metrics, "43200 morning bucket dropped while in-progress")
 		require.Len(t, casc[3600].metrics, 12)
 
-		// Even if morning 43200 is subsequently absent, afternoon+midnight crossing
-		// [12:00, 24:01) MUST capture all 24h for 86400 via 3600 (never 43200).
-		flat[43200] = newCMV2TierState()
-		casc[43200] = newCMV2TierState()
+		// Process afternoon+midnight crossing [12:00, 24:01): 43200 covers [12:00, 36:00)
+		// (still no 43200 at 00:00!), while 86400 covers [00:00, 48:00) and MUST capture all 24h via 3600!
 		syncCMV2FactsWindow(source, facts, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute))
-		recomputeCMV2Model(facts, flat, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), false)
-		recomputeCMV2Model(facts, casc, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), true)
+		recomputeCMV2Model(facts, flat, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), day.Add(24*time.Hour+time.Minute), false, false)
+		recomputeCMV2Model(facts, casc, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), day.Add(24*time.Hour+time.Minute), true, false)
 		assertCMV2RollupsEqual(t, flat, casc, "midnight_after_dropped_43200")
 
 		d0 := casc[86400].metrics[cmv2MetricKey{bucket: day, platform: "anthropic", groupID: 1, model: "claude-sonnet-4"}]
@@ -1008,10 +1041,11 @@ func TestChannelMonitorV2CascadeMathematicalEquivalence(t *testing.T) {
 			{day.Add(11*time.Hour + 55*time.Minute), day.Add(12*time.Hour + 5*time.Minute)}, // straddles noon
 			{day.Add(23 * time.Hour), day.Add(25 * time.Hour)},
 		}
+		backfillNow := day.Add(72 * time.Hour)
 		for i, c := range chunks {
 			syncCMV2FactsWindow(source, facts1m, c[0], c[1])
-			recomputeCMV2Model(facts1m, flat, c[0], c[1], false)
-			recomputeCMV2Model(facts1m, casc, c[0], c[1], i >= 2)
+			recomputeCMV2Model(facts1m, flat, c[0], c[1], backfillNow, false, true)
+			recomputeCMV2Model(facts1m, casc, c[0], c[1], backfillNow, i >= 2, true)
 			assertCMV2RollupsEqual(t, flat, casc, fmt.Sprintf("backfill_chunk_%d", i))
 		}
 
@@ -1029,8 +1063,8 @@ func TestChannelMonitorV2CascadeMathematicalEquivalence(t *testing.T) {
 			}
 			start, end := now.Add(-2*time.Minute), now
 			syncCMV2FactsWindow(source, facts1m, start, end)
-			recomputeCMV2Model(facts1m, flat, start, end, false)
-			recomputeCMV2Model(facts1m, casc, start, end, true)
+			recomputeCMV2Model(facts1m, flat, start, end, now, false, false)
+			recomputeCMV2Model(facts1m, casc, start, end, now, true, false)
 			if tick%10 == 0 || tick == 160 {
 				assertCMV2RollupsEqual(t, flat, casc, fmt.Sprintf("live_tick_%d", tick))
 			}

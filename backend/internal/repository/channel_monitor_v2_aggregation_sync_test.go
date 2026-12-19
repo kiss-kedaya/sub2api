@@ -236,29 +236,72 @@ func expectChannelMonitorV2RollupSync(mock sqlmock.Sqlmock, seconds int, start, 
 	}
 }
 
+func expectChannelMonitorV2CoarseDrop(mock sqlmock.Sqlmock, seconds int, start, end time.Time) {
+	for _, rollup := range channelMonitorV2RollupSyncs {
+		mock.ExpectExec("DELETE FROM "+rollup.table+" WHERE bucket_seconds = $1 AND bucket_start >= $2 AND bucket_start < $3").
+			WithArgs(seconds, start, end).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+}
+
 func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 	day := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
+	pastNow := day.Add(48 * time.Hour)
 	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
 	tests := []struct {
-		name       string
-		start, end time.Time
+		name                   string
+		start, end, now        time.Time
+		rebuildBoundaryAligned bool
 		// expect describes the statements in order.
 		expect func(mock sqlmock.Sqlmock, start, end time.Time)
 	}{
 		{
 			// The normal live tick: 5m and 1h buckets are refreshed, 12h and 1d are not
 			// touched at all.
-			name: "inside one bucket of every size", start: at(10, 2), end: at(10, 4),
+			name: "live inside one bucket of every size", start: at(10, 2), end: at(10, 4), now: at(10, 4),
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
 			},
 		},
 		{
-			// A window that starts on a coarse bucket boundary (for example a
-			// day-aligned historical backfill) must rebuild that bucket instead
-			// of skipping or dropping it (upstream #9540 / #9532).
-			name: "window starts a 12h and a 1d bucket", start: at(0, 0), end: at(0, 2),
+			// A live tick starting on a coarse boundary drops the in-progress bucket
+			// instead of freezing a 2-minute slice until the next boundary crossing.
+			name: "live window starts a 12h and a 1d bucket", start: at(0, 0), end: at(0, 2), now: at(0, 2),
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+			},
+		},
+		{
+			name: "live window starts only a 12h bucket", start: at(12, 0), end: at(12, 2), now: at(12, 2),
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+			},
+		},
+		{
+			name: "live catch-up starting at midnight stays dropped", start: at(0, 0), end: at(6, 0), now: at(6, 0),
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+			},
+		},
+		{
+			name: "live window crosses noon", start: at(11, 59), end: at(12, 1), now: at(12, 1),
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+			},
+		},
+		{
+			name: "live window crosses midnight", start: at(23, 59), end: at(24, 1), now: at(24, 1),
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
@@ -267,23 +310,16 @@ func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 			},
 		},
 		{
-			name: "window starts only a 12h bucket", start: at(12, 0), end: at(12, 2),
+			name: "multi-hour catch-up window", start: at(8, 30), end: at(11, 0), now: at(11, 0),
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
-				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
 			},
 		},
 		{
-			name: "window crosses noon", start: at(11, 59), end: at(12, 1),
-			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
-				expectChannelMonitorV2RollupSync(mock, 300, start, end)
-				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
-				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
-			},
-		},
-		{
-			name: "window crosses midnight", start: at(23, 59), end: at(24, 1),
+			// Completed historical backfill starting on coarse boundaries rebuilds
+			// them instead of dropping them (upstream #9540 / #9532).
+			name: "backfill 6h chunk from midnight rebuilds 12h and 1d", start: at(0, 0), end: at(6, 0), now: pastNow, rebuildBoundaryAligned: true,
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
@@ -292,10 +328,40 @@ func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 			},
 		},
 		{
-			name: "multi-hour catch-up window", start: at(8, 30), end: at(11, 0),
+			name: "backfill full day rebuilds 12h and 1d", start: at(0, 0), end: at(24, 0), now: pastNow, rebuildBoundaryAligned: true,
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+				expectChannelMonitorV2RollupSync(mock, 86400, start, end)
+			},
+		},
+		{
+			name: "backfill noon-aligned chunk rebuilds only 12h", start: at(12, 0), end: at(12, 5), now: pastNow, rebuildBoundaryAligned: true,
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+			},
+		},
+		{
+			// Cold-start 2h bootstrap at 00:00..02:00 must not freeze a 2h slice.
+			name: "bootstrap starting at midnight drops unclosed 12h and 1d", start: at(0, 0), end: at(2, 0), now: at(2, 0), rebuildBoundaryAligned: true,
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+			},
+		},
+		{
+			// Same-day chunk after noon: 12h is closed so it rebuilds, 1d is still open so it drops.
+			name: "same-day chunk after noon rebuilds 12h and drops 1d", start: at(0, 0), end: at(1, 0), now: at(12, 5), rebuildBoundaryAligned: true,
+			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
+				expectChannelMonitorV2RollupSync(mock, 300, start, end)
+				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+				expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
 			},
 		},
 	}
@@ -304,7 +370,7 @@ func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 			tx, mock := newChannelMonitorV2RollupTx(t)
 			test.expect(mock, test.start, test.end)
 			repo := &channelMonitorV2Repository{}
-			require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, test.start, test.end))
+			require.NoError(t, repo.recomputeFixedRollups(context.Background(), tx, test.start, test.end, test.now, test.rebuildBoundaryAligned))
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
@@ -339,4 +405,101 @@ func TestChannelMonitorV2RecomputeLiveRangeStatementOrder(t *testing.T) {
 
 	require.NoError(t, repo.RecomputeLiveRange(context.Background(), start, end))
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestChannelMonitorV2RecomputeRangeAndLiveRangeBoundaryBehavior(t *testing.T) {
+	pastDay := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -3)
+
+	t.Run("live_range_midnight_00_00_to_00_02_drops_coarse", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(channelMonitorV2ContainsMatcher()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		start, end := pastDay, pastDay.Add(2*time.Minute)
+		mock.ExpectBegin()
+		mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("usage_m AS MATERIALIZED").
+			WithArgs(start, end, int64(channelMonitorV2ErrorLookbackLive/time.Second)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("new_h AS MATERIALIZED").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectChannelMonitorV2RollupSync(mock, 300, start, end)
+		expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+		expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+		expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+		mock.ExpectExec("INSERT INTO channel_monitor_v2_watermarks").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.RecomputeLiveRange(context.Background(), start, end))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	for _, tc := range []struct {
+		name string
+		end  time.Time
+	}{
+		{name: "recompute_range_00_00_to_06_00_rebuilds_coarse", end: pastDay.Add(6 * time.Hour)},
+		{name: "recompute_range_00_00_to_24_00_rebuilds_coarse", end: pastDay.Add(24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(channelMonitorV2ContainsMatcher()))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			repo := &channelMonitorV2Repository{db: db}
+
+			start, end := pastDay, tc.end
+			mock.ExpectBegin()
+			mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("usage_m AS MATERIALIZED").
+				WithArgs(start, end, int64(channelMonitorV2ErrorLookbackBackfill/time.Second)).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("new_h AS MATERIALIZED").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 0))
+			expectChannelMonitorV2RollupSync(mock, 300, start, end)
+			expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+			expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+			expectChannelMonitorV2RollupSync(mock, 86400, start, end)
+			mock.ExpectQuery("SELECT backfill_cursor FROM channel_monitor_v2_watermarks WHERE id = 1").
+				WillReturnRows(sqlmock.NewRows([]string{"backfill_cursor"}).AddRow(time.Now().UTC()))
+			mock.ExpectExec("INSERT INTO channel_monitor_v2_watermarks").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectCommit()
+
+			require.NoError(t, repo.RecomputeRange(context.Background(), start, end))
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+
+	t.Run("recompute_range_bootstrap_current_boundary_drops_unclosed_coarse", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(channelMonitorV2ContainsMatcher()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		repo := &channelMonitorV2Repository{db: db}
+
+		start := time.Now().UTC().Truncate(12 * time.Hour)
+		end := start.Add(2 * time.Hour)
+		mock.ExpectBegin()
+		mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("usage_m AS MATERIALIZED").
+			WithArgs(start, end, int64(channelMonitorV2ErrorLookbackBackfill/time.Second)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("new_h AS MATERIALIZED").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectChannelMonitorV2RollupSync(mock, 300, start, end)
+		expectChannelMonitorV2RollupSync(mock, 3600, start, end)
+		expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+		if start.Hour() == 0 {
+			expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+		}
+		mock.ExpectQuery("SELECT backfill_cursor FROM channel_monitor_v2_watermarks WHERE id = 1").
+			WillReturnRows(sqlmock.NewRows([]string{"backfill_cursor"}).AddRow(time.Now().UTC()))
+		mock.ExpectExec("INSERT INTO channel_monitor_v2_watermarks").WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.RecomputeRange(context.Background(), start, end))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
