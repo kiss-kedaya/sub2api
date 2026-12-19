@@ -95,12 +95,14 @@ var (
 				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
 			end
 		end
-		local vals = redis.call('HVALS', KEYS[2])
-		local sum = 0
-		for i = 1, #vals do
-			sum = sum + (tonumber(vals[i]) or 0)
-		end
 		local count = redis.call('ZCARD', KEYS[1])
+		local sum = 0
+		if count > 0 then
+			local vals = redis.call('HVALS', KEYS[2])
+			for i = 1, #vals do
+				sum = sum + (tonumber(vals[i]) or 0)
+			end
+		end
 		local amount = tonumber(ARGV[4])
 		local balance = tonumber(ARGV[5])
 		if count > 0 and (balance - sum) < amount then
@@ -207,11 +209,18 @@ var (
 				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 999, #expired)))
 			end
 		end
-		local pairs = redis.call('HGETALL', KEYS[2])
 		local otherSum = 0
-		for i = 1, #pairs, 2 do
-			if pairs[i] ~= ARGV[3] then
-				otherSum = otherSum + (tonumber(pairs[i+1]) or 0)
+		if redis.call('HEXISTS', KEYS[2], ARGV[3]) == 1 then
+			local pairs = redis.call('HGETALL', KEYS[2])
+			for i = 1, #pairs, 2 do
+				if pairs[i] ~= ARGV[3] then
+					otherSum = otherSum + (tonumber(pairs[i+1]) or 0)
+				end
+			end
+		else
+			local vals = redis.call('HVALS', KEYS[2])
+			for i = 1, #vals do
+				otherSum = otherSum + (tonumber(vals[i]) or 0)
 			end
 		end
 		local amount = tonumber(ARGV[4])

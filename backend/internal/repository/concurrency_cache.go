@@ -60,8 +60,10 @@ const (
 	// 当自定义 TTL 更短时按本次写入对应的 TTL 自动收窄为 ttl/2，且共享 Redis 权威状态无多实例盲窗。
 	activeIndexTouchThrottleMaxSeconds = 7 * 60
 
-	// 批量并发/负载查询单次 Lua 脚本分块大小，避免单次 EVALSHA 携带过多 KEYS。
-	concurrencyBatchLuaChunkSize = 500
+	// 批量并发/负载查询单次 Lua 脚本分块大小（实体数）：
+	// getConcurrencyBatchScript 每块 ≤32 个 keys（64 命令），getLoadBatchScript 每块 ≤48 个 keys（80 命令）。
+	// 超过单块时经 Pipeline 合并发送（保持 1 RTT，同时避免单次 Lua 阻塞 Redis 单线程尾延迟）。
+	concurrencyBatchLuaChunkSize = 16
 
 	// 一次性迁移 marker：活跃索引机制上线前遗留的等待计数键无法被索引发现，
 	// 且有流量时 TTL 会被不断刷新，必须清扫一次。marker 存在即代表已完成。
@@ -854,27 +856,86 @@ func (c *concurrencyCache) decrementWaitWithActiveIndex(ctx context.Context, spe
 	return err
 }
 
-// getConcurrencyBatch 单 RTT（分块）Lua 批量读取槽位 + Live 租约并发数，免去独立 rdb.Time() RTT。
+// runBatchLuaInt64Slices 执行分块批量 Lua 脚本，返回每块的 int64 数组。
+// 单块直走 script.Run（自动处理 NOSCRIPT）；多块合并进 Pipeline（保持 1 RTT，
+// 同时限制单次 EVALSHA 触达的 key 数量以降低 Redis 单线程阻塞尾延迟），
+// 若任一分块返回 NOSCRIPT 则执行一次 SCRIPT LOAD 并重试整批。
+func runBatchLuaInt64Slices(ctx context.Context, rdb *redis.Client, script *redis.Script, chunkKeys [][]string, args ...any) ([][]int64, error) {
+	if len(chunkKeys) == 0 {
+		return nil, nil
+	}
+	if len(chunkKeys) == 1 {
+		vals, err := script.Run(ctx, rdb, chunkKeys[0], args...).Int64Slice()
+		if err != nil {
+			return nil, err
+		}
+		return [][]int64{vals}, nil
+	}
+	execPipeline := func() ([]*redis.Cmd, error) {
+		pipe := rdb.Pipeline()
+		cmds := make([]*redis.Cmd, len(chunkKeys))
+		for i, keys := range chunkKeys {
+			cmds[i] = pipe.EvalSha(ctx, script.Hash(), keys, args...)
+		}
+		_, err := pipe.Exec(ctx)
+		return cmds, err
+	}
+	cmds, err := execPipeline()
+	if err != nil {
+		hasNoScript := false
+		for _, cmd := range cmds {
+			if cmdErr := cmd.Err(); cmdErr != nil && redis.HasErrorPrefix(cmdErr, "NOSCRIPT") {
+				hasNoScript = true
+				break
+			}
+		}
+		if hasNoScript {
+			if loadErr := script.Load(ctx, rdb).Err(); loadErr != nil {
+				return nil, loadErr
+			}
+			cmds, err = execPipeline()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	results := make([][]int64, len(cmds))
+	for i, cmd := range cmds {
+		vals, convErr := cmd.Int64Slice()
+		if convErr != nil {
+			return nil, convErr
+		}
+		results[i] = vals
+	}
+	return results, nil
+}
+
+// getConcurrencyBatch 单 RTT（分块 Pipeline）Lua 批量读取槽位 + Live 租约并发数，免去独立 rdb.Time() RTT。
 func (c *concurrencyCache) getConcurrencyBatch(ctx context.Context, ids []int64, slotPrefix, livePrefix string) (map[int64]int, error) {
 	if len(ids) == 0 {
 		return map[int64]int{}, nil
 	}
-	result := make(map[int64]int, len(ids))
+	numChunks := (len(ids) + concurrencyBatchLuaChunkSize - 1) / concurrencyBatchLuaChunkSize
+	chunkKeys := make([][]string, 0, numChunks)
 	for start := 0; start < len(ids); start += concurrencyBatchLuaChunkSize {
-		end := start + concurrencyBatchLuaChunkSize
-		if end > len(ids) {
-			end = len(ids)
-		}
+		end := min(start+concurrencyBatchLuaChunkSize, len(ids))
 		chunk := ids[start:end]
 		keys := make([]string, 0, len(chunk)*2)
 		for _, id := range chunk {
 			idStr := strconv.FormatInt(id, 10)
 			keys = append(keys, slotPrefix+idStr, livePrefix+idStr)
 		}
-		counts, err := getConcurrencyBatchScript.Run(ctx, c.rdb, keys, c.slotTTLSeconds, liveLeaseTTLSeconds).Int64Slice()
-		if err != nil {
-			return nil, fmt.Errorf("concurrency batch script: %w", err)
-		}
+		chunkKeys = append(chunkKeys, keys)
+	}
+	chunkCounts, err := runBatchLuaInt64Slices(ctx, c.rdb, getConcurrencyBatchScript, chunkKeys, c.slotTTLSeconds, liveLeaseTTLSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("concurrency batch script: %w", err)
+	}
+	result := make(map[int64]int, len(ids))
+	for chunkIdx, counts := range chunkCounts {
+		start := chunkIdx * concurrencyBatchLuaChunkSize
+		end := min(start+concurrencyBatchLuaChunkSize, len(ids))
+		chunk := ids[start:end]
 		if len(counts) != len(chunk) {
 			return nil, fmt.Errorf("concurrency batch script: expected %d counts, got %d", len(chunk), len(counts))
 		}
@@ -1125,22 +1186,28 @@ func (c *concurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []
 		return map[int64]*service.AccountLoadInfo{}, nil
 	}
 
-	loadMap := make(map[int64]*service.AccountLoadInfo, len(accounts))
+	numChunks := (len(accounts) + concurrencyBatchLuaChunkSize - 1) / concurrencyBatchLuaChunkSize
+	chunkKeys := make([][]string, 0, numChunks)
 	for start := 0; start < len(accounts); start += concurrencyBatchLuaChunkSize {
-		end := start + concurrencyBatchLuaChunkSize
-		if end > len(accounts) {
-			end = len(accounts)
-		}
+		end := min(start+concurrencyBatchLuaChunkSize, len(accounts))
 		chunk := accounts[start:end]
 		keys := make([]string, 0, len(chunk)*3)
 		for _, acc := range chunk {
 			idStr := strconv.FormatInt(acc.ID, 10)
 			keys = append(keys, accountSlotKeyPrefix+idStr, liveAccountSlotKeyPrefix+idStr, accountWaitKeyPrefix+idStr)
 		}
-		vals, err := getLoadBatchScript.Run(ctx, c.rdb, keys, c.slotTTLSeconds, liveLeaseTTLSeconds).Int64Slice()
-		if err != nil {
-			return nil, fmt.Errorf("accounts load batch script: %w", err)
-		}
+		chunkKeys = append(chunkKeys, keys)
+	}
+	chunkVals, err := runBatchLuaInt64Slices(ctx, c.rdb, getLoadBatchScript, chunkKeys, c.slotTTLSeconds, liveLeaseTTLSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("accounts load batch script: %w", err)
+	}
+
+	loadMap := make(map[int64]*service.AccountLoadInfo, len(accounts))
+	for chunkIdx, vals := range chunkVals {
+		start := chunkIdx * concurrencyBatchLuaChunkSize
+		end := min(start+concurrencyBatchLuaChunkSize, len(accounts))
+		chunk := accounts[start:end]
 		if len(vals) != len(chunk)*2 {
 			return nil, fmt.Errorf("accounts load batch script: expected %d values, got %d", len(chunk)*2, len(vals))
 		}
@@ -1168,22 +1235,28 @@ func (c *concurrencyCache) GetUsersLoadBatch(ctx context.Context, users []servic
 		return map[int64]*service.UserLoadInfo{}, nil
 	}
 
-	loadMap := make(map[int64]*service.UserLoadInfo, len(users))
+	numChunks := (len(users) + concurrencyBatchLuaChunkSize - 1) / concurrencyBatchLuaChunkSize
+	chunkKeys := make([][]string, 0, numChunks)
 	for start := 0; start < len(users); start += concurrencyBatchLuaChunkSize {
-		end := start + concurrencyBatchLuaChunkSize
-		if end > len(users) {
-			end = len(users)
-		}
+		end := min(start+concurrencyBatchLuaChunkSize, len(users))
 		chunk := users[start:end]
 		keys := make([]string, 0, len(chunk)*3)
 		for _, u := range chunk {
 			idStr := strconv.FormatInt(u.ID, 10)
 			keys = append(keys, userSlotKeyPrefix+idStr, liveUserSlotKeyPrefix+idStr, waitQueueKeyPrefix+idStr)
 		}
-		vals, err := getLoadBatchScript.Run(ctx, c.rdb, keys, c.slotTTLSeconds, liveLeaseTTLSeconds).Int64Slice()
-		if err != nil {
-			return nil, fmt.Errorf("users load batch script: %w", err)
-		}
+		chunkKeys = append(chunkKeys, keys)
+	}
+	chunkVals, err := runBatchLuaInt64Slices(ctx, c.rdb, getLoadBatchScript, chunkKeys, c.slotTTLSeconds, liveLeaseTTLSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("users load batch script: %w", err)
+	}
+
+	loadMap := make(map[int64]*service.UserLoadInfo, len(users))
+	for chunkIdx, vals := range chunkVals {
+		start := chunkIdx * concurrencyBatchLuaChunkSize
+		end := min(start+concurrencyBatchLuaChunkSize, len(users))
+		chunk := users[start:end]
 		if len(vals) != len(chunk)*2 {
 			return nil, fmt.Errorf("users load batch script: expected %d values, got %d", len(chunk)*2, len(vals))
 		}
