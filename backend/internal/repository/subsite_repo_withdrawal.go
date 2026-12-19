@@ -1136,8 +1136,7 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 	if userBal.IsNegative() && remaining.IsPositive() {
 		balanceOffset = subsiteTrunc8(decimal.Min(userBal.Neg(), remaining))
 		if balanceOffset.IsPositive() {
-			offsetF, _ := balanceOffset.Float64()
-			affected, addErr := service.AddUserBalanceSQL(ctx, tx, ledgerUserID, offsetF, false)
+			affected, addErr := service.AddUserBalanceDecimalSQL(ctx, tx, ledgerUserID, balanceOffset, false)
 			if addErr != nil {
 				return nil, fmt.Errorf("offset negative user balance on subsite withdrawal cancel: %w", addErr)
 			}
@@ -1796,8 +1795,7 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomicWithEffect(
 	if userBal.IsNegative() && remaining.IsPositive() {
 		balanceOffset = subsiteTrunc8(decimal.Min(userBal.Neg(), remaining))
 		if balanceOffset.IsPositive() {
-			offsetF, _ := balanceOffset.Float64()
-			affected, addErr := service.AddUserBalanceSQL(ctx, tx, targetOwnerID, offsetF, false)
+			affected, addErr := service.AddUserBalanceDecimalSQL(ctx, tx, targetOwnerID, balanceOffset, false)
 			if addErr != nil {
 				return nil, fmt.Errorf("offset negative user balance on subsite withdrawal reject: %w", addErr)
 			}

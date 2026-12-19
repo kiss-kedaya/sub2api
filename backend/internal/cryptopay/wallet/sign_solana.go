@@ -338,15 +338,18 @@ func verifySolanaSweepTransaction(
 			if len(ix.Data) != 1 || ix.Data[0] != 1 {
 				return errors.New("unexpected ATA instruction opcode")
 			}
-			if len(ix.Accounts) < 4 {
+			if len(ix.Accounts) != 6 {
 				return errors.New("unexpected ATA instruction account count")
 			}
 			payerKey, ok0 := acctAt(ix.Accounts[0])
 			ataKey, ok1 := acctAt(ix.Accounts[1])
 			ownerKey, ok2 := acctAt(ix.Accounts[2])
 			mintKey, ok3 := acctAt(ix.Accounts[3])
-			if !ok0 || !ok1 || !ok2 || !ok3 ||
-				payerKey != hotPub || ataKey != destATA || ownerKey != destPub || mintKey != mintPub {
+			sysProgKey, ok4 := acctAt(ix.Accounts[4])
+			tokProgKey, ok5 := acctAt(ix.Accounts[5])
+			if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 ||
+				payerKey != hotPub || ataKey != destATA || ownerKey != destPub || mintKey != mintPub ||
+				sysProgKey != solana.SystemProgramID || tokProgKey != solana.TokenProgramID {
 				return errors.New("ATA creation violates destination lock")
 			}
 

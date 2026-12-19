@@ -1681,8 +1681,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
-	msgPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
-		c.Request.Context(), apiKey, subscription, channelMappingMsg, nil, reqModel, service.BillingRequestKindToken, "", "",
+	msgPricingGuard := h.gatewayService.CheckPreRequestPricingGuardWithDefaultModel(
+		c.Request.Context(), apiKey, subscription, channelMappingMsg, nil, reqModel, preferredMappedModel, service.BillingRequestKindToken, "", "",
 	)
 	if msgPricingGuard.Reject {
 		writeOpenAIAnthropicPricingUnavailableError(h, c, streamStarted)
@@ -1900,8 +1900,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		account := selection.Account
 		if deferMsgPricingGuard || msgRouteGroupChanged {
-			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
-				c.Request.Context(), apiKey, subscription, channelMappingMsg, account, reqModel, service.BillingRequestKindToken, "", "",
+			postGuard := h.gatewayService.CheckPreRequestPricingGuardWithDefaultModel(
+				c.Request.Context(), apiKey, subscription, channelMappingMsg, account, reqModel, strings.TrimSpace(effectiveMappedModel), service.BillingRequestKindToken, "", "",
 			)
 			if postGuard.Reject {
 				releaseRejectedKeyRouteSelection(selection)

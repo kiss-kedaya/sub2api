@@ -751,7 +751,7 @@ func sanitizeEvent(lines []string, knownError bool, status int) string {
 		}
 		return output.String()
 	}
-	if len(data) > 1 && !json.Valid([]byte(originalData)) && allSSEDataLinesStandaloneJSONOrDone(data) {
+	if len(data) > 1 && len(data) <= maxStandaloneSSEDataFrames && !json.Valid([]byte(originalData)) && allSSEDataLinesStandaloneJSONOrDone(data) {
 		var output strings.Builder
 		dataIdx := 0
 		for _, line := range lines {
@@ -803,7 +803,12 @@ func sanitizeEvent(lines []string, knownError bool, status int) string {
 	return output.String()
 }
 
+const maxStandaloneSSEDataFrames = 256
+
 func allSSEDataLinesStandaloneJSONOrDone(data []string) bool {
+	if len(data) == 0 || len(data) > maxStandaloneSSEDataFrames {
+		return false
+	}
 	for _, item := range data {
 		trimmed := strings.TrimSpace(item)
 		if trimmed == "[DONE]" {
@@ -816,5 +821,5 @@ func allSSEDataLinesStandaloneJSONOrDone(data []string) bool {
 			return false
 		}
 	}
-	return len(data) > 0
+	return true
 }

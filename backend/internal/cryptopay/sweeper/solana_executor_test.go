@@ -710,3 +710,151 @@ func TestExecutorReconcileSolanaPendingAndExpired(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestSolanaSweeperInvalidLastValidBlockHeight(t *testing.T) {
+	depPriv, depAddr := sweepTestSolKeypair(41)
+	_, destAddr := sweepTestSolKeypair(42)
+	hotPriv, _ := sweepTestSolKeypair(43)
+	blockhash := sweepTestSolPubkey(44)
+	rawB64, txSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+		Index: 1, Token: NativeToken, Decimals: 9, To: destAddr, Amount: 500_000_000, RecentBlockhash: blockhash,
+	})
+
+	t.Run("executeSolana rejects lastValidBlockHeight=0 before signing", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "getBalance":
+				var who string
+				require.NoError(t, json.Unmarshal(req.Params[0], &who))
+				bal := uint64(50_000_000)
+				if who == depAddr {
+					bal = 1_000_000_000
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": bal}})
+			case "getLatestBlockhash":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"value": map[string]any{"blockhash": blockhash, "lastValidBlockHeight": uint64(0)}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{
+			HotWalletSolana: destAddr,
+		}, map[string]TokenSpec{
+			tokenSpecKey("solana", NativeToken): {Contract: NativeToken, Decimals: 9, Native: true},
+		}, nil, 0)
+		job := &sweepJob{
+			PlanEntry: PlanEntry{Chain: "solana", Address: depAddr, Token: NativeToken, RawAmount: big.NewInt(500_000_000), Decimals: 9, DerivationIndex: 1},
+			ID:        201, Revision: 1, Version: 1, Destination: destAddr, Status: "planned", Confirmations: 1,
+		}
+
+		out, err := exec.resumeSolana(context.Background(), pool, job)
+		require.Error(t, err)
+		require.Equal(t, "pending", out.Status)
+		require.Zero(t, walletFake.signCalls.Load())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	for _, nonce := range []string{"0", "not-a-number"} {
+		t.Run("settleSolanaSweep moves invalid sweep_nonce="+nonce+" to manual_review", func(t *testing.T) {
+			var heightCalls, sendCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     int    `json:"id"`
+					Method string `json:"method"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				switch req.Method {
+				case "getSignatureStatuses":
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{nil}}})
+				case "getBlockHeight":
+					heightCalls.Add(1)
+				case "sendTransaction":
+					sendCalls.Add(1)
+				}
+			}))
+			defer srv.Close()
+
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+			walletFake := &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}
+			pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+			exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, walletFake, Config{HotWalletSolana: destAddr}, nil, nil, 0)
+			job := &sweepJob{
+				PlanEntry: PlanEntry{Chain: "solana", Address: depAddr, Token: NativeToken, RawAmount: big.NewInt(500_000_000), Decimals: 9},
+				ID:        202, Revision: 1, Version: 1, Destination: destAddr, Status: "sweep_pending",
+				Confirmations: 1, SweepNonce: nonce, SweepRaw: rawB64, SweepHash: txSig,
+			}
+
+			out, err := exec.settleSolanaSweep(context.Background(), solrpc.NewClient(pool), job)
+			require.Error(t, err)
+			require.Equal(t, "manual_review", out.Status)
+			require.NotEmpty(t, out.Error)
+			require.Zero(t, heightCalls.Load())
+			require.Zero(t, sendCalls.Load())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+
+		t.Run("reconcileSolanaSweep moves invalid sweep_nonce="+nonce+" to manual_review", func(t *testing.T) {
+			var heightCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     int    `json:"id"`
+					Method string `json:"method"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				switch req.Method {
+				case "getSignatureStatuses":
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{nil}}})
+				case "getBlockHeight":
+					heightCalls.Add(1)
+				}
+			}))
+			defer srv.Close()
+
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+
+			pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+			exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}, Config{
+				HotWalletSolana: destAddr,
+				Confirmations:   map[string]uint64{"solana": 1},
+			}, nil, nil, 0)
+			job := &sweepJob{
+				PlanEntry: PlanEntry{Chain: "solana", Address: depAddr, Token: NativeToken, RawAmount: big.NewInt(500_000_000), Decimals: 9},
+				ID:        203, Revision: 1, Version: 1, Destination: destAddr, Status: "sweep_pending",
+				Confirmations: 1, SweepNonce: nonce, SweepRaw: rawB64, SweepHash: txSig,
+			}
+
+			out := &ReconcileResult{JobID: job.ID, Chain: job.Chain, Status: job.Status}
+			res, err := exec.reconcileSolanaSweep(context.Background(), pool, job, out)
+			require.NoError(t, err)
+			require.Equal(t, ReconcileObserved, res.Action)
+			require.Equal(t, "manual_review", res.Status)
+			require.Contains(t, res.Message, "lastValidBlockHeight")
+			require.Zero(t, heightCalls.Load())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

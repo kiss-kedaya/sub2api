@@ -295,8 +295,8 @@ func TestPayoutRepo_GateC_CancelAndRejectAffiliate_AutoOffsetsDebtAndRoutesToSub
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-15.00000000"))
 		// Offset 15 into users.balance (addTotalRecharged = false!)
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = $2 WHERE id = $3`)).
-			WithArgs(15.0, sqlmock.AnyArg(), int64(42)).
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + CAST($1 AS numeric), updated_at = $2 WHERE id = $3`)).
+			WithArgs("15.00000000", sqlmock.AnyArg(), int64(42)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 			WithArgs(int64(701)).
@@ -359,8 +359,8 @@ func TestPayoutRepo_GateC_CancelAndRejectAffiliate_AutoOffsetsDebtAndRoutesToSub
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-5.00000000"))
 		// Step 1: Offset 5 into users.balance -> remaining 20
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = $2 WHERE id = $3`)).
-			WithArgs(5.0, sqlmock.AnyArg(), int64(42)).
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + CAST($1 AS numeric), updated_at = $2 WHERE id = $3`)).
+			WithArgs("5.00000000", sqlmock.AnyArg(), int64(42)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 			WithArgs(int64(701)).
@@ -425,8 +425,8 @@ func TestPayoutRepo_GateC_CancelAndRejectAffiliate_AutoOffsetsDebtAndRoutesToSub
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-3.00000000"))
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = $2 WHERE id = $3`)).
-			WithArgs(3.0, sqlmock.AnyArg(), int64(42)).
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + CAST($1 AS numeric), updated_at = $2 WHERE id = $3`)).
+			WithArgs("3.00000000", sqlmock.AnyArg(), int64(42)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 			WithArgs(int64(701)).
@@ -493,8 +493,8 @@ func TestPayoutRepo_GateC_CancelAndRejectAffiliate_AutoOffsetsDebtAndRoutesToSub
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-40.00000000"))
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = $2 WHERE id = $3`)).
-			WithArgs(25.0, sqlmock.AnyArg(), int64(42)).
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + CAST($1 AS numeric), updated_at = $2 WHERE id = $3`)).
+			WithArgs("25.00000000", sqlmock.AnyArg(), int64(42)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 			WithArgs(int64(701)).
@@ -685,8 +685,8 @@ func TestPayoutRepo_P0P1P2_AuditHardeningRegressions(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-6.00000000"))
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = $2 WHERE id = $3`)).
-			WithArgs(6.0, sqlmock.AnyArg(), int64(7)).
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + CAST($1 AS numeric), updated_at = $2 WHERE id = $3`)).
+			WithArgs("6.00000000", sqlmock.AnyArg(), int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'cancelled'`).
 			WithArgs(int64(99)).

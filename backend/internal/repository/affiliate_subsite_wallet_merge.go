@@ -1221,8 +1221,7 @@ ON CONFLICT (source_type, source_ref_id) DO NOTHING`,
 				if userBal.IsNegative() {
 					userBalOffset = decimal.Min(userBal.Neg(), remainingForAvail).Truncate(8)
 					if userBalOffset.IsPositive() {
-						offsetF, _ := userBalOffset.Float64()
-						affected, addErr := service.AddUserBalanceSQL(txCtx, txClient, ownerUserID, offsetF, false)
+						affected, addErr := service.AddUserBalanceDecimalSQL(txCtx, txClient, ownerUserID, userBalOffset, false)
 						if addErr != nil {
 							return fmt.Errorf("offset negative user balance during affiliate merge: %w", addErr)
 						}

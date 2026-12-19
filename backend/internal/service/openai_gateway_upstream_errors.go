@@ -1036,9 +1036,10 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = "Upstream service temporarily unavailable"
-	} else if class.Kind == UpstreamFailureModelMissing ||
-		isUpstreamModelNotFoundError(statusCode, responseBody) ||
-		isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+	} else if !IsUpstreamFinancialError(statusCode, responseBody) &&
+		(class.Kind == UpstreamFailureModelMissing ||
+			isUpstreamModelNotFoundError(statusCode, responseBody) ||
+			isOpenAICodexPlanGatedModelError(statusCode, responseBody)) {
 		// A missing model is an account/model compatibility gap, not an account
 		// outage. The per-(account, model) cooldown keeps other models routable,
 		// while affinity/account-health bookkeeping must stay scoped to this request.
