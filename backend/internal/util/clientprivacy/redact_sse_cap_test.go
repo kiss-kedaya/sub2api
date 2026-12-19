@@ -25,11 +25,11 @@ func TestSSEStandaloneFrameCapFailClosed(t *testing.T) {
 
 	var b strings.Builder
 	for range frames257 {
-		b.WriteString("data: ")
-		b.WriteString(line)
-		b.WriteByte('\n')
+		_, _ = b.WriteString("data: ")
+		_, _ = b.WriteString(line)
+		_ = b.WriteByte('\n')
 	}
-	b.WriteByte('\n')
+	_ = b.WriteByte('\n')
 	output := ErrorSSE(b.String())
 	if strings.Contains(output, "private-upstream") {
 		t.Fatalf("oversized SSE frame burst leaked private content: %q", output)
