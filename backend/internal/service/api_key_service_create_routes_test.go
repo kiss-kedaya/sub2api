@@ -145,3 +145,168 @@ func TestAPIKeyServiceCreateRollsBackKeyWhenRouteReplaceFails(t *testing.T) {
 	require.Len(t, repo.created, 1)
 	require.Equal(t, []int64{42}, repo.deletedIDs, "the created key must be rolled back after a route failure")
 }
+
+type atomicUpdateAPIKeyRepoStub struct {
+	*createRoutesAPIKeyRepoStub
+	atomicCalls  int
+	updateCalls  int
+	replaceCalls int
+	atomicErr    error
+	updateErr    error
+	lastRoutes   []int64
+}
+
+func (s *atomicUpdateAPIKeyRepoStub) Update(ctx context.Context, key *APIKey, fields APIKeyUpdateFields) error {
+	s.updateCalls++
+	if s.updateErr != nil {
+		return s.updateErr
+	}
+	return s.createRoutesAPIKeyRepoStub.Update(ctx, key, fields)
+}
+
+func (s *atomicUpdateAPIKeyRepoStub) ReplaceGroupRoutes(ctx context.Context, apiKeyID int64, groupIDs []int64) error {
+	s.replaceCalls++
+	return s.createRoutesAPIKeyRepoStub.ReplaceGroupRoutes(ctx, apiKeyID, groupIDs)
+}
+
+func (s *atomicUpdateAPIKeyRepoStub) UpdateWithGroupRoutes(_ context.Context, key *APIKey, _ APIKeyUpdateFields, groupIDs []int64) error {
+	s.atomicCalls++
+	if s.atomicErr != nil {
+		return s.atomicErr
+	}
+	s.lastRoutes = append([]int64(nil), groupIDs...)
+	s.replaced[key.ID] = append([]int64(nil), groupIDs...)
+	return nil
+}
+
+func TestAPIKeyServiceUpdateRejectsInvalidGroupIDsAndUsesAtomicRouteUpdate(t *testing.T) {
+	ctx := context.Background()
+	gid1 := int64(1)
+	newSvc := func(atomic bool) (*APIKeyService, *atomicUpdateAPIKeyRepoStub, *createRoutesAPIKeyRepoStub, *createGroupRepoStub) {
+		base := &createRoutesAPIKeyRepoStub{
+			createLimitAPIKeyRepoStub: &createLimitAPIKeyRepoStub{
+				apiKeyRepoStub: &apiKeyRepoStub{
+					apiKey: &APIKey{
+						ID:            11,
+						UserID:        7,
+						Key:           "key-existing",
+						Status:        StatusActive,
+						GroupID:       &gid1,
+						RouteGroupIDs: []int64{1, 2},
+					},
+				},
+			},
+			replaced: map[int64][]int64{11: {1, 2}},
+		}
+		groupRepo := &createGroupRepoStub{groupRepoStub: &groupRepoStub{}, byID: map[int64]*Group{}}
+		addOpenAIGroups(groupRepo, 2)
+		if atomic {
+			repo := &atomicUpdateAPIKeyRepoStub{createRoutesAPIKeyRepoStub: base}
+			svc := &APIKeyService{
+				apiKeyRepo: repo,
+				userRepo:   &userRepoStub{user: &User{ID: 7}},
+				groupRepo:  groupRepo,
+				cfg:        &config.Config{},
+			}
+			return svc, repo, base, groupRepo
+		}
+		svc := &APIKeyService{
+			apiKeyRepo: base,
+			userRepo:   &userRepoStub{user: &User{ID: 7}},
+			groupRepo:  groupRepo,
+			cfg:        &config.Config{},
+		}
+		return svc, nil, base, groupRepo
+	}
+
+	// Non-positive group_id (single-group key) and group_ids (smart-routing key)
+	// are rejected with 400 API_KEY_GROUP_ID_INVALID and never touch routes.
+	zero := int64(0)
+	neg := int64(-1)
+	idsZero := []int64{0}
+	idsNeg := []int64{-1}
+	for _, tc := range []struct {
+		name   string
+		routes []int64
+		req    UpdateAPIKeyRequest
+	}{
+		{name: "single group_id zero", routes: nil, req: UpdateAPIKeyRequest{GroupID: &zero}},
+		{name: "single group_id negative", routes: nil, req: UpdateAPIKeyRequest{GroupID: &neg}},
+		{name: "smart group_ids zero", routes: []int64{1, 2}, req: UpdateAPIKeyRequest{GroupIDs: &idsZero}},
+		{name: "smart group_ids negative", routes: []int64{1, 2}, req: UpdateAPIKeyRequest{GroupIDs: &idsNeg}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, atomicRepo, base, _ := newSvc(true)
+			base.apiKey.RouteGroupIDs = tc.routes
+			_, err := svc.Update(ctx, 11, 7, tc.req)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "API_KEY_GROUP_ID_INVALID")
+			require.Zero(t, atomicRepo.atomicCalls)
+			require.Zero(t, atomicRepo.replaceCalls)
+			require.Equal(t, []int64{1, 2}, base.replaced[11])
+		})
+	}
+
+	// Unbind via empty group_ids atomically clears route rows.
+	emptyIDs := []int64{}
+	svc, atomicRepo, base, _ := newSvc(true)
+	_, err := svc.Update(ctx, 11, 7, UpdateAPIKeyRequest{GroupIDs: &emptyIDs})
+	require.NoError(t, err)
+	require.Equal(t, 1, atomicRepo.atomicCalls)
+	require.Zero(t, atomicRepo.replaceCalls)
+	require.Empty(t, base.replaced[11])
+
+	// When atomic updater returns ErrGroupNotFound, routes are never wiped beforehand.
+	svc, atomicRepo, base, _ = newSvc(true)
+	atomicRepo.atomicErr = ErrGroupNotFound
+	validIDs := []int64{1, 2}
+	_, err = svc.Update(ctx, 11, 7, UpdateAPIKeyRequest{GroupIDs: &validIDs})
+	require.ErrorIs(t, err, ErrGroupNotFound)
+	require.Equal(t, 1, atomicRepo.atomicCalls)
+	require.Zero(t, atomicRepo.replaceCalls)
+	require.Equal(t, []int64{1, 2}, base.replaced[11])
+
+	// Non-atomic fallback updates api_keys first; failure does not call ReplaceGroupRoutes.
+	fallbackBase := &createRoutesAPIKeyRepoStub{
+		createLimitAPIKeyRepoStub: &createLimitAPIKeyRepoStub{
+			apiKeyRepoStub: &apiKeyRepoStub{
+				apiKey: &APIKey{ID: 11, UserID: 7, Key: "key-existing", Status: StatusActive, GroupID: &gid1, RouteGroupIDs: []int64{1, 2}},
+			},
+		},
+		replaced: map[int64][]int64{11: {1, 2}},
+	}
+	fallbackRepo := &nonAtomicUpdateFailRepoStub{createRoutesAPIKeyRepoStub: fallbackBase, updateErr: ErrGroupNotFound}
+	groupRepo := &createGroupRepoStub{groupRepoStub: &groupRepoStub{}, byID: map[int64]*Group{}}
+	addOpenAIGroups(groupRepo, 2)
+	svcFallback := &APIKeyService{
+		apiKeyRepo: fallbackRepo,
+		userRepo:   &userRepoStub{user: &User{ID: 7}},
+		groupRepo:  groupRepo,
+		cfg:        &config.Config{},
+	}
+	_, err = svcFallback.Update(ctx, 11, 7, UpdateAPIKeyRequest{GroupIDs: &validIDs})
+	require.ErrorIs(t, err, ErrGroupNotFound)
+	require.Equal(t, 1, fallbackRepo.updateCalls)
+	require.Zero(t, fallbackRepo.replaceCalls)
+	require.Equal(t, []int64{1, 2}, fallbackBase.replaced[11])
+}
+
+type nonAtomicUpdateFailRepoStub struct {
+	*createRoutesAPIKeyRepoStub
+	updateCalls  int
+	replaceCalls int
+	updateErr    error
+}
+
+func (r *nonAtomicUpdateFailRepoStub) Update(ctx context.Context, key *APIKey, fields APIKeyUpdateFields) error {
+	r.updateCalls++
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.createRoutesAPIKeyRepoStub.Update(ctx, key, fields)
+}
+
+func (r *nonAtomicUpdateFailRepoStub) ReplaceGroupRoutes(ctx context.Context, apiKeyID int64, groupIDs []int64) error {
+	r.replaceCalls++
+	return r.createRoutesAPIKeyRepoStub.ReplaceGroupRoutes(ctx, apiKeyID, groupIDs)
+}

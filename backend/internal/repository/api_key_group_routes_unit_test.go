@@ -5,11 +5,14 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
@@ -174,4 +177,59 @@ func TestReplaceGroupRoutesDoesNotRetryDuplicateGroupConflict(t *testing.T) {
 	err = repo.ReplaceGroupRoutes(context.Background(), 7, []int64{5, 5})
 	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet(), "a primary-key conflict must surface after a single attempt")
+}
+
+func TestTranslateAPIKeyGroupForeignKeyError(t *testing.T) {
+	keyGroupFK := &pq.Error{Code: "23503", Constraint: "api_keys_group_id_fkey"}
+	require.ErrorIs(t, translateAPIKeyGroupForeignKeyError(keyGroupFK), service.ErrGroupNotFound)
+
+	routeGroupFK := &pq.Error{Code: "23503", Constraint: "api_key_group_routes_group_id_fkey"}
+	require.ErrorIs(t, translateAPIKeyGroupForeignKeyError(routeGroupFK), service.ErrGroupNotFound)
+
+	unrelatedFK := &pq.Error{Code: "23503", Constraint: "api_keys_user_id_fkey"}
+	require.Equal(t, unrelatedFK, translateAPIKeyGroupForeignKeyError(unrelatedFK))
+	require.False(t, errors.Is(translateAPIKeyGroupForeignKeyError(unrelatedFK), service.ErrGroupNotFound))
+
+	otherErr := errors.New("boom")
+	require.Equal(t, otherErr, translateAPIKeyGroupForeignKeyError(otherErr))
+}
+
+func TestUpdateWithGroupRoutesMapsGroupFKViolationAndRollsBack(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+	repo := &apiKeyRepository{client: client, sql: db}
+
+	gid := int64(999)
+	key := &service.APIKey{ID: 7, GroupID: &gid}
+	fields := service.APIKeyUpdateFields{GroupID: true}
+
+	t.Run("api_keys_group_id_fkey_rolls_back_before_route_delete", func(t *testing.T) {
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta("UPDATE api_keys SET")).
+			WillReturnError(&pq.Error{Code: "23503", Constraint: "api_keys_group_id_fkey"})
+		mock.ExpectRollback()
+
+		err := repo.UpdateWithGroupRoutes(context.Background(), key, fields, []int64{1, 2})
+		require.ErrorIs(t, err, service.ErrGroupNotFound)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("api_key_group_routes_group_id_fkey_rolls_back_entire_tx", func(t *testing.T) {
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta("UPDATE api_keys SET")).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM api_key_group_routes WHERE api_key_id = $1")).
+			WithArgs(int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO api_key_group_routes (api_key_id, group_id, position)")).
+			WithArgs(int64(7), int64(999), 1).
+			WillReturnError(&pq.Error{Code: "23503", Constraint: "api_key_group_routes_group_id_fkey"})
+		mock.ExpectRollback()
+
+		err := repo.UpdateWithGroupRoutes(context.Background(), key, fields, []int64{999, 2})
+		require.ErrorIs(t, err, service.ErrGroupNotFound)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

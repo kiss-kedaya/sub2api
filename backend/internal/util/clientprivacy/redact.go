@@ -739,6 +739,43 @@ func sanitizeEvent(lines []string, knownError bool, status int) string {
 		return joined
 	}
 	originalData := strings.Join(data, "\n")
+	if strings.TrimSpace(originalData) == "[DONE]" {
+		var output strings.Builder
+		for _, line := range lines {
+			content := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			if strings.HasPrefix(content, "data:") {
+				_, _ = output.WriteString(line)
+			} else {
+				_, _ = output.WriteString(Text(line))
+			}
+		}
+		return output.String()
+	}
+	if len(data) > 1 && !json.Valid([]byte(originalData)) && allSSEDataLinesStandaloneJSONOrDone(data) {
+		var output strings.Builder
+		dataIdx := 0
+		for _, line := range lines {
+			content := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			if !strings.HasPrefix(content, "data:") {
+				_, _ = output.WriteString(Text(line))
+				continue
+			}
+			item := data[dataIdx]
+			dataIdx++
+			if strings.TrimSpace(item) == "[DONE]" {
+				_, _ = output.WriteString(line)
+				continue
+			}
+			safeItem := string(JSONWithStatus([]byte(item), status))
+			if safeItem == item {
+				_, _ = output.WriteString(line)
+				continue
+			}
+			newline := strings.TrimPrefix(line, content)
+			_, _ = output.WriteString("data: " + strings.ReplaceAll(safeItem, "\n", "\ndata: ") + newline)
+		}
+		return output.String()
+	}
 	safeData := string(JSONWithStatus([]byte(originalData), status))
 	var output strings.Builder
 	wroteData := false
@@ -764,4 +801,20 @@ func sanitizeEvent(lines []string, knownError bool, status int) string {
 		}
 	}
 	return output.String()
+}
+
+func allSSEDataLinesStandaloneJSONOrDone(data []string) bool {
+	for _, item := range data {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "[DONE]" {
+			continue
+		}
+		if !json.Valid([]byte(item)) {
+			return false
+		}
+		if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
+			return false
+		}
+	}
+	return len(data) > 0
 }

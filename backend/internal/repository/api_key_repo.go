@@ -764,6 +764,9 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 		args...,
 	)
 	if err != nil {
+		if fkErr := translateAPIKeyGroupForeignKeyError(err); fkErr != err {
+			return fkErr
+		}
 		return translatePersistenceError(err, service.ErrAPIKeyNotFound, service.ErrAPIKeyExists)
 	}
 	affected, err := res.RowsAffected()
@@ -1805,6 +1808,17 @@ func replaceAPIKeyGroupRoutesInTx(ctx context.Context, beginner sqlTxBeginner, a
 	return tx.Commit()
 }
 
+func translateAPIKeyGroupForeignKeyError(err error) error {
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		switch pgErr.Constraint {
+		case "api_keys_group_id_fkey", "api_key_group_routes_group_id_fkey":
+			return service.ErrGroupNotFound.WithCause(err)
+		}
+	}
+	return err
+}
+
 func insertAPIKeyGroupRoutes(ctx context.Context, exec sqlExecutor, apiKeyID int64, groupIDs []int64) error {
 	for i, groupID := range groupIDs {
 		if groupID <= 0 {
@@ -1814,7 +1828,7 @@ func insertAPIKeyGroupRoutes(ctx context.Context, exec sqlExecutor, apiKeyID int
 			INSERT INTO api_key_group_routes (api_key_id, group_id, position)
 			VALUES ($1, $2, $3)
 		`, apiKeyID, groupID, i+1); err != nil {
-			return err
+			return translateAPIKeyGroupForeignKeyError(err)
 		}
 	}
 	return nil

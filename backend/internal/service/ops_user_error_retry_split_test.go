@@ -926,3 +926,68 @@ func TestUserErrorRetrySplit_AccountAuthShieldedTo502AndFinancialParity(t *testi
 	require.Nil(t, parityDetail.UpstreamStatusCode)
 	require.NotContains(t, strings.ToLower(parityDetail.ErrorBody), "credit balance")
 }
+
+func TestExpandUserErrorRequests_SkipsBodySerializationWhilePreservingShielding(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 0, 10, 0, 0, time.UTC)
+	sseBody := "event: error\n" +
+		`data: {"type":"error","upstream_request_id":"up-sse-skip","account_id":42,"error":{"type":"new_api_error","message":"kedaya.ai transient overload"}}` +
+		"\n\ndata: [DONE]\n"
+
+	eventsJSON, err := json.Marshal([]*OpsUpstreamErrorEvent{
+		{
+			AtUnixMs:             t0.UnixMilli(),
+			UpstreamStatusCode:   http.StatusBadRequest,
+			Kind:                 "failover",
+			Message:              "request failed",
+			UpstreamResponseBody: `{"error":{"message":"Your credit balance is too low"}}`,
+		},
+		{
+			AtUnixMs:             t0.Add(100 * time.Millisecond).UnixMilli(),
+			UpstreamStatusCode:   http.StatusTooManyRequests,
+			Kind:                 "failover",
+			Message:              "overloaded",
+			UpstreamResponseBody: sseBody,
+		},
+		{
+			AtUnixMs:             t0.Add(200 * time.Millisecond).UnixMilli(),
+			UpstreamStatusCode:   http.StatusServiceUnavailable,
+			Kind:                 "http_error",
+			Message:              "budget exceeded",
+			UpstreamResponseBody: `{"error":{"message":"request body budget exhausted"}}`,
+		},
+	})
+	require.NoError(t, err)
+
+	src := &OpsErrorLog{
+		ID:             1401,
+		CreatedAt:      t0.Add(200 * time.Millisecond),
+		Phase:          "upstream",
+		StatusCode:     http.StatusServiceUnavailable,
+		RequestID:      "req_skip_body_1401",
+		UpstreamErrors: string(eventsJSON),
+	}
+
+	// List path passes includeBody=false: errorBody must stay empty while shielding still fires.
+	listAttempts := buildUserErrorAttempts(src, "", nil, src.UpstreamErrors, false, true, false)
+	require.Len(t, listAttempts, 3)
+	require.Equal(t, http.StatusBadGateway, listAttempts[0].statusCode)
+	require.Equal(t, UpstreamUnavailableMessage, listAttempts[0].message)
+	require.Empty(t, listAttempts[0].errorBody)
+	require.Equal(t, http.StatusTooManyRequests, listAttempts[1].statusCode)
+	require.Empty(t, listAttempts[1].errorBody)
+	require.Empty(t, listAttempts[2].errorBody)
+
+	// Detail path passes includeBody=true: sanitized SSE body keeps framing & status-aware error type.
+	detail, err := ToUserErrorRequestDetailForAttempt(&OpsErrorLogDetail{
+		OpsErrorLog:    *src,
+		UpstreamErrors: src.UpstreamErrors,
+	}, 2, false, true)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, detail.StatusCode)
+	require.Contains(t, detail.ErrorBody, "event: error\n")
+	require.Contains(t, detail.ErrorBody, `"type":"rate_limit_error"`)
+	require.Contains(t, detail.ErrorBody, "data: [DONE]")
+	require.NotContains(t, detail.ErrorBody, "upstream_request_id")
+	require.NotContains(t, detail.ErrorBody, "account_id")
+	require.NotContains(t, detail.ErrorBody, "kedaya.ai")
+}

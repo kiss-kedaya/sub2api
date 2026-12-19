@@ -372,4 +372,22 @@ func TestSanitizeSubsiteErrorBody_StripsDistributedFieldsFromSSEDataFrames(t *te
 			t.Fatalf("self-operated SSE body should retain own upstream diagnostics: %s", got)
 		}
 	})
+
+	t.Run("with_status_preserves_sse_framing_and_applies_status", func(t *testing.T) {
+		body := "event: error\n" +
+			`data: {"type":"error","upstream_request_id":"req-sse-status","account_id":12,"error":{"type":"new_api_error","message":"kedaya.ai overloaded"}}` +
+			"\n\ndata: [DONE]\n"
+
+		got := SanitizeSubsiteErrorBodyForTenantWithStatus(body, false, 429)
+		for _, forbidden := range []string{"upstream_request_id", "req-sse-status", "account_id", "kedaya.ai"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("status-aware SSE body leaked %q: %s", forbidden, got)
+			}
+		}
+		for _, kept := range []string{"event: error\n", "data: ", `"type":"rate_limit_error"`, "data: [DONE]"} {
+			if !strings.Contains(got, kept) {
+				t.Fatalf("expected SSE output to keep %q, got: %s", kept, got)
+			}
+		}
+	})
 }

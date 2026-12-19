@@ -1771,6 +1771,8 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Name = true
 	}
 
+	replaceRoutes := false
+	var pendingRouteIDs []int64
 	if req.GroupID != nil || req.GroupIDs != nil {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
@@ -1791,10 +1793,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 			apiKey.GroupID = primaryGroupID
 			fields.GroupID = true
 		}
-		if err := s.replaceAPIKeyGroupRoutes(ctx, apiKey.ID, routeIDs); err != nil {
-			return nil, err
-		}
-		apiKey.RouteGroupIDs = persistedRouteGroupIDs(routeIDs)
+		replaceRoutes = true
+		pendingRouteIDs = persistedRouteGroupIDs(routeIDs)
+		apiKey.RouteGroupIDs = pendingRouteIDs
 		if primaryGroup != nil {
 			// 轮换/编辑回执也要带分组，前端才会用新分组渲染「使用密钥」向导。
 			apiKey.Group = primaryGroup
@@ -1894,7 +1895,25 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Status = true
 	}
 
-	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
+	if replaceRoutes {
+		if atomicUpdater, ok := s.apiKeyRepo.(interface {
+			UpdateWithGroupRoutes(ctx context.Context, key *APIKey, fields APIKeyUpdateFields, groupIDs []int64) error
+		}); ok {
+			if err := atomicUpdater.UpdateWithGroupRoutes(ctx, apiKey, fields, pendingRouteIDs); err != nil {
+				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				return nil, fmt.Errorf("update api key: %w", err)
+			}
+		} else {
+			if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
+				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				return nil, fmt.Errorf("update api key: %w", err)
+			}
+			if err := s.replaceAPIKeyGroupRoutes(ctx, apiKey.ID, pendingRouteIDs); err != nil {
+				s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+				return nil, fmt.Errorf("update api key routes: %w", err)
+			}
+		}
+	} else if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
