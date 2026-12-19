@@ -165,3 +165,130 @@ func TestRolledBackSweepReleasesTheAddressForANewPlan(t *testing.T) {
 		t.Fatalf("rollback reason did not survive the durable-record boundary: %q", message)
 	}
 }
+
+func registerNativeToken(e *Executor, chain string) {
+	e.tokens[tokenSpecKey(chain, NativeToken)] = TokenSpec{
+		Contract: NativeToken,
+		Decimals: 18,
+		Native:   true,
+	}
+}
+
+func nativeEntry(entry PlanEntry) PlanEntry {
+	entry.Token = NativeToken
+	entry.Decimals = 18
+	return entry
+}
+
+func nativeTxDetail(entry PlanEntry, block uint64, blockHash string) map[string]any {
+	return map[string]any{
+		"hash":        "0xhash",
+		"from":        entry.Address,
+		"to":          testDestination,
+		"value":       "0x" + entry.RawAmount.Text(16),
+		"blockNumber": "0x" + strings.ToLower("64"),
+		"blockHash":   blockHash,
+	}
+}
+
+// Native sweeps (including EIP-7702 destinations) emit zero ERC-20 Transfer
+// logs; the audit must corroborate them with eth_getTransactionByHash instead
+// of rolling back a confirmed on-chain transfer.
+func TestAuditSweptKeepsACanonicalNativeSweep(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	entry = nativeEntry(entry)
+	registerNativeToken(e, entry.Chain)
+	chain.mined = true
+	chain.txs, chain.blocks = map[string]bool{"0xhash": true}, map[string]uint64{"0xhash": 100}
+	chain.receiptLogs = nil
+	chain.txDetails = map[string]map[string]any{
+		"0xhash": nativeTxDetail(entry, 100, testBlockHash),
+	}
+	expectSweptAuditQuery(mock, entry)
+
+	audited, rolledBack, err := e.AuditSweptRecent(t.Context())
+	if err != nil || audited != 1 || rolledBack != 0 {
+		t.Fatalf("canonical native sweep was not kept: audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+	}
+}
+
+func TestAuditSweptFailsMismatchedNativeSweep(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"wrong value", func(tx map[string]any) { tx["value"] = "0x1" }},
+		{"wrong recipient", func(tx map[string]any) { tx["to"] = "0x000000000000000000000000000000000000dead" }},
+		{"wrong sender", func(tx map[string]any) { tx["from"] = "0x000000000000000000000000000000000000beef" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, mock, chain, entry := setupExecutor(t)
+			entry = nativeEntry(entry)
+			registerNativeToken(e, entry.Chain)
+			chain.mined = true
+			chain.txs, chain.blocks = map[string]bool{"0xhash": true}, map[string]uint64{"0xhash": 100}
+			chain.receiptLogs = nil
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			tt.mutate(detail)
+			chain.txDetails = map[string]map[string]any{"0xhash": detail}
+			expectSweptAuditQuery(mock, entry)
+			mock.ExpectExec(`(?s)UPDATE sweep_records\s+SET status = 'failed', error = \$2`).
+				WithArgs(int64(1), sweptRollbackPrefix+"recorded native transfer does not match the canonical transaction").
+				WillReturnResult(sqlmock.NewResult(0, 1))
+
+			audited, rolledBack, err := e.AuditSweptRecent(t.Context())
+			if err != nil || audited != 1 || rolledBack != 1 {
+				t.Fatalf("mismatched native sweep was not rolled back: audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+			}
+		})
+	}
+}
+
+func TestAuditSweptKeepsNativeSweepOnInconclusiveTxLookup(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func(*localChain, PlanEntry)
+		wantError bool
+	}{
+		{"missing tx object", func(c *localChain, _ PlanEntry) {
+			c.txDetails = map[string]map[string]any{"0xhash": nil}
+		}, false},
+		{"rpc error", func(c *localChain, _ PlanEntry) {
+			c.txLookupErr = true
+		}, true},
+		{"block hash mismatch", func(c *localChain, entry PlanEntry) {
+			c.txDetails = map[string]map[string]any{
+				"0xhash": nativeTxDetail(entry, 100, "0x"+strings.Repeat("77", 32)),
+			}
+		}, true},
+		{"block number mismatch", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["blockNumber"] = "0x65"
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, mock, chain, entry := setupExecutor(t)
+			entry = nativeEntry(entry)
+			registerNativeToken(e, entry.Chain)
+			chain.mined = true
+			chain.txs, chain.blocks = map[string]bool{"0xhash": true}, map[string]uint64{"0xhash": 100}
+			chain.receiptLogs = nil
+			tt.setup(chain, entry)
+			expectSweptAuditQuery(mock, entry)
+
+			audited, rolledBack, err := e.AuditSweptRecent(t.Context())
+			if audited != 1 || rolledBack != 0 {
+				t.Fatalf("inconclusive native audit must not roll back: audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+			}
+			if tt.wantError && err == nil {
+				t.Fatal("expected inconclusive error")
+			}
+			if !tt.wantError && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}

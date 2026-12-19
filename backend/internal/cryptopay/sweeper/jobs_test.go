@@ -66,6 +66,8 @@ type localChain struct {
 	callError    bool // answers eth_call (the token balance read) with HTTP 503
 	wrongAmount  bool
 	txs          map[string]bool
+	txDetails    map[string]map[string]any
+	txLookupErr  bool
 	blocks       map[string]uint64
 	raws         []string
 	signs        []EVMSignRequest
@@ -197,8 +199,14 @@ func (c *localChain) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "eth_getTransactionByHash":
+		if c.txLookupErr {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		hash := param(0)
-		if c.txs[hash] {
+		if detail, ok := c.txDetails[hash]; ok {
+			result = detail
+		} else if c.txs[hash] {
 			result = map[string]string{"hash": hash}
 		}
 	case "eth_sendRawTransaction":
