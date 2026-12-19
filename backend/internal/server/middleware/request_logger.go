@@ -21,23 +21,28 @@ func RequestLogger() gin.HandlerFunc {
 			return
 		}
 
-		requestID, validRequestID := normalizeCorrelationID(c.GetHeader(requestIDHeader))
-		if !validRequestID {
-			requestID = uuid.NewString()
-		}
+		// Always generate a server-authoritative request ID per HTTP request so
+		// clients cannot collide billing dedup keys (local:<request_id>),
+		// preauthorization keys, or in-flight snapshots by reusing X-Request-ID.
+		requestID := uuid.NewString()
+		incomingRequestID, validIncoming := normalizeCorrelationID(c.GetHeader(requestIDHeader))
 		c.Header(requestIDHeader, requestID)
 
 		ctx := context.WithValue(c.Request.Context(), ctxkey.RequestID, requestID)
 		clientRequestID, _ := ctx.Value(ctxkey.ClientRequestID).(string)
 		clientRequestID, _ = normalizeCorrelationID(clientRequestID)
 
-		requestLogger := logger.With(
+		fields := []zap.Field{
 			zap.String("component", "http"),
 			zap.String("request_id", requestID),
 			zap.String("client_request_id", strings.TrimSpace(clientRequestID)),
 			zap.String("path", c.Request.URL.Path),
 			zap.String("method", c.Request.Method),
-		)
+		}
+		if validIncoming {
+			fields = append(fields, zap.String("incoming_request_id", incomingRequestID))
+		}
+		requestLogger := logger.With(fields...)
 
 		ctx = logger.IntoContext(ctx, requestLogger)
 		c.Request = c.Request.WithContext(ctx)

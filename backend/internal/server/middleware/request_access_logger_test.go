@@ -89,27 +89,55 @@ func TestRequestLogger_GenerateAndPropagateRequestID(t *testing.T) {
 	}
 }
 
-func TestRequestLogger_KeepIncomingRequestID(t *testing.T) {
+func TestRequestLogger_IgnoresIncomingRequestIDAndGeneratesUniqueUUID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	sink := initMiddlewareTestLogger(t)
 	r := gin.New()
 	r.Use(RequestLogger())
 	r.GET("/t", func(c *gin.Context) {
 		reqID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
-		if reqID != "rid-fixed" {
-			t.Fatalf("request_id=%q, want rid-fixed", reqID)
+		if reqID == "" || reqID == "rid-fixed" || len(reqID) != 36 {
+			t.Fatalf("request_id=%q, want fresh 36-char server UUID", reqID)
 		}
+		if got := c.Writer.Header().Get(requestIDHeader); got != reqID {
+			t.Fatalf("response header=%q, want ctx request_id=%q", got, reqID)
+		}
+		logger.FromContext(c.Request.Context()).Info("incoming check")
 		c.Status(http.StatusOK)
 	})
 
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/t", nil)
-	req.Header.Set(requestIDHeader, "rid-fixed")
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d", w.Code)
+	var ids [2]string
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/t", nil)
+		req.Header.Set(requestIDHeader, "rid-fixed")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d", w.Code)
+		}
+		ids[i] = w.Header().Get(requestIDHeader)
+		if ids[i] == "rid-fixed" || len(ids[i]) != 36 {
+			t.Fatalf("header[%d]=%q, want fresh 36-char server UUID", i, ids[i])
+		}
 	}
-	if got := w.Header().Get(requestIDHeader); got != "rid-fixed" {
-		t.Fatalf("header=%q, want rid-fixed", got)
+	if ids[0] == ids[1] {
+		t.Fatalf("repeated incoming X-Request-ID produced identical server request_id %q", ids[0])
+	}
+
+	seenIncoming := 0
+	for _, event := range sink.list() {
+		if event != nil && event.Message == "incoming check" {
+			if got := event.Fields["incoming_request_id"]; got != "rid-fixed" {
+				t.Fatalf("incoming_request_id=%q, want rid-fixed", got)
+			}
+			if got, _ := event.Fields["request_id"].(string); got == "rid-fixed" || len(got) != 36 {
+				t.Fatalf("log request_id=%v, want fresh 36-char server UUID", event.Fields["request_id"])
+			}
+			seenIncoming++
+		}
+	}
+	if seenIncoming != 2 {
+		t.Fatalf("seenIncoming=%d, want 2", seenIncoming)
 	}
 }
 
