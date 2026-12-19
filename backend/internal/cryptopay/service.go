@@ -730,21 +730,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	led.SetInstantCredit(cfg.InstantCreditOn(), cfg.InstantCreditMinAmount)
 	// Funds that arrived but could not be credited are usually a mistyped
 	// deposit or a probe: tell the operator instead of leaving it in a table.
-	unmatchedNotifier := func(ctx context.Context, t scanner.Transfer, reason string) {
-		slog.Warn("[cryptopay] unmatched deposit",
-			"chain", t.Chain, "tx", t.TxHash, "to", t.To, "reason", reason)
-		push := s.getPushNotifier()
-		if push == nil {
-			return
-		}
-		amount := toDisplayAmount(t.Amount, tokenDecimals(t.Chain, t.Token))
-		if err := push.PushToAdmins(ctx, "未匹配到账",
-			fmt.Sprintf("%s 收到 %s（%s），未入账：%s",
-				chainDisplayName(t.Chain), amount, shortAddr(t.To), reason),
-			"deposit"); err != nil {
-			slog.Warn("[cryptopay] unmatched deposit push failed", "error", err)
-		}
-	}
+	unmatchedNotifier := s.notifyUnmatchedDeposit
 	led.SetUnmatchedNotifier(unmatchedNotifier)
 	led.SetCreditedNotifier(func(_ context.Context, t scanner.Transfer, decimals int, userID int64, _ float64, _ bool) {
 		s.notifyUserCredited(userID)
@@ -1854,6 +1840,33 @@ func scanDepositRecord(rows *sql.Rows) (DepositRecord, error) {
 	return r, nil
 }
 
+// hideBelowMinIgnoredSQL excludes sub-minimum dust rows (including
+// address-poisoning probes) from listings while keeping the rows in
+// deposit_transactions for scanner idempotency and replay guards.
+const (
+	hideBelowMinIgnoredSQL        = "NOT (status = 'ignored' AND COALESCE(reason, '') = '" + ledger.ReasonBelowMin + "')"
+	hideBelowMinIgnoredAliasedSQL = "NOT (d.status = 'ignored' AND COALESCE(d.reason, '') = '" + ledger.ReasonBelowMin + "')"
+)
+
+func (s *Service) notifyUnmatchedDeposit(ctx context.Context, t scanner.Transfer, reason string) {
+	if ledger.IsBelowMinReason(reason) {
+		return
+	}
+	slog.Warn("[cryptopay] unmatched deposit",
+		"chain", t.Chain, "tx", t.TxHash, "to", t.To, "reason", reason)
+	push := s.getPushNotifier()
+	if push == nil {
+		return
+	}
+	amount := toDisplayAmount(t.Amount, tokenDecimals(t.Chain, t.Token))
+	if err := push.PushToAdmins(ctx, "未匹配到账",
+		fmt.Sprintf("%s 收到 %s（%s），未入账：%s",
+			chainDisplayName(t.Chain), amount, shortAddr(t.To), reason),
+		"deposit"); err != nil {
+		slog.Warn("[cryptopay] unmatched deposit push failed", "error", err)
+	}
+}
+
 // DepositSummary totals the deposit ledger for the console header.
 type DepositSummary struct {
 	Total    int64   `json:"total"`
@@ -1874,7 +1887,7 @@ func (s *Service) ListDepositsPaged(ctx context.Context, chain, status string, l
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	where := " WHERE 1=1"
+	where := " WHERE " + hideBelowMinIgnoredSQL
 	args := []any{}
 	if chain != "" {
 		args = append(args, chain)
@@ -1933,10 +1946,10 @@ func (s *Service) ListDepositsExportPage(ctx context.Context, chain, status stri
 		limit = 200
 	}
 	// Zero marks the first page; applying id < 0 would silently export no rows.
-	where := " WHERE TRUE"
+	where := " WHERE " + hideBelowMinIgnoredSQL
 	var args []any
 	if beforeID > 0 {
-		where = " WHERE id < $1"
+		where = " WHERE id < $1 AND " + hideBelowMinIgnoredSQL
 		args = append(args, beforeID)
 	}
 	if chain != "" {
@@ -2670,7 +2683,7 @@ func (s *Service) UserDepositHistory(ctx context.Context, userID int64, limit in
 		       (a.chain = 'evm' AND d.chain <> 'solana' AND lower(a.address) = lower(d.to_address))
 		       OR (a.chain = 'solana' AND d.chain = 'solana' AND a.address = d.to_address)
 		  LEFT JOIN payment_orders o ON o.id = d.order_id AND o.user_id = a.user_id
-		 WHERE a.user_id = $1`
+		 WHERE a.user_id = $1 AND ` + hideBelowMinIgnoredAliasedSQL
 	args := []any{userID}
 	if own := s.ownWalletAddresses(ctx); len(own) > 0 {
 		placeholders := make([]string, 0, len(own))
