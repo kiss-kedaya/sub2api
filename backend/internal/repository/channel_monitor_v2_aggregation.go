@@ -529,9 +529,9 @@ ON CONFLICT (id) DO UPDATE SET
 //   - All tiers share the UTC epoch date_bin origin (1970-01-01 00:00:00+00) and
 //     nest cleanly (60 | 300 | 3600 | 43200 and 3600 | 86400), so every target
 //     bucket is an exact disjoint union of parent buckets.
-//   - 86400s MUST cascade from 3600s (never 43200s): dropCoarseRollupsStartingIn
-//     drops in-progress 43200s buckets when a window starts at 00:00/12:00 inside
-//     one 12h bucket, whereas 3600s is always maintained on every tick.
+//   - 86400s MUST cascade from 3600s (never 43200s): mid-day 43200s buckets
+//     can still be skipped during live ticks or partial chunks, whereas 3600s
+//     is always maintained on every tick.
 //   - For each tier, user_metrics_rollup is synced BEFORE metrics_rollup. When
 //     cascading metrics_rollup, raw_m reads parent metrics_rollup (12 additive
 //     columns only — never parent cache_filtered_*) and u_model reads parent
@@ -570,10 +570,7 @@ func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, 
 		// trailing refresh. Historical backfills and boundary-crossing windows
 		// still rebuild them; this avoids repeatedly regrouping the full current
 		// day/user table every few minutes.
-		if tier.seconds >= 43200 && sameFixedRollupBucket(start, end, tier.seconds) {
-			if err := dropCoarseRollupsStartingIn(ctx, tx, tier.seconds, start, end); err != nil {
-				return err
-			}
+		if tier.seconds >= 43200 && canSkipFixedRollup(start, end, tier.seconds) {
 			continue
 		}
 		interval := fmt.Sprintf("%d seconds", tier.seconds)
@@ -594,31 +591,13 @@ func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, 
 	return nil
 }
 
-// dropCoarseRollupsStartingIn deletes the rollup rows of a skipped coarse tier
-// whose bucket starts inside the window. The delete + insert version wiped every
-// rollup row with bucket_start in [start,end) before rebuilding, and a skipped
-// tier was wiped without being rebuilt: the in-progress 12h/1d bucket disappears
-// from the second minute it exists until the window crosses the next boundary,
-// when it is rebuilt complete. That is what the 7d/30d views have always shown,
-// so it is kept exactly (changing it is a product decision, not a tuning one).
-func dropCoarseRollupsStartingIn(ctx context.Context, tx *sql.Tx, seconds int, start, end time.Time) error {
-	size := time.Duration(seconds) * time.Second
-	first := start.Truncate(size)
-	if first.Before(start) {
-		first = first.Add(size)
-	}
-	if !first.Before(end) {
-		return nil
-	}
-	for _, rollup := range channelMonitorV2RollupSyncs {
-		if _, err := tx.ExecContext(ctx,
-			fmt.Sprintf(`DELETE FROM %s WHERE bucket_seconds = $1 AND bucket_start >= $2 AND bucket_start < $3`, rollup.table),
-			seconds, start, end,
-		); err != nil {
-			return fmt.Errorf("drop in-progress %s %ds: %w", rollup.table, seconds, err)
-		}
-	}
-	return nil
+// canSkipFixedRollup reports whether a coarse rollup can be left as is. The
+// window must stay inside one bucket and must not start on its boundary: a
+// window starting on a 12h/1d boundary (for example a day-aligned historical
+// backfill chunk) must rebuild that bucket instead of skipping or dropping it.
+func canSkipFixedRollup(start, end time.Time, seconds int) bool {
+	interval := time.Duration(seconds) * time.Second
+	return sameFixedRollupBucket(start, end, seconds) && !start.Equal(start.Truncate(interval))
 }
 
 func sameFixedRollupBucket(start, end time.Time, seconds int) bool {

@@ -321,7 +321,7 @@ func (r *channelMonitorV2Repository) recomputeFixedRollupsLegacy(ctx context.Con
 		// trailing refresh. Historical backfills and boundary-crossing windows
 		// still rebuild them; this avoids repeatedly regrouping the full current
 		// day/user table every few minutes.
-		if seconds >= 43200 && legacySameFixedRollupBucket(start, end, seconds) {
+		if seconds >= 43200 && legacyCanSkipFixedRollup(start, end, seconds) {
 			continue
 		}
 		interval := fmt.Sprintf("%d seconds", seconds)
@@ -349,6 +349,11 @@ func (r *channelMonitorV2Repository) recomputeFixedRollupsLegacy(ctx context.Con
 		}
 	}
 	return nil
+}
+
+func legacyCanSkipFixedRollup(start, end time.Time, seconds int) bool {
+	interval := time.Duration(seconds) * time.Second
+	return legacySameFixedRollupBucket(start, end, seconds) && !start.Equal(start.Truncate(interval))
 }
 
 func legacySameFixedRollupBucket(start, end time.Time, seconds int) bool {

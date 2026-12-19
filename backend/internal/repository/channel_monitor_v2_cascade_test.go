@@ -111,7 +111,7 @@ func TestChannelMonitorV2GetUsersHistogramQueryAlignsWithMigration424PartialInde
 
 func TestChannelMonitorV2CascadeTopologyOrderingAndRetentionInvariants(t *testing.T) {
 	// 1. Exact cascade chain: 1m -> 300 -> 3600 -> (43200, 86400).
-	// 86400 MUST read from 3600, NEVER 43200 (dropCoarseRollupsStartingIn drops in-progress 43200).
+	// 86400 MUST read from 3600, NEVER 43200 (mid-day 43200 can be skipped/unmaterialized).
 	require.Equal(t, []channelMonitorV2FixedRollupTier{
 		{seconds: 300, parentSeconds: 0},
 		{seconds: 3600, parentSeconds: 300},
@@ -698,44 +698,9 @@ func aggregateCMV2Tier(src, dst *cmv2TierState, seconds int, start, end time.Tim
 	}
 }
 
-func dropCMV2TierRange(dst *cmv2TierState, seconds int, start, end time.Time) {
-	size := time.Duration(seconds) * time.Second
-	first := start.Truncate(size)
-	if first.Before(start) {
-		first = first.Add(size)
-	}
-	if !first.Before(end) {
-		return
-	}
-	inRange := func(t time.Time) bool {
-		return !t.Before(start) && t.Before(end)
-	}
-	for k := range dst.metrics {
-		if inRange(k.bucket) {
-			delete(dst.metrics, k)
-		}
-	}
-	for k := range dst.users {
-		if inRange(k.bucket) {
-			delete(dst.users, k)
-		}
-	}
-	for k := range dst.hists {
-		if inRange(k.bucket) {
-			delete(dst.hists, k)
-		}
-	}
-	for k := range dst.errs {
-		if inRange(k.bucket) {
-			delete(dst.errs, k)
-		}
-	}
-}
-
 func recomputeCMV2Model(facts1m *cmv2TierState, rollups map[int]*cmv2TierState, start, end time.Time, cascade bool) {
 	for _, tier := range channelMonitorV2FixedRollupTiers {
-		if tier.seconds >= 43200 && sameFixedRollupBucket(start, end, tier.seconds) {
-			dropCMV2TierRange(rollups[tier.seconds], tier.seconds, start, end)
+		if tier.seconds >= 43200 && canSkipFixedRollup(start, end, tier.seconds) {
 			continue
 		}
 		src := facts1m
@@ -907,16 +872,18 @@ func TestChannelMonitorV2CascadeMathematicalEquivalence(t *testing.T) {
 		flat := newCMV2RollupMap()
 		casc := newCMV2RollupMap()
 
-		// Process morning [00:00, 12:00): sameFixedRollupBucket=true for 43200 and 86400,
-		// so 43200 at 00:00 is DROPPED while 3600 for 00:00..11:00 is built.
+		// Process morning [00:00, 12:00): boundary-aligned start rebuilds 43200
+		// and 86400 via 3600 instead of dropping them (upstream #9540 / #9532).
 		syncCMV2FactsWindow(source, facts, day, day.Add(12*time.Hour))
 		recomputeCMV2Model(facts, flat, day, day.Add(12*time.Hour), false)
 		recomputeCMV2Model(facts, casc, day, day.Add(12*time.Hour), true)
-		require.Empty(t, casc[43200].metrics, "43200 morning bucket dropped while in-progress")
+		require.Len(t, casc[43200].metrics, 1, "boundary-aligned morning rebuilds 43200 bucket")
 		require.Len(t, casc[3600].metrics, 12)
 
-		// Process afternoon+midnight crossing [12:00, 24:01): 43200 covers [12:00, 36:00)
-		// (still no 43200 at 00:00!), while 86400 covers [00:00, 48:00) and MUST capture all 24h via 3600!
+		// Even if morning 43200 is subsequently absent, afternoon+midnight crossing
+		// [12:00, 24:01) MUST capture all 24h for 86400 via 3600 (never 43200).
+		flat[43200] = newCMV2TierState()
+		casc[43200] = newCMV2TierState()
 		syncCMV2FactsWindow(source, facts, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute))
 		recomputeCMV2Model(facts, flat, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), false)
 		recomputeCMV2Model(facts, casc, day.Add(12*time.Hour), day.Add(24*time.Hour+time.Minute), true)

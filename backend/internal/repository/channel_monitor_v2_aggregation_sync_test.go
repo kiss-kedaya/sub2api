@@ -243,14 +243,6 @@ func expectChannelMonitorV2RollupSync(mock sqlmock.Sqlmock, seconds int, start, 
 	}
 }
 
-func expectChannelMonitorV2CoarseDrop(mock sqlmock.Sqlmock, seconds int, start, end time.Time) {
-	for _, table := range channelMonitorV2RollupTables {
-		mock.ExpectExec("DELETE FROM "+table+" WHERE bucket_seconds = $1 AND bucket_start >= $2 AND bucket_start < $3").
-			WithArgs(seconds, start, end).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-	}
-}
-
 func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 	day := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
@@ -270,14 +262,15 @@ func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 			},
 		},
 		{
-			// A bucket that starts inside a skipped coarse tier's window: the delete + insert
-			// version wiped it and did not rebuild it, so it must still be dropped.
+			// A window that starts on a coarse bucket boundary (for example a
+			// day-aligned historical backfill) must rebuild that bucket instead
+			// of skipping or dropping it (upstream #9540 / #9532).
 			name: "window starts a 12h and a 1d bucket", start: at(0, 0), end: at(0, 2),
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
-				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
-				expectChannelMonitorV2CoarseDrop(mock, 86400, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
+				expectChannelMonitorV2RollupSync(mock, 86400, start, end)
 			},
 		},
 		{
@@ -285,7 +278,7 @@ func TestChannelMonitorV2RecomputeFixedRollupsTiers(t *testing.T) {
 			expect: func(mock sqlmock.Sqlmock, start, end time.Time) {
 				expectChannelMonitorV2RollupSync(mock, 300, start, end)
 				expectChannelMonitorV2RollupSync(mock, 3600, start, end)
-				expectChannelMonitorV2CoarseDrop(mock, 43200, start, end)
+				expectChannelMonitorV2RollupSync(mock, 43200, start, end)
 			},
 		},
 		{
