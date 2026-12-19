@@ -205,13 +205,6 @@ func newChannelMonitorV2RollupTx(t *testing.T) (*sql.Tx, sqlmock.Sqlmock) {
 	return tx, mock
 }
 
-var channelMonitorV2RollupTables = []string{
-	"channel_monitor_v2_metrics_rollup",
-	"channel_monitor_v2_user_metrics_rollup",
-	"channel_monitor_v2_latency_histograms_rollup",
-	"channel_monitor_v2_error_metrics_rollup",
-}
-
 var channelMonitorV2RollupWriteOrder = []string{
 	"channel_monitor_v2_user_metrics_rollup",
 	"channel_monitor_v2_metrics_rollup",
