@@ -942,12 +942,7 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (string
 	}
 
 	// 验证密码
-	if !s.CheckPassword(password, user.PasswordHash) {
-		// 库里哈希缺失/损坏（bcrypt 立即返回）或 cost 低于现行值时，比对耗时短于
-		// 「账号不存在」分支，同样可被用来区分账号是否存在：补一次等成本比对。
-		if cost, costErr := bcrypt.Cost([]byte(user.PasswordHash)); costErr != nil || cost < passwordHashCost {
-			s.EqualizePasswordTiming(password)
-		}
+	if !s.checkPasswordWithTimingEqualization(password, user.PasswordHash) {
 		return "", nil, ErrInvalidCredentials
 	}
 
@@ -1995,6 +1990,19 @@ func (s *AuthService) HashPassword(password string) (string, error) {
 func (s *AuthService) CheckPassword(password, hashedPassword string) bool {
 	err := bcrypt.CompareHashAndPassword([]byte(hashedPassword), []byte(password))
 	return err == nil
+}
+
+// checkPasswordWithTimingEqualization 校验密码；失败时若库里哈希缺失/损坏（bcrypt
+// 会立即返回）或 cost 低于现行值（比对明显更快），补一次等成本比对，避免据此
+// 区分账号是否存在。
+func (s *AuthService) checkPasswordWithTimingEqualization(password, hashedPassword string) bool {
+	if s.CheckPassword(password, hashedPassword) {
+		return true
+	}
+	if cost, costErr := bcrypt.Cost([]byte(hashedPassword)); costErr != nil || cost < passwordHashCost {
+		s.EqualizePasswordTiming(password)
+	}
+	return false
 }
 
 // EqualizePasswordTiming 执行一次等成本的 bcrypt 比对，用于「账号不存在」分支

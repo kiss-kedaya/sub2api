@@ -12,7 +12,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// loginTimingUserRepoStub 只实现 Login 用到的 GetByEmail，其余方法未实现（调用即 panic）。
+// loginTimingUserRepoStub 只实现 Login / ValidatePasswordCredentials 用到的 GetByEmail，其余方法未实现（调用即 panic）。
 type loginTimingUserRepoStub struct {
 	UserRepository
 	byEmail map[string]*User
@@ -99,6 +99,41 @@ func TestLoginTiming_DisabledUserWithWrongPasswordLooksLikeWrongPassword(t *test
 
 	_, _, err = svc.Login(context.Background(), "disabled@example.com", "wrong-password")
 	requireSameLoginError(t, ErrInvalidCredentials, err)
+}
+
+func TestValidatePasswordCredentials_WeakStoredHashRunsDummyCompare(t *testing.T) {
+	weak, err := bcrypt.GenerateFromPassword([]byte("right-password"), bcrypt.MinCost)
+	require.NoError(t, err)
+
+	cases := map[string]string{
+		"empty":     "",
+		"malformed": "not-a-bcrypt-hash",
+		"weak-cost": string(weak),
+	}
+	for name, stored := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, passwords := newLoginTimingService(&User{
+				ID: 4, Email: "legacy@example.com", PasswordHash: stored, Status: StatusActive,
+			})
+			user, err := svc.ValidatePasswordCredentials(context.Background(), "legacy@example.com", "wrong-password")
+			require.Nil(t, user)
+			requireSameLoginError(t, ErrInvalidCredentials, err)
+			require.Equal(t, []string{"wrong-password"}, *passwords)
+		})
+	}
+}
+
+func TestValidatePasswordCredentials_NormalHashWrongPasswordSkipsDummyCompare(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("right-password"), passwordHashCost)
+	require.NoError(t, err)
+	svc, passwords := newLoginTimingService(&User{
+		ID: 5, Email: "exists@example.com", PasswordHash: string(hash), Status: StatusActive,
+	})
+
+	user, err := svc.ValidatePasswordCredentials(context.Background(), "exists@example.com", "wrong-password")
+	require.Nil(t, user)
+	requireSameLoginError(t, ErrInvalidCredentials, err)
+	require.Empty(t, *passwords, "正常 cost 哈希的密码错误已做真实 bcrypt，不应再叠加占位比对")
 }
 
 func TestLoginTimingDummyHash_ProcessCachedAndMatchesProductionCost(t *testing.T) {
