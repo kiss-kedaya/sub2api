@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import AdminSubsiteWithdrawalsPanel from '../AdminSubsiteWithdrawalsPanel.vue'
+import AdminSubsiteWithdrawalsPanel from '@/components/admin/withdrawals/AdminWithdrawalsPanel.vue'
 import type { AdminSubsiteWithdrawalItem, AdminSubsiteWithdrawalListResponse } from '@/api/admin/subsites'
 
 const { apiMock, showSuccessMock, showErrorMock, mockAuthUser } = vi.hoisted(() => ({

@@ -2922,6 +2922,7 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedGroup(
 	duplicate.Status = StatusDisabled
 	duplicate.SelfOperatedFundingMode = &mode
 	sanitizeGroupReasoningEffortPolicy(duplicate)
+	sanitizeGroupMessagesDispatchFields(duplicate)
 
 	createGroupCopy := func() error {
 		if dupRepo, ok := s.groupRepo.(SubsiteSelfOperatedDuplicateGroupRepository); ok {

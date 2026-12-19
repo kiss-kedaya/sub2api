@@ -554,4 +554,64 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     expect(formatUsd(-1.2)).toBe('-$1.20')
     expect(formatUsd(1.2)).toBe('$1.20')
   })
+
+  it('hides minHint and disables withdrawal submission until summary loads', async () => {
+    let resolveList!: (res: WithdrawalListResponse) => void
+    const pendingList = new Promise<WithdrawalListResponse>((resolve) => {
+      resolveList = resolve
+    })
+    const adapter = createMockAdapter({
+      listWithdrawals: vi.fn().mockReturnValue(pendingList),
+    })
+
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'subsite',
+      showHeaderSummary: true,
+      formIdPrefix: 'subsite',
+      initialSummary: {
+        available_commission: 120.5,
+        frozen_commission: 0,
+        pending_withdrawal: 0,
+        total_withdrawn: 0,
+        debt_balance: 0,
+        pending_count: 0,
+      },
+    })
+    await flushPromises()
+
+    // While summary is null: KPI minHint hidden and no $10.00 flash.
+    expect(wrapper.find('[data-testid="kpi-min-withdrawal-hint"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('$10.00')
+
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="apply-min-withdrawal-hint"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('5')
+    expect(wrapper.find('[data-testid="apply-amount-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="withdrawal-apply-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    // Once summary resolves with server min_withdrawal_amount=25, hint and validation activate.
+    resolveList(
+      makeListResponse({
+        summary: {
+          available_commission: 120.5,
+          frozen_commission: 0,
+          pending_withdrawal: 0,
+          total_withdrawn: 0,
+          debt_balance: 0,
+          min_withdrawal_amount: 25,
+          pending_count: 0,
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="kpi-min-withdrawal-hint"]').text()).toContain('$25.00')
+    expect(wrapper.get('[data-testid="apply-min-withdrawal-hint"]').text()).toContain('$25.00')
+    expect(wrapper.get('[data-testid="apply-amount-error"]').text()).toContain('$25.00')
+    expect(wrapper.get('[data-testid="withdrawal-apply-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+  })
 })

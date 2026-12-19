@@ -63,8 +63,12 @@
           <p class="amount amount-positive mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums sm:text-2xl">
             {{ formatUsd(effectiveSummary.available_commission, 2) }}
           </p>
-          <p class="mt-auto pt-1.5 text-[11px] tabular-nums text-muted sm:text-xs">
-            {{ t('payoutWithdrawals.kpi.minHint', { amount: formatUsd(effectiveSummary.min_withdrawal_amount, 2) }) }}
+          <p
+            v-if="effectiveMinWithdrawalAmount !== null"
+            class="mt-auto pt-1.5 text-[11px] tabular-nums text-muted sm:text-xs"
+            data-testid="kpi-min-withdrawal-hint"
+          >
+            {{ t('payoutWithdrawals.kpi.minHint', { amount: formatUsd(effectiveMinWithdrawalAmount, 2) }) }}
           </p>
         </div>
 
@@ -1341,8 +1345,8 @@
                 <span>
                   {{ t('payoutWithdrawals.applyModal.availableHint', { amount: formatUsd(effectiveSummary.available_commission, 2) }) }}
                 </span>
-                <span>
-                  {{ t('payoutWithdrawals.kpi.minHint', { amount: formatUsd(effectiveSummary.min_withdrawal_amount, 2) }) }}
+                <span v-if="effectiveMinWithdrawalAmount !== null" data-testid="apply-min-withdrawal-hint">
+                  {{ t('payoutWithdrawals.kpi.minHint', { amount: formatUsd(effectiveMinWithdrawalAmount, 2) }) }}
                 </span>
               </div>
               <div class="flex items-center gap-1.5">
@@ -1765,9 +1769,15 @@ const effectiveSummary = computed<WithdrawalSummary>(() => {
     pending_withdrawal: Number(props.initialSummary?.pending_withdrawal ?? 0),
     total_withdrawn: Number(props.initialSummary?.total_withdrawn ?? 0),
     debt_balance: Number(props.initialSummary?.debt_balance ?? props.debtBalance ?? 0),
-    min_withdrawal_amount: Number(props.initialSummary?.min_withdrawal_amount ?? 10),
+    min_withdrawal_amount: Number(props.initialSummary?.min_withdrawal_amount ?? 0),
     pending_count: Number(props.initialSummary?.pending_count ?? 0),
   }
+})
+
+const effectiveMinWithdrawalAmount = computed<number | null>(() => {
+  if (!summary.value) return null
+  const value = Number(summary.value.min_withdrawal_amount)
+  return Number.isFinite(value) && value > 0 ? value : null
 })
 
 const effectiveDebtBalance = computed(() =>
@@ -2387,8 +2397,9 @@ const applyAmountError = computed(() => {
   if (!hasValidCentPrecision.value) {
     return t('payoutWithdrawals.applyModal.errors.invalidPrecision')
   }
-  const minAmount = effectiveSummary.value.min_withdrawal_amount
-  if (amount + 1e-8 < minAmount) {
+  if (!summary.value) return ''
+  const minAmount = effectiveMinWithdrawalAmount.value
+  if (minAmount !== null && amount + 1e-8 < minAmount) {
     return t('payoutWithdrawals.applyModal.errors.belowMin', {
       min: formatUsd(minAmount, 2),
     })
@@ -2410,7 +2421,8 @@ const canSubmitWithdrawal = computed(() => {
   if (applyForm.payout_method === 'alipay' && !payoutAccount.value?.alipay_configured) return false
   const amount = parsedApplyAmount.value
   if (!Number.isFinite(amount) || amount <= 0 || !hasValidCentPrecision.value) return false
-  if (amount + 1e-8 < effectiveSummary.value.min_withdrawal_amount) return false
+  if (summary.value === null || effectiveMinWithdrawalAmount.value === null) return false
+  if (amount + 1e-8 < effectiveMinWithdrawalAmount.value) return false
   if (amount > effectiveSummary.value.available_commission + 1e-8) return false
   if (needsWithdrawEmailVerify.value && !withdrawVerify.isVerifyCodeReady.value) return false
   return true

@@ -636,6 +636,8 @@
             </div>
             <USwitch
               v-model="groupForm.auto_priority_by_rate_enabled"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel')"
+              :disabled="savingGroup"
               class="mt-0.5 shrink-0"
               data-testid="self-operated-group-auto-priority-switch"
             />
@@ -662,6 +664,8 @@
             </div>
             <USwitch
               v-model="groupForm.cross_protocol_conversion_enabled"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel')"
+              :disabled="savingGroup"
               class="mt-0.5 shrink-0"
               data-testid="self-operated-group-cross-protocol-switch"
             />
@@ -683,6 +687,8 @@
             </div>
             <USwitch
               v-model="groupForm.allow_messages_dispatch"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel')"
+              :disabled="savingGroup"
               class="mt-0.5 shrink-0"
               data-testid="self-operated-group-allow-messages-dispatch-switch"
             />
@@ -1616,7 +1622,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
 }
 
 async function handleSaveGroup() {
-  if (props.readOnly) return
+  if (props.readOnly || savingGroup.value) return
   const rateMultiplier = parsedGroupRateMultiplier.value
   if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier < 0.0001 || rateMultiplier > 999999) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))

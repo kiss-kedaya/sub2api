@@ -179,7 +179,10 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Unit tests
         working-directory: backend
         run: make test-unit
@@ -194,7 +197,10 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Integration tests
         working-directory: backend
         run: make test-integration
@@ -212,7 +218,10 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-a --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Wallet security concurrency regression
         working-directory: backend
         run: go test -race -p 1 ./internal/cryptopay/... ./internal/notify/... -count=1
@@ -235,7 +244,10 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-b --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Explicit cache and operations safety regression
         working-directory: backend
         run: |
@@ -265,7 +277,10 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-c --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Codex ticket concurrency regression
         working-directory: backend
         run: go test -race -tags=unit ./internal/service -run 'Test.*CodexTicket' -count=1
@@ -510,7 +525,10 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:

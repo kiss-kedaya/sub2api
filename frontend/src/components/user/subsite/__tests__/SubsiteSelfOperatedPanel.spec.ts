@@ -1203,6 +1203,71 @@ describe('SubsiteSelfOperatedPanel', () => {
     wrapper.unmount()
   })
 
+  it('clears allow_messages_dispatch when switching platform from openai to deepseek', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8304,
+      name: 'DeepSeekGroup',
+      platform: 'deepseek',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      cross_protocol_conversion_enabled: false,
+      allow_messages_dispatch: false,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-12-19T00:00:00Z',
+      updated_at: '2026-12-19T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('DeepSeekGroup')
+
+    const platformSelect = wrapper.getComponent('[data-testid="self-operated-group-platform-select"]')
+    platformSelect.vm.$emit('update:modelValue', 'openai')
+    await flushPromises()
+
+    const dispatchSwitch = wrapper.get('[data-testid="self-operated-group-allow-messages-dispatch-switch"]')
+    expect(dispatchSwitch.attributes('aria-label')).toBe(
+      'subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel',
+    )
+    expect(dispatchSwitch.attributes('aria-checked')).toBe('false')
+    await dispatchSwitch.trigger('click')
+    await flushPromises()
+    expect(dispatchSwitch.attributes('aria-checked')).toBe('true')
+
+    // Switching openai -> deepseek hides and clears allow_messages_dispatch.
+    platformSelect.vm.$emit('update:modelValue', 'deepseek')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="self-operated-group-allow-messages-dispatch-switch"]').exists()).toBe(false)
+
+    // Returning to openai confirms the reactive flag was actually cleared (not only hidden by v-if).
+    platformSelect.vm.$emit('update:modelValue', 'openai')
+    await flushPromises()
+    expect(
+      wrapper.get('[data-testid="self-operated-group-allow-messages-dispatch-switch"]').attributes('aria-checked'),
+    ).toBe('false')
+
+    platformSelect.vm.$emit('update:modelValue', 'deepseek')
+    await flushPromises()
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'DeepSeekGroup',
+        platform: 'deepseek',
+        allow_messages_dispatch: false,
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
   it('emits updated when self-operated accounts or groups mutate (#1258)', async () => {
     const groupRow = {
       id: 8201,
