@@ -311,6 +311,124 @@ func TestImageTaskServiceStageBillingOffloadFailureKeepsProcessing(t *testing.T)
 	require.Empty(t, storage.saved)
 }
 
+type hookImageTaskStore struct {
+	*imageTaskMemoryStore
+	onCAS func(ctx context.Context, call int, before, after *ImageTaskRecord, ttl time.Duration) (bool, error, bool)
+	calls int
+}
+
+func (s *hookImageTaskStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	s.calls++
+	if s.onCAS != nil {
+		if ok, err, handled := s.onCAS(ctx, s.calls, before, after, ttl); handled {
+			return ok, err
+		}
+	}
+	return s.imageTaskMemoryStore.CompareAndSwap(ctx, before, after, ttl)
+}
+
+type hookImageStorage struct {
+	saveFn func(ctx context.Context, key, contentType string, data []byte) (string, error)
+}
+
+func (s *hookImageStorage) Save(ctx context.Context, key, contentType string, data []byte) (string, error) {
+	return s.saveFn(ctx, key, contentType, data)
+}
+
+func TestImageTaskServiceStageBillingClaimReleaseFailureIsReturned(t *testing.T) {
+	releaseErr := errors.New("redis blip")
+	base := &imageTaskMemoryStore{}
+	store := &hookImageTaskStore{
+		imageTaskMemoryStore: base,
+		onCAS: func(ctx context.Context, call int, _ *ImageTaskRecord, _ *ImageTaskRecord, _ time.Duration) (bool, error, bool) {
+			if call == 2 {
+				require.NoError(t, ctx.Err(), "claim release must not inherit a cancelled caller context")
+				return false, releaseErr, true
+			}
+			return false, nil, false
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	storage := &hookImageStorage{
+		saveFn: func(context.Context, string, string, []byte) (string, error) {
+			cancel()
+			return "", errors.New("bucket unreachable")
+		},
+	}
+	uploader := NewImageResultUploader(storage, "images/", 0, nil)
+	svc := NewImageTaskServiceWithUploader(store, uploader, time.Hour, time.Minute)
+	created, err := svc.Create(context.Background(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
+	require.NoError(t, err)
+
+	b64 := base64.StdEncoding.EncodeToString(pngBytes)
+	err = svc.StageBilling(ctx, created.ID, http.StatusOK, json.RawMessage(`{"data":[{"b64_json":"`+b64+`"}]}`))
+
+	require.ErrorContains(t, err, "bucket unreachable")
+	require.ErrorIs(t, err, releaseErr)
+	require.NotEmpty(t, base.task.UploadClaim)
+	require.Equal(t, ImageTaskStatusProcessing, base.task.Status)
+}
+
+func TestImageTaskServiceStageBillingReleasesClaimWhenCallerContextCancelled(t *testing.T) {
+	base := &imageTaskMemoryStore{}
+	store := &hookImageTaskStore{
+		imageTaskMemoryStore: base,
+		onCAS: func(ctx context.Context, call int, _ *ImageTaskRecord, _ *ImageTaskRecord, _ time.Duration) (bool, error, bool) {
+			if call == 2 {
+				require.NoError(t, ctx.Err(), "claim release must use a detached context")
+			}
+			return false, nil, false
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	storage := &hookImageStorage{
+		saveFn: func(context.Context, string, string, []byte) (string, error) {
+			cancel()
+			return "", errors.New("upload interrupted")
+		},
+	}
+	uploader := NewImageResultUploader(storage, "images/", 0, nil)
+	svc := NewImageTaskServiceWithUploader(store, uploader, time.Hour, time.Minute)
+	created, err := svc.Create(context.Background(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
+	require.NoError(t, err)
+
+	b64 := base64.StdEncoding.EncodeToString(pngBytes)
+	err = svc.StageBilling(ctx, created.ID, http.StatusOK, json.RawMessage(`{"data":[{"b64_json":"`+b64+`"}]}`))
+
+	require.ErrorContains(t, err, "upload interrupted")
+	require.Empty(t, base.task.UploadClaim, "claim must be cleared after detached release")
+	require.Equal(t, ImageTaskStatusProcessing, base.task.Status)
+}
+
+func TestImageTaskServiceStageBillingCASLostReturnsError(t *testing.T) {
+	base := &imageTaskMemoryStore{}
+	storage := &hookImageStorage{
+		saveFn: func(_ context.Context, key, _ string, _ []byte) (string, error) {
+			// Simulate owner poll timing out the task after Rewrite succeeds and before StageBilling CAS.
+			expired := *base.task
+			expired.Status = ImageTaskStatusFailed
+			expired.HTTPStatus = http.StatusGatewayTimeout
+			expired.UploadClaim = ""
+			expired.UploadUntil = 0
+			expired.ExecutionUntil = 0
+			expired.Error = imageTaskErrorJSON("timeout_error", "image task timed out")
+			base.task = &expired
+			return "https://cdn.test/" + key, nil
+		},
+	}
+	uploader := NewImageResultUploader(storage, "images/", 0, nil)
+	svc := NewImageTaskServiceWithUploader(base, uploader, time.Hour, time.Minute)
+	created, err := svc.Create(context.Background(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
+	require.NoError(t, err)
+
+	b64 := base64.StdEncoding.EncodeToString(pngBytes)
+	err = svc.StageBilling(context.Background(), created.ID, http.StatusOK, json.RawMessage(`{"data":[{"b64_json":"`+b64+`"}]}`))
+
+	require.ErrorContains(t, err, "changed before billing could be staged")
+	require.Equal(t, ImageTaskStatusFailed, base.task.Status)
+	require.Equal(t, http.StatusGatewayTimeout, base.task.HTTPStatus)
+}
+
 func TestImageTaskServiceCompleteOffloadFailureMarksFailed(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	storage := &fakeImageStorage{err: errors.New("bucket unreachable")}

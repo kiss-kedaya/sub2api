@@ -353,9 +353,19 @@ func (s *ImageTaskService) StageBilling(ctx context.Context, id string, statusCo
 				}
 				return fmt.Errorf("image task %s timed out", id)
 			}
-			// Release the claim so persistAsyncImageResult can retry transient failures
-			// without stranding a durable-billed task in processing.
-			_, _ = s.store.CompareAndSwap(ctx, task, original, 0)
+			// Release the claim with a detached short timeout so persistAsyncImageResult
+			// can retry transient failures without stranding a durable-billed task in processing.
+			relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			released, relErr := s.store.CompareAndSwap(relCtx, task, original, 0)
+			relCancel()
+			if relErr != nil {
+				logger.L().Error("image_task.billing_stage_claim_release_failed", zap.String("task_id", id), zap.Error(relErr))
+				return fmt.Errorf("store generated image in object storage: %w (release upload claim: %w)", err, relErr)
+			}
+			if !released {
+				logger.L().Error("image_task.billing_stage_claim_release_lost", zap.String("task_id", id))
+				return fmt.Errorf("store generated image in object storage: %w (release upload claim: compare-and-swap lost)", err)
+			}
 			return fmt.Errorf("store generated image in object storage: %w", err)
 		}
 		if task.expired() {
@@ -379,9 +389,14 @@ func (s *ImageTaskService) StageBilling(ctx context.Context, id string, statusCo
 	next.Result = nil
 	next.Error = nil
 	next.CompletedAt = nil
-	if _, err := s.store.CompareAndSwap(ctx, task, &next, s.ttl); err != nil {
+	ok, err := s.store.CompareAndSwap(ctx, task, &next, s.ttl)
+	if err != nil {
 		logger.L().Error("image_task.billing_stage_store_failed", zap.String("task_id", id), zap.Error(err))
 		return imageTaskStoreError(err)
+	}
+	if !ok {
+		logger.L().Warn("image_task.billing_stage_cas_lost", zap.String("task_id", id))
+		return fmt.Errorf("image task %s changed before billing could be staged", id)
 	}
 	return nil
 }
