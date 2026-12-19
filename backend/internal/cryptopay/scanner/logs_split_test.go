@@ -661,19 +661,28 @@ func TestGetLogsAdaptiveDeterministicSpanLimitHardCap(t *testing.T) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 1 blocks are not supported"}}`))
+		// span=10 satisfies rpc.minLearnedSpan so the failure is parsed as
+		// Kind="remote" / ReasonRangeLimit / SpanLimit=10, requiring 100 chunks
+		// over [1, 1000] (> maxDeterministicSpanSplitsPerBatch=64).
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":35,"message":"ranges over 10 blocks are not supported"}}`))
 	}))
 	t.Cleanup(server.Close)
 
 	pool := rpc.NewPoolWithHTTPClient(server.URL, server.Client())
 	sc := NewEVMScanner(pool)
-	_, err := sc.getLogsAdaptive(t.Context(), "polygon", 1, 500, []string{splitToken}, splitRecipients(1), false, 0, newGetLogsBudget(maxGetLogsSplitRequests), newSyncWitness(pool))
+	budget := newGetLogsBudget(maxGetLogsSplitRequests)
+	_, err := sc.getLogsAdaptive(t.Context(), "polygon", 1, 1000, []string{splitToken}, splitRecipients(1), false, 0, budget, newSyncWitness(pool))
 	var logsErr *LogsError
-	if err == nil || !errors.As(err, &logsErr) {
-		t.Fatalf("expected LogsError when span_limit=1 exceeds per-batch cap, got %v", err)
+	var failure *rpc.Failure
+	if err == nil || !errors.As(err, &logsErr) || !errors.As(err, &failure) {
+		t.Fatalf("expected LogsError wrapping rpc.Failure when span_limit=10 exceeds per-batch cap, got %v", err)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("expected 1 RPC call before hard-cap refusal, got %d", calls.Load())
+	if failure.Kind != "remote" || failure.Reason != rpc.ReasonRangeLimit || rpc.SpanLimitOf(err) != 10 {
+		t.Fatalf("failure did not hit parsed SpanLimit path: kind=%q reason=%q spanLimit=%d err=%v",
+			failure.Kind, failure.Reason, rpc.SpanLimitOf(err), err)
+	}
+	if calls.Load() != 1 || budget.remaining.Load() != maxGetLogsSplitRequests {
+		t.Fatalf("calls=%d remaining=%d, want calls=1 remaining=%d", calls.Load(), budget.remaining.Load(), maxGetLogsSplitRequests)
 	}
 }
 
