@@ -768,8 +768,7 @@ func TestImageTaskServiceClaimUploadRejectsExpiredAfterStorageResolve(t *testing
 			store := &hookImageTaskStore{imageTaskMemoryStore: &imageTaskMemoryStore{}}
 			storage := &fakeImageStorage{}
 			uploader := NewImageResultUploader(storage, "images/", 0, nil)
-			var svc *ImageTaskService
-			svc = NewImageTaskServiceWithResolver(store, func() (*ImageResultUploader, bool) {
+			svc := NewImageTaskServiceWithResolver(store, func() (*ImageResultUploader, bool) {
 				// Simulate storage resolution crossing ExecutionUntil with no poll mutating Redis.
 				time.Sleep(50 * time.Millisecond)
 				return uploader, true
