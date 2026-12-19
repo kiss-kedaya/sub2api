@@ -1165,6 +1165,12 @@ func channelModelAllowedForListingWithCache(cache *channelCache, ch *Channel, gr
 // handling, and pricing whitespace semantics stay identical to dispatch.
 // Empty billing source defaults to channel_mapped, matching
 // normalizeBillingModelSource.
+//
+// BillingModelSourceUpstream mirrors the dispatch pre-check
+// (ResolveBillingModelForRestriction returns ""): the billed model is only
+// known after an account maps the request, so listings keep the public name
+// and leave the per-account check to scheduling instead of hiding aliases whose
+// account-mapped upstream model is priced (upstream Wei-Shaw/sub2api#9561).
 func channelModelAllowedForListingWithLookup(lk *channelLookup, groupID int64, model string) bool {
 	if lk == nil || lk.channel == nil || !lk.channel.RestrictModels {
 		return true
@@ -1173,12 +1179,19 @@ func channelModelAllowedForListingWithLookup(lk *channelLookup, groupID int64, m
 	if model == "" {
 		return true
 	}
+	// Anthropic dispatch strips Claude Code's [1m] context selector before the
+	// restriction check (parseGatewayRequestCurrentBody), so listings match.
+	if lk.platform == PlatformAnthropic {
+		model = normalizeClaudeCodeLongContextModel(model)
+	}
 	source := strings.TrimSpace(lk.channel.BillingModelSource)
 	if source == "" {
 		source = BillingModelSourceChannelMapped
 	}
 	switch source {
-	case BillingModelSourceRequested, BillingModelSourceUpstream:
+	case BillingModelSourceUpstream:
+		return true
+	case BillingModelSourceRequested:
 		return !checkRestricted(lk, groupID, model)
 	default:
 		res := resolveMapping(lk, groupID, model)
