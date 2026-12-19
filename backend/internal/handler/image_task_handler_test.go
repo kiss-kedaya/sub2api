@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,44 @@ func (s *asyncImageMemoryStore) Save(_ context.Context, task *service.ImageTaskR
 	copy.Error = append(json.RawMessage(nil), task.Error...)
 	s.tasks[task.ID] = &copy
 	return nil
+}
+
+func (s *asyncImageMemoryStore) CompareAndSwap(_ context.Context, before, after *service.ImageTaskRecord, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return false, s.saveErr
+	}
+	if before == nil || after == nil || before.ID != after.ID || before.UserID != after.UserID || before.APIKeyID != after.APIKeyID {
+		return false, service.ErrImageTaskUnavailable
+	}
+	if before.Status != service.ImageTaskStatusProcessing && before.Status != service.ImageTaskStatusBilling {
+		return false, service.ErrImageTaskUnavailable
+	}
+	if before.Status == service.ImageTaskStatusBilling && after.Status != service.ImageTaskStatusCompleted {
+		return false, service.ErrImageTaskUnavailable
+	}
+	existing := s.tasks[before.ID]
+	if existing == nil {
+		return false, service.ErrImageTaskNotFound
+	}
+	curBytes, err := json.Marshal(existing)
+	if err != nil {
+		return false, err
+	}
+	oldBytes, err := json.Marshal(before)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(curBytes, oldBytes) {
+		return false, nil
+	}
+	next := *after
+	next.Result = append(json.RawMessage(nil), after.Result...)
+	next.PendingResult = append(json.RawMessage(nil), after.PendingResult...)
+	next.Error = append(json.RawMessage(nil), after.Error...)
+	s.tasks[before.ID] = &next
+	return true, nil
 }
 
 func (s *asyncImageMemoryStore) Get(_ context.Context, id string) (*service.ImageTaskRecord, error) {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,40 @@ func (s *imageTaskMemoryStore) Save(_ context.Context, task *ImageTaskRecord, tt
 	s.task = &copy
 	s.ttl = ttl
 	return nil
+}
+
+func (s *imageTaskMemoryStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	if s.saveErr != nil {
+		return false, s.saveErr
+	}
+	if before == nil || after == nil || before.ID != after.ID || before.UserID != after.UserID || before.APIKeyID != after.APIKeyID {
+		return false, ErrImageTaskUnavailable
+	}
+	if before.Status != ImageTaskStatusProcessing && before.Status != ImageTaskStatusBilling {
+		return false, ErrImageTaskUnavailable
+	}
+	if before.Status == ImageTaskStatusBilling && after.Status != ImageTaskStatusCompleted {
+		return false, ErrImageTaskUnavailable
+	}
+	if s.task == nil {
+		return false, ErrImageTaskNotFound
+	}
+	curBytes, err := json.Marshal(s.task)
+	if err != nil {
+		return false, err
+	}
+	oldBytes, err := json.Marshal(before)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(curBytes, oldBytes) {
+		return false, nil
+	}
+	if ttl == 0 {
+		ttl = s.ttl
+	}
+	err = s.Save(ctx, after, ttl)
+	return err == nil, err
 }
 
 func (s *imageTaskMemoryStore) Get(_ context.Context, _ string) (*ImageTaskRecord, error) {
