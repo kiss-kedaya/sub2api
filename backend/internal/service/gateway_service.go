@@ -2243,18 +2243,29 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		ctx = context.Background()
 	}
 	platform = strings.TrimSpace(platform)
+	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, s.getRawAvailableModels(ctx, groupID, platform))
+}
+
+// getRawAvailableModels returns the unfiltered schedulable-account model list
+// for internal routing decisions (such as UpstreamPlatformForModel and smart
+// route catalog admission), preserving nil vs empty-slice semantics.
+func (s *GatewayService) getRawAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	platform = strings.TrimSpace(platform)
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
-				return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(models))
+				return cloneStringSlice(models)
 			}
 		}
 	}
 	modelsListCacheMissTotal.Add(1)
 	if s.modelsListCache == nil {
-		return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(s.loadAvailableModels(ctx, groupID, platform)))
+		return cloneStringSlice(s.loadAvailableModels(ctx, groupID, platform))
 	}
 	catalog := s.ensureGroupModelsCatalog(ctx, groupID)
 	if ctx.Err() != nil {
@@ -2263,7 +2274,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	models := catalog.modelsFor(platform)
 	s.modelsListCache.Set(cacheKey, storedModelList(models), s.modelsListCacheTTL)
 	modelsListCacheStoreTotal.Add(1)
-	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, cloneStringSlice(models))
+	return cloneStringSlice(models)
 }
 
 // FilterListedModelsByChannelRestriction removes models disallowed by the

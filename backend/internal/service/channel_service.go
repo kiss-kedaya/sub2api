@@ -284,6 +284,8 @@ type ChannelService struct {
 
 	onInvalidateMu sync.RWMutex
 	onInvalidate   []func()
+
+	cacheVersion atomic.Uint64
 }
 
 // SetAccountRepository attaches AccountRepository for validating account_stats_pricing_rules
@@ -580,6 +582,7 @@ func (s *ChannelService) buildCache(ctx context.Context) (*channelCache, error) 
 	}
 
 	cache := populateChannelCache(channels, groupPlatforms)
+	s.cacheVersion.Add(1)
 	s.cache.Store(cache)
 	return cache, nil
 }
@@ -737,8 +740,18 @@ func (s *ChannelService) NotifyCacheInvalidated() {
 // published again in a loop.
 func (s *ChannelService) clearCache() {
 	s.cache.Store((*channelCache)(nil))
+	s.cacheVersion.Add(1)
 	s.cacheSF.Forget("channel_cache")
 	s.notifyInvalidateListeners()
+}
+
+// CacheVersion returns a monotonically increasing counter bumped whenever the
+// in-process channel cache snapshot is rebuilt or cleared.
+func (s *ChannelService) CacheVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.cacheVersion.Load()
 }
 
 func (s *ChannelService) notifyCacheUpdate() {
@@ -1066,11 +1079,11 @@ func (s *ChannelService) ChannelRestrictsModels(ctx context.Context, groupID int
 }
 
 // FilterModelsAllowedByRestriction filters listed model names through the
-// group's active channel restrict_models whitelist. It mirrors dispatch-time
-// restriction rules (billing model source, channel mapping, wildcard pricing,
-// and domestic default pricing fallback) so /v1/models and the Model Plaza only
-// advertise models the channel actually allows. No active channel or
-// RestrictModels=false returns models unchanged.
+// group's active channel restrict_models whitelist using the same channelCache
+// lookup rules as dispatch (resolveMapping + checkRestricted). No active
+// channel or RestrictModels=false returns models unchanged. When every input
+// model is filtered out, nil is returned so callers checking models == nil do
+// not mistake a filtered-empty result for a closed empty catalog.
 func (s *ChannelService) FilterModelsAllowedByRestriction(ctx context.Context, groupID int64, platform string, models []string) []string {
 	if s == nil || groupID <= 0 || len(models) == 0 {
 		return models
@@ -1091,11 +1104,19 @@ func (s *ChannelService) FilterModelsAllowedByRestriction(ctx context.Context, g
 	if platform == "" {
 		platform = cache.groupPlatform[groupID]
 	}
+	lk := &channelLookup{
+		cache:    cache,
+		channel:  ch,
+		platform: platform,
+	}
 	filtered := make([]string, 0, len(models))
 	for _, model := range models {
-		if channelModelAllowedForListing(ch, platform, model) {
+		if channelModelAllowedForListingWithLookup(lk, groupID, model) {
 			filtered = append(filtered, model)
 		}
+	}
+	if len(filtered) == 0 {
+		return nil
 	}
 	if len(filtered) == len(models) {
 		return models
@@ -1103,83 +1124,57 @@ func (s *ChannelService) FilterModelsAllowedByRestriction(ctx context.Context, g
 	return filtered
 }
 
-// channelModelAllowedByRestriction mirrors checkRestricted for a channel entity
-// without going through the per-group flat cache. Pricing rows for platform
-// (exact or trailing-wildcard) allow the model; when domestic default pricing
-// is enabled and the platform has no explicit pricing rows, official domestic
-// models matching the platform vendor are also allowed.
-func channelModelAllowedByRestriction(ch *Channel, platform, model string) bool {
-	if ch == nil || !ch.RestrictModels {
+func newChannelRestrictionCache(ch *Channel, groupID int64, groupPlatform string) *channelCache {
+	if ch == nil || !ch.RestrictModels || groupID <= 0 {
+		return nil
+	}
+	cache := newEmptyChannelCache()
+	expandPricingToCache(cache, ch, groupID, groupPlatform)
+	expandMappingToCache(cache, ch, groupID, groupPlatform)
+	return cache
+}
+
+// channelModelAllowedForListingWithCache evaluates restrict_models for a listed
+// user-facing model name using a pre-expanded channelCache built via
+// newChannelRestrictionCache, guaranteeing exact parity with dispatch.
+func channelModelAllowedForListingWithCache(cache *channelCache, ch *Channel, groupID int64, platform, model string) bool {
+	if cache == nil || ch == nil || !ch.RestrictModels {
+		return true
+	}
+	return channelModelAllowedForListingWithLookup(&channelLookup{
+		cache:    cache,
+		channel:  ch,
+		platform: strings.TrimSpace(platform),
+	}, groupID, model)
+}
+
+// channelModelAllowedForListingWithLookup evaluates restrict_models for a listed
+// user-facing model name via resolveMapping + checkRestricted so wildcard
+// ordering, composite cross-platform priority, unicode dash/case collision
+// handling, and pricing whitespace semantics stay identical to dispatch.
+// Empty billing source defaults to channel_mapped, matching
+// normalizeBillingModelSource.
+func channelModelAllowedForListingWithLookup(lk *channelLookup, groupID int64, model string) bool {
+	if lk == nil || lk.channel == nil || !lk.channel.RestrictModels {
 		return true
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return true
 	}
-	platform = strings.TrimSpace(platform)
-	platforms := matchingPlatforms(platform)
-	if platform == "" {
-		platforms = groupCatalogPlatforms()
-	}
-	normModel := normalizeChannelPricingModelName(model)
-	hasExplicitPricing := false
-	for _, p := range platforms {
-		for i := range ch.ModelPricing {
-			entry := &ch.ModelPricing[i]
-			if entry.Platform != p {
-				continue
-			}
-			for _, raw := range entry.Models {
-				raw = strings.TrimSpace(raw)
-				if raw == "" {
-					continue
-				}
-				hasExplicitPricing = true
-				if strings.HasSuffix(raw, wildcardSuffix) {
-					prefix := normalizeChannelPricingModelName(strings.TrimSuffix(raw, wildcardSuffix))
-					if strings.HasPrefix(normModel, prefix) {
-						return true
-					}
-					continue
-				}
-				if normalizeChannelPricingModelName(raw) == normModel {
-					return true
-				}
-			}
-		}
-	}
-	if ch.DomesticDefaultPricingEnabled && !hasExplicitPricing && platform != "" {
-		if spec, ok := LookupDomesticOfficialPricing(model); ok && spec != nil &&
-			domesticVendorMatchesPlatform(spec.Vendor, platform) {
-			return true
-		}
-	}
-	return false
-}
-
-// channelModelAllowedForListing evaluates restrict_models for a listed
-// user-facing model name using the channel's dispatch billing source:
-// requested checks the name itself; channel_mapped/response_model check the
-// channel-mapped target when one exists; upstream keeps the listed account
-// mapping key/upstream model name. Empty billing source defaults to
-// channel_mapped, matching normalizeBillingModelSource.
-func channelModelAllowedForListing(ch *Channel, platform, model string) bool {
-	if ch == nil || !ch.RestrictModels {
-		return true
-	}
-	source := strings.TrimSpace(ch.BillingModelSource)
+	source := strings.TrimSpace(lk.channel.BillingModelSource)
 	if source == "" {
 		source = BillingModelSourceChannelMapped
 	}
 	switch source {
 	case BillingModelSourceRequested, BillingModelSourceUpstream:
-		return channelModelAllowedByRestriction(ch, platform, model)
+		return !checkRestricted(lk, groupID, model)
 	default:
-		target := strings.TrimSpace(channelMappedTargetForPlaza(ch, platform, NormalizeModelNameDashes(model)))
-		if target != "" {
-			return channelModelAllowedByRestriction(ch, platform, target)
+		res := resolveMapping(lk, groupID, model)
+		if res.Mapped && strings.TrimSpace(res.MappedModel) != "" {
+			return !checkRestricted(lk, groupID, res.MappedModel)
 		}
-		return channelModelAllowedByRestriction(ch, platform, model)
+		return !checkRestricted(lk, groupID, model)
 	}
 }
 

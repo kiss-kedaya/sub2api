@@ -325,7 +325,7 @@ func (s *GatewayService) groupCatalogHasRequestedModel(ctx context.Context, grou
 	if s.modelsListCache != nil {
 		return catalogHasRequestedModel(s.ensureGroupModelsCatalog(ctx, &groupID), requestedModel)
 	}
-	return groupCatalogHasRequestedModelWith(ctx, groupID, requestedModel, s.GetAvailableModels)
+	return groupCatalogHasRequestedModelWith(ctx, groupID, requestedModel, s.getRawAvailableModels)
 }
 
 func (s *GatewayService) shouldTryKeyRouteGroup(ctx context.Context, groupID int64, requestPlatform, requestedModel string, siblingHasPresent bool) bool {
@@ -418,7 +418,7 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 		allowedGroups = append(allowedGroups, group)
 		allowedIDs = append(allowedIDs, gid)
 		for _, platform := range prefer {
-			models := s.GetAvailableModels(ctx, &gid, platform)
+			models := s.getRawAvailableModels(ctx, &gid, platform)
 			if models == nil {
 				continue
 			}

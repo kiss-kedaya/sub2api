@@ -279,16 +279,19 @@ func (s *OpenAIGatewayService) filterCodexManifestBodyByChannelRestriction(ctx c
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
 			continue
 		}
-		slugs = append(slugs, strings.TrimSpace(descriptor.Slug))
+		if slug := strings.TrimSpace(descriptor.Slug); slug != "" {
+			slugs = append(slugs, slug)
+		}
+	}
+	if len(slugs) == 0 {
+		return body, false, nil
 	}
 	allowed := s.channelService.FilterModelsAllowedByRestriction(ctx, group.ID, PlatformOpenAI, slugs)
 	allowedSet := make(map[string]struct{}, len(allowed))
 	for _, slug := range allowed {
-		slug = strings.TrimSpace(slug)
-		if slug == "" {
-			continue
+		if slug = strings.TrimSpace(slug); slug != "" {
+			allowedSet[strings.ToLower(slug)] = struct{}{}
 		}
-		allowedSet[strings.ToLower(slug)] = struct{}{}
 	}
 	kept := make([]json.RawMessage, 0, len(models))
 	for _, rawModel := range models {
@@ -296,10 +299,12 @@ func (s *OpenAIGatewayService) filterCodexManifestBodyByChannelRestriction(ctx c
 			Slug string `json:"slug"`
 		}
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+			kept = append(kept, rawModel)
 			continue
 		}
 		slug := strings.TrimSpace(descriptor.Slug)
 		if slug == "" {
+			kept = append(kept, rawModel)
 			continue
 		}
 		if _, ok := allowedSet[strings.ToLower(slug)]; !ok {
@@ -2315,7 +2320,7 @@ type codexGroupModelsETagCache struct {
 	entries map[string]codexGroupModelsETagEntry
 }
 
-func codexGroupModelsETagCacheKey(group *Group) string {
+func codexGroupModelsETagCacheKey(group *Group, channelVer uint64) string {
 	if group == nil || group.ID <= 0 {
 		return ""
 	}
@@ -2344,6 +2349,9 @@ func codexGroupModelsETagCacheKey(group *Group) string {
 			}
 			_, _ = b.WriteString(m)
 		}
+	}
+	if channelVer > 0 {
+		_, _ = fmt.Fprintf(&b, "|cv:%d", channelVer)
 	}
 	return b.String()
 }
@@ -2413,13 +2421,20 @@ func (c *codexGroupModelsETagCache) invalidate(groupID *int64) {
 	}
 }
 
+func (s *OpenAIGatewayService) channelCacheVersion() uint64 {
+	if s == nil || s.channelService == nil {
+		return 0
+	}
+	return s.channelService.CacheVersion()
+}
+
 // RememberGroupCodexModelsETag stores the latest Codex models catalog ETag for
 // group in memory for zero-overhead reuse on WebSocket 101 handshakes.
 func (s *OpenAIGatewayService) RememberGroupCodexModelsETag(group *Group, etag string) {
 	if s == nil || group == nil {
 		return
 	}
-	key := codexGroupModelsETagCacheKey(group)
+	key := codexGroupModelsETagCacheKey(group, s.channelCacheVersion())
 	if key == "" {
 		return
 	}
@@ -2432,7 +2447,7 @@ func (s *OpenAIGatewayService) CachedGroupCodexModelsETag(group *Group) string {
 	if s == nil || group == nil {
 		return ""
 	}
-	key := codexGroupModelsETagCacheKey(group)
+	key := codexGroupModelsETagCacheKey(group, s.channelCacheVersion())
 	if key == "" {
 		return ""
 	}

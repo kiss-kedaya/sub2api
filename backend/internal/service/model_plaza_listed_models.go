@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"sort"
 	"strings"
 )
 
@@ -84,7 +83,7 @@ func ProvideModelPlazaService(
 // rows win. A missing channel price is filled later from the official catalog.
 // Models disallowed by the group's active channel restrict_models whitelist
 // are excluded even when an account maps them.
-func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group, ch *Channel) {
+func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *PlazaGroup, g *Group, ch *Channel, restrictCache *channelCache) {
 	if s == nil || s.listedModels == nil || pg == nil || g == nil || g.ID <= 0 {
 		return
 	}
@@ -111,7 +110,7 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 			if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(name) {
 				continue
 			}
-			if !channelModelAllowedForListing(ch, platform, name) {
+			if !channelModelAllowedForListingWithCache(restrictCache, ch, gid, platform, name) {
 				continue
 			}
 			key := plazaModelKey(platform, name)
@@ -151,57 +150,68 @@ func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string
 		return target
 	}
 	if strings.TrimSpace(platform) == PlatformComposite {
+		wildcardFallback := ""
 		for _, concrete := range matchingPlatforms(PlatformComposite) {
-			if target := channelMappedTargetInPlatformMapping(ch.ModelMapping[concrete], modelName); target != "" {
-				return target
+			exact, wildcard := channelMappedTargetsInPlatformMapping(ch.ModelMapping[concrete], modelName)
+			if exact != "" {
+				return exact
+			}
+			if wildcardFallback == "" && wildcard != "" {
+				wildcardFallback = wildcard
 			}
 		}
+		return wildcardFallback
 	}
 	return ""
 }
 
 func channelMappedTargetInPlatformMapping(mapping map[string]string, modelName string) string {
+	exact, wildcard := channelMappedTargetsInPlatformMapping(mapping, modelName)
+	if exact != "" {
+		return exact
+	}
+	return wildcard
+}
+
+func channelMappedTargetsInPlatformMapping(mapping map[string]string, modelName string) (exactTarget, wildcardTarget string) {
 	if len(mapping) == 0 {
-		return ""
+		return "", ""
 	}
 	trimmedModel := strings.TrimSpace(modelName)
 	normalizedModel := NormalizeModelNameDashes(trimmedModel)
 	if normalizedModel == "" {
-		return ""
+		return "", ""
 	}
-	rawKeys := make([]string, 0, len(mapping))
-	for src := range mapping {
-		rawKeys = append(rawKeys, src)
-	}
-	sort.Strings(rawKeys)
 	modelLower := strings.ToLower(normalizedModel)
+	hasExact := false
+	bestExactSrc := ""
 	bestPrefixLen := -1
-	bestSrc := ""
-	bestTarget := ""
-	for _, src := range rawKeys {
-		trimmedSrc := strings.TrimSpace(src)
-		normalizedSrc := NormalizeModelNameDashes(trimmedSrc)
+	bestWildSrc := ""
+	for src, target := range mapping {
+		trimmedTarget := strings.TrimSpace(target)
+		if trimmedTarget == "" {
+			continue
+		}
+		normalizedSrc := NormalizeModelNameDashes(strings.TrimSpace(src))
 		if _, isWild := splitWildcardSuffix(normalizedSrc); isWild {
 			trimmedPrefix := strings.TrimSuffix(normalizedSrc, wildcardSuffix)
-			trimmedTarget := strings.TrimSpace(mapping[src])
-			if trimmedTarget == "" {
-				continue
-			}
 			if strings.HasPrefix(modelLower, strings.ToLower(trimmedPrefix)) {
 				if len(trimmedPrefix) > bestPrefixLen ||
-					(len(trimmedPrefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
+					(len(trimmedPrefix) == bestPrefixLen && (bestWildSrc == "" || preferMappingSourceKey(src, bestWildSrc))) {
 					bestPrefixLen = len(trimmedPrefix)
-					bestSrc = trimmedSrc
-					bestTarget = trimmedTarget
+					bestWildSrc = src
+					wildcardTarget = trimmedTarget
 				}
 			}
 			continue
 		}
 		if strings.EqualFold(normalizedSrc, normalizedModel) {
-			if target := strings.TrimSpace(mapping[src]); target != "" {
-				return target
+			if !hasExact || preferMappingSourceKey(src, bestExactSrc) {
+				hasExact = true
+				bestExactSrc = src
+				exactTarget = trimmedTarget
 			}
 		}
 	}
-	return bestTarget
+	return exactTarget, wildcardTarget
 }

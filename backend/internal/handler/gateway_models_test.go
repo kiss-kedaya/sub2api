@@ -1846,3 +1846,56 @@ func TestGatewayModels_RestrictModelsChannelNeverFallsBackToFullPlatformCatalog(
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.Empty(t, modelIDsForTest(got.Data))
 }
+
+func TestGatewayModels_RestrictModelsEmptyPricingFailsClosed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(10)
+	channelRepo := &gatewayModelsChannelRepoStub{
+		channels: []service.Channel{{
+			ID:             1,
+			Name:           "self-op",
+			Status:         service.StatusActive,
+			GroupIDs:       []int64{groupID},
+			RestrictModels: true,
+		}},
+		groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
+	}
+	channelSvc := service.NewChannelService(channelRepo, nil, nil, nil, nil)
+	accountRepo := &gatewayModelsAccountRepoStub{
+		byGroup: map[int64][]service.Account{
+			groupID: {{
+				ID:       1,
+				Platform: service.PlatformOpenAI,
+				Credentials: map[string]any{
+					"model_mapping": map[string]any{"gpt-5.5": "gpt-5.5"},
+				},
+			}},
+		},
+	}
+	h := newGatewayModelsHandlerForTestWithChannelService(accountRepo, channelSvc)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}})
+
+	h.Models(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Empty(t, modelIDsForTest(got.Data))
+}
+
+func TestAntigravityModels_NilGatewayServiceDoesNotPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &GatewayHandler{}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/antigravity/models", nil)
+	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &service.Group{ID: 10, Platform: service.PlatformAntigravity}})
+
+	require.NotPanics(t, func() { h.AntigravityModels(c) })
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.NotEmpty(t, modelIDsForTest(got.Data))
+}

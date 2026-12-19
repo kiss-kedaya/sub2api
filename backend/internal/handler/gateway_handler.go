@@ -2195,7 +2195,7 @@ func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 		for _, model := range models {
 			ids = append(ids, model.ID)
 		}
-		allowed := h.gatewayService.FilterListedModelsByChannelRestriction(c.Request.Context(), &apiKey.Group.ID, service.PlatformAntigravity, ids)
+		allowed := h.filterListedModelsByChannelRestriction(c.Request.Context(), &apiKey.Group.ID, service.PlatformAntigravity, ids)
 		allowedSet := make(map[string]struct{}, len(allowed))
 		for _, id := range allowed {
 			allowedSet[id] = struct{}{}

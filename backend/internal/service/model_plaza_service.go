@@ -510,6 +510,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
 	groupChannel := make(map[int64]*Channel, len(groups))
+	groupRestrictionCache := make(map[int64]*channelCache)
 	for i := range channels {
 		ch := &channels[i]
 		if ch.Status != StatusActive {
@@ -527,8 +528,12 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			if !sameChannelSubsiteScope(ch.SubsiteID, pg.SubsiteID) {
 				continue
 			}
+			restrictCache := newChannelRestrictionCache(ch, gid, pg.Platform)
 			if groupChannel[gid] == nil {
 				groupChannel[gid] = ch
+				if restrictCache != nil {
+					groupRestrictionCache[gid] = restrictCache
+				}
 			}
 			g := groupEnt[gid]
 			idx := modelIdx[gid]
@@ -551,7 +556,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 				if g != nil && g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(m.Name) {
 					continue
 				}
-				if !channelModelAllowedForListing(ch, m.Platform, m.Name) {
+				if !channelModelAllowedForListingWithCache(restrictCache, ch, gid, m.Platform, m.Name) {
 					continue
 				}
 				if closedModels, isClosed := lookupClosedAccountModels(gid, m.Platform); isClosed &&
@@ -581,7 +586,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
 		pg := byGroup[gid]
-		s.appendAccountListedModels(ctx, pg, groupEnt[gid], groupChannel[gid])
+		s.appendAccountListedModels(ctx, pg, groupEnt[gid], groupChannel[gid], groupRestrictionCache[gid])
 		g := groupEnt[gid]
 		if len(pg.Models) == 0 {
 			if g == nil || g.Platform != PlatformDeepseek {
