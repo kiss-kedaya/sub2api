@@ -76,6 +76,39 @@ func TestIssue992_ChineseGroupNames_MainAndSelfOperated(t *testing.T) {
 	require.Contains(t, dup.Name, "中文分组")
 }
 
+func TestDuplicateOwnerSelfOperatedGroup_SanitizesMessagesDispatchFields(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subID := int64(10)
+	sub10 := &Subsite{ID: subID, OwnerUserID: 1, Status: SubsiteStatusActive}
+	subRepo.subsites[subID] = sub10
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	grpRepo := newR1R2GroupRepo()
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(newR1R2AccountRepo(), grpRepo, nil)
+
+	dirty := &Group{
+		ID:                    501,
+		Name:                  "Dirty DeepSeek",
+		Platform:              PlatformDeepseek,
+		RateMultiplier:        1.0,
+		Status:                StatusActive,
+		SubsiteID:             &subID,
+		AllowMessagesDispatch: true,
+		DefaultMappedModel:    "gpt-5.4",
+		MessagesDispatchModelConfig: OpenAIMessagesDispatchModelConfig{
+			SonnetMappedModel: "gpt-5.4-mini",
+		},
+	}
+	grpRepo.groups[dirty.ID] = dirty
+
+	dup, err := consoleSvc.DuplicateOwnerSelfOperatedGroup(ctx, sub10, dirty.ID, "Clean DeepSeek Copy", "")
+	require.NoError(t, err)
+	require.False(t, dup.AllowMessagesDispatch)
+	require.Empty(t, dup.DefaultMappedModel)
+	require.Equal(t, OpenAIMessagesDispatchModelConfig{}, dup.MessagesDispatchModelConfig)
+}
+
 func TestIssue993_SelfOperatedGroupImageConfig(t *testing.T) {
 	ctx := context.Background()
 	subRepo := newR1R2SubsiteRepo()

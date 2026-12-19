@@ -47,7 +47,6 @@ const initialSummary = computed<Partial<WithdrawalSummary> | null>(() => {
     pending_withdrawal: Number(props.wallet.pending_withdrawal ?? 0),
     total_withdrawn: Number(props.wallet.total_withdrawn ?? 0),
     debt_balance: Number(props.wallet.debt_balance ?? 0),
-    min_withdrawal_amount: 10,
     pending_count: 0,
   }
 })

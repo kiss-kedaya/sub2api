@@ -24,14 +24,17 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          expected="go$(awk '/^go[[:space:]]/{sub(/\r$/, "", $2); print $2; exit}' backend/go.mod)"
+          actual="$(go version | awk '{print $3}')"
+          echo "Expected ${expected}, got ${actual}"
+          test "$expected" != "go" && test "$actual" = "$expected"
       - name: Run govulncheck
         working-directory: backend
         run: |
           # pipefail 必须开：否则管道最后一个命令（tee）会盖掉 govulncheck 的退出码，
           # 「代码真的调用到漏洞」这种情况就不会让 job 失败。
           set -o pipefail
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck -show verbose ./... 2>&1 | tee govulncheck.log
       # govulncheck 只在**代码调用到**漏洞时失败。「依赖里有漏洞但没调用到」这类
       # 发现（Module Results 段）既不失败也不打印，于是永远没人修 ——
@@ -46,7 +49,7 @@ jobs:
             --fail-on-fixable
       - name: Upload govulncheck log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: govulncheck-log
           path: backend/govulncheck.log
@@ -54,6 +57,7 @@ jobs:
 
   frontend-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - name: Set up pnpm
