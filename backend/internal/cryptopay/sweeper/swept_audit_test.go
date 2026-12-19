@@ -1,6 +1,7 @@
 package sweeper
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -42,6 +43,9 @@ func TestAuditSweptKeepsACanonicalSweep(t *testing.T) {
 	audited, rolledBack, err := e.AuditSweptRecent(t.Context())
 	if err != nil || audited != 1 || rolledBack != 0 {
 		t.Fatalf("canonical sweep was not kept: audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+	}
+	if chain.txLookupReads != 0 {
+		t.Fatalf("ERC-20 sweep must not call eth_getTransactionByHash, got %d", chain.txLookupReads)
 	}
 }
 
@@ -186,7 +190,7 @@ func nativeTxDetail(entry PlanEntry, block uint64, blockHash string) map[string]
 		"from":        entry.Address,
 		"to":          testDestination,
 		"value":       "0x" + entry.RawAmount.Text(16),
-		"blockNumber": "0x" + strings.ToLower("64"),
+		"blockNumber": fmt.Sprintf("0x%x", block),
 		"blockHash":   blockHash,
 	}
 }
@@ -209,6 +213,9 @@ func TestAuditSweptKeepsACanonicalNativeSweep(t *testing.T) {
 	audited, rolledBack, err := e.AuditSweptRecent(t.Context())
 	if err != nil || audited != 1 || rolledBack != 0 {
 		t.Fatalf("canonical native sweep was not kept: audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+	}
+	if chain.txLookupReads != 1 {
+		t.Fatalf("native sweep must verify via 1 eth_getTransactionByHash call, got %d", chain.txLookupReads)
 	}
 }
 
@@ -267,6 +274,49 @@ func TestAuditSweptKeepsNativeSweepOnInconclusiveTxLookup(t *testing.T) {
 			detail["blockNumber"] = "0x65"
 			c.txDetails = map[string]map[string]any{"0xhash": detail}
 		}, true},
+		{"whitespace null tx object", func(c *localChain, _ PlanEntry) {
+			c.txLookupRaw = " null\n"
+		}, false},
+		{"tx hash mismatch", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["hash"] = "0xother"
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"missing from address", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			delete(detail, "from")
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"missing to address", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			delete(detail, "to")
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"null to address", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["to"] = nil
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"negative hex value", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["value"] = "0x-1"
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"plus sign hex value", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["value"] = "0x+" + entry.RawAmount.Text(16)
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"oversized hex value", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["value"] = "0x" + strings.Repeat("1", 65)
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
+		{"empty hex value", func(c *localChain, entry PlanEntry) {
+			detail := nativeTxDetail(entry, 100, testBlockHash)
+			detail["value"] = "0x"
+			c.txDetails = map[string]map[string]any{"0xhash": detail}
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -290,5 +340,53 @@ func TestAuditSweptKeepsNativeSweepOnInconclusiveTxLookup(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestAuditSweptNativeTokenMissingSpecDoesNotFallbackToERC20(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	entry = nativeEntry(entry)
+	// Intentionally omit registerNativeToken to simulate missing/removed native config.
+	chain.mined = true
+	chain.txs, chain.blocks = map[string]bool{"0xhash": true}, map[string]uint64{"0xhash": 100}
+	chain.receiptLogs = nil
+	expectSweptAuditQuery(mock, entry)
+
+	audited, rolledBack, err := e.AuditSweptRecent(t.Context())
+	if err == nil || audited != 1 || rolledBack != 0 {
+		t.Fatalf("missing native token spec must be inconclusive, got audited=%d rolled_back=%d err=%v", audited, rolledBack, err)
+	}
+}
+
+func TestReconcileNativeSweptStillCanonicalReportsObserved(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	entry = nativeEntry(entry)
+	registerNativeToken(e, entry.Chain)
+	chain.mined = true
+	chain.txs, chain.blocks = map[string]bool{"0xhash": true}, map[string]uint64{"0xhash": 100}
+	chain.receiptLogs = nil
+	chain.txDetails = map[string]map[string]any{
+		"0xhash": nativeTxDetail(entry, 100, testBlockHash),
+	}
+
+	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(sweepLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectQuery(`SELECT id, chain, from_address`).WithArgs(int64(6)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "chain", "from_address", "to_address", "token", "raw_amount",
+			"token_decimals", "derivation_index", "status", "error", "job_version", "revision",
+			"confirmations_required", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
+			"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
+		}).AddRow(6, "bsc", entry.Address, testDestination, NativeToken, entry.RawAmount.String(),
+			18, 1, "swept", "", 1, 0, "2", "", "", "", "", "", false, "0", "0xraw", "0xhash"))
+	mock.ExpectQuery(`SELECT pg_advisory_unlock`).WithArgs(sweepLockKey).
+		WillReturnRows(sqlmock.NewRows([]string{"unlock"}).AddRow(true))
+
+	out, err := e.Reconcile(t.Context(), 6)
+	if err != nil {
+		t.Fatalf("native reconcile failed: %v", err)
+	}
+	if out.Action != ReconcileObserved || out.Status != "swept" || out.Message == "" {
+		t.Fatalf("canonical native sweep must stay swept, got %+v", out)
 	}
 }
