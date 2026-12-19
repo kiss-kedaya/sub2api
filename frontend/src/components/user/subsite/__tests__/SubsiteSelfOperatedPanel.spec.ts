@@ -1090,6 +1090,119 @@ describe('SubsiteSelfOperatedPanel', () => {
     wrapper.unmount()
   })
 
+  it('toggles cross_protocol_conversion_enabled and openai-only allow_messages_dispatch on create and edit', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8303,
+      name: 'ProtocolGroup',
+      platform: 'openai',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      cross_protocol_conversion_enabled: true,
+      allow_messages_dispatch: true,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-12-18T00:00:00Z',
+      updated_at: '2026-12-18T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8103,
+      name: 'Self OpenAI',
+      platform: 'openai',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      cross_protocol_conversion_enabled: false,
+      allow_messages_dispatch: false,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-12-18T00:00:00Z',
+      updated_at: '2026-12-18T00:00:00Z',
+    })
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8103,
+          name: 'Self OpenAI',
+          platform: 'openai',
+          rate_multiplier: 1,
+          is_exclusive: false,
+          status: 'active',
+          cross_protocol_conversion_enabled: true,
+          allow_messages_dispatch: true,
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 0,
+          active_account_count: 0,
+          created_at: '2026-12-18T00:00:00Z',
+          updated_at: '2026-12-18T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Create: cross-protocol defaults off; messages dispatch only appears for OpenAI.
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="self-operated-group-allow-messages-dispatch-switch"]').exists()).toBe(false)
+    const createCrossSwitch = wrapper.get('[data-testid="self-operated-group-cross-protocol-switch"]')
+    expect(createCrossSwitch.attributes('aria-checked')).toBe('false')
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('ProtocolGroup')
+    wrapper
+      .getComponent('[data-testid="self-operated-group-platform-select"]')
+      .vm.$emit('update:modelValue', 'openai')
+    await flushPromises()
+    const createDispatchSwitch = wrapper.get('[data-testid="self-operated-group-allow-messages-dispatch-switch"]')
+    expect(createDispatchSwitch.attributes('aria-checked')).toBe('false')
+    await createCrossSwitch.trigger('click')
+    await createDispatchSwitch.trigger('click')
+    await flushPromises()
+    expect(createCrossSwitch.attributes('aria-checked')).toBe('true')
+    expect(createDispatchSwitch.attributes('aria-checked')).toBe('true')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'ProtocolGroup',
+        platform: 'openai',
+        cross_protocol_conversion_enabled: true,
+        allow_messages_dispatch: true,
+      }),
+    )
+
+    // Edit: hydrates both toggles and submits disabled values.
+    await wrapper.get('[data-testid="edit-self-operated-group-8103"]').trigger('click')
+    await flushPromises()
+    const editCrossSwitch = wrapper.get('[data-testid="self-operated-group-cross-protocol-switch"]')
+    const editDispatchSwitch = wrapper.get('[data-testid="self-operated-group-allow-messages-dispatch-switch"]')
+    expect(editCrossSwitch.attributes('aria-checked')).toBe('true')
+    expect(editDispatchSwitch.attributes('aria-checked')).toBe('true')
+    await editCrossSwitch.trigger('click')
+    await editDispatchSwitch.trigger('click')
+    await flushPromises()
+    expect(editCrossSwitch.attributes('aria-checked')).toBe('false')
+    expect(editDispatchSwitch.attributes('aria-checked')).toBe('false')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenCalledWith(
+      8103,
+      expect.objectContaining({
+        cross_protocol_conversion_enabled: false,
+        allow_messages_dispatch: false,
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
   it('emits updated when self-operated accounts or groups mutate (#1258)', async () => {
     const groupRow = {
       id: 8201,

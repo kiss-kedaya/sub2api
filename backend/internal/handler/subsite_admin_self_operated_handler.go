@@ -543,32 +543,34 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name                      string                        `json:"name" binding:"required"`
-		Description               string                        `json:"description"`
-		Platform                  string                        `json:"platform" binding:"required"`
-		RateMultiplier            float64                       `json:"rate_multiplier"`
-		IsExclusive               bool                          `json:"is_exclusive"`
-		SelfOperatedFundingMode   string                        `json:"self_operated_funding_mode"`
-		FundingMode               string                        `json:"funding_mode"`
-		DailyLimitUSD             *float64                      `json:"daily_limit_usd"`
-		WeeklyLimitUSD            *float64                      `json:"weekly_limit_usd"`
-		MonthlyLimitUSD           *float64                      `json:"monthly_limit_usd"`
-		AllowImageGeneration      *bool                         `json:"allow_image_generation"`
-		AllowBatchImageGeneration bool                          `json:"allow_batch_image_generation"`
-		ImageRateIndependent      bool                          `json:"image_rate_independent"`
-		ImageRateMultiplier       *float64                      `json:"image_rate_multiplier"`
-		ImagePrice1K              *float64                      `json:"image_price_1k"`
-		ImagePrice2K              *float64                      `json:"image_price_2k"`
-		ImagePrice4K              *float64                      `json:"image_price_4k"`
-		VideoPrice480P            *float64                      `json:"video_price_480p"`
-		VideoPrice720P            *float64                      `json:"video_price_720p"`
-		VideoPrice1080P           *float64                      `json:"video_price_1080p"`
-		VideoModelPrices          map[string]map[string]float64 `json:"video_model_prices"`
-		SupportedModelScopes      []string                      `json:"supported_model_scopes"`
-		LongContextPricingEnabled *bool                         `json:"long_context_pricing_enabled"`
-		AutoPriorityByRateEnabled bool                          `json:"auto_priority_by_rate_enabled"`
-		SortOrder                 *int                          `json:"sort_order"`
-		AccountIDs                []int64                       `json:"account_ids"`
+		Name                           string                        `json:"name" binding:"required"`
+		Description                    string                        `json:"description"`
+		Platform                       string                        `json:"platform" binding:"required"`
+		RateMultiplier                 float64                       `json:"rate_multiplier"`
+		IsExclusive                    bool                          `json:"is_exclusive"`
+		SelfOperatedFundingMode        string                        `json:"self_operated_funding_mode"`
+		FundingMode                    string                        `json:"funding_mode"`
+		DailyLimitUSD                  *float64                      `json:"daily_limit_usd"`
+		WeeklyLimitUSD                 *float64                      `json:"weekly_limit_usd"`
+		MonthlyLimitUSD                *float64                      `json:"monthly_limit_usd"`
+		AllowImageGeneration           *bool                         `json:"allow_image_generation"`
+		AllowBatchImageGeneration      bool                          `json:"allow_batch_image_generation"`
+		ImageRateIndependent           bool                          `json:"image_rate_independent"`
+		ImageRateMultiplier            *float64                      `json:"image_rate_multiplier"`
+		ImagePrice1K                   *float64                      `json:"image_price_1k"`
+		ImagePrice2K                   *float64                      `json:"image_price_2k"`
+		ImagePrice4K                   *float64                      `json:"image_price_4k"`
+		VideoPrice480P                 *float64                      `json:"video_price_480p"`
+		VideoPrice720P                 *float64                      `json:"video_price_720p"`
+		VideoPrice1080P                *float64                      `json:"video_price_1080p"`
+		VideoModelPrices               map[string]map[string]float64 `json:"video_model_prices"`
+		SupportedModelScopes           []string                      `json:"supported_model_scopes"`
+		LongContextPricingEnabled      *bool                         `json:"long_context_pricing_enabled"`
+		AutoPriorityByRateEnabled      bool                          `json:"auto_priority_by_rate_enabled"`
+		CrossProtocolConversionEnabled bool                          `json:"cross_protocol_conversion_enabled"`
+		AllowMessagesDispatch          bool                          `json:"allow_messages_dispatch"`
+		SortOrder                      *int                          `json:"sort_order"`
+		AccountIDs                     []int64                       `json:"account_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -579,40 +581,44 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		mode = strings.TrimSpace(req.FundingMode)
 	}
 	grp, err := h.consoleSvc.CreateOwnerSelfOperatedGroup(c.Request.Context(), subsite, service.SubsiteSelfOperatedGroupCreateInput{
-		Name:                      req.Name,
-		Description:               req.Description,
-		Platform:                  req.Platform,
-		RateMultiplier:            req.RateMultiplier,
-		IsExclusive:               req.IsExclusive,
-		SelfOperatedFundingMode:   mode,
-		DailyLimitUSD:             req.DailyLimitUSD,
-		WeeklyLimitUSD:            req.WeeklyLimitUSD,
-		MonthlyLimitUSD:           req.MonthlyLimitUSD,
-		AllowImageGeneration:      req.AllowImageGeneration,
-		AllowBatchImageGeneration: req.AllowBatchImageGeneration,
-		ImageRateIndependent:      req.ImageRateIndependent,
-		ImageRateMultiplier:       req.ImageRateMultiplier,
-		ImagePrice1K:              req.ImagePrice1K,
-		ImagePrice2K:              req.ImagePrice2K,
-		ImagePrice4K:              req.ImagePrice4K,
-		VideoPrice480P:            req.VideoPrice480P,
-		VideoPrice720P:            req.VideoPrice720P,
-		VideoPrice1080P:           req.VideoPrice1080P,
-		VideoModelPrices:          req.VideoModelPrices,
-		SupportedModelScopes:      req.SupportedModelScopes,
-		LongContextPricingEnabled: req.LongContextPricingEnabled,
-		AutoPriorityByRateEnabled: req.AutoPriorityByRateEnabled,
-		SortOrder:                 req.SortOrder,
-		AccountIDs:                req.AccountIDs,
+		Name:                           req.Name,
+		Description:                    req.Description,
+		Platform:                       req.Platform,
+		RateMultiplier:                 req.RateMultiplier,
+		IsExclusive:                    req.IsExclusive,
+		SelfOperatedFundingMode:        mode,
+		DailyLimitUSD:                  req.DailyLimitUSD,
+		WeeklyLimitUSD:                 req.WeeklyLimitUSD,
+		MonthlyLimitUSD:                req.MonthlyLimitUSD,
+		AllowImageGeneration:           req.AllowImageGeneration,
+		AllowBatchImageGeneration:      req.AllowBatchImageGeneration,
+		ImageRateIndependent:           req.ImageRateIndependent,
+		ImageRateMultiplier:            req.ImageRateMultiplier,
+		ImagePrice1K:                   req.ImagePrice1K,
+		ImagePrice2K:                   req.ImagePrice2K,
+		ImagePrice4K:                   req.ImagePrice4K,
+		VideoPrice480P:                 req.VideoPrice480P,
+		VideoPrice720P:                 req.VideoPrice720P,
+		VideoPrice1080P:                req.VideoPrice1080P,
+		VideoModelPrices:               req.VideoModelPrices,
+		SupportedModelScopes:           req.SupportedModelScopes,
+		LongContextPricingEnabled:      req.LongContextPricingEnabled,
+		AutoPriorityByRateEnabled:      req.AutoPriorityByRateEnabled,
+		CrossProtocolConversionEnabled: req.CrossProtocolConversionEnabled,
+		AllowMessagesDispatch:          req.AllowMessagesDispatch,
+		SortOrder:                      req.SortOrder,
+		AccountIDs:                     req.AccountIDs,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.create", "group", strconv.FormatInt(grp.ID, 10), map[string]any{
-		"name":         grp.Name,
-		"platform":     grp.Platform,
-		"funding_mode": grp.SelfOperatedFundingMode,
+		"name":                              grp.Name,
+		"platform":                          grp.Platform,
+		"funding_mode":                      grp.SelfOperatedFundingMode,
+		"cross_protocol_conversion_enabled": grp.CrossProtocolConversionEnabled,
+		"allow_messages_dispatch":           grp.AllowMessagesDispatch,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
 }
@@ -628,37 +634,39 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name                        *string                       `json:"name"`
-		Description                 optionalNullableString        `json:"description"`
-		Platform                    *string                       `json:"platform"`
-		RateMultiplier              *float64                      `json:"rate_multiplier"`
-		IsExclusive                 *bool                         `json:"is_exclusive"`
-		Status                      *string                       `json:"status"`
-		SelfOperatedFundingMode     *string                       `json:"self_operated_funding_mode"`
-		FundingMode                 *string                       `json:"funding_mode"`
-		DailyLimitUSD               *float64                      `json:"daily_limit_usd"`
-		WeeklyLimitUSD              *float64                      `json:"weekly_limit_usd"`
-		MonthlyLimitUSD             *float64                      `json:"monthly_limit_usd"`
-		AllowImageGeneration        *bool                         `json:"allow_image_generation"`
-		AllowBatchImageGeneration   *bool                         `json:"allow_batch_image_generation"`
-		ImageRateIndependent        *bool                         `json:"image_rate_independent"`
-		ImageRateMultiplier         *float64                      `json:"image_rate_multiplier"`
-		ImagePrice1K                optionalNullableFloat64       `json:"image_price_1k"`
-		ImagePrice2K                optionalNullableFloat64       `json:"image_price_2k"`
-		ImagePrice4K                optionalNullableFloat64       `json:"image_price_4k"`
-		VideoPrice480P              optionalNullableFloat64       `json:"video_price_480p"`
-		VideoPrice720P              optionalNullableFloat64       `json:"video_price_720p"`
-		VideoPrice1080P             optionalNullableFloat64       `json:"video_price_1080p"`
-		VideoModelPrices            map[string]map[string]float64 `json:"video_model_prices"`
-		SupportedModelScopes        *[]string                     `json:"supported_model_scopes"`
-		LongContextPricingEnabled   *bool                         `json:"long_context_pricing_enabled"`
-		AutoPriorityByRateEnabled   *bool                         `json:"auto_priority_by_rate_enabled"`
-		SortOrder                   *int                          `json:"sort_order"`
-		FallbackGroupID             *int64                        `json:"fallback_group_id"`
-		FallbackGroupIDOnInvalidReq *int64                        `json:"fallback_group_id_on_invalid_request"`
-		ModelRouting                map[string][]int64            `json:"model_routing"`
-		CopyAccountsFromGroupIDs    []int64                       `json:"copy_accounts_from_group_ids"`
-		SubscriptionType            *string                       `json:"subscription_type"`
+		Name                           *string                       `json:"name"`
+		Description                    optionalNullableString        `json:"description"`
+		Platform                       *string                       `json:"platform"`
+		RateMultiplier                 *float64                      `json:"rate_multiplier"`
+		IsExclusive                    *bool                         `json:"is_exclusive"`
+		Status                         *string                       `json:"status"`
+		SelfOperatedFundingMode        *string                       `json:"self_operated_funding_mode"`
+		FundingMode                    *string                       `json:"funding_mode"`
+		DailyLimitUSD                  *float64                      `json:"daily_limit_usd"`
+		WeeklyLimitUSD                 *float64                      `json:"weekly_limit_usd"`
+		MonthlyLimitUSD                *float64                      `json:"monthly_limit_usd"`
+		AllowImageGeneration           *bool                         `json:"allow_image_generation"`
+		AllowBatchImageGeneration      *bool                         `json:"allow_batch_image_generation"`
+		ImageRateIndependent           *bool                         `json:"image_rate_independent"`
+		ImageRateMultiplier            *float64                      `json:"image_rate_multiplier"`
+		ImagePrice1K                   optionalNullableFloat64       `json:"image_price_1k"`
+		ImagePrice2K                   optionalNullableFloat64       `json:"image_price_2k"`
+		ImagePrice4K                   optionalNullableFloat64       `json:"image_price_4k"`
+		VideoPrice480P                 optionalNullableFloat64       `json:"video_price_480p"`
+		VideoPrice720P                 optionalNullableFloat64       `json:"video_price_720p"`
+		VideoPrice1080P                optionalNullableFloat64       `json:"video_price_1080p"`
+		VideoModelPrices               map[string]map[string]float64 `json:"video_model_prices"`
+		SupportedModelScopes           *[]string                     `json:"supported_model_scopes"`
+		LongContextPricingEnabled      *bool                         `json:"long_context_pricing_enabled"`
+		AutoPriorityByRateEnabled      *bool                         `json:"auto_priority_by_rate_enabled"`
+		CrossProtocolConversionEnabled *bool                         `json:"cross_protocol_conversion_enabled"`
+		AllowMessagesDispatch          *bool                         `json:"allow_messages_dispatch"`
+		SortOrder                      *int                          `json:"sort_order"`
+		FallbackGroupID                *int64                        `json:"fallback_group_id"`
+		FallbackGroupIDOnInvalidReq    *int64                        `json:"fallback_group_id_on_invalid_request"`
+		ModelRouting                   map[string][]int64            `json:"model_routing"`
+		CopyAccountsFromGroupIDs       []int64                       `json:"copy_accounts_from_group_ids"`
+		SubscriptionType               *string                       `json:"subscription_type"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -674,51 +682,55 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		descriptionPtr = &desc
 	}
 	grp, err := h.consoleSvc.UpdateOwnerSelfOperatedGroup(c.Request.Context(), subsite, groupID, service.SubsiteSelfOperatedGroupUpdateInput{
-		Name:                        req.Name,
-		Description:                 descriptionPtr,
-		Platform:                    req.Platform,
-		RateMultiplier:              req.RateMultiplier,
-		IsExclusive:                 req.IsExclusive,
-		Status:                      req.Status,
-		SelfOperatedFundingMode:     mode,
-		DailyLimitUSD:               req.DailyLimitUSD,
-		WeeklyLimitUSD:              req.WeeklyLimitUSD,
-		MonthlyLimitUSD:             req.MonthlyLimitUSD,
-		AllowImageGeneration:        req.AllowImageGeneration,
-		AllowBatchImageGeneration:   req.AllowBatchImageGeneration,
-		ImageRateIndependent:        req.ImageRateIndependent,
-		ImageRateMultiplier:         req.ImageRateMultiplier,
-		ImagePrice1K:                req.ImagePrice1K.Value,
-		ImagePrice1KSet:             req.ImagePrice1K.Set,
-		ImagePrice2K:                req.ImagePrice2K.Value,
-		ImagePrice2KSet:             req.ImagePrice2K.Set,
-		ImagePrice4K:                req.ImagePrice4K.Value,
-		ImagePrice4KSet:             req.ImagePrice4K.Set,
-		VideoPrice480P:              req.VideoPrice480P.Value,
-		VideoPrice480PSet:           req.VideoPrice480P.Set,
-		VideoPrice720P:              req.VideoPrice720P.Value,
-		VideoPrice720PSet:           req.VideoPrice720P.Set,
-		VideoPrice1080P:             req.VideoPrice1080P.Value,
-		VideoPrice1080PSet:          req.VideoPrice1080P.Set,
-		VideoModelPrices:            req.VideoModelPrices,
-		SupportedModelScopes:        req.SupportedModelScopes,
-		LongContextPricingEnabled:   req.LongContextPricingEnabled,
-		AutoPriorityByRateEnabled:   req.AutoPriorityByRateEnabled,
-		SortOrder:                   req.SortOrder,
-		FallbackGroupID:             req.FallbackGroupID,
-		FallbackGroupIDOnInvalidReq: req.FallbackGroupIDOnInvalidReq,
-		ModelRouting:                req.ModelRouting,
-		CopyAccountsFromGroupIDs:    req.CopyAccountsFromGroupIDs,
-		SubscriptionType:            req.SubscriptionType,
+		Name:                           req.Name,
+		Description:                    descriptionPtr,
+		Platform:                       req.Platform,
+		RateMultiplier:                 req.RateMultiplier,
+		IsExclusive:                    req.IsExclusive,
+		Status:                         req.Status,
+		SelfOperatedFundingMode:        mode,
+		DailyLimitUSD:                  req.DailyLimitUSD,
+		WeeklyLimitUSD:                 req.WeeklyLimitUSD,
+		MonthlyLimitUSD:                req.MonthlyLimitUSD,
+		AllowImageGeneration:           req.AllowImageGeneration,
+		AllowBatchImageGeneration:      req.AllowBatchImageGeneration,
+		ImageRateIndependent:           req.ImageRateIndependent,
+		ImageRateMultiplier:            req.ImageRateMultiplier,
+		ImagePrice1K:                   req.ImagePrice1K.Value,
+		ImagePrice1KSet:                req.ImagePrice1K.Set,
+		ImagePrice2K:                   req.ImagePrice2K.Value,
+		ImagePrice2KSet:                req.ImagePrice2K.Set,
+		ImagePrice4K:                   req.ImagePrice4K.Value,
+		ImagePrice4KSet:                req.ImagePrice4K.Set,
+		VideoPrice480P:                 req.VideoPrice480P.Value,
+		VideoPrice480PSet:              req.VideoPrice480P.Set,
+		VideoPrice720P:                 req.VideoPrice720P.Value,
+		VideoPrice720PSet:              req.VideoPrice720P.Set,
+		VideoPrice1080P:                req.VideoPrice1080P.Value,
+		VideoPrice1080PSet:             req.VideoPrice1080P.Set,
+		VideoModelPrices:               req.VideoModelPrices,
+		SupportedModelScopes:           req.SupportedModelScopes,
+		LongContextPricingEnabled:      req.LongContextPricingEnabled,
+		AutoPriorityByRateEnabled:      req.AutoPriorityByRateEnabled,
+		CrossProtocolConversionEnabled: req.CrossProtocolConversionEnabled,
+		AllowMessagesDispatch:          req.AllowMessagesDispatch,
+		SortOrder:                      req.SortOrder,
+		FallbackGroupID:                req.FallbackGroupID,
+		FallbackGroupIDOnInvalidReq:    req.FallbackGroupIDOnInvalidReq,
+		ModelRouting:                   req.ModelRouting,
+		CopyAccountsFromGroupIDs:       req.CopyAccountsFromGroupIDs,
+		SubscriptionType:               req.SubscriptionType,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.update", "group", strconv.FormatInt(grp.ID, 10), map[string]any{
-		"name":         grp.Name,
-		"status":       grp.Status,
-		"funding_mode": grp.SelfOperatedFundingMode,
+		"name":                              grp.Name,
+		"status":                            grp.Status,
+		"funding_mode":                      grp.SelfOperatedFundingMode,
+		"cross_protocol_conversion_enabled": grp.CrossProtocolConversionEnabled,
+		"allow_messages_dispatch":           grp.AllowMessagesDispatch,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
 }

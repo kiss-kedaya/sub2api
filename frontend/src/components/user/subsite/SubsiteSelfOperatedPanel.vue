@@ -650,6 +650,45 @@
           </p>
         </div>
 
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3">
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <span class="block text-sm font-medium text-default">
+                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel') }}
+              </span>
+              <span class="block text-xs leading-relaxed text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionHint') }}
+              </span>
+            </div>
+            <USwitch
+              v-model="groupForm.cross_protocol_conversion_enabled"
+              class="mt-0.5 shrink-0"
+              data-testid="self-operated-group-cross-protocol-switch"
+            />
+          </div>
+        </div>
+
+        <div
+          v-if="groupForm.platform === 'openai'"
+          class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3"
+        >
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <span class="block text-sm font-medium text-default">
+                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel') }}
+              </span>
+              <span class="block text-xs leading-relaxed text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchHint') }}
+              </span>
+            </div>
+            <USwitch
+              v-model="groupForm.allow_messages_dispatch"
+              class="mt-0.5 shrink-0"
+              data-testid="self-operated-group-allow-messages-dispatch-switch"
+            />
+          </div>
+        </div>
+
         <SubsiteGroupMediaPricingSection
           v-model="groupForm.media_pricing"
           :platform="groupForm.platform"
@@ -1144,6 +1183,8 @@ const groupForm = reactive({
   monthly_limit_usd: '',
   long_context_pricing_enabled: false,
   auto_priority_by_rate_enabled: false,
+  cross_protocol_conversion_enabled: false,
+  allow_messages_dispatch: false,
   media_pricing: createEmptyGroupMediaPricing(),
 })
 
@@ -1165,6 +1206,9 @@ const groupRateError = computed<string>(() => {
 watch(
   () => groupForm.platform,
   (nextPlatform) => {
+    if (nextPlatform !== 'openai') {
+      groupForm.allow_messages_dispatch = false
+    }
     if (!editingGroup.value && nextPlatform === 'grok') {
       groupForm.media_pricing = {
         ...groupForm.media_pricing,
@@ -1545,6 +1589,8 @@ function openCreateGroupDialog() {
   groupForm.monthly_limit_usd = ''
   groupForm.long_context_pricing_enabled = false
   groupForm.auto_priority_by_rate_enabled = false
+  groupForm.cross_protocol_conversion_enabled = false
+  groupForm.allow_messages_dispatch = false
   groupForm.media_pricing = createEmptyGroupMediaPricing('anthropic')
   groupDialogOpen.value = true
 }
@@ -1563,6 +1609,8 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
   groupForm.long_context_pricing_enabled = Boolean(group.long_context_pricing_enabled)
   groupForm.auto_priority_by_rate_enabled = Boolean(group.auto_priority_by_rate_enabled)
+  groupForm.cross_protocol_conversion_enabled = Boolean(group.cross_protocol_conversion_enabled)
+  groupForm.allow_messages_dispatch = Boolean(group.allow_messages_dispatch)
   groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
 }
@@ -1636,6 +1684,9 @@ async function handleSaveGroup() {
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
         long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
         auto_priority_by_rate_enabled: Boolean(groupForm.auto_priority_by_rate_enabled),
+        cross_protocol_conversion_enabled: Boolean(groupForm.cross_protocol_conversion_enabled),
+        allow_messages_dispatch:
+          groupForm.platform === 'openai' && Boolean(groupForm.allow_messages_dispatch),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.saveSuccess'))
@@ -1653,6 +1704,9 @@ async function handleSaveGroup() {
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
         long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
         auto_priority_by_rate_enabled: Boolean(groupForm.auto_priority_by_rate_enabled),
+        cross_protocol_conversion_enabled: Boolean(groupForm.cross_protocol_conversion_enabled),
+        allow_messages_dispatch:
+          groupForm.platform === 'openai' && Boolean(groupForm.allow_messages_dispatch),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))

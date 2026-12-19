@@ -2137,6 +2137,10 @@ export default {
       autoPriorityByRateLabel: 'Auto-reorder priority on rate changes',
       autoPriorityByRateHint: 'Disabled by default. When enabled, automatically reorders priorities (1..N, lowest rate first) whenever bound self-operated account rates change.',
       autoPriorityByRateSharedWarning: 'Note: If an account is shared across multiple self-operated groups, automatic reordering will also affect its scheduling priority in those groups.',
+      crossProtocolConversionLabel: 'Allow cross-protocol conversion',
+      crossProtocolConversionHint: 'Disabled by default. When enabled, allows Anthropic <-> OpenAI protocol family conversion; accounts with native endpoints still use native passthrough first, and conversion is only used as a fallback when no native endpoint exists. When disabled, cross-family requests return 400.',
+      allowMessagesDispatchLabel: 'Allow /v1/messages dispatch',
+      allowMessagesDispatchHint: 'Available for OpenAI platform groups only, disabled by default. When enabled, API keys in this group can dispatch requests through /v1/messages.',
       mediaPricing: {
         title: 'Image & Video Model Pricing (Optional)',
         subtitle: 'Leave blank for default; enter 0 for free',
