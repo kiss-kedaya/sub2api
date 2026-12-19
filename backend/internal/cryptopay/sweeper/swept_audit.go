@@ -1,6 +1,7 @@
 package sweeper
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // A swept record is a claim about the chain, not the chain itself. A block that
@@ -199,7 +201,8 @@ func (e *Executor) checkSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob
 		(receipt.Status != "0x1" && receipt.Status != "0x0") {
 		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched receipt")
 	}
-	if _, err := parseQuantity(receipt.BlockNumber); err != nil {
+	receiptBlock, err := parseQuantity(receipt.BlockNumber)
+	if err != nil {
 		return sweptStillConfirmed, "", err
 	}
 	if receipt.Status == "0x0" {
@@ -218,8 +221,101 @@ func (e *Executor) checkSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob
 	if !strings.EqualFold(header.Hash, receipt.BlockHash) {
 		return sweptRolledBack, "sweep block is no longer canonical", nil
 	}
+	nativeSpec := e.isNativeSweep(job.Chain, job.Token)
+	nativeToken := isNativeToken(job.Token)
+	if nativeSpec && nativeToken {
+		return checkNativeSwept(ctx, pool, job, receiptBlock, receipt.BlockHash)
+	}
+	if nativeSpec || nativeToken {
+		return sweptStillConfirmed, "", fmt.Errorf("native token configuration mismatch for sweep job %d", job.ID)
+	}
 	if !receiptCarriesSweep(receipt.Logs, job) {
 		return sweptRolledBack, "recorded transfer is missing from the canonical receipt", nil
+	}
+	return sweptStillConfirmed, "", nil
+}
+
+func isNonZeroHexAddress(addr string) bool {
+	return common.IsHexAddress(addr) && common.HexToAddress(addr) != (common.Address{})
+}
+
+func parseStrictHexUint256(quantity string) (*big.Int, error) {
+	if !strings.HasPrefix(quantity, "0x") && !strings.HasPrefix(quantity, "0X") {
+		return nil, fmt.Errorf("missing hex prefix")
+	}
+	hexPart := quantity[2:]
+	if len(hexPart) == 0 || len(hexPart) > 64 {
+		return nil, fmt.Errorf("hex quantity length out of range")
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return nil, fmt.Errorf("invalid hex character")
+		}
+	}
+	amount, ok := new(big.Int).SetString(hexPart, 16)
+	if !ok || amount.Sign() < 0 {
+		return nil, fmt.Errorf("invalid hex quantity")
+	}
+	return amount, nil
+}
+
+// checkNativeSwept verifies a canonical native-coin sweep via
+// eth_getTransactionByHash because native transfers do not emit ERC-20 Transfer logs.
+func checkNativeSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob, receiptBlock uint64, receiptBlockHash string) (sweptObservation, string, error) {
+	if job.RawAmount == nil || job.RawAmount.Sign() <= 0 {
+		return sweptStillConfirmed, "", fmt.Errorf("invalid immutable amount for native sweep job %d", job.ID)
+	}
+	if !isNonZeroHexAddress(job.Address) || !isNonZeroHexAddress(job.Destination) {
+		return sweptStillConfirmed, "", fmt.Errorf("invalid address in native sweep job %d", job.ID)
+	}
+	raw, err := pool.Call(ctx, "eth_getTransactionByHash", []any{job.SweepHash})
+	if err != nil {
+		return sweptStillConfirmed, "", err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return sweptMissingReceipt, "", nil
+	}
+	var tx struct {
+		Hash        string          `json:"hash"`
+		From        string          `json:"from"`
+		To          json.RawMessage `json:"to"`
+		Value       string          `json:"value"`
+		BlockNumber string          `json:"blockNumber"`
+		BlockHash   string          `json:"blockHash"`
+	}
+	if err := json.Unmarshal(trimmed, &tx); err != nil {
+		return sweptStillConfirmed, "", err
+	}
+	if !strings.EqualFold(tx.Hash, job.SweepHash) || len(tx.BlockHash) != 66 || tx.BlockNumber == "" {
+		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched native transaction")
+	}
+	txBlock, err := parseQuantity(tx.BlockNumber)
+	if err != nil {
+		return sweptStillConfirmed, "", err
+	}
+	if txBlock != receiptBlock || !strings.EqualFold(tx.BlockHash, receiptBlockHash) {
+		return sweptStillConfirmed, "", fmt.Errorf("native transaction and receipt disagree on canonical block")
+	}
+	if !common.IsHexAddress(tx.From) {
+		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched native transaction sender")
+	}
+	rawTo := bytes.TrimSpace(tx.To)
+	if len(rawTo) == 0 || bytes.Equal(rawTo, []byte("null")) {
+		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched native transaction recipient")
+	}
+	var txTo string
+	if err := json.Unmarshal(rawTo, &txTo); err != nil || !common.IsHexAddress(txTo) {
+		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched native transaction recipient")
+	}
+	amount, err := parseStrictHexUint256(tx.Value)
+	if err != nil {
+		return sweptStillConfirmed, "", fmt.Errorf("incomplete or mismatched native transaction value: %w", err)
+	}
+	if !strings.EqualFold(tx.From, job.Address) || !strings.EqualFold(txTo, job.Destination) || amount.Cmp(job.RawAmount) != 0 {
+		return sweptRolledBack, "recorded native transfer does not match the canonical transaction", nil
 	}
 	return sweptStillConfirmed, "", nil
 }
@@ -253,7 +349,8 @@ func padAddressTopic(address string) string {
 }
 
 func parseQuantity(quantity string) (uint64, error) {
-	return strconv.ParseUint(strings.TrimPrefix(quantity, "0x"), 16, 64)
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(quantity, "0x"), "0X")
+	return strconv.ParseUint(trimmed, 16, 64)
 }
 
 func (e *Executor) markSweptRolledBack(ctx context.Context, jobID int64, reason string) (bool, error) {

@@ -47,40 +47,44 @@ func (w *fixtureWallet) SignEVM(ctx context.Context, req EVMSignRequest) (string
 // Every RPC and signing request goes through this local HTTP server. Keys
 // are deterministic test fixtures, never a vault or a real-chain account.
 type localChain struct {
-	mu           sync.Mutex
-	child, hot   *ecdsa.PrivateKey
-	address      string
-	payer        string
-	live         int64
-	native       int64
-	mined        bool
-	head         uint64
-	finalHeight  uint64 // 0 keeps the fixture's finality tag at the head
-	finalityErr  bool   // answers finality tags with an RPC error
-	finalityNull bool   // answers finality tags with JSON null
-	receiptLogs  []any
-	status       string
-	canonical    string
-	sendUnknown  bool
-	receiptError bool
-	callError    bool // answers eth_call (the token balance read) with HTTP 503
-	wrongAmount  bool
-	txs          map[string]bool
-	blocks       map[string]uint64
-	raws         []string
-	signs        []EVMSignRequest
-	nonceReads   []string
-	receiptReads int
-	chainID      string
-	gasPrice     string
-	payerNonce   string // hex; overrides the gas payer's transaction count when set
-	payerPending string // hex; overrides the gas payer's pending nonce when set
-	payerNative  int64  // native balance of the gas payer; independent of child gas
-	childNonce   string // hex; overrides the child address's latest (mined) nonce
-	childPending string // hex; overrides the child address's pending nonce
-	sendError    string // when set, eth_sendRawTransaction answers with this JSON-RPC error text
-	beforeSign   func()
-	beforeSend   func()
+	mu            sync.Mutex
+	child, hot    *ecdsa.PrivateKey
+	address       string
+	payer         string
+	live          int64
+	native        int64
+	mined         bool
+	head          uint64
+	finalHeight   uint64 // 0 keeps the fixture's finality tag at the head
+	finalityErr   bool   // answers finality tags with an RPC error
+	finalityNull  bool   // answers finality tags with JSON null
+	receiptLogs   []any
+	status        string
+	canonical     string
+	sendUnknown   bool
+	receiptError  bool
+	callError     bool // answers eth_call (the token balance read) with HTTP 503
+	wrongAmount   bool
+	txs           map[string]bool
+	txDetails     map[string]map[string]any
+	txLookupErr   bool
+	txLookupRaw   string
+	txLookupReads int
+	blocks        map[string]uint64
+	raws          []string
+	signs         []EVMSignRequest
+	nonceReads    []string
+	receiptReads  int
+	chainID       string
+	gasPrice      string
+	payerNonce    string // hex; overrides the gas payer's transaction count when set
+	payerPending  string // hex; overrides the gas payer's pending nonce when set
+	payerNative   int64  // native balance of the gas payer; independent of child gas
+	childNonce    string // hex; overrides the child address's latest (mined) nonce
+	childPending  string // hex; overrides the child address's pending nonce
+	sendError     string // when set, eth_sendRawTransaction answers with this JSON-RPC error text
+	beforeSign    func()
+	beforeSend    func()
 }
 
 func (c *localChain) signed(req EVMSignRequest) string {
@@ -197,8 +201,19 @@ func (c *localChain) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "eth_getTransactionByHash":
+		c.txLookupReads++
+		if c.txLookupErr {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if c.txLookupRaw != "" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":` + c.txLookupRaw + `}`))
+			return
+		}
 		hash := param(0)
-		if c.txs[hash] {
+		if detail, ok := c.txDetails[hash]; ok {
+			result = detail
+		} else if c.txs[hash] {
 			result = map[string]string{"hash": hash}
 		}
 	case "eth_sendRawTransaction":
