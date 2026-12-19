@@ -568,6 +568,7 @@ func invalidateUpstreamAffinityWithHealthForContext(ctx context.Context, c *gin.
 	// most; they must not evict another session's healthy sticky binding or write
 	// a group+user failure record that suppresses the account for 60 seconds.
 	requestScopedFailover := hasUpstreamErr && upstreamErr != nil &&
+		!upstreamErr.RequestScopedTransient &&
 		(upstreamErr.Scope == GatewayFailureScopeRequest ||
 			upstreamErr.Stage == GatewayFailureStageRequestCompatibility)
 	requestScopedClientError := !hasUpstreamErr && isOpsRequestScopedErrorForCurrentTurn(c)

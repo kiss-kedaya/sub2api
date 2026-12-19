@@ -925,7 +925,19 @@ func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstre
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
 
+func isOpenAIAccountScopedRejection(statusCode int, upstreamMessage string, body []byte) bool {
+	return isOpenAIStrongSessionRequiredError(body) ||
+		isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMessage, body) ||
+		isUpstreamBillingAccountFrozen(body) ||
+		isUpstreamUsageLimitExhausted(body) ||
+		openAIStreamCredentialAuthFailure(body)
+}
+
 func isOpenAIModelMissingFailure(statusCode int, responseBody []byte) bool {
+	if IsUpstreamFinancialError(statusCode, responseBody) ||
+		isOpenAIAccountScopedRejection(statusCode, "", responseBody) {
+		return false
+	}
 	if isUpstreamModelNotFoundError(statusCode, responseBody) || isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
 		return true
 	}

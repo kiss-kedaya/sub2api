@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -326,6 +327,318 @@ func TestOpenAIAlphaSearchRequestScopedGenericFailover(t *testing.T) {
 		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
 		"model not found",
 	))
+	for _, tc := range []struct {
+		name string
+		body string
+		msg  string
+	}{
+		{name: "billing frozen", body: `{"error":{"code":"billing","ref_code":400901,"message":"计费账户已被冻结"}}`, msg: "计费账户已被冻结"},
+		{name: "usage limit exhausted", body: `{"error":{"ref_code":400001,"message":"已达到使用限制或余额不足"}}`, msg: "已达到使用限制或余额不足"},
+		{name: "insufficient quota", body: `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}`, msg: "quota exhausted"},
+		{name: "credential auth failure", body: `{"error":{"code":"invalid_api_key","message":"bad key"}}`, msg: "bad key"},
+		{name: "transient overload", body: `{"error":{"code":"server_is_overloaded","message":"server is overloaded"}}`, msg: "server is overloaded"},
+		{name: "access state", body: `{"error":{"code":"deactivated_workspace","message":"workspace deactivated"}}`, msg: "workspace deactivated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.False(t, isOpenAIAlphaSearchRequestScopedGenericFailover(
+				account, http.StatusBadRequest, nil, []byte(tc.body), tc.msg,
+			))
+		})
+	}
+}
+
+func TestForwardAlphaSearchViaResponsesWebSearch_RouteNotFoundStaysAccountScoped(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name              string
+		body              string
+		contentType       string
+		wantRequestScoped bool
+	}{
+		{
+			name:              "nginx HTML 404 stays account-scoped",
+			body:              `<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>`,
+			contentType:       "text/html",
+			wantRequestScoped: false,
+		},
+		{
+			name:              "JSON model_not_found 404 stays request-scoped",
+			body:              `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"model not found"}}`,
+			contentType:       "application/json",
+			wantRequestScoped: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &httpUpstreamRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{tc.contentType}},
+					Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+				},
+			}
+			cfg := &config.Config{}
+			cfg.Security.URLAllowlist.Enabled = false
+			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream, accountRepo: &mockAccountRepoForPlatform{}}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", nil)
+			account := &Account{
+				ID:          412,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "fixture-key", "base_url": "https://api.openai.com"},
+			}
+			alphaBody := []byte(`{"id":"search-route","model":"gpt-5.4","commands":{"search_query":[{"q":"test"}]}}`)
+			_, err := svc.forwardAlphaSearchViaResponsesWebSearch(
+				c.Request.Context(), c, account, alphaBody, "fixture-key", "", "gpt-5.4", "gpt-5.4",
+			)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			if tc.wantRequestScoped {
+				require.Equal(t, GatewayFailureScopeRequest, failoverErr.Scope)
+				require.Equal(t, GatewayFailureStageRequestCompatibility, failoverErr.Stage)
+			} else {
+				require.NotEqual(t, GatewayFailureScopeRequest, failoverErr.Scope)
+				require.NotEqual(t, GatewayFailureStageRequestCompatibility, failoverErr.Stage)
+			}
+		})
+	}
+}
+
+func TestTransientRequestScopedFailoverStillInvalidatesAffinity(t *testing.T) {
+	t.Run("transient 502 invalid json, 502 agent task unavailable, and 503 body budget still invalidate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  *UpstreamFailoverError
+		}{
+			{
+				name: "502 parse response invalid json response",
+				err: &UpstreamFailoverError{
+					StatusCode:             http.StatusBadGateway,
+					ResponseBody:           []byte(`{"error":{"type":"upstream_error","message":"parse response: invalid json response"}}`),
+					RequestScopedTransient: true,
+					Scope:                  GatewayFailureScopeRequest,
+				},
+			},
+			{
+				name: "502 agent_task_unavailable",
+				err: &UpstreamFailoverError{
+					StatusCode:             http.StatusBadGateway,
+					ResponseBody:           []byte(`{"error":{"type":"upstream_error","message":"upstream response incomplete: agent_task_unavailable"}}`),
+					RequestScopedTransient: true,
+					Scope:                  GatewayFailureScopeRequest,
+				},
+			},
+			{
+				name: "503 upstream request body budget exhausted",
+				err: newOpenAIUpstreamFailoverError(
+					http.StatusServiceUnavailable,
+					nil,
+					[]byte(upstreamBodyBudgetBody),
+					"Request body buffering capacity is exhausted; retry later",
+					false,
+				),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.True(t, tc.err.RequestScopedTransient)
+				require.Equal(t, GatewayFailureScopeRequest, tc.err.Scope)
+				gid := int64(31)
+				cache := &failedAffinityCacheStub{}
+				svc := &OpenAIGatewayService{cache: cache}
+				ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(81)))
+
+				svc.InvalidateUpstreamAffinity(ctx, nil, &gid, "sess-transient-fail", &Account{ID: 511, Platform: PlatformOpenAI}, tc.err)
+
+				require.Len(t, cache.calls, 1, "transient request-scoped failures must still evict sticky binding and write upstream_failed_user")
+				require.Equal(t, int64(81), cache.calls[0].userID)
+				require.Equal(t, int64(511), cache.calls[0].accountID)
+				state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+				require.True(t, ok)
+				require.Contains(t, state.failed, int64(511))
+				require.NotContains(t, requestScopedFailedAccounts(ctx), int64(511))
+			})
+		}
+	})
+
+	t.Run("non-transient global IP blacklist refusal still preserves affinity", func(t *testing.T) {
+		gid := int64(32)
+		cache := &failedAffinityCacheStub{}
+		svc := &OpenAIGatewayService{cache: cache}
+		ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(82)))
+		err := newGlobalIPBlacklistFailoverError(
+			http.StatusForbidden,
+			nil,
+			[]byte(`{"error":{"message":"blocked by global ip blacklist"}}`),
+		)
+		require.False(t, err.RequestScopedTransient)
+		require.Equal(t, GatewayFailureScopeRequest, err.Scope)
+
+		svc.InvalidateUpstreamAffinity(ctx, nil, &gid, "sess-ip-blacklist", &Account{ID: 512, Platform: PlatformGrok}, err)
+
+		require.Empty(t, cache.calls)
+		require.Contains(t, requestScopedFailedAccounts(ctx), int64(512))
+	})
+}
+
+func TestOpenAIModelMissingFailureRejectsAccountScopedAndFinancialErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "deactivated_workspace plus model not found",
+			body: `{"error":{"code":"deactivated_workspace","message":"workspace deactivated: model not found"}}`,
+		},
+		{
+			name: "strong_session plus model not found",
+			body: `{"error":{"code":"daybreak_red_strong_session_required","message":"model not found"}}`,
+		},
+		{
+			name: "insufficient_quota plus model not found",
+			body: `{"error":{"code":"insufficient_quota","message":"model not found"}}`,
+		},
+		{
+			name: "billing frozen plus model not found",
+			body: `{"error":{"code":"billing","ref_code":400901,"message":"计费账户已被冻结 model not found"}}`,
+		},
+		{
+			name: "usage limit exhausted plus model not found",
+			body: `{"error":{"ref_code":400001,"message":"已达到使用限制或余额不足 model not found"}}`,
+		},
+		{
+			name: "invalid_api_key plus model not found",
+			body: `{"error":{"code":"invalid_api_key","message":"model not found"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.False(t, isOpenAIModelMissingFailure(http.StatusNotFound, []byte(tc.body)))
+			for _, compat := range []bool{false, true} {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				rules := &ErrorPassthroughService{}
+				rules.setLocalCache([]*model.ErrorPassthroughRule{{
+					ID:              1,
+					Enabled:         true,
+					ErrorCodes:      []int{http.StatusNotFound},
+					Keywords:        []string{"model not found"},
+					MatchMode:       model.MatchModeAll,
+					PassthroughCode: true,
+					PassthroughBody: true,
+				}})
+				BindErrorPassthroughService(c, rules)
+				account := &Account{ID: 141, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+				resp := &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+				}
+				svc := &OpenAIGatewayService{cfg: &config.Config{}}
+				var err error
+				if compat {
+					_, err = svc.handleCompatErrorResponse(resp, c, account, writeChatCompletionsError)
+				} else {
+					_, err = svc.handleErrorResponse(context.Background(), resp, c, account, nil)
+				}
+				require.Error(t, err)
+				require.False(t, isOpsRequestScopedErrorForCurrentTurn(c), "compat=%v must not mark account/financial 404 as request-scoped", compat)
+			}
+		})
+	}
+}
+
+func TestOpenAICopilotPassthroughAccountScoped400NotRequestScoped(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID:       611,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Extra:    map[string]any{"openai_copilot_sdk": true},
+	}
+	require.True(t, account.IsCopilotSDKEnabled())
+	require.False(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusBadRequest, []byte(`{"error":{"code":"deactivated_workspace","message":"workspace deactivated"}}`)))
+
+	for _, tc := range []struct {
+		name              string
+		body              string
+		wantRequestScoped bool
+	}{
+		{name: "billing frozen", body: `{"error":{"code":"billing","ref_code":400901,"message":"计费账户已被冻结"}}`},
+		{name: "deactivated workspace", body: `{"error":{"code":"deactivated_workspace","message":"workspace deactivated"}}`},
+		{name: "usage limit exhausted", body: `{"error":{"ref_code":400001,"message":"已达到使用限制或余额不足"}}`},
+		{name: "invalid api key", body: `{"error":{"code":"invalid_api_key","message":"bad api key"}}`},
+		{name: "strong session required", body: `{"error":{"code":"daybreak_red_strong_session_required","message":"strong session required"}}`},
+		{name: "ordinary invalid param stays request-scoped", body: `{"error":{"type":"invalid_request_error","message":"temperature out of range"}}`, wantRequestScoped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			_, _ = svc.handleErrorResponsePassthrough(c.Request.Context(), resp, c, account, []byte(`{"model":"auto","input":"hi"}`), []byte(tc.body))
+			require.Equal(t, tc.wantRequestScoped, isOpsRequestScopedErrorForCurrentTurn(c))
+		})
+	}
+}
+
+func TestBindStickySessionUnlessReboundPreservesRequestScopedFailedBinding(t *testing.T) {
+	gid := int64(78)
+
+	t.Run("strips request-scoped failed accounts from replaceable list", func(t *testing.T) {
+		cache := &casTestGatewayCache{}
+		cache.sessionBindings = map[string]int64{"openai:sess-ws-cas": 101}
+		svc := &OpenAIGatewayService{cache: cache}
+
+		ctx := withUpstreamAttempts(context.Background())
+		recordRequestScopedFailedAccount(ctx, &Account{ID: 101})
+		require.NoError(t, svc.BindStickySessionUnlessRebound(ctx, &gid, "sess-ws-cas", 202, []int64{101, 202}))
+		require.Equal(t, int64(101), cache.sessionBindings["openai:sess-ws-cas"])
+
+		cache.sessionBindings["openai:sess-ws-cas"] = 202
+		require.NoError(t, svc.BindStickySessionUnlessRebound(ctx, &gid, "sess-ws-cas", 303, []int64{101, 202}))
+		require.Equal(t, int64(303), cache.sessionBindings["openai:sess-ws-cas"])
+	})
+
+	t.Run("concurrent gated and ungated binds preserve request-scoped binding without races", func(t *testing.T) {
+		cache := &casTestGatewayCache{}
+		cache.sessionBindings = map[string]int64{"openai:sess-race": 101}
+		svc := &OpenAIGatewayService{cache: cache}
+
+		ungatedCtx := withUpstreamAttempts(context.Background())
+		recordRequestScopedFailedAccount(ungatedCtx, &Account{ID: 101})
+		gatedCtx := context.WithValue(ungatedCtx, openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: gid, platform: PlatformOpenAI, threshold: 1.0})
+
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			id := int64(200 + i)
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				_ = svc.BindStickySessionUnlessRebound(ungatedCtx, &gid, "sess-race", id, []int64{101})
+			}()
+			go func() {
+				defer wg.Done()
+				_ = svc.BindStickySessionAfterProfitAdmission(ungatedCtx, &gid, "sess-race", id)
+			}()
+			go func() {
+				defer wg.Done()
+				_ = svc.BindStickySessionAfterProfitAdmission(gatedCtx, &gid, "sess-race", id)
+			}()
+		}
+		wg.Wait()
+
+		cache.mu.Lock()
+		bound := cache.sessionBindings["openai:sess-race"]
+		cache.mu.Unlock()
+		require.Equal(t, int64(101), bound)
+	})
 }
 
 func TestBindStickySessionDuringSelectionPreservesRequestScopedFailedBinding(t *testing.T) {

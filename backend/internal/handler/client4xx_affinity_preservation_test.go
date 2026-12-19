@@ -337,9 +337,13 @@ func newClient4xxOpenAIFixtureWithRepo(t *testing.T, upstream service.HTTPUpstre
 	if stub, ok := accountRepo.(*client4xxAccountRepoStub); ok {
 		stub.accounts = map[int64]*service.Account{acc1.ID: acc1, acc2.ID: acc2}
 	}
+	var rateLimitSvc *service.RateLimitService
+	if accountRepo != nil {
+		rateLimitSvc = service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
+	}
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo, nil, nil, nil, nil, nil, cache, cfg, snapshot, concurrencySvc,
-		service.NewBillingService(cfg, nil), nil, billingCache,
+		service.NewBillingService(cfg, nil), rateLimitSvc, billingCache,
 		upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
 	handler := NewOpenAIGatewayHandler(
@@ -620,7 +624,8 @@ func TestOpenAIResponses_ModelNotFoundRetryPreservesMainSessionBinding(t *testin
 					return client4xxScriptedResponse{status: http.StatusOK, body: client4xxResponsesOKResponse()}
 				},
 			}
-			h, cache, slotCache, key, groupID := newClient4xxManagedOpenAIFixture(t, upstream, map[string]any{
+			accountRepo := &client4xxAccountRepoStub{}
+			h, cache, slotCache, key, groupID := newClient4xxOpenAIFixtureWithRepo(t, upstream, accountRepo, map[string]any{
 				"openai_responses_supported": true,
 			})
 			mainSessionKey := client4xxSessionBindingKey(t, h, mainSessionID)
@@ -655,6 +660,12 @@ func TestOpenAIResponses_ModelNotFoundRetryPreservesMainSessionBinding(t *testin
 			require.Empty(t, cache.failedForUser(groupID, key.UserID), "model_not_found must not write upstream_failed_user")
 			require.Equal(t, int64(1001), cache.binding(groupID, mainSessionKey),
 				"main session binding must stay on healthy account A")
+			rateLimits := accountRepo.modelRateLimitCalls()
+			require.NotEmpty(t, rateLimits, "model_not_found must persist per-(account, model) cooldown")
+			for _, rl := range rateLimits {
+				require.Equal(t, int64(1001), rl.accountID)
+				require.Equal(t, "gpt-other-model", rl.scope)
+			}
 
 			// Main model M must stay on A instead of being kicked to B by the 60-second failed record.
 			recMainAgain := serveWithAuthKey(
@@ -732,6 +743,22 @@ func TestOpenAIAlphaSearch_RequestScoped400PreservesMainSessionBinding(t *testin
 			require.Equal(t, int64(1001), cache.binding(groupID, mainSessionKey),
 				"healthy main session binding must stay on A")
 
+			// Second Alpha Search without capability cache still hits A first and retries B,
+			// while keeping the healthy main session binding on A with no upstream_failed_user entry.
+			recSearch2 := serveWithAuthKey(
+				http.MethodPost,
+				"/v1/alpha/search",
+				searchBody,
+				key,
+				map[string]string{"session_id": tc.sessionID},
+				h.AlphaSearch,
+			)
+			require.Equal(t, http.StatusOK, recSearch2.Code)
+			require.Contains(t, recSearch2.Body.String(), "search ok")
+			require.Zero(t, cache.invalidationCount())
+			require.Empty(t, cache.failedForUser(groupID, key.UserID))
+			require.Equal(t, int64(1001), cache.binding(groupID, mainSessionKey))
+
 			// Main Responses request must remain on A.
 			recMainAgain := serveWithAuthKey(
 				http.MethodPost,
@@ -742,7 +769,63 @@ func TestOpenAIAlphaSearch_RequestScoped400PreservesMainSessionBinding(t *testin
 				h.Responses,
 			)
 			require.Equal(t, http.StatusOK, recMainAgain.Code)
-			require.Equal(t, []int64{1001, 1001, 1002, 1001}, upstream.recordedAccounts())
+			require.Equal(t, []int64{1001, 1001, 1002, 1001, 1002, 1001}, upstream.recordedAccounts())
+			require.Equal(t, slotCache.accountAcquired.Load(), slotCache.accountReleased.Load())
+		})
+	}
+}
+
+func TestOpenAIAlphaSearch_AccountScoped400InvalidatesAffinity(t *testing.T) {
+	mainSessionID := "55555555-5555-4555-8555-555555555555"
+	searchBody := `{"id":"search-acct-fail","model":"gpt-5.4","commands":{"search_query":[{"q":"test"}]}}`
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "billing_frozen", body: `{"error":{"code":"billing","ref_code":400901,"message":"计费账户已被冻结"}}`},
+		{name: "usage_limit_exhausted", body: `{"error":{"ref_code":400001,"message":"已达到使用限制或余额不足"}}`},
+		{name: "invalid_api_key", body: `{"error":{"code":"invalid_api_key","message":"bad key"}}`},
+		{name: "server_is_overloaded", body: `{"error":{"code":"server_is_overloaded","message":"server is overloaded"}}`},
+		{name: "strong_session_required", body: `{"error":{"code":"daybreak_red_strong_session_required","message":"strong session required"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &client4xxScriptedHTTPUpstream{
+				respond: func(req *http.Request, _ []byte, accountID int64) client4xxScriptedResponse {
+					if req != nil && strings.Contains(req.URL.Path, "/alpha/search") && accountID == 1001 {
+						return client4xxScriptedResponse{status: http.StatusBadRequest, body: tc.body}
+					}
+					if req != nil && strings.Contains(req.URL.Path, "/alpha/search") {
+						return client4xxScriptedResponse{status: http.StatusOK, body: `{"output":"search ok"}`}
+					}
+					return client4xxScriptedResponse{status: http.StatusOK, body: client4xxResponsesOKResponse()}
+				},
+			}
+			h, cache, slotCache, key, groupID := newClient4xxOpenAIFixture(t, upstream)
+			mainSessionKey := client4xxSessionBindingKey(t, h, mainSessionID)
+
+			recMain := serveWithAuthKey(
+				http.MethodPost,
+				"/v1/responses",
+				`{"model":"gpt-5.4","stream":false,"input":"main turn"}`,
+				key,
+				map[string]string{"session_id": mainSessionID},
+				h.Responses,
+			)
+			require.Equal(t, http.StatusOK, recMain.Code)
+			require.Equal(t, int64(1001), cache.binding(groupID, mainSessionKey))
+
+			recSearch := serveWithAuthKey(
+				http.MethodPost,
+				"/v1/alpha/search",
+				searchBody,
+				key,
+				map[string]string{"session_id": mainSessionID},
+				h.AlphaSearch,
+			)
+			require.Equal(t, http.StatusOK, recSearch.Code, recSearch.Body.String())
+			require.Greater(t, cache.invalidationCount(), 0, "account-scoped Alpha Search 400 must invalidate affinity")
+			require.Contains(t, cache.failedForUser(groupID, key.UserID), int64(1001))
 			require.Equal(t, slotCache.accountAcquired.Load(), slotCache.accountReleased.Load())
 		})
 	}
@@ -913,9 +996,17 @@ func TestGatewayMessages_GeminiOpenAIAndAnthropicAffinityGuard(t *testing.T) {
 	})
 }
 
+type client4xxModelRateLimitCall struct {
+	accountID int64
+	scope     string
+	reason    string
+}
+
 type client4xxAccountRepoStub struct {
 	service.AccountRepository
-	accounts map[int64]*service.Account
+	mu              sync.Mutex
+	accounts        map[int64]*service.Account
+	modelRateLimits []client4xxModelRateLimitCall
 }
 
 func (r *client4xxAccountRepoStub) GetByID(_ context.Context, id int64) (*service.Account, error) {
@@ -932,6 +1023,27 @@ func (r *client4xxAccountRepoStub) SetError(context.Context, int64, string) erro
 
 func (r *client4xxAccountRepoStub) SetTempUnschedulable(context.Context, int64, time.Time, string) error {
 	return nil
+}
+
+func (r *client4xxAccountRepoStub) SetModelRateLimit(_ context.Context, id int64, scope string, _ time.Time, reason ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
+	r.modelRateLimits = append(r.modelRateLimits, client4xxModelRateLimitCall{
+		accountID: id,
+		scope:     scope,
+		reason:    why,
+	})
+	return nil
+}
+
+func (r *client4xxAccountRepoStub) modelRateLimitCalls() []client4xxModelRateLimitCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]client4xxModelRateLimitCall(nil), r.modelRateLimits...)
 }
 
 func TestGeminiV1BetaModels_Client4xxPreservesAffinityAndUserPool(t *testing.T) {

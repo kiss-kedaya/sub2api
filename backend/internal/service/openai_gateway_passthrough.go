@@ -1617,11 +1617,12 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
-	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) &&
-		!isOpenAIStrongSessionRequiredError(body)
-	modelUnavailable := isUpstreamModelNotFoundError(resp.StatusCode, body) ||
-		isOpenAICodexPlanGatedModelError(resp.StatusCode, body) ||
-		ClassifyUpstreamFailure(resp.StatusCode, resp.Header, body, nil).Kind == UpstreamFailureModelMissing
+	accountScopedRejection := isOpenAIAccountScopedRejection(resp.StatusCode, upstreamMsg, body)
+	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !accountScopedRejection
+	modelUnavailable := !accountScopedRejection &&
+		(isUpstreamModelNotFoundError(resp.StatusCode, body) ||
+			isOpenAICodexPlanGatedModelError(resp.StatusCode, body) ||
+			ClassifyUpstreamFailure(resp.StatusCode, resp.Header, body, nil).Kind == UpstreamFailureModelMissing)
 	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
 	// 刚被限流的账号。cyber 例外：不冷却账号。
 	if !cyberHit {

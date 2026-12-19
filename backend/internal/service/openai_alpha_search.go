@@ -159,10 +159,23 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	// 等）保持原有副作用；其余会被直接透传的 400（以及 SIWC 搜索未完成的 424），
 	// 除 cyber_policy 与上下文窗口超限这类请求级错误外，直接换号，不重试同一账号，
 	// 也不把这次失败计入账号健康；耗尽时仍透传最后一次上游响应。
-	if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) ||
-		(account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
-			!isOpenAIAlphaSearchRequestScoped400(sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody))), respBody)) {
+	if isOpenAISIWCSearchIncompleteError(resp.StatusCode, respBody) {
 		return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
+	}
+	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest {
+		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+		if !isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody) {
+			if isOpenAIAlphaSearchRequestScopedGenericFailover(account, resp.StatusCode, resp.Header, respBody, upstreamMessage) {
+				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
+			}
+			return nil, &UpstreamFailoverError{
+				StatusCode:             resp.StatusCode,
+				ResponseBody:           respBody,
+				ResponseHeaders:        resp.Header.Clone(),
+				NextAccountAction:      NextAccountRetry,
+				RetryableOnSameAccount: false,
+			}
+		}
 	}
 
 	if !account.IsShadow() {
@@ -278,7 +291,8 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 				return nil, newOpenAIAlphaSearchRejectedFailoverError(resp, respBody)
 			}
 			failoverErr := &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
-			if isOpenAIAlphaSearchRequestScopedGenericFailover(account, resp.StatusCode, resp.Header, respBody, upstreamMessage) {
+			if !isUpstreamRouteNotFound(resp.StatusCode, respBody) &&
+				isOpenAIAlphaSearchRequestScopedGenericFailover(account, resp.StatusCode, resp.Header, respBody, upstreamMessage) {
 				failoverErr.Stage = GatewayFailureStageRequestCompatibility
 				failoverErr.Scope = GatewayFailureScopeRequest
 			}
@@ -649,10 +663,12 @@ func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []
 
 // isOpenAIAlphaSearchRequestScopedGenericFailover reports whether a generic
 // Alpha Search failover error describes this request/endpoint/model rather
-// than an account-level credential or outage. Structured strong-session
-// rejections stay account-scoped so the normal failover/cooldown path runs.
+// than an account-level credential, financial, overload, or outage failure.
+// Account-scoped rejections stay account-scoped so the normal failover/cooldown path runs.
 func isOpenAIAlphaSearchRequestScopedGenericFailover(account *Account, statusCode int, header http.Header, responseBody []byte, upstreamMessage string) bool {
-	if isOpenAIStrongSessionRequiredError(responseBody) {
+	if IsUpstreamFinancialError(statusCode, responseBody) ||
+		isOpenAIAccountScopedRejection(statusCode, upstreamMessage, responseBody) ||
+		isOpenAITransientProcessingError(statusCode, upstreamMessage, responseBody) {
 		return false
 	}
 	return isOpenAIAlphaSearchEndpointUnsupported(account, statusCode) ||
