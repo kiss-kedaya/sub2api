@@ -1515,14 +1515,29 @@
           />
         </UFormField>
         <UFormField :label="t('admin.subsites.createDialog.rebateModeLabel')">
-          <Select v-model="createForm.rebate_mode" :options="rebateModeOptions" :searchable="false" />
+          <Select
+            v-model="createForm.rebate_mode"
+            :options="rebateModeOptions"
+            :searchable="false"
+            data-testid="create-subsite-rebate-mode-select"
+            @update:model-value="createRebateModeDirty = true"
+          />
         </UFormField>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('admin.subsites.createDialog.maxMarkupLabel')" required>
             <UInput v-model.number="createForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" />
           </UFormField>
           <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
-            <UInput v-model.number="createForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="create-subsite-freeze-days-input" />
+            <UInput
+              v-model.number="createForm.commission_freeze_days"
+              type="number"
+              min="0"
+              max="365"
+              step="1"
+              class="w-full"
+              data-testid="create-subsite-freeze-days-input"
+              @update:model-value="createFreezeDaysDirty = true"
+            />
           </UFormField>
         </div>
       </form>
@@ -2590,6 +2605,9 @@ const defaultRebateModeInConfig = ref(false)
 const defaultRebateModeDirty = ref(false)
 const defaultFreezeDaysInConfig = ref(false)
 const defaultFreezeDaysDirty = ref(false)
+const createRebateModeDirty = ref(false)
+const createFreezeDaysDirty = ref(false)
+let subsiteConfigLoadSeq = 0
 
 const selfApplyForm = reactive({
   self_apply_enabled: true,
@@ -2601,7 +2619,8 @@ const selfApplyForm = reactive({
   default_commission_freeze_days: '7',
 })
 
-function syncSelfApplyState(cfg: AdminSubsiteConfig) {
+function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDefaults?: boolean }) {
+  const preserveDirtyDefaults = Boolean(options?.preserveDirtyDefaults)
   const enabled = typeof cfg.self_apply_enabled === 'boolean' ? cfg.self_apply_enabled : true
   const autoApprove = typeof cfg.auto_approve === 'boolean' ? cfg.auto_approve : true
   const minRecharged = typeof cfg.min_total_recharged === 'number' && Number.isFinite(cfg.min_total_recharged)
@@ -2624,9 +2643,13 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
   minWithdrawalInConfig.value = hasMinWithdrawal
   minWithdrawalDirty.value = false
   defaultRebateModeInConfig.value = hasDefaultRebateMode
-  defaultRebateModeDirty.value = false
+  if (!preserveDirtyDefaults) {
+    defaultRebateModeDirty.value = false
+  }
   defaultFreezeDaysInConfig.value = hasDefaultFreezeDays
-  defaultFreezeDaysDirty.value = false
+  if (!preserveDirtyDefaults) {
+    defaultFreezeDaysDirty.value = false
+  }
   cnameConfig.self_apply_enabled = enabled
   cnameConfig.auto_approve = autoApprove
   cnameConfig.min_total_recharged = minRecharged
@@ -2639,8 +2662,12 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
   selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
-  selfApplyForm.default_rebate_mode = defaultRebateMode
-  selfApplyForm.default_commission_freeze_days = String(defaultFreezeDays)
+  if (!preserveDirtyDefaults || !defaultRebateModeDirty.value) {
+    selfApplyForm.default_rebate_mode = defaultRebateMode
+  }
+  if (!preserveDirtyDefaults || !defaultFreezeDaysDirty.value) {
+    selfApplyForm.default_commission_freeze_days = String(defaultFreezeDays)
+  }
 }
 
 function syncWildcardConfigState(cfg: AdminSubsiteConfig) {
@@ -2699,8 +2726,10 @@ async function handleSaveWildcardConfig() {
 }
 
 async function loadSubsiteConfig() {
+  const seq = ++subsiteConfigLoadSeq
   try {
     const cfg = await subsitesAPI.getConfig()
+    if (seq !== subsiteConfigLoadSeq) return
     cnameConfig.cname_target = cfg.cname_target || ''
     cnameConfig.db_cname_target = cfg.db_cname_target || ''
     cnameConfig.env_cname_target = cfg.env_cname_target || ''
@@ -2709,10 +2738,28 @@ async function loadSubsiteConfig() {
     cnameConfig.edge_secret_configured =
       typeof cfg.edge_secret_configured === 'boolean' ? cfg.edge_secret_configured : undefined
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
-    syncSelfApplyState(cfg)
+    syncSelfApplyState(cfg, { preserveDirtyDefaults: true })
     syncWildcardConfigState(cfg)
+    if (createDialogOpen.value) {
+      if (!createRebateModeDirty.value) {
+        createForm.rebate_mode =
+          cnameConfig.default_rebate_mode === 'spread_only' || cnameConfig.default_rebate_mode === 'hybrid'
+            ? cnameConfig.default_rebate_mode
+            : 'hybrid'
+      }
+      if (!createFreezeDaysDirty.value) {
+        createForm.commission_freeze_days =
+          typeof cnameConfig.default_commission_freeze_days === 'number' &&
+          Number.isInteger(cnameConfig.default_commission_freeze_days) &&
+          cnameConfig.default_commission_freeze_days >= 0 &&
+          cnameConfig.default_commission_freeze_days <= 365
+            ? cnameConfig.default_commission_freeze_days
+            : 7
+      }
+    }
     cnameConfigLoaded.value = true
   } catch (error) {
+    if (seq !== subsiteConfigLoadSeq) return
     // Do NOT mark cnameConfigLoaded = true on failure; avoids flashing a false-positive unset warning banner.
     appStore.showError(extractSubsiteErrorMessage(error, t('admin.subsites.cnameConfig.loadError'), t))
   }
@@ -2798,6 +2845,7 @@ async function handleSaveSelfApplyConfig() {
       ...(defaultFreezeDays !== undefined ? { default_commission_freeze_days: defaultFreezeDays } : {}),
     }
     const cfg = await subsitesAPI.updateConfig(payload)
+    subsiteConfigLoadSeq += 1
     syncSelfApplyState(cfg)
     appStore.showSuccess(t('admin.subsites.selfApplyConfig.saveSuccess'))
   } catch (error) {
@@ -3058,6 +3106,8 @@ function closeCreateDialog() {
 
 function openCreateDialog() {
   clearSelectedOwner()
+  createRebateModeDirty.value = false
+  createFreezeDaysDirty.value = false
   createForm.site_name = ''
   createForm.initial_domain = ''
   createForm.rebate_mode =
@@ -3078,6 +3128,8 @@ function openCreateDialog() {
 async function handleCreateSubsite() {
   const ownerId = Number(createForm.owner_user_id)
   const maxMarkup = Number(createForm.max_markup_ratio)
+  const includeCreateRebateMode = cnameConfigLoaded.value || createRebateModeDirty.value
+  const includeCreateFreezeDays = cnameConfigLoaded.value || createFreezeDaysDirty.value
   const freezeDays = Number(createForm.commission_freeze_days)
   if (
     !Number.isSafeInteger(ownerId) ||
@@ -3086,9 +3138,7 @@ async function handleCreateSubsite() {
     !Number.isFinite(maxMarkup) ||
     maxMarkup < 1 ||
     maxMarkup > 20 ||
-    !Number.isInteger(freezeDays) ||
-    freezeDays < 0 ||
-    freezeDays > 365
+    (includeCreateFreezeDays && (!Number.isInteger(freezeDays) || freezeDays < 0 || freezeDays > 365))
   ) {
     appStore.showError(t('admin.subsites.createDialog.validationError'))
     return
@@ -3109,9 +3159,9 @@ async function handleCreateSubsite() {
       owner_user_id: ownerId,
       site_name: createForm.site_name.trim(),
       ...(normalizedDomain ? { initial_domain: normalizedDomain } : {}),
-      rebate_mode: createForm.rebate_mode,
+      ...(includeCreateRebateMode ? { rebate_mode: createForm.rebate_mode } : {}),
       max_markup_ratio: maxMarkup,
-      commission_freeze_days: freezeDays,
+      ...(includeCreateFreezeDays ? { commission_freeze_days: freezeDays } : {}),
     })
     closeCreateDialog()
     appStore.showSuccess(t('admin.subsites.createDialog.success'))

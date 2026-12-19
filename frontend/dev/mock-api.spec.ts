@@ -866,6 +866,18 @@ describe('local custom usage fixtures', () => {
       }),
     ).toMatchObject({ self_apply_enabled: true })
     expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
+    expect(() =>
+      api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
+        self_apply_enabled: false,
+        default_rebate_mode: 'spread_only',
+        default_commission_freeze_days: 366,
+      }),
+    ).toThrow()
+    expect(api.handle('GET', '/api/v1/admin/subsites/config', query())).toMatchObject({
+      self_apply_enabled: true,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
     expect(api.handle('GET', '/api/v1/admin/subsites/applications', query('status=pending'))).toMatchObject({
       total: 1,
     })

@@ -1101,6 +1101,53 @@ describe('Admin SubsitesView', () => {
     wrapper.unmount()
   })
 
+  it('omits default policy fields on create when config has not loaded yet and preserves dirty edits on late config load', async () => {
+    let resolveConfig!: (val: unknown) => void
+    apiMock.getConfig.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveConfig = resolve }),
+    )
+    apiMock.create.mockResolvedValueOnce({ id: 999 })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    // Open create dialog before config finishes loading, then submit without touching defaults.
+    await wrapper.get('[data-testid="admin-subsites-create-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="create-subsite-owner-id"]').setValue('777')
+    await wrapper.get('[data-testid="create-subsite-name"]').setValue('EarlySub')
+    await wrapper.get('#admin-create-subsite-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.create).toHaveBeenCalledWith({
+      owner_user_id: 777,
+      site_name: 'EarlySub',
+      max_markup_ratio: 3,
+    })
+
+    // Mark defaults dirty before the delayed GET /config resolves; dirty values must survive.
+    const defaultModeSelect = wrapper.findComponent('[data-testid="admin-self-apply-default-rebate-mode-select"]')
+    defaultModeSelect.vm.$emit('update:modelValue', 'spread_only')
+    await wrapper.get('[data-testid="admin-self-apply-default-freeze-days-input"]').setValue('45')
+    resolveConfig({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="admin-self-apply-default-freeze-days-input"]').element as HTMLInputElement).value).toBe('45')
+    expect(defaultModeSelect.props('modelValue')).toBe('spread_only')
+    wrapper.unmount()
+  })
+
   it('lists applications, inspects reason, approves, and rejects/closes with refund notice', async () => {
     apiMock.approveApplication.mockResolvedValue({
       application: { id: 3004, status: 'approved' },

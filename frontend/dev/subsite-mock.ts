@@ -18,6 +18,7 @@ import type {
   SubsiteOrderItem,
   SubsiteOrderRefundRequestResult,
   SubsiteOverview,
+  SubsiteRebateMode,
   SubsiteRedeemCode,
   SubsiteSecurityConfigDTO,
   SubsiteSelfOperatedAccount,
@@ -5127,59 +5128,80 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           ) {
             throw new PreviewError(400, '至少需要提供一个配置字段', 'INVALID_REQUEST')
           }
+          let nextDbCnameTarget = dbCnameTarget
+          let nextSelfApplyEnabled = selfApplyEnabled
+          let nextAutoApprove = autoApprove
+          let nextMinTotalRecharged = minTotalRecharged
+          let nextBalanceFee = balanceFee
+          let nextMinWithdrawalAmount = minWithdrawalAmount
+          let nextDefaultRebateMode = defaultRebateMode
+          let nextDefaultCommissionFreezeDays = defaultCommissionFreezeDays
           if (hasCname) {
             const raw = typeof body.cname_target === 'string' ? body.cname_target.trim() : ''
             if (!raw) {
-              dbCnameTarget = ''
+              nextDbCnameTarget = ''
             } else {
               const normalized = normalizeAndValidateSubsiteDomain(raw)
               if (!normalized) {
                 throw new PreviewError(400, '请输入合法的 CNAME 目标域名')
               }
-              dbCnameTarget = normalized
+              nextDbCnameTarget = normalized
             }
           }
           if (hasSelfApplyEnabled) {
-            selfApplyEnabled = Boolean(body.self_apply_enabled)
+            nextSelfApplyEnabled = Boolean(body.self_apply_enabled)
           }
           if (hasAutoApprove) {
-            autoApprove = Boolean(body.auto_approve)
+            nextAutoApprove = Boolean(body.auto_approve)
           }
           if (hasMinRecharged) {
             const v = Number(body.min_total_recharged)
             if (!Number.isFinite(v) || v < 0 || v > 1e9) {
               throw new PreviewError(400, '累充门槛数值无效', 'INVALID_MIN_TOTAL_RECHARGED')
             }
-            minTotalRecharged = v
+            nextMinTotalRecharged = v
           }
           if (hasBalanceFee) {
             const v = Number(body.balance_fee)
             if (!Number.isFinite(v) || v < 0 || v > 1e9) {
               throw new PreviewError(400, '余额开通费数值无效', 'INVALID_BALANCE_FEE')
             }
-            balanceFee = v
+            nextBalanceFee = v
           }
           if (hasMinWithdrawal) {
             const v = Number(body.min_withdrawal_amount)
             if (!Number.isFinite(v) || v < 1 || v > 100000) {
               throw new PreviewError(400, '最低提现门槛须为 1 至 100000 之间的数字', 'INVALID_MIN_WITHDRAWAL_AMOUNT')
             }
-            minWithdrawalAmount = v
+            nextMinWithdrawalAmount = v
           }
           if (hasDefaultRebateMode) {
             const mode = typeof body.default_rebate_mode === 'string' ? body.default_rebate_mode.trim() : ''
             if (mode !== 'spread_only' && mode !== 'hybrid') {
               throw new PreviewError(400, '默认分润模式无效', 'INVALID_DEFAULT_REBATE_MODE')
             }
-            defaultRebateMode = mode
+            nextDefaultRebateMode = mode
           }
           if (hasDefaultFreezeDays) {
-            const v = Number(body.default_commission_freeze_days)
-            if (!Number.isInteger(v) || v < 0 || v > 365) {
+            const rawFreezeDays = body.default_commission_freeze_days
+            if (
+              typeof rawFreezeDays !== 'number' ||
+              !Number.isInteger(rawFreezeDays) ||
+              rawFreezeDays < 0 ||
+              rawFreezeDays > 365
+            ) {
               throw new PreviewError(400, '默认冻结天数须为 0 至 365 之间的整数', 'INVALID_DEFAULT_FREEZE_DAYS')
             }
-            defaultCommissionFreezeDays = v
+            nextDefaultCommissionFreezeDays = rawFreezeDays
           }
+          dbCnameTarget = nextDbCnameTarget
+          selfApplyEnabled = nextSelfApplyEnabled
+          autoApprove = nextAutoApprove
+          minTotalRecharged = nextMinTotalRecharged
+          balanceFee = nextBalanceFee
+          minWithdrawalAmount = nextMinWithdrawalAmount
+          defaultRebateMode = nextDefaultRebateMode
+          defaultCommissionFreezeDays = nextDefaultCommissionFreezeDays
           return buildAdminConfig()
         }
       }
